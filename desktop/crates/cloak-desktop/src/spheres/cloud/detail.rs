@@ -51,10 +51,12 @@ use cloak_core::state::constant_time_eq;
 use cloak_core::storage::{SecretStore, read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_core::vault::WalletKind;
 use cloak_core::{
-    DOLPHIN_METRICS_MODELS_URL, DOLPHIN_METRICS_STATS_URL, build_strict_loopback_client,
+    BLACKTHORN_DIRECT_CVM_BASE_URL, BlackthornConnectionMode, DOLPHIN_METRICS_MODELS_URL,
+    DOLPHIN_METRICS_STATS_URL, build_strict_loopback_client,
     fetch_and_verify_blackthorn_attestation, fetch_gray_catalog_snapshot, fetch_gray_key_status,
     format_dolphin_pool_detail, parse_dolphin_models_metrics, parse_dolphin_pool_stats,
-    probe_blackthorn_bridge, validate_blackthorn_port,
+    probe_blackthorn_bridge, probe_blackthorn_direct_cvm, record_blackthorn_cvm_probe,
+    validate_blackthorn_port,
 };
 use cloak_desktop_service::{DesktopService, TurnNearProof};
 use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
@@ -352,6 +354,7 @@ struct ProviderProbeContext {
     via_tor: bool,
     tor_proxy: Option<String>,
     chutes_e2ee_enabled: bool,
+    blackthorn_connection_mode: BlackthornConnectionMode,
     blackthorn_port: u16,
     runtime: cloak_desktop_service::RuntimeBridge,
     near_model_hint: Option<String>,
@@ -365,6 +368,7 @@ struct ProviderProbeOutcome {
     near_proof: Option<TurnNearProof>,
     pearl_verified_host: Option<String>,
     blackthorn_attestation: Option<cloak_core::BlackthornAttestationBundle>,
+    blackthorn_cvm_attestation: Option<cloak_core::BlackthornGatewayAttestationSummary>,
     blackthorn_cli_report: Option<cloak_core::BlackthornCliVerifyReport>,
     blackthorn_bridge_probe: Option<cloak_core::BlackthornBridgeProbe>,
     refresh_vault: bool,
@@ -407,6 +411,7 @@ impl ProviderProbeContext {
             near_proof: None,
             pearl_verified_host: None,
             blackthorn_attestation: None,
+            blackthorn_cvm_attestation: None,
             blackthorn_cli_report: None,
             blackthorn_bridge_probe: None,
             refresh_vault: false,
@@ -437,6 +442,22 @@ async fn probe_blackthorn_live(
     ctx: &ProviderProbeContext,
 ) -> Result<ProviderProbeOutcome, Box<ProviderProbeOutcome>> {
     let (profile, offline) = (ctx.stamp.effective_profile, ctx.stamp.offline);
+    if ctx.blackthorn_connection_mode == BlackthornConnectionMode::DirectCvm {
+        let cvm = probe_blackthorn_direct_cvm(profile, offline, ctx.via_tor, ctx.tor_proxy.as_deref())
+            .await
+            .map_err(|e| ctx.diag("Could not check Blackthorn Direct CVM", &e))?;
+        let _ = reject_symlink_path(&cloak_core::blackthorn::blackthorn_state_path(&ctx.data_dir))
+            .ok()
+            .and_then(|()| record_blackthorn_cvm_probe(&ctx.data_dir, cvm.clone()).ok());
+        let models = if cvm.cvm_models.is_empty() {
+            "No CVM models advertised".into()
+        } else {
+            format!("Live CVM models: {}", cvm.cvm_models.join(", "))
+        };
+        let mut out = ctx.report(cvm.nonce_matched, cvm.summary.clone(), Some(models));
+        out.blackthorn_cvm_attestation = Some(cvm);
+        return Ok(out);
+    }
     let bundle = match fetch_and_verify_blackthorn_attestation(
         profile,
         offline,
@@ -893,7 +914,12 @@ pub(super) struct ProviderPanel<'a> {
 impl ProviderPanel<'_> {
     fn base_url(self) -> String {
         if self.schema.key == CloudProviderKey::Blackthorn {
-            return cloak_core::blackthorn_bridge_base_url(self.ui.blackthorn_loopback_port);
+            return match self.ui.blackthorn_connection_mode {
+                BlackthornConnectionMode::DirectCvm => BLACKTHORN_DIRECT_CVM_BASE_URL.into(),
+                BlackthornConnectionMode::LocalBridge => {
+                    cloak_core::blackthorn_bridge_base_url(self.ui.blackthorn_loopback_port)
+                }
+            };
         }
         self.definition
             .map(|d| d.base_url.clone())
@@ -1492,6 +1518,7 @@ impl WorkspaceWindow {
                 !cloak_core::local_models_studio::is_strict_loopback_endpoint(&d.base_url)
             }))
             || (key == CloudProviderKey::Blackthorn
+                && ui.blackthorn_connection_mode == BlackthornConnectionMode::LocalBridge
                 && validate_blackthorn_port(ui.blackthorn_loopback_port).is_err());
         let missing_pack = cx
             .try_global::<CloudJobStore>()
@@ -1565,6 +1592,7 @@ impl WorkspaceWindow {
             stamp: live,
             via_tor: ui.provider_uses_tor(key, live.effective_profile),
             chutes_e2ee_enabled: ui.chutes_e2ee_enabled,
+            blackthorn_connection_mode: ui.blackthorn_connection_mode,
             blackthorn_port: ui.blackthorn_loopback_port,
             runtime: self.service.runtime_bridge().clone(),
             near_model_hint,
@@ -1596,10 +1624,16 @@ impl WorkspaceWindow {
                 st.provider_health.insert(key, out.report);
                 if key == CloudProviderKey::Blackthorn {
                     st.blackthorn_attestation = out.blackthorn_attestation;
+                    st.blackthorn_cvm_attestation = out.blackthorn_cvm_attestation;
                     st.blackthorn_cli_report = out.blackthorn_cli_report;
                     let bundle = st.blackthorn_attestation.as_ref();
-                    let policy_ok = bundle.is_some_and(|b| b.verified && b.sigstore_verified)
-                        && st.blackthorn_cli_report.as_ref().is_none_or(|r| r.verified);
+                    let cvm_ok = st
+                        .blackthorn_cvm_attestation
+                        .as_ref()
+                        .is_some_and(|c| c.nonce_matched);
+                    let policy_ok = cvm_ok
+                        || (bundle.is_some_and(|b| b.verified && b.sigstore_verified)
+                            && st.blackthorn_cli_report.as_ref().is_none_or(|r| r.verified));
                     st.blackthorn_policy_verified_stamp = policy_ok.then_some(live);
                     st.blackthorn_rekor_index =
                         bundle.and_then(|b| b.rekor_log_index).unwrap_or(-1);
@@ -2258,6 +2292,11 @@ impl WorkspaceWindow {
             }
         }
         let (probe_title, probe_label) = match key {
+            CloudProviderKey::Blackthorn
+                if ui.blackthorn_connection_mode == BlackthornConnectionMode::DirectCvm =>
+            {
+                ("Blackthorn Direct CVM API", "Check Direct CVM")
+            }
             CloudProviderKey::Blackthorn => (
                 "Blackthorn bridge and live policy",
                 "Verify policy and bridge",
@@ -2276,6 +2315,12 @@ impl WorkspaceWindow {
             Readiness::Blocked(r, Some(a)) => format!("{r} · {a}"),
             Readiness::Blocked(r, None) => r.to_owned(),
             Readiness::Ready if probe_busy => "Checking…".into(),
+            Readiness::Ready
+                if key == CloudProviderKey::Blackthorn
+                    && ui.blackthorn_connection_mode == BlackthornConnectionMode::DirectCvm =>
+            {
+                "Check live CVM models and verify Arcium’s SEV-SNP gateway attestation nonce at bt-api.arcium.com/v1.".into()
+            }
             Readiness::Ready if key == CloudProviderKey::Blackthorn => format!(
                 "Check the bridge at 127.0.0.1:{} and compare Arcium’s live policy with its published statement.",
                 ui.blackthorn_loopback_port

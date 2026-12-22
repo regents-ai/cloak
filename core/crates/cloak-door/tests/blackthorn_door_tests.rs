@@ -47,6 +47,7 @@ async fn blackthorn_compat_stream_delivers_sse_and_restores_redacted_aliases() {
     });
 
     let settings = CloudRouteSettings {
+        blackthorn_connection_mode: cloak_core::BlackthornConnectionMode::LocalBridge,
         blackthorn_port: port,
         security_profile: SecurityProfile::PrivateCloud,
         ..Default::default()
@@ -142,6 +143,7 @@ fn blackthorn_enforces_profile_offline_no_failover_and_catalog_registration() {
     assert!(!out402.allows_fallback);
 
     let settings = CloudRouteSettings {
+        blackthorn_connection_mode: cloak_core::BlackthornConnectionMode::LocalBridge,
         blackthorn_port: 8000,
         security_profile: SecurityProfile::PrivateCloud,
         ..Default::default()
@@ -175,7 +177,8 @@ fn blackthorn_mcp_tools_dispatch_cleanly_for_status_models_quote_verify_and_rece
     };
     let status = dispatch_blackthorn_mcp_tool(&ctx, "cloak_blackthorn_status", &json!({})).unwrap();
     assert_eq!(status["provider"], "blackthorn");
-    assert_eq!(status["cpuTeeInTrustChain"], false);
+    assert_eq!(status["connectionMode"], "directCvm");
+    assert_eq!(status["cpuTeeInTrustChain"], true);
 
     let models =
         dispatch_blackthorn_mcp_tool(&ctx, "cloak_blackthorn_list_models", &json!({})).unwrap();

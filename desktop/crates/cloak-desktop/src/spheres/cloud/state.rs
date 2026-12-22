@@ -315,12 +315,15 @@ default_struct! {
     pub pearl_residency_verified_stamp: Option<CloudPostureStamp>,
     pub pearl_local_egress_preview: Option<String>,
 
+    pub blackthorn_connection_mode: cloak_core::BlackthornConnectionMode =
+        cloak_core::BlackthornConnectionMode::DirectCvm,
     pub blackthorn_loopback_port: u16 = cloak_core::BLACKTHORN_DEFAULT_PORT,
     pub blackthorn_port_draft: String = cloak_core::BLACKTHORN_DEFAULT_PORT.to_string(),
     pub blackthorn_port_input: Option<Entity<InputState>>,
     pub blackthorn_port_error: Option<String>,
     pub blackthorn_via_tor: bool,
     pub blackthorn_attestation: Option<cloak_core::BlackthornAttestationBundle>,
+    pub blackthorn_cvm_attestation: Option<cloak_core::BlackthornGatewayAttestationSummary>,
     pub blackthorn_cli_report: Option<cloak_core::BlackthornCliVerifyReport>,
     pub blackthorn_cli_probe_started: bool,
     pub blackthorn_bridge_busy: bool,
@@ -420,6 +423,9 @@ impl CloudUiState {
             chutes_e2ee_enabled: self.chutes_e2ee_enabled,
             gray_tor: self.gray_via_tor,
             gray_trusted_hosts: self.gray_trusted_hosts,
+            blackthorn_direct_cvm: self.blackthorn_connection_mode
+                == cloak_core::BlackthornConnectionMode::DirectCvm,
+            blackthorn_tor: self.blackthorn_via_tor,
         }
     }
 
@@ -464,6 +470,7 @@ impl CloudUiState {
     pub(super) fn clear_blackthorn_checks(&mut self) {
         self.blackthorn_policy_verified_stamp = None;
         self.blackthorn_attestation = None;
+        self.blackthorn_cvm_attestation = None;
         self.blackthorn_cli_report = None;
         self.blackthorn_rekor_index = -1;
         self.provider_health.remove(&CloudProviderKey::Blackthorn);
@@ -510,6 +517,7 @@ impl CloudUiState {
         self.pearl_url_error = None;
         self.pearl_residency_verified_host = None;
         self.pearl_residency_verified_stamp = None;
+        self.blackthorn_connection_mode = rs.blackthorn_connection_mode;
         self.blackthorn_loopback_port = rs.blackthorn_port;
         self.blackthorn_port_draft = rs.blackthorn_port.to_string();
         self.blackthorn_port_error = None;

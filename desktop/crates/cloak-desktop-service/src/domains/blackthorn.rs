@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 
 #[cfg(feature = "pack-private-crypto")]
 use chrono::Utc;
-use cloak_core::BlackthornCliInfo;
 #[cfg(feature = "pack-private-crypto")]
 use cloak_core::blackthorn::blackthorn_state_path;
 #[cfg(feature = "pack-private-crypto")]
@@ -26,6 +25,7 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::{
     ProcessJobObject, SecretStore, reject_symlink_path, spawn_managed_child,
 };
+use cloak_core::{BlackthornCliInfo, BlackthornConnectionMode};
 #[cfg(feature = "pack-private-crypto")]
 use cloak_core::{BlackthornError, EncryptedCredentialStore};
 #[cfg(feature = "pack-private-crypto")]
@@ -334,12 +334,21 @@ impl DesktopService {
         Ok(())
     }
 
-    pub fn sync_blackthorn_profile(&self, port: u16, via_tor: bool) -> Result<(), String> {
+    pub fn sync_blackthorn_profile(
+        &self,
+        connection_mode: BlackthornConnectionMode,
+        port: u16,
+        via_tor: bool,
+    ) -> Result<(), String> {
         cloak_core::validate_blackthorn_port(port).map_err(|e| e.to_string())?;
         let data_dir = self.data_dir();
         reject_symlink_path(&blackthorn_state_path(&data_dir)).map_err(|e| e.to_string())?;
-        cloak_core::mutate_blackthorn_state(&data_dir, |state| {
+        let mut stop_bridge = false;
+        let saved = cloak_core::mutate_blackthorn_state(&data_dir, |state| {
+            stop_bridge |=
+                cloak_core::apply_blackthorn_connection_mode(state, connection_mode, false);
             if state.config.bridge_port != port {
+                stop_bridge = true;
                 state.last_bridge_models.clear();
                 state.last_bridge_checked_at = None;
             }
@@ -349,11 +358,18 @@ impl DesktopService {
         .map_err(|e| e.to_string())?;
         let (rt, mut changed_port) = (self.door_rt(), false);
         let cfg = rt.door_state.update_config(|cfg| {
-            changed_port = cfg.blackthorn_port != port;
+            changed_port =
+                cfg.blackthorn_port != port || cfg.blackthorn_connection_mode != connection_mode;
+            cfg.blackthorn_connection_mode = connection_mode;
             (cfg.blackthorn_port, cfg.blackthorn_tor) = (port, via_tor);
+            cfg.chat_models.insert(
+                cloak_core::DoorRoute::Blackthorn,
+                saved.config.selected_model_id.clone(),
+            );
         });
         rt.composite.sync_from_config(&cfg);
-        if changed_port
+        if stop_bridge
+            || changed_port
             || self
                 .blackthorn_bridge()
                 .lock()
@@ -508,7 +524,12 @@ impl DesktopService {
     ) {
     }
 
-    pub fn sync_blackthorn_profile(&self, _port: u16, _via_tor: bool) -> Result<(), String> {
+    pub fn sync_blackthorn_profile(
+        &self,
+        _connection_mode: BlackthornConnectionMode,
+        _port: u16,
+        _via_tor: bool,
+    ) -> Result<(), String> {
         Err(
             "Private Crypto pack is not installed in this build. Enable `pack-private-crypto` \
              to configure Blackthorn."

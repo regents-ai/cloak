@@ -102,7 +102,7 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "singleWallet",
-        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://boundless.computer (Tempo MPP removes API accounts, but wallet/channel remains linkable and no contractual ZDR is verified)", "checkedAt": "2026-12-10" },
+        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://boundless.computer (Zero-data-retention inference; Tempo MPP removes API accounts, though wallet/channel remains linkable)", "checkedAt": "2026-12-22" },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": "onchainWallet"
@@ -154,7 +154,7 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "accountApiKey",
-        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://regents.sh/docs/cloak/cloud/boundless", "checkedAt": "2026-12-21" },
+        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://regents.sh/docs/cloak/cloud/boundless", "checkedAt": "2026-12-22" },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": { "accountBilled": { "meteringDelayNote": "Uses prepaid Boundless credits." } }
@@ -180,7 +180,7 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "singleWallet",
-        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://regents.sh/docs/cloak/cloud/boundless", "checkedAt": "2026-12-21" },
+        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://regents.sh/docs/cloak/cloud/boundless", "checkedAt": "2026-12-22" },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": "onchainWallet"
@@ -633,15 +633,17 @@
       "displayName": "Arcium Blackthorn",
       "doorRoute": "blackthorn",
       "protocol": "blackthornGpuMpcE2ee",
-      "baseUrl": "http://127.0.0.1:8000/v1",
-      "allowedOrigins": ["http://127.0.0.1:8000", "http://localhost:8000", "https://bt-api.arcium.com"],
+      "baseUrl": "https://bt-api.arcium.com/v1",
+      "allowedOrigins": ["https://bt-api.arcium.com", "http://127.0.0.1:8000", "http://localhost:8000"],
       "allowedPathPrefixes": [
         "/v1/models",
         "/v1/chat/completions",
         "/v1/responses",
+        "/v1/completions",
         "/v1/messages",
         "/v1/messages/count_tokens",
-        "/v1/attestation/policy"
+        "/v1/attestation/policy",
+        "/v1/gateway/attestation"
       ],
       "authType": "bearerApiKey",
       "optionalHeaders": [],
@@ -652,8 +654,8 @@
       "capabilities": {
         "streaming": true,
         "tools": true,
-        "structuredOutputs": false,
-        "vision": false,
+        "structuredOutputs": true,
+        "vision": true,
         "promptCaching": true,
         "zdrParameter": false,
         "regionFilter": false,
@@ -663,12 +665,12 @@
       "cancellationSemantics": "streamAbortBestEffort",
       "supportedPlatforms": { "macos": true, "linux": true, "windows": true },
       "privacyMatrix": {
-        "executionLocation": "externalLoopback",
+        "executionLocation": "directCloudHost",
         "accountLinkage": "accountApiKey",
         "retentionPolicy": {
           "kind": "zeroRetentionContract",
-          "policySource": "https://docs.arcium.com/blackthorn/trust-model (Arcium meters tokens per account key.)",
-          "checkedAt": "2026-12-16"
+          "policySource": "https://docs.arcium.com/blackthorn/cvm-mode (Direct CVM runs in Intel TDX + Blackwell B300 CC; Sealed mode uses local CLI GPU-only MPC. Arcium meters tokens per account key.)",
+          "checkedAt": "2026-12-22"
         },
         "plaintextAccess": "enclaveAfterAttestedE2ee",
         "verificationStatus": "hardwareAttestedVerified",
@@ -995,19 +997,34 @@
       "pricing": { "inputUsdPerMtok": 1.00, "outputUsdPerMtok": 5.00, "cachedInputUsdPerMtok": null }
     },
     {
+      "stableId": "blackthorn:deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "upstreamModelId": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "providerId": "blackthorn",
+      "servingProvider": "arcium_blackthorn_cvm",
+      "gateway": "azure_sev_snp",
+      "hostClass": "intel_tdx_blackwell_b300_cc",
+      "displayName": "DeepSeek V4.1 Flash 1214 (Blackthorn CVM)",
+      "contextWindow": 1048576,
+      "maxOutput": 65536,
+      "modalities": ["text", "image"],
+      "tools": true,
+      "reasoning": true,
+      "pricing": { "inputUsdPerMtok": 0.30, "outputUsdPerMtok": 1.20, "cachedInputUsdPerMtok": 0.03 }
+    },
+    {
       "stableId": "blackthorn:qwen4-35b-a3b-bllm",
       "upstreamModelId": "qwen4-35b-a3b-bllm",
       "providerId": "blackthorn",
       "servingProvider": "arcium_blackthorn_gpu_cc",
       "gateway": null,
       "hostClass": "nvidia_gpu_cc_mpc",
-      "displayName": "Qwen4-35B-A3B Abliterated (Blackthorn GPU-CC)",
+      "displayName": "Qwen4-35B-A3B Abliterated (Blackthorn Sealed GPU-CC)",
       "contextWindow": 262144,
-      "maxOutput": 4096,
+      "maxOutput": 65536,
       "modalities": ["text"],
       "tools": true,
       "reasoning": true,
-      "pricing": { "inputUsdPerMtok": 0.40, "outputUsdPerMtok": 1.20, "cachedInputUsdPerMtok": 0.10 }
+      "pricing": { "inputUsdPerMtok": 0.50, "outputUsdPerMtok": 2.00, "cachedInputUsdPerMtok": 0.05 }
     },
     {
       "stableId": "blackthorn:qwen3.8-27b-bllm",
@@ -1170,9 +1187,9 @@
         "providerId": "boundless",
         "catalogIds": ["tempo", "boundless_x402", "boundless_key"],
         "modes": [
-          { "id": "mpp", "label": "Tempo MPP (USDC.e)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Your Tempo wallet and payment channel can link requests. No zero-retention commitment has been verified." },
-          { "id": "key", "label": "API key", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Boundless can link requests to your account." },
-          { "id": "x402", "label": "Base x402 (USDC)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Getting a quote shares the messages with Boundless. Payments are public on Base. Using the same wallet links activity with Tempo." }
+          { "id": "mpp", "label": "Tempo MPP (USDC.e)", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Zero-data-retention inference. Your Tempo wallet and payment channel can still link requests." },
+          { "id": "key", "label": "API key", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Zero-data-retention inference. Boundless can link requests to your account." },
+          { "id": "x402", "label": "Base x402 (USDC)", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Zero-data-retention inference. Getting a quote shares the messages with Boundless, and payments are public on Base." }
         ]
       },
       {
@@ -1240,14 +1257,37 @@
         "catalogIds": ["blackthorn"],
         "modes": [
           {
+            "id": "cvm-direct",
+            "label": "Direct CVM API (TDX + Blackwell B300)",
+            "baseEnforcedTags": ["attested", "zdr"],
+            "upstreamTags": [],
+            "torGate": "blackthornTor",
+            "toggleGate": "blackthornDirectCvm",
+            "runnableByDefault": true,
+            "nonPrivacyBadge": "Intel TDX + Blackwell B300 CC",
+            "caveat": "Calls bt-api.arcium.com/v1 directly with no local CLI. Prompts run inside Intel TDX + Blackwell B300 Confidential Computing behind Arcium's SEV-SNP gateway."
+          },
+          {
             "id": "gpu-mpc-e2ee",
-            "label": "GPU-Only CC + 3-Party MPC",
-            "baseEnforcedTags": ["e2ee", "attested"],
+            "label": "Sealed GPU-Only CC + 3-Party MPC (CLI)",
+            "baseEnforcedTags": ["e2ee", "attested", "zdr"],
             "upstreamTags": [],
             "torGate": "none",
-            "runnableByDefault": true,
+            "toggleGate": "notBlackthornDirectCvm",
+            "runnableByDefault": false,
             "nonPrivacyBadge": "No CPU TEE · Sigstore Rekor",
-            "caveat": "The bridge encrypts prompts for the GPU. The host sees traffic size and timing. Billing identifies your account."
+            "caveat": "Local blackthorn serve seals prompts for NVIDIA CC GPUs without trusting a CPU TEE. Host sees traffic size/timing; billing identifies your account."
+          },
+          {
+            "id": "cvm-cli",
+            "label": "Client-Attested CVM (CLI Bridge)",
+            "baseEnforcedTags": ["e2ee", "attested", "zdr"],
+            "upstreamTags": [],
+            "torGate": "none",
+            "toggleGate": "notBlackthornDirectCvm",
+            "runnableByDefault": false,
+            "nonPrivacyBadge": "TDX + Blackwell B300 · Verified TLS",
+            "caveat": "Local blackthorn serve verifies Arcium's SEV-SNP gateway attestation and binds TLS before sending CVM prompts."
           }
         ]
       },

@@ -123,7 +123,7 @@ const PROVIDER_META: &[(&str, &str, &str)] = &[
     (
         "blackthorn",
         "Blackthorn",
-        "A local bridge encrypts prompts for the GPU. Arcium bills your account.",
+        "Direct CVM (Intel TDX + Blackwell B300) or local GPU-CC sealing bridge. Arcium bills your account.",
     ),
     (
         "gray",

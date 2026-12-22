@@ -42,9 +42,10 @@ pub use mcp::{
 };
 pub use network::{
     BLACKTHORN_CLI_DOWNLOAD_BASE, BlackthornBridgeProbe, BlackthornCliInfo,
-    blackthorn_cli_platform_asset, detect_blackthorn_cli, detect_blackthorn_cli_in,
-    fetch_and_verify_blackthorn_attestation, install_blackthorn_cli, managed_blackthorn_cli_path,
-    probe_blackthorn_bridge, run_blackthorn_cli_verify, run_blackthorn_cli_verify_in,
+    BlackthornGatewayAttestationSummary, blackthorn_cli_platform_asset, detect_blackthorn_cli,
+    detect_blackthorn_cli_in, fetch_and_verify_blackthorn_attestation, install_blackthorn_cli,
+    managed_blackthorn_cli_path, probe_blackthorn_bridge, probe_blackthorn_direct_cvm,
+    run_blackthorn_cli_verify, run_blackthorn_cli_verify_in,
 };
 pub use policy::{
     BlackthornAttestationBundle, BlackthornCliVerifyReport, BlackthornPolicySummary,
@@ -59,17 +60,65 @@ pub use sigstore::{
 
 pub const BLACKTHORN_DEFAULT_PORT: u16 = 8000;
 pub const BLACKTHORN_HOST: &str = "bt-api.arcium.com";
+pub const BLACKTHORN_DIRECT_CVM_BASE_URL: &str = "https://bt-api.arcium.com/v1";
 pub const BLACKTHORN_POLICY_URL: &str = "https://bt-api.arcium.com/v1/attestation/policy";
+pub const BLACKTHORN_GATEWAY_ATTESTATION_URL: &str =
+    "https://bt-api.arcium.com/v1/gateway/attestation";
 pub const BLACKTHORN_PORTAL_URL: &str = "https://www.arcium.com/blackthorn/portal";
 pub const BLACKTHORN_DOCS_URL: &str = "https://docs.arcium.com/blackthorn";
+pub const BLACKTHORN_CVM_DOCS_URL: &str = "https://docs.arcium.com/blackthorn/cvm-mode";
 pub const BLACKTHORN_TRANSPARENCY_REPO_URL: &str =
     "https://github.com/arcium-hq/blackthorn-transparency";
 pub const BLACKTHORN_TRANSPARENCY_RAW_BASE: &str =
     "https://raw.githubusercontent.com/arcium-hq/blackthorn-transparency/main/policies";
+pub const BLACKTHORN_DEFAULT_CVM_MODEL: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1214";
 pub const BLACKTHORN_DEFAULT_MODEL: &str = "qwen4-35b-a3b-bllm";
 pub const BLACKTHORN_MAX_CONTEXT_TOKENS: u64 = 262_144;
+pub const BLACKTHORN_CVM_MAX_CONTEXT_TOKENS: u64 = 1_048_576;
 pub const BLACKTHORN_MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 pub const BLACKTHORN_MAX_RECEIPTS: usize = 250;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BlackthornConnectionMode {
+    #[default]
+    DirectCvm,
+    LocalBridge,
+}
+
+impl BlackthornConnectionMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DirectCvm => "directCvm",
+            Self::LocalBridge => "localBridge",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "directcvm" | "direct_cvm" | "cvm" | "direct" => Some(Self::DirectCvm),
+            "localbridge" | "local_bridge" | "bridge" | "sealed" | "cli" => Some(Self::LocalBridge),
+            _ => None,
+        }
+    }
+
+    pub const fn default_model_id(self) -> &'static str {
+        match self {
+            Self::DirectCvm => BLACKTHORN_DEFAULT_CVM_MODEL,
+            Self::LocalBridge => BLACKTHORN_DEFAULT_MODEL,
+        }
+    }
+}
+
+pub fn is_blackthorn_sealed_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.ends_with("-bllm") || matches!(lower.as_str(), "qwen4-35b-a3b-bllm" | "qwen3.8-27b-bllm")
+}
+
+pub fn is_blackthorn_cvm_model(model: &str) -> bool {
+    let trimmed = model.trim();
+    !trimmed.is_empty() && !is_blackthorn_sealed_model(trimmed)
+}
 
 /// Built-in 3-party Arcium MPC Ed25519 roster verified in `arcium-hq/blackthorn-transparency`.
 pub const BLACKTHORN_PINNED_MPC_PARTIES: [&str; 3] = [
@@ -83,6 +132,8 @@ pub const BLACKTHORN_PINNED_MPC_PARTIES: [&str; 3] = [
 pub struct BlackthornModelSpec {
     pub id: String,
     pub display_name: String,
+    #[serde(default)]
+    pub mode: String,
     pub weights_sha256: String,
     pub context_tokens: u64,
     pub max_output_tokens: u64,
@@ -98,35 +149,51 @@ pub struct BlackthornModelSpec {
 /// Known published Blackthorn models from `docs.arcium.com/blackthorn/models`
 /// and `arcium-hq/blackthorn-transparency`.
 pub fn known_blackthorn_models() -> Vec<BlackthornModelSpec> {
-    const MODELS: &[(&str, &str, &str)] = &[
+    let mut out = vec![BlackthornModelSpec {
+        id: BLACKTHORN_DEFAULT_CVM_MODEL.into(),
+        display_name: "DeepSeek V4.1 Flash 1214 (CVM · Intel TDX + Blackwell B300)".into(),
+        mode: "cvm".into(),
+        weights_sha256: String::new(),
+        context_tokens: BLACKTHORN_CVM_MAX_CONTEXT_TOKENS,
+        max_output_tokens: 65_536,
+        default_temperature: "1.0 (reasoning_effort off by default)".into(),
+        hardware: "Intel TDX CVM + 8× NVIDIA Blackwell B300 CC".into(),
+        huggingface_url: Some("https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214".into()),
+        text_only: false,
+        supports_tools: true,
+        supports_streaming: true,
+        supports_prefix_cache: true,
+    }];
+    const SEALED: &[(&str, &str, &str, u64)] = &[
         (
             "qwen4-35b-a3b-bllm",
-            "Qwen4-35B-A3B Abliterated (FP8-Dense + MTP)",
+            "Qwen4-35B-A3B Abliterated (Sealed · GPU-Only MPC)",
             "3692f52c127d8f4cfc768525f6bb5cba10eebfb20e3e2f75452388b98a3d6243",
+            65_536,
         ),
         (
             "qwen3.8-27b-bllm",
-            "Qwen 3.8 27B Abliterated (FP8)",
+            "Qwen 3.8 27B Abliterated (Sealed · GPU-Only MPC)",
             "34a1dde68b39bba474caceb334bedb57f2a6fdc8aff61e83096ca06622d12262",
+            4_096,
         ),
     ];
-    MODELS
-        .iter()
-        .map(|&(id, name, sha)| BlackthornModelSpec {
-            id: id.into(),
-            display_name: name.into(),
-            weights_sha256: sha.into(),
-            context_tokens: BLACKTHORN_MAX_CONTEXT_TOKENS,
-            max_output_tokens: 4_096,
-            default_temperature: "0 (greedy)".into(),
-            hardware: "NVIDIA H100 NVL / Blackwell CC GPU (No CPU TEE)".into(),
-            huggingface_url: Some(format!("https://huggingface.co/arcium-hq/{id}")),
-            text_only: true,
-            supports_tools: true,
-            supports_streaming: true,
-            supports_prefix_cache: true,
-        })
-        .collect()
+    out.extend(SEALED.iter().map(|&(id, name, sha, max_out)| BlackthornModelSpec {
+        id: id.into(),
+        display_name: name.into(),
+        mode: "blackthorn".into(),
+        weights_sha256: sha.into(),
+        context_tokens: BLACKTHORN_MAX_CONTEXT_TOKENS,
+        max_output_tokens: max_out,
+        default_temperature: "0.6 (top_p 0.9, top_k 20)".into(),
+        hardware: "NVIDIA H100 NVL / Blackwell CC GPU (No CPU TEE)".into(),
+        huggingface_url: Some(format!("https://huggingface.co/arcium-hq/{id}")),
+        text_only: true,
+        supports_tools: true,
+        supports_streaming: true,
+        supports_prefix_cache: true,
+    }));
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -230,8 +297,47 @@ pub fn validate_blackthorn_bridge_url(raw_url: &str, expected_port: u16) -> Resu
     Ok(parsed)
 }
 
-/// Validates and sanitizes an OpenAI-compatible chat request for `blackthorn serve`.
+pub fn validate_blackthorn_direct_cvm_url(raw_url: &str) -> Result<Url, BlackthornError> {
+    let parsed = Url::parse(raw_url)
+        .map_err(|_| BlackthornError::InvalidConfig("Blackthorn Direct CVM URL is not a valid URL.".into()))?;
+    let path = parsed.path();
+    let valid = parsed.scheme() == "https"
+        && parsed.host_str() == Some(BLACKTHORN_HOST)
+        && matches!(parsed.port(), None | Some(443))
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && (matches!(
+            path,
+            "/v1/models" | "/v1/chat/completions" | "/v1/responses" | "/v1/completions" | "/v1/gateway/attestation"
+        ) || path.starts_with("/v1/models/"));
+    if !valid {
+        return Err(BlackthornError::InvalidConfig(format!(
+            "Blackthorn Direct CVM inference is pinned strictly to {BLACKTHORN_DIRECT_CVM_BASE_URL}."
+        )));
+    }
+    Ok(parsed)
+}
+
+pub fn validate_blackthorn_url_for_mode(
+    raw_url: &str,
+    mode: BlackthornConnectionMode,
+    expected_port: u16,
+) -> Result<Url, BlackthornError> {
+    match mode {
+        BlackthornConnectionMode::DirectCvm => validate_blackthorn_direct_cvm_url(raw_url),
+        BlackthornConnectionMode::LocalBridge => validate_blackthorn_bridge_url(raw_url, expected_port),
+    }
+}
+
+/// Validates and sanitizes an OpenAI-compatible chat request for Blackthorn.
 pub fn sanitize_blackthorn_chat_body(body: &mut Value) -> Result<(), BlackthornError> {
+    sanitize_blackthorn_chat_body_for_mode(body, BlackthornConnectionMode::LocalBridge)
+}
+
+pub fn sanitize_blackthorn_chat_body_for_mode(
+    body: &mut Value,
+    mode: BlackthornConnectionMode,
+) -> Result<(), BlackthornError> {
     if serde_json::to_vec(body).map_or(0, |v| v.len()) > BLACKTHORN_MAX_REQUEST_BYTES {
         return Err(BlackthornError::InvalidRequest(
             "Blackthorn request body exceeds Cloak's 2 MiB safety limit.".into(),
@@ -240,38 +346,49 @@ pub fn sanitize_blackthorn_chat_body(body: &mut Value) -> Result<(), BlackthornE
     let Some(obj) = body.as_object_mut() else {
         return Err(BlackthornError::InvalidRequest("Blackthorn request body must be a JSON object.".into()));
     };
-    if !matches!(obj.get("n"), None | Some(Value::Null)) && obj.get("n").and_then(Value::as_u64) != Some(1) {
-        return Err(BlackthornError::InvalidRequest(
-            "Arcium Blackthorn only supports n = 1 per completion request.".into(),
-        ));
-    }
-    let has_media = obj
-        .get("messages")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m.get("content").and_then(Value::as_array))
-        .flatten()
-        .any(|p| {
-            matches!(
-                p.get("type").and_then(Value::as_str).unwrap_or(""),
-                "image_url" | "input_image" | "image" | "input_audio"
-            )
-        });
-    if has_media {
-        return Err(BlackthornError::InvalidRequest(
-            "Arcium Blackthorn models are text-only and do not accept image or audio inputs.".into(),
-        ));
-    }
-    for key in ["frequency_penalty", "presence_penalty", "logprobs", "top_logprobs"] {
-        obj.remove(key);
-    }
     if obj
         .get("model")
         .and_then(Value::as_str)
         .is_none_or(|m| m.trim().is_empty() || m == "cloak-local")
     {
-        obj.insert("model".into(), json!(BLACKTHORN_DEFAULT_MODEL));
+        obj.insert("model".into(), json!(mode.default_model_id()));
+    }
+    let model = obj.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
+    let sealed = is_blackthorn_sealed_model(&model);
+    if mode == BlackthornConnectionMode::DirectCvm && sealed {
+        return Err(BlackthornError::InvalidRequest(format!(
+            "Model '{model}' requires Blackthorn Sealed mode (local `blackthorn serve`). \
+             Switch Connection Mode to Local CLI Bridge or select {BLACKTHORN_DEFAULT_CVM_MODEL}."
+        )));
+    }
+    if sealed {
+        if !matches!(obj.get("n"), None | Some(Value::Null)) && obj.get("n").and_then(Value::as_u64) != Some(1) {
+            return Err(BlackthornError::InvalidRequest(
+                "Arcium Blackthorn Sealed models only support n = 1 per completion request.".into(),
+            ));
+        }
+        let has_media = obj
+            .get("messages")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.get("content").and_then(Value::as_array))
+            .flatten()
+            .any(|p| {
+                matches!(
+                    p.get("type").and_then(Value::as_str).unwrap_or(""),
+                    "image_url" | "input_image" | "image" | "input_audio"
+                )
+            });
+        if has_media {
+            return Err(BlackthornError::InvalidRequest(
+                "Arcium Blackthorn Sealed models are text-only. Switch to Direct CVM (DeepSeek V4.1 Flash) for vision."
+                    .into(),
+            ));
+        }
+        for key in ["frequency_penalty", "presence_penalty", "logprobs", "top_logprobs"] {
+            obj.remove(key);
+        }
     }
     Ok(())
 }
@@ -279,6 +396,7 @@ pub fn sanitize_blackthorn_chat_body(body: &mut Value) -> Result<(), BlackthornE
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BlackthornConfig {
+    pub connection_mode: BlackthornConnectionMode,
     pub bridge_port: u16,
     pub attestation_host: String,
     pub selected_model_id: String,
@@ -291,9 +409,10 @@ pub struct BlackthornConfig {
 impl Default for BlackthornConfig {
     fn default() -> Self {
         Self {
+            connection_mode: BlackthornConnectionMode::DirectCvm,
             bridge_port: BLACKTHORN_DEFAULT_PORT,
             attestation_host: BLACKTHORN_HOST.into(),
-            selected_model_id: BLACKTHORN_DEFAULT_MODEL.into(),
+            selected_model_id: BLACKTHORN_DEFAULT_CVM_MODEL.into(),
             via_tor_attestation: false,
             require_verified_attestation: true,
             daily_spend_cap_micro_usd: 10_000_000,
@@ -344,6 +463,8 @@ pub struct BlackthornPersistedState {
     pub revision: u64,
     pub config: BlackthornConfig,
     pub last_attestation: Option<BlackthornAttestationBundle>,
+    pub last_cvm_attestation: Option<BlackthornGatewayAttestationSummary>,
+    pub last_cvm_models: Vec<String>,
     pub last_bridge_models: Vec<String>,
     pub last_bridge_checked_at: Option<String>,
     pub spend_ledger: BlackthornSpendLedger,
@@ -364,9 +485,22 @@ pub fn has_stored_blackthorn_api_key(data_dir: &Path) -> bool {
 
 /// Strictly side-effect-free read of persisted Blackthorn state.
 pub fn load_blackthorn_state(data_dir: &Path) -> BlackthornPersistedState {
-    TypedStore::new(blackthorn_state_path(data_dir))
-        .load_read_only()
-        .unwrap_or_default()
+    let path = blackthorn_state_path(data_dir);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return BlackthornPersistedState::default();
+    };
+    let has_mode = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|v| v.pointer("/config/connectionMode").cloned())
+        .is_some();
+    let mut state: BlackthornPersistedState = serde_json::from_slice(&bytes).unwrap_or_default();
+    if !has_mode
+        && is_blackthorn_sealed_model(&state.config.selected_model_id)
+        && (state.last_bridge_checked_at.is_some() || !state.last_bridge_models.is_empty())
+    {
+        state.config.connection_mode = BlackthornConnectionMode::LocalBridge;
+    }
+    state
 }
 
 pub fn save_blackthorn_state(data_dir: &Path, state: &BlackthornPersistedState) -> Result<(), BlackthornError> {
@@ -392,6 +526,39 @@ where
     live.revision = live.revision.saturating_add(1);
     save_blackthorn_state(data_dir, &live)?;
     Ok(live)
+}
+
+/// Applies a Blackthorn connection-mode switch to `st`, updating the default model when needed.
+/// Returns `true` if a managed local bridge should be stopped.
+pub fn apply_blackthorn_connection_mode(
+    st: &mut BlackthornPersistedState,
+    mode: BlackthornConnectionMode,
+    explicit_model: bool,
+) -> bool {
+    if st.config.connection_mode == mode {
+        return false;
+    }
+    st.config.connection_mode = mode;
+    if !explicit_model
+        && ((mode == BlackthornConnectionMode::DirectCvm
+            && is_blackthorn_sealed_model(&st.config.selected_model_id))
+            || (mode == BlackthornConnectionMode::LocalBridge && st.config.selected_model_id.trim().is_empty()))
+    {
+        st.config.selected_model_id = mode.default_model_id().to_string();
+    }
+    mode == BlackthornConnectionMode::DirectCvm
+}
+
+/// Persists a verified Direct CVM gateway attestation and live CVM model list atomically.
+pub fn record_blackthorn_cvm_probe(
+    data_dir: &Path,
+    summary: BlackthornGatewayAttestationSummary,
+) -> Result<BlackthornPersistedState, BlackthornError> {
+    mutate_blackthorn_state(data_dir, |st| {
+        st.last_cvm_models.clone_from(&summary.cvm_models);
+        st.last_cvm_attestation = Some(summary);
+        Ok(())
+    })
 }
 
 /// Clears UI receipt history WITHOUT touching durable spend accounting (`spend_ledger`).

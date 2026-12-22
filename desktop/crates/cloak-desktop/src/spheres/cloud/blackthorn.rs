@@ -9,8 +9,9 @@ use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 use crate::state::{Readiness, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::{
-    BLACKTHORN_CLI_DOWNLOAD_BASE, BlackthornCliVerifyReport, blackthorn_cli_platform_asset,
-    detect_blackthorn_cli_in, run_blackthorn_cli_verify_in, validate_blackthorn_port,
+    BLACKTHORN_CLI_DOWNLOAD_BASE, BLACKTHORN_CVM_DOCS_URL, BlackthornCliVerifyReport,
+    BlackthornConnectionMode, blackthorn_cli_platform_asset, detect_blackthorn_cli_in,
+    run_blackthorn_cli_verify_in, validate_blackthorn_port,
 };
 use cloak_desktop_service::{BlackthornBridgeStatus, DesktopService, RuntimeBridge};
 use cloak_ui_kit::{
@@ -205,15 +206,61 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let ui = panel.ui;
+        let direct_cvm = ui.blackthorn_connection_mode == BlackthornConnectionMode::DirectCvm;
         let status = self.service.blackthorn_bridge_status();
         let sess_locked = self.session.read(cx).locked || self.is_any_break_ui_active(cx);
-        if !status.cli_checked && !ui.blackthorn_cli_probe_started && !sess_locked {
+        if !direct_cvm && !status.cli_checked && !ui.blackthorn_cli_probe_started && !sess_locked {
             self.refresh_blackthorn_cli_once(cx);
         }
         let ready = self.provider_readiness(CloudProviderKey::Blackthorn, ui, panel.stamp, cx)
             == Readiness::Ready;
-        let cli = self.blackthorn_cli_row(panel, &status, !ready || ui.blackthorn_busy(), cx);
-        let bridge = self.blackthorn_bridge_row(ui, &status, sess_locked, ready, cx);
+        let mode_disabled = sess_locked || ui.blackthorn_busy() || ui.provider_key.busy;
+        let mode_row = Row::sub(
+            "Connection Mode",
+            Format::pick(
+                direct_cvm,
+                "Direct CVM API (bt-api.arcium.com/v1 · Intel TDX + Blackwell B300 · no local CLI required).",
+                "Local CLI Bridge (blackthorn serve · Sealed GPU-only MPC or client-attested CVM).",
+            ),
+            UiSurface::row_wrap()
+                .child(Btn::view(
+                    "blackthorn-mode-direct-cvm-btn",
+                    "Direct CVM API",
+                    if direct_cvm { Btn::Primary } else { Btn::Ghost },
+                    mode_disabled,
+                    |this, cx| {
+                        if let Some((ui, live)) = this.live_cloud_ctx(cx) {
+                            this.save_blackthorn_profile(
+                                BlackthornConnectionMode::DirectCvm,
+                                ui.blackthorn_loopback_port,
+                                ui.blackthorn_via_tor,
+                                live,
+                                cx,
+                            );
+                        }
+                    },
+                    cx,
+                ))
+                .child(Btn::view(
+                    "blackthorn-mode-local-bridge-btn",
+                    "Local CLI Bridge",
+                    if !direct_cvm { Btn::Primary } else { Btn::Ghost },
+                    mode_disabled,
+                    |this, cx| {
+                        if let Some((ui, live)) = this.live_cloud_ctx(cx) {
+                            this.save_blackthorn_profile(
+                                BlackthornConnectionMode::LocalBridge,
+                                ui.blackthorn_loopback_port,
+                                ui.blackthorn_via_tor,
+                                live,
+                                cx,
+                            );
+                        }
+                    },
+                    cx,
+                )),
+            cx,
+        );
         let ext_btn = |id: &'static str, label: &'static str, url: &'static str| {
             Btn::act(
                 id,
@@ -231,7 +278,7 @@ impl WorkspaceWindow {
                 }),
             )
         };
-        let links = ActionBar::new("blackthorn-links-bar")
+        let mut links = ActionBar::new("blackthorn-links-bar")
             .padded(true)
             .secondary(ext_btn(
                 "blackthorn-portal-btn",
@@ -239,27 +286,44 @@ impl WorkspaceWindow {
                 cloak_core::BLACKTHORN_PORTAL_URL,
             ))
             .secondary(ext_btn(
+                "blackthorn-cvm-docs-btn",
+                "CVM Mode Docs",
+                BLACKTHORN_CVM_DOCS_URL,
+            ))
+            .secondary(ext_btn(
                 "blackthorn-docs-btn",
                 "Open Docs",
                 cloak_core::BLACKTHORN_DOCS_URL,
-            ))
-            .secondary(Btn::v_ghost(
+            ));
+        if !direct_cvm {
+            links = links.secondary(Btn::v_ghost(
                 "blackthorn-copy-command-btn",
                 "Copy Manual Command",
                 |this, cx| this.copy_blackthorn_command(false, cx),
                 cx,
-            ))
-            .render(cx);
-        let setup = UiSurface::group_rows(
-            "blackthorn-bridge-panel",
-            [cli, bridge, links.into_any_element()],
-            cx,
-        );
+            ));
+        }
+        let mut setup_rows = vec![mode_row];
+        if !direct_cvm {
+            setup_rows.push(self.blackthorn_cli_row(
+                panel,
+                &status,
+                !ready || ui.blackthorn_busy(),
+                cx,
+            ));
+            setup_rows.push(self.blackthorn_bridge_row(ui, &status, sess_locked, ready, cx));
+        }
+        setup_rows.push(links.render(cx).into_any_element());
+        let setup = UiSurface::group_rows("blackthorn-bridge-panel", setup_rows, cx);
         UiSurface::col()
             .gap_4()
             .child(setup)
             .child(self.blackthorn_config_panel(ui, sess_locked || ui.provider_key.busy, cx))
-            .child(self.blackthorn_inspector(panel, ready, cx))
+            .child(if direct_cvm {
+                self.blackthorn_cvm_inspector(panel, ready, cx)
+            } else {
+                self.blackthorn_inspector(panel, ready, cx)
+            })
     }
 
     fn blackthorn_cli_row(
@@ -471,9 +535,15 @@ impl WorkspaceWindow {
             return;
         }
         let saved = self.service.door_route_settings();
-        if (ui.blackthorn_loopback_port, ui.blackthorn_via_tor)
-            == (saved.blackthorn_port, saved.blackthorn_tor)
-        {
+        if (
+            ui.blackthorn_connection_mode,
+            ui.blackthorn_loopback_port,
+            ui.blackthorn_via_tor,
+        ) == (
+            saved.blackthorn_connection_mode,
+            saved.blackthorn_port,
+            saved.blackthorn_tor,
+        ) {
             return;
         }
         let st = self.cloud_state_mut(cx);
@@ -484,6 +554,7 @@ impl WorkspaceWindow {
             st.blackthorn_port_draft = saved.blackthorn_port.to_string();
             st.blackthorn_port_error = None;
         }
+        st.blackthorn_connection_mode = saved.blackthorn_connection_mode;
         st.blackthorn_loopback_port = saved.blackthorn_port;
         st.blackthorn_via_tor = saved.blackthorn_tor;
         st.refresh_generation = st.refresh_generation.saturating_add(1);
@@ -491,12 +562,16 @@ impl WorkspaceWindow {
 
     fn save_blackthorn_profile(
         &self,
+        connection_mode: BlackthornConnectionMode,
         port: u16,
         via_tor: bool,
         live: CloudPostureStamp,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Err(err) = self.service.sync_blackthorn_profile(port, via_tor) {
+        if let Err(err) = self
+            .service
+            .sync_blackthorn_profile(connection_mode, port, via_tor)
+        {
             let msg = format!(
                 "Could not save Blackthorn settings. {}",
                 redacted_error(err)
@@ -505,6 +580,7 @@ impl WorkspaceWindow {
             return false;
         }
         self.update_cloud_ui(cx, |st| {
+            st.blackthorn_connection_mode = connection_mode;
             st.blackthorn_loopback_port = port;
             st.blackthorn_via_tor = via_tor;
             st.abort_in_flight_network_ops();
@@ -536,7 +612,13 @@ impl WorkspaceWindow {
                 window.focus(&input.focus_handle(cx), cx);
                 return;
             };
-            if !self.save_blackthorn_profile(port, ui.blackthorn_via_tor, live, cx) {
+            if !self.save_blackthorn_profile(
+                ui.blackthorn_connection_mode,
+                port,
+                ui.blackthorn_via_tor,
+                live,
+                cx,
+            ) {
                 return;
             }
             port
@@ -558,9 +640,11 @@ impl WorkspaceWindow {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let direct_cvm = ui.blackthorn_connection_mode == BlackthornConnectionMode::DirectCvm;
         let mut form = FormPageBuilder::new("blackthorn-config-wrap")
-            .bare_section("blackthorn-config-panel", cx)
-            .selectable(
+            .bare_section("blackthorn-config-panel", cx);
+        if !direct_cvm {
+            form = form.selectable(
                 "blackthorn-saved-port",
                 "Local Bridge Port (1024–65535)",
                 format!("http://127.0.0.1:{}/v1", ui.blackthorn_loopback_port),
@@ -578,57 +662,128 @@ impl WorkspaceWindow {
                 ),
                 cx,
             );
-        if let Some(input) = &ui.blackthorn_port_input {
-            let unchanged = ui.blackthorn_port_draft == ui.blackthorn_loopback_port.to_string();
-            let editor = UiSurface::col()
-                .px_3()
-                .py_2()
-                .child(
-                    Input::new(input)
-                        .id("blackthorn-port-input")
-                        .w_full()
-                        .min_w_0(),
-                )
-                .when_some(ui.blackthorn_port_error.clone(), |el, error| {
-                    el.child(
-                        PostureBanner::new(NoticeTone::ErrorRed, "Check the port")
-                            .body(error)
-                            .render(cx),
+            if let Some(input) = &ui.blackthorn_port_input {
+                let unchanged = ui.blackthorn_port_draft == ui.blackthorn_loopback_port.to_string();
+                let editor = UiSurface::col()
+                    .px_3()
+                    .py_2()
+                    .child(
+                        Input::new(input)
+                            .id("blackthorn-port-input")
+                            .w_full()
+                            .min_w_0(),
                     )
-                })
-                .child(Btn::pair(
-                    Btn::of(
-                        "blackthorn-save-port-btn",
-                        "Save Port",
-                        Btn::Primary,
-                        disabled || unchanged,
-                        cx.listener(|this, _, w, cx| this.finish_blackthorn_port_edit(true, w, cx)),
-                    ),
-                    Btn::of(
-                        "blackthorn-discard-port-btn",
-                        "Discard",
-                        Btn::Ghost,
-                        disabled || unchanged,
-                        cx.listener(|this, _, w, cx| {
-                            this.finish_blackthorn_port_edit(false, w, cx)
-                        }),
-                    ),
-                ));
-            form = form.row(editor);
+                    .when_some(ui.blackthorn_port_error.clone(), |el, error| {
+                        el.child(
+                            PostureBanner::new(NoticeTone::ErrorRed, "Check the port")
+                                .body(error)
+                                .render(cx),
+                        )
+                    })
+                    .child(Btn::pair(
+                        Btn::of(
+                            "blackthorn-save-port-btn",
+                            "Save Port",
+                            Btn::Primary,
+                            disabled || unchanged,
+                            cx.listener(|this, _, w, cx| {
+                                this.finish_blackthorn_port_edit(true, w, cx)
+                            }),
+                        ),
+                        Btn::of(
+                            "blackthorn-discard-port-btn",
+                            "Discard",
+                            Btn::Ghost,
+                            disabled || unchanged,
+                            cx.listener(|this, _, w, cx| {
+                                this.finish_blackthorn_port_edit(false, w, cx)
+                            }),
+                        ),
+                    ));
+                form = form.row(editor);
+            }
         }
         form.view_switch(
-            "Check policy & download CLI over Tor",
-            "Remote policy, Sigstore checks, and CLI downloads route over Tor. Local chat connects \
-             to 127.0.0.1. Local CLI hardware verification is skipped while Tor is on.",
+            Format::pick(
+                direct_cvm,
+                "Route Direct CVM traffic through Tor",
+                "Check policy & download CLI over Tor",
+            ),
+            Format::pick(
+                direct_cvm,
+                "Currently using Tor when enabled: Arcium cannot see your IP address for Direct CVM inference or gateway checks.",
+                "Remote policy, Sigstore checks, and CLI downloads route over Tor. Local chat connects to 127.0.0.1.",
+            ),
             ("blackthorn-tor-switch", ui.blackthorn_via_tor, disabled),
             |this, value, cx| {
                 if let Some((ui, live)) = this.live_cloud_ctx(cx) {
-                    this.save_blackthorn_profile(ui.blackthorn_loopback_port, value, live, cx);
+                    this.save_blackthorn_profile(
+                        ui.blackthorn_connection_mode,
+                        ui.blackthorn_loopback_port,
+                        value,
+                        live,
+                        cx,
+                    );
                 }
             },
             cx,
         )
         .finish(cx)
+    }
+
+    fn blackthorn_cvm_inspector(
+        &self,
+        panel: ProviderPanel<'_>,
+        ready: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let ui = panel.ui;
+        let checking = ui.provider_health_busy == Some(CloudProviderKey::Blackthorn);
+        let cvm = ui.blackthorn_cvm_attestation.as_ref();
+        let summary = if checking {
+            "Checking Arcium’s Direct CVM models and SEV-SNP gateway attestation…".into()
+        } else if let Some(cvm) = cvm {
+            cvm.summary.clone()
+        } else if ready {
+            "Click Check Direct CVM above to verify Arcium’s SEV-SNP gateway attestation nonce and list live CVM models.".into()
+        } else {
+            "Switch to Cloud allowed with Offline Session off to probe Blackthorn Direct CVM."
+                .into()
+        };
+        let mut rows = vec![Row::sub(
+            "Direct CVM Gateway Attestation",
+            summary,
+            div(),
+            cx,
+        )];
+        if let Some(cvm) = cvm {
+            let tee = match &cvm.product {
+                Some(p) if !p.is_empty() => format!("{} · {p}", cvm.platform),
+                _ => cvm.platform.clone(),
+            };
+            rows.push(Row::kv_sub("Gateway TEE", tee, "Nonce matched", cx));
+            rows.push(Row::selectable(
+                "blackthorn-cvm-spki",
+                "Gateway TLS SPKI SHA-256",
+                Format::middle_truncate(&cvm.tls_spki_sha256, 24),
+                true,
+                div(),
+                cx,
+            ));
+            rows.push(Row::selectable(
+                "blackthorn-cvm-models",
+                "Live CVM Models",
+                if cvm.cvm_models.is_empty() {
+                    "None advertised".into()
+                } else {
+                    cvm.cvm_models.join(", ")
+                },
+                true,
+                div(),
+                cx,
+            ));
+        }
+        UiSurface::group_rows("blackthorn-10x-panel", rows, cx)
     }
 
     fn blackthorn_inspector(

@@ -70,14 +70,19 @@ fn mode_first_taxonomy_prevents_false_unions_and_upstream_leakage() {
     assert!(provider_matches_tags(&phala, &[CloudPrivacyTag::Attested, CloudPrivacyTag::Zdr]));
     assert!(!provider_matches_tags(&phala, &[CloudPrivacyTag::E2ee]) && !provider_matches_tags(&phala, &[CloudPrivacyTag::AnonNet]));
 
-    // Arcium Blackthorn: GPU-only CC + 3-party MPC (e2ee+attested), no CPU TEE, never claims Unlinkable/AnonNet.
+    // Arcium Blackthorn defaults to Direct CVM API (Intel TDX + Blackwell B300 -> Attested + ZDR).
     let bt = modes_of("blackthorn");
-    assert!(provider_matches_tags(&bt, &[CloudPrivacyTag::E2ee, CloudPrivacyTag::Attested]));
+    assert!(provider_matches_tags(&bt, &[CloudPrivacyTag::Attested, CloudPrivacyTag::Zdr]));
     assert!(!provider_matches_tags(&bt, &[CloudPrivacyTag::Standard]));
     assert!(!provider_matches_tags(&bt, &[CloudPrivacyTag::Unlinkable]));
 
-    // Boundless (Tor off), OpenRouter (ZDR off), Prime, DeepInfra, AkashML, Malibu, Gray are Standard.
-    for id in ["boundless", "openrouter", "prime_inference", "deepinfra", "akashml", "malibu", "gray"] {
+    // Boundless enforces ZDR by default (zero-data-retention).
+    let bl = modes_of("boundless");
+    assert!(provider_matches_tags(&bl, &[CloudPrivacyTag::Zdr]));
+    assert!(!provider_matches_tags(&bl, &[CloudPrivacyTag::Standard]));
+
+    // OpenRouter (ZDR off), Prime, DeepInfra, AkashML, Malibu, Gray are Standard.
+    for id in ["openrouter", "prime_inference", "deepinfra", "akashml", "malibu", "gray"] {
         let m = modes_of(id);
         assert!(provider_matches_tags(&m, &[CloudPrivacyTag::Standard]), "{id} should match Standard");
         assert!(!provider_matches_tags(&m, &[CloudPrivacyTag::Zdr]), "{id} must not claim ZDR by default");
@@ -94,7 +99,7 @@ fn mode_first_taxonomy_prevents_false_unions_and_upstream_leakage() {
     ctx.venice_all_tiers = true;
     let live = reg.evaluate_taxonomy(&ctx);
     let live_of = |id: &str| live.providers.iter().find(|p| p.provider_id == id).unwrap().modes.clone();
-    assert!(provider_matches_tags(&live_of("boundless"), &[CloudPrivacyTag::AnonNet]));
+    assert!(provider_matches_tags(&live_of("boundless"), &[CloudPrivacyTag::AnonNet, CloudPrivacyTag::Zdr]));
     assert!(!provider_matches_tags(&live_of("boundless"), &[CloudPrivacyTag::Standard]));
     assert!(provider_matches_tags(&live_of("near"), &[CloudPrivacyTag::E2ee, CloudPrivacyTag::Attested, CloudPrivacyTag::Zdr, CloudPrivacyTag::AnonNet]));
     assert!(provider_matches_tags(&live_of("openrouter"), &[CloudPrivacyTag::Zdr]));

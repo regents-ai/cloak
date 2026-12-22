@@ -217,18 +217,10 @@ impl DoorRoute {
                 "Pearl prepaid USD key", "Billed to your Pearl prepaid USD credit balance (hard 402 when exhausted; Cloak local spend cap).",
             ),
             Self::Blackthorn => (
-                "blackthorn",
-                "Arcium Blackthorn",
-                "Blackthorn",
-                "Arcium Blackthorn · GPU-Only MPC & CC",
-                "Arcium Blackthorn",
-                "bt-api.arcium.com",
-                false,
+                "blackthorn", "Arcium Blackthorn", "Blackthorn",
+                "Arcium Blackthorn · Direct CVM & GPU-CC", "Arcium Blackthorn", "bt-api.arcium.com", false,
                 "Blackthorn API key",
-                concat!(
-                    "Billed to your Arcium Blackthorn portal credits via local sealing bridge ",
-                    "(127.0.0.1:8000 -> bt-api.arcium.com; hard HTTP 402 when exhausted)."
-                ),
+                "Billed to Arcium Blackthorn credits via Direct CVM API or local sealing bridge (hard HTTP 402).",
             ),
             Self::Gray => (
                 "gray",

@@ -20,10 +20,11 @@ use crate::storage::{create_new_owner_only_file, make_owner_only_dir, reject_sym
 use crate::taskmarket_tempo::TorSocksResolver;
 
 use super::{
-    BLACKTHORN_HOST, BLACKTHORN_POLICY_URL, BLACKTHORN_TRANSPARENCY_RAW_BASE,
-    BlackthornAttestationBundle, BlackthornCliVerifyReport, BlackthornError, BlackthornVerifyCheck,
-    blackthorn_bridge_base_url, compute_policy_sha256, enforce_blackthorn_network_allowed,
-    parse_blackthorn_cli_verify_report, validate_blackthorn_bridge_url, validate_blackthorn_port,
+    BLACKTHORN_DIRECT_CVM_BASE_URL, BLACKTHORN_GATEWAY_ATTESTATION_URL, BLACKTHORN_HOST,
+    BLACKTHORN_POLICY_URL, BLACKTHORN_TRANSPARENCY_RAW_BASE, BlackthornAttestationBundle,
+    BlackthornCliVerifyReport, BlackthornError, BlackthornVerifyCheck, blackthorn_bridge_base_url,
+    compute_policy_sha256, enforce_blackthorn_network_allowed, parse_blackthorn_cli_verify_report,
+    validate_blackthorn_bridge_url, validate_blackthorn_direct_cvm_url, validate_blackthorn_port,
     verify_blackthorn_cli_sigstore_bundle, verify_policy_against_transparency,
 };
 
@@ -40,6 +41,20 @@ pub struct BlackthornCliInfo {
     pub version: Option<String>,
     pub supports_full_attestation: bool,
     pub platform_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlackthornGatewayAttestationSummary {
+    pub platform: String,
+    pub product: Option<String>,
+    pub tls_spki_sha256: String,
+    pub signer_ed25519_pubkey: String,
+    pub nonce_matched: bool,
+    pub cvm_models: Vec<String>,
+    pub checked_at: String,
+    pub via_tor: bool,
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +147,82 @@ pub async fn fetch_and_verify_blackthorn_attestation(
         return Err(BlackthornError::VerificationFailed(detail.into()));
     }
     Ok(bundle)
+}
+
+/// Probes Blackthorn Direct CVM API (`https://bt-api.arcium.com/v1`) for live CVM models and
+/// verifies fresh-nonce gateway attestation (`/v1/gateway/attestation`).
+pub async fn probe_blackthorn_direct_cvm(
+    profile: SecurityProfile,
+    offline_session_enforced: bool,
+    via_tor: bool,
+    tor_socks_proxy: Option<&str>,
+) -> Result<BlackthornGatewayAttestationSummary, BlackthornError> {
+    enforce_blackthorn_network_allowed(profile, offline_session_enforced)?;
+    let (_tor, client) = build_blackthorn_client(
+        tor_socks_proxy,
+        via_tor,
+        ATTESTATION_TIMEOUT,
+        "Regents-Cloak/blackthorn-cvm-verifier",
+        "Tor is enabled for Blackthorn Direct CVM, but Tor is not running.",
+    )?;
+    let mut nonce_bytes = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut nonce_bytes)
+        .map_err(|_| BlackthornError::VerificationFailed("Could not generate attestation nonce.".into()))?;
+    let nonce_hex = hex::encode(nonce_bytes);
+    let att_url = format!("{BLACKTHORN_GATEWAY_ATTESTATION_URL}?nonce={nonce_hex}");
+    validate_blackthorn_direct_cvm_url(&att_url)?;
+    let att_json: Value = serde_json::from_slice(&fetch_bytes(&client, &att_url, MAX_ATTESTATION_BODY_BYTES).await?)
+        .map_err(|_| BlackthornError::VerificationFailed("Gateway attestation response was not valid JSON.".into()))?;
+    let echoed = att_json.get("nonce").and_then(Value::as_str).unwrap_or_default();
+    let nonce_matched = echoed.eq_ignore_ascii_case(&nonce_hex);
+    if !nonce_matched {
+        return Err(BlackthornError::VerificationFailed(
+            "Arcium Blackthorn gateway attestation nonce did not match our challenge.".into(),
+        ));
+    }
+    let platform = att_json.get("platform").and_then(Value::as_str).unwrap_or("unknown").to_string();
+    let product = att_json.pointer("/tee/product").and_then(Value::as_str).map(str::to_string);
+    let tls_spki_sha256 = att_json.get("tls_spki_sha256").and_then(Value::as_str).unwrap_or_default().to_string();
+    let signer_ed25519_pubkey =
+        att_json.get("signer_ed25519_pubkey").and_then(Value::as_str).unwrap_or_default().to_string();
+    if tls_spki_sha256.is_empty() || signer_ed25519_pubkey.is_empty() {
+        return Err(BlackthornError::VerificationFailed(
+            "Arcium Blackthorn gateway attestation omitted TLS SPKI hash or signer key.".into(),
+        ));
+    }
+    let models_url = format!("{BLACKTHORN_DIRECT_CVM_BASE_URL}/models");
+    validate_blackthorn_direct_cvm_url(&models_url)?;
+    let models_bytes = fetch_bytes(&client, &models_url, MAX_ATTESTATION_BODY_BYTES).await?;
+    let cvm_models: Vec<String> = serde_json::from_slice::<Value>(&models_bytes)
+        .ok()
+        .and_then(|v| v.get("data").and_then(Value::as_array).cloned())
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            m.get("modes")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some("cvm")))
+        })
+        .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let prod_label = product.as_deref().unwrap_or("CVM");
+    let summary = format!(
+        "Direct CVM ready ({platform} {prod_label}, nonce verified, {} CVM model{}).",
+        cvm_models.len(),
+        if cvm_models.len() == 1 { "" } else { "s" }
+    );
+    Ok(BlackthornGatewayAttestationSummary {
+        platform,
+        product,
+        tls_spki_sha256,
+        signer_ed25519_pubkey,
+        nonce_matched,
+        cvm_models,
+        checked_at: Utc::now().to_rfc3339(),
+        via_tor,
+        summary,
+    })
 }
 
 /// Probes the local `blackthorn serve` loopback bridge (`http://127.0.0.1:<port>/v1/models`).

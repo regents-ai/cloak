@@ -267,6 +267,8 @@ pub struct RuntimePrivacyContext {
     pub surplus_require_zdr: bool, pub venice_all_tiers: bool, pub openrouter_require_zdr: bool, pub engy_require_zdr: bool, pub prime_show_gateway: bool, pub chutes_e2ee_enabled: bool,
     pub gray_tor: bool,
     pub gray_trusted_hosts: bool,
+    pub blackthorn_direct_cvm: bool,
+    pub blackthorn_tor: bool,
 }
 impl Default for RuntimePrivacyContext {
     fn default() -> Self {
@@ -284,6 +286,8 @@ impl Default for RuntimePrivacyContext {
             chutes_e2ee_enabled: false,
             gray_tor: false,
             gray_trusted_hosts: true,
+            blackthorn_direct_cvm: true,
+            blackthorn_tor: false,
         }
     }
 }
@@ -375,6 +379,8 @@ impl ProviderRegistry {
                     Some("notEngyRequireZdr") => !ctx.engy_require_zdr, Some("openrouterRequireZdr") => ctx.openrouter_require_zdr,
                     Some("notOpenrouterRequireZdr") => !ctx.openrouter_require_zdr, Some("primeShowGateway") => ctx.prime_show_gateway,
                     Some("grayTrustedHosts") => ctx.gray_trusted_hosts, Some("notGrayTrustedHosts") => !ctx.gray_trusted_hosts,
+                    Some("blackthornDirectCvm") => ctx.blackthorn_direct_cvm,
+                    Some("notBlackthornDirectCvm") => !ctx.blackthorn_direct_cvm,
                     _ => m.runnable_by_default,
                 };
                 if spec.provider_id == "chutes" && m.id == "https" && ctx.chutes_e2ee_enabled { runnable = false; }
@@ -383,6 +389,7 @@ impl ProviderRegistry {
                     "tokenTor" => ctx.token_tor && ctx.tor_running, "nearTor" => ctx.near_tor && ctx.tor_running,
                     "orbioTor" => ctx.orbio_tor && ctx.tor_running, "primeTor" => ctx.prime_tor && ctx.tor_running,
                     "grayTor" => ctx.gray_tor && ctx.tor_running,
+                    "blackthornTor" => ctx.blackthorn_tor && ctx.tor_running,
                     _ => false,
                 };
                 let enforced: Vec<CloudPrivacyTag> = if runnable {

@@ -133,7 +133,10 @@ fn hooks_for_route(route: DoorRoute, s: &CloudRouteSettings, for_inference: bool
         DoorRoute::Chutes => Box::new(ChutesStandardHttpsHooks),
         DoorRoute::OrbioGateway => Box::new(OrbioGatewayHooks),
         DoorRoute::Pearl => Box::new(PearlHooks { residency: s.pearl_residency, custom_base_url: s.pearl_custom_base_url.clone() }),
-        DoorRoute::Blackthorn => Box::new(BlackthornHooks { bridge_port: s.blackthorn_port }),
+        DoorRoute::Blackthorn => Box::new(BlackthornHooks {
+            bridge_port: s.blackthorn_port,
+            connection_mode: s.blackthorn_connection_mode,
+        }),
         DoorRoute::Gray => Box::new(GrayHooks {
             routing_mode: s.gray_routing_mode, trusted_hosts: s.gray_trusted_hosts,
             exclude_relay_changes: s.gray_exclude_relay_changes, pin_ref: s.gray_pin_ref.clone(),
