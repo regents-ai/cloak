@@ -93,7 +93,10 @@ final class SealSession {
     var statusMessage: String?
     var errorMessage: String?
     var workerPhase: SealWorkerPhase = .idle
+    var torBootstrapping = false
+    private(set) var dedicatedTorSocket: String?
     var isBusy: Bool { workerPhase != .idle }
+    @ObservationIgnored private let torLauncher = SingleFlightTorLauncher()
     @ObservationIgnored private var teardownEpoch: UInt64 = 0
 
     var workDirectory: URL {
@@ -114,14 +117,19 @@ final class SealSession {
         return all.filter { $0.counterpartSpec(in: all) != nil }
     }
 
+    var activeTorSocket: String? {
+        if let sock = Launch.supervisor.torSocket, !sock.isEmpty { return sock }
+        if let sock = dedicatedTorSocket, torLauncher.isRunning { return sock }
+        return nil
+    }
+
     var networkPosture: SealNetworkPosture {
         let settings = AppSettings.standard
-        let torSocket = Launch.supervisor.phase == .running ? Launch.supervisor.torSocket : nil
         return SealNetworkPosture.evaluate(
             isLocalOnly: settings.effectiveSecurityProfile == .localOnly,
             offlineEnforced: settings.offlineSessionEnforced,
-            torEnabled: settings.tokenTor,
-            torProxy: torSocket
+            torEnabled: true,
+            torProxy: activeTorSocket
         )
     }
 
@@ -215,8 +223,20 @@ final class SealSession {
         }
     }
 
+    private func stopTor() {
+        torLauncher.stop()
+        dedicatedTorSocket = nil
+        torBootstrapping = false
+    }
+
+    func stopTemporaryPackTorIfIdle() {
+        guard workerPhase == .idle, !Launch.supervisor.runtimePacks.state(for: .seal).isBusy else { return }
+        stopTor()
+    }
+
     func teardownVolatileState() {
         teardownEpoch &+= 1
+        stopTor()
         if workerPhase != .idle {
             workerPhase = .cancelling
             Task.detached(priority: .userInitiated) {
@@ -247,6 +267,26 @@ final class SealSession {
         errorMessage = nil
     }
 
+    private func ensureDedicatedTorSocket() async throws -> String {
+        if let sock = activeTorSocket { return sock }
+        let epoch = teardownEpoch
+        let tor = try await torLauncher.ensureRunning(
+            dataDirectory: Launch.layout.support.appending(path: "SEAL Wallet/tor"),
+            onStart: { [weak self] in self?.torBootstrapping = true },
+            stillValid: { [weak self] in
+                guard let self else { return false }
+                let s = AppSettings.standard
+                return s.effectiveSecurityProfile != .localOnly
+                    && !s.offlineSessionEnforced
+                    && self.teardownEpoch == epoch
+            },
+            onConnected: { [weak self] in self?.torBootstrapping = false },
+            onError: { [weak self] _ in self?.torBootstrapping = false }
+        )
+        dedicatedTorSocket = tor.socketPath
+        return tor.socketPath
+    }
+
     func enableTorAndStart() {
         let settings = AppSettings.standard
         guard settings.effectiveSecurityProfile != .localOnly,
@@ -255,10 +295,27 @@ final class SealSession {
             errorMessage = "Turn off Local Only or Strict Offline Session in Settings before starting Tor."
             return
         }
-        settings.tokenTor = true
-        _ = Launch.supervisor.send(.start)
+        if activeTorSocket != nil {
+            errorMessage = nil
+            statusMessage = "Isolated Tor is already connected."
+            return
+        }
         errorMessage = nil
-        statusMessage = "Starting Cloak's private Tor connection…"
+        statusMessage = "Starting Cloak's isolated SEAL Tor connection…"
+        let epoch = teardownEpoch
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.ensureDedicatedTorSocket()
+                guard self.teardownEpoch == epoch else { return }
+                self.statusMessage = "Isolated Tor connected for SEAL."
+            } catch is CancellationError {
+                self.torBootstrapping = false
+            } catch {
+                guard self.teardownEpoch == epoch else { return }
+                self.errorMessage = error.localizedDescription
+            }
+        }
     }
 
     func runtimePackTransport(allowTorAutoStart: Bool = true) async throws -> PackDownloadTransport {
@@ -266,31 +323,11 @@ final class SealSession {
         guard settings.effectiveSecurityProfile != .localOnly, !settings.offlineSessionEnforced else {
             return .offline
         }
-        let sup = Launch.supervisor
-        if let sock = sup.torSocket, !sock.isEmpty { return .torUnixSocket(path: sock) }
+        if let sock = activeTorSocket { return .torUnixSocket(path: sock) }
         guard allowTorAutoStart else {
-            return .torRequiredUnavailable("Turn on Tor above to download the SEAL runtime pack.")
+            return .torRequiredUnavailable("Downloads over Tor so GitHub and your ISP don’t log Private Money opt-in.")
         }
-        settings.tokenTor = true
-        if sup.phase == .paused || sup.phase == .ready { sup.send(.start) }
-        let stream = Observations {
-            (
-                sup.torSocket,
-                sup.phase,
-                AppSettings.standard.effectiveSecurityProfile,
-                AppSettings.standard.offlineSessionEnforced
-            )
-        }
-        for await _ in stream {
-            try Task.checkCancellation()
-            if AppSettings.standard.effectiveSecurityProfile == .localOnly || AppSettings.standard.offlineSessionEnforced {
-                return .offline
-            }
-            if let sock = sup.torSocket, !sock.isEmpty { return .torUnixSocket(path: sock) }
-            if sup.phase == .paused || sup.phase == .ready || sup.phase.state == .needsAttention { break }
-        }
-        if let sock = sup.torSocket, !sock.isEmpty { return .torUnixSocket(path: sock) }
-        return .torRequiredUnavailable("Cloak Tor did not connect; SEAL never downloads over clearnet.")
+        return .torUnixSocket(path: try await ensureDedicatedTorSocket())
     }
 
     func installRuntimePack() async {

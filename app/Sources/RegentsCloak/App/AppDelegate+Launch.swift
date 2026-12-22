@@ -115,6 +115,7 @@ extension AppDelegate {
             case .privacyPoolsV2: ShieldedWallet.ifInitialized?.stopTemporaryPackTorIfHidden()
             case .zcash: ZcashWallet.ifInitialized?.stopTemporaryPackTorIfIdle()
             case .aztec: AztecWallet.ifInitialized?.stopTemporaryPackTorIfIdle()
+            case .seal: SealSession.ifInitialized?.stopTemporaryPackTorIfIdle()
             default: break
             }
         }
@@ -125,7 +126,7 @@ extension AppDelegate {
             case .privacyPoolsV2: return ShieldedWallet.currentTransportDecision == .torRequired
             case .zcash: return ZcashWallet.currentTransportDecision == .torRequired
             case .aztec: return AztecWallet.currentTransportDecision == .torRequired
-            case .seal: return true
+            case .seal: return SealSession.ifInitialized?.activeTorSocket == nil
             default: return AppSettings.standard.effectiveSecurityProfile == .anonCloud
             }
         }
