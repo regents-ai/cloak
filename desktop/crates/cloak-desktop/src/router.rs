@@ -285,6 +285,22 @@ impl RouterGlobal {
         })
     }
 
+    fn set_current_destination(
+        window_id: &str,
+        dest: CloakDestination,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        Self::ensure_window_bound(window_id, window, cx);
+        cx.update_global::<Self, _>(|g, _| {
+            let entry = g.windows.entry(window_id.to_owned()).or_default();
+            if let Some(sphere) = destination_sphere(&dest) {
+                entry.history.recent_by_sphere.insert(sphere, dest.clone());
+            }
+            entry.history.current = Some(dest);
+        });
+    }
+
     fn record_sphere_visit(
         window_id: &str,
         sphere: CloakSphere,
@@ -388,7 +404,26 @@ impl WorkspaceWindow {
         self.prune_deleted_chat_visits(&live, cx)
     }
 
+    pub(crate) fn sync_current_nav_destination(
+        &mut self,
+        dest: CloakDestination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        RouterGlobal::set_current_destination(&self.window_id, dest, window, cx);
+    }
+
+    pub(crate) fn navigate_destination_no_history(
+        &mut self,
+        dest: CloakDestination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.navigate_destination_inner(dest, false, window, cx)
+    }
+
     pub fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.return_link = None;
         self.navigate_history(false, window, cx)
     }
 

@@ -4,6 +4,7 @@
 //! Byte-compatible with `@antseed/node/worker-e2e` and zero-Swift cross-platform.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Read as _;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -31,6 +32,10 @@ pub const COLONY_ROUTE_PATH: &str = "/v1/chat/completions";
 pub const COLONY_MAX_RECIPIENTS: usize = 3;
 pub const COLONY_MAX_BUFFERED_ANSWER_BYTES: usize = 15 * 1024 * 1024;
 pub const COLONY_MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+pub const COLONY_MAX_JOIN_TEXT_BYTES: usize = 64 * 1024;
+pub const COLONY_MAX_JOIN_ARCHIVE_BYTES: usize = 256 * 1024;
+const COLONY_MAX_JOIN_ZIP_ENTRIES: usize = 64;
+const COLONY_MAX_STATIC_SHELL_VARS: usize = 64;
 const GCM_TAG_BYTES: usize = 16;
 const WORKER_KEYS_ENTROPY: &[u8] = b"cloak-antseed-colony-worker-v1";
 const MAX_LEDGER_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -739,6 +744,140 @@ pub struct ColonyJoinImport {
     pub free_per_hour: Option<u32>,
 }
 
+fn is_shell_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    name.len() <= 64
+        && (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn contains_unsafe_shell_syntax(val: &str) -> bool {
+    val.contains("$(") || val.contains('`') || val.contains(';') || val.contains('|')
+}
+
+/// Parses a static literal shell assignment (`POOL='wss://...'`, `export RPC="https://..."`,
+/// `CHANNELS=0x...`). Never reads host environment variables and rejects dynamic substitutions.
+fn parse_static_shell_assignment(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    let rest = trimmed
+        .strip_prefix("export")
+        .filter(|r| r.starts_with(char::is_whitespace))
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
+    let (lhs, rhs_raw) = rest.split_once('=')?;
+    if !is_shell_ident(lhs) {
+        return None;
+    }
+    let rhs = rhs_raw.trim_start();
+    let val = if let Some(after) = rhs.strip_prefix('\'') {
+        let end = after.find('\'')?;
+        let trailing = after[end + 1..].trim_start();
+        if !trailing.is_empty() && !trailing.starts_with('#') {
+            return None;
+        }
+        after[..end].to_owned()
+    } else if let Some(after) = rhs.strip_prefix('"') {
+        let end = after.find('"')?;
+        let trailing = after[end + 1..].trim_start();
+        if !trailing.is_empty() && !trailing.starts_with('#') {
+            return None;
+        }
+        let inner = &after[..end];
+        if inner.contains('\\') {
+            return None;
+        }
+        inner.to_owned()
+    } else {
+        let bare = rhs.split_whitespace().next().unwrap_or("");
+        if bare.contains(|c: char| matches!(c, '\'' | '"' | '\\' | '(' | ')' | '&' | '<' | '>')) {
+            return None;
+        }
+        bare.to_owned()
+    };
+    if val.len() > 4096
+        || val.contains('$')
+        || val.contains('`')
+        || val.contains(';')
+        || val.contains('|')
+        || val.contains('\r')
+        || val.contains('\n')
+        || val.contains('\0')
+    {
+        return None;
+    }
+    Some((lhs.to_owned(), val))
+}
+
+/// Substitutes `$VAR` / `${VAR}` purely from the file's static assignment table.
+/// Leaves unsafe syntax untouched so the caller's rejection check still catches it.
+fn expand_static_shell_vars(raw: &str, vars: &HashMap<String, String>) -> String {
+    if vars.is_empty() || !raw.contains('$') || contains_unsafe_shell_syntax(raw) {
+        return raw.to_owned();
+    }
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                if let Some(rel_end) = raw[i + 2..].find('}') {
+                    let name = &raw[i + 2..i + 2 + rel_end];
+                    if is_shell_ident(name)
+                        && let Some(val) = vars.get(name)
+                    {
+                        out.push_str(val);
+                        i = i + 2 + rel_end + 1;
+                        continue;
+                    }
+                }
+            } else if i + 1 < bytes.len()
+                && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+            {
+                let mut end = i + 2;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                {
+                    end += 1;
+                }
+                let name = &raw[i + 1..end];
+                if let Some(val) = vars.get(name) {
+                    out.push_str(val);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn normalize_shell_tokens(raw_tokens: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(raw_tokens.len());
+    for tok in raw_tokens {
+        if tok.contains("$(") {
+            out.push(tok);
+            continue;
+        }
+        let mut s = tok.as_str();
+        if let Some((lhs, rhs)) = s.split_once("=(")
+            && is_shell_ident(lhs)
+        {
+            s = rhs;
+        }
+        s = s.trim_start_matches('(').trim_end_matches(')');
+        if !s.is_empty() {
+            out.push(s.to_owned());
+        }
+    }
+    out
+}
+
 fn tokenize_shell_line(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -775,18 +914,217 @@ fn tokenize_shell_line(line: &str) -> Vec<String> {
     if !cur.is_empty() {
         out.push(cur);
     }
-    out
+    normalize_shell_tokens(out)
+}
+
+fn read_le_u16(b: &[u8], off: usize) -> Option<u16> {
+    let s = b.get(off..off + 2)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_le_u32(b: &[u8], off: usize) -> Option<u32> {
+    let s = b.get(off..off + 4)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn is_safe_zip_entry_path(name: &str) -> bool {
+    if name.is_empty() || name.contains('\0') || name.starts_with('/') || name.starts_with('\\') {
+        return false;
+    }
+    if name.contains(':') {
+        return false;
+    }
+    !name.split(['/', '\\']).any(|seg| seg == "..")
+}
+
+/// Pure-Rust bounded extractor for Antseed Colony Join `.zip` archives.
+/// Reads only the single `.command` (or fallback `.sh`/`.txt`) entry in memory with strict size,
+/// CRC-32, traversal, encryption, and symlink guards; never writes to disk or runs shell code.
+pub fn extract_join_command_from_zip(raw: &[u8]) -> Result<String, String> {
+    if raw.len() < 22 {
+        return Err("Join zip archive is truncated.".into());
+    }
+    if raw.len() > COLONY_MAX_JOIN_ARCHIVE_BYTES {
+        return Err("Join zip archive exceeds the 256 KiB limit.".into());
+    }
+    let search_start = raw.len().saturating_sub(22 + 65_535);
+    let eocd_off = (search_start..=raw.len() - 22)
+        .rev()
+        .find(|&i| read_le_u32(raw, i) == Some(0x0605_4b50))
+        .ok_or_else(|| "File is not a valid ZIP archive.".to_owned())?;
+
+    let entry_count = usize::from(read_le_u16(raw, eocd_off + 10).unwrap_or(0));
+    let cd_size = read_le_u32(raw, eocd_off + 12).unwrap_or(0) as usize;
+    let cd_offset = read_le_u32(raw, eocd_off + 16).unwrap_or(0) as usize;
+    if entry_count == 0 || entry_count > COLONY_MAX_JOIN_ZIP_ENTRIES {
+        return Err("Join zip archive has an unsupported number of entries.".into());
+    }
+    if cd_offset
+        .checked_add(cd_size)
+        .is_none_or(|end| end > eocd_off)
+    {
+        return Err("Join zip archive central directory is malformed.".into());
+    }
+
+    struct ZipCandidate {
+        priority: u8,
+        method: u16,
+        crc32: u32,
+        comp_size: usize,
+        uncomp_size: usize,
+        local_off: usize,
+    }
+
+    let mut chosen: Option<ZipCandidate> = None;
+    let mut command_count = 0usize;
+    let mut pos = cd_offset;
+    for _ in 0..entry_count {
+        if read_le_u32(raw, pos) != Some(0x0201_4b50) {
+            return Err("Join zip archive central directory entry is malformed.".into());
+        }
+        let ver_made = read_le_u16(raw, pos + 4).unwrap_or(0);
+        let flags = read_le_u16(raw, pos + 8).unwrap_or(0);
+        let method = read_le_u16(raw, pos + 10).unwrap_or(0);
+        let crc32 = read_le_u32(raw, pos + 16).unwrap_or(0);
+        let comp_size = read_le_u32(raw, pos + 20).unwrap_or(0) as usize;
+        let uncomp_size = read_le_u32(raw, pos + 24).unwrap_or(0) as usize;
+        let name_len = usize::from(read_le_u16(raw, pos + 28).unwrap_or(0));
+        let extra_len = usize::from(read_le_u16(raw, pos + 30).unwrap_or(0));
+        let comment_len = usize::from(read_le_u16(raw, pos + 32).unwrap_or(0));
+        let ext_attrs = read_le_u32(raw, pos + 38).unwrap_or(0);
+        let local_off = read_le_u32(raw, pos + 42).unwrap_or(0) as usize;
+        let name_start = pos + 46;
+        let next_pos = name_start
+            .checked_add(name_len)
+            .and_then(|v| v.checked_add(extra_len))
+            .and_then(|v| v.checked_add(comment_len))
+            .filter(|&end| end <= cd_offset + cd_size)
+            .ok_or_else(|| "Join zip archive entry bounds are invalid.".to_owned())?;
+        let name = std::str::from_utf8(&raw[name_start..name_start + name_len])
+            .map_err(|_| "Join zip archive contains non-UTF-8 entry names.".to_owned())?;
+        pos = next_pos;
+
+        if !is_safe_zip_entry_path(name) {
+            return Err("Rejected unsafe path entry inside Join zip archive.".into());
+        }
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if name.ends_with('/') || name.starts_with("__MACOSX/") || base.starts_with("._") {
+            continue;
+        }
+        let unix_mode = (ext_attrs >> 16) & 0o170_000;
+        if (ver_made >> 8) == 3 && unix_mode == 0o120_000 {
+            return Err("Rejected symlink entry inside Join zip archive.".into());
+        }
+        let low = base.to_ascii_lowercase();
+        let priority = if low.ends_with(".command") {
+            command_count += 1;
+            if command_count > 1 {
+                return Err("Join zip archive contains multiple .command files.".into());
+            }
+            1
+        } else if low.ends_with(".sh") || low.ends_with(".txt") {
+            2
+        } else {
+            continue;
+        };
+        if (flags & 0x0001) != 0 {
+            return Err("Encrypted Join zip archives are not supported.".into());
+        }
+        if method != 0 && method != 8 {
+            return Err(format!("Unsupported ZIP compression method ({method})."));
+        }
+        if comp_size > COLONY_MAX_JOIN_ARCHIVE_BYTES || uncomp_size > COLONY_MAX_JOIN_TEXT_BYTES {
+            return Err("Join script inside zip exceeds the 64 KiB safety limit.".into());
+        }
+        if chosen.as_ref().is_none_or(|c| priority < c.priority) {
+            chosen = Some(ZipCandidate {
+                priority,
+                method,
+                crc32,
+                comp_size,
+                uncomp_size,
+                local_off,
+            });
+        }
+    }
+
+    let cand =
+        chosen.ok_or_else(|| "No .command Join file found inside that .zip archive.".to_owned())?;
+    if read_le_u32(raw, cand.local_off) != Some(0x0403_4b50) {
+        return Err("Join zip local file header is malformed.".into());
+    }
+    let l_name_len = usize::from(read_le_u16(raw, cand.local_off + 26).unwrap_or(0));
+    let l_extra_len = usize::from(read_le_u16(raw, cand.local_off + 28).unwrap_or(0));
+    let data_start = cand
+        .local_off
+        .checked_add(30)
+        .and_then(|v| v.checked_add(l_name_len))
+        .and_then(|v| v.checked_add(l_extra_len))
+        .ok_or_else(|| "Join zip local entry header overflows bounds.".to_owned())?;
+    let data_end = data_start
+        .checked_add(cand.comp_size)
+        .filter(|&end| end <= raw.len())
+        .ok_or_else(|| "Join zip entry payload exceeds archive bounds.".to_owned())?;
+    let payload = &raw[data_start..data_end];
+
+    let out = if cand.method == 0 {
+        payload.to_vec()
+    } else {
+        let mut buf = Vec::with_capacity(cand.uncomp_size.min(COLONY_MAX_JOIN_TEXT_BYTES));
+        let mut dec = flate2::read::DeflateDecoder::new(payload)
+            .take((COLONY_MAX_JOIN_TEXT_BYTES + 1) as u64);
+        dec.read_to_end(&mut buf)
+            .map_err(|_| "Could not decompress Join script from zip archive.".to_owned())?;
+        buf
+    };
+    if out.len() > COLONY_MAX_JOIN_TEXT_BYTES || out.len() != cand.uncomp_size {
+        return Err("Join script size inside zip did not match its header.".into());
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(&out);
+    if crc.sum() != cand.crc32 {
+        return Err("Join script inside zip failed CRC-32 integrity verification.".into());
+    }
+    String::from_utf8(out).map_err(|_| "Join script inside zip is not valid UTF-8 text.".into())
+}
+
+/// Parses raw bytes from a Colony Join `.command`/`.sh`/`.txt` file or a `.zip` containing one.
+pub fn parse_join_bytes(raw: &[u8]) -> Result<ColonyJoinImport, String> {
+    if raw.is_empty() {
+        return Err("The Join file is empty.".into());
+    }
+    if raw.len() > COLONY_MAX_JOIN_ARCHIVE_BYTES {
+        return Err("Join file exceeds the 256 KiB safety limit.".into());
+    }
+    if raw.starts_with(b"PK\x03\x04") || raw.starts_with(b"PK\x05\x06") {
+        let text = extract_join_command_from_zip(raw)?;
+        return parse_join_command(&text);
+    }
+    if raw.len() > COLONY_MAX_JOIN_TEXT_BYTES {
+        return Err("Join text file exceeds the 64 KiB safety limit.".into());
+    }
+    let text = std::str::from_utf8(raw).map_err(|_| {
+        "Join file must be UTF-8 text (.command/.sh/.txt) or a .zip archive.".to_owned()
+    })?;
+    parse_join_command(text)
 }
 
 /// Pure-data parser for Antseed `.command` join files or pasted CLI flags.
-/// Never executes shell code and rejects command substitution syntax.
+/// Resolves static literal variable assignments (`POOL='...'`) purely as data; never executes
+/// shell code, never reads host environment variables, and rejects command substitution syntax.
 pub fn parse_join_command(raw_text: &str) -> Result<ColonyJoinImport, String> {
     let joined = raw_text.replace("\\\r\n", " ").replace("\\\n", " ");
+    let mut static_vars: HashMap<String, String> = HashMap::new();
     let mut tokens = Vec::new();
     for raw_line in joined.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
+        }
+        if static_vars.len() < COLONY_MAX_STATIC_SHELL_VARS
+            && let Some((k, v)) = parse_static_shell_assignment(line)
+        {
+            static_vars.insert(k, v);
         }
         tokens.extend(tokenize_shell_line(line));
     }
@@ -802,15 +1140,15 @@ pub fn parse_join_command(raw_text: &str) -> Result<ColonyJoinImport, String> {
             None => (tok.as_str(), None),
         };
         let take_val = |idx: &mut usize| -> Option<String> {
-            if let Some(v) = inline_val.clone() {
-                return Some(v);
-            }
-            if *idx + 1 < tokens.len() {
+            let raw = if let Some(v) = inline_val.clone() {
+                Some(v)
+            } else if *idx + 1 < tokens.len() {
                 *idx += 1;
                 Some(tokens[*idx].clone())
             } else {
                 None
-            }
+            };
+            raw.map(|v| expand_static_shell_vars(&v, &static_vars))
         };
         match flag {
             "--pool" => {
@@ -879,16 +1217,51 @@ pub fn parse_join_command(raw_text: &str) -> Result<ColonyJoinImport, String> {
                 res.free_per_hour = Some(0);
             }
             _ => {
+                let expanded = expand_static_shell_vars(tok, &static_vars);
                 if res.pool.is_none()
-                    && (tok.starts_with("wss://")
-                        || tok.starts_with("ws://127.0.0.1")
-                        || tok.starts_with("ws://localhost"))
+                    && (expanded.starts_with("wss://")
+                        || expanded.starts_with("ws://127.0.0.1")
+                        || expanded.starts_with("ws://localhost"))
                 {
-                    res.pool = Some(tok.clone());
+                    res.pool = Some(expanded);
                 }
             }
         }
         idx += 1;
+    }
+
+    if res.pool.as_deref().is_none_or(|s| s.trim().is_empty())
+        && let Some(v) = static_vars.get("POOL")
+        && !v.trim().is_empty()
+    {
+        res.pool = Some(v.clone());
+    }
+    if res.rpc_url.as_deref().is_none_or(|s| s.trim().is_empty())
+        && let Some(v) = static_vars.get("RPC")
+        && !v.trim().is_empty()
+    {
+        res.rpc_url = Some(v.clone());
+    }
+    if res
+        .channels_override
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty())
+        && let Some(v) = static_vars.get("CHANNELS")
+        && !v.trim().is_empty()
+    {
+        res.channels_override = Some(v.clone());
+    }
+    if res.service.as_deref().is_none_or(|s| s.trim().is_empty())
+        && let Some(v) = static_vars.get("SERVICE")
+        && !v.trim().is_empty()
+    {
+        res.service = Some(v.clone());
+    }
+    if res.pin.as_deref().is_none_or(|s| s.trim().is_empty())
+        && let Some(v) = static_vars.get("MODEL")
+        && !v.trim().is_empty()
+    {
+        res.pin = Some(v.clone());
     }
 
     for val in [
@@ -901,7 +1274,7 @@ pub fn parse_join_command(raw_text: &str) -> Result<ColonyJoinImport, String> {
     .into_iter()
     .flatten()
     {
-        if val.contains("$(") || val.contains('`') || val.contains(';') || val.contains('|') {
+        if contains_unsafe_shell_syntax(val) {
             return Err("Rejected unsupported shell expansion syntax inside Join config.".into());
         }
     }
@@ -938,6 +1311,8 @@ pub fn parse_join_command(raw_text: &str) -> Result<ColonyJoinImport, String> {
             res.chain = Some(ColonyChain::BaseSepolia);
         }
         res.rpc_url = Some(rpc);
+    } else {
+        res.rpc_url = None;
     }
     if let Some(ch) = res
         .channels_override
@@ -954,6 +1329,8 @@ pub fn parse_join_command(raw_text: &str) -> Result<ColonyJoinImport, String> {
             res.chain = Some(ColonyChain::BaseSepolia);
         }
         res.channels_override = Some(ch);
+    } else {
+        res.channels_override = None;
     }
     if let Some(svc) = res
         .service
@@ -967,6 +1344,8 @@ pub fn parse_join_command(raw_text: &str) -> Result<ColonyJoinImport, String> {
             return Err(err);
         }
         res.service = Some(svc);
+    } else {
+        res.service = None;
     }
     if let Some(pin) = res
         .pin
@@ -984,6 +1363,8 @@ pub fn parse_join_command(raw_text: &str) -> Result<ColonyJoinImport, String> {
             return Err(err);
         }
         res.pin = Some(clean);
+    } else {
+        res.pin = None;
     }
     Ok(res)
 }

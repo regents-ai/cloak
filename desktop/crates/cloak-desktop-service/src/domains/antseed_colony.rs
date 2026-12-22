@@ -25,12 +25,12 @@ use cloak_core::colony_crypto::{
     sign_payout_authorization, verify_spending_auth,
 };
 use cloak_core::colony_e2e::{
-    COLONY_MAX_BUFFERED_ANSWER_BYTES, COLONY_ROUTE_METHOD, COLONY_ROUTE_PATH, ColonyPaymentLedger,
-    ColonyPlan, ColonyRequestGate, ColonyServicePrice, ColonyUsageCounts, ColonyWorkerKeys,
-    NonChannelAdmission, NonChannelCheck, build_signed_attestation, chunk_response_frames,
-    decrypt_sealed_request, inspect_sealed_request, is_sealed_request_body, is_valid_evm_address,
-    key_certificate_message, parse_join_command, trusted_channels_for_chain, unix_now_secs,
-    worker_auth_message,
+    COLONY_MAX_BUFFERED_ANSWER_BYTES, COLONY_ROUTE_METHOD, COLONY_ROUTE_PATH, ColonyJoinImport,
+    ColonyPaymentLedger, ColonyPlan, ColonyRequestGate, ColonyServicePrice, ColonyUsageCounts,
+    ColonyWorkerKeys, NonChannelAdmission, NonChannelCheck, build_signed_attestation,
+    chunk_response_frames, decrypt_sealed_request, inspect_sealed_request, is_sealed_request_body,
+    is_valid_evm_address, key_certificate_message, parse_join_bytes, parse_join_command,
+    trusted_channels_for_chain, unix_now_secs, worker_auth_message,
 };
 use cloak_core::colony_transport::{
     ColonyPoolCodeVerdict, LocalInferenceResult, complete_local_inference, decode_base64_std,
@@ -224,7 +224,14 @@ impl ColonyWorkerController {
     }
 
     pub fn import_join_text(&self, raw: &str) -> Result<ColonyPlan, String> {
-        let imported = parse_join_command(raw)?;
+        self.apply_join_import(parse_join_command(raw)?)
+    }
+
+    pub fn import_join_bytes(&self, raw: &[u8]) -> Result<ColonyPlan, String> {
+        self.apply_join_import(parse_join_bytes(raw)?)
+    }
+
+    fn apply_join_import(&self, imported: ColonyJoinImport) -> Result<ColonyPlan, String> {
         let mut plan = {
             let g = self.inner.lock().expect("colony lock");
             g.plan.clone()

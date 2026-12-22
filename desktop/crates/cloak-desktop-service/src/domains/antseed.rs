@@ -455,6 +455,15 @@ impl DesktopService {
         Ok(plan)
     }
 
+    /// Imports a Colony Join `.command`/`.sh`/`.txt` file or `.zip` archive from raw bytes
+    /// (pure-data, bounded in memory, never executes shell code).
+    pub fn antseed_colony_import_join_bytes(&self, raw: &[u8]) -> Result<ColonyPlan, String> {
+        let (_, colony) = self.antseed_slot();
+        let plan = colony.import_join_bytes(raw)?;
+        let _ = self.antseed_sync_runtime_health(false);
+        Ok(plan)
+    }
+
     /// Saves updated Colony plan fields (pool, service, pin, local model, free/hr) cleanly.
     pub fn antseed_colony_save_plan(&self, plan: ColonyPlan) -> Result<ColonyPlan, String> {
         let (_, colony) = self.antseed_slot();

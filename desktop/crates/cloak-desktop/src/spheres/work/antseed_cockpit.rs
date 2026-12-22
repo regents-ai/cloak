@@ -737,11 +737,15 @@ impl WorkWorkbenchView {
         let s = self.session.read(cx).clone();
         match self.service.antseed_colony_import_join(&raw) {
             Ok(plan) => {
+                let svc = if plan.service.trim().is_empty() {
+                    "pool ready (pick model)"
+                } else {
+                    plan.service.trim()
+                };
                 self.local.antseed_cockpit.action_note = Some((
                     true,
                     format!(
-                        "Imported Colony join plan ({} · {}).",
-                        plan.service,
+                        "Imported Colony join plan ({svc} · {}).",
                         ColonyPlan::normalized_pool_url(&plan.pool)
                     ),
                 ));
@@ -759,7 +763,7 @@ impl WorkWorkbenchView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select Antseed Colony Join (.command) file".into()),
+            prompt: Some("Select Antseed Colony Join (.command or .zip) file".into()),
         });
         let s = self.session.read(cx).clone();
         cx.spawn(async move |weak, cx| {
@@ -771,32 +775,29 @@ impl WorkWorkbenchView {
             };
             let content = cloak_core::storage::read_bounded_regular_file_if_present(
                 &path,
-                64 * 1024,
+                cloak_core::colony_e2e::COLONY_MAX_JOIN_ARCHIVE_BYTES as u64,
                 "colony-join-file",
             );
             _ = weak.update(cx, |this, cx| {
                 match content {
-                    Ok(Some(bytes)) => {
-                        let text = String::from_utf8_lossy(&bytes);
-                        match this.service.antseed_colony_import_join(&text) {
-                            Ok(plan) => {
-                                this.local.antseed_cockpit.action_note = Some((
-                                    true,
-                                    format!(
-                                        "Imported {} (service: {}).",
-                                        path.file_name()
-                                            .map(|n| n.to_string_lossy().into_owned())
-                                            .unwrap_or_else(|| "Join file".into()),
-                                        plan.service
-                                    ),
-                                ));
-                                this.refresh_antseed_runtime_async(&s, true, false, cx);
-                            }
-                            Err(err) => {
-                                this.local.antseed_cockpit.action_note = Some((false, err));
-                            }
+                    Ok(Some(bytes)) => match this.service.antseed_colony_import_join_bytes(&bytes) {
+                        Ok(plan) => {
+                            let fname = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "Join file".into());
+                            let msg = if plan.service.trim().is_empty() {
+                                format!("Imported {fname}. Select a pool service or local model next.")
+                            } else {
+                                format!("Imported {fname} (service: {}).", plan.service.trim())
+                            };
+                            this.local.antseed_cockpit.action_note = Some((true, msg));
+                            this.refresh_antseed_runtime_async(&s, true, false, cx);
                         }
-                    }
+                        Err(err) => {
+                            this.local.antseed_cockpit.action_note = Some((false, err));
+                        }
+                    },
                     Ok(None) => {
                         this.local.antseed_cockpit.action_note =
                             Some((false, "Selected Join file no longer exists.".into()));
@@ -1551,7 +1552,7 @@ impl WorkWorkbenchView {
                 },
                 p.free_per_hour
             ),
-            _ => "Import a Colony Join (.command) file or paste flags below (pure-data parser; never executes shell code).".into(),
+            _ => "Import a Colony Join (.command or .zip) file or paste flags below (pure-data parser; never executes shell code).".into(),
         };
         let pick_cb = cx.listener(|t, _, _, cx| t.pick_colony_join_file(cx));
         rows.push(action_row(
@@ -1559,7 +1560,7 @@ impl WorkWorkbenchView {
             plan_summary,
             (
                 "antseed-colony-pick-join",
-                "Import .command File…",
+                "Import Join (.command / .zip)…",
                 Btn::Ghost,
                 dis || action_busy,
             ),
