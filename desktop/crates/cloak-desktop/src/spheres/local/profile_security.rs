@@ -3023,26 +3023,15 @@ fn legacy_import_summary(rep: &LegacyChatImportReport) -> String {
     if legacy_import_empty(rep) {
         return "No legacy chat history found at the selected folder.".into();
     }
-    let (bytes, recs, vis, locked) = (
-        Fmt::bytes(rep.bytes_preserved),
-        plural(rep.records_imported, "record", "records"),
-        rep.transcripts_visible_after_relaunch,
-        rep.unreadable_entries.len(),
-    );
+    let chats = plural(rep.conversations_imported, "chat", "chats");
+    let locked = rep.unreadable_entries.len();
     if locked > 0 {
-        let entries = plural(
-            locked,
-            "locked/unreadable entry needs",
-            "locked/unreadable entries need",
-        );
-        format!(
-            "Preserved {bytes} untouched; imported {recs} ({vis} visible after relaunch); {entries} key recovery."
-        )
+        let entries = plural(locked, "entry needs", "entries need");
+        format!("Imported {chats}. {entries} key recovery.")
+    } else if rep.conversations_imported == 0 && rep.conversations_already_present > 0 {
+        "These chats are already here.".into()
     } else {
-        let tx = plural(vis, "transcript", "transcripts");
-        format!(
-            "Legacy chat import complete: {bytes} preserved, {recs} imported, {tx} verified visible after relaunch."
-        )
+        format!("Imported {chats}.")
     }
 }
 
@@ -3060,10 +3049,10 @@ fn render_legacy_import_report(rep: LegacyChatImportReport, active_save: bool, c
             cx,
         ));
     }
-    let saving_lbl = match rep.chat_saving_preference {
-        Some(true) => "On (seeded once when unset)",
-        Some(false) => "Off (seeded once when unset)",
-        None => "Not specified",
+    let source_setting = match rep.chat_saving_preference {
+        Some(true) => "Previously on",
+        Some(false) => "Previously off",
+        None => "No previous setting",
     };
     let mut recs = format!(
         "{} new · {} already present",
@@ -3081,26 +3070,32 @@ fn render_legacy_import_report(rep: LegacyChatImportReport, active_save: bool, c
             rep.conversations_skipped_tombstoned
         ));
     }
-    let pref_sub = format!(
-        "Active new-chat setting: {} (unchanged) · {} · {} · {}",
-        Fmt::pick(active_save, "On", "Off"),
-        plural(rep.drafts_preserved, "draft", "drafts"),
-        plural(rep.attachments_preserved, "attachment", "attachments"),
-        plural(rep.continued_links_preserved, "link", "links")
-    );
     let metrics = [
         (
-            "Bytes Preserved",
+            "Source",
             Fmt::bytes(rep.bytes_preserved),
-            "Legacy source untouched".to_owned(),
+            "Unchanged".to_owned(),
         ),
-        ("Records Imported", rep.records_imported.to_string(), recs),
         (
-            "Visible After Relaunch",
+            "Chats",
             rep.transcripts_visible_after_relaunch.to_string(),
-            "Verified on encrypted reload".to_owned(),
+            recs,
         ),
-        ("Imported Saving Pref", saving_lbl.to_owned(), pref_sub),
+        (
+            "Messages added",
+            rep.messages_imported.to_string(),
+            format!(
+                "{} · {} · {}",
+                plural(rep.drafts_preserved, "draft", "drafts"),
+                plural(rep.attachments_preserved, "attachment", "attachments"),
+                plural(rep.continued_links_preserved, "link", "links")
+            ),
+        ),
+        (
+            "Save new chats",
+            Fmt::pick(active_save, "On", "Off").to_owned(),
+            source_setting.to_owned(),
+        ),
     ];
     let mut col = Ui::col().child(MetricStrip::tuples(metrics, cx));
     if !rep.unreadable_entries.is_empty() {
