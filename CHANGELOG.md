@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Stop returns an unsent local question and its files to the draft or Waiting. A newer draft stays intact, and Cloak keeps any response that already started.
 - Chat shortcuts respect preview mode. Settings shows the installed Cloak version, and local Muse Glimmer uses the selected reasoning level throughout tool calls.
 - Use native window and chat menus, inspect peer handoffs separately from approvals, and try masking locally. Model sources and wallet and Antseed status now reflect the selected items.
 - Recover interrupted reservations when the app starts so opening Nanocode later cannot reclassify an active request.

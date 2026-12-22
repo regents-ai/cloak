@@ -2808,6 +2808,7 @@ struct DispatchedTurn<'a> {
     asst_msg_id: u64,
     cancel: ActiveRunCancel,
     attachments: Vec<ChatAttachment>,
+    acquired_route_lock: bool,
     snap: WorkspaceAgentSnapshot,
 }
 
@@ -2827,6 +2828,10 @@ fn dispatch_async_turn<'a>(
     input: DispatchTurnInput<'_>,
 ) -> Result<DispatchedTurn<'a>, (ServiceError, JobState)> {
     let failed = |error| (error, JobState::Failed);
+    let acquired_route_lock = g
+        .workspace_agent
+        .thread_by_id(input.thread_id)
+        .is_some_and(|t| t.locked_route.is_none());
     let (run_gen, user_msg, asst_msg_id) = g
         .workspace_agent
         .begin_async_turn(
@@ -2870,6 +2875,7 @@ fn dispatch_async_turn<'a>(
         asst_msg_id,
         cancel,
         attachments,
+        acquired_route_lock,
         snap,
     })
 }
@@ -4942,6 +4948,7 @@ impl DesktopService {
                     asst_msg_id: turn.asst_msg_id,
                     original_draft: restore_unsent.unwrap_or_default().to_owned(),
                     dispatched_attachments: turn.attachments,
+                    acquired_route_lock: turn.acquired_route_lock,
                     cancel: turn.cancel,
                     managed_llama,
                 },
@@ -5168,6 +5175,7 @@ impl DesktopService {
                         prior_history_notes,
                         pending_agent_notes,
                         dispatched_attachments: turn.attachments,
+                        acquired_route_lock: turn.acquired_route_lock,
                         user_msg: turn.user_msg,
                         asst_msg_id: turn.asst_msg_id,
                         pref_rev,

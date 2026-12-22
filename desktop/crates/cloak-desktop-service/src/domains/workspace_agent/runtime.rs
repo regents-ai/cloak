@@ -2293,8 +2293,17 @@ pub(crate) struct AskTurnTask {
     pub asst_msg_id: u64,
     pub original_draft: String,
     pub dispatched_attachments: Vec<super::ChatAttachment>,
+    pub acquired_route_lock: bool,
     pub cancel: ActiveRunCancel,
     pub managed_llama: Arc<ManagedLlamaRuntime>,
+}
+
+struct UnsentTurnRestore {
+    user_msg_id: u64,
+    draft: String,
+    attachments: Vec<super::ChatAttachment>,
+    pending_agent_notes: Vec<String>,
+    acquired_route_lock: bool,
 }
 
 #[derive(Clone)]
@@ -2385,6 +2394,7 @@ impl StreamTarget {
         &self,
         g: &mut ServiceInner,
         stop: Option<Result<&str, String>>,
+        unsent: Option<UnsentTurnRestore>,
     ) -> Result<(), JobState> {
         let ws = &mut g.workspace_agent;
         if ws
@@ -2409,7 +2419,7 @@ impl StreamTarget {
             } else {
                 "Stopped because the security policy changed."
             };
-            confirm_run_stopped(g, self, &cancel, stop.unwrap_or(Ok(reason)));
+            confirm_run_stopped(g, self, &cancel, stop.unwrap_or(Ok(reason)), unsent);
             return Err(
                 if g.workspace_agent
                     .thread_by_id(&self.thread_id)
@@ -2491,6 +2501,7 @@ impl AskCompletion {
 
 enum AskFailure {
     NotSent(String),
+    StoppedBeforeSend(&'static str),
     StopUnconfirmed(String),
     MidStream { partial: String, reason: String },
 }
@@ -2540,6 +2551,7 @@ impl AskFailure {
     fn into_message(self) -> String {
         match self {
             Self::NotSent(m) | Self::StopUnconfirmed(m) | Self::MidStream { reason: m, .. } => m,
+            Self::StoppedBeforeSend(m) => m.to_owned(),
         }
     }
 }
@@ -2552,6 +2564,17 @@ impl ActiveRunCancel {
             result = request => Ok(result),
         }
     }
+
+    async fn until_stopped_before_send<T>(
+        &self,
+        request: impl Future<Output = T>,
+    ) -> Result<T, AskFailure> {
+        tokio::select! {
+            biased;
+            () = self.wait_cancelled() => Err(AskFailure::StoppedBeforeSend("Stopped before sending.")),
+            result = request => Ok(result),
+        }
+    }
 }
 
 fn confirm_run_stopped(
@@ -2559,6 +2582,7 @@ fn confirm_run_stopped(
     target: &StreamTarget,
     cancel: &ActiveRunCancel,
     outcome: Result<&str, String>,
+    unsent: Option<UnsentTurnRestore>,
 ) {
     let msg_status = if outcome.is_ok() {
         MessageCompletionStatus::Stopped
@@ -2575,6 +2599,18 @@ fn confirm_run_stopped(
         )
     {
         t.clear_streaming_flags();
+        if t.thread_generation == cancel.thread_gen
+            && t.run_state == AgentRunState::Stopped
+            && !t.save.has_tool_attempt(target.run_gen)
+            && let Some(restore) = unsent
+        {
+            if restore_unsent_turn(t, restore) {
+                t.log_event("stop", "Your unsent question is in Waiting.");
+            }
+            t.updated_at = short_now();
+            target.finish(g, RunTerminalKind::NotSent);
+            return;
+        }
         if t.messages.last().is_some_and(|m| {
             m.id == target.asst_msg_id && m.role == "assistant" && m.content.is_empty()
         }) {
@@ -2610,7 +2646,7 @@ pub(crate) fn spawn_ask_turn(
         };
         let started = Instant::now();
         let res = if task.cancel.is_cancelled() {
-            Err(AskFailure::NotSent("Stopped.".into()))
+            Err(AskFailure::StoppedBeforeSend("Stopped before sending."))
         } else {
             execute_ask_async(
                 task.service.get(),
@@ -3260,8 +3296,9 @@ async fn execute_ask_async(
             let (resolved_url, model_id) = endpoint
                 .resolve_async(service, target, managed_llama, cancel)
                 .await
-                .map_err(|e| {
-                    AskFailure::NotSent(e.map_or_else(|msg| msg, |_| "Stopped.".into()))
+                .map_err(|e| match e {
+                    Ok(stop_msg) => AskFailure::StoppedBeforeSend(stop_msg),
+                    Err(msg) => AskFailure::NotSent(msg),
                 })?;
             let upstream = LoopbackUpstreamAdapter::new(Some(resolved_url.clone()))
                 .map_err(AskFailure::preserved)?;
@@ -3271,7 +3308,7 @@ async fn execute_ask_async(
                     .is_some_and(|k| k.eq_ignore_ascii_case("muse-inference"))
             {
                 let models_raw = cancel
-                    .until_stopped(upstream.list_models(DoorRoute::Local))
+                    .until_stopped_before_send(upstream.list_models(DoorRoute::Local))
                     .await?
                     .map_err(|e| {
                         AskFailure::preserved(format!(
@@ -3299,7 +3336,7 @@ async fn execute_ask_async(
                     }
                     if let Ok(loopback_client) = LocalLoopbackClient::new(&resolved_url)
                         && let Some(status) = cancel
-                            .until_stopped(loopback_client.fetch_omlx_status())
+                            .until_stopped_before_send(loopback_client.fetch_omlx_status())
                             .await?
                         && let Some(ver) = status.get("version").and_then(Value::as_str)
                         && !omlx_supports_v088(Some(ver))
@@ -3335,6 +3372,9 @@ async fn execute_ask_async(
                          runtime. Start or approve one in Local -> Local Servers."
                     )));
                 }
+            }
+            if cancel.is_cancelled() {
+                return Err(AskFailure::StoppedBeforeSend("Stopped before sending."));
             }
             let mcp_tools = service
                 .workspace_mcp_tools(Some(target.local_ask_mcp()))
@@ -4397,16 +4437,27 @@ fn commit_ask_result(
     let requested_model = task.selected_model.as_str();
     let user_msg = task.user_msg;
     let original_draft = task.original_draft.as_str();
-    let dispatched_attachments = task.dispatched_attachments;
+    let mut dispatched_attachments = Some(task.dispatched_attachments);
+    let acquired_route_lock = task.acquired_route_lock;
     let Some(arc) = target.inner.upgrade() else {
         return;
     };
     let mut g = arc.lock().expect("service lock");
-    let stop = match &result {
-        Err(AskFailure::StopUnconfirmed(reason)) => Some(Err(reason.clone())),
-        _ => None,
+    let (stop, unsent) = match &result {
+        Err(AskFailure::StopUnconfirmed(reason)) => (Some(Err(reason.clone())), None),
+        Err(AskFailure::StoppedBeforeSend(msg)) => (
+            Some(Ok(*msg)),
+            Some(UnsentTurnRestore {
+                user_msg_id: user_msg.id,
+                draft: original_draft.to_owned(),
+                attachments: dispatched_attachments.take().unwrap_or_default(),
+                pending_agent_notes: Vec::new(),
+                acquired_route_lock,
+            }),
+        ),
+        _ => (None, None),
     };
-    if target.begin_commit(&mut g, stop).is_err() {
+    if target.begin_commit(&mut g, stop, unsent).is_err() {
         return;
     }
     let Some(t) = target.current_thread(&mut g.workspace_agent) else {
@@ -4489,9 +4540,13 @@ fn commit_ask_result(
         Err(AskFailure::NotSent(reason)) if !t.save.has_tool_attempt(target.run_gen) => {
             restore_failed_turn(
                 t,
-                user_msg.id,
-                original_draft,
-                dispatched_attachments,
+                UnsentTurnRestore {
+                    user_msg_id: user_msg.id,
+                    draft: original_draft.to_owned(),
+                    attachments: dispatched_attachments.take().unwrap_or_default(),
+                    pending_agent_notes: Vec::new(),
+                    acquired_route_lock,
+                },
                 reason,
                 None,
             );
@@ -4506,6 +4561,7 @@ fn commit_ask_result(
                     reason
                 }
                 AskFailure::StopUnconfirmed(reason) => reason,
+                AskFailure::StoppedBeforeSend(msg) => msg.to_owned(),
                 AskFailure::NotSent(_) => "The reply was interrupted after a tool request. Review the action before continuing.".into(),
             };
             t.clear_streaming_flags();
@@ -4519,34 +4575,53 @@ fn commit_ask_result(
     }
 }
 
-fn restore_failed_turn(
-    t: &mut ConversationThread,
-    user_msg_id: u64,
-    draft: &str,
-    attachments: Vec<super::ChatAttachment>,
-    reason: String,
-    retry_job: Option<(String, Uuid)>,
-) {
-    t.remove_messages_from(user_msg_id);
+fn restore_unsent_turn(t: &mut ConversationThread, restore: UnsentTurnRestore) -> bool {
+    if !restore.pending_agent_notes.is_empty() {
+        let mut restored = restore.pending_agent_notes;
+        restored.append(&mut t.pending_agent_notes);
+        if restored.len() > 8 {
+            let drop_n = restored.len() - 8;
+            restored.drain(..drop_n);
+        }
+        t.pending_agent_notes = restored;
+    }
+    t.remove_messages_from(restore.user_msg_id);
+    if restore.acquired_route_lock && t.messages.is_empty() {
+        t.locked_route = None;
+    }
     // An accepted waiting item returns to its own slot in on_run_terminal_locked.
     // Keep an unsent direct question and its files separate from a newer draft.
-    let reason = if t
-        .save
+    if t.save
         .pending_waiting_sends
         .contains_key(&t.active_run_generation)
     {
-        reason
+        false
     } else if t.draft.is_empty() && t.attachments.is_empty() {
-        restore_unsent_draft(t, draft);
-        t.attachments = attachments;
-        reason
-    } else {
+        restore_unsent_draft(t, &restore.draft);
+        t.attachments = restore.attachments;
+        false
+    } else if !restore.draft.trim().is_empty() || !restore.attachments.is_empty() {
         t.save.push_waiting(
             format!("wi-{}", Uuid::new_v4().simple()),
-            draft.to_owned(),
-            &attachments,
+            restore.draft,
+            &restore.attachments,
         );
+        true
+    } else {
+        false
+    }
+}
+
+fn restore_failed_turn(
+    t: &mut ConversationThread,
+    restore: UnsentTurnRestore,
+    reason: String,
+    retry_job: Option<(String, Uuid)>,
+) {
+    let reason = if restore_unsent_turn(t, restore) {
         format!("Your unsent question is in Waiting. {reason}")
+    } else {
+        reason
     };
     let event = if let Some(job) = retry_job {
         t.retry_agent_job = Some(job);
@@ -5716,6 +5791,7 @@ pub(crate) struct AgentTurnTask {
     pub prior_history_notes: Vec<String>,
     pub pending_agent_notes: Vec<String>,
     pub dispatched_attachments: Vec<super::ChatAttachment>,
+    pub acquired_route_lock: bool,
     pub user_msg: WorkspaceMessage,
     pub asst_msg_id: u64,
     pub pref_rev: u64,
@@ -5732,6 +5808,7 @@ enum AgentExecOutcome {
         String,
         u64,
     ),
+    StoppedBeforeSend(&'static str),
     Stopped(Result<&'static str, String>),
     Failed(String),
     Interrupted(String),
@@ -5758,7 +5835,7 @@ async fn execute_agent_inner(
 ) -> AgentExecOutcome {
     let started = Instant::now();
     if task.cancel.is_cancelled() {
-        return AgentExecOutcome::Stopped(Ok("Confined agent turn stopped before launch."));
+        return AgentExecOutcome::StoppedBeforeSend("Confined agent turn stopped before launch.");
     }
 
     enum ActiveAgentUpstream {
@@ -5787,11 +5864,13 @@ async fn execute_agent_inner(
                 .await
             {
                 Ok(pair) => pair,
-                Err(Ok(stop_msg)) => return AgentExecOutcome::Stopped(Ok(stop_msg)),
+                Err(Ok(stop_msg)) => return AgentExecOutcome::StoppedBeforeSend(stop_msg),
                 Err(Err(reason)) => return AgentExecOutcome::Failed(reason),
             };
             if task.cancel.is_cancelled() {
-                return AgentExecOutcome::Stopped(Ok("Confined agent turn stopped before launch."));
+                return AgentExecOutcome::StoppedBeforeSend(
+                    "Confined agent turn stopped before launch.",
+                );
             }
             let loopback = match LoopbackUpstreamAdapter::new(Some(url.clone())) {
                 Ok(u) => u,
@@ -5862,7 +5941,9 @@ async fn execute_agent_inner(
     let door_srv = match tokio::select! {
         biased;
         () = task.cancel.wait_cancelled() => {
-            return AgentExecOutcome::Stopped(Ok("Confined agent turn stopped before bridge bind."));
+            return AgentExecOutcome::StoppedBeforeSend(
+                "Confined agent turn stopped before bridge bind.",
+            );
         }
         r = DoorServer::bind(door_state, 0) => r,
     } {
@@ -6000,11 +6081,16 @@ async fn execute_agent_inner(
             }
             Some(Ok(None)) => {}
             _ => {
-                let _ = svc.clear().await;
+                let cleanup = svc.clear().await;
                 door_srv.shutdown().await;
-                return AgentExecOutcome::Stopped(Ok(
+                if cleanup.phase == SessionPhase::StopUnconfirmed {
+                    return AgentExecOutcome::Stopped(Err(cleanup.last_error.unwrap_or_else(
+                        || "Cloak could not confirm that the Agent worker exited.".into(),
+                    )));
+                }
+                return AgentExecOutcome::StoppedBeforeSend(
                     "Confined agent turn stopped before worker startup.",
-                ));
+                );
             }
         }
         svc
@@ -6063,35 +6149,39 @@ async fn execute_agent_inner(
         }
         Ok(())
     };
-    let mut outcome = tokio::select! {
-        biased;
-        () = task.cancel.wait_cancelled() => {
-            let stop_res = match agent_service.stop().await {
-                Ok(snap) if snap.phase == SessionPhase::StopUnconfirmed => Err(
-                    snap.last_error
-                        .unwrap_or_else(|| "Agent worker did not confirm stop.".into()),
-                ),
-                Ok(snap) if snap.last_error_code.as_deref() == Some("worker_killed_on_stop") => {
-                    Ok("Confined agent worker did not acknowledge stop in time and was terminated.")
-                }
-                Ok(_) => Ok("Confined agent worker and local CloakDoor bridge stopped cleanly."),
-                Err(e) => Err(e.to_string()),
-            };
-            AgentExecOutcome::Stopped(stop_res)
-        }
-        r = agent_service.start_turn_with_tool_checkpoint(task.prompt.clone(), transport, policy_fn, checkpoint) => match r {
-            Ok(snap) => AgentExecOutcome::Completed(
-                Box::new(snap),
-                prior_msg_count,
-                active_upstream.take_meta(),
-                upstream_url,
-                started.elapsed().as_millis() as u64,
-            ),
-            Err(e) if active_upstream.take_meta().request_started => {
-                AgentExecOutcome::Interrupted(format!("Agent turn interrupted. {e}"))
+    let mut outcome = if task.cancel.is_cancelled() {
+        AgentExecOutcome::StoppedBeforeSend("Confined agent turn stopped before worker launch.")
+    } else {
+        tokio::select! {
+            biased;
+            () = task.cancel.wait_cancelled() => {
+                let stop_res = match agent_service.stop().await {
+                    Ok(snap) if snap.phase == SessionPhase::StopUnconfirmed => Err(
+                        snap.last_error
+                            .unwrap_or_else(|| "Agent worker did not confirm stop.".into()),
+                    ),
+                    Ok(snap) if snap.last_error_code.as_deref() == Some("worker_killed_on_stop") => {
+                        Ok("Confined agent worker did not acknowledge stop in time and was terminated.")
+                    }
+                    Ok(_) => Ok("Confined agent worker and local CloakDoor bridge stopped cleanly."),
+                    Err(e) => Err(e.to_string()),
+                };
+                AgentExecOutcome::Stopped(stop_res)
             }
-            Err(e) => AgentExecOutcome::Failed(format!("Agent turn failed: {e}. Your draft was preserved.")),
-        },
+            r = agent_service.start_turn_with_tool_checkpoint(task.prompt.clone(), transport, policy_fn, checkpoint) => match r {
+                Ok(snap) => AgentExecOutcome::Completed(
+                    Box::new(snap),
+                    prior_msg_count,
+                    active_upstream.take_meta(),
+                    upstream_url,
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(e) if active_upstream.take_meta().request_started => {
+                    AgentExecOutcome::Interrupted(format!("Agent turn interrupted. {e}"))
+                }
+                Err(e) => AgentExecOutcome::Failed(format!("Agent turn failed: {e}. Your draft was preserved.")),
+            },
+        }
     };
     progress_task.abort();
     let _ = progress_task.await;
@@ -6163,12 +6253,32 @@ pub(crate) fn spawn_agent_turn(bridge: &RuntimeBridge, task: AgentTurnTask) {
         let job_id = task.job_id;
         let run_gen = task.run_gen;
         let state = match outcome {
+            AgentExecOutcome::StoppedBeforeSend(msg) => target
+                .inner
+                .upgrade()
+                .and_then(|arc| {
+                    let unsent = UnsentTurnRestore {
+                        user_msg_id: task.user_msg.id,
+                        draft: task.user_msg.content,
+                        attachments: task.dispatched_attachments,
+                        pending_agent_notes: task.pending_agent_notes,
+                        acquired_route_lock: task.acquired_route_lock,
+                    };
+                    target
+                        .begin_commit(
+                            &mut arc.lock().expect("service lock"),
+                            Some(Ok(msg)),
+                            Some(unsent),
+                        )
+                        .err()
+                })
+                .unwrap_or(JobState::StopUnconfirmed),
             AgentExecOutcome::Stopped(stop_res) => target
                 .inner
                 .upgrade()
                 .and_then(|arc| {
                     target
-                        .begin_commit(&mut arc.lock().expect("service lock"), Some(stop_res))
+                        .begin_commit(&mut arc.lock().expect("service lock"), Some(stop_res), None)
                         .err()
                 })
                 .unwrap_or(JobState::StopUnconfirmed),
@@ -6214,7 +6324,7 @@ fn commit_agent_failure(
         return JobState::StopUnconfirmed;
     };
     let mut g = arc.lock().expect("service lock");
-    if let Err(state) = target.begin_commit(&mut g, None) {
+    if let Err(state) = target.begin_commit(&mut g, None, None) {
         return state;
     }
     if let Some(t) = target.current_thread(&mut g.workspace_agent) {
@@ -6224,20 +6334,15 @@ fn commit_agent_failure(
             target.finish(&mut g, RunTerminalKind::PreservePartial);
             return JobState::Failed;
         }
-        if !task.pending_agent_notes.is_empty() {
-            let mut restored = task.pending_agent_notes;
-            restored.append(&mut t.pending_agent_notes);
-            if restored.len() > 8 {
-                let drop_n = restored.len() - 8;
-                restored.drain(..drop_n);
-            }
-            t.pending_agent_notes = restored;
-        }
         restore_failed_turn(
             t,
-            task.user_msg.id,
-            &task.user_msg.content,
-            task.dispatched_attachments,
+            UnsentTurnRestore {
+                user_msg_id: task.user_msg.id,
+                draft: task.user_msg.content,
+                attachments: task.dispatched_attachments,
+                pending_agent_notes: task.pending_agent_notes,
+                acquired_route_lock: task.acquired_route_lock,
+            },
             reason,
             Some((task.retry_key, task.job_id)),
         );
@@ -6341,7 +6446,7 @@ fn commit_agent_success(
         .as_ref()
         .filter(|_| stopping)
         .map(|reason| Err(reason.clone()));
-    if let Err(state) = target.begin_commit(&mut g, stop) {
+    if let Err(state) = target.begin_commit(&mut g, stop, None) {
         return state;
     }
     let policy_snap = agent_policy(&g);
