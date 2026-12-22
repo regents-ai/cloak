@@ -40,10 +40,6 @@ pub(crate) const REGENTS_ONLINE_BADGE: (&str, PrivacyBadgeTone) =
 
 pub(crate) type ClipboardDigest = ([u8; 16], [u8; 32]);
 
-pub(crate) fn wipe_bytes(bytes: &mut [u8]) {
-    crate::integration_shell::wipe_bytes(bytes);
-}
-
 pub(crate) fn make_clipboard_digest(secret: &str) -> ClipboardDigest {
     let salt = random_clipboard_salt();
     (salt, salted_clipboard_digest(&salt, secret))
