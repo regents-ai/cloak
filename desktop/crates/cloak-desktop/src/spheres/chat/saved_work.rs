@@ -1847,8 +1847,7 @@ impl Render for SavedWork {
         let mut acts = h_flex()
             .when(stack, |r| r.w_full().justify_end())
             .gap_1()
-            .items_center()
-            .child(send_btn);
+            .items_center();
         if can_stop {
             if let Some(g) = self
                 .service
@@ -1884,6 +1883,8 @@ impl Render for SavedWork {
                 }),
             ));
         }
+        // Keep Send on the trailing edge so a finishing reply never puts Send under Stop.
+        let acts = acts.child(send_btn);
         let mut root = v_flex().w_full().min_w_0().gap_1();
         if let Some(hint) = tool_review {
             let txt = format!("Needs review · {hint}");
