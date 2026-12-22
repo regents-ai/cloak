@@ -43,20 +43,14 @@ pub struct ToolConfigRevision([Option<[u8; 32]>; 2]);
 
 impl ToolConfigRevision {
     fn read(primary: &Path, mcp: &Path) -> Option<Self> {
-        fn digest(path: &Path) -> Option<Option<[u8; 32]>> {
-            storage::reject_symlink_path(path).ok()?;
-            match std::fs::metadata(path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
-                Ok(meta) if meta.is_file() => {
-                    Some(Some(cloak_core::state::sha256(&std::fs::read(path).ok()?)))
-                }
-                _ => None,
-            }
-        }
-        let first = digest(primary)?;
+        let first = host_fs_ops::tool_config_digest(primary).ok()?;
         Some(Self([
             first,
-            if primary == mcp { first } else { digest(mcp)? },
+            if primary == mcp {
+                first
+            } else {
+                host_fs_ops::tool_config_digest(mcp).ok()?
+            },
         ]))
     }
 

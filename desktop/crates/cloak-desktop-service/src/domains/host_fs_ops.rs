@@ -304,6 +304,28 @@ pub fn write_temp_media_preview(
     Ok((dir, path))
 }
 
+/// Return only the revision of a coding tool's settings. A missing file is
+/// distinct from a file the scan could not read safely.
+pub fn tool_config_digest(path: &Path) -> std::io::Result<Option<[u8; 32]>> {
+    reject_symlink_path(path)?;
+    let bytes = read_bounded_regular_file_if_present(path, 16 << 20, "Tool settings")?;
+    Ok(bytes.map(|b| cloak_core::state::sha256(&b)))
+}
+
+pub fn has_tool_backup(path: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct BackupState {
+        #[serde(default)]
+        consumed: bool,
+    }
+    reject_symlink_path(path).is_ok()
+        && read_bounded_regular_file_if_present(path, 32 << 20, "Tool backup")
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::from_slice::<BackupState>(&b).ok())
+            .is_some_and(|state| !state.consumed)
+}
+
 /// True iff `path` exists as a regular file and neither `path` nor any ancestor is a symlink.
 pub fn is_regular_non_symlink(path: &Path) -> bool {
     reject_symlink_path(path).is_ok()

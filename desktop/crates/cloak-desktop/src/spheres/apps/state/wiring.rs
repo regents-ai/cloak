@@ -93,18 +93,7 @@ fn effective_backup_dir(data_dir: &Path, home: &Path, file: &str) -> PathBuf {
 
 fn has_backup_record(data_dir: &Path, home: &Path, file: &str) -> bool {
     let path = effective_backup_dir(data_dir, home, file).join(file);
-    if !host_fs_ops::is_regular_non_symlink(&path) || storage::reject_symlink_path(&path).is_err() {
-        return false;
-    }
-    #[derive(serde::Deserialize)]
-    struct BackupState {
-        #[serde(default)]
-        consumed: bool,
-    }
-    std::fs::File::open(path)
-        .ok()
-        .and_then(|f| serde_json::from_reader::<_, BackupState>(std::io::BufReader::new(f)).ok())
-        .is_some_and(|state| !state.consumed)
+    host_fs_ops::has_tool_backup(&path)
 }
 
 fn reject_tool_write_symlinks(
