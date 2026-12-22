@@ -41,6 +41,7 @@ impl WorkspaceWindow {
         tools: &[CodingToolUiRow],
         cloud: &CloudAgentRoutingSnapshot,
         (can_mut, paused, live): (bool, bool, bool),
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Vec<&'static str>, Vec<AnyElement>) {
         let mode = self.break_ui_mode(cx);
@@ -64,6 +65,8 @@ impl WorkspaceWindow {
                     && !t.per_app_local_only
                     && !t.per_app_paused
                     && !t.removed
+                    && !t.primary_symlink_blocked
+                    && !t.mcp_symlink_blocked
                     && t.id != "hermes"
                     && cloud_route_compatibility_for_app(t.id, route).compatible
             })
@@ -78,6 +81,7 @@ impl WorkspaceWindow {
                     tool,
                     cloud,
                     (can_mut, paused, live, worst && i == 0),
+                    window,
                     cx,
                 )
             })
@@ -91,13 +95,17 @@ impl WorkspaceWindow {
         tool: &CodingToolUiRow,
         cloud: &CloudAgentRoutingSnapshot,
         (can_mut, paused, live, worst_first): (bool, bool, bool, bool),
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (tid, reg, route) = (tool.id, tool.registration, cloud.selected_route);
+        let sym_blocked = tool.primary_symlink_blocked || tool.mcp_symlink_blocked;
+        let sym_tip = sym_blocked.then_some("Linked configuration files are read-only.");
         let (dis_w, exp) = (
             !can_mut || ui.slot(Slot::Wire).busy || tool.wsl,
             ui.expanded_tool_preflight == Some(tid),
         );
+        let dis_cfg = dis_w || sym_blocked;
         let compat = cloud_route_compatibility_for_app(tid, route);
         let alt = compat.suggested_alternatives.first().copied();
         let target = if compat.compatible {
@@ -161,7 +169,7 @@ impl WorkspaceWindow {
                 format!("qc-connect-{tid}"),
                 lbl,
                 Btn::active_kind(tool.detected && compat.compatible),
-                dis_w || (!compat.compatible && alt.is_none()),
+                dis_cfg || (!compat.compatible && alt.is_none()),
                 ToolChange::WireCloud {
                     route: target,
                     daily_cap: None,
@@ -178,7 +186,7 @@ impl WorkspaceWindow {
                 format!("wire-btn-{tid}"),
                 lbl.into(),
                 Btn::active_kind(tool.detected),
-                dis_w,
+                dis_cfg,
                 ToolChange::Wire(true, None),
             )
         } else if tool.per_app_paused && !paused && reg.is_some() && !tool.removed {
@@ -205,10 +213,13 @@ impl WorkspaceWindow {
                 format!("wire-btn-{tid}"),
                 Format::pick(busy_this, "Working…", "Disconnect").into(),
                 Btn::Ghost,
-                dis_w,
+                dis_cfg,
                 ToolChange::Wire(false, None),
             )
         };
+        let p_tip = matches!(primary_kind, ToolPrimary::Wire | ToolPrimary::CloudConnect)
+            .then_some(sym_tip)
+            .flatten();
         let primary_btn = Btn::view(
             p_id,
             p_lbl,
@@ -216,7 +227,8 @@ impl WorkspaceWindow {
             p_dis,
             move |t, cx| t.dispatch_tool_change(tid, p_ch.clone(), reg, cx),
             cx,
-        );
+        )
+        .when_some(p_tip, |b, msg| b.tooltip(msg));
         let ctrl = UiSurface::row_wrap()
             .gap_1p5()
             .child(StatusPill::label(pill_lbl, pill_tone, cx))
@@ -260,17 +272,17 @@ impl WorkspaceWindow {
                         (
                             "wire",
                             lbl,
-                            false,
+                            sym_blocked,
                             ToolChange::Wire(!tool.wired, None),
-                            None,
+                            sym_tip,
                         )
                     }),
                     Some((
                         "mcp-wire",
                         Format::pick(tool.context_mcp_wired, "MCP On", "MCP Off"),
-                        false,
+                        sym_blocked,
                         ToolChange::ContextMcp(!tool.context_mcp_wired),
-                        None,
+                        sym_tip,
                     )),
                     Some((
                         "rule-local",
@@ -307,18 +319,33 @@ impl WorkspaceWindow {
                                 .when_some(tip, |b, msg| b.tooltip(msg))
                             },
                         ));
-                let s = if tool.preflight_summary.is_empty() {
-                    "Click Scan PATH (Read-Only) to inspect target config paths.".to_owned()
+                let summary = if tool.preflight_summary.is_empty() {
+                    "Scan to see files and backups."
                 } else {
-                    tool.preflight_summary.clone()
+                    tool.preflight_summary.as_str()
                 };
+                let preview = UiSurface::sub(cx).w_full().min_w_0().children(
+                    summary
+                        .lines()
+                        .map(|line| UiSurface::quiet(line.to_owned(), cx).min_w_0()),
+                );
                 el.child(
                     v_flex()
                         .px_3()
                         .pb_2p5()
                         .gap_2()
                         .child(more_bar)
-                        .child(UiSurface::inset_text(s, true, cx)),
+                        .child(preview)
+                        .children(super::delegation::subagent_delegation_panel(
+                            tid,
+                            tool.delegation.as_deref(),
+                            (ui.slot(Slot::Scan).seq, dis_cfg || ui.slot(Slot::Scan).busy),
+                            move |config, t, cx| {
+                                t.dispatch_tool_change(tid, ToolChange::Subagents(config), reg, cx)
+                            },
+                            window,
+                            cx,
+                        )),
                 )
             })
             .into_any_element()

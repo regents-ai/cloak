@@ -3,6 +3,7 @@
 //! Secret Firewall, and Neural PII.
 
 mod coding_agents;
+mod delegation;
 mod firewall;
 mod spending;
 
@@ -201,8 +202,24 @@ impl WorkspaceWindow {
             ToolChange::SwitchRoute { .. } => "switching coding tool cloud provider",
             ToolChange::ContextMcp(_) => "changing Context MCP config",
             ToolChange::Rule(_) => "updating per-app rules",
+            ToolChange::Subagents(_) => "changing subagent settings",
         };
-        let work = move |s, g, p: String, port| execute_tool_change(&s, g, tid, ch, reg, &p, port);
+        let file_change = !matches!(ch, ToolChange::Rule(_) | ToolChange::SwitchRoute { .. });
+        let revision = self.apps_ui(cx).and_then(|ui| {
+            ui.scan_snap
+                .tools
+                .iter()
+                .find(|t| t.id == tid)?
+                .config_revision
+        });
+        let work = move |s, g, p: String, port| {
+            if file_change {
+                revision
+                    .ok_or("Scan the tool before changing its configuration.")?
+                    .check(tid, &p)?;
+            }
+            execute_tool_change(&s, g, tid, ch, reg, &p, port)
+        };
         self.run_wire_op(act, Some(tid), false, work, cx);
     }
 
@@ -573,6 +590,7 @@ impl WorkspaceWindow {
             tools,
             &cloud,
             (can_mut, paused, door.running && !stamp.offline),
+            window,
             cx,
         );
         let batch_route = cloud.selected_route;
