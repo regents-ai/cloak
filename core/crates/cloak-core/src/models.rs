@@ -189,11 +189,32 @@ pub const NEMOTRON_CASCADE_3_Q5_0: &str = "nemotron-cascade-3-30b-q5-0";
 pub const NEMOTRON_CASCADE_3_IQ4_NL: &str = "nemotron-cascade-3-30b-iq4-nl";
 pub const NEMOTRON_CASCADE_3_Q5_0_XL: &str = "nemotron-cascade-3-30b-q5-0-xl";
 pub const NEMOTRON_CASCADE_3_MLX_4BIT: &str = "nemotron-cascade-3-30b-mlx-4bit";
+pub const QWEN35_2B_GGUF: &str = "qwen35-2b-gguf";
+pub const GEMMA_4_E2B_GGUF: &str = "gemma-4-e2b-gguf";
+pub const GEMMA_4_E4B_GGUF: &str = "gemma-4-e4b-gguf";
+pub const LFM3_1_7B_DFLASH2: &str = "lfm3-1.7b-dflash2";
+pub const LFM3_VL_2B_DFLASH2: &str = "lfm3-vl-2b-dflash2";
+pub const QWEN35_9B_GGUF: &str = "qwen35-9b-gguf";
+pub const INKLING_MINI_UD_Q2_K_XL: &str = "inkling-mini-ud-q2-k-xl";
+pub const QWEN4_35B_UD_IQ2_M: &str = "qwen4-35b-a3b-ud-iq2-m";
+pub const QWEN4_35B_ORA_2_6BPW: &str = "qwen4-35b-a3b-ora-2.6bpw";
+pub const QWEN4_35B_ORA_3_5BPW: &str = "qwen4-35b-a3b-ora-3.5bpw";
+pub const QWEN38_27B_UD_Q4_K_M: &str = "qwen38-27b-ud-q4-k-m";
+pub const MISTRAL_5_NEMOCHONK_DMIX_Q3: &str = "mistral-5-nemochonk-nano-95b-dmix-q3";
+pub const INKLING_2_SMALL_IQ2_XXS: &str = "inkling-2-small-iq2-xxs";
+pub const MISTRAL_5_NEMOCHONK_FLASH_Q2_K: &str = "mistral-5-nemochonk-flash-422b-q2-k";
+pub const MISTRAL_5_NEMOCHONK_FLASH_MXFP4: &str = "mistral-5-nemochonk-flash-422b-mxfp4";
 pub const GLIMMER_Q4_MIN_RAM_GIB: u32 = 32;
+pub const NEMOCHONK_DMIX_MIN_RAM_GIB: u32 = 48;
 pub const NEMOCHONK_MIN_RAM_GIB: u32 = 64;
 pub const NEMOTRON_CASCADE_3_MIN_RAM_GIB: u32 = 24;
 pub const NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB: u32 = 32;
 pub const NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB: u32 = 48;
+pub const QWEN4_IQ2_MIN_RAM_GIB: u32 = 24;
+pub const QWEN4_Q3_MIN_RAM_GIB: u32 = 32;
+pub const INKLING_2_SMALL_MIN_RAM_GIB: u32 = 192;
+pub const NEMOCHONK_FLASH_MIN_RAM_GIB: u32 = 256;
+pub const NEMOCHONK_FLASH_MXFP4_MIN_RAM_GIB: u32 = 384;
 pub const MIN_FRONTIER_LLAMA_BUILD: u32 = 13_468;
 const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
     curated(
@@ -360,6 +381,141 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
         (ModelRole::FastSmall, CatalogCategory::FastDecisions),
         "Compact 3.4 GB multimodal GGUF model for quick replies, summaries, and tight-memory systems (8 GB+ RAM).",
         4.2,
+        32_768,
+    ),
+    curated(
+        QWEN35_2B_GGUF,
+        QWEN35_2B_GGUF,
+        "Qwen 3.5 2B (Ultra-Fast · 8 GB)",
+        (ModelRole::FastSmall, CatalogCategory::FastDecisions),
+        "Ultra-light 1.28 GB fast chat companion (~2.9 GB peak RAM) for 8-12 GB Macs and entry-level PCs.",
+        2.9,
+        32_768,
+    ),
+    curated(
+        LFM3_1_7B_DFLASH2,
+        LFM3_1_7B_DFLASH2,
+        "Liquid LFM3 1.7B (Ultra-Fast · DFlash 2)",
+        (ModelRole::FastSmall, CatalogCategory::FastDecisions),
+        "Ultra-fast 1.10 GB LiquidAI LFM3 edge model + 206 MB block-16 DFlash 2 drafter (~1.68 GB RAM).",
+        1.8,
+        32_768,
+    ),
+    curated(
+        LFM3_VL_2B_DFLASH2,
+        LFM3_VL_2B_DFLASH2,
+        "Liquid LFM3-VL 2B (Fast Vision · DFlash 2)",
+        (ModelRole::FastSmall, CatalogCategory::FastDecisions),
+        "Ultra-fast 1.30 GB multimodal LiquidAI LFM3-VL + block-16 DFlash 2 drafter for 8 GB Macs, iGPUs, and 4-6 GB GPUs.",
+        2.4,
+        32_768,
+    ),
+    curated(
+        GEMMA_4_E2B_GGUF,
+        GEMMA_4_E2B_GGUF,
+        "Gemma 4 E2B (Fast + Vision · 8 GB)",
+        (ModelRole::FastSmall, CatalogCategory::FastDecisions),
+        "Compact 3.40 GB multimodal GGUF + Q8_0 vision projector and optional MTP drafter for 8-12 GB systems.",
+        3.8,
+        32_768,
+    ),
+    curated(
+        GEMMA_4_E4B_GGUF,
+        GEMMA_4_E4B_GGUF,
+        "Gemma 4 E4B (iGPU & 6 GB GPU · Vision)",
+        (ModelRole::FastSmall, CatalogCategory::FastDecisions),
+        "Compact 5.15 GB multimodal GGUF + Q8_0 vision projector + MTP drafter for Ryzen iGPUs and 6-8 GB GPUs.",
+        6.0,
+        32_768,
+    ),
+    curated(
+        QWEN35_9B_GGUF,
+        QWEN35_9B_GGUF,
+        "Qwen 3.5 9B (8 GB GPU · Vision · UD-Q4_K_XL)",
+        (ModelRole::Everyday, CatalogCategory::EverydayAgentic),
+        "Dedicated multimodal UD-Q4_K_XL chat & tools profile (6.88 GB) fitting 8 GB VRAM GPUs cleanly.",
+        7.8,
+        32_768,
+    ),
+    curated(
+        INKLING_MINI_UD_Q2_K_XL,
+        INKLING_MINI_UD_Q2_K_XL,
+        "Inkling 2 Mini (16 GB · Vision · UD-Q2_K_XL)",
+        (ModelRole::Everyday, CatalogCategory::EverydayAgentic),
+        "Accelerated 9.78 GB Unsloth Dynamic UD-Q2_K_XL GGUF + BF16 vision projector and DSpark drafter (16 GB+ RAM).",
+        11.2,
+        19_456,
+    ),
+    curated(
+        QWEN4_35B_UD_IQ2_M,
+        QWEN4_35B_UD_IQ2_M,
+        "Qwen4 35B-A3B (24 GB Coding · Vision · UD-IQ2_M)",
+        (ModelRole::CodingTools, CatalogCategory::EverydayAgentic),
+        "Dedicated 24 GB coding MoE (35B / 3B active, ~17.5 GB resident RAM + SSD Engram shard + vision + DFlash 2).",
+        17.5,
+        32_768,
+    ),
+    curated(
+        QWEN4_35B_ORA_2_6BPW,
+        QWEN4_35B_ORA_2_6BPW,
+        "Qwen4 35B-A3B (16 GB GPU Coding · Ora 2.6bpw)",
+        (ModelRole::CodingTools, CatalogCategory::EverydayAgentic),
+        "Standout 16 GB GPU coding MoE: 11.87 GB GPU core + 11.52 GB SSD Engram (97.9% retention, strong tool calling).",
+        13.0,
+        32_768,
+    ),
+    curated(
+        QWEN4_35B_ORA_3_5BPW,
+        QWEN4_35B_ORA_3_5BPW,
+        "Qwen4 35B-A3B (24 GB GPU Coding · Ora 3.5bpw)",
+        (ModelRole::CodingTools, CatalogCategory::EverydayAgentic),
+        "Near-lossless 20-24 GB GPU coding MoE: 15.49 GB GPU core + 11.52 GB SSD Engram (99.7% retention).",
+        16.5,
+        32_768,
+    ),
+    curated(
+        QWEN38_27B_UD_Q4_K_M,
+        QWEN38_27B_UD_Q4_K_M,
+        "Qwen 3.8 27B (24-32 GB GPU · Vision · UD-Q4_K_M)",
+        (ModelRole::CodingTools, CatalogCategory::EverydayAgentic),
+        "Cross-OS dense 27B coding + vision GGUF (17.49 GB) bringing Qwen 3.8 27B to 24-32 GB Windows/Linux GPUs.",
+        19.5,
+        32_768,
+    ),
+    curated(
+        MISTRAL_5_NEMOCHONK_DMIX_Q3,
+        MISTRAL_5_NEMOCHONK_DMIX_Q3,
+        "Mistral 5 NemoChonk-Nano 95B (48 GB GPU · DMix-Q3_K_S)",
+        (ModelRole::CodingTools, CatalogCategory::SmarterSlower),
+        "41.1 GB single-file DMix-Q3_K_S NemoChonk-Nano 95B (~39.1 GiB at 32K) for 48 GB GPUs and 48-64 GB Macs.",
+        42.5,
+        32_768,
+    ),
+    curated(
+        INKLING_2_SMALL_IQ2_XXS,
+        INKLING_2_SMALL_IQ2_XXS,
+        "Inkling 2 Small 594B (192 GB+ · Vision · IQ2_XXS-mix)",
+        (ModelRole::MoreModels, CatalogCategory::SmarterSlower),
+        "Opt-in first-class managed 594B MoE / 17B active (4 GGUF shards + F16 vision projector; 192 GB+ RAM).",
+        164.0,
+        32_768,
+    ),
+    curated(
+        MISTRAL_5_NEMOCHONK_FLASH_Q2_K,
+        MISTRAL_5_NEMOCHONK_FLASH_Q2_K,
+        "Mistral 5 NemoChonk-Flash 422B-A24B (256 GB+ · Q2_K · Vision)",
+        (ModelRole::CodingTools, CatalogCategory::SmarterSlower),
+        "Opt-in 256-512 GB Studio flagship (422.1B MoE / 24.1B active, 3-shard Q2_K + vision projector + MTP drafter).",
+        208.0,
+        32_768,
+    ),
+    curated(
+        MISTRAL_5_NEMOCHONK_FLASH_MXFP4,
+        MISTRAL_5_NEMOCHONK_FLASH_MXFP4,
+        "Mistral 5 NemoChonk-Flash 422B-A24B (512 GB · Native MXFP4 · Vision)",
+        (ModelRole::CodingTools, CatalogCategory::SmarterSlower),
+        "Opt-in 512 GB Studio native MXFP4 flagship (422.1B MoE / 24.1B active + vision projector + MTP drafter).",
+        252.0,
         32_768,
     ),
     curated(
@@ -1511,10 +1667,16 @@ fn model_family_key(id: &str) -> String {
     let low = id.to_ascii_lowercase();
     [
         "inkling-mini-cyber",
+        "inkling-2-small",
         "inkling-2-mini",
+        "inkling-mini",
         "muse-glimmer",
+        "mistral-5-nemochonk-flash",
+        "mistral-5-nemochonk-nano",
         "mistral-5-nemochonk",
         "nemotron-cascade-3",
+        "gemma-4",
+        "lfm3",
         "qwen4",
         "qwen38",
         "qwen35",
@@ -1540,7 +1702,20 @@ pub fn recommended_for_hardware(
                 && m.catalog_category != CatalogCategory::UncensoredAbliterated
                 && m.min_engine_build.is_none_or(|min| engine_build >= min)
                 && (m.id != MUSE_GLIMMER_15_Q4_XL || ram_gib >= u64::from(GLIMMER_Q4_MIN_RAM_GIB))
+                && (m.id != QWEN4_35B_UD_IQ2_M || ram_gib >= u64::from(QWEN4_IQ2_MIN_RAM_GIB))
+                && (m.id != QWEN4_35B_ORA_2_6BPW || ram_gib >= u64::from(QWEN4_IQ2_MIN_RAM_GIB))
+                && (m.id != QWEN4_35B_ORA_3_5BPW || ram_gib >= u64::from(QWEN4_IQ2_MIN_RAM_GIB))
+                && (m.id != "qwen4-35b-a3b-ud-q3" || ram_gib >= u64::from(QWEN4_Q3_MIN_RAM_GIB))
+                && (m.id != INKLING_2_SMALL_IQ2_XXS
+                    || ram_gib >= u64::from(INKLING_2_SMALL_MIN_RAM_GIB))
+                && (m.id != MISTRAL_5_NEMOCHONK_FLASH_Q2_K
+                    || ram_gib >= u64::from(NEMOCHONK_FLASH_MIN_RAM_GIB))
+                && (m.id != MISTRAL_5_NEMOCHONK_FLASH_MXFP4
+                    || ram_gib >= u64::from(NEMOCHONK_FLASH_MXFP4_MIN_RAM_GIB))
+                && (m.id != MISTRAL_5_NEMOCHONK_DMIX_Q3
+                    || ram_gib >= u64::from(NEMOCHONK_DMIX_MIN_RAM_GIB))
                 && (!m.id.starts_with("mistral-5-nemochonk")
+                    || m.id == MISTRAL_5_NEMOCHONK_DMIX_Q3
                     || ram_gib >= u64::from(NEMOCHONK_MIN_RAM_GIB))
                 && (m.id != NEMOTRON_CASCADE_3_Q5_0
                     || ram_gib >= u64::from(NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB))
@@ -1654,9 +1829,152 @@ pub fn detect_linux_gpu_from_paths(nvidia_ctl: &Path, rocm_kfd: &Path, dri_dir: 
         fs::read_dir(dir).ok().is_some_and(|entries| { entries.flatten().any(|e| { e.file_name().to_str().map(str::to_ascii_lowercase).is_some_and(|n| {
                     n.ends_with(".json") && !["lvp", "lavapipe", "llvmpipe", "swiftshader"].iter().any(|sw| n.contains(sw)) }) }) }) });
     if has_render && has_hw_icd { GpuBackend::Vulkan } else { cpu_fallback } }
+/// Parses `nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits` output into total
+/// bytes across detected discrete NVIDIA GPUs (supporting both single-GPU and multi-GPU hosts).
+pub fn parse_nvidia_smi_vram_bytes(stdout: &str) -> Option<u64> {
+    let total_mib: u64 = stdout
+        .lines()
+        .filter_map(|line| line.trim().parse::<u64>().ok())
+        .filter(|&mib| mib > 0)
+        .sum();
+    (total_mib > 0).then(|| total_mib.saturating_mul(1024 * 1024))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn detect_nvidia_smi_vram_bytes() -> Option<u64> {
+    let mut cmd = std::process::Command::new("nvidia-smi");
+    cmd.args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
+    out.status
+        .success()
+        .then(|| parse_nvidia_smi_vram_bytes(&String::from_utf8_lossy(&out.stdout)))
+        .flatten()
+}
+
+#[cfg(windows)]
+fn detect_windows_dxgi_vram_bytes() -> Option<u64> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    #[repr(C)]
+    struct DxgiAdapterDesc1 {
+        description: [u16; 128],
+        vendor_id: u32,
+        device_id: u32,
+        sub_sys_id: u32,
+        revision: u32,
+        dedicated_video_memory: usize,
+        dedicated_system_memory: usize,
+        shared_system_memory: usize,
+        adapter_luid: [u32; 2],
+        flags: u32,
+    }
+    const IID_IDXGIFACTORY1: Guid = Guid(
+        0x770a_ae78,
+        0xf26f,
+        0x4dba,
+        [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
+    );
+    const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
+    const MS_BASIC_RENDER_VENDOR: u32 = 0x1414;
+
+    let wide: Vec<u16> = OsStr::new("dxgi.dll").encode_wide().chain([0]).collect();
+    let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    let proc = unsafe { GetProcAddress(module, b"CreateDXGIFactory1\0".as_ptr()) };
+    let Some(proc) = proc else {
+        unsafe { FreeLibrary(module) };
+        return None;
+    };
+    type CreateFactoryFn = unsafe extern "system" fn(*const Guid, *mut *mut c_void) -> i32;
+    let create_factory: CreateFactoryFn = unsafe { std::mem::transmute(proc) };
+    let mut factory: *mut c_void = std::ptr::null_mut();
+    let hr = unsafe { create_factory(&IID_IDXGIFACTORY1, &mut factory) };
+    if hr < 0 || factory.is_null() {
+        unsafe { FreeLibrary(module) };
+        return None;
+    }
+    type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+    type EnumAdapters1Fn = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
+    type GetDesc1Fn = unsafe extern "system" fn(*mut c_void, *mut DxgiAdapterDesc1) -> i32;
+
+    let factory_vtbl = unsafe { *(factory as *const *const *const c_void) };
+    let enum_adapters1: EnumAdapters1Fn = unsafe { std::mem::transmute(*factory_vtbl.add(12)) };
+    let release_factory: ReleaseFn = unsafe { std::mem::transmute(*factory_vtbl.add(2)) };
+
+    let mut discrete_sum: u64 = 0;
+    let mut max_any: u64 = 0;
+    for idx in 0u32..16 {
+        let mut adapter: *mut c_void = std::ptr::null_mut();
+        if unsafe { enum_adapters1(factory, idx, &mut adapter) } < 0 || adapter.is_null() {
+            break;
+        }
+        let adapter_vtbl = unsafe { *(adapter as *const *const *const c_void) };
+        let get_desc1: GetDesc1Fn = unsafe { std::mem::transmute(*adapter_vtbl.add(10)) };
+        let release_adapter: ReleaseFn = unsafe { std::mem::transmute(*adapter_vtbl.add(2)) };
+        let mut desc: DxgiAdapterDesc1 = unsafe { std::mem::zeroed() };
+        if unsafe { get_desc1(adapter, &mut desc) } >= 0 {
+            let is_sw = (desc.flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0
+                || desc.vendor_id == MS_BASIC_RENDER_VENDOR;
+            let bytes = desc.dedicated_video_memory as u64;
+            if !is_sw && bytes > 0 {
+                max_any = max_any.max(bytes);
+                if bytes >= 1024 * 1024 * 1024 {
+                    discrete_sum = discrete_sum.saturating_add(bytes);
+                }
+            }
+        }
+        unsafe { release_adapter(adapter) };
+    }
+    unsafe {
+        release_factory(factory);
+        FreeLibrary(module);
+    }
+    let best = if discrete_sum > 0 { discrete_sum } else { max_any };
+    (best > 0).then_some(best)
+}
+
+/// Detects dedicated GPU VRAM across Windows (DXGI + `nvidia-smi` fallback) and Linux
+/// (`/sys/class/drm` + `nvidia-smi` fallback for proprietary NVIDIA drivers).
+/// Returns `None` on macOS unified memory (resolved via system RAM).
+pub fn detect_gpu_vram_bytes() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        detect_windows_dxgi_vram_bytes().or_else(detect_nvidia_smi_vram_bytes)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        detect_linux_vram_bytes_in(Path::new("/sys/class/drm"))
+            .or_else(detect_nvidia_smi_vram_bytes)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
 pub fn detect_linux_vram_bytes() -> Option<u64> {
-    #[cfg(target_os = "linux")] { detect_linux_vram_bytes_in(Path::new("/sys/class/drm")) }
-    #[cfg(not(target_os = "linux"))] { None } }
+    #[cfg(target_os = "linux")]
+    {
+        detect_linux_vram_bytes_in(Path::new("/sys/class/drm"))
+            .or_else(detect_nvidia_smi_vram_bytes)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
 pub fn detect_linux_vram_bytes_in(drm_sysfs_dir: &Path) -> Option<u64> { fs::read_dir(drm_sysfs_dir).ok()?.flatten()
         .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("card") && !n.contains('-')))
         .filter_map(|e| fs::read_to_string(e.path().join("device/mem_info_vram_total")).ok()?.trim().parse::<u64>().ok()).filter(|&b| b > 0).max() }

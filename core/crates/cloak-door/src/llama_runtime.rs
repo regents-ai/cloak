@@ -6,8 +6,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use cloak_core::control::Reason;
 use cloak_core::models::{
-    MISTRAL_5_NEMOCHONK_MXFP4, MISTRAL_5_NEMOCHONK_UD_Q4, MUSE_GLIMMER_15, MUSE_GLIMMER_15_COMPACT,
-    MUSE_GLIMMER_15_Q4_XL, MUSE_GLIMMER_15_UNCENSORED_IQ4_XS, MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
+    MISTRAL_5_NEMOCHONK_DMIX_Q3, MISTRAL_5_NEMOCHONK_FLASH_MXFP4, MISTRAL_5_NEMOCHONK_FLASH_Q2_K,
+    MISTRAL_5_NEMOCHONK_MXFP4, MISTRAL_5_NEMOCHONK_UD_Q4, MUSE_GLIMMER_15,
+    MUSE_GLIMMER_15_COMPACT, MUSE_GLIMMER_15_Q4_XL, MUSE_GLIMMER_15_UNCENSORED_IQ4_XS,
+    MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2, QWEN4_35B_ORA_2_6BPW, QWEN4_35B_ORA_3_5BPW,
 };
 use cloak_core::{
     GpuBackend, ProcessJobObject, command_line, configure_child_death_signal, default_cpu_backend,
@@ -129,6 +131,10 @@ pub struct ManagedLlamaConfig {
     pub tensor_override: Option<String>,
     pub reasoning_effort: Option<String>,
     pub engram_ssd_streaming: bool,
+    /// Explicit `--device` selector (e.g. `"CUDA1"`, `"CUDA0,CUDA1"`, or `"all"` for multi-GPU).
+    pub preferred_device: Option<String>,
+    /// Optional multi-GPU `--split-mode` (`"layer"` or `"row"`).
+    pub split_mode: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +150,7 @@ impl ManagedLlamaConfig {
             kv_unified: true, fit_target_mib: None, router_mode_memory_margin_mib: None, draft_model_path: None,
             draft_max: None, spec_type: None, native_speculation_active: false, vocab_fingerprint: None,
             tensor_override: None, reasoning_effort: None, engram_ssd_streaming: false,
+            preferred_device: None, split_mode: None,
         }
     }
 }
@@ -175,12 +182,32 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
         }
     }
     let is_glimmer = is_muse_glimmer_model(&cfg.model_id);
-    let is_nemochonk = matches!(cfg.model_id.as_str(), MISTRAL_5_NEMOCHONK_MXFP4 | MISTRAL_5_NEMOCHONK_UD_Q4);
+    let is_nemochonk = matches!(
+        cfg.model_id.as_str(),
+        MISTRAL_5_NEMOCHONK_MXFP4
+            | MISTRAL_5_NEMOCHONK_UD_Q4
+            | MISTRAL_5_NEMOCHONK_DMIX_Q3
+            | MISTRAL_5_NEMOCHONK_FLASH_Q2_K
+            | MISTRAL_5_NEMOCHONK_FLASH_MXFP4
+    );
+    let is_ora_qwen4 = matches!(
+        cfg.model_id.as_str(),
+        QWEN4_35B_ORA_2_6BPW | QWEN4_35B_ORA_3_5BPW
+    );
     // Let llama.cpp fit large frontier checkpoints across discrete GPU VRAM and host RAM;
     // Apple Silicon unified memory uses full Metal offload.
-    let full_offload = gpu_backend.is_gpu_accelerated() && (!(is_glimmer || is_nemochonk) || gpu_backend == GpuBackend::Metal);
+    let full_offload = gpu_backend.is_gpu_accelerated()
+        && (!(is_glimmer || is_nemochonk || is_ora_qwen4) || gpu_backend == GpuBackend::Metal);
     let ngl = cfg.n_gpu_layers.unwrap_or(if full_offload { 99 } else { 0 });
     if ngl > 0 { flag(&mut args, "--n-gpu-layers", ngl.to_string()); }
+    if let Some(split) = cfg
+        .split_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| matches!(*s, "none" | "layer" | "row"))
+    {
+        flag(&mut args, "--split-mode", split.to_owned());
+    }
     flag(&mut args, "--parallel", cfg.parallel_slots.max(1).to_string());
     if cfg.kv_unified { args.push("--kv-unified".into()); }
     if cfg.flash_attn { flag(&mut args, "--flash-attn", "on".into()); }
@@ -291,28 +318,104 @@ pub fn bundled_gpu_candidates(bundle_dir: &Path) -> Vec<(GpuBackend, Option<Path
     out
 }
 
-/// Parses `llama-server --list-devices` output and returns the first real hardware device matching `backend`.
-pub fn parse_listed_device(stdout: &str, backend: GpuBackend) -> Option<String> {
+/// Hardware device reported by `llama-server --list-devices`, ranked discrete/high-VRAM first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedGpuDevice {
+    pub name: String,
+    pub description: String,
+    pub total_mib: Option<u64>,
+    pub integrated: bool,
+}
+
+fn parse_device_mib(desc: &str) -> Option<u64> {
+    let (_, rest) = desc.rsplit_once('(')?;
+    let num = rest.split_whitespace().next()?;
+    let val = num.parse::<u64>().ok()?;
+    (val > 0 && rest.contains("MiB")).then_some(val)
+}
+
+fn is_integrated_adapter(desc_lower: &str) -> bool {
+    const IGPU_HINTS: [&str; 6] = [
+        "intel(r) uhd",
+        "intel uhd",
+        "intel(r) iris",
+        "intel iris",
+        "intel(r) hd graphics",
+        "radeon(tm) graphics",
+    ];
+    IGPU_HINTS.iter().any(|h| desc_lower.contains(h))
+}
+
+/// Parses `llama-server --list-devices` output, filters software rasterizers, and ranks discrete
+/// and highest-VRAM adapters ahead of integrated graphics (fixing hybrid-laptop selection).
+pub fn parse_listed_devices(stdout: &str, backend: GpuBackend) -> Vec<ListedGpuDevice> {
     const SOFTWARE: [&str; 5] = ["llvmpipe", "lavapipe", "swiftshader", "basic render", "software rasterizer"];
     let prefixes: &[&str] = match backend {
         GpuBackend::Cuda => &["CUDA"],
         GpuBackend::Rocm => &["ROCm", "HIP"],
         GpuBackend::Vulkan => &["Vulkan"],
-        _ => return None,
+        _ => return Vec::new(),
     };
-    stdout.lines().find_map(|line| {
-        let (name, desc) = line.trim().split_once(':')?;
-        let idx = prefixes.iter().find_map(|p| name.strip_prefix(p))?;
-        let sw = backend == GpuBackend::Vulkan && SOFTWARE.iter().any(|s| desc.to_ascii_lowercase().contains(s));
-        (!idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()) && !sw).then(|| name.to_owned())
-    })
+    let mut devices: Vec<ListedGpuDevice> = stdout
+        .lines()
+        .filter_map(|line| {
+            let (name, desc) = line.trim().split_once(':')?;
+            let idx = prefixes.iter().find_map(|p| name.strip_prefix(p))?;
+            let desc = desc.trim();
+            let desc_lower = desc.to_ascii_lowercase();
+            let sw = backend == GpuBackend::Vulkan
+                && SOFTWARE.iter().any(|s| desc_lower.contains(s));
+            (!idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()) && !sw).then(|| {
+                ListedGpuDevice {
+                    name: name.to_owned(),
+                    description: desc.to_owned(),
+                    total_mib: parse_device_mib(desc),
+                    integrated: is_integrated_adapter(&desc_lower),
+                }
+            })
+        })
+        .collect();
+    devices.sort_by(|a, b| {
+        a.integrated
+            .cmp(&b.integrated)
+            .then_with(|| b.total_mib.unwrap_or(0).cmp(&a.total_mib.unwrap_or(0)))
+    });
+    devices
 }
 
-async fn probe_bundled_device(binary: &Path, backend: GpuBackend, plugin: Option<&Path>) -> Option<String> {
-    if cloak_core::verify_sidecar_before_spawn(binary).is_err() || plugin.is_some_and(|p| !p.is_file()) { return None; }
+/// Parses `llama-server --list-devices` output and returns the best hardware device matching
+/// `backend` (discrete / highest-VRAM first, skipping software rasterizers).
+pub fn parse_listed_device(stdout: &str, backend: GpuBackend) -> Option<String> {
+    parse_listed_devices(stdout, backend)
+        .into_iter()
+        .next()
+        .map(|d| d.name)
+}
+
+async fn probe_bundled_devices(
+    binary: &Path,
+    backend: GpuBackend,
+    plugin: Option<&Path>,
+) -> Vec<ListedGpuDevice> {
+    if cloak_core::verify_sidecar_before_spawn(binary).is_err()
+        || plugin.is_some_and(|p| !p.is_file())
+    {
+        return Vec::new();
+    }
     let mut probe = tokio::process::Command::from(engine_command(binary, plugin, true));
-    let res = tokio::time::timeout(Duration::from_secs(8), probe.arg("--list-devices").kill_on_drop(true).output()).await.ok()?.ok()?;
-    res.status.success().then(|| parse_listed_device(&String::from_utf8_lossy(&res.stdout), backend)).flatten()
+    let Ok(Ok(res)) = tokio::time::timeout(
+        Duration::from_secs(8),
+        probe.arg("--list-devices").kill_on_drop(true).output(),
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    if res.status.success() {
+        parse_listed_devices(&String::from_utf8_lossy(&res.stdout), backend)
+    } else {
+        Vec::new()
+    }
 }
 
 struct ActiveLlamaInner {
@@ -392,17 +495,42 @@ impl ManagedLlamaRuntime {
             .or_else(|| locate_llama_server().and_then(|p| p.parent().filter(|d| d.ends_with("llama-runtime")).map(Path::to_path_buf)));
         if let Some(dir) = bundle_dir {
             for (backend, plugin) in bundled_gpu_candidates(&dir) {
-                if let Some(dev) = probe_bundled_device(&binary, backend, plugin.as_deref()).await {
-                    match self.launch(&cfg, &binary, generation, backend, Some(&dev), plugin.as_deref()).await {
-                        Ok(st) => return Ok(st),
-                        Err(LlamaRuntimeError::Cancelled) => return Err(LlamaRuntimeError::Cancelled),
-                        Err(_) => {}
+                let devices = probe_bundled_devices(&binary, backend, plugin.as_deref()).await;
+                if devices.is_empty() {
+                    continue;
+                }
+                let mut launch_cfg = cfg.clone();
+                let selected = match cfg.preferred_device.as_deref().map(str::trim) {
+                    Some(pref) if pref.eq_ignore_ascii_case("all") => {
+                        if devices.len() > 1 && launch_cfg.split_mode.is_none() {
+                            launch_cfg.split_mode = Some("layer".into());
+                        }
+                        devices
+                            .iter()
+                            .map(|d| d.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(",")
                     }
+                    Some(pref) if !pref.is_empty() => {
+                        if pref.contains(',') && launch_cfg.split_mode.is_none() {
+                            launch_cfg.split_mode = Some("layer".into());
+                        }
+                        pref.to_owned()
+                    }
+                    _ => devices[0].name.clone(),
+                };
+                match self
+                    .launch(&launch_cfg, &binary, generation, backend, Some(&selected), plugin.as_deref())
+                    .await
+                {
+                    Ok(st) => return Ok(st),
+                    Err(LlamaRuntimeError::Cancelled) => return Err(LlamaRuntimeError::Cancelled),
+                    Err(_) => {}
                 }
             }
             self.launch(&cfg, &binary, generation, default_cpu_backend(), Some("none"), None).await
         } else {
-            self.launch(&cfg, &binary, generation, detect_gpu_backend(), None, None).await
+            self.launch(&cfg, &binary, generation, detect_gpu_backend(), cfg.preferred_device.as_deref(), None).await
         }
     }
     async fn launch(

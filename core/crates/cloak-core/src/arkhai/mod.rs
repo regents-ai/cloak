@@ -1017,7 +1017,16 @@ pub fn build_ephemeral_node_spec(
     let launch_command = if eng == "sglang" {
         format!("python3 -m sglang.launch_server --model-path {model} --host 127.0.0.1 --port 8000 --tp {tp}")
     } else {
-        format!("vllm serve {model} --host 127.0.0.1 --port 8000 --tensor-parallel-size {tp} --enable-prefix-caching")
+        let low = model.to_ascii_lowercase();
+        let hybrid_nvfp4 = low.contains("muse-glimmer") && low.contains("nvfp4");
+        if hybrid_nvfp4 {
+            format!(
+                "vllm serve {model} --host 127.0.0.1 --port 8000 --tensor-parallel-size {tp} \
+                 --enable-prefix-caching --kv-cache-dtype nvfp4_swa_fp8 --kv-cache-layout LBNHC"
+            )
+        } else {
+            format!("vllm serve {model} --host 127.0.0.1 --port 8000 --tensor-parallel-size {tp} --enable-prefix-caching")
+        }
     };
     EphemeralNodeSpec {
         engine: eng.into(),

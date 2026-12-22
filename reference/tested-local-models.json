@@ -16,8 +16,13 @@
     "testedContextTokens": 19456,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": true, "streaming": true, "reasoningEffort": true},
-    "evidence": "Batch #1 + Tool Calling verified on M4 Max 48 GB: 6/6 suites PASS (tool_calling_roundtrip 2.60 s), 0 loops, 12.91 GB measured peak unified footprint with DSpark MTP (~10.3 GB lean without MTP), RAM-only KV prefix cache. Text-only in current JANGH2 MLX bundle."
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "evidence": "Batch #1 + Tool Calling verified on M4 Max 48 GB: 6/6 suites PASS (tool_calling_roundtrip 2.60 s), 0 loops, 12.91 GB measured peak unified footprint with DSpark MTP (~10.3 GB lean without MTP), RAM-only KV prefix cache. Text-only in current JANGH2 MLX bundle. Note: recorded run was on 48 GB M4 Max; physical 16 GB M1/M2 verification is tracked separately."
   },
   {
     "id": "qwen4-35b-a3b-ud-q3",
@@ -36,7 +41,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 32,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Qwen/Qwen4-35B-A3B (35B MoE / 3B active, hybrid Gated DeltaNet + QSA, native 1M-context architecture) packaged via Unsloth Dynamic v3.1 UD-Q3_K_XL (19.36 GB core + 899 MB F16 qwen3vl_merger vision projector + 11.52 GB SSD-streamed PLE/Engram n-gram shard via llama.cpp b13595 TENSOR_READ_LAZY) with optional 240 MB Q4_K_M DFlash 2 drafter (--spec-type draft-dflash2 --spec-draft-n-max 4). Keeps ~21.5 GB resident RAM on ≥32 GB Macs."
   },
   {
@@ -56,7 +66,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 32,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "1M Context · DFlash 2",
     "evidence": "Unsloth Dynamic UD-Q4_K_XL (15.69 GB) + Q4_K_M perception encoder vision projector (1.66 GB, 17.35 GB total) with optional 1.88 GB DFlash 2 drafter and opt-in 8.62 MB AtomicChat rank-1 Unfiltered LoRA (scale 1.1) on llama.cpp b13595 (unified token-aware Muse parser #35283 + hardened coding template for Nanocode tool calling, 1,048,576-token native context, reasoning_effort low/medium/high/xhigh defaulting to low). Keeps Inkling 2 Mini Ora 2.6bpw as the 16-24 GB default and scopes Muse Glimmer 1.5 UD-Q4_K_XL cleanly to >=32 GB devices."
   },
@@ -77,7 +92,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 24,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Official Meta QAD INT4-Q4_K weights (15.69 GB) + INT4 vision projector (1.66 GB) + optional 1.88 GB INT4 DFlash 2 drafter and opt-in 8.62 MB AtomicChat rank-1 Unfiltered LoRA (scale 1.1) on llama.cpp b13595 (unified token-aware Muse parser #35283 + hardened coding template for Nanocode tool calling, 1M native context architecture, reasoning_effort low/medium/high/xhigh)."
   },
   {
@@ -97,7 +117,12 @@
     "testedContextTokens": 16384,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Bartowski IQ2_XXS text-only quant (8.92 GB) with optional 1.59 GB Q4_0 DFlash 2 drafter and opt-in 8.62 MB AtomicChat rank-1 Unfiltered LoRA (scale 1.1) on llama.cpp b13595 (unified token-aware Muse parser #35283 + hardened coding template for Nanocode tool calling). Compact text-only quant remains opt-in so Inkling 2 Mini stays the 16 GB default."
   },
   {
@@ -117,7 +142,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 64,
     "recommendedMinChipTier": 1,
-    "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "95B MoE · 1M Context",
     "evidence": "Official ggml-org native MXFP4 GGUF (53.38 GB single-file) + Q8_0 vision projector (1.83 GB) + optional 3.53 GB MXFP4 MTP drafter on llama.cpp b13595 (nemochonk architecture, 1,048,576-token native context, tunable low/high/max reasoning effort; CUDA speculation remains disabled by default pending greedy/tool parity). Recommended on 96-128 GB+ unified memory or 64 GB opt-in."
   },
@@ -138,7 +168,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 64,
     "recommendedMinChipTier": 1,
-    "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "64 GB+ Opt-in",
     "evidence": "Unsloth Dynamic v3.1 UD-Q4_K_XL two-shard GGUF (53.38 GB) + F16 vision projector (3.34 GB) + optional 3.53 GB Q8_0 MTP drafter on llama.cpp b13595 (nemochonk architecture, 1,048,576-token native context, tunable low/high/max reasoning effort; CUDA speculation remains disabled by default pending greedy/tool parity)."
   },
@@ -159,7 +194,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 32,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "Coding · 85.3 TB2.1 · 1M",
     "evidence": "FiskQ V11+ stock Q5_0 GGUF (21.82 GB, standard Q5_0/IQ4_NL/Q8_0 tensors; 0.02401 4-domain KL, 96.33% Code+Math top-1, 97.43% Chat top-1) of nvidia/Nemotron-Labs-Cascade-3-30B-A3B (52-layer nemotron_h_moe: 23 Mamba-2, 23 MoE, 6 Attention, 3B active, 1M native context, XML tool calling, openmdw-1.1). Native llama.cpp b13595 & b12858 support across macOS, Windows, and Linux."
   },
@@ -180,7 +220,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 24,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "24 GB+ · 3B Active · 1M",
     "evidence": "FiskQ V11+ stock IQ4_NL GGUF (18.53 GB, standard IQ4_NL/Q5_0/Q8_0 tensors; 0.04024 4-domain KL, 95.58% Code+Math top-1, 96.60% Chat top-1) with embedded canonical chat_template.jinja (<tool_call> XML + <think>) running natively on llama.cpp across macOS, Windows, and Linux."
   },
@@ -201,7 +246,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 24,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "Apple Silicon MLX · 3B Active",
     "evidence": "Standard uniform MLX 4-bit (affine group_size=64; 17.79 GB across 10 verified runtime files, zero Python files downloaded; 183.6 tok/s measured on M5 Max 128 GB). Runs natively on Cloak's pure-Swift vmlx-swift (52fdb628) NemotronHModel with MambaCache + RotatingKVCache, NemotronToolCallParser, and built-in NemotronMinimal.jinja template fallback."
   },
@@ -222,7 +272,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 48,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "Max Fidelity · 0.020 KL",
     "evidence": "FiskQ V11+ Stage-2 Q5_0_XL stock GGUF (24.41 GB; 0.01994 4-domain KL, 96.40% Code+Math top-1, 97.86% Chat top-1, 93.85% Long-Context top-1) running natively on llama.cpp across macOS, Windows, and Linux."
   },
@@ -243,7 +298,12 @@
     "testedContextTokens": 131072,
     "minMacRAMGiB": 96,
     "recommendedMinChipTier": 1,
-    "capabilities": {"images": false, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "BF16 · NostrFace BEP-52",
     "evidence": "Canonical NVIDIA BF16 weights (31.5B total / 3B active, 85.3 Terminal Bench 2.1, 75.7 SWE-bench Verified, openmdw-1.1) seeding on NostrFace & OpenFace with identical BEP-52 infohashes (btih:5c5a23dec0661eab820449f57ccbe1971c376352). Community MLX-8bit, oQ6e/oQ8e, and NVFP4/BF16 external servers also exist; use Q5_0, IQ4_NL, Q5_0_XL, or MLX 4-bit above for built-in Cloak execution."
   },
@@ -264,7 +324,12 @@
     "testedContextTokens": 19456,
     "minMacRAMGiB": 32,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Verified on M4 Max 48 GB with Cloak safe preset (batch=256, d2_gate=false): 127.6 tok/s coding (2.44x DFlash 2, 512/512 greedy parity), 151.2 tok/s JSON, 105.1 tok/s native Metal Photos Q&A (0.34 s TTFT), 125 ms Turn-2 KV-cached TTFT at 8K context, 166-184 tok/s multi-turn tool calling, 4.05 GB peak private footprint (+18 GiB clean mmap cache)."
   },
   {
@@ -277,15 +342,20 @@
     "repo": "oracomputing/Inkling-2-Mini-Ora-GGUF",
     "revision": "bb3f8842fbaa865e000796de404d737b604b2728",
     "license": "Apache-2.0",
-    "engine": "llama.cpp (b12858 + libmtmd)",
+    "engine": "llama.cpp (b13595 + libmtmd)",
     "status": "verifiedAlternative",
     "downloadGB": 9.09,
     "workingMemoryGB": 10.2,
     "testedContextTokens": 19456,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": true, "tools": false, "streaming": true, "reasoningEffort": true},
-    "evidence": "Ora Computing mixed-sensitivity 2.6bpw GGUF (8.45 GB) + BF16 vision projector (642 MB mmproj, 9.09 GB total; 97.9% benchmark accuracy retention vs 95.2% Unsloth UD-IQ2_XXS; +5.8 pp BFCL multi-turn). Runs on Cloak's bundled sandboxed llama.cpp b12858 + libmtmd worker (native Metal NVFP4 + Q2_0 + inkling2v Photos Q&A) with optional 44 MB Unfiltered LoRA."
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "evidence": "Ora Computing mixed-sensitivity 2.6bpw GGUF (8.45 GB) + BF16 vision projector (642 MB mmproj, 9.09 GB total; 97.9% benchmark accuracy retention vs 95.2% Unsloth UD-IQ2_XXS; +5.8 pp BFCL multi-turn). Runs on Cloak's bundled sandboxed llama.cpp b12858 + libmtmd worker (native Metal NVFP4 + Q2_0 + inkling2v Photos Q&A) with optional 44 MB Unfiltered LoRA. Uses bundled Inkling 2 Mini chat_template.jinja for structured tool calling on llama.cpp b13595. Prior Cloak verification ran on 48 GB M4 Max; direct physical 16 GB M1/M2 benchmarking is tracked separately."
   },
   {
     "id": "inkling-mini-ora-2.4bpw",
@@ -297,15 +367,20 @@
     "repo": "oracomputing/Inkling-2-Mini-Ora-GGUF",
     "revision": "bb3f8842fbaa865e000796de404d737b604b2728",
     "license": "Apache-2.0",
-    "engine": "llama.cpp (b12858 + libmtmd)",
+    "engine": "llama.cpp (b13595 + libmtmd)",
     "status": "verifiedAlternative",
     "downloadGB": 8.41,
     "workingMemoryGB": 9.5,
     "testedContextTokens": 19456,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": true, "tools": false, "streaming": true, "reasoningEffort": true},
-    "evidence": "Ora Computing 2.4bpw GGUF (7.76 GB) + BF16 vision projector (642 MB mmproj, 8.41 GB total; 96.3% benchmark accuracy retention vs 93.2% Unsloth UD-IQ1_S). Runs on Cloak's bundled sandboxed llama.cpp b12858 + libmtmd worker with native Metal Photos Q&A and optional 44 MB Unfiltered LoRA."
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "evidence": "Ora Computing 2.4bpw GGUF (7.76 GB) + BF16 vision projector (642 MB mmproj, 8.41 GB total; 96.3% benchmark accuracy retention vs 93.2% Unsloth UD-IQ1_S). Runs on Cloak's bundled sandboxed llama.cpp b12858 + libmtmd worker with native Metal Photos Q&A and optional 44 MB Unfiltered LoRA. Uses bundled Inkling 2 Mini chat_template.jinja for structured tool calling on llama.cpp b13595. Prior Cloak verification ran on 48 GB M4 Max; direct physical 16 GB M1/M2 benchmarking is tracked separately."
   },
   {
     "id": "inkling-mini-ud-q3-gguf",
@@ -317,14 +392,19 @@
     "repo": "unsloth/Inkling-2-Mini-GGUF",
     "revision": "45fd08764f2b0bf16b03a5483a80e5c7aaec8772",
     "license": "Apache-2.0",
-    "engine": "llama.cpp (b12858)",
+    "engine": "llama.cpp (b13595)",
     "status": "verifiedAlternative",
     "downloadGB": 13.6,
     "workingMemoryGB": 15.2,
     "testedContextTokens": 19456,
     "minMacRAMGiB": 24,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Dynamic UD-Q3_K_XL GGUF on Cloak's sandboxed llama.cpp worker (PR #32704 loop-pass scale fix). Supports optional 44 MB Unfiltered LoRA."
   },
   {
@@ -344,7 +424,12 @@
     "testedContextTokens": 19456,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Author SGLang eval cut median reasoning tokens 318 → 174 while preserving stock refusal behavior. Needs pinned macOS head-to-head eval inside Cloak; retains reasoning budgets and stall recovery."
   },
   {
@@ -364,7 +449,12 @@
     "testedContextTokens": 19456,
     "minMacRAMGiB": 8,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Syzygy Research 1.716 bpw trellis quant of Inkling-2-Mini (5.59 GB text; 97.6% mean retention across 15 suites, 98.7% EvalScope, 94.7% agentic; stock decode.py expands to ~28 GB vLLM). Pure-Swift 6 Majorana1Metal kernel integrated in cloak-worker-vmlx (zero Python/PyTorch, 4/4 parity checks green): M4 Max verified 17.22 tok/s at 6.01 GB active / 6.20 GB peak (0.56 s TTFT, hybrid-q8), 9.46 tok/s pure-packed (5.65 GB active / 5.85 GB peak), and 7.89–8.08 tok/s in flash-split-outer mode (0.91 s warm load, 3.55 GB active / 4.30 GB peak GPU RAM for 8 GB Macs & iPhones). Ready for opt-in pin once full Cloak Incognito tool/vision parity is validated."
   },
   {
@@ -384,7 +474,12 @@
     "testedContextTokens": 16384,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": false},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": false
+    },
     "evidence": "7.67 GB GGUF / 8.86 GB multimodal MLX download (working RAM is higher). Evaluate on Cloak's llama.cpp path first after confirming Q2_0 Hadamard transform compatibility."
   },
   {
@@ -404,7 +499,13 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": false, "reasoningEffort": false, "decision": true},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": false,
+      "reasoningEffort": false,
+      "decision": true
+    },
     "highlightBadge": "Decision · NVFP4",
     "evidence": "ModelOpt mixed NVFP4/FP8/BF16 safetensors (7.11 GB verified across 10 pinned files; NemotronForDecision dense 8.49B Ministral 3 bidirectional transformer, 128K context, 1 forward pass per decision, openmdw-1.1). Runs natively on NVIDIA Blackwell GPUs via vLLM or SGLang serving /v1/systemone (auto-discovered by Cloak for /v1/decisions and /v1/systemone). Not runnable in bundled llama.cpp GGUF or Apple Silicon vMLX; macOS can download to stage/share or connect Cloak to a Blackwell /v1/systemone host."
   },
@@ -425,8 +526,13 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 8,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
-    "evidence": "Verified on M4 Max 48 GB: 7/7 suites PASS (2.77 s cold load, 0.19–0.49 s TTFT, 68.9–71.5 tok/s, Photos Q&A 1.85 s, Tool Calling 2.62 s, 0 loops). Unlocks 8 GB Macs and 1-click offline Photos + Cloak Incognito tools."
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "evidence": "Verified on M4 Max 48 GB: 7/7 suites PASS (2.77 s cold load, 0.19–0.49 s TTFT, 68.9–71.5 tok/s, Photos Q&A 1.85 s, Tool Calling 2.62 s, 0 loops). Unlocks 8 GB Macs and 1-click offline Photos + Cloak Incognito tools. Note: recorded run was on 48 GB M4 Max; physical 8 GB M1/M2/Neo latency verification is tracked separately."
   },
   {
     "id": "aion-1.0-instruct-2.3b",
@@ -445,7 +551,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 8,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": false},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": false
+    },
     "evidence": "2.29B MIT-licensed text model with 32K context. Requires upstream `aion` / `aion_instruct` architecture support (not yet in llama.cpp b12858 or vmlx-swift 52fdb628)."
   },
   {
@@ -465,7 +576,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 64,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "Coding",
     "evidence": "Best local coding model for ≥64 GB Macs: 181B MoE (6B active) + 51B file-backed PLE n-gram table opened read-only via pread. OsaurusAI JANG_2L (88.2% top-1, 70.5 GB on disk, ~48 GB resident RAM) with full vision tower (499 visual tensors), Qwen-XML tool calling, and bundled native MTP proposal head (depth 3)."
   },
@@ -486,7 +602,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 128,
     "recommendedMinChipTier": 2,
-    "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "Coding",
     "evidence": "Higher-precision 4M tier of the best local coding model for ≥128 GB Max/Ultra Macs: 181B MoE (6B active) + 51B file-backed PLE n-gram table opened read-only via pread. JANGQ-AI JANG_4M (94.4% top-1, 103.5 GB on disk, ~73 GB resident RAM) with full vision tower (499 visual tensors), Qwen-XML tool calling, and bundled native MTP proposal head."
   },
@@ -507,7 +628,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 36,
     "recommendedMinChipTier": 2,
-    "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Head-to-head winner on M4 Max 48 GB (won 6/8 metrics vs DaisyRose-27B): 7/7 suites PASS (9.85 s cold load, 14.1–14.8 tok/s, 26.89 GB peak footprint, Photos Q&A 1.42 s, Tool Calling 14.72 s, 0 loops)."
   },
   {
@@ -520,14 +646,19 @@
     "repo": "Xylolabs/Inkling-2-Mini-GGUF",
     "revision": "5535fb27f7d218d871095d344f144671ef9aa7db",
     "license": "Apache-2.0",
-    "engine": "llama.cpp (b12858)",
+    "engine": "llama.cpp (b13595)",
     "status": "verifiedAlternative",
     "downloadGB": 17.6,
     "workingMemoryGB": 19.4,
     "testedContextTokens": 19456,
     "minMacRAMGiB": 32,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Native NVFP4-Q8_0 GGUF preserving native NVFP4 experts without double-quantization loss on ≥32 GB Macs."
   },
   {
@@ -547,7 +678,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 64,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "64 GB+ · 1-bit MoE",
     "evidence": "Unsloth Dynamic 3.0 1-bit UD-IQ1_M (~91.2% accuracy retention vs 515 GB BF16, 250.4 GB across 5 shards with 110.6 GB SSD-streamed Engram n-gram table, MIT license, 61.1 Terminal-Bench 4.1 / 83.3 OSWorld V2.1 upstream). Opt-in 64 GB+ RAM / ~255 GB SSD model pinned with verified Hugging Face SHA-256s for llama.cpp b12858 lazy mmap Engram streaming; awaiting live 64 GB+ Apple Silicon runtime verification."
   },
@@ -568,7 +704,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 32,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Measured on M4 Max 48 GB: 180 tok/s on mlx-serve and 261 tok/s BS=1 / 519 tok/s BS=4 on Splash 1.7.3 (18.4 GB RSS). Sparse 3B-active MoE stays snappy even on 32 GB Base/Pro Macs."
   },
   {
@@ -588,7 +729,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 36,
     "recommendedMinChipTier": 2,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Measured on M4 Max 48 GB: 7/7 suites PASS (10.77 s load, 13.2–14.5 tok/s, 26.70 GB peak, Photos 1.65 s, Tools 15.04 s, 0 loops). Tighter coding answer (14.26 s vs 16.51 s), trailed Qwen 3.8 27B on 6/8 speed metrics."
   },
   {
@@ -608,7 +754,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 48,
     "recommendedMinChipTier": 2,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": false},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": false
+    },
     "evidence": "956 MB adapter only (needs base model; authors recommend Q8). Published scores used BF16/vLLM — needs Cloak Incognito OpenCode/pi validation on llama.cpp."
   },
   {
@@ -628,7 +779,12 @@
     "testedContextTokens": 19456,
     "minMacRAMGiB": 32,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": true, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": true,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "Security",
     "evidence": "Opt-in authorized cybersecurity specialist (17.63 GB IQ4_NL + 639 MB F16 mmproj, 0.0065% surgical 20-tensor Q8_0 LoRA splice with zero runtime hooks). Benchmarked at 92.8% CyberMetric-500, 74.0% CTIBench MCQ, 66.0% CTIBench CVE→CWE, 0/104 harmless over-refusal, and 5/5 Pi Agentic Bench; thinking mode (medium) recommended."
   },
@@ -649,7 +805,12 @@
     "testedContextTokens": 19456,
     "minMacRAMGiB": 36,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": true, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": true,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Higher-precision Q6_K tier (24.70 GB Q6_K + 639 MB F16 mmproj) sharing the exact same 20 spliced Q8_0 attention matrices as IQ4_NL with higher-precision MoE experts on Cloak's bundled sandboxed llama.cpp b12858 + libmtmd worker."
   },
   {
@@ -669,7 +830,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 64,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Compact Unsloth Dynamic 3.0 1-bit UD-IQ1_S (233.0 GB across 5 shards with 110.6 GB SSD-streamed Engram n-gram table, MIT license) for tighter 64 GB+ SSD budgets. Opt-in model pinned with verified Hugging Face SHA-256s for llama.cpp b12858 lazy mmap Engram streaming; awaiting live 64 GB+ Apple Silicon runtime verification."
   },
   {
@@ -689,7 +855,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 24,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "Uncensored · 15.2 GB · DFlash 2",
     "evidence": "AtomicChat IQ4_XS standalone uncensored GGUF (15.22 GB, Apache-2.0, SHA-256 verified, 94.91% top-1 agreement, 0.02357 KL vs BF16, 81.7 tok/s H100 bench) with optional 1.57 GB Q4_0 DFlash 2 drafter on llama.cpp b13595 (unified token-aware Muse parser #35283 + hardened coding template for Nanocode tool calling). Rank-1 strength-1.1 refusal edit measured 0% harmful-prompt refusal (EN 81 / RU 100 low; EN 30 xhigh) and 90.60% vs 89.80% MMLU (500 Q, p=0.45) on Q4_K_M. Text-only opt-in; never auto-selected."
   },
@@ -705,12 +876,17 @@
     "license": "Apache-2.0",
     "engine": "llama.cpp (b13595 + DFlash 2)",
     "status": "evaluationCandidate",
-    "downloadGB": 9.80,
+    "downloadGB": 9.8,
     "workingMemoryGB": 12.5,
     "testedContextTokens": 16384,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": true, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "16 GB · Text-Only · KL-Only Tested",
     "evidence": "AtomicChat RCO-9800M-IQ2_XXS_RL compact uncensored GGUF (9.80 GB, Apache-2.0, SHA-256 verified) with optional 1.57 GB Q4_0 DFlash 2 drafter on llama.cpp b13595 (unified token-aware Muse parser #35283 + hardened coding template for Nanocode tool calling). Author-evaluated on text/code next-token agreement (88.53% text / 88.40% code top-1, 0.123 / 0.143 KL vs original BF16) only — explicitly NOT tested by author for refusal rate, MMLU, vision, or long context. Text-only, opt-in only."
   },
@@ -731,7 +907,12 @@
     "testedContextTokens": 19456,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "Deliberately opt-in community variant kept separate from Prime so users get efficiency gains without mandatory behavioral changes."
   },
   {
@@ -751,7 +932,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 512,
     "recommendedMinChipTier": 3,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "Recommended for 512 GB Mac",
     "evidence": "OrcaRouter 4-bit OrcaSAQ mixed-precision MLX subfolder (4bit/, 458.76 GB across 48 safetensors shards, MIT license; 8-bit attention, higher-bit w2, BF16 embeddings/head). Requires accepting the gated Hugging Face repo and serving externally via Lazarus-931/mlx-vlm@wip/deepseek-v41-support (deepseek_v41 is not yet in vmlx-swift or mainline mlx-vlm; mtp.* DSpark blocks are discarded at load). Peak Apple Silicon RAM and tok/s have not yet been measured; refusal guardrails are substantially reduced (opt-in research/red-teaming)."
   },
@@ -772,7 +958,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 512,
     "recommendedMinChipTier": 3,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "OrcaRouter 3-bit OrcaSAQ mixed-precision MLX subfolder (3bit/, 364.35 GB across 48 safetensors shards, MIT license) leaving more KV-cache and app headroom on 512 GB Macs. Requires accepting the gated Hugging Face repo and serving externally via Lazarus-931/mlx-vlm@wip/deepseek-v41-support (deepseek_v41 is not yet in vmlx-swift or mainline mlx-vlm; mtp.* DSpark blocks are discarded at load). Peak Apple Silicon RAM and tok/s have not yet been measured; refusal guardrails are substantially reduced (opt-in research/red-teaming)."
   },
   {
@@ -792,7 +983,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 256,
     "recommendedMinChipTier": 3,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "highlightBadge": "Fits 256 GB Mac",
     "evidence": "OrcaRouter 2-bit MLX format-floor subfolder (2bit/, 212.21 GB across 48 safetensors shards, 2-bit g128 everywhere with DSpark blocks dropped, MIT license; author notes pick for fit, not for quality). Fits 256 GB Macs; requires accepting the gated Hugging Face repo and serving externally via Lazarus-931/mlx-vlm@wip/deepseek-v41-support (deepseek_v41 is not yet in vmlx-swift or mainline mlx-vlm). Peak Apple Silicon RAM and tok/s have not yet been measured; refusal guardrails are substantially reduced (opt-in research/red-teaming)."
   },
@@ -813,7 +1009,12 @@
     "testedContextTokens": 19456,
     "minMacRAMGiB": 24,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": true
+    },
     "evidence": "10.10 GB package + DFlash2 drafter (259.8 tok/s 1-stream code / 154.3 tok/s chat on 64-core M5 Ultra). Requires TensorFold PR #5610 fork; evaluate independently from Prime."
   },
   {
@@ -833,7 +1034,12 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 64,
     "recommendedMinChipTier": 2,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": false},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": false
+    },
     "evidence": "40.2 GB IQ4_XS / 45.5 GB Q4_K_M weights before KV cache & buffers — starts at 64 GB tier once mainstream llama.cpp integration lands."
   },
   {
@@ -853,7 +1059,12 @@
     "testedContextTokens": 0,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": false, "reasoningEffort": false},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": false,
+      "reasoningEffort": false
+    },
     "highlightBadge": "Recommended for Science",
     "evidence": "Published Apple Silicon MLX port by @biosdiscovery (MIT, ~2 GB weights; 9.9–14.5x faster than PyTorch-MPS, 20 ubiquitin structures in 12.7 s, 50 us adenylate kinase trajectory in 64 min). Runs locally in Python/MLX or a Cloak marimo notebook; supply a local alignment so unpublished sequences never leave your Mac. Documented/source-observed; not a chat GGUF model."
   },
@@ -874,7 +1085,12 @@
     "testedContextTokens": 0,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": false, "reasoningEffort": false},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": false,
+      "reasoningEffort": false
+    },
     "evidence": "Open-weight ESM Cambrian 300M encoder (~0.7 GB weights, ~2.5 GB working RAM on Apple Silicon MPS/MLX) for benign protein representation learning and structural homology without sequence design. Documented/source-observed."
   },
   {
@@ -894,7 +1110,12 @@
     "testedContextTokens": 0,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": false, "reasoningEffort": false},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": false,
+      "reasoningEffort": false
+    },
     "evidence": "MIT-licensed 650M protein encoder (~2.6 GB weights, ~4.5 GB working RAM) with community Apple Silicon MLX and MPS ports for offline evolutionary embedding and contact analysis. Documented/source-observed."
   },
   {
@@ -914,7 +1135,12 @@
     "testedContextTokens": 8192,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": false},
+    "capabilities": {
+      "images": false,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": false
+    },
     "evidence": "Apache-2.0 7B biomedical language model pre-trained on PubMed Central (~4.4 GB Q4_K_M GGUF, ~6.2 GB RAM via llama.cpp Metal) for strictly local literature synthesis and evidence extraction. Documented/source-observed."
   },
   {
@@ -934,7 +1160,610 @@
     "testedContextTokens": 32768,
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
-    "capabilities": {"images": true, "tools": false, "streaming": true, "reasoningEffort": false},
+    "capabilities": {
+      "images": true,
+      "tools": false,
+      "streaming": true,
+      "reasoningEffort": false
+    },
     "evidence": "Google Health open-weight 4B multimodal biomedical model (~3.2 GB quantized, ~5.0 GB working RAM) for local clinical literature extraction and medical image Q&A with zero cloud uploads. Documented/source-observed."
+  },
+  {
+    "id": "qwen35-2b-gguf",
+    "builtInModelName": "qwen35-2b-gguf",
+    "name": "Qwen 3.5 2B (Ultra-Fast · 8 GB)",
+    "role": "fastSmall",
+    "catalogCategory": "fastDecisions",
+    "usedFor": "Ultra-lightweight 1.28 GB everyday fast companion for 8-12 GB Macs (M1/M2 Air, MacBook Neo) and entry-level PCs alongside Smart 4B",
+    "repo": "unsloth/Qwen3.5-2B-GGUF",
+    "revision": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595)",
+    "status": "evaluationCandidate",
+    "downloadGB": 1.28,
+    "workingMemoryGB": 2.9,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 8,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "8 GB Fast · 1.28 GB",
+    "evidence": "Pinned Unsloth Qwen3.5-2B-Q4_K_M GGUF (1.28 GB, Apache-2.0, same weights already pinned for Cloak's compact rewriter, qualified separately for fast chat on llama.cpp b13595). Published community 8 GB M1 4K benchmark measured 46.3 tok/s at ~2.9 GB peak RAM via oMLX; pending direct physical 8 GB Mac/PC Cloak qualification."
+  },
+  {
+    "id": "gemma-4-e2b-gguf",
+    "builtInModelName": "gemma-4-e2b-gguf",
+    "name": "Gemma 4 E2B (Fast + Vision · 8 GB)",
+    "role": "fastSmall",
+    "catalogCategory": "fastDecisions",
+    "usedFor": "Compact 3.40 GB multimodal + MTP alternative for 8-12 GB Macs and entry-level PCs alongside Qwen 3.5 2B and 4B",
+    "repo": "ggml-org/gemma-4-E2B-it-GGUF",
+    "revision": "2a8538c2e2d4687953a86c422c7c623cfd022880",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595 + libmtmd + MTP)",
+    "status": "evaluationCandidate",
+    "downloadGB": 3.4,
+    "workingMemoryGB": 3.8,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 8,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": false
+    },
+    "highlightBadge": "8 GB Alt · Vision",
+    "evidence": "Official ggml-org Q4_0 GGUF (2.84 GB) + Q8_0 vision projector (557 MB) + optional 59 MB Q4_0 MTP drafter (Apache-2.0). Published community 8 GB M1 4K benchmark measured 23.9 tok/s at ~3.8 GB peak RAM via oMLX; pending direct physical 8 GB Mac/PC Cloak qualification."
+  },
+  {
+    "id": "inkling-mini-ud-q2-k-xl",
+    "builtInModelName": "inkling-mini-ud-q2-k-xl",
+    "name": "Inkling 2 Mini (16 GB · Vision · UD-Q2_K_XL)",
+    "role": "everyday",
+    "catalogCategory": "everydayAgentic",
+    "usedFor": "Accelerated cross-OS 16-18 GB multimodal Inkling 2 Mini GGUF alternative with optional DSpark drafter and Unfiltered LoRA",
+    "repo": "unsloth/Inkling-2-Mini-GGUF",
+    "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595 + libmtmd)",
+    "status": "evaluationCandidate",
+    "downloadGB": 9.78,
+    "workingMemoryGB": 11.2,
+    "testedContextTokens": 19456,
+    "minMacRAMGiB": 16,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "16 GB Alt · Vision",
+    "evidence": "Unsloth Dynamic UD-Q2_K_XL GGUF (9.14 GB) + BF16 vision projector (642 MB) + optional 504 MB Q8_0 DSpark drafter and Unfiltered LoRA on llama.cpp b13595. Splash measured 24-32 tok/s on a 16 GB M4 Mac mini with vision projector & DFlash2 (other apps closed); M1/M2 Macs require separate Cloak performance profiling."
+  },
+  {
+    "id": "inkling-mini-oq2.5e-mtp",
+    "builtInModelName": null,
+    "name": "Inkling 2 Mini (16 GB · Vision · oQ2.5e MTP)",
+    "role": "everyday",
+    "catalogCategory": "everydayAgentic",
+    "usedFor": "11.57 GB multimodal Apple Silicon MLX + MTP alternative for 16-18 GB Macs via oMLX",
+    "repo": "mlx-community/Inkling-2-Mini-oQ2.5e-mtp",
+    "revision": "d4a4f3f555fdf6f06102de1865d07e8ac5effe6d",
+    "license": "Apache-2.0",
+    "engine": "oMLX / MLX (MTP)",
+    "status": "evaluationCandidate",
+    "downloadGB": 11.57,
+    "workingMemoryGB": 13.0,
+    "testedContextTokens": 19456,
+    "minMacRAMGiB": 16,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "16 GB MLX · Vision · MTP",
+    "evidence": "mlx-community mixed-bit oQ2.5e MLX bundle (11.57 GB total incl. vision tower and 636 MB mtp.safetensors, Apache-2.0). Served via managed/loopback oMLX on 16-18 GB Apple Silicon Macs; pending physical 16 GB M1/M2/M4 Cloak verification."
+  },
+  {
+    "id": "qwen4-35b-a3b-ud-iq2-m",
+    "builtInModelName": "qwen4-35b-a3b-ud-iq2-m",
+    "name": "Qwen4 35B-A3B (24 GB Coding · Vision · UD-IQ2_M)",
+    "role": "codingTools",
+    "catalogCategory": "everydayAgentic",
+    "usedFor": "Dedicated 24 GB coding, agentic tool calling, and Photos Q&A (35B MoE / 3B active + SSD-streamed Engram n-gram shard + DFlash 2) across macOS, Windows, and Linux",
+    "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+    "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595 + libmtmd + DFlash 2)",
+    "status": "evaluationCandidate",
+    "downloadGB": 27.51,
+    "workingMemoryGB": 17.5,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 24,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "24 GB Coding · DFlash 2",
+    "evidence": "Unsloth Dynamic UD-IQ2_M (15.09 GB core + 11.52 GB SSD-streamed Engram n-gram shard via llama.cpp b13595 TENSOR_READ_LAZY + 899 MB F16 vision projector + optional 240 MB DFlash 2 drafter; ~17.5 GB resident RAM). Earlier UD-IQ2_M conversion measured 31 tok/s on a 24 GB M4 Mac mini in llama.cpp; current Unsloth revision includes updated weights and awaits direct 24 GB Cloak qualification."
+  },
+  {
+    "id": "qwen4-35b-a3b-layerfit-mlx-2.5bit",
+    "builtInModelName": null,
+    "name": "Qwen4 35B-A3B (24 GB Coding · LayerFit MLX 2.5-bit)",
+    "role": "codingTools",
+    "catalogCategory": "everydayAgentic",
+    "usedFor": "Low-bit 35B MoE Apple Silicon MLX coding & vision option keeping peak memory around 15.4 GB at 4K on 24 GB Macs via oMLX",
+    "repo": "netprojects/Qwen4-35B-A3B-LayerFit-MLX-2.5bit",
+    "revision": "2f4c713a0376f021704c660d4f38b0ce4fccad9f",
+    "license": "Apache-2.0",
+    "engine": "oMLX / MLX (LayerFit)",
+    "status": "evaluationCandidate",
+    "downloadGB": 27.85,
+    "workingMemoryGB": 15.4,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 24,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "24 GB MLX · 15.4 GB RAM",
+    "evidence": "Layer-adaptive 2.5-bit MLX quantization (27.85 GB on disk across 6 shards incl. vision tower, Apache-2.0). Published community benchmark measured 27.8 tok/s at 4K context with 15.4 GB peak memory on a 24 GB M4; served via oMLX / mlx-lm pending direct 24 GB Cloak qualification."
+  },
+  {
+    "id": "inkling-mini-janght4.2",
+    "builtInModelName": null,
+    "name": "Inkling 2 Mini (24 GB+ · Vision · JANGHT4.2)",
+    "role": "everyday",
+    "catalogCategory": "everydayAgentic",
+    "usedFor": "Higher-fidelity 14.68 GB mixed trellis + Hadamard (4.25 bpw) multimodal Apple Silicon everyday model for 24-48 GB Macs",
+    "repo": "OsaurusAI/Inkling-2-Mini-JANGHT4.2",
+    "revision": "c3c602e48bc7bc760336cadba46915c74b135c9d",
+    "license": "Apache-2.0",
+    "engine": "oMLX / vmlx-swift (JANGHT · DFlash 2)",
+    "status": "evaluationCandidate",
+    "downloadGB": 14.68,
+    "workingMemoryGB": 16.5,
+    "testedContextTokens": 19456,
+    "minMacRAMGiB": 24,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "24 GB+ · JANGHT4.2",
+    "evidence": "OsaurusAI JANGHT4.2 (jangtq2 v2 mixed trellis + Hadamard experts, 4.25 bpw whole model, 14.68 GB incl. vision tower + dflash2/ + published SHA256SUMS, Apache-2.0). Subject to physical 24 GB memory-headroom and vmlx-swift jangtq2 v2 runtime verification."
+  },
+  {
+    "id": "mistral-5-nemochonk-nano-95b-oq3e-mtp",
+    "builtInModelName": null,
+    "name": "Mistral 5 NemoChonk-Nano 95B-A7B (64 GB MLX · oQ3e MTP)",
+    "role": "codingTools",
+    "catalogCategory": "smarterSlower",
+    "usedFor": "50.0 GB complete Apple Silicon MLX package (vision + MTP) leaving substantially more 64 GB RAM headroom than the 60 GB working-memory GGUF",
+    "repo": "mlx-community/NemoChonk-Nano-95B-A7B-Preview-oQ3e-mtp",
+    "revision": "e25c97593a118c067a7cb6ead9324c289b30964e",
+    "license": "mistral-5-ecosystem-open-weight-license",
+    "engine": "oMLX 0.8.8+ (MLX + MTP)",
+    "status": "evaluationCandidate",
+    "downloadGB": 50.02,
+    "workingMemoryGB": 54.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 64,
+    "recommendedMinChipTier": 1,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "64 GB MLX · Vision · MTP",
+    "evidence": "mlx-community oQ3e-mtp mixed-precision MLX bundle (50.02 GB across 10 safetensors shards including vision tower and MTP layers; ~54 GB working RAM vs ~60 GB for MXFP4 GGUF). Served via oMLX 0.8.8+ on 64 GB+ Apple Silicon; opt-in pending direct 64 GB Cloak verification."
+  },
+  {
+    "id": "inkling-2-small-iq2-xxs",
+    "builtInModelName": "inkling-2-small-iq2-xxs",
+    "name": "Inkling 2 Small 594B (192 GB+ · Vision · IQ2_XXS-mix)",
+    "role": "specialist",
+    "catalogCategory": "smarterSlower",
+    "usedFor": "Opt-in first-class managed download for Thinking Machines Inkling 2 Small (594B MoE / 17B active, vision + tools) on 192 GB+ Mac Studio and multi-GPU workstations",
+    "repo": "peasantsmith/Inkling-2-Small-GGUF",
+    "revision": "edc8576bfa7b5e7ccc504edf08e23fc8aac4f104",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595 + libmtmd)",
+    "status": "evaluationCandidate",
+    "downloadGB": 150.67,
+    "workingMemoryGB": 164.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 192,
+    "recommendedMinChipTier": 2,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "192 GB+ Opt-in · 594B MoE",
+    "evidence": "Pinned 4-shard IQ2_XXS-mix GGUF (150.01 GB) + F16 vision projector (658 MB, Apache-2.0) of thinkingmachines/Inkling-2-Small running natively on Cloak's bundled llama.cpp b13595 worker across macOS, Windows, and Linux. Opt-in pending direct 192 GB+ Studio sustained-memory verification."
+  },
+  {
+    "id": "inkling-2-small-oq2e-mlx",
+    "builtInModelName": null,
+    "name": "Inkling 2 Small 594B (256 GB+ · oQ2e MLX + MTP)",
+    "role": "specialist",
+    "catalogCategory": "smarterSlower",
+    "usedFor": "Opt-in 2.61 bpw Apple Silicon MLX build of Inkling 2 Small with retained BF16 DSpark MTP drafter for 256 GB+ Mac Studio via oMLX",
+    "repo": "Hygaard/Inkling-2-Small-oQ2e",
+    "revision": "d51692bacf1b5b7ae12772d4f352194b2f702752",
+    "license": "Apache-2.0",
+    "engine": "oMLX (MLX + DSpark MTP)",
+    "status": "evaluationCandidate",
+    "downloadGB": 194.74,
+    "workingMemoryGB": 208.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 256,
+    "recommendedMinChipTier": 3,
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "256 GB+ Opt-in · oQ2e MLX",
+    "evidence": "Hygaard oQ2e 2.61 bpw MLX bundle (194.74 GB, Apache-2.0) with retained BF16 DSpark MTP drafter for 256 GB+ Mac Studio via oMLX. Opt-in pending direct Studio memory-headroom verification."
+  },
+  {
+    "id": "inkling-2-small-oq4e-mlx",
+    "builtInModelName": null,
+    "name": "Inkling 2 Small 594B (512 GB · oQ4e MLX + MTP)",
+    "role": "specialist",
+    "catalogCategory": "smarterSlower",
+    "usedFor": "Opt-in near-lossless 4.55 bpw NVFP4 + 4-bit Apple Silicon MLX build of Inkling 2 Small with DSpark MTP for 512 GB Mac Studio via oMLX",
+    "repo": "mlx-community/Inkling-2-Small-oQ4e",
+    "revision": "973d9f96afd4dea8c5c2fe16caf01faaf1d8df24",
+    "license": "Apache-2.0",
+    "engine": "oMLX (MLX + DSpark MTP)",
+    "status": "evaluationCandidate",
+    "downloadGB": 341.51,
+    "workingMemoryGB": 368.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 512,
+    "recommendedMinChipTier": 3,
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "512 GB Opt-in · oQ4e MLX",
+    "evidence": "mlx-community oQ4e 4.55 bpw MLX bundle (341.51 GB, Apache-2.0) with DSpark MTP drafter for 512 GB Mac Studio via oMLX. Opt-in pending direct 512 GB Studio verification."
+  },
+  {
+    "id": "mistral-5-nemochonk-flash-422b-q2-k",
+    "builtInModelName": "mistral-5-nemochonk-flash-422b-q2-k",
+    "name": "Mistral 5 NemoChonk-Flash 422B-A24B (256 GB+ · Q2_K · Vision)",
+    "role": "codingTools",
+    "catalogCategory": "smarterSlower",
+    "usedFor": "Opt-in 256-512 GB Mac Studio & workstation flagship: 422.1B MoE / 24.1B active with vision, tools, and MXFP4 MTP speculative decoding on bundled llama.cpp",
+    "repo": "ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF",
+    "revision": "0ae3ff0111b4c61970dbc979d863cb626a465179",
+    "license": "mistral-5-ecosystem-open-weight-license",
+    "engine": "llama.cpp (b13595 + libmtmd + MTP)",
+    "status": "evaluationCandidate",
+    "downloadGB": 193.98,
+    "workingMemoryGB": 208.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 256,
+    "recommendedMinChipTier": 3,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "256 GB+ Flagship · 422B MoE",
+    "evidence": "Official ggml-org 3-shard Q2_K GGUF (192.12 GB; routed up experts stay MXFP4, down experts Q2_K) + Q8_0 vision projector (1.86 GB) + optional 9.44 GB MXFP4 MTP sidecar on llama.cpp b13595 (includes #35028 & #35052). Upstream llama.cpp demonstrated Metal inference, vision, tool calling, and MTP at 17.75 tok/s; Mistral reports Terminal-Bench 4.1 44.4 vs Nano's 32.8. Opt-in pending direct Cloak Studio memory-headroom verification (some published 256 GB runs adjust macOS GPU wired memory limits)."
+  },
+  {
+    "id": "mistral-5-nemochonk-flash-422b-mxfp4",
+    "builtInModelName": "mistral-5-nemochonk-flash-422b-mxfp4",
+    "name": "Mistral 5 NemoChonk-Flash 422B-A24B (512 GB · Native MXFP4 · Vision)",
+    "role": "codingTools",
+    "catalogCategory": "smarterSlower",
+    "usedFor": "Opt-in 512 GB Mac Studio native-precision flagship (or 256 GB Studio with custom wired GPU limit): 422.1B MoE / 24.1B active native MXFP4 + vision + MTP on bundled llama.cpp",
+    "repo": "ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF",
+    "revision": "0ae3ff0111b4c61970dbc979d863cb626a465179",
+    "license": "mistral-5-ecosystem-open-weight-license",
+    "engine": "llama.cpp (b13595 + libmtmd + MTP)",
+    "status": "evaluationCandidate",
+    "downloadGB": 235.2,
+    "workingMemoryGB": 252.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 256,
+    "recommendedMinChipTier": 3,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "512 GB Flagship · Native MXFP4",
+    "evidence": "Official ggml-org 3-shard native MXFP4 GGUF (233.34 GB; routed experts stay MXFP4, non-experts Q8_0) + Q8_0 vision projector (1.86 GB) + optional 9.44 GB MXFP4 MTP sidecar on llama.cpp b13595 (includes #35028 & #35052). Recommended on 512 GB Mac Studio (256 GB Studio requires overriding default macOS GPU wired memory limits). Opt-in pending direct Cloak verification."
+  },
+  {
+    "id": "mistral-5-nemochonk-flash-422b-oq4e-mtp",
+    "builtInModelName": null,
+    "name": "Mistral 5 NemoChonk-Flash 422B-A24B (256-512 GB MLX · oQ4e MTP)",
+    "role": "codingTools",
+    "catalogCategory": "smarterSlower",
+    "usedFor": "Opt-in Apple Silicon MLX flagship (422.1B MoE / 24.1B active + vision + MTP) reaching ~197 GiB active memory on M5 Ultra with oMLX 0.8.8+",
+    "repo": "mlx-community/NemoChonk-Flash-422B-A24B-Preview-oQ4e-mtp",
+    "revision": "c01ffa8780a21de45346f751bc9891bbb5cd7842",
+    "license": "mistral-5-ecosystem-open-weight-license",
+    "engine": "oMLX 0.8.8+ (MLX + MTP)",
+    "status": "evaluationCandidate",
+    "downloadGB": 242.92,
+    "workingMemoryGB": 197.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 256,
+    "recommendedMinChipTier": 3,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "256-512 GB MLX · 422B MoE",
+    "evidence": "mlx-community oQ4e-mtp MLX bundle (242.92 GB on disk including vision tower and MTP layers). oMLX 0.8.8 reduced active M5 Ultra memory usage from 227 to 197 GiB; opt-in pending direct Cloak Studio memory-headroom verification."
+  },
+  {
+    "id": "deepseek-v41-flash-1214-mlx-lossless",
+    "builtInModelName": null,
+    "name": "DeepSeek V4.1 Flash 1214 Lossless (512 GB Mac · MLX)",
+    "role": "codingTools",
+    "catalogCategory": "smarterSlower",
+    "usedFor": "Opt-in 512 GB Mac Studio lossless MLX flagship (MIT, SSD-streamed 203 GB Engram table + 309 GB active MLX weights) via oMLX / mlx-vlm",
+    "repo": "botdevhq/DeepSeek-V4.1-Flash-1214-MLX-Lossless",
+    "revision": "24eafd8016104064c8fd9941bf22a9a8b6531186",
+    "license": "MIT",
+    "engine": "oMLX / mlx-vlm (deepseek_v41)",
+    "status": "evaluationCandidate",
+    "downloadGB": 512.23,
+    "workingMemoryGB": 320.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 512,
+    "recommendedMinChipTier": 3,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "512 GB Studio · Lossless MLX",
+    "evidence": "botdevhq lossless MLX conversion of DeepSeek V4.1 Flash 1214 (MIT, 309.16 GB active MLX shards + 203.07 GB SSD-streamed engram/ directory = 512.23 GB total disk). Publisher reports 65.5 tok/s prose and 84.4 tok/s fresh coding on M5 Ultra; opt-in pending direct Cloak 512 GB Studio verification."
+  },
+  {
+    "id": "lfm3-1.7b-dflash2",
+    "builtInModelName": "lfm3-1.7b-dflash2",
+    "name": "Liquid LFM3 1.7B (Ultra-Fast · DFlash 2)",
+    "role": "fastSmall",
+    "catalogCategory": "fastDecisions",
+    "usedFor": "Blazing-fast 1.10 GB edge model (~1.68 GB peak RAM) paired with LiquidAI's block-16 DFlash 2 drafter (up to 1,004 tok/s greedy / 793 tok/s sampling on M5 Pro) for 8 GB Macs, older PCs, and instant local triage",
+    "repo": "LiquidAI/LFM3-1.7B-GGUF",
+    "revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+    "license": "lfm1.0",
+    "engine": "llama.cpp (b13595 + DFlash 2)",
+    "status": "evaluationCandidate",
+    "downloadGB": 1.1,
+    "workingMemoryGB": 1.8,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 8,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "DFlash 2 · 1.1 GB · Ultra-Fast",
+    "evidence": "Official LiquidAI LFM3-1.7B Q4_K_M GGUF (1.10 GB, lfm1.0 license) + paired 206 MB LFM3-1.7B-DFlash2-Q4_K_M drafter (--spec-type draft-dflash2 --spec-draft-n-max 15, avg 5.43 accepted tokens/step). Community M5 Pro 64 GB 4-bit benchmark reported 793 tok/s sampling (3.2x), 1,004 tok/s greedy GSM8K, 373 tok/s at 32K context, 1.68 GB peak RAM (5.13 GB at 32K) with identical 50/50 thinking / 48/50 non-thinking accuracy; pending direct Cloak 3-OS verification."
+  },
+  {
+    "id": "lfm3-vl-2b-dflash2",
+    "builtInModelName": "lfm3-vl-2b-dflash2",
+    "name": "Liquid LFM3-VL 2B (Fast Vision · DFlash 2)",
+    "role": "fastSmall",
+    "catalogCategory": "fastDecisions",
+    "usedFor": "Ultra-fast 1.30 GB multimodal (image + video) edge model paired with LiquidAI's block-16 DFlash 2 drafter (~850 tok/s class on M5 Pro) for 8 GB Macs, iGPUs, and 4-6 GB GPUs",
+    "repo": "LiquidAI/LFM3-VL-2B-GGUF",
+    "revision": "1add221a5ea6c047fcf1eaaf2d247939d7cf8849",
+    "license": "lfm1.0",
+    "engine": "llama.cpp (b13595 + libmtmd + DFlash 2)",
+    "status": "evaluationCandidate",
+    "downloadGB": 1.3,
+    "workingMemoryGB": 2.4,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 8,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "DFlash 2 · Vision · 1.3 GB",
+    "evidence": "Official LiquidAI LFM3-VL-2B Q4_K_M GGUF (1.10 GB) + Q8_0 vision projector (203 MB) + paired 206 MB LFM3-VL-2B-DFlash2-Q4_K_M drafter (--spec-type draft-dflash2 --spec-draft-n-max 15). Community M5 Pro benchmark reported 850 tok/s (3.5x speedup); runs across macOS Metal, Windows CUDA/Vulkan, and Linux CUDA/ROCm/Vulkan pending direct Cloak verification."
+  },
+  {
+    "id": "gemma-4-e4b-gguf",
+    "builtInModelName": "gemma-4-e4b-gguf",
+    "name": "Gemma 4 E4B (iGPU & 6 GB GPU · Vision)",
+    "role": "fastSmall",
+    "catalogCategory": "fastDecisions",
+    "usedFor": "Compact 5.15 GB multimodal + MTP GGUF ideal for AMD Ryzen 780M/890M integrated graphics, 6-8 GB discrete GPUs, and 12-16 GB laptops",
+    "repo": "ggml-org/gemma-4-E4B-it-GGUF",
+    "revision": "8903cb408c7df39cde2ed15fac397e6d7be92951",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595 + libmtmd + MTP)",
+    "status": "evaluationCandidate",
+    "downloadGB": 5.15,
+    "workingMemoryGB": 6.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 12,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": false
+    },
+    "highlightBadge": "iGPU & 6 GB GPU · Vision",
+    "evidence": "Official ggml-org Q4_0 GGUF (4.59 GB) + Q8_0 vision projector (560 MB) + optional 60 MB Q4_0 MTP drafter (Apache-2.0) running natively across Vulkan, CUDA, ROCm, Metal, and CPU; pending direct Cloak hardware verification."
+  },
+  {
+    "id": "qwen35-9b-gguf",
+    "builtInModelName": "qwen35-9b-gguf",
+    "name": "Qwen 3.5 9B (8 GB GPU · Vision · UD-Q4_K_XL)",
+    "role": "everyday",
+    "catalogCategory": "everydayAgentic",
+    "usedFor": "Dedicated multimodal everyday chat & tool-calling Qwen 3.5 9B profile (separate from the grammar-constrained privacy rewriter) for 8 GB VRAM GPUs (RTX 3060 Ti/4060, RX 6600) and 16 GB laptops",
+    "repo": "unsloth/Qwen3.5-9B-GGUF",
+    "revision": "3885219b6810b007914f3a7950a8d1b469d598a5",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595 + libmtmd)",
+    "status": "verifiedAlternative",
+    "downloadGB": 6.88,
+    "workingMemoryGB": 7.8,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 12,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "8 GB GPU · Vision · UD-Q4_K_XL",
+    "evidence": "Dedicated Unsloth Dynamic UD-Q4_K_XL GGUF (5.97 GB) + F16 vision projector (918 MB) + Qwen 3.5 chat template (Apache-2.0, thinking enabled, no rewriter grammar), resolving the earlier manifest/matrix Q4_K_M vs UD-Q4_K_XL mismatch."
+  },
+  {
+    "id": "qwen4-35b-a3b-ora-2.6bpw",
+    "builtInModelName": "qwen4-35b-a3b-ora-2.6bpw",
+    "name": "Qwen4 35B-A3B (16 GB GPU Coding · Ora 2.6bpw)",
+    "role": "codingTools",
+    "catalogCategory": "everydayAgentic",
+    "usedFor": "Standout 16 GB consumer GPU (RTX 5060 Ti/5080, RX 9070 XT) & 24 GB Mac coding MoE: 11.87 GB GPU core + 11.52 GB SSD Engram shard (97.9% retention, strong multi-turn tool calling)",
+    "repo": "oracomputing/Qwen4-35B-A3B-Ora-GGUF",
+    "revision": "9ec7eff2ded6ad0ed4b62ed43c0de63f1065e07b",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595 + DFlash 2)",
+    "status": "evaluationCandidate",
+    "downloadGB": 23.39,
+    "workingMemoryGB": 13.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 24,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "16 GB GPU · Ora 2.6bpw",
+    "evidence": "Ora Computing mixed-sensitivity 2.6bpw Qwen4 35B-A3B GGUF (11.87 GB GPU core + 11.52 GB SSD-streamed Engram shard, Apache-2.0) + optional 240 MB DFlash 2 drafter. Ora reports 97.9% accuracy retention, strong multi-turn tool calling, and 59 tok/s on NVIDIA T4 with MTP (vision remains unverified in Ora's published evaluation, so kept text+tools until verified in Cloak)."
+  },
+  {
+    "id": "qwen4-35b-a3b-ora-3.5bpw",
+    "builtInModelName": "qwen4-35b-a3b-ora-3.5bpw",
+    "name": "Qwen4 35B-A3B (24 GB GPU Coding · Ora 3.5bpw)",
+    "role": "codingTools",
+    "catalogCategory": "everydayAgentic",
+    "usedFor": "Near-lossless 20-24 GB GPU (RTX 3090/4090, RX 7900 XTX) & 24-32 GB Mac coding MoE: 15.49 GB GPU core + 11.52 GB SSD Engram shard (99.7% retention, 128 tok/s on A10G with MTP)",
+    "repo": "oracomputing/Qwen4-35B-A3B-Ora-GGUF",
+    "revision": "9ec7eff2ded6ad0ed4b62ed43c0de63f1065e07b",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595 + DFlash 2)",
+    "status": "evaluationCandidate",
+    "downloadGB": 27.01,
+    "workingMemoryGB": 16.5,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 24,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "24 GB GPU · 99.7% · Ora 3.5bpw",
+    "evidence": "Ora Computing mixed-sensitivity 3.5bpw Qwen4 35B-A3B GGUF (15.49 GB GPU core + 11.52 GB SSD-streamed Engram shard, Apache-2.0) + optional 240 MB DFlash 2 drafter. Ora reports 99.7% accuracy retention and 128 tok/s on NVIDIA A10G with MTP (vision remains unverified in Ora's published evaluation, so kept text+tools until verified in Cloak)."
+  },
+  {
+    "id": "qwen38-27b-ud-q4-k-m",
+    "builtInModelName": "qwen38-27b-ud-q4-k-m",
+    "name": "Qwen 3.8 27B (24-32 GB GPU · Vision · UD-Q4_K_M)",
+    "role": "codingTools",
+    "catalogCategory": "everydayAgentic",
+    "usedFor": "Cross-OS dense 27B coding, tool calling, and vision GGUF bringing Qwen 3.8 27B to 24-32 GB Windows/Linux GPUs and 32 GB+ Macs",
+    "repo": "unsloth/Qwen3.8-27B-GGUF",
+    "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595 + libmtmd)",
+    "status": "evaluationCandidate",
+    "downloadGB": 17.49,
+    "workingMemoryGB": 19.5,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 32,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": true,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "24-32 GB GPU · Dense 27B",
+    "evidence": "Unsloth Dynamic UD-Q4_K_M GGUF (16.56 GB) + F16 vision projector (928 MB, Apache-2.0) for bundled llama.cpp across Windows, Linux, and macOS (unblocks non-Apple-Silicon hosts where qwen38-27b-vmlx is unavailable); pending direct GPU qualification."
+  },
+  {
+    "id": "mistral-5-nemochonk-nano-95b-dmix-q3",
+    "builtInModelName": "mistral-5-nemochonk-nano-95b-dmix-q3",
+    "name": "Mistral 5 NemoChonk-Nano 95B (48 GB GPU · DMix-Q3_K_S)",
+    "role": "codingTools",
+    "catalogCategory": "smarterSlower",
+    "usedFor": "48 GB workstation GPU (RTX 6000 Ada, Radeon Pro W7900) & 48-64 GB Mac MoE flagship: 41.08 GB single-file DMix-Q3_K_S fitting ~39.1 GiB at 32K context (text-only)",
+    "repo": "Me-Daniel/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+    "revision": "ae9edce8531f4e5d086a6a738e76035883ab0d46",
+    "license": "mistral-5-ecosystem-open-weight-license",
+    "engine": "llama.cpp (b13595)",
+    "status": "evaluationCandidate",
+    "downloadGB": 41.08,
+    "workingMemoryGB": 42.5,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 48,
+    "recommendedMinChipTier": 1,
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "48 GB GPU · 41.1 GB MoE",
+    "evidence": "Me-Daniel 41.08 GB DMix-Q3_K_S GGUF (KL 0.0460 vs BF16, text-only). Publisher measured 39.1 GiB loaded at 32K context on RTX PRO 6000, making 95B NemoChonk Nano practical on 48 GB GPUs and 48-64 GB Macs; pending direct Cloak verification."
   }
 ]

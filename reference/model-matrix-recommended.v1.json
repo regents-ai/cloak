@@ -1,150 +1,255 @@
 {
   "schemaVersion": 1,
   "matrixKind": "recommended",
-  "matrixRevision": "2026-12-10.01",
-  "allowedMatrixRevision": "2026-12-10.01",
-  "generatedAt": "2026-12-10T15:45:00Z",
-  "expiresAt": "2027-06-10T15:45:00Z",
+  "matrixRevision": "2026-12-22.01",
+  "allowedMatrixRevision": "2026-12-22.01",
+  "generatedAt": "2026-12-22T04:45:00Z",
+  "expiresAt": "2027-06-22T04:45:00Z",
   "tiers": [
     {
       "tierId": "macos-8gb",
       "platform": "macos",
-      "defaultModelId": "qwen35-4b-vmlx",
-      "byRole": {"everyday": "qwen35-4b-vmlx", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen35-4b-vmlx"},
-      "guidance": "8 GB Mac: Qwen 3.5 4B (Fast + Vision) fits beside macOS with Photos Q&A and tools."
+      "defaultModelId": "qwen35-4b",
+      "byRole": {"everyday": "qwen35-4b", "everydayAlt": "qwen35-4b-vmlx", "fastSmall": "qwen35-2b-gguf", "codingTools": "qwen35-4b", "fastAlt": "gemma-4-e2b-gguf"},
+      "guidance": "8–12 GB Mac (M1/M2 Air, MacBook Neo): Built-in Smart 4B (Qwen 3.5 4B GGUF, vision + tools) paired with MLX 4B, Fast 2B (Qwen 3.5 2B GGUF), and Gemma 4 E2B."
     },
     {
       "tierId": "macos-16gb",
       "platform": "macos",
-      "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "fastSmall": "qwen35-4b-vmlx", "codingTools": "inkling-mini-jangh2"},
-      "guidance": "16 GB Mac: Inkling 2 Mini (Fast MLX) for everyday work and Qwen 3.5 4B for quick vision tasks."
+      "defaultModelId": "inkling-mini-ora-2.6bpw",
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "inkling-mini-jangh2", "fastSmall": "qwen35-4b-vmlx", "codingTools": "inkling-mini-ora-2.6bpw"},
+      "guidance": "16–18 GB Mac: Inkling 2 Mini Ora 2.6bpw (vision + tools) as unified default alongside JANGH2 MLX, UD-Q2_K_XL, oQ2.5e MTP, and Qwen 3.5 4B fallback."
     },
     {
       "tierId": "macos-24gb",
       "platform": "macos",
-      "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "fastSmall": "qwen35-4b-vmlx", "codingTools": "inkling-mini-jangh2"},
-      "guidance": "24 GB Mac: Inkling 2 Mini (Fast MLX) with DSpark headroom plus Qwen 3.5 4B for vision."
+      "defaultModelId": "inkling-mini-ora-2.6bpw",
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "inkling-mini-janght4.2", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen4-35b-a3b-ud-iq2-m", "codingAlt": "qwen4-35b-a3b-layerfit-mlx-2.5bit"},
+      "guidance": "24 GB Mac (Dedicated Coding Tier): Inkling 2 Mini Ora 2.6bpw / JANGHT4.2 everyday + Qwen4 35B-A3B UD-IQ2_M (35B MoE coding + vision) and LayerFit MLX 2.5-bit."
     },
     {
       "tierId": "macos-32gb-pro",
       "platform": "macos",
-      "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen35-4b-vmlx", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-iq4"},
-      "guidance": "32–48 GB Base/Pro Mac: Inkling 2 Mini (Fast MLX) or Qwen4 35B-A3B (MoE) for everyday work, plus Native NVFP4 for coding."
+      "defaultModelId": "muse-glimmer-1.5-30b-ud-q4-k-xl",
+      "byRole": {"everyday": "muse-glimmer-1.5-30b-ud-q4-k-xl", "everydayAlt": "inkling-mini-janght4.2", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen4-35b-a3b-ud-q3", "codingAlt": "nemotron-cascade-3-30b-q5-0", "specialist": "inkling-mini-cyber-iq4"},
+      "guidance": "32–48 GB Base/Pro Mac: Muse Glimmer 1.5 30B (1M context, vision, DFlash 2) everyday + Qwen4 35B-A3B UD-Q3 and Nemotron Cascade 3 30B for coding."
     },
     {
       "tierId": "macos-36gb-max",
       "platform": "macos",
-      "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-27b-vmlx", "specialist": "inkling-mini-cyber-q6k"},
-      "guidance": "36–48 GB Max/Ultra Mac: Inkling 2 Mini or Qwen4 35B-A3B (MoE) for everyday work, plus Qwen 3.8 27B for coding and vision."
+      "defaultModelId": "muse-glimmer-1.5-30b-ud-q4-k-xl",
+      "byRole": {"everyday": "muse-glimmer-1.5-30b-ud-q4-k-xl", "everydayAlt": "qwen38-27b-vmlx", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen4-35b-a3b-ud-q3", "codingAlt": "nemotron-cascade-3-30b-q5-0", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "36–48 GB Max/Ultra Mac: Muse Glimmer 1.5 30B everyday + Qwen4 35B-A3B UD-Q3, Qwen 3.8 27B MLX, and Nemotron Cascade 3 30B for coding."
     },
     {
       "tierId": "macos-64gb",
       "platform": "macos",
-      "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang2l", "specialist": "inkling-mini-cyber-q6k"},
-      "guidance": "64–96 GB Mac: Inkling 2 Mini or Qwen4 35B-A3B everyday + Qwen 3.8 Flash Next 181B MoE for flagship local coding."
+      "defaultModelId": "muse-glimmer-1.5-30b-ud-q4-k-xl",
+      "byRole": {"everyday": "muse-glimmer-1.5-30b-ud-q4-k-xl", "everydayAlt": "mistral-5-nemochonk-nano-95b-oq3e-mtp", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang2l", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "64 GB Mac: Muse Glimmer 1.5 30B everyday + Qwen 3.8 Flash Next 181B MoE (JANG_2L) for coding, unlocking NemoChonk Nano oQ3e MTP (~50 GB MLX) with extra headroom."
+    },
+    {
+      "tierId": "macos-96gb-max",
+      "platform": "macos",
+      "defaultModelId": "mistral-5-nemochonk-nano-95b-mxfp4",
+      "byRole": {"everyday": "mistral-5-nemochonk-nano-95b-mxfp4", "everydayAlt": "muse-glimmer-1.5-30b-ud-q4-k-xl", "fastSmall": "qwen35-4b-vmlx", "codingTools": "mistral-5-nemochonk-nano-95b-mxfp4", "codingAlt": "qwen38-flash-next-jang2l", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "96 GB Max/Ultra Mac: Mistral 5 NemoChonk-Nano 95B MXFP4 (1M, vision, tools, MTP) unified flagship alongside Qwen 3.8 Flash Next JANG_2L and Muse Glimmer 1.5."
     },
     {
       "tierId": "macos-128gb-max",
       "platform": "macos",
-      "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang4m", "specialist": "inkling-mini-cyber-q6k"},
-      "guidance": "128 GB Max/Ultra Mac: Qwen 3.8 Flash Next 4M (94.4% top-1) for flagship coding alongside Everyday models."
+      "defaultModelId": "mistral-5-nemochonk-nano-95b-mxfp4",
+      "byRole": {"everyday": "mistral-5-nemochonk-nano-95b-mxfp4", "everydayAlt": "muse-glimmer-1.5-30b-ud-q4-k-xl", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang4m", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "128 GB Max/Ultra Mac: Mistral 5 NemoChonk-Nano 95B MXFP4 everyday + Qwen 3.8 Flash Next 4M (94.4% top-1) for flagship local coding."
     },
     {
       "tierId": "macos-192gb-ultra",
       "platform": "macos",
-      "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang4m", "specialist": "inkling-2-small-iq2-xxs"},
-      "guidance": "192–512 GB Studio: Qwen 3.8 Flash Next 4M + 594B Inkling 2 Small with full context and Darkbloom headroom."
+      "defaultModelId": "mistral-5-nemochonk-nano-95b-mxfp4",
+      "byRole": {"everyday": "mistral-5-nemochonk-nano-95b-mxfp4", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang4m", "specialist": "inkling-2-small-iq2-xxs"},
+      "guidance": "192 GB Mac Studio: NemoChonk-Nano 95B + Qwen 3.8 Flash Next 4M everyday, unlocking opt-in first-class managed Inkling 2 Small (594B MoE GGUF + vision)."
+    },
+    {
+      "tierId": "macos-256gb-ultra",
+      "platform": "macos",
+      "defaultModelId": "mistral-5-nemochonk-nano-95b-mxfp4",
+      "byRole": {"everyday": "mistral-5-nemochonk-nano-95b-mxfp4", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang4m", "specialist": "mistral-5-nemochonk-flash-422b-q2-k", "specialistMlx": "mistral-5-nemochonk-flash-422b-oq4e-mtp"},
+      "guidance": "256 GB Mac Studio: Unlocks opt-in Mistral 5 NemoChonk-Flash 422B (Q2_K GGUF & oQ4e MTP ~197 GiB on oMLX 0.8.8) plus Inkling 2 Small oQ2e MLX."
+    },
+    {
+      "tierId": "macos-512gb-ultra",
+      "platform": "macos",
+      "defaultModelId": "mistral-5-nemochonk-nano-95b-mxfp4",
+      "byRole": {"everyday": "mistral-5-nemochonk-nano-95b-mxfp4", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang4m", "specialist": "mistral-5-nemochonk-flash-422b-mxfp4", "specialistMlx": "deepseek-v41-flash-1214-mlx-lossless"},
+      "guidance": "512 GB Mac Studio Flagship Tier: Unlocks opt-in native MXFP4 NemoChonk-Flash 422B, Lossless DeepSeek V4.1 Flash 1214 MLX, and Inkling 2 Small oQ4e MLX."
     },
     {
       "tierId": "windows-cpu-8gb",
       "platform": "windows",
-      "defaultModelId": "qwen3-4b-gguf",
-      "byRole": {"everyday": "qwen3-4b-gguf", "fastSmall": "smollm2-360m-instruct", "codingTools": "qwen3-4b-gguf"},
-      "guidance": "Windows 8–15 GB CPU/iGPU: Qwen3 4B GGUF for offline chat and Library Q&A."
+      "defaultModelId": "qwen35-2b-gguf",
+      "byRole": {"everyday": "qwen35-2b-gguf", "fastSmall": "lfm3-1.7b-dflash2", "codingTools": "qwen35-4b", "fastVision": "lfm3-vl-2b-dflash2"},
+      "guidance": "Windows 8–15 GB CPU/iGPU: Qwen 3.5 2B GGUF (1.28 GB) & Liquid LFM3 1.7B + DFlash 2 for fast replies; Qwen 3.5 4B for vision."
+    },
+    {
+      "tierId": "windows-igpu-16gb",
+      "platform": "windows",
+      "defaultModelId": "qwen35-4b",
+      "byRole": {"everyday": "qwen35-4b", "everydayAlt": "gemma-4-e4b-gguf", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen35-4b"},
+      "guidance": "Windows 16–63 GB Integrated Graphics (Intel Arc / Ryzen 780M/890M): Qwen 3.5 4B & Gemma 4 E4B over Vulkan (or OpenVINO/Gufo loopback)."
+    },
+    {
+      "tierId": "windows-apu-64gb",
+      "platform": "windows",
+      "defaultModelId": "muse-glimmer-1.5-30b-ud-q4-k-xl",
+      "byRole": {"everyday": "muse-glimmer-1.5-30b-ud-q4-k-xl", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen4-35b-a3b-ud-q3", "specialist": "mistral-5-nemochonk-nano-95b-dmix-q3"},
+      "guidance": "Windows 64–192 GB Unified APU (Ryzen AI Max+): Muse Glimmer 1.5 + Qwen4 35B + NemoChonk-Nano DMix-Q3/MXFP4 via Vulkan, ROCm, or Gufo."
+    },
+    {
+      "tierId": "windows-gpu-4gb",
+      "platform": "windows",
+      "defaultModelId": "qwen35-4b",
+      "byRole": {"everyday": "qwen35-4b", "everydayAlt": "gemma-4-e4b-gguf", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen35-4b"},
+      "guidance": "Windows 4–7 GB GPU (GTX 1050 Ti/1650, RTX 2060/3050/3060 Laptop): Qwen 3.5 4B & LFM3-VL 2B + DFlash 2 with partial GPU offloading."
     },
     {
       "tierId": "windows-gpu-8gb",
       "platform": "windows",
       "defaultModelId": "qwen35-9b-gguf",
-      "byRole": {"everyday": "qwen35-9b-gguf", "fastSmall": "qwen3-4b-gguf", "codingTools": "qwen35-9b-gguf"},
-      "guidance": "Windows 8 GB GPU: Qwen 3.5 9B Unsloth Dynamic GGUF stays resident in VRAM with room for context."
+      "byRole": {"everyday": "qwen35-9b-gguf", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen35-9b-gguf"},
+      "guidance": "Windows 8 GB GPU (RTX 3060 Ti/4060, RX 6600): Dedicated Qwen 3.5 9B UD-Q4_K_XL multimodal chat profile fits cleanly in VRAM."
     },
     {
       "tierId": "windows-gpu-12gb",
       "platform": "windows",
       "defaultModelId": "inkling-mini-ora-2.6bpw",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "qwen3-4b-gguf", "codingTools": "qwen35-9b-gguf"},
-      "guidance": "Windows 12 GB GPU: Inkling 2 Mini Ora 2.6bpw (Vision GGUF) for daily chat + Qwen 3.5 9B for tools."
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen35-9b-gguf"},
+      "guidance": "Windows 12 GB GPU (RTX 3060/4070/5070): Inkling 2 Mini Ora 2.6bpw (vision + tools) + dedicated Qwen 3.5 9B UD-Q4_K_XL."
     },
     {
       "tierId": "windows-gpu-16gb",
       "platform": "windows",
       "defaultModelId": "inkling-mini-ora-2.6bpw",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-ud-q3-gguf"},
-      "guidance": "Windows 16 GB GPU: Inkling 2 Mini Ora 2.6bpw (Vision) and UD-Q3_K_XL for heavier reasoning."
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen4-35b-a3b-ora-2.6bpw", "codingAlt": "qwen4-35b-a3b-ud-iq2-m"},
+      "guidance": "Windows 16 GB GPU (RTX 5060 Ti/5080, RX 9070 XT): Inkling 2 Mini Ora 2.6bpw everyday + standout Ora Qwen4 35B 2.6bpw for coding & tools."
     },
     {
       "tierId": "windows-gpu-24gb",
       "platform": "windows",
       "defaultModelId": "inkling-mini-nvfp4-gguf",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-iq4"},
-      "guidance": "Windows 24 GB GPU (RTX 3090/4090): Inkling 2 Mini Native NVFP4 for full precision and Cyber IQ4 for security."
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen4-35b-a3b-ora-3.5bpw", "codingAlt": "qwen38-27b-ud-q4-k-m", "specialist": "inkling-mini-cyber-iq4"},
+      "guidance": "Windows 24 GB GPU (RTX 3090/4090, RX 7900 XTX): Inkling 2 Mini Native NVFP4 + Ora Qwen4 35B 3.5bpw (99.7%) & Qwen 3.8 27B GGUF."
     },
     {
       "tierId": "windows-gpu-32gb",
       "platform": "windows",
-      "defaultModelId": "inkling-mini-nvfp4-gguf",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-q6k"},
-      "guidance": "Windows 32 GB+ GPU (RTX 5090 / Pro): Inkling 2 Mini Native NVFP4 + high-precision Q6_K specialists."
+      "defaultModelId": "muse-glimmer-1.5-30b-ud-q4-k-xl",
+      "byRole": {"everyday": "muse-glimmer-1.5-30b-ud-q4-k-xl", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen4-35b-a3b-ora-3.5bpw", "codingAlt": "qwen38-27b-ud-q4-k-m", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "Windows 32 GB GPU (RTX 5090, Radeon AI PRO R9700): Muse Glimmer 1.5 UD-Q4_K_XL + Ora Qwen4 35B 3.5bpw + Qwen 3.8 27B + Cascade 3 XL."
+    },
+    {
+      "tierId": "windows-gpu-48gb",
+      "platform": "windows",
+      "defaultModelId": "muse-glimmer-1.5-30b-ud-q4-k-xl",
+      "byRole": {"everyday": "muse-glimmer-1.5-30b-ud-q4-k-xl", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "mistral-5-nemochonk-nano-95b-dmix-q3", "codingAlt": "qwen4-35b-a3b-ora-3.5bpw", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "Windows 48 GB Workstation GPU (RTX 6000 Ada, Radeon Pro W7900): Unlocks 41.1 GB NemoChonk-Nano 95B DMix-Q3_K_S at 32K context."
+    },
+    {
+      "tierId": "windows-gpu-64gb",
+      "platform": "windows",
+      "defaultModelId": "mistral-5-nemochonk-nano-95b-mxfp4",
+      "byRole": {"everyday": "mistral-5-nemochonk-nano-95b-mxfp4", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "mistral-5-nemochonk-nano-95b-mxfp4", "codingAlt": "mistral-5-nemochonk-nano-95b-dmix-q3", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "Windows 64 GB GPU / Multi-GPU: Full native MXFP4 Mistral 5 NemoChonk-Nano 95B + vision & MTP."
+    },
+    {
+      "tierId": "windows-gpu-96gb",
+      "platform": "windows",
+      "defaultModelId": "mistral-5-nemochonk-nano-95b-mxfp4",
+      "byRole": {"everyday": "mistral-5-nemochonk-nano-95b-mxfp4", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "mistral-5-nemochonk-nano-95b-mxfp4", "specialist": "inkling-2-small-iq2-xxs"},
+      "guidance": "Windows 96 GB+ Workstation (RTX PRO 6000 Blackwell / Multi-GPU): NemoChonk-Nano MXFP4 (or Basalt loopback) + opt-in Inkling 2 Small & 422B Flash."
     },
     {
       "tierId": "linux-cpu-8gb",
       "platform": "linux",
-      "defaultModelId": "qwen3-4b-gguf",
-      "byRole": {"everyday": "qwen3-4b-gguf", "fastSmall": "smollm2-360m-instruct", "codingTools": "qwen3-4b-gguf"},
-      "guidance": "Linux 8–15 GB CPU/iGPU: Qwen3 4B GGUF for offline chat and local files."
+      "defaultModelId": "qwen35-2b-gguf",
+      "byRole": {"everyday": "qwen35-2b-gguf", "fastSmall": "lfm3-1.7b-dflash2", "codingTools": "qwen35-4b", "fastVision": "lfm3-vl-2b-dflash2"},
+      "guidance": "Linux 8–15 GB CPU/iGPU: Qwen 3.5 2B GGUF (1.28 GB) & Liquid LFM3 1.7B + DFlash 2 for fast replies; Qwen 3.5 4B for vision."
+    },
+    {
+      "tierId": "linux-igpu-16gb",
+      "platform": "linux",
+      "defaultModelId": "qwen35-4b",
+      "byRole": {"everyday": "qwen35-4b", "everydayAlt": "gemma-4-e4b-gguf", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen35-4b"},
+      "guidance": "Linux 16–63 GB Integrated Graphics (Intel Arc / Ryzen 780M/890M): Qwen 3.5 4B & Gemma 4 E4B over Vulkan (or OpenVINO/Gufo loopback)."
+    },
+    {
+      "tierId": "linux-apu-64gb",
+      "platform": "linux",
+      "defaultModelId": "muse-glimmer-1.5-30b-ud-q4-k-xl",
+      "byRole": {"everyday": "muse-glimmer-1.5-30b-ud-q4-k-xl", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen4-35b-a3b-ud-q3", "specialist": "mistral-5-nemochonk-nano-95b-dmix-q3"},
+      "guidance": "Linux 64–192 GB Unified APU (Ryzen AI Max+): Muse Glimmer 1.5 + Qwen4 35B + NemoChonk-Nano DMix-Q3/MXFP4 via Vulkan, ROCm, or Gufo."
+    },
+    {
+      "tierId": "linux-gpu-4gb",
+      "platform": "linux",
+      "defaultModelId": "qwen35-4b",
+      "byRole": {"everyday": "qwen35-4b", "everydayAlt": "gemma-4-e4b-gguf", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen35-4b"},
+      "guidance": "Linux 4–7 GB GPU (GTX 1050 Ti/1650, RTX 2060/3050/3060 Laptop): Qwen 3.5 4B & LFM3-VL 2B + DFlash 2 with partial GPU offloading."
     },
     {
       "tierId": "linux-gpu-8gb",
       "platform": "linux",
       "defaultModelId": "qwen35-9b-gguf",
-      "byRole": {"everyday": "qwen35-9b-gguf", "fastSmall": "qwen3-4b-gguf", "codingTools": "qwen35-9b-gguf"},
-      "guidance": "Linux 8 GB GPU (CUDA/ROCm/Vulkan): Qwen 3.5 9B Dynamic GGUF fits cleanly in VRAM."
+      "byRole": {"everyday": "qwen35-9b-gguf", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen35-9b-gguf"},
+      "guidance": "Linux 8 GB GPU (RTX 3060 Ti/4060, RX 6600): Dedicated Qwen 3.5 9B UD-Q4_K_XL multimodal chat profile fits cleanly in VRAM."
     },
     {
       "tierId": "linux-gpu-12gb",
       "platform": "linux",
       "defaultModelId": "inkling-mini-ora-2.6bpw",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "qwen3-4b-gguf", "codingTools": "qwen35-9b-gguf"},
-      "guidance": "Linux 12 GB GPU: Inkling 2 Mini Ora 2.6bpw (Vision GGUF) + Qwen 3.5 9B for tool-calling agents."
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen35-9b-gguf"},
+      "guidance": "Linux 12 GB GPU (RTX 3060/4070/5070): Inkling 2 Mini Ora 2.6bpw (vision + tools) + dedicated Qwen 3.5 9B UD-Q4_K_XL."
     },
     {
       "tierId": "linux-gpu-16gb",
       "platform": "linux",
       "defaultModelId": "inkling-mini-ora-2.6bpw",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-ud-q3-gguf"},
-      "guidance": "Linux 16 GB GPU: Inkling 2 Mini Ora 2.6bpw (Vision) + UD-Q3_K_XL for coding."
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen4-35b-a3b-ora-2.6bpw", "codingAlt": "qwen4-35b-a3b-ud-iq2-m"},
+      "guidance": "Linux 16 GB GPU (RTX 5060 Ti/5080, RX 9070 XT): Inkling 2 Mini Ora 2.6bpw everyday + standout Ora Qwen4 35B 2.6bpw for coding & tools."
     },
     {
       "tierId": "linux-gpu-24gb",
       "platform": "linux",
       "defaultModelId": "inkling-mini-nvfp4-gguf",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-iq4"},
-      "guidance": "Linux 24 GB GPU: Inkling 2 Mini Native NVFP4 for full quality + Cyber IQ4 specialist."
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen4-35b-a3b-ora-3.5bpw", "codingAlt": "qwen38-27b-ud-q4-k-m", "specialist": "inkling-mini-cyber-iq4"},
+      "guidance": "Linux 24 GB GPU (RTX 3090/4090, RX 7900 XTX): Inkling 2 Mini Native NVFP4 + Ora Qwen4 35B 3.5bpw (99.7%) & Qwen 3.8 27B GGUF."
     },
     {
       "tierId": "linux-gpu-32gb",
       "platform": "linux",
-      "defaultModelId": "inkling-mini-nvfp4-gguf",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-q6k"},
-      "guidance": "Linux 32 GB+ GPU: Inkling 2 Mini Native NVFP4 + high-precision Q6_K specialists."
+      "defaultModelId": "muse-glimmer-1.5-30b-ud-q4-k-xl",
+      "byRole": {"everyday": "muse-glimmer-1.5-30b-ud-q4-k-xl", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "qwen4-35b-a3b-ora-3.5bpw", "codingAlt": "qwen38-27b-ud-q4-k-m", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "Linux 32 GB GPU (RTX 5090, Radeon AI PRO R9700): Muse Glimmer 1.5 UD-Q4_K_XL + Ora Qwen4 35B 3.5bpw + Qwen 3.8 27B + Cascade 3 XL."
+    },
+    {
+      "tierId": "linux-gpu-48gb",
+      "platform": "linux",
+      "defaultModelId": "muse-glimmer-1.5-30b-ud-q4-k-xl",
+      "byRole": {"everyday": "muse-glimmer-1.5-30b-ud-q4-k-xl", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "mistral-5-nemochonk-nano-95b-dmix-q3", "codingAlt": "qwen4-35b-a3b-ora-3.5bpw", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "Linux 48 GB Workstation GPU (RTX 6000 Ada, Radeon Pro W7900): Unlocks 41.1 GB NemoChonk-Nano 95B DMix-Q3_K_S at 32K context."
+    },
+    {
+      "tierId": "linux-gpu-64gb",
+      "platform": "linux",
+      "defaultModelId": "mistral-5-nemochonk-nano-95b-mxfp4",
+      "byRole": {"everyday": "mistral-5-nemochonk-nano-95b-mxfp4", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "mistral-5-nemochonk-nano-95b-mxfp4", "codingAlt": "mistral-5-nemochonk-nano-95b-dmix-q3", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "Linux 64 GB GPU / Multi-GPU: Full native MXFP4 Mistral 5 NemoChonk-Nano 95B + vision & MTP."
+    },
+    {
+      "tierId": "linux-gpu-96gb",
+      "platform": "linux",
+      "defaultModelId": "mistral-5-nemochonk-nano-95b-mxfp4",
+      "byRole": {"everyday": "mistral-5-nemochonk-nano-95b-mxfp4", "fastSmall": "lfm3-vl-2b-dflash2", "codingTools": "mistral-5-nemochonk-nano-95b-mxfp4", "specialist": "inkling-2-small-iq2-xxs"},
+      "guidance": "Linux 96 GB+ Workstation (RTX PRO 6000 Blackwell / Multi-GPU): NemoChonk-Nano MXFP4 (or Basalt loopback) + opt-in Inkling 2 Small & 422B Flash."
     },
     {
       "tierId": "ios-8gb-iphone",
