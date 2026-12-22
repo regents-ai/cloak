@@ -994,23 +994,14 @@ fn infer_quant_label(filename: &str) -> String { let upper = filename.to_ascii_u
     for tag in ["Q4_K_M", "Q4_K_S", "Q5_K_M", "Q5_K_S", "Q6_K", "Q8_0", "IQ4_XS", "IQ4_NL", "Q3_K_M", "Q2_K", "F16", "BF16"] { if upper.contains(tag) { return tag.into(); } }
     "GGUF".into() }
 fn build_hf_client() -> Result<reqwest::Client, StudioError> {
-    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
-            attempt.error("too many redirects")
-        } else if attempt.url().scheme() == "https" {
-            attempt.follow()
-        } else {
-            attempt.error("refusing non-HTTPS redirect during Hugging Face inspection")
-        }
-    });
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(REMOTE_INSPECT_TIMEOUT_SECS))
-        .timeout(Duration::from_secs(REMOTE_INSPECT_TIMEOUT_SECS))
-        .no_proxy()
-        .redirect(redirect_policy)
-        .user_agent("RegentsCloak/0.9")
-        .build()
-        .map_err(|e| StudioError::Network(e.to_string()))
+    crate::integration_kit::IntegrationHttp::https_download(
+        Duration::from_secs(REMOTE_INSPECT_TIMEOUT_SECS),
+        Some(Duration::from_secs(REMOTE_INSPECT_TIMEOUT_SECS)),
+        Some("RegentsCloak/0.9"),
+        None,
+        5,
+    )
+    .map_err(|e| StudioError::Network(e.to_string()))
 }
 struct HfRepoMeta { repo_id: String, base: String, browser_url: String, client: reqwest::Client, api: HfApiModelResponse, commit_sha: String, gated: bool, license: Option<String> }
 enum HfMetaFetch { Ready(Box<HfRepoMeta>), Gated { repo_id: String, browser_url: String } }
@@ -1243,7 +1234,7 @@ pub fn is_strict_loopback_endpoint(raw: &str) -> bool {
     matches!(bare.parse::<std::net::IpAddr>(), Ok(ip) if ip == std::net::Ipv4Addr::LOCALHOST || ip == std::net::Ipv6Addr::LOCALHOST)
 }
 pub(crate) fn build_loopback_http_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder().timeout(timeout).no_proxy().redirect(reqwest::redirect::Policy::none()).build()
+    crate::integration_kit::IntegrationHttp::loopback(None, timeout, None)
 }
 
 const MAX_HEALTH_BODY_BYTES: usize = 64 * 1024;

@@ -22,6 +22,7 @@ use crate::storage::{
 };
 
 type HmacSha256 = Hmac<Sha256>;
+type EkvScanOutput = (Vec<(PathBuf, u64, SystemTime)>, Vec<String>);
 pub const DEFAULT_KV_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC_V1: &[u8; 4] = b"CKV1";
 
@@ -237,7 +238,7 @@ impl EncryptedKvCache {
                 Err(err) => record_err(format!("kv-cache read_dir: {err}")),
             }
         }
-        drop(record_err);
+        let _ = record_err;
         km.key.zeroize();
         km.key = random_key();
         km.ephemeral = true;
@@ -290,9 +291,7 @@ impl EncryptedKvCache {
         }
     }
 
-    fn scan_ekv_entries_checked(
-        &self,
-    ) -> std::io::Result<(Vec<(PathBuf, u64, SystemTime)>, Vec<String>)> {
+    fn scan_ekv_entries_checked(&self) -> std::io::Result<EkvScanOutput> {
         let rd = match fs::read_dir(&self.dir) {
             Ok(rd) => rd,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {

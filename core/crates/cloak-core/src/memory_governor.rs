@@ -368,6 +368,21 @@ pub struct MemoryGovernorSnapshot {
     pub pressure_evictions: u64,
 }
 
+type ReclaimOutcome = (Vec<EvictedModelReservation>, Vec<EvictedAuxiliaryReservation>, Vec<WorkPreemptionTarget>);
+type ReclaimPlan = (
+    Vec<(HeavyModelKind, String)>, Vec<AuxiliaryRuntimeKind>, Vec<WorkLeaseKind>,
+    Vec<EvictedModelReservation>, Vec<EvictedAuxiliaryReservation>, Vec<WorkPreemptionTarget>,
+);
+
+struct BudgetAdmitReq<'a> {
+    estimated_bytes: u64,
+    delta: u64,
+    extra_if_idle: u64,
+    priority: LeasePriority,
+    protect_aux: Option<AuxiliaryRuntimeKind>,
+    label: &'a str,
+}
+
 #[derive(Debug, Default)]
 struct GovernorState {
     heavy_slots: Vec<HeavySlot>,
@@ -383,6 +398,59 @@ struct GovernorState {
 }
 
 impl GovernorState {
+    fn dec_evicted_heavy(&mut self, key: &(HeavyModelKind, String)) -> bool {
+        let Some(cnt) = self.evicted_in_flight_heavy.get_mut(key) else { return false };
+        if *cnt == 0 { return false; }
+        *cnt -= 1;
+        if *cnt == 0 { self.evicted_in_flight_heavy.remove(key); }
+        true
+    }
+
+    fn reclaim_plan(
+        em_res: Vec<EvictedModelReservation>,
+        ea_res: Vec<EvictedAuxiliaryReservation>,
+        preempt_tokens: Vec<WorkPreemptionTarget>,
+    ) -> ReclaimPlan {
+        let evict_models = em_res.iter().map(|r| (r.kind, r.model_id.clone())).collect();
+        let evict_auxiliaries = ea_res.iter().map(|r| r.kind).collect();
+        let preempt_work_leases = preempt_tokens.iter().map(|t| t.kind).collect();
+        (evict_models, evict_auxiliaries, preempt_work_leases, em_res, ea_res, preempt_tokens)
+    }
+
+    fn try_budget_admit(
+        &mut self,
+        req: &BudgetAdmitReq<'_>,
+        now: Instant,
+    ) -> Result<ReclaimOutcome, AdmissionDenied> {
+        let Some(budget) = self.memory_budget_bytes.filter(|_| req.delta > 0) else {
+            return Ok((Vec::new(), Vec::new(), Vec::new()));
+        };
+        let non_preempt = self.non_preemptible_bytes_for(req.priority);
+        if non_preempt.saturating_add(req.extra_if_idle).saturating_add(req.delta) > budget {
+            return Err(AdmissionDenied::new(
+                req.estimated_bytes, budget, non_preempt,
+                format!("{} exceeds configured memory budget", req.label), Vec::new(), Vec::new(), Vec::new(),
+            ));
+        }
+        let (mut em_res, mut ea_res, preempt_tokens) = self.reclaim_to_fit(budget, req.delta, req.priority, None, req.protect_aux);
+        if self.total_bytes().saturating_add(req.delta) > budget {
+            if preempt_tokens.is_empty() {
+                self.restore_evictions(&em_res, &ea_res, now);
+                em_res.clear();
+                ea_res.clear();
+            }
+            let reason = if preempt_tokens.is_empty() {
+                format!("insufficient reclaimable memory for {}", req.label)
+            } else {
+                format!("awaiting confirmed shutdown of preempted work lease(s) for {}", req.label)
+            };
+            return Err(AdmissionDenied::new(
+                req.estimated_bytes, budget, self.total_bytes(), reason, preempt_tokens, em_res, ea_res,
+            ));
+        }
+        Ok((em_res, ea_res, preempt_tokens))
+    }
+
     fn alloc_heavy_lease_id(&mut self) -> u64 {
         self.next_heavy_lease_id = self.next_heavy_lease_id.wrapping_add(1).max(1);
         self.next_heavy_lease_id
@@ -558,19 +626,18 @@ impl MemoryGovernor {
                     }
                     return AcquireHeavyPlan::blocked(Some(kind), true, em_res, ea_res, preempt_tokens);
                 }
-                let evict_models: Vec<(HeavyModelKind, String)> = em_res.iter().map(|r| (r.kind, r.model_id.clone())).collect();
-                let evict_auxiliaries: Vec<AuxiliaryRuntimeKind> = ea_res.iter().map(|r| r.kind).collect();
-                let preempt_work_leases: Vec<WorkLeaseKind> = preempt_tokens.iter().map(|t| t.kind).collect();
+                let (evict_models, evict_auxiliaries, preempt_work_leases, em_res, ea_res, preempt_tokens) =
+                    GovernorState::reclaim_plan(em_res, ea_res, preempt_tokens);
                 let lease_id = g.heavy_slots.iter_mut().find(|s| s.kind == kind && s.model_id == model_id).map_or(0, |s| {
                     s.in_flight = s.in_flight.saturating_add(1);
                     s.last_used = now;
                     s.estimated_bytes = estimated_bytes;
                     s.lease_id
                 });
-                let (evict_previous, evict_previous_model_id) = evict_models.first().map_or((None, None), |(k, id)| (Some(*k), Some(id.clone())));
+                let (evict_previous, evict_previous_model_id) =
+                    evict_models.first().map_or((None, None), |(k, id)| (Some(*k), Some(id.clone())));
                 return AcquireHeavyPlan {
-                    lease_id,
-                    evict_previous, evict_previous_model_id, evict_models, evict_auxiliaries,
+                    lease_id, evict_previous, evict_previous_model_id, evict_models, evict_auxiliaries,
                     evict_model_reservations: em_res, evict_auxiliary_reservations: ea_res,
                     preempt_work_leases, preempt_work_lease_tokens: preempt_tokens,
                     awaiting_work_preemption: false, blocked_by_in_flight: None,
@@ -580,21 +647,20 @@ impl MemoryGovernor {
             s.in_flight = s.in_flight.saturating_add(1);
             s.last_used = now;
             s.estimated_bytes = estimated_bytes;
-            return AcquireHeavyPlan { lease_id: s.lease_id, ..AcquireHeavyPlan::blocked(None, false, Vec::new(), Vec::new(), Vec::new()) };
+            return AcquireHeavyPlan {
+                lease_id: s.lease_id,
+                ..AcquireHeavyPlan::blocked(None, false, Vec::new(), Vec::new(), Vec::new())
+            };
         }
         let (mut em_res, mut ea_res, mut preempt_tokens, mut awaiting_work_preemption, mut blocked_by_in_flight, mut lease_id) =
             (Vec::new(), Vec::new(), Vec::new(), false, None, 0u64);
         if let Some(budget) = g.memory_budget_bytes {
             let non_preempt = g.non_preemptible_bytes_for(LeasePriority::ForegroundUser);
             if non_preempt.saturating_add(estimated_bytes) > budget {
-                blocked_by_in_flight = Some(
-                    g.heavy_slots.iter().find(|s| s.in_flight > 0).map_or(kind, |s| s.kind),
-                );
+                blocked_by_in_flight = Some(g.heavy_slots.iter().find(|s| s.in_flight > 0).map_or(kind, |s| s.kind));
             } else {
                 let (em, ea, pw) = g.reclaim_to_fit(budget, estimated_bytes, LeasePriority::ForegroundUser, None, None);
-                em_res = em;
-                ea_res = ea;
-                preempt_tokens = pw;
+                (em_res, ea_res, preempt_tokens) = (em, ea, pw);
                 if g.total_bytes().saturating_add(estimated_bytes) > budget {
                     awaiting_work_preemption = !preempt_tokens.is_empty();
                     if !awaiting_work_preemption {
@@ -602,31 +668,41 @@ impl MemoryGovernor {
                         em_res.clear();
                         ea_res.clear();
                     }
-                    blocked_by_in_flight = Some(
-                        g.heavy_slots.iter().find(|s| s.in_flight > 0).map_or(kind, |s| s.kind),
-                    );
+                    blocked_by_in_flight = Some(g.heavy_slots.iter().find(|s| s.in_flight > 0).map_or(kind, |s| s.kind));
                 } else {
                     lease_id = g.alloc_heavy_lease_id();
-                    g.heavy_slots.push(HeavySlot { lease_id, kind, model_id, estimated_bytes, in_flight: 1, cancel_phase: None, last_used: now });
+                    g.heavy_slots.push(HeavySlot {
+                        lease_id, kind, model_id, estimated_bytes, in_flight: 1, cancel_phase: None, last_used: now,
+                    });
                 }
             }
         } else if let Some(busy) = g.heavy_slots.iter().find(|s| s.in_flight > 0) {
             blocked_by_in_flight = Some(busy.kind);
         } else {
-            em_res.extend(g.heavy_slots.drain(..).map(|p| EvictedModelReservation { kind: p.kind, model_id: p.model_id, estimated_bytes: p.estimated_bytes }));
+            em_res.extend(g.heavy_slots.drain(..).map(|p| EvictedModelReservation {
+                kind: p.kind, model_id: p.model_id, estimated_bytes: p.estimated_bytes,
+            }));
             lease_id = g.alloc_heavy_lease_id();
-            g.heavy_slots.push(HeavySlot { lease_id, kind, model_id, estimated_bytes, in_flight: 1, cancel_phase: None, last_used: now });
+            g.heavy_slots.push(HeavySlot {
+                lease_id, kind, model_id, estimated_bytes, in_flight: 1, cancel_phase: None, last_used: now,
+            });
             if !em_res.is_empty() {
-                g.auxiliaries.retain(|k, s| if s.in_flight == 0 { ea_res.push(EvictedAuxiliaryReservation { kind: *k, estimated_bytes: s.estimated_bytes }); false } else { true });
+                g.auxiliaries.retain(|k, s| {
+                    if s.in_flight == 0 {
+                        ea_res.push(EvictedAuxiliaryReservation { kind: *k, estimated_bytes: s.estimated_bytes });
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
         }
-        let evict_models: Vec<(HeavyModelKind, String)> = em_res.iter().map(|r| (r.kind, r.model_id.clone())).collect();
-        let evict_auxiliaries: Vec<AuxiliaryRuntimeKind> = ea_res.iter().map(|r| r.kind).collect();
-        let preempt_work_leases: Vec<WorkLeaseKind> = preempt_tokens.iter().map(|t| t.kind).collect();
-        let (evict_previous, evict_previous_model_id) = evict_models.first().map_or((None, None), |(k, id)| (Some(*k), Some(id.clone())));
+        let (evict_models, evict_auxiliaries, preempt_work_leases, em_res, ea_res, preempt_tokens) =
+            GovernorState::reclaim_plan(em_res, ea_res, preempt_tokens);
+        let (evict_previous, evict_previous_model_id) =
+            evict_models.first().map_or((None, None), |(k, id)| (Some(*k), Some(id.clone())));
         AcquireHeavyPlan {
-            lease_id,
-            evict_previous, evict_previous_model_id, evict_models, evict_auxiliaries,
+            lease_id, evict_previous, evict_previous_model_id, evict_models, evict_auxiliaries,
             evict_model_reservations: em_res, evict_auxiliary_reservations: ea_res,
             preempt_work_leases, preempt_work_lease_tokens: preempt_tokens,
             awaiting_work_preemption, blocked_by_in_flight,
@@ -637,12 +713,9 @@ impl MemoryGovernor {
     /// and its byte reservation until [`Self::advance_cancel_phase`] reaches `ComputeQuiescent`.
     pub fn begin_cancel(&self, kind: HeavyModelKind, model_id: &str, now: Instant) -> bool {
         let mut g = self.state.lock().expect("memory governor lock");
-        let Some(slot) = g.heavy_slots.iter_mut().find(|s| s.kind == kind && s.model_id == model_id && s.in_flight > 0) else {
-            return false;
-        };
-        if slot.cancel_phase.is_none() {
-            slot.cancel_phase = Some(CancellationPhase::Requested);
-        }
+        let Some(slot) = g.heavy_slots.iter_mut().find(|s| s.kind == kind && s.model_id == model_id && s.in_flight > 0)
+        else { return false; };
+        if slot.cancel_phase.is_none() { slot.cancel_phase = Some(CancellationPhase::Requested); }
         slot.last_used = now;
         true
     }
@@ -651,32 +724,15 @@ impl MemoryGovernor {
     /// EngineAcknowledged -> ComputeQuiescent`). The heavy lease is only released once
     /// `ComputeQuiescent` is reached.
     pub fn advance_cancel_phase(
-        &self,
-        kind: HeavyModelKind,
-        model_id: &str,
-        phase: CancellationPhase,
-        now: Instant,
+        &self, kind: HeavyModelKind, model_id: &str, phase: CancellationPhase, now: Instant,
     ) -> bool {
         let mut g = self.state.lock().expect("memory governor lock");
-        let key = (kind, model_id.to_string());
-        if phase == CancellationPhase::ComputeQuiescent
-            && let Some(cnt) = g.evicted_in_flight_heavy.get_mut(&key)
-            && *cnt > 0
-        {
-            *cnt = cnt.saturating_sub(1);
-            if *cnt == 0 {
-                g.evicted_in_flight_heavy.remove(&key);
-            }
+        if phase == CancellationPhase::ComputeQuiescent && g.dec_evicted_heavy(&(kind, model_id.to_string())) {
             return true;
         }
-        let Some(slot) = g.heavy_slots.iter_mut().find(|s| s.kind == kind && s.model_id == model_id && s.in_flight > 0) else {
-            return false;
-        };
-        if let Some(current) = slot.cancel_phase
-            && phase < current
-        {
-            return false;
-        }
+        let Some(slot) = g.heavy_slots.iter_mut().find(|s| s.kind == kind && s.model_id == model_id && s.in_flight > 0)
+        else { return false; };
+        if slot.cancel_phase.is_some_and(|cur| phase < cur) { return false; }
         slot.last_used = now;
         if phase == CancellationPhase::ComputeQuiescent {
             slot.cancel_phase = None;
@@ -689,14 +745,14 @@ impl MemoryGovernor {
 
     pub fn release_heavy(&self, kind: HeavyModelKind, now: Instant) {
         let mut g = self.state.lock().expect("memory governor lock");
-        if let Some(evicted_key) = g.evicted_in_flight_heavy.iter().find(|((k, _), c)| *k == kind && **c > 0).map(|(k, _)| k.clone()) {
-            if let Some(cnt) = g.evicted_in_flight_heavy.get_mut(&evicted_key) {
-                *cnt = cnt.saturating_sub(1);
-                if *cnt == 0 { g.evicted_in_flight_heavy.remove(&evicted_key); }
-            }
+        if let Some(key) = g.evicted_in_flight_heavy.iter().find(|((k, _), c)| *k == kind && **c > 0).map(|(k, _)| k.clone()) {
+            g.dec_evicted_heavy(&key);
             return;
         }
-        if let Some(s) = g.heavy_slots.iter_mut().filter(|s| s.kind == kind && s.in_flight > 0 && s.cancel_phase.is_none()).max_by_key(|s| s.last_used) {
+        if let Some(s) = g.heavy_slots.iter_mut()
+            .filter(|s| s.kind == kind && s.in_flight > 0 && s.cancel_phase.is_none())
+            .max_by_key(|s| s.last_used)
+        {
             s.in_flight = s.in_flight.saturating_sub(1);
             s.last_used = now;
         }
@@ -704,14 +760,7 @@ impl MemoryGovernor {
 
     pub fn release_heavy_model(&self, kind: HeavyModelKind, model_id: &str, now: Instant) {
         let mut g = self.state.lock().expect("memory governor lock");
-        let key = (kind, model_id.to_string());
-        if let Some(cnt) = g.evicted_in_flight_heavy.get_mut(&key)
-            && *cnt > 0
-        {
-            *cnt = cnt.saturating_sub(1);
-            if *cnt == 0 { g.evicted_in_flight_heavy.remove(&key); }
-            return;
-        }
+        if g.dec_evicted_heavy(&(kind, model_id.to_string())) { return; }
         if let Some(s) = g.heavy_slots.iter_mut().find(|s| s.kind == kind && s.model_id == model_id && s.cancel_phase.is_none()) {
             s.in_flight = s.in_flight.saturating_sub(1);
             s.last_used = now;
@@ -720,46 +769,35 @@ impl MemoryGovernor {
 
     /// Releases an in-flight heavy slot ONLY when `expected_lease_id` matches the active slot token
     /// (preventing a stale guard from releasing a newer lease).
-    pub fn release_heavy_with_token(&self, kind: HeavyModelKind, model_id: &str, expected_lease_id: u64, now: Instant) -> bool {
+    pub fn release_heavy_with_token(
+        &self, kind: HeavyModelKind, model_id: &str, expected_lease_id: u64, now: Instant,
+    ) -> bool {
         if expected_lease_id == 0 { return false; }
         let mut g = self.state.lock().expect("memory governor lock");
-        if let Some(s) = g.heavy_slots.iter_mut().find(|s| s.kind == kind && s.model_id == model_id && s.lease_id == expected_lease_id && s.in_flight > 0 && s.cancel_phase.is_none()) {
+        if let Some(s) = g.heavy_slots.iter_mut().find(|s| {
+            s.kind == kind && s.model_id == model_id && s.lease_id == expected_lease_id
+                && s.in_flight > 0 && s.cancel_phase.is_none()
+        }) {
             s.in_flight = s.in_flight.saturating_sub(1);
             s.last_used = now;
             return true;
         }
-        let key = (kind, model_id.to_string());
-        if let Some(cnt) = g.evicted_in_flight_heavy.get_mut(&key) && *cnt > 0 {
-            *cnt = cnt.saturating_sub(1);
-            if *cnt == 0 { g.evicted_in_flight_heavy.remove(&key); }
-            return true;
-        }
-        false
+        g.dec_evicted_heavy(&(kind, model_id.to_string()))
     }
 
     /// Restores conservative byte reservations when a runtime fails to confirm unloading an
     /// evicted heavy model or auxiliary runtime.
     pub fn restore_unconfirmed_evictions(
-        &self,
-        heavy: &[EvictedModelReservation],
-        auxiliaries: &[EvictedAuxiliaryReservation],
-        now: Instant,
+        &self, heavy: &[EvictedModelReservation], auxiliaries: &[EvictedAuxiliaryReservation], now: Instant,
     ) {
-        let mut g = self.state.lock().expect("memory governor lock");
-        g.restore_evictions(heavy, auxiliaries, now);
+        self.state.lock().expect("memory governor lock").restore_evictions(heavy, auxiliaries, now);
     }
 
     pub fn clear_heavy(&self, kind: Option<HeavyModelKind>) {
         let mut g = self.state.lock().expect("memory governor lock");
         match kind {
-            Some(t) => {
-                g.heavy_slots.retain(|s| s.kind != t);
-                g.evicted_in_flight_heavy.retain(|(k, _), _| *k != t);
-            }
-            None => {
-                g.heavy_slots.clear();
-                g.evicted_in_flight_heavy.clear();
-            }
+            Some(t) => { g.heavy_slots.retain(|s| s.kind != t); g.evicted_in_flight_heavy.retain(|(k, _), _| *k != t); }
+            None => { g.heavy_slots.clear(); g.evicted_in_flight_heavy.clear(); }
         }
     }
 
@@ -767,60 +805,34 @@ impl MemoryGovernor {
     /// resident or newly admitted model of the same `HeavyModelKind`.
     pub fn clear_heavy_model(&self, kind: HeavyModelKind, model_id: &str) {
         let mut g = self.state.lock().expect("memory governor lock");
-        g.heavy_slots
-            .retain(|s| !(s.kind == kind && s.model_id == model_id));
-        g.evicted_in_flight_heavy
-            .retain(|(k, id), _| !(*k == kind && id == model_id));
+        g.heavy_slots.retain(|s| !(s.kind == kind && s.model_id == model_id));
+        g.evicted_in_flight_heavy.retain(|(k, id), _| !(*k == kind && id == model_id));
     }
 
     /// Budget-enforced auxiliary admission (evicts idle lower-priority slots or rejects cleanly).
     pub fn try_acquire_auxiliary(
-        &self,
-        kind: AuxiliaryRuntimeKind,
-        estimated_bytes: u64,
-        priority: LeasePriority,
-        now: Instant,
+        &self, kind: AuxiliaryRuntimeKind, estimated_bytes: u64, priority: LeasePriority, now: Instant,
     ) -> Result<AcquireAuxiliaryPlan, AdmissionDenied> {
         let mut g = self.state.lock().expect("memory governor lock");
         let existing_bytes = g.auxiliaries.get(&kind).map_or(0, |s| s.estimated_bytes);
         let delta = estimated_bytes.saturating_sub(existing_bytes);
-        let (mut em_res, mut ea_res, mut preempt_tokens) =
-            (Vec::new(), Vec::new(), Vec::new());
-        if delta > 0
-            && let Some(budget) = g.memory_budget_bytes
-        {
-            let non_preempt = g.non_preemptible_bytes_for(priority);
-            let extra_if_idle = g.auxiliaries.get(&kind).filter(|s| s.in_flight == 0).map_or(0, |s| s.estimated_bytes);
-            if non_preempt.saturating_add(extra_if_idle).saturating_add(delta) > budget {
-                return Err(AdmissionDenied::new(estimated_bytes, budget, non_preempt, format!("auxiliary {kind:?} exceeds configured memory budget"), Vec::new(), Vec::new(), Vec::new()));
-            }
-            let (em, ea, pw) = g.reclaim_to_fit(budget, delta, priority, None, Some(kind));
-            em_res = em; ea_res = ea; preempt_tokens = pw;
-            if g.total_bytes().saturating_add(delta) > budget {
-                if preempt_tokens.is_empty() { g.restore_evictions(&em_res, &ea_res, now); em_res.clear(); ea_res.clear(); }
-                let reason = if preempt_tokens.is_empty() { format!("insufficient reclaimable memory for auxiliary {kind:?}") } else { format!("awaiting confirmed shutdown of preempted work lease(s) for auxiliary {kind:?}") };
-                return Err(AdmissionDenied::new(estimated_bytes, budget, g.total_bytes(), reason, preempt_tokens, em_res, ea_res));
-            }
-        }
+        let extra_if_idle = g.auxiliaries.get(&kind).filter(|s| s.in_flight == 0).map_or(0, |s| s.estimated_bytes);
+        let label = format!("auxiliary {kind:?}");
+        let (em_res, ea_res, preempt_tokens) = g.try_budget_admit(
+            &BudgetAdmitReq { estimated_bytes, delta, extra_if_idle, priority, protect_aux: Some(kind), label: &label },
+            now,
+        )?;
         let e = g.auxiliaries.entry(kind).or_insert(AuxiliarySlot {
-            estimated_bytes,
-            in_flight: 0,
-            last_used: now,
-            idle_timeout: kind.default_idle_timeout(),
+            estimated_bytes, in_flight: 0, last_used: now, idle_timeout: kind.default_idle_timeout(),
         });
         e.estimated_bytes = estimated_bytes;
         e.in_flight = e.in_flight.saturating_add(1);
         e.last_used = now;
-        let evict_models: Vec<(HeavyModelKind, String)> = em_res.iter().map(|r| (r.kind, r.model_id.clone())).collect();
-        let evict_auxiliaries: Vec<AuxiliaryRuntimeKind> = ea_res.iter().map(|r| r.kind).collect();
-        let preempt_work_leases: Vec<WorkLeaseKind> = preempt_tokens.iter().map(|t| t.kind).collect();
+        let (evict_models, evict_auxiliaries, preempt_work_leases, em_res, ea_res, preempt_tokens) =
+            GovernorState::reclaim_plan(em_res, ea_res, preempt_tokens);
         Ok(AcquireAuxiliaryPlan {
-            evict_models,
-            evict_auxiliaries,
-            evict_model_reservations: em_res,
-            evict_auxiliary_reservations: ea_res,
-            preempt_work_leases,
-            preempt_work_lease_tokens: preempt_tokens,
+            evict_models, evict_auxiliaries, evict_model_reservations: em_res,
+            evict_auxiliary_reservations: ea_res, preempt_work_leases, preempt_work_lease_tokens: preempt_tokens,
         })
     }
 
@@ -834,62 +846,40 @@ impl MemoryGovernor {
     /// provers, notebooks, VMs, and background seeding. Enforces default max 1 active
     /// background GPU-serving lease and acknowledged checkpoint preemption.
     pub fn try_acquire_work_lease(
-        &self,
-        kind: WorkLeaseKind,
-        priority: LeasePriority,
-        preemptibility: Preemptibility,
-        estimated_bytes: u64,
-        now: Instant,
+        &self, kind: WorkLeaseKind, priority: LeasePriority,
+        preemptibility: Preemptibility, estimated_bytes: u64, now: Instant,
     ) -> Result<AcquireWorkLeasePlan, AdmissionDenied> {
         let mut g = self.state.lock().expect("memory governor lock");
         if g.work_leases.get(&kind).is_some_and(|s| s.preempting) {
-            return Err(AdmissionDenied::new(estimated_bytes, g.memory_budget_bytes.unwrap_or(0), g.total_bytes(), format!("previous {kind:?} lease is still shutting down"), Vec::new(), Vec::new(), Vec::new()));
+            return Err(AdmissionDenied::new(
+                estimated_bytes, g.memory_budget_bytes.unwrap_or(0), g.total_bytes(),
+                format!("previous {kind:?} lease is still shutting down"), Vec::new(), Vec::new(), Vec::new(),
+            ));
         }
         if kind.is_background_gpu_serving() && priority == LeasePriority::BackgroundWork
             && g.work_leases.keys().any(|k| *k != kind && k.is_background_gpu_serving())
         {
-            return Err(AdmissionDenied::new(estimated_bytes, g.memory_budget_bytes.unwrap_or(0), g.total_bytes(), "conservative default permits at most 1 active background GPU-serving lease", Vec::new(), Vec::new(), Vec::new()));
+            return Err(AdmissionDenied::new(
+                estimated_bytes, g.memory_budget_bytes.unwrap_or(0), g.total_bytes(),
+                "conservative default permits at most 1 active background GPU-serving lease", Vec::new(), Vec::new(), Vec::new(),
+            ));
         }
         let existing_bytes = g.work_leases.get(&kind).map_or(0, |s| s.estimated_bytes);
         let delta = estimated_bytes.saturating_sub(existing_bytes);
-        let (mut em_res, mut ea_res, mut preempt_tokens) = (Vec::new(), Vec::new(), Vec::new());
-        if delta > 0 && let Some(budget) = g.memory_budget_bytes {
-            let non_preempt = g.non_preemptible_bytes_for(priority);
-            if non_preempt.saturating_add(delta) > budget {
-                return Err(AdmissionDenied::new(estimated_bytes, budget, non_preempt, format!("work lease {kind:?} exceeds configured memory budget"), Vec::new(), Vec::new(), Vec::new()));
-            }
-            let (em, ea, pw) = g.reclaim_to_fit(budget, delta, priority, None, None);
-            em_res = em; ea_res = ea; preempt_tokens = pw;
-            if g.total_bytes().saturating_add(delta) > budget {
-                if preempt_tokens.is_empty() { g.restore_evictions(&em_res, &ea_res, now); em_res.clear(); ea_res.clear(); }
-                let reason = if preempt_tokens.is_empty() { format!("insufficient reclaimable memory for work lease {kind:?}") } else { format!("awaiting confirmed shutdown of preempted work lease(s) for {kind:?}") };
-                return Err(AdmissionDenied::new(estimated_bytes, budget, g.total_bytes(), reason, preempt_tokens, em_res, ea_res));
-            }
-        }
-        let existing_lease_id = g.work_leases.get(&kind).map(|s| s.lease_id);
-        let lease_id = existing_lease_id.unwrap_or_else(|| g.alloc_work_lease_id());
-        g.work_leases.insert(
-            kind,
-            WorkLeaseSlot {
-                lease_id,
-                priority,
-                preemptibility,
-                estimated_bytes,
-                preempting: false,
-                last_used: now,
-            },
-        );
-        let evict_models: Vec<(HeavyModelKind, String)> = em_res.iter().map(|r| (r.kind, r.model_id.clone())).collect();
-        let evict_auxiliaries: Vec<AuxiliaryRuntimeKind> = ea_res.iter().map(|r| r.kind).collect();
-        let preempt_work_leases: Vec<WorkLeaseKind> = preempt_tokens.iter().map(|t| t.kind).collect();
+        let label = format!("work lease {kind:?}");
+        let (em_res, ea_res, preempt_tokens) = g.try_budget_admit(
+            &BudgetAdmitReq { estimated_bytes, delta, extra_if_idle: 0, priority, protect_aux: None, label: &label },
+            now,
+        )?;
+        let lease_id = g.work_leases.get(&kind).map(|s| s.lease_id).unwrap_or_else(|| g.alloc_work_lease_id());
+        g.work_leases.insert(kind, WorkLeaseSlot {
+            lease_id, priority, preemptibility, estimated_bytes, preempting: false, last_used: now,
+        });
+        let (evict_models, evict_auxiliaries, preempt_work_leases, em_res, ea_res, preempt_tokens) =
+            GovernorState::reclaim_plan(em_res, ea_res, preempt_tokens);
         Ok(AcquireWorkLeasePlan {
-            lease_id,
-            evict_models,
-            evict_auxiliaries,
-            evict_model_reservations: em_res,
-            evict_auxiliary_reservations: ea_res,
-            preempt_work_leases,
-            preempt_work_lease_tokens: preempt_tokens,
+            lease_id, evict_models, evict_auxiliaries, evict_model_reservations: em_res,
+            evict_auxiliary_reservations: ea_res, preempt_work_leases, preempt_work_lease_tokens: preempt_tokens,
         })
     }
 

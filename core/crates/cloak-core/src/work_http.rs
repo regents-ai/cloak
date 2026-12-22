@@ -115,14 +115,16 @@ pub(crate) fn rate_limit_message(headers: &HeaderMap, suffix: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoundedReadError { Oversized, Transport }
 
-pub(crate) async fn read_bounded_bytes(response: &mut reqwest::Response, limit: usize) -> Result<Vec<u8>, BoundedReadError> {
-    if response.content_length().is_some_and(|n| n > limit as u64) { return Err(BoundedReadError::Oversized) }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| BoundedReadError::Transport)? {
-        if bytes.len().saturating_add(chunk.len()) > limit { return Err(BoundedReadError::Oversized) }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
+pub(crate) async fn read_bounded_bytes(
+    response: &mut reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, BoundedReadError> {
+    crate::integration_kit::IntegrationHttp::read_bounded(response, limit)
+        .await
+        .map_err(|e| match e {
+            crate::integration_kit::BoundedHttpError::Oversized => BoundedReadError::Oversized,
+            crate::integration_kit::BoundedHttpError::Transport => BoundedReadError::Transport,
+        })
 }
 
 /// Builds a loopback-only HTTP client that bypasses system proxies and refuses all HTTP redirects.
@@ -130,14 +132,7 @@ pub fn build_strict_loopback_client(
     connect_timeout: Option<Duration>,
     timeout: Duration,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    let mut builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout);
-    if let Some(ct) = connect_timeout {
-        builder = builder.connect_timeout(ct);
-    }
-    builder.build()
+    crate::integration_kit::IntegrationHttp::loopback(connect_timeout, timeout, None)
 }
 
 /// Builds a clearnet download/metadata HTTP client that bypasses system proxies and
@@ -148,29 +143,13 @@ pub fn build_https_download_client(
     user_agent: Option<&str>,
     pool_max_idle_per_host: Option<usize>,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    let policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 10 {
-            attempt.error("too many redirects")
-        } else if attempt.url().scheme() == "https" {
-            attempt.follow()
-        } else {
-            attempt.error("refused non-HTTPS redirect")
-        }
-    });
-    let mut builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(policy)
-        .connect_timeout(connect_timeout);
-    if let Some(t) = timeout {
-        builder = builder.timeout(t);
-    }
-    if let Some(ua) = user_agent {
-        builder = builder.user_agent(ua);
-    }
-    if let Some(max_idle) = pool_max_idle_per_host {
-        builder = builder.pool_max_idle_per_host(max_idle);
-    }
-    builder.build()
+    crate::integration_kit::IntegrationHttp::https_download(
+        connect_timeout,
+        timeout,
+        user_agent,
+        pool_max_idle_per_host,
+        10,
+    )
 }
 
 #[cfg(test)]

@@ -105,25 +105,19 @@ pub fn build_pinned_tee_http_client(
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
 
-    let mut builder = reqwest::Client::builder()
-        .no_proxy()
-        .use_preconfigured_tls(tls_cfg)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(90));
-    if via_tor {
-        let proxy = tor_socks_proxy
-            .filter(|p| !p.trim().is_empty())
-            .ok_or_else(|| OpenGradientError::TorNotQualified("no active Tor SOCKS5 proxy".into()))?;
-        let isolated = crate::taskmarket_tempo::isolate_socks5_url(proxy)
-            .map_err(OpenGradientError::TorNotQualified)?;
-        builder = builder.proxy(
-            reqwest::Proxy::all(&isolated)
-                .map_err(|e| OpenGradientError::TorNotQualified(format!("invalid Tor proxy: {e}")))?,
-        );
-    }
-    builder
-        .build()
-        .map_err(|e| OpenGradientError::Crypto(format!("failed to build pinned TLS HTTP client: {e}")))
+    crate::integration_kit::IntegrationHttp::build_with_tls(
+        tls_cfg,
+        tor_socks_proxy,
+        via_tor,
+        std::time::Duration::from_secs(90),
+    )
+    .map_err(|msg| {
+        if via_tor && msg.contains("Tor") {
+            OpenGradientError::TorNotQualified(msg)
+        } else {
+            OpenGradientError::Crypto(format!("failed to build pinned TLS HTTP client: {msg}"))
+        }
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

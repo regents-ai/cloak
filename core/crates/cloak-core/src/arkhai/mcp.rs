@@ -6,9 +6,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::approval_contract::{
-    APPROVAL_BINDING_SCHEMA_VERSION, ApprovalBindingV3, ApprovalStage,
-};
+use crate::approval_contract::ApprovalStage;
 use crate::arkhai::{
     ARKHAI_SIMULATION_HONESTY_NOTICE, ArbiterKind, ArkhaiError, ArkhaiGpu, ArkhaiJournal,
     ComputeIntentRequest, CreateDealRequest, arkhai_live_policy_snapshot, build_deal_receipt,
@@ -142,22 +140,22 @@ pub fn dispatch_arkhai_mcp_tool_with_tor(
                 .map_err(map_err)?;
             let policy = arkhai_live_policy_snapshot(data_dir, profile, offline, now).map_err(map_err)?;
             let max_micro = raw_proposal.terms.total_cents.saturating_mul(10_000);
-            let binding = ApprovalBindingV3 {
-                schema_version: APPROVAL_BINDING_SCHEMA_VERSION,
-                approval_id: Uuid::new_v4(),
-                operation_kind: "arkhai.propose_deal".into(),
-                stage: ApprovalStage::ClaimOrFund,
-                destination: "arkhai:proposal-inbox".into(),
-                artifact_or_args_sha256: raw_proposal.terms.approval_digest_b.clone(),
-                max_cost_micro_usd: max_micro,
-                currency: "USDC".into(),
-                expires_at_rfc3339: raw_proposal.terms.reclaim_deadline_utc.clone(),
-                policy_epoch: policy.policy_epoch,
-                posture_hash: policy.posture_hash,
-                challenge_nonce: format!("ark-{}", raw_proposal.proposal_id),
-                approving_principal_id: Uuid::nil(),
-                approving_device_id: "pending-owner-approval".into(),
-            };
+            let mut binding = crate::integration_kit::mint_pending_approval_binding(
+                crate::integration_kit::ApprovalBindingDraft {
+                    approval_id: Uuid::new_v4(),
+                    operation_kind: "arkhai.propose_deal",
+                    stage: ApprovalStage::ClaimOrFund,
+                    destination: "arkhai:proposal-inbox",
+                    artifact_or_args_sha256: &raw_proposal.terms.approval_digest_b,
+                    max_cost_micro_usd: max_micro,
+                    currency: "USDC",
+                    expires_at: now,
+                    policy_epoch: policy.policy_epoch,
+                    posture_hash: &policy.posture_hash,
+                },
+            );
+            binding.expires_at_rfc3339 = raw_proposal.terms.reclaim_deadline_utc.clone();
+            binding.challenge_nonce = format!("ark-{}", raw_proposal.proposal_id);
             let proposal = journal
                 .attach_proposal_binding(&raw_proposal.proposal_id, binding)
                 .map_err(map_err)?;

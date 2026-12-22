@@ -329,12 +329,12 @@ pub async fn forward_mcp_jsonrpc_http(url: &str, bearer_token: &str, line: &[u8]
         }
     }
     let is_notif = serde_json::from_slice::<serde_json::Value>(line).ok().is_some_and(|v| v.get("id").is_none());
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("http client: {e}"))?;
+    let client = crate::integration_kit::IntegrationHttp::loopback(
+        None,
+        std::time::Duration::from_secs(60),
+        None,
+    )
+    .map_err(|e| format!("http client: {e}"))?;
     let mut req = client.post(trimmed).header(reqwest::header::CONTENT_TYPE, "application/json").header(reqwest::header::AUTHORIZATION, format!("Bearer {}", bearer_token.trim()));
     if let Some(tid) = task_id.map(str::trim).filter(|s| !s.is_empty()) { req = req.header(CLOAK_TASK_ID_HEADER, tid); }
     if let Some(gid) = grant_id.map(str::trim).filter(|s| !s.is_empty()) { req = req.header("X-Cloak-Grant-Id", gid); }

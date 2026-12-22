@@ -15,7 +15,6 @@ pub mod rpc;
 pub mod tx;
 
 use std::io::{self, Write};
-use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -301,61 +300,21 @@ pub fn poidh_v3_contract_registry() -> Vec<PoidhContractDescriptor> {
         .collect()
 }
 
-fn is_non_public_v4(v4: Ipv4Addr) -> bool {
-    let o = v4.octets();
-    o[0] == 0
-        || v4.is_loopback()
-        || v4.is_private()
-        || v4.is_link_local()
-        || v4.is_broadcast()
-        || v4.is_multicast()
-        || (o[0] == 100 && (o[1] & 0xC0) == 64)
-        || o[0] >= 240
+pub(crate) fn is_private_or_loopback_host(host: &str) -> bool {
+    crate::integration_kit::IntegrationHttp::is_private_or_local_host(host)
 }
 
-pub(crate) fn is_private_or_loopback_host(host: &str) -> bool {
-    let lower = host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if lower.is_empty()
-        || lower == "localhost"
-        || lower == "home.arpa"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".internal")
-        || lower.ends_with(".home.arpa")
-    {
-        return true;
-    }
-    if let Ok(ip) = lower.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => is_non_public_v4(v4),
-            IpAddr::V6(v6) => {
-                let s = v6.segments();
-                let nat64_non_public = (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 1)
-                    || (s[0] == 0x0064
-                        && s[1] == 0xff9b
-                        && s[2..6] == [0, 0, 0, 0]
-                        && is_non_public_v4(Ipv4Addr::new(
-                            (s[6] >> 8) as u8,
-                            s[6] as u8,
-                            (s[7] >> 8) as u8,
-                            s[7] as u8,
-                        )));
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.is_unique_local()
-                    || v6.is_unicast_link_local()
-                    || v6.is_multicast()
-                    || v6.to_ipv4_mapped().is_some_and(is_non_public_v4)
-                    || nat64_non_public
-            }
-        };
-    }
-    false
+pub(crate) async fn read_poidh_bounded(
+    resp: &mut reqwest::Response,
+    limit: usize,
+    oversized: impl FnOnce() -> PoidhError,
+    interrupted_msg: &str,
+) -> Result<Vec<u8>, PoidhError> {
+    use crate::integration_kit::{BoundedHttpError, IntegrationHttp};
+    IntegrationHttp::read_bounded(resp, limit).await.map_err(|e| match e {
+        BoundedHttpError::Oversized => oversized(),
+        BoundedHttpError::Transport => PoidhError::RpcUnavailable(interrupted_msg.into()),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,55 +331,37 @@ pub struct PoidhProofUrlReport {
 pub fn validate_proof_url(raw: &str) -> Result<PoidhProofUrlReport, PoidhError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_PROOF_URL_CHARS {
-        return Err(PoidhError::UnsafeProofUrl(
-            "Proof URL must be between 1 and 2,048 characters.".into(),
-        ));
+        return Err(PoidhError::UnsafeProofUrl("Proof URL must be between 1 and 2,048 characters.".into()));
     }
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(PoidhError::UnsafeProofUrl(
-            "Proof URL must not contain whitespace or control characters.".into(),
-        ));
+        return Err(PoidhError::UnsafeProofUrl("Proof URL must not contain whitespace or control characters.".into()));
     }
     if let Some(rest) = trimmed.strip_prefix("ipfs://") {
         let cid = rest.split('/').next().unwrap_or("");
         if cid.len() < 16 || !cid.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(PoidhError::UnsafeProofUrl(
-                "IPFS proof URI must start with ipfs://<CID>.".into(),
-            ));
+            return Err(PoidhError::UnsafeProofUrl("IPFS proof URI must start with ipfs://<CID>.".into()));
         }
         return Ok(PoidhProofUrlReport {
-            allowed: true,
-            scheme: "ipfs".into(),
-            normalized_url: trimmed.to_string(),
+            allowed: true, scheme: "ipfs".into(), normalized_url: trimmed.to_string(),
             warnings: vec!["Public IPFS CIDs are permanent and publicly readable; scrub metadata before pinning.".into()],
         });
     }
-    let parsed = Url::parse(trimmed).map_err(|_| {
-        PoidhError::UnsafeProofUrl("Proof URL must be a valid https:// or ipfs:// URI.".into())
-    })?;
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| PoidhError::UnsafeProofUrl("Proof URL must be a valid https:// or ipfs:// URI.".into()))?;
     if parsed.scheme() != "https" {
         return Err(PoidhError::UnsafeProofUrl(format!(
-            "Unsupported proof URI scheme '{}'. Use https:// or ipfs://.",
-            parsed.scheme()
+            "Unsupported proof URI scheme '{}'. Use https:// or ipfs://.", parsed.scheme()
         )));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(PoidhError::UnsafeProofUrl(
-            "Proof URL must not embed credentials.".into(),
-        ));
+        return Err(PoidhError::UnsafeProofUrl("Proof URL must not embed credentials.".into()));
     }
     if is_private_or_loopback_host(parsed.host_str().unwrap_or("")) {
-        return Err(PoidhError::UnsafeProofUrl(
-            "Proof URL cannot target loopback or private network hosts.".into(),
-        ));
+        return Err(PoidhError::UnsafeProofUrl("Proof URL cannot target loopback or private network hosts.".into()));
     }
     Ok(PoidhProofUrlReport {
-        allowed: true,
-        scheme: "https".into(),
-        normalized_url: parsed.as_str().to_string(),
-        warnings: vec![
-            "External HTTPS proof links are public once submitted and treated as untrusted.".into(),
-        ],
+        allowed: true, scheme: "https".into(), normalized_url: parsed.as_str().to_string(),
+        warnings: vec!["External HTTPS proof links are public once submitted and treated as untrusted.".into()],
     })
 }
 
@@ -459,51 +400,30 @@ pub fn preflight_proof_bytes(
     let scrubbed_sha256 = sha256_hex_bytes(&scrubbed);
     let leak_scan = scan_for_disclosure(&scrubbed, private_terms, private_corpus);
     let mut blockers = Vec::new();
-    let fmt_n = |n: usize| -> String {
-        let s = n.to_string();
-        let mut out = String::with_capacity(s.len() + s.len() / 3);
-        for (i, ch) in s.chars().enumerate() {
-            if i > 0 && (s.len() - i) % 3 == 0 {
-                out.push(',');
-            }
-            out.push(ch);
+    let checks = [
+        (leak_scan.secret_count, "secret finding", "secret findings", "detected"),
+        (leak_scan.pii_count, "PII finding", "PII findings", "detected"),
+        (
+            leak_scan.private_term_hits.len(),
+            "private project term",
+            "private project terms",
+            "matched",
+        ),
+        (
+            leak_scan.corpus_overlap_hits.len(),
+            "verbatim overlap",
+            "verbatim overlaps",
+            "with local private context",
+        ),
+    ];
+    for (n, one, many, verb) in checks {
+        if n > 0 {
+            let num = rpc::group_thousands(&n.to_string());
+            blockers.push(format!(
+                "Blocked: {num} {} {verb}.",
+                if n == 1 { one } else { many }
+            ));
         }
-        out
-    };
-    let plural = |n: usize, one: &str, many: &str| {
-        format!("{} {}", fmt_n(n), if n == 1 { one } else { many })
-    };
-    if leak_scan.secret_count > 0 {
-        blockers.push(format!(
-            "Blocked: {} detected.",
-            plural(leak_scan.secret_count, "secret finding", "secret findings")
-        ));
-    }
-    if leak_scan.pii_count > 0 {
-        blockers.push(format!(
-            "Blocked: {} detected.",
-            plural(leak_scan.pii_count, "PII finding", "PII findings")
-        ));
-    }
-    if !leak_scan.private_term_hits.is_empty() {
-        blockers.push(format!(
-            "Blocked: {} matched.",
-            plural(
-                leak_scan.private_term_hits.len(),
-                "private project term",
-                "private project terms"
-            )
-        ));
-    }
-    if !leak_scan.corpus_overlap_hits.is_empty() {
-        blockers.push(format!(
-            "Blocked: {} with local private context.",
-            plural(
-                leak_scan.corpus_overlap_hits.len(),
-                "verbatim overlap",
-                "verbatim overlaps"
-            )
-        ));
     }
     if let Some(ref warn) = metadata_report.warning {
         blockers.push(format!("Metadata scrub warning: {warn}"));

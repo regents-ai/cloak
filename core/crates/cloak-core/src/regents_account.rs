@@ -16,7 +16,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use reqwest::{Client, Url, redirect};
+use reqwest::{Client, Url};
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -853,12 +853,12 @@ impl RegentsAccountManager {
         allow_loopback_http_for_tests: bool,
     ) -> Result<Self, RegentsAccountError> {
         let api_base = validate_api_base(raw_api_base, allow_loopback_http_for_tests)?;
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| RegentsAccountError::Network(e.to_string()))?;
+        let client = crate::integration_kit::IntegrationHttp::loopback(
+            None,
+            Duration::from_secs(15),
+            None,
+        )
+        .map_err(|e| RegentsAccountError::Network(e.to_string()))?;
         Ok(Self {
             api_base,
             allow_loopback_http_for_tests,

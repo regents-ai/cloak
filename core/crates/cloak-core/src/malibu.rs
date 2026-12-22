@@ -11,11 +11,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::Utc;
-use reqwest::{Client, Proxy, redirect};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::app_platform::OwnerOnlyJournal;
+use crate::integration_kit::{DirectHttpOptions, IntegrationHttp, JsonParams};
 use crate::provider_registry::ProviderRegistry;
 use crate::security_profile::SecurityProfile;
 use crate::work_http::{read_bounded_bytes, retry_after_seconds};
@@ -378,108 +379,55 @@ pub fn parse_malibu_pool_snapshot(
     let mut merged = Vec::new();
     let mut matched = BTreeSet::new();
 
-    if let Some(arr) = models_val
-        .as_ref()
-        .and_then(|v| v.get("data").and_then(Value::as_array))
-    {
+    if let Some(arr) = models_val.as_ref().and_then(|v| v.get("data").and_then(Value::as_array)) {
         for entry in arr {
-            let Some(id) = entry.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            let aliases: Vec<String> = entry
-                .get("aliases")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let jp = JsonParams(entry);
+            let Some(id) = jp.opt_str_raw("id") else { continue };
+            let aliases = jp.str_vec("aliases");
             let key = norm(id);
             let joined = status_by_key
                 .get(&key)
                 .copied()
-                .or_else(|| {
-                    aliases
-                        .iter()
-                        .find_map(|a| status_by_key.get(&norm(a)).copied())
-                })
+                .or_else(|| aliases.iter().find_map(|a| status_by_key.get(&norm(a)).copied()))
                 .or_else(|| {
                     status_by_key
                         .iter()
-                        .find(|(k, _)| {
-                            !key.is_empty()
-                                && k.rsplit('/').next().is_some_and(|t| t.starts_with(&key))
-                        })
+                        .find(|(k, _)| !key.is_empty() && k.rsplit('/').next().is_some_and(|t| t.starts_with(&key)))
                         .map(|(_, v)| *v)
                 });
             let sid = joined.map(|s| s.id.clone());
             if let Some(ref s) = sid {
                 matched.insert(norm(s));
             }
-            let u32_of = |ptr: &str| {
-                entry
-                    .pointer(ptr)
-                    .and_then(Value::as_u64)
-                    .and_then(|n| u32::try_from(n).ok())
-            };
+            let u32_of = |ptr: &str| entry.pointer(ptr).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+            let cap_bool = |ptr: &str| entry.pointer(ptr).and_then(Value::as_bool).unwrap_or(false);
             let total_slots = joined.map_or(u32_of("/total_slots").unwrap_or(0), |s| s.total_slots);
-            let provider_count =
-                joined.map_or(u32_of("/provider_count").unwrap_or(0), |s| s.provider_count);
+            let provider_count = joined.map_or(u32_of("/provider_count").unwrap_or(0), |s| s.provider_count);
             let entry_avail = entry.get("available").and_then(Value::as_bool);
-            let ready = joined.map_or(
-                if entry_avail.unwrap_or(false) {
-                    provider_count
-                } else {
-                    0
-                },
-                |s| s.ready_provider_count,
-            );
+            let ready = joined.map_or(if entry_avail.unwrap_or(false) { provider_count } else { 0 }, |s| {
+                s.ready_provider_count
+            });
             let mut row = MalibuMergedModel {
                 id: id.to_string(),
                 status_id: sid.clone(),
                 aliases: aliases.clone(),
-                available: joined
-                    .and_then(|s| s.available)
-                    .or(entry_avail)
-                    .unwrap_or(ready > 0),
+                available: joined.and_then(|s| s.available).or(entry_avail).unwrap_or(ready > 0),
                 provider_count,
                 ready_provider_count: ready,
                 total_slots,
                 slots_free: joined.map_or(0, |s| s.slots_free.min(total_slots)),
                 max_context_tokens: joined
                     .and_then(|s| s.max_context_tokens)
-                    .or_else(|| entry.get("max_context_tokens").and_then(Value::as_u64))
-                    .or_else(|| entry.get("context_length").and_then(Value::as_u64))
-                    .or_else(|| {
-                        entry
-                            .pointer("/capabilities/max_context_tokens")
-                            .and_then(Value::as_u64)
-                    }),
-                max_output_tokens: entry
-                    .get("max_output_tokens")
-                    .and_then(Value::as_u64)
-                    .or_else(|| {
-                        entry
-                            .pointer("/capabilities/max_output_tokens")
-                            .and_then(Value::as_u64)
-                    }),
-                tools: entry
-                    .pointer("/capabilities/tools")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                reasoning: entry
-                    .pointer("/capabilities/reasoning")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                response_format: entry
-                    .pointer("/capabilities/response_format")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                vision: entry
-                    .pointer("/capabilities/vision")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                    .or_else(|| jp.opt_u64("max_context_tokens"))
+                    .or_else(|| jp.opt_u64("context_length"))
+                    .or_else(|| entry.pointer("/capabilities/max_context_tokens").and_then(Value::as_u64)),
+                max_output_tokens: jp
+                    .opt_u64("max_output_tokens")
+                    .or_else(|| entry.pointer("/capabilities/max_output_tokens").and_then(Value::as_u64)),
+                tools: cap_bool("/capabilities/tools"),
+                reasoning: cap_bool("/capabilities/reasoning"),
+                response_format: cap_bool("/capabilities/response_format"),
+                vision: cap_bool("/capabilities/vision"),
                 hash_verification_status: entry
                     .pointer("/hash_verification/status")
                     .and_then(Value::as_str)
@@ -488,10 +436,7 @@ pub fn parse_malibu_pool_snapshot(
                     .or_else(|| u32_of("/hash_verification/verified_count")),
                 ..Default::default()
             };
-            apply_stat(
-                &mut row,
-                find_stat(&stats_map, id, sid.as_deref(), &aliases),
-            );
+            apply_stat(&mut row, find_stat(&stats_map, id, sid.as_deref(), &aliases));
             merged.push(row);
         }
     }
@@ -568,21 +513,26 @@ pub async fn fetch_malibu_pool_snapshot(
             .map_err(|e| format!("Origin check blocked Malibu telemetry URL: {e}"))?;
     }
 
-    let mut builder = Client::builder()
-        .referer(false)
-        .redirect(redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(20));
-    if via_tor {
+    let client = if via_tor {
         let proxy_url = validate_tor_socks_proxy(tor_socks_proxy)?;
-        builder = builder
-            .proxy(Proxy::all(proxy_url).map_err(|e| format!("Invalid Tor SOCKS proxy: {e}"))?);
+        IntegrationHttp::tor_from_proxy_url(
+            proxy_url,
+            Duration::from_secs(20),
+            Some(Duration::from_secs(15)),
+            None,
+            None,
+            false,
+        )
     } else {
-        builder = builder.no_proxy();
+        IntegrationHttp::build_direct(DirectHttpOptions {
+            timeout: Duration::from_secs(20),
+            connect_timeout: Some(Duration::from_secs(15)),
+            referer: false,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())
     }
-    let client = builder
-        .build()
-        .map_err(|e| format!("Could not initialize Malibu HTTP client: {e}"))?;
+    .map_err(|e| format!("Could not initialize Malibu HTTP client: {e}"))?;
 
     async fn get_one(client: &Client, url: &str) -> Result<(u16, Option<u64>, Vec<u8>), String> {
         let mut resp = client

@@ -59,6 +59,21 @@ pub mod hyperv_guest;
 #[cfg(windows)]
 mod hyperv_boot_files;
 pub mod imd;
+pub mod integration_kit;
+pub use integration_kit::{
+    ApprovalBindingDraft, BoundedHttpError, DEFAULT_EVM_RPC_MAX_BYTES, DirectHttpOptions,
+    EvmRpcClient, EvmRpcError, IntegrationHttp, JsonParams, McpArgs, McpErr, McpProp, McpPropKind,
+    McpToolSpec, TYPED_STORE_MAX_BYTES, TxReceiptOutcome, TypedStore, abi_encode_dynamic_bytes,
+    action_graph_node, addr_to_word, blocked_action_graph_node, build_mcp_tools,
+    checked_micro_usd_from_f64,
+    classify_tx_receipt_status, current_policy_epoch_and_hash, decode_abi_string, decode_hex_bytes,
+    decode_hex_fixed, encode_call_words, encode_erc20_allowance, encode_erc20_approve,
+    encode_erc20_balance_of, encode_hex_0x, evm_selector, extract_rpc_result_str, extract_rpc_u128,
+    extract_single_rpc_str, guard_mcp_text, is_tx_hash_hex, mcp_caller_label, mcp_has_tor,
+    mcp_reject_remote, mcp_resolve_tor_proxy, mcp_to_json, mint_pending_approval_binding,
+    parse_hex_u128, parse_hex_u64, strip_0x, u128_to_word, u256_be_to_decimal, u64_to_word,
+    verify_rpc_chain_id_map, word_to_addr, word_to_bool, word_to_u64,
+};
 pub mod jcs;
 pub mod job_record;
 pub mod knowledge_history;

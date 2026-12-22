@@ -286,19 +286,16 @@ pub fn build_isolated_http_client(
     if !require_tor {
         return protocol::pooled_direct_http_client();
     }
-    let proxy = reqwest::Proxy::all(build_isolated_tor_proxy_url(
-        tor_socks_port.expect("validated"),
-    ))
-    .map_err(|e| TaskmarketError::TorRequired(format!("invalid Tor SOCKS5 proxy: {e}")))?;
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .connect_timeout(Duration::from_secs(10))
-        .pool_max_idle_per_host(2)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .proxy(proxy)
-        .build()
-        .map_err(|e| TaskmarketError::Http(format!("http client init: {e}")))
+    let proxy_url = build_isolated_tor_proxy_url(tor_socks_port.expect("validated"));
+    crate::integration_kit::IntegrationHttp::tor_from_proxy_url(
+        &proxy_url,
+        Duration::from_secs(30),
+        Some(Duration::from_secs(10)),
+        None,
+        Some(2),
+        true,
+    )
+    .map_err(TaskmarketError::Http)
 }
 /// Sanitizes `PUT <presignedUrl>` headers, stripping ALL Taskmarket auth, legal, and payment headers.
 pub fn build_presigned_put_headers(
@@ -591,17 +588,15 @@ pub struct TaskmarketConfigPatch {
 pub(crate) fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(
     path: &Path,
 ) -> Result<T, TaskmarketError> {
-    if !path.exists() {
-        return Ok(T::default());
-    }
-    let b = std::fs::read(path).map_err(|e| {
-        TaskmarketError::JournalPersistenceFailed(format!("read {}: {e}", path.display()))
-    })?;
-    serde_json::from_slice(&b).map_err(|e| {
-        TaskmarketError::JournalPersistenceFailed(format!("parse {}: {e}", path.display()))
-    })
+    crate::integration_kit::TypedStore::<T>::new(path)
+        .load_read_only()
+        .map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("read {}: {e}", path.display())))
 }
-fn write_json<T: Serialize + ?Sized>(path: &Path, val: &T) -> Result<(), TaskmarketError> { let b = serde_json::to_vec_pretty(val).map_err(|e| TaskmarketError::JournalPersistenceFailed(e.to_string()))?; storage::write_owner_only_atomically(path, &b).map_err(|e| { TaskmarketError::JournalPersistenceFailed(format!("write {}: {e}", path.display())) }) }
+fn write_json<T: Serialize>(path: &Path, val: &T) -> Result<(), TaskmarketError> {
+    crate::integration_kit::TypedStore::<T>::new(path)
+        .save_atomic(val)
+        .map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("write {}: {e}", path.display())))
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OpKind {
@@ -1015,8 +1010,12 @@ pub enum WriteOutcome {
 }
 pub fn default_payment_token_contract(chain_id: u64) -> &'static str { network_spec_for_chain(chain_id) .map(|s| s.token_contract) .unwrap_or(TASKMARKET_BASE_SEPOLIA_USDC) }
 fn parse_network_chain_id(net: &str) -> Option<u64> { let n = net.trim().to_ascii_lowercase(); if let Some(rest) = n.strip_prefix("eip155:") { return rest.parse().ok(); } match n.as_str() { "base-sepolia" => Some(TASKMARKET_TEST_CHAIN_ID), "base" | "base-mainnet" => Some(TASKMARKET_BASE_CHAIN_ID), "tempo" | "tempo-mainnet" => Some(TASKMARKET_TEMPO_CHAIN_ID), "tempo-testnet" | "tempo-moderato" | "moderato" => Some(TASKMARKET_TEMPO_TEST_CHAIN_ID), _ => None } }
-fn addr_word(addr: &str) -> Result<[u8; 32], TaskmarketError> { let raw = hex::decode(addr.trim().trim_start_matches("0x").trim_start_matches("0X")).map_err(|e| TaskmarketError::InvalidState(format!("invalid EVM address '{addr}': {e}")))?; if raw.len() != 20 { return Err(TaskmarketError::InvalidState(format!( "invalid EVM address length for '{addr}'" ))); } let mut w = [0u8; 32]; w[12..32].copy_from_slice(&raw); Ok(w) }
-fn u64_word(v: u64) -> [u8; 32] { let mut w = [0u8; 32]; w[24..32].copy_from_slice(&v.to_be_bytes()); w }
+fn addr_word(addr: &str) -> Result<[u8; 32], TaskmarketError> {
+    crate::integration_kit::addr_to_word(addr, false).map_err(TaskmarketError::InvalidState)
+}
+fn u64_word(v: u64) -> [u8; 32] {
+    crate::integration_kit::u64_to_word(v)
+}
 fn keccak_words(words: &[[u8; 32]]) -> [u8; 32] { let mut b = Vec::with_capacity(words.len() * 32); for w in words { b.extend_from_slice(w); } keccak256(&b) }
 /// Computes EIP-712 `TransferWithAuthorization` or `ReceiveWithAuthorization` (EIP-3009) signing digest.
 #[allow(clippy::too_many_arguments)] fn eip3009_digest_for_type( type_sig: &[u8], token_name: &str, token_version: &str, chain_id: u64, verifying_contract: &str, from: &str, to: &str, value: u64, valid_after: u64, valid_before: u64, nonce: [u8; 32], ) -> Result<[u8; 32], TaskmarketError> {
@@ -2073,21 +2072,48 @@ pub async fn fetch_wallet_balance(chain_id: u64, wallet_address: &str, profile: 
 /// Bug 4: Queries canonical RPC (`rpc.tempo.xyz` / `rpc.moderato.tempo.xyz` on Tempo, OUSD token)
 /// and supports macOS/Linux Tor Unix domain sockets.
 fn parse_rpc_hex_u128(s: &str) -> u128 {
-    u128::from_str_radix(s.trim().trim_start_matches("0x").trim_start_matches("0X").trim_start_matches('0'), 16).unwrap_or(0)
+    crate::integration_kit::parse_hex_u128(s).unwrap_or(0)
 }
 pub async fn fetch_wallet_balance_with_unix(
-    chain_id: u64, wallet_address: &str, profile: SecurityProfile, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<&str>, require_tor: bool, rpc_url_override: Option<&str>,
+    chain_id: u64, wallet_address: &str, profile: SecurityProfile,
+    tor_socks_port: Option<u16>, tor_socks_unix_path: Option<&str>,
+    require_tor: bool, rpc_url_override: Option<&str>,
 ) -> Result<WalletBalanceSummary, TaskmarketError> {
+    use crate::integration_kit::{EvmRpcClient, encode_erc20_balance_of, encode_hex_0x};
     let addr = wallet_address.trim();
-    if !is_valid_evm_address(addr) { return Err(TaskmarketError::InvalidState(format!( "invalid EVM address '{addr}'" ))); }
+    if !is_valid_evm_address(addr) {
+        return Err(TaskmarketError::InvalidState(format!("invalid EVM address '{addr}'")));
+    }
     let iso = open_isolated_http_client(profile, tor_socks_port, tor_socks_unix_path, require_tor)?;
-    let spec = network_spec_for_chain(chain_id); let (def_rpc, native_sym, stable_sym, token, gas_sponsored) = match spec { Some(s) => (s.rpc_url, s.native_symbol, s.token_symbol, s.token_contract, s.gas_sponsored,), None => ("https://sepolia.base.org", "ETH", "USDC", TASKMARKET_BASE_SEPOLIA_USDC, false,) };
-    let mut out = WalletBalanceSummary { chain_id, wallet_address: addr.into(), native_symbol: native_sym.into(), native_wei: "0".into(), stable_symbol: stable_sym.into(), stable_micro_usd: 0, rpc_error: None }; let call_data = format!("0x70a08231{:0>64}", addr.trim_start_matches("0x").to_ascii_lowercase());
-    let batch = if gas_sponsored { json!([{ "jsonrpc": "2.0", "id": 2, "method": "eth_call", "params": [{ "to": token, "data": call_data }, "latest"] }]) } else { json!([{ "jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [addr, "latest"] }, { "jsonrpc": "2.0", "id": 2, "method": "eth_call", "params": [{ "to": token, "data": call_data }, "latest"] }]) };
-    let resp = match iso.client.post(rpc_url_override.unwrap_or(def_rpc)).json(&batch).send().await { Ok(r) if r.status().is_success() => r, Ok(r) => { out.rpc_error = Some(format!("RPC HTTP {}", r.status().as_u16())); return Ok(out); } Err(e) => { out.rpc_error = Some(format!("RPC request failed: {e}")); return Ok(out); } };
-    let body: Value = match resp.json().await { Ok(v) => v, Err(e) => { out.rpc_error = Some(format!("RPC decode: {e}")); return Ok(out); } };
-    for item in body.as_array().into_iter().flatten() { if let Some(err) = item.get("error") { out.rpc_error = Some(err.to_string()); continue; }
-    if let Some(res) = item.get("result").and_then(Value::as_str) { match item.get("id").and_then(Value::as_u64) { Some(1) => out.native_wei = parse_rpc_hex_u128(res).to_string(), Some(2) => out.stable_micro_usd = parse_rpc_hex_u128(res).min(u64::MAX as u128) as u64, _ => {} } } }
+    let (def_rpc, native_sym, stable_sym, token, gas_sponsored) = match network_spec_for_chain(chain_id) {
+        Some(s) => (s.rpc_url, s.native_symbol, s.token_symbol, s.token_contract, s.gas_sponsored),
+        None => ("https://sepolia.base.org", "ETH", "USDC", TASKMARKET_BASE_SEPOLIA_USDC, false),
+    };
+    let mut out = WalletBalanceSummary {
+        chain_id, wallet_address: addr.into(), native_symbol: native_sym.into(),
+        native_wei: "0".into(), stable_symbol: stable_sym.into(), stable_micro_usd: 0, rpc_error: None,
+    };
+    let call_data = encode_hex_0x(&encode_erc20_balance_of(addr).map_err(TaskmarketError::InvalidState)?);
+    let mut batch = Vec::with_capacity(2);
+    if !gas_sponsored {
+        batch.push(EvmRpcClient::json_rpc_request(1, "eth_getBalance", json!([addr, "latest"])));
+    }
+    batch.push(EvmRpcClient::eth_call_request(2, token, &call_data));
+    let rpc = EvmRpcClient::single(rpc_url_override.unwrap_or(def_rpc), iso.client, None);
+    let by_id = match rpc.post_batch(&batch, None, "Taskmarket RPC").await {
+        Ok((_, map)) => map,
+        Err(e) => { out.rpc_error = Some(e.to_string()); return Ok(out); }
+    };
+    for (id, item) in by_id {
+        if let Some(err) = item.get("error") { out.rpc_error = Some(err.to_string()); continue; }
+        if let Some(res) = item.get("result").and_then(Value::as_str) {
+            match id {
+                1 => out.native_wei = parse_rpc_hex_u128(res).to_string(),
+                2 => out.stable_micro_usd = parse_rpc_hex_u128(res).min(u64::MAX as u128) as u64,
+                _ => {}
+            }
+        }
+    }
     Ok(out)
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct BaseTorTransferReceipt { pub tx_hash: String, pub chain_id: u64, pub from: String, pub to: String, pub asset: String, pub amount_atomic: String, pub via_tor: bool, #[serde(default)] pub gas_sponsored_by: Option<String> }
@@ -2630,7 +2656,9 @@ impl TaskmarketController {
     fn check_network_gate(&self) -> Result<(), TaskmarketError> {
         validate_network_gate_with_unix(self.config.security_profile, self.config.tor_socks_port, self.config.tor_socks_unix_path.as_deref(), self.config.require_tor)
     }
-    fn save_json<T: Serialize>(&self, name: &str, v: &T) -> Result<(), TaskmarketError> { with_taskmarket_lock(&self.dir, || write_json(&self.dir.join(name), v)) }
+    fn save_json<T: Serialize>(&self, name: &str, v: &T) -> Result<(), TaskmarketError> {
+        with_taskmarket_lock(&self.dir, || write_json(&self.dir.join(name), v))
+    }
     pub fn save_config(&self) -> Result<(), TaskmarketError> { self.save_json("config.json", &self.config) }
     fn sync_spend_persist_error(&mut self) {
         let err = self.spend_ledger.last_persistence_error().map(str::to_string);
@@ -3765,13 +3793,31 @@ impl TaskmarketController {
             return Ok(base_body_json.to_string());
         };
         match op.kind {
-            OpKind::ClaimTask => { let msg = format!("taskmarket:market:claim:{tid}"); if let Some(sig) = signer.sign_personal_message(&msg)? { o.insert("workerAddress".into(), json!(payer)); o.insert("signature".into(), json!(sig)); } }
-            OpKind::SubmitWork => { if let Some(keys) = uploaded_keys { let msg = canonical_submit_from_keys_message(tid, keys); if let Some(sig) = signer.sign_personal_message(&msg)? { o.insert("workerAddress".into(), json!(payer)); o.insert("signature".into(), json!(sig)); } } }
-            OpKind::ReleaseTask => { let msg = format!("taskmarket:market:release:{tid}"); if let Some(sig) = signer.sign_personal_message(&msg)? { o.insert("taskId".into(), json!(tid)); o.insert("callerAddress".into(), json!(payer)); o.insert("signature".into(), json!(sig)); } }
-            OpKind::SettleTask => { let msg = format!("taskmarket:market:settle:{tid}"); if let Some(sig) = signer.sign_personal_message(&msg)? { o.insert("taskId".into(), json!(tid)); o.insert("callerAddress".into(), json!(payer)); o.insert("signature".into(), json!(sig)); } }
-            OpKind::ForfeitClaim => { let msg = format!("taskmarket:market:forfeit:{tid}"); if let Some(sig) = signer.sign_personal_message(&msg)? { o.insert("taskId".into(), json!(tid)); o.insert("callerAddress".into(), json!(payer)); o.insert("signature".into(), json!(sig)); } }
-            OpKind::DeclineHire => { let msg = format!("taskmarket:market:decline-hire:{tid}"); if let Some(sig) = signer.sign_personal_message(&msg)? { o.insert("taskId".into(), json!(tid)); o.insert("callerAddress".into(), json!(payer)); o.insert("signature".into(), json!(sig)); } }
-            OpKind::RejectDelivery => { let expires_at = now_u64.saturating_add(MAX_REVIEW_EXPIRY_SECS as u64); let msg = format!("taskmarket:market:reject-delivery:{tid}:{expires_at}"); if let Some(sig) = signer.sign_personal_message(&msg)? { o.insert("taskId".into(), json!(tid)); o.insert("callerAddress".into(), json!(payer)); o.insert("expiresAt".into(), json!(expires_at)); o.insert("signature".into(), json!(sig)); } }
+            OpKind::ClaimTask => {
+                sign_action_fields(o, signer, &format!("taskmarket:market:claim:{tid}"), &[("workerAddress", json!(payer))])?;
+            }
+            OpKind::SubmitWork => if let Some(keys) = uploaded_keys {
+                sign_action_fields(o, signer, &canonical_submit_from_keys_message(tid, keys), &[("workerAddress", json!(payer))])?;
+            }
+            OpKind::ReleaseTask | OpKind::SettleTask | OpKind::ForfeitClaim | OpKind::DeclineHire => {
+                let verb = match op.kind {
+                    OpKind::ReleaseTask => "release",
+                    OpKind::SettleTask => "settle",
+                    OpKind::ForfeitClaim => "forfeit",
+                    _ => "decline-hire",
+                };
+                sign_action_fields(
+                    o, signer, &format!("taskmarket:market:{verb}:{tid}"),
+                    &[("taskId", json!(tid)), ("callerAddress", json!(payer))],
+                )?;
+            }
+            OpKind::RejectDelivery => {
+                let expires_at = now_u64.saturating_add(MAX_REVIEW_EXPIRY_SECS as u64);
+                sign_action_fields(
+                    o, signer, &format!("taskmarket:market:reject-delivery:{tid}:{expires_at}"),
+                    &[("taskId", json!(tid)), ("callerAddress", json!(payer)), ("expiresAt", json!(expires_at))],
+                )?;
+            }
             OpKind::RequestRevision => {
                 let expires_at = now_u64.saturating_add(MAX_REVIEW_EXPIRY_SECS as u64);
                 let fb_hash = match o.get("feedback").filter(|v| !v.is_null()).cloned() {

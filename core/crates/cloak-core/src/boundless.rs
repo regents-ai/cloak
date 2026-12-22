@@ -41,19 +41,14 @@ struct Route {
 fn route(network: &str) -> Result<Route> {
     if network == SURPLUS_BASE_NETWORK {
         return Ok(Route {
-            origin: BOUNDLESS_X402_API_ORIGIN,
-            chain_id: SURPLUS_BASE_CHAIN_ID,
-            asset: SURPLUS_BASE_USDC,
-            name: SURPLUS_USDC_TOKEN_NAME,
-            pay_to: "0x0a29D1b5E3064CAca395CC5E687e4736215b5390",
+            origin: BOUNDLESS_X402_API_ORIGIN, chain_id: SURPLUS_BASE_CHAIN_ID, asset: SURPLUS_BASE_USDC,
+            name: SURPLUS_USDC_TOKEN_NAME, pay_to: "0x0a29D1b5E3064CAca395CC5E687e4736215b5390",
         });
     }
     if PREVIEW && network == "eip155:84532" {
         return Ok(Route {
-            origin: "https://api.staging.inference.boundless.network",
-            chain_id: 84532,
-            asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-            name: "USDC",
+            origin: "https://api.staging.inference.boundless.network", chain_id: 84532,
+            asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", name: "USDC",
             pay_to: "0x4802DE42978c9B7dF975C84C2163BE9d7E7a6C98",
         });
     }
@@ -65,16 +60,12 @@ fn valid_payer(address: &str) -> bool {
 }
 
 pub(crate) fn valid_hash(hash: &str) -> bool {
-    hash.len() == 66
-        && hash.starts_with("0x")
-        && hash[2..].bytes().all(|b| b.is_ascii_hexdigit())
-        && hash[2..].contains(|c| c != '0')
+    hash.len() == 66 && hash.starts_with("0x")
+        && hash[2..].bytes().all(|b| b.is_ascii_hexdigit()) && hash[2..].contains(|c| c != '0')
 }
 
 fn only(value: &Value, fields: &[&str]) -> bool {
-    value
-        .as_object()
-        .is_some_and(|map| map.keys().all(|k| fields.contains(&k.as_str())))
+    value.as_object().is_some_and(|map| map.keys().all(|k| fields.contains(&k.as_str())))
 }
 
 /// Check the original caller bytes before masking or JSON re-encoding can remove duplicate fields.
@@ -86,25 +77,16 @@ pub fn validate_body(body: &str, model: &str) -> Result<Option<bool>> {
 // Built-in agents (Nanocode and Cloud Agent) exchange function calls as JSON. Never accept
 // remote files or provider-side tools; execution and file approval stay in Cloak.
 fn function(tool: &Value) -> bool {
-    tool["type"] == "function"
-        && tool["function"]["name"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
+    tool["type"] == "function" && tool["function"]["name"].as_str().is_some_and(|s| !s.is_empty())
 }
 
 fn agent_message(m: &Value) -> bool {
     let text = m["content"].is_string()
         || m["content"].as_array().is_some_and(|parts| {
-            parts
-                .iter()
-                .all(|p| only(p, &["type", "text"]) && p["type"] == "text" && p["text"].is_string())
+            parts.iter().all(|p| only(p, &["type", "text"]) && p["type"] == "text" && p["text"].is_string())
         });
     match m["role"].as_str() {
-        Some("tool") => {
-            only(m, &["role", "content", "tool_call_id", "name"])
-                && text
-                && m["tool_call_id"].is_string()
-        }
+        Some("tool") => only(m, &["role", "content", "tool_call_id", "name"]) && text && m["tool_call_id"].is_string(),
         Some("assistant") if m.get("tool_calls").is_some() => {
             only(m, &["role", "content", "tool_calls"])
                 && (text || m["content"].is_null())
@@ -119,29 +101,21 @@ fn agent_message(m: &Value) -> bool {
                         })
                 })
         }
-        Some("user" | "system" | "developer" | "assistant") => {
-            only(m, &["role", "content"]) && text
-        }
+        Some("user" | "system" | "developer" | "assistant") => only(m, &["role", "content"]) && text,
         _ => false,
     }
 }
 
 fn validate_request(body: &str, model: &str, agent: bool) -> Result<Option<bool>> {
-    let v = parse_strict_json_no_dups(body.as_bytes())
-        .map_err(|_| "Invalid Boundless request JSON.")?;
+    let v = parse_strict_json_no_dups(body.as_bytes()).map_err(|_| "Invalid Boundless request JSON.")?;
     let extra = ["tools", "tool_choice", "parallel_tool_calls"];
     if (!agent && extra.iter().any(|k| v.get(k).is_some()))
-        || v.get("parallel_tool_calls")
-            .is_some_and(|p| !p.is_boolean())
+        || v.get("parallel_tool_calls").is_some_and(|p| !p.is_boolean())
         || v.get("tools").is_some_and(|tools| {
             !tools.as_array().is_some_and(|list| {
                 list.iter().all(|t| {
-                    only(t, &["type", "function"])
-                        && function(t)
-                        && only(
-                            &t["function"],
-                            &["name", "description", "parameters", "strict"],
-                        )
+                    only(t, &["type", "function"]) && function(t)
+                        && only(&t["function"], &["name", "description", "parameters", "strict"])
                 })
             })
         })
@@ -151,38 +125,20 @@ fn validate_request(body: &str, model: &str, agent: bool) -> Result<Option<bool>
     {
         return Err("Boundless supports local function tools only for agent requests.".into());
     }
-    if !only(
-        &v,
-        &[
-            "model",
-            "messages",
-            "stream",
-            "max_tokens",
-            "max_completion_tokens",
-            "stream_options",
-            "temperature",
-            "top_p",
-            "tools",
-            "tool_choice",
-            "parallel_tool_calls",
-        ],
-    ) || model.trim().is_empty()
-        || v["model"] != model
-    {
+    let allowed = [
+        "model", "messages", "stream", "max_tokens", "max_completion_tokens",
+        "stream_options", "temperature", "top_p", "tools", "tool_choice", "parallel_tool_calls",
+    ];
+    if !only(&v, &allowed) || model.trim().is_empty() || v["model"] != model {
         return Err("Boundless requires the selected model and supported text options.".into());
     }
     let messages = v["messages"].as_array().ok_or("Missing chat messages.")?;
     if messages.is_empty()
         || messages.iter().any(|m| {
-            if agent {
-                return !agent_message(m);
-            }
+            if agent { return !agent_message(m); }
             !only(m, &["role", "content"])
                 || !m["content"].is_string()
-                || !matches!(
-                    m["role"].as_str(),
-                    Some("system" | "developer" | "user" | "assistant")
-                )
+                || !matches!(m["role"].as_str(), Some("system" | "developer" | "user" | "assistant"))
         })
     {
         return Err("Boundless accepts text messages only.".into());
@@ -194,19 +150,12 @@ fn validate_request(body: &str, model: &str, agent: bool) -> Result<Option<bool>
     if !matches!(limit, Some(1..=4_294_967_295)) {
         return Err("Set one positive output token limit.".into());
     }
-    let stream = v
-        .get("stream")
-        .map(|s| s.as_bool().ok_or("Invalid streaming choice."))
-        .transpose()?;
+    let stream = v.get("stream").map(|s| s.as_bool().ok_or("Invalid streaming choice.")).transpose()?;
     if v.get("stream_options").is_some_and(|o| {
         stream != Some(true) || !only(o, &["include_usage"]) || !o["include_usage"].is_boolean()
-    }) || [("temperature", 2.0), ("top_p", 1.0)]
-        .iter()
-        .any(|&(name, max)| {
-            v.get(name)
-                .is_some_and(|x| !x.as_f64().is_some_and(|f| (0.0..=max).contains(&f)))
-        })
-    {
+    }) || [("temperature", 2.0), ("top_p", 1.0)].iter().any(|&(name, max)| {
+        v.get(name).is_some_and(|x| !x.as_f64().is_some_and(|f| (0.0..=max).contains(&f)))
+    }) {
         return Err("Invalid Boundless generation options.".into());
     }
     Ok(stream)
@@ -321,23 +270,14 @@ impl Quote {
         }
         let challenge = header_json(&self.required)?;
         if !self.challenge_body.is_empty()
-            && parse_strict_json_no_dups(self.challenge_body.as_bytes())
-                .ok()
-                .as_ref()
-                != Some(&challenge)
+            && parse_strict_json_no_dups(self.challenge_body.as_bytes()).ok().as_ref() != Some(&challenge)
         {
             return Err("Boundless returned conflicting payment details.".into());
         }
         let resource = &challenge["resource"];
-        let mime = if stream {
-            "text/event-stream"
-        } else {
-            "application/json"
-        };
-        if !only(
-            &challenge,
-            &["x402Version", "accepts", "resource", "extensions", "error"],
-        ) || challenge["x402Version"] != 2
+        let mime = if stream { "text/event-stream" } else { "application/json" };
+        if !only(&challenge, &["x402Version", "accepts", "resource", "extensions", "error"])
+            || challenge["x402Version"] != 2
             || !only(resource, &["url", "description", "mimeType"])
             || resource["url"] != format!("{}{}", route.origin, BOUNDLESS_X402_CHAT_PATH)
             || resource["mimeType"] != mime
@@ -346,61 +286,28 @@ impl Quote {
             return Err("Unexpected Boundless challenge or destination.".into());
         }
         // Never authorize the optional Permit2 offer or copy its extensions.
-        let offers = challenge["accepts"]
-            .as_array()
-            .ok_or("Missing payment options.")?;
+        let offers = challenge["accepts"].as_array().ok_or("Missing payment options.")?;
         let mut exact = offers.iter().filter(|v| v["scheme"] == "exact");
         let offer = exact.next().ok_or("No exact payment offered.")?;
         let extra = &offer["extra"];
         if exact.next().is_some()
-            || !only(
-                offer,
-                &[
-                    "scheme",
-                    "network",
-                    "asset",
-                    "payTo",
-                    "amount",
-                    "maxTimeoutSeconds",
-                    "extra",
-                ],
-            )
+            || !only(offer, &["scheme", "network", "asset", "payTo", "amount", "maxTimeoutSeconds", "extra"])
             || offer["network"] != self.envelope.network
-            || !offer["asset"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(route.asset))
-            || !offer["payTo"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(route.pay_to))
+            || !offer["asset"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(route.asset))
+            || !offer["payTo"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(route.pay_to))
             || offer["maxTimeoutSeconds"] != TIMEOUT
-            || !only(
-                extra,
-                &["name", "version", "paymentFlow", "assetTransferMethod"],
-            )
+            || !only(extra, &["name", "version", "paymentFlow", "assetTransferMethod"])
             || extra["name"] != route.name
             || extra["version"] != SURPLUS_USDC_TOKEN_VERSION
             || extra["paymentFlow"] != "upfront"
-            || extra
-                .get("assetTransferMethod")
-                .is_some_and(|m| m != "eip3009")
+            || extra.get("assetTransferMethod").is_some_and(|m| m != "eip3009")
         {
             return Err("Unexpected Boundless payment terms.".into());
         }
-        let amount = offer["amount"]
-            .as_str()
-            .and_then(|s| parse_uint64_decimal(s).ok())
-            .ok_or("Invalid quote amount.")?;
-        let limit = PROTOCOL_MAX_MICRO_USD
-            .min(self.envelope.cap_micro_usd)
-            .min(self.reserved_micro_usd);
-        let token = if route.chain_id == SURPLUS_BASE_CHAIN_ID {
-            "USDC"
-        } else {
-            "test USDC"
-        };
-        if amount < MINIMUM {
-            return Err(format!("The Boundless minimum is 0.001 {token}."));
-        }
+        let amount = offer["amount"].as_str().and_then(|s| parse_uint64_decimal(s).ok()).ok_or("Invalid quote amount.")?;
+        let limit = PROTOCOL_MAX_MICRO_USD.min(self.envelope.cap_micro_usd).min(self.reserved_micro_usd);
+        let token = if route.chain_id == SURPLUS_BASE_CHAIN_ID { "USDC" } else { "test USDC" };
+        if amount < MINIMUM { return Err(format!("The Boundless minimum is 0.001 {token}.")); }
         if amount > limit {
             return Err(format!(
                 "Boundless quoted {} {token}. Your limit is {} {token}.",
@@ -409,56 +316,33 @@ impl Quote {
             ));
         }
         let terms = SurplusX402Terms {
-            scheme: SurplusPaymentScheme::Exact,
-            network: self.envelope.network.clone(),
-            asset: route.asset.into(),
-            amount_micro_usd: amount,
-            pay_to: route.pay_to.into(),
-            max_timeout_seconds: TIMEOUT,
-            token_name: route.name.into(),
-            token_version: SURPLUS_USDC_TOKEN_VERSION.into(),
-            facilitator_address: None,
-            accepted_json: offer.clone(),
-            resource_json: Some(resource.clone()),
+            scheme: SurplusPaymentScheme::Exact, network: self.envelope.network.clone(),
+            asset: route.asset.into(), amount_micro_usd: amount, pay_to: route.pay_to.into(),
+            max_timeout_seconds: TIMEOUT, token_name: route.name.into(),
+            token_version: SURPLUS_USDC_TOKEN_VERSION.into(), facilitator_address: None,
+            accepted_json: offer.clone(), resource_json: Some(resource.clone()),
         };
         Ok((route, terms))
     }
 
     fn approval(&self, terms: &SurplusX402Terms, nonce: String, issued: u64) -> Result<Approval> {
-        let valid_after = issued
-            .checked_sub(CLOCK_SKEW)
-            .ok_or("Invalid authorization time.")?;
-        let valid_before = issued
-            .checked_add(TIMEOUT)
-            .ok_or("Invalid authorization time.")?;
+        let valid_after = issued.checked_sub(CLOCK_SKEW).ok_or("Invalid authorization time.")?;
+        let valid_before = issued.checked_add(TIMEOUT).ok_or("Invalid authorization time.")?;
         let approval_hash = sha256_prefixed_jcs(&(
-            "boundless_x402.exact.v1",
-            &self.request_hash,
-            &self.reservation_id,
-            self.reserved_micro_usd,
-            &self.required,
-            &nonce,
-            valid_after,
-            valid_before,
+            "boundless_x402.exact.v1", &self.request_hash, &self.reservation_id,
+            self.reserved_micro_usd, &self.required, &nonce, valid_after, valid_before,
         ))
         .map_err(|_| "Invalid payment details.")?;
         Ok(Approval {
-            amount_micro_usd: terms.amount_micro_usd,
-            pay_to: terms.pay_to.clone(),
-            asset: terms.asset.clone(),
-            nonce,
-            valid_after,
-            valid_before,
-            approval_hash,
+            amount_micro_usd: terms.amount_micro_usd, pay_to: terms.pay_to.clone(), asset: terms.asset.clone(),
+            nonce, valid_after, valid_before, approval_hash,
         })
     }
 
     pub fn review(&self) -> Result<Approval> {
         let (_, terms) = self.terms()?;
         let mut nonce = [0; 32];
-        OsRng
-            .try_fill_bytes(&mut nonce)
-            .map_err(|_| "Cannot create an authorization nonce.")?;
+        OsRng.try_fill_bytes(&mut nonce).map_err(|_| "Cannot create an authorization nonce.")?;
         self.approval(&terms, format!("0x{}", hex::encode(nonce)), unix_time()?)
     }
 }
@@ -467,14 +351,9 @@ impl Approved {
     fn checked_terms(&self) -> Result<(Route, SurplusX402Terms)> {
         let (route, terms) = self.quote.terms()?;
         let a = &self.approval;
-        let issued = a
-            .valid_before
-            .checked_sub(TIMEOUT)
-            .ok_or("Invalid authorization time.")?;
+        let issued = a.valid_before.checked_sub(TIMEOUT).ok_or("Invalid authorization time.")?;
         let now = unix_time()?;
-        if now < issued
-            || now >= a.valid_before
-            || !valid_hash(&a.nonce)
+        if now < issued || now >= a.valid_before || !valid_hash(&a.nonce)
             || self.quote.approval(&terms, a.nonce.clone(), issued)? != *a
         {
             return Err("Payment approval changed or expired. Review the request again.".into());

@@ -13,12 +13,11 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use url::{Host, Url};
+use url::Url;
 
 use crate::poidh::{
-    PoidhError, PoidhRpcPolicy, is_private_or_loopback_host, validate_proof_url,
+    PoidhError, PoidhRpcPolicy, is_private_or_loopback_host, read_poidh_bounded, validate_proof_url,
 };
-use crate::work_http::{BoundedReadError, read_bounded_bytes};
 
 pub const MAX_CLAIM_METADATA_BYTES: usize = 128 * 1024;
 pub const MAX_CLAIM_IMAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -129,43 +128,20 @@ pub fn validate_resolved_media_addrs(addrs: &[SocketAddr]) -> Result<(), PoidhEr
 }
 
 async fn build_pinned_direct_media_client(url: &Url) -> Result<reqwest::Client, PoidhError> {
-    let port = url.port_or_known_default().unwrap_or(443);
-    let mut builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .user_agent("Regents-Cloak-POIDH-Media/1");
-    match url.host() {
-        Some(Host::Ipv4(v4)) => {
-            validate_resolved_media_addrs(&[SocketAddr::new(v4.into(), port)])?;
+    crate::integration_kit::IntegrationHttp::pinned_direct_for_url(
+        url,
+        false,
+        Duration::from_secs(15),
+        Some("Regents-Cloak-POIDH-Media/1"),
+    )
+    .await
+    .map_err(|msg| {
+        if msg.contains("private") || msg.contains("loopback") || msg.contains("non-public") || msg.contains("missing a host") {
+            PoidhError::UnsafeProofUrl(msg)
+        } else {
+            PoidhError::RpcUnavailable(msg)
         }
-        Some(Host::Ipv6(v6)) => {
-            validate_resolved_media_addrs(&[SocketAddr::new(v6.into(), port)])?;
-        }
-        Some(Host::Domain(domain)) => {
-            if is_private_or_loopback_host(domain) {
-                return Err(PoidhError::UnsafeProofUrl(
-                    "Claim media URL cannot target loopback or private network hosts.".into(),
-                ));
-            }
-            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain, port))
-                .await
-                .map_err(|e| {
-                    PoidhError::RpcUnavailable(format!("Could not resolve claim media host: {e}"))
-                })?
-                .collect();
-            validate_resolved_media_addrs(&resolved)?;
-            builder = builder.resolve_to_addrs(domain, &resolved);
-        }
-        None => {
-            return Err(PoidhError::UnsafeProofUrl(
-                "Claim media URL is missing a host.".into(),
-            ));
-        }
-    }
-    builder
-        .build()
-        .map_err(|e| PoidhError::RpcUnavailable(format!("Could not create media client: {e}")))
+    })
 }
 
 async fn fetch_bounded_with_safe_redirects(
@@ -221,17 +197,12 @@ async fn fetch_bounded_with_safe_redirects(
                 status.as_u16()
             )));
         }
-        let bytes = read_bounded_bytes(&mut resp, max_bytes)
-            .await
-            .map_err(|e| match e {
-                BoundedReadError::Oversized => PoidhError::UnsafeProofUrl(format!(
-                    "Claim media exceeded the {}-byte safety limit.",
-                    max_bytes
-                )),
-                BoundedReadError::Transport => {
-                    PoidhError::RpcUnavailable("Claim media download was interrupted.".into())
-                }
-            })?;
+        let bytes = read_poidh_bounded(
+            &mut resp, max_bytes,
+            || PoidhError::UnsafeProofUrl(format!("Claim media exceeded the {max_bytes}-byte safety limit.")),
+            "Claim media download was interrupted.",
+        )
+        .await?;
         return Ok((current.as_str().to_string(), bytes));
     }
     Err(PoidhError::UnsafeProofUrl(
@@ -266,25 +237,24 @@ async fn fetch_any_candidate(
     Err(last_err)
 }
 
+fn normalize_media_uri(raw: &str, allow_loopback: bool) -> Result<String, PoidhError> {
+    if allow_loopback {
+        Ok(validate_fetch_target(raw, true)?.as_str().to_string())
+    } else {
+        Ok(validate_proof_url(raw)?.normalized_url)
+    }
+}
+
 /// Safely fetches and validates a POIDH claim thumbnail or ERC-721 metadata image.
 pub async fn fetch_poidh_claim_media(
     raw_uri: &str,
     policy: &PoidhRpcPolicy,
 ) -> Result<PoidhClaimMedia, PoidhError> {
     let use_tor = policy.enforce_egress("Claim media loading is blocked by security policy.")?;
-    let trimmed = raw_uri.trim();
-    let normalized_source = if policy.allow_loopback_rpc_for_test {
-        validate_fetch_target(trimmed, true)?.as_str().to_string()
-    } else {
-        validate_proof_url(trimmed)?.normalized_url
-    };
+    let normalized_source = normalize_media_uri(raw_uri.trim(), policy.allow_loopback_rpc_for_test)?;
 
     let cache_key = (normalized_source.clone(), use_tor);
-    if let Some(hit) = media_cache()
-        .lock()
-        .ok()
-        .and_then(|g| g.map.get(&cache_key).cloned())
-    {
+    if let Some(hit) = media_cache().lock().ok().and_then(|g| g.map.get(&cache_key).cloned()) {
         return Ok(hit);
     }
 
@@ -309,32 +279,20 @@ pub async fn fetch_poidh_claim_media(
         if let Some(mime) = sniff_safe_raster_mime(&first_bytes) {
             (resolved_url, first_bytes, mime, None, None)
         } else if first_bytes.len() <= MAX_CLAIM_METADATA_BYTES
-            && first_bytes
-                .iter()
-                .find(|b| !b.is_ascii_whitespace())
-                .is_some_and(|b| *b == b'{')
+            && first_bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{')
         {
             let meta: Value = serde_json::from_slice(&first_bytes).map_err(|_| {
                 PoidhError::UnsafeProofUrl(
                     "Claim link did not return a supported image or NFT metadata JSON.".into(),
                 )
             })?;
-            let raw_img = meta
-                .get("image")
-                .or_else(|| meta.get("image_url"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    PoidhError::UnsafeProofUrl(
-                        "Claim metadata JSON does not contain an image link.".into(),
-                    )
-                })?;
-            let normalized_img = if policy.allow_loopback_rpc_for_test {
-                validate_fetch_target(raw_img, true)?.as_str().to_string()
-            } else {
-                validate_proof_url(raw_img)?.normalized_url
-            };
+            let p = crate::integration_kit::JsonParams(&meta);
+            let raw_img = p.opt_str("image").or_else(|| p.opt_str("image_url")).ok_or_else(|| {
+                PoidhError::UnsafeProofUrl(
+                    "Claim metadata JSON does not contain an image link.".into(),
+                )
+            })?;
+            let normalized_img = normalize_media_uri(raw_img, policy.allow_loopback_rpc_for_test)?;
             let img_candidates = ipfs_gateway_candidates(&normalized_img)?;
             let (img_url, img_bytes) = fetch_any_candidate(
                 &client,
@@ -349,18 +307,8 @@ pub async fn fetch_poidh_claim_media(
                     "Claim media is not a supported raster image (PNG, JPEG, GIF, or WebP).".into(),
                 )
             })?;
-            let m_name = meta
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(200).collect());
-            let m_desc = meta
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(1_000).collect());
+            let m_name = p.opt_str("name").map(|s| s.chars().take(200).collect());
+            let m_desc = p.opt_str("description").map(|s| s.chars().take(1_000).collect());
             (img_url, img_bytes, img_mime, m_name, m_desc)
         } else {
             return Err(PoidhError::UnsafeProofUrl(

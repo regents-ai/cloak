@@ -12,7 +12,10 @@ use crate::antseed_mcp::parse_verifier_mismatch_error;
 use crate::colony_crypto::{abi_u64_saturating, keccak256_hex};
 use crate::colony_e2e::{
     COLONY_MAX_BUFFERED_ANSWER_BYTES, ColonyUsageCounts, expected_pool_code_hash, is_loopback_host,
-    is_valid_evm_address,
+};
+use crate::integration_kit::{
+    EvmRpcClient, IntegrationHttp, addr_to_word, decode_hex_bytes, decode_hex_fixed, encode_hex_0x,
+    evm_selector, parse_hex_u64,
 };
 use crate::work_http::build_strict_loopback_client;
 
@@ -73,23 +76,12 @@ pub struct ColonyPoolCredit {
     pub channels: Option<String>,
 }
 
-fn strip_0x(s: &str) -> &str {
-    s.trim()
-        .strip_prefix("0x")
-        .or_else(|| s.trim().strip_prefix("0X"))
-        .unwrap_or_else(|| s.trim())
-}
-
 fn decode_hex_result(v: &Value) -> Result<Vec<u8>, String> {
     let s = v
         .as_str()
         .filter(|s| s.starts_with("0x") || s.starts_with("0X"))
         .ok_or_else(|| "Malformed hex RPC answer".to_owned())?;
-    let clean = strip_0x(s);
-    if !clean.len().is_multiple_of(2) {
-        return Err("Odd-length hex RPC answer".into());
-    }
-    hex::decode(clean).map_err(|_| "Invalid hex RPC answer".to_owned())
+    decode_hex_bytes(s).map_err(|_| "Invalid hex RPC answer".to_owned())
 }
 
 fn decode_quantity_u64(v: &Value) -> Result<u64, String> {
@@ -97,64 +89,30 @@ fn decode_quantity_u64(v: &Value) -> Result<u64, String> {
         .as_str()
         .filter(|s| s.starts_with("0x") || s.starts_with("0X"))
         .ok_or_else(|| "Malformed quantity RPC answer".to_owned())?;
-    u64::from_str_radix(strip_0x(s), 16).map_err(|_| "Invalid quantity RPC answer".to_owned())
+    parse_hex_u64(s).map_err(|_| "Invalid quantity RPC answer".to_owned())
 }
 
 fn selector_4(sig: &str) -> Vec<u8> {
-    let hex_str = keccak256_hex(sig.as_bytes());
-    hex::decode(&hex_str[2..10]).unwrap_or_default()
+    evm_selector(sig).to_vec()
 }
 
 fn address_word(addr: &str) -> Result<Vec<u8>, String> {
-    if !is_valid_evm_address(addr) {
-        return Err("Invalid EVM address".into());
-    }
-    let raw = hex::decode(strip_0x(addr)).map_err(|_| "Invalid EVM address hex".to_owned())?;
-    let mut word = vec![0u8; 32];
-    word[12..32].copy_from_slice(&raw);
-    Ok(word)
+    addr_to_word(addr, false).map(|w| w.to_vec())
 }
 
 fn bytes32_word(raw_hex: &str) -> Result<Vec<u8>, String> {
-    let raw = hex::decode(strip_0x(raw_hex)).map_err(|_| "Invalid bytes32 hex".to_owned())?;
-    if raw.len() != 32 {
-        return Err("Channel id must be 32 bytes".into());
-    }
-    Ok(raw)
+    decode_hex_fixed::<32>(raw_hex, "Channel id").map(|w| w.to_vec())
 }
 
-fn validate_rpc_url(raw: &str) -> Result<url::Url, String> {
-    let u = url::Url::parse(raw.trim()).map_err(|_| "Invalid RPC URL".to_owned())?;
-    let host = u
-        .host_str()
-        .filter(|h| !h.is_empty())
-        .ok_or_else(|| "RPC URL missing host".to_owned())?;
-    let ok = u.scheme() == "https" || (u.scheme() == "http" && is_loopback_host(host));
-    if !ok {
-        return Err("RPC URL must be https:// or loopback http://".into());
-    }
-    Ok(u)
-}
-
-async fn read_bounded_body(
-    mut resp: reqwest::Response,
-    max_bytes: usize,
-) -> Result<Vec<u8>, String> {
-    if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
-        return Err("HTTP response exceeded maximum byte limit".into());
-    }
-    let mut out = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
+async fn read_bounded_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+    IntegrationHttp::read_bounded(&mut resp, max_bytes)
         .await
-        .map_err(|e| format!("HTTP read failed: {e}"))?
-    {
-        if out.len().saturating_add(chunk.len()) > max_bytes {
-            return Err("HTTP response exceeded maximum byte limit".into());
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
+        .map_err(|e| match e {
+            crate::integration_kit::BoundedHttpError::Oversized => {
+                "HTTP response exceeded maximum byte limit".into()
+            }
+            crate::integration_kit::BoundedHttpError::Transport => "HTTP read failed".into(),
+        })
 }
 
 async fn json_rpc_call(
@@ -163,50 +121,23 @@ async fn json_rpc_call(
     params: Value,
     timeout: Duration,
 ) -> Result<Value, String> {
+    let valid_urls: Vec<String> = rpcs
+        .iter()
+        .filter_map(|rpc| IntegrationHttp::validate_https_url(rpc, true).ok().map(String::from))
+        .collect();
+    if valid_urls.is_empty() {
+        return Err("No RPC endpoint configured".into());
+    }
     let client = build_strict_loopback_client(Some(Duration::from_secs(4)), timeout)
         .map_err(|e| format!("RPC client init failed: {e}"))?;
-    let payload = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-    let mut last_err = "No RPC endpoint configured".to_owned();
-    for rpc in rpcs {
-        let Ok(url) = validate_rpc_url(rpc) else {
-            continue;
-        };
-        let resp = match client.post(url).json(&payload).send().await {
-            Ok(r) => r,
-            Err(e) => {
-                last_err = format!("RPC request failed: {e}");
-                continue;
-            }
-        };
-        if !resp.status().is_success() {
-            last_err = format!("RPC answered HTTP {}", resp.status().as_u16());
-            continue;
-        }
-        let bytes = match read_bounded_body(resp, MAX_RPC_RESPONSE_BYTES).await {
-            Ok(b) => b,
-            Err(e) => {
-                last_err = e;
-                continue;
-            }
-        };
-        let Ok(obj) = serde_json::from_slice::<Value>(&bytes) else {
-            last_err = "Malformed JSON-RPC answer".into();
-            continue;
-        };
-        if let Some(err) = obj.get("error") {
-            last_err = err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("RPC error")
-                .to_owned();
-            continue;
-        }
-        if let Some(result) = obj.get("result") {
-            return Ok(result.clone());
-        }
-        last_err = "Missing RPC result".into();
+    let rpc = EvmRpcClient::new(valid_urls, client, None, MAX_RPC_RESPONSE_BYTES)
+        .map_err(|e| e.to_string())?;
+    let payload = EvmRpcClient::json_rpc_request(1, method, params);
+    let (_, obj) = rpc.post_raw(&payload, "Colony RPC").await.map_err(|e| e.to_string())?;
+    if let Some(err) = obj.get("error") {
+        return Err(err.get("message").and_then(Value::as_str).unwrap_or("RPC error").to_owned());
     }
-    Err(last_err)
+    obj.get("result").cloned().ok_or_else(|| "Missing RPC result".into())
 }
 
 pub async fn rpc_chain_id(rpcs: &[String]) -> Result<u64, String> {
@@ -231,14 +162,8 @@ pub async fn rpc_eth_call(
     data: &[u8],
     block: &str,
 ) -> Result<Vec<u8>, String> {
-    let data_hex = format!("0x{}", hex::encode(data));
-    let val = json_rpc_call(
-        rpcs,
-        "eth_call",
-        json!([{ "to": to, "data": data_hex }, block]),
-        Duration::from_secs(6),
-    )
-    .await?;
+    let data_hex = encode_hex_0x(data);
+    let val = json_rpc_call(rpcs, "eth_call", json!([{ "to": to, "data": data_hex }, block]), Duration::from_secs(6)).await?;
     decode_hex_result(&val)
 }
 

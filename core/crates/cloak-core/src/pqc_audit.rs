@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::app_platform::{EgressTransport, evaluate_egress_policy_with_proxy};
-use crate::poidh::is_private_or_loopback_host;
+use crate::integration_kit::IntegrationHttp;
 use crate::security_profile::SecurityProfile;
 use crate::storage::reject_symlink_path;
 
@@ -441,13 +441,16 @@ fn run_cmd(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
     Some(out)
 }
 
+fn sanitize_id(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
 pub fn classify_ssh_kex_output(ssh_g_output: &str) -> Option<PqcFinding> {
     let kex = ssh_g_output.lines().find_map(|line| {
         let mut p = line.split_whitespace();
-        p.next()?
-            .eq_ignore_ascii_case("kexalgorithms")
-            .then(|| p.next())
-            .flatten()
+        p.next()?.eq_ignore_ascii_case("kexalgorithms").then(|| p.next()).flatten()
     })?;
     let first = kex.split(',').next()?.trim();
     if first.is_empty() {
@@ -455,19 +458,9 @@ pub fn classify_ssh_kex_output(ssh_g_output: &str) -> Option<PqcFinding> {
     }
     let low = first.to_ascii_lowercase();
     let (tech, id, ev, st) = if low.starts_with("mlkem") || low.starts_with("sntrup") {
-        (
-            "openssh",
-            "ssh-kex",
-            format!("effective SSH KexAlgorithms prefers {first}"),
-            PqcStatus::QuantumReady,
-        )
+        ("openssh", "ssh-kex", format!("effective SSH KexAlgorithms prefers {first}"), PqcStatus::QuantumReady)
     } else {
-        (
-            "pins",
-            "ssh-kex-pin",
-            format!("effective SSH KexAlgorithms starts with {first} (classical)"),
-            PqcStatus::UpgradeRecommended,
-        )
+        ("pins", "ssh-kex-pin", format!("effective SSH KexAlgorithms starts with {first} (classical)"), PqcStatus::UpgradeRecommended)
     };
     Some(make_finding(tech, id, "machine", &ev, st))
 }
@@ -475,10 +468,6 @@ pub fn classify_ssh_kex_output(ssh_g_output: &str) -> Option<PqcFinding> {
 pub fn classify_openssl_version(path_label: &str, ver_line: &str) -> PqcFinding {
     let low = ver_line.to_ascii_lowercase();
     let ev = format!("{path_label}: {}", ver_line.trim());
-    let id: String = path_label
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
     let st = if low.contains("libressl") || openssl_ge_35(&low) == Some(false) {
         PqcStatus::UpgradeRecommended
     } else if openssl_ge_35(&low) == Some(true) {
@@ -486,7 +475,7 @@ pub fn classify_openssl_version(path_label: &str, ver_line: &str) -> PqcFinding 
     } else {
         PqcStatus::ManualCheck
     };
-    make_finding("openssl", &id, "machine", &ev, st)
+    make_finding("openssl", &sanitize_id(path_label), "machine", &ev, st)
 }
 
 pub fn classify_tool_version(tech: &str, raw_line: &str) -> Option<PqcFinding> {
@@ -496,69 +485,39 @@ pub fn classify_tool_version(tech: &str, raw_line: &str) -> Option<PqcFinding> {
     }
     let low = trimmed.to_ascii_lowercase();
     let ver = parse_ver(trimmed);
-    let rule = catalog()
-        .tool_version_rules
-        .iter()
-        .find(|r| r.technology == tech);
+    let rule = catalog().tool_version_rules.iter().find(|r| r.technology == tech);
+    let rule_note = |st: PqcStatus| -> Option<&str> {
+        rule.and_then(|r| match st {
+            PqcStatus::QuantumReady => r.ready_summary.as_deref(),
+            PqcStatus::UpgradeRecommended => r.upgrade_summary.as_deref(),
+            PqcStatus::ManualCheck => None,
+        })
+    };
     let (st, note) = match tech {
         "nodejs" => {
             let ok = matches!(ver, Some((a, b, _)) if a > 24 || (a == 24 && b >= 5) || (a == 22 && b >= 20))
                 || openssl_ge_35(&low) == Some(true);
-            let s = if ok {
+            let st = if ok { PqcStatus::QuantumReady } else { PqcStatus::UpgradeRecommended };
+            (st, rule_note(st))
+        }
+        "python" | "curl-git-https" => {
+            let bad = low.contains("libressl")
+                || (tech == "curl-git-https" && low.contains("securetransport"))
+                || openssl_ge_35(&low) == Some(false);
+            let ok = openssl_ge_35(&low) == Some(true) || (tech == "curl-git-https" && low.contains("boringssl"));
+            let st = if bad {
+                PqcStatus::UpgradeRecommended
+            } else if ok {
                 PqcStatus::QuantumReady
             } else {
-                PqcStatus::UpgradeRecommended
+                PqcStatus::ManualCheck
             };
-            let n = rule.and_then(|r| {
-                if ok {
-                    r.ready_summary.as_deref()
-                } else {
-                    r.upgrade_summary.as_deref()
-                }
-            });
-            (s, n)
-        }
-        "python" => {
-            if low.contains("libressl") || openssl_ge_35(&low) == Some(false) {
-                (
-                    PqcStatus::UpgradeRecommended,
-                    rule.and_then(|r| r.upgrade_summary.as_deref()),
-                )
-            } else if openssl_ge_35(&low) == Some(true) {
-                (
-                    PqcStatus::QuantumReady,
-                    rule.and_then(|r| r.ready_summary.as_deref()),
-                )
-            } else {
-                (PqcStatus::ManualCheck, None)
-            }
-        }
-        "curl-git-https" => {
-            if low.contains("libressl")
-                || low.contains("securetransport")
-                || openssl_ge_35(&low) == Some(false)
-            {
-                (
-                    PqcStatus::UpgradeRecommended,
-                    rule.and_then(|r| r.upgrade_summary.as_deref()),
-                )
-            } else if openssl_ge_35(&low) == Some(true) || low.contains("boringssl") {
-                (
-                    PqcStatus::QuantumReady,
-                    rule.and_then(|r| r.ready_summary.as_deref()),
-                )
-            } else {
-                (PqcStatus::ManualCheck, None)
-            }
+            (st, rule_note(st))
         }
         _ => match rule {
             Some(r) => match (r.min_pq_version, ver) {
                 (Some(min_v), Some(v)) if v >= min_v => (
-                    if r.min_version_manual_only {
-                        PqcStatus::ManualCheck
-                    } else {
-                        PqcStatus::QuantumReady
-                    },
+                    if r.min_version_manual_only { PqcStatus::ManualCheck } else { PqcStatus::QuantumReady },
                     r.ready_summary.as_deref(),
                 ),
                 (Some(_), Some(_)) => (PqcStatus::UpgradeRecommended, r.upgrade_summary.as_deref()),
@@ -618,32 +577,19 @@ fn candidate_openssl_bins() -> Vec<PathBuf> {
 }
 
 fn finalize_report(
-    mode: PqcAuditMode,
-    target_label: String,
-    mut findings: Vec<PqcFinding>,
-    not_in_use: Vec<String>,
-    notes: Vec<String>,
-    files_scanned: usize,
-    symlinks_skipped: usize,
+    mode: PqcAuditMode, target_label: String, mut findings: Vec<PqcFinding>,
+    not_in_use: Vec<String>, notes: Vec<String>, files_scanned: usize, symlinks_skipped: usize,
 ) -> PqcAuditReport {
-    let rank = |u: &str| match u {
-        "fix_now" => 0u8,
-        "prepare_soon" => 1,
-        _ => 2,
-    };
+    let rank = |u: &str| match u { "fix_now" => 0u8, "prepare_soon" => 1, _ => 2 };
     findings.sort_by(|a, b| {
-        a.status
-            .cmp(&b.status)
+        a.status.cmp(&b.status)
             .then_with(|| rank(&a.urgency).cmp(&rank(&b.urgency)))
             .then_with(|| a.technology.cmp(&b.technology))
             .then_with(|| a.id.cmp(&b.id))
     });
     findings.truncate(MAX_FINDINGS);
     let mut summary = PqcAuditSummary {
-        not_in_use_count: not_in_use.len(),
-        files_scanned,
-        symlinks_skipped,
-        ..Default::default()
+        not_in_use_count: not_in_use.len(), files_scanned, symlinks_skipped, ..Default::default()
     };
     for f in &findings {
         match f.status {
@@ -656,39 +602,26 @@ fn finalize_report(
     let platform = format!(
         "macOS {} ({})",
         run_cmd("sw_vers", &["-productVersion"], CMD_TIMEOUT)
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "unknown".to_owned()),
+            .map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".to_owned()),
         std::env::consts::ARCH
     );
     #[cfg(not(target_os = "macos"))]
     let platform = format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH);
     PqcAuditReport {
-        schema_version: PQC_AUDIT_SCHEMA_VERSION.to_owned(),
-        mode,
-        offline_only: true,
-        target_label,
-        scanned_at: Utc::now().to_rfc3339(),
-        platform,
-        summary,
-        findings,
-        not_in_use,
-        notes,
+        schema_version: PQC_AUDIT_SCHEMA_VERSION.to_owned(), mode, offline_only: true, target_label,
+        scanned_at: Utc::now().to_rfc3339(), platform, summary, findings, not_in_use, notes,
     }
 }
 
 /// Strictly offline, read-only PQC audit of this machine (0 bytes sent).
 pub fn scan_machine() -> PqcAuditReport {
-    let mut findings = Vec::new();
-    let mut not_in_use = Vec::new();
+    let (mut findings, mut not_in_use) = (Vec::new(), Vec::new());
     let notes = vec![
         "Offline local audit — 0 bytes sent and no files or keys modified.".to_owned(),
         "Live website checks stay opt-in and off in Local-only and Offline Session.".to_owned(),
     ];
     for r in &catalog().tool_version_rules {
-        if r.technology == "os-defaults" && !cfg!(target_os = "macos") {
-            continue;
-        }
+        if r.technology == "os-defaults" && !cfg!(target_os = "macos") { continue; }
         let args: Vec<&str> = r.args.iter().map(String::as_str).collect();
         if let Some(out) = run_cmd(&r.bin, &args, CMD_TIMEOUT) {
             let line = first_ver_line(&out);
@@ -701,8 +634,10 @@ pub fn scan_machine() -> PqcAuditReport {
                 findings.extend(classify_tool_version(&r.technology, &ev));
             }
             if r.technology == "openssh" {
-                let ssh_g = run_cmd("ssh", &["-G", "pqc-audit.invalid"], CMD_TIMEOUT);
-                findings.extend(ssh_g.and_then(|s| classify_ssh_kex_output(&s)));
+                findings.extend(
+                    run_cmd("ssh", &["-G", "pqc-audit.invalid"], CMD_TIMEOUT)
+                        .and_then(|s| classify_ssh_kex_output(&s)),
+                );
             }
         } else {
             not_in_use.push(format!("{} ({} not found)", r.technology, r.bin));
@@ -710,51 +645,31 @@ pub fn scan_machine() -> PqcAuditReport {
     }
     let extra_cfgs: Vec<(PathBuf, &str)> = if cfg!(target_os = "macos") {
         vec![
-            (
-                PathBuf::from("/private/etc/ssh/ssh_config"),
-                "/etc/ssh/ssh_config",
-            ),
-            (
-                PathBuf::from("/private/etc/ssh/crypto/apple.conf"),
-                "/etc/ssh/crypto/apple.conf",
-            ),
+            (PathBuf::from("/private/etc/ssh/ssh_config"), "/etc/ssh/ssh_config"),
+            (PathBuf::from("/private/etc/ssh/crypto/apple.conf"), "/etc/ssh/crypto/apple.conf"),
         ]
     } else if cfg!(unix) {
         vec![(PathBuf::from("/etc/ssh/ssh_config"), "/etc/ssh/ssh_config")]
     } else {
         Vec::new()
     };
-    let ssh_cfgs: Vec<(PathBuf, &str)> = crate::storage::user_home_dir()
+    let ssh_cfgs = crate::storage::user_home_dir()
         .map(|h| (h.join(".ssh").join("config"), "~/.ssh/config"))
         .into_iter()
-        .chain(extra_cfgs)
-        .collect();
+        .chain(extra_cfgs);
     for (p, label) in ssh_cfgs {
         if let BoundedRead::Bytes(bytes) = read_regular_bounded(&p, 64 * 1024) {
             let lns: Vec<String> = String::from_utf8_lossy(&bytes)
-                .lines()
-                .enumerate()
+                .lines().enumerate()
                 .filter_map(|(i, l)| {
                     let t = l.trim_start();
-                    let head = t.split_whitespace().next()?;
-                    (!t.starts_with('#') && head.eq_ignore_ascii_case("kexalgorithms"))
+                    (!t.starts_with('#') && t.split_whitespace().next()?.eq_ignore_ascii_case("kexalgorithms"))
                         .then(|| (i + 1).to_string())
                 })
-                .take(3)
-                .collect();
+                .take(3).collect();
             if !lns.is_empty() {
-                let id: String = label
-                    .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                    .collect();
                 let ev = format!("KexAlgorithms in {label} line {}", lns.join(","));
-                findings.push(make_finding(
-                    "pins",
-                    &format!("ssh-{id}"),
-                    "machine",
-                    &ev,
-                    PqcStatus::ManualCheck,
-                ));
+                findings.push(make_finding("pins", &format!("ssh-{}", sanitize_id(label)), "machine", &ev, PqcStatus::ManualCheck));
             }
         }
     }
@@ -766,73 +681,39 @@ pub fn scan_machine() -> PqcAuditReport {
             let label = bin.to_string_lossy().into_owned();
             if let Some(out) = run_cmd(&label, &["version"], CMD_TIMEOUT) {
                 let line = first_ver_line(&out);
-                if !line.is_empty() {
-                    findings.push(classify_openssl_version(&label, &line));
-                }
+                if !line.is_empty() { findings.push(classify_openssl_version(&label, &line)); }
             }
         }
     }
-    if let Some(dir) = catalog()
-        .wireguard_dirs
-        .iter()
-        .find(|d| fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_dir()))
-    {
+    if let Some(dir) = catalog().wireguard_dirs.iter().find(|d| fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_dir())) {
         let ev = format!("WireGuard dir at {dir} (files never read)");
-        findings.push(make_finding(
-            "wireguard",
-            "wg-dir",
-            "machine",
-            &ev,
-            PqcStatus::ManualCheck,
-        ));
+        findings.push(make_finding("wireguard", "wg-dir", "machine", &ev, PqcStatus::ManualCheck));
     }
     #[cfg(target_os = "macos")]
     if !findings.iter().any(|f| f.technology == "tailscale") {
         let app_bin = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
-        if Path::new(app_bin).is_file() {
-            if let Some(out) = run_cmd(app_bin, &["version"], CMD_TIMEOUT) {
-                let ev = format!("Tailscale.app {}", first_ver_line(&out));
-                findings.extend(classify_tool_version("tailscale", &ev));
-            }
+        if Path::new(app_bin).is_file() && let Some(out) = run_cmd(app_bin, &["version"], CMD_TIMEOUT) {
+            findings.extend(classify_tool_version("tailscale", &format!("Tailscale.app {}", first_ver_line(&out))));
         }
     }
     finalize_report(
         PqcAuditMode::OfflineMachine,
         if cfg!(target_os = "macos") { "This Mac" } else { "This Device" }.to_owned(),
-        findings,
-        not_in_use,
-        notes,
-        0,
-        0,
+        findings, not_in_use, notes, 0, 0,
     )
 }
 
 fn inspect_cargo_toml(rel: &str, text: &str, out: &mut Vec<PqcFinding>) {
     let low = text.to_ascii_lowercase();
-    if !low.contains("rustls") {
-        return;
-    }
+    if !low.contains("rustls") { return; }
     let src = format!("repo:{rel}");
     let aws = low.contains("aws-lc-rs") || low.contains("aws_lc_rs");
     let ring = low.contains("\"ring\"") || low.contains("ring =");
     if aws && !ring {
-        let ev = format!("{rel}: rustls with aws-lc-rs");
-        out.push(make_finding(
-            "rust",
-            &format!("cargo-pq:{rel}"),
-            &src,
-            &ev,
-            PqcStatus::QuantumReady,
-        ));
+        out.push(make_finding("rust", &format!("cargo-pq:{rel}"), &src, &format!("{rel}: rustls with aws-lc-rs"), PqcStatus::QuantumReady));
     } else if ring {
         let ev = format!("{rel}: rustls with classical ring");
-        out.push(make_finding(
-            "rust",
-            &format!("cargo-ring:{rel}"),
-            &src,
-            &ev,
-            PqcStatus::UpgradeRecommended,
-        ));
+        out.push(make_finding("rust", &format!("cargo-ring:{rel}"), &src, &ev, PqcStatus::UpgradeRecommended));
     }
 }
 
@@ -841,158 +722,82 @@ pub fn scan_repo(root: &Path) -> Result<PqcAuditReport, PqcAuditError> {
     reject_symlink_path(root).map_err(|e| PqcAuditError::UnsafePath(e.to_string()))?;
     let meta = fs::symlink_metadata(root).map_err(|e| PqcAuditError::UnsafePath(e.to_string()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(PqcAuditError::UnsafePath(
-            "Path must be a real directory (symlinks refused).".to_owned(),
-        ));
+        return Err(PqcAuditError::UnsafePath("Path must be a real directory (symlinks refused).".to_owned()));
     }
-    let cat = catalog();
-    let pats = compiled_patterns();
+    let (cat, pats) = (catalog(), compiled_patterns());
     let mut findings = Vec::new();
-    let mut notes = vec![
-        "Offline folder scan — 0 bytes sent, symlinks refused, file contents never printed."
-            .to_owned(),
-    ];
+    let mut notes = vec!["Offline folder scan — 0 bytes sent, symlinks refused, file contents never printed.".to_owned()];
     let mut file_hits: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut pat_hits: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
     let (mut files_scanned, mut symlinks_skipped, mut truncated) = (0usize, 0usize, false);
     let mut stack = vec![(root.to_path_buf(), 0usize)];
-
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
         let mut sorted: Vec<_> = entries.filter_map(Result::ok).collect();
         sorted.sort_by_key(|e| e.file_name());
         for entry in sorted {
-            if files_scanned >= MAX_FILES_SCANNED {
-                truncated = true;
-                break;
-            }
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_symlink() {
-                symlinks_skipped += 1;
-                continue;
-            }
+            if files_scanned >= MAX_FILES_SCANNED { truncated = true; break; }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() { symlinks_skipped += 1; continue; }
             let name_os = entry.file_name();
-            let name = name_os.to_string_lossy();
-            let full = entry.path();
+            let (name, full) = (name_os.to_string_lossy(), entry.path());
             if ft.is_dir() {
                 if depth < MAX_SCAN_DEPTH && !cat.pruned_dirs.iter().any(|d| d == name.as_ref()) {
                     stack.push((full, depth + 1));
                 }
                 continue;
             }
-            if !ft.is_file() {
-                continue;
-            }
-            let rel = full
-                .strip_prefix(root)
-                .unwrap_or(&full)
-                .to_string_lossy()
-                .replace('\\', "/");
+            if !ft.is_file() { continue; }
+            let rel = full.strip_prefix(root).unwrap_or(&full).to_string_lossy().replace('\\', "/");
             for r in &cat.repo_file_rules {
                 if r.patterns.iter().any(|p| glob_match(p, &name)) {
                     let list = file_hits.entry(r.technology.clone()).or_default();
-                    if list.len() < 3 {
-                        list.push(rel.clone());
-                    }
+                    if list.len() < 3 { list.push(rel.clone()); }
                 }
             }
             let low = name.to_ascii_lowercase();
-            let ext_skip = Path::new(&low)
-                .extension()
-                .and_then(|e| e.to_str())
+            let ext_skip = Path::new(&low).extension().and_then(|e| e.to_str())
                 .is_some_and(|e| cat.skipped_exts.iter().any(|s| s == e));
-            if low.ends_with(".min.js") || low.ends_with(".min.css") || ext_skip {
-                continue;
-            }
+            if low.ends_with(".min.js") || low.ends_with(".min.css") || ext_skip { continue; }
             let bytes = match read_regular_bounded(&full, MAX_FILE_BYTES) {
                 BoundedRead::Bytes(b) => b,
-                BoundedRead::Symlink => {
-                    symlinks_skipped += 1;
-                    continue;
-                }
+                BoundedRead::Symlink => { symlinks_skipped += 1; continue; }
                 BoundedRead::Missing | BoundedRead::Unreadable => continue,
             };
             files_scanned += 1;
-            if bytes.iter().take(4096).any(|&b| b == 0) {
-                continue;
-            }
+            if bytes.iter().take(4096).any(|&b| b == 0) { continue; }
             let text = String::from_utf8_lossy(&bytes);
-            if name == "Cargo.toml" {
-                inspect_cargo_toml(&rel, &text, &mut findings);
-            }
+            if name == "Cargo.toml" { inspect_cargo_toml(&rel, &text, &mut findings); }
             for (idx, (rule, re)) in pats.iter().enumerate() {
-                if !rule.file_names.is_empty()
-                    && !rule.file_names.iter().any(|p| glob_match(p, &name))
-                {
+                if !rule.file_names.is_empty() && !rule.file_names.iter().any(|p| glob_match(p, &name)) {
                     continue;
                 }
                 let key = (rule.technology.clone(), idx);
-                if pat_hits.get(&key).is_none_or(|v| v.len() < 3) {
-                    if let Some((ln, _)) = text.lines().enumerate().find(|(_, l)| re.is_match(l)) {
-                        pat_hits
-                            .entry(key)
-                            .or_default()
-                            .push(format!("{rel}:{}", ln + 1));
-                    }
+                if pat_hits.get(&key).is_none_or(|v| v.len() < 3)
+                    && let Some((ln, _)) = text.lines().enumerate().find(|(_, l)| re.is_match(l))
+                {
+                    pat_hits.entry(key).or_default().push(format!("{rel}:{}", ln + 1));
                 }
             }
         }
-        if truncated {
-            break;
-        }
+        if truncated { break; }
     }
-
-    let label = root
-        .file_name()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("folder")
-        .to_owned();
+    let label = root.file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("folder").to_owned();
     let repo_src = format!("repo:{label}");
     for ((tech, idx), locs) in pat_hits {
         let r = &pats[idx].0;
         let ev = format!("{} at {}", r.label, locs.join(", "));
-        findings.push(make_finding(
-            &tech,
-            &format!("pat-{idx}"),
-            &repo_src,
-            &ev,
-            r.status,
-        ));
+        findings.push(make_finding(&tech, &format!("pat-{idx}"), &repo_src, &ev, r.status));
     }
     for (tech, files) in file_hits {
         if !findings.iter().any(|f| f.technology == tech) {
             let ev = format!("detected {}", files.join(", "));
-            findings.push(make_finding(
-                &tech,
-                "manifest",
-                &repo_src,
-                &ev,
-                PqcStatus::ManualCheck,
-            ));
+            findings.push(make_finding(&tech, "manifest", &repo_src, &ev, PqcStatus::ManualCheck));
         }
     }
-    if symlinks_skipped > 0 {
-        notes.push(format!(
-            "Skipped {symlinks_skipped} symlink(s) (O_NOFOLLOW enforced)."
-        ));
-    }
-    if truncated {
-        notes.push(format!("Stopped after scanning {MAX_FILES_SCANNED} files."));
-    }
-    Ok(finalize_report(
-        PqcAuditMode::OfflineRepo,
-        label,
-        findings,
-        Vec::new(),
-        notes,
-        files_scanned,
-        symlinks_skipped,
-    ))
+    if symlinks_skipped > 0 { notes.push(format!("Skipped {symlinks_skipped} symlink(s) (O_NOFOLLOW enforced).")); }
+    if truncated { notes.push(format!("Stopped after scanning {MAX_FILES_SCANNED} files.")); }
+    Ok(finalize_report(PqcAuditMode::OfflineRepo, label, findings, Vec::new(), notes, files_scanned, symlinks_skipped))
 }
 
 /// Check network policy, Tor routing and the public domain before a live TLS probe.
@@ -1028,7 +833,7 @@ pub fn evaluate_tls_probe_gate(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
         || host.parse::<IpAddr>().is_ok()
-        || is_private_or_loopback_host(&host)
+        || IntegrationHttp::is_private_or_local_host(&host)
         || labels
             .iter()
             .any(|l| l.is_empty() || l.len() > 63 || l.starts_with('-') || l.ends_with('-'))
@@ -1050,29 +855,58 @@ pub fn evaluate_tls_probe_gate(
     })
 }
 
-pub fn parse_tls_probe_outputs(
-    host: &str,
+struct TlsProbeBuild {
+    host: String,
     port: u16,
-    route_label: &str,
-    openssl_tool: &str,
-    control_out: &str,
-    pq_only_out: &str,
-    mixed_out: &str,
+    route_label: String,
+    status: PqcStatus,
+    tls_ver: Option<String>,
+    group: Option<String>,
+    hybrid_pq: Option<bool>,
+    evidence: String,
+    summary: String,
+    verify_command: String,
+    openssl_tool: String,
+}
+
+fn build_tls_probe_result(b: TlsProbeBuild) -> PqcTlsProbeResult {
+    let mut finding = make_finding(
+        "tls-endpoint",
+        &format!("tls-{}-{}", b.host, b.port),
+        &format!("tls:{}:{}", b.host, b.port),
+        &b.evidence,
+        b.status,
+    );
+    finding.summary = b.summary.clone();
+    finding.verify_command = b.verify_command.clone();
+    PqcTlsProbeResult {
+        host: b.host,
+        port: b.port,
+        status: b.status,
+        negotiated_tls_version: b.tls_ver,
+        negotiated_group: b.group,
+        hybrid_pq_supported: b.hybrid_pq,
+        route_label: b.route_label,
+        summary: b.summary,
+        verify_command: b.verify_command,
+        openssl_tool: Some(b.openssl_tool),
+        finding,
+    }
+}
+
+pub fn parse_tls_probe_outputs(
+    host: &str, port: u16, route_label: &str, openssl_tool: &str,
+    control_out: &str, pq_only_out: &str, mixed_out: &str,
 ) -> PqcTlsProbeResult {
     let verify = format!(
-        concat!(
-            "openssl s_client -connect {host}:{port} -servername {host} ",
-            "-tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 ",
-            "| grep -E 'New, |Negotiated TLS1.3 group|alert'"
-        ),
-        host = host,
-        port = port,
+        "openssl s_client -connect {host}:{port} -servername {host} \
+         -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 \
+         | grep -E 'New, |Negotiated TLS1.3 group|alert'"
     );
     let grp = |out: &str| {
         out.lines().find_map(|l| {
             let g = l.split_once("Negotiated TLS1.3 group:")?.1.trim();
-            (!g.is_empty() && g != "<NULL>" && !g.eq_ignore_ascii_case("none"))
-                .then(|| g.to_owned())
+            (!g.is_empty() && g != "<NULL>" && !g.eq_ignore_ascii_case("none")).then(|| g.to_owned())
         })
     };
     let tls_ver = control_out.lines().find_map(|l| {
@@ -1080,31 +914,22 @@ pub fn parse_tls_probe_outputs(
         (!v.is_empty() && v != "(NONE)").then(|| v.to_owned())
     });
     let (pq_g, mix_g) = (grp(pq_only_out), grp(mixed_out));
-    let rejected = pq_only_out
-        .to_ascii_lowercase()
-        .contains("handshake failure")
+    let rejected = pq_only_out.to_ascii_lowercase().contains("handshake failure")
         || pq_only_out.contains("group: <NULL>")
         || pq_only_out.contains("group NID: 0");
-    let is_pq = |g: &Option<String>| {
-        g.as_deref()
-            .is_some_and(|x| x.eq_ignore_ascii_case("X25519MLKEM768"))
-    };
-    let (status, hybrid_pq_supported, negotiated_group, summary) = if tls_ver.is_none() {
-        let msg = format!("Baseline TLS handshake failed for {host}:{port} ({route_label}).");
-        (PqcStatus::ManualCheck, None, None, msg)
+    let is_pq = |g: &Option<String>| g.as_deref().is_some_and(|x| x.eq_ignore_ascii_case("X25519MLKEM768"));
+    let (status, hybrid_pq, group, summary) = if tls_ver.is_none() {
+        (PqcStatus::ManualCheck, None, None, format!("Baseline TLS handshake failed for {host}:{port} ({route_label})."))
     } else if is_pq(&pq_g) && is_pq(&mix_g) {
-        let msg =
-            format!("{host}:{port} negotiated TLS 1.3 hybrid X25519MLKEM768 ({route_label}).");
         (
-            PqcStatus::QuantumReady,
-            Some(true),
-            Some("X25519MLKEM768".to_owned()),
-            msg,
+            PqcStatus::QuantumReady, Some(true), Some("X25519MLKEM768".to_owned()),
+            format!("{host}:{port} negotiated TLS 1.3 hybrid X25519MLKEM768 ({route_label})."),
         )
     } else if tls_ver.as_deref().is_some_and(|v| v.contains("1.2")) {
-        let msg =
-            format!("{host}:{port} negotiated TLS 1.2 only — hybrid ML-KEM requires TLS 1.3.");
-        (PqcStatus::UpgradeRecommended, Some(false), None, msg)
+        (
+            PqcStatus::UpgradeRecommended, Some(false), None,
+            format!("{host}:{port} negotiated TLS 1.2 only — hybrid ML-KEM requires TLS 1.3."),
+        )
     } else if rejected || mix_g.is_some() {
         let g = mix_g.or(pq_g);
         let msg = format!(
@@ -1113,36 +938,20 @@ pub fn parse_tls_probe_outputs(
         );
         (PqcStatus::UpgradeRecommended, Some(false), g, msg)
     } else {
-        let msg = format!("TLS probe to {host}:{port} was inconclusive; verify with OpenSSL 3.5+.");
-        (PqcStatus::ManualCheck, None, mix_g.or(pq_g), msg)
+        (
+            PqcStatus::ManualCheck, None, mix_g.or(pq_g),
+            format!("TLS probe to {host}:{port} was inconclusive; verify with OpenSSL 3.5+."),
+        )
     };
-    let ev = format!(
+    let evidence = format!(
         "{host}:{port} ({route_label}): {} / {}",
         tls_ver.as_deref().unwrap_or("no handshake"),
-        negotiated_group.as_deref().unwrap_or("no hybrid group")
+        group.as_deref().unwrap_or("no hybrid group")
     );
-    let mut finding = make_finding(
-        "tls-endpoint",
-        &format!("tls-{host}-{port}"),
-        &format!("tls:{host}:{port}"),
-        &ev,
-        status,
-    );
-    finding.summary = summary.clone();
-    finding.verify_command = verify.clone();
-    PqcTlsProbeResult {
-        host: host.to_owned(),
-        port,
-        status,
-        negotiated_tls_version: tls_ver,
-        negotiated_group,
-        hybrid_pq_supported,
-        route_label: route_label.to_owned(),
-        summary,
-        verify_command: verify,
-        openssl_tool: Some(openssl_tool.to_owned()),
-        finding,
-    }
+    build_tls_probe_result(TlsProbeBuild {
+        host: host.to_owned(), port, route_label: route_label.to_owned(), status, tls_ver, group,
+        hybrid_pq, evidence, summary, verify_command: verify, openssl_tool: openssl_tool.to_owned(),
+    })
 }
 
 fn socks5_handshake(s: &mut (impl Read + Write), host: &str, port: u16) -> io::Result<()> {
@@ -1151,10 +960,7 @@ fn socks5_handshake(s: &mut (impl Read + Write), host: &str, port: u16) -> io::R
     let mut g = [0u8; 2];
     s.read_exact(&mut g)?;
     if g != [0x05, 0x00] || hb.len() > 255 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "SOCKS5 rejected",
-        ));
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "SOCKS5 rejected"));
     }
     let mut req = Vec::with_capacity(7 + hb.len());
     req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, hb.len() as u8]);
@@ -1164,19 +970,12 @@ fn socks5_handshake(s: &mut (impl Read + Write), host: &str, port: u16) -> io::R
     let mut hdr = [0u8; 4];
     s.read_exact(&mut hdr)?;
     if hdr[0] != 0x05 || hdr[1] != 0x00 {
-        return Err(io::Error::new(
-            io::ErrorKind::ConnectionRefused,
-            format!("SOCKS5 {}", hdr[1]),
-        ));
+        return Err(io::Error::new(io::ErrorKind::ConnectionRefused, format!("SOCKS5 {}", hdr[1])));
     }
     let skip = match hdr[3] {
         0x01 => 6,
         0x04 => 18,
-        0x03 => {
-            let mut n = [0u8; 1];
-            s.read_exact(&mut n)?;
-            usize::from(n[0]) + 2
-        }
+        0x03 => { let mut n = [0u8; 1]; s.read_exact(&mut n)?; usize::from(n[0]) + 2 }
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "bad atyp")),
     };
     s.read_exact(&mut vec![0u8; skip])
@@ -1297,7 +1096,7 @@ pub fn probe_tls_endpoint(req: &PqcTlsProbeRequest) -> Result<PqcTlsProbeResult,
     if !target.use_tor {
         let resolved = (host.as_str(), port).to_socket_addrs().map_err(|e| PqcAuditError::Io(e.to_string()))?;
         addrs.extend(resolved);
-        if addrs.is_empty() || addrs.iter().any(|a| is_private_or_loopback_host(&a.ip().to_string())) {
+        if addrs.is_empty() || addrs.iter().any(|a| IntegrationHttp::is_private_or_local_host(&a.ip().to_string())) {
             return Err(PqcAuditError::InvalidTarget(
                 "Domain resolved to an empty, private, or loopback IP (blocked).".to_owned(),
             ));
@@ -1349,22 +1148,17 @@ pub fn probe_tls_endpoint(req: &PqcTlsProbeRequest) -> Result<PqcTlsProbeResult,
         None => PqcStatus::ManualCheck,
     };
     let verify_command = verify_cmd(host, port);
-    let id = format!("tls-{host}-{port}");
-    let source = format!("tls:{host}:{port}");
-    let mut finding = make_finding("tls-endpoint", &id, &source, &summary, status);
-    finding.summary = summary.clone();
-    finding.verify_command = verify_command.clone();
-    Ok(PqcTlsProbeResult {
+    Ok(build_tls_probe_result(TlsProbeBuild {
         host: target.host,
         port,
-        status,
-        negotiated_tls_version: version,
-        negotiated_group: group,
-        hybrid_pq_supported: supported,
         route_label: target.route_label,
+        status,
+        tls_ver: version,
+        group,
+        hybrid_pq: supported,
+        evidence: summary.clone(),
         summary,
         verify_command,
-        openssl_tool: Some("built-in rustls (aws-lc-rs)".to_owned()),
-        finding,
-    })
+        openssl_tool: "built-in rustls (aws-lc-rs)".to_owned(),
+    }))
 }
