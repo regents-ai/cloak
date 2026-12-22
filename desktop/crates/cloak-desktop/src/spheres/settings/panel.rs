@@ -1,10 +1,10 @@
 //! Settings has its own window in the desktop app. Embedded workspaces render the same page inline.
-use super::{SettingsGlobal, SettingsSphereSurface, SettingsTab};
-use crate::{
-    spheres::chat::saved_work::CloseWindow,
-    window_frame::{WindowFrameSpec, attach_window_frame_persistence, load_clamped_window_bounds},
-    workspace::WorkspaceWindow,
+use super::{SettingsGlobal, SettingsSphereSurface};
+use crate::spheres::chat::saved_work::CloseWindow;
+use crate::window_frame::{
+    WindowFrameSpec, attach_window_frame_persistence, load_clamped_window_bounds,
 };
+use crate::workspace::WorkspaceWindow;
 use cloak_platform::chrome::SettingsSubRoute;
 use gpui_kit::*;
 
@@ -35,13 +35,13 @@ struct SettingsWindow {
 }
 
 impl Render for SettingsWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(parent) = self
             .parent
             .upgrade()
             .filter(|p| !p.read(cx).session.read(cx).locked)
         else {
-            window.remove_window();
+            w.remove_window();
             return div();
         };
         div()
@@ -57,14 +57,10 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn select_settings_tab(&self, sub: SettingsSubRoute, cx: &mut Context<Self>) {
-        self.update_settings_ui(cx, |ui| ui.select_tab(SettingsTab::from_sub_route(sub)));
+        self.update_settings_ui(cx, |ui| ui.select_tab(sub));
     }
 
-    pub(crate) fn show_settings_window(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(crate) fn show_settings_window(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if matches!(self.settings_presentation, Presentation::Inline) {
             return false;
         }
@@ -74,7 +70,7 @@ impl WorkspaceWindow {
         match self.settings_presentation {
             Presentation::Opening => return true,
             Presentation::Open { panel, .. }
-                if panel.window_id() == window.window_handle().window_id()
+                if panel.window_id() == w.window_handle().window_id()
                     || cx
                         .update_window(panel, |_, w, _| w.activate_window())
                         .is_ok() =>
@@ -86,18 +82,12 @@ impl WorkspaceWindow {
         crate::runtime_packs::RuntimePacksGlobal::bind_window_lifecycle(
             &self.window_id,
             &self.session,
-            window,
+            w,
             cx,
         );
-        let (main, dir, parent) = (
-            window.window_handle(),
-            self.service.data_dir(),
-            cx.weak_entity(),
-        );
+        let (main, dir, parent) = (w.window_handle(), self.service.data_dir(), cx.weak_entity());
         let (display_id, bounds) = load_clamped_window_bounds(&dir, FRAME, cx);
-        self.update_settings_ui(cx, |s| {
-            s.d.login_item = cloak_platform::LoginItem::current()
-        });
+        self.update_settings_ui(cx, |s| s.login_item = cloak_platform::LoginItem::current());
         self.settings_presentation = Presentation::Opening;
         let opts = WindowOptions {
             display_id,
@@ -113,14 +103,14 @@ impl WorkspaceWindow {
         let task = gpui_kit::open_window(opts, cx, move |w, cx| {
             let panel = w.window_handle();
             let view = cx.new(|cx: &mut Context<SettingsWindow>| {
-                if let Some(workspace) = parent.upgrade() {
-                    cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+                if let Some(ws) = parent.upgrade() {
+                    cx.observe(&ws, |_, _, cx| cx.notify()).detach();
                 }
-                cx.observe_window_activation(w, |panel, window, cx| {
-                    if window.is_window_active() {
-                        let _ = panel.parent.update(cx, |ws, cx| {
-                            let login = cloak_platform::LoginItem::current();
-                            ws.update_settings_ui(cx, |s| s.d.login_item = login);
+                cx.observe_window_activation(w, |p, w, cx| {
+                    if w.is_window_active() {
+                        let _ = p.parent.update(cx, |ws, cx| {
+                            let l = cloak_platform::LoginItem::current();
+                            ws.update_settings_ui(cx, |s| s.login_item = l);
                         });
                     }
                 })
@@ -133,18 +123,22 @@ impl WorkspaceWindow {
                 let owner = parent.clone();
                 cx.on_release(move |_, cx| {
                     let _ = owner.update(cx, |ws, cx| {
-                        let matches = matches!(
+                        let open = matches!(
                             ws.settings_presentation,
-                            Presentation::Open { panel: cur, .. } if cur.window_id() == panel.window_id()
+                            Presentation::Open { panel: c, .. }
+                                if c.window_id() == panel.window_id()
                         );
-                        if matches {
+                        if open {
                             ws.settings_presentation = Presentation::Closed;
                             SettingsGlobal::unmount_panel(&ws.window_id, cx);
                         }
                     });
                 })
                 .detach();
-                SettingsWindow { parent, _main_closed: main_closed }
+                SettingsWindow {
+                    parent,
+                    _main_closed: main_closed,
+                }
             });
             attach_window_frame_persistence(&view, dir, FRAME, w, cx);
             view
@@ -184,12 +178,12 @@ impl WorkspaceWindow {
 
     pub(crate) fn in_workspace(
         &mut self,
-        window: &mut Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
         action: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         if let Presentation::Open { main, panel } = self.settings_presentation
-            && panel.window_id() == window.window_handle().window_id()
+            && panel.window_id() == w.window_handle().window_id()
         {
             let owner = cx.weak_entity();
             cx.defer(move |cx| {
@@ -199,7 +193,7 @@ impl WorkspaceWindow {
                 });
             });
         } else {
-            action(self, window, cx);
+            action(self, w, cx);
         }
     }
 

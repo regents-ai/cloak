@@ -6,10 +6,7 @@ use cloak_core::app_platform::PendingProposalStatus;
 use cloak_core::permissions::PermissionGrant;
 use cloak_core::remote_mcp::RemoteMcpLeaseSummary;
 use cloak_desktop_service::AgentHomeOp;
-use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format};
-const WORST_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_NAME;
-const WORST_EMAIL: &str = cloak_ui_kit::BreakUiHarness::WORST_EMAIL;
-const WORST_HASH: &str = cloak_ui_kit::BreakUiHarness::WORST_HASH;
+use cloak_ui_kit::BreakUiMode;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -120,33 +117,26 @@ mod imp {
     use super::*;
     use chrono::Utc;
     use cloak_core::permissions::{ContextPermissionScope as S, PermissionDuration as D};
+    use cloak_ui_kit::{BreakUiHarness as H, Format};
 
-    fn slice<T>(mode: BreakUiMode, rows: &[T]) -> &[T] {
-        match mode {
-            BreakUiMode::Normal | BreakUiMode::Empty => &[],
-            BreakUiMode::One => &rows[..rows.len().min(1)],
-            BreakUiMode::WorstCase | BreakUiMode::Huge => rows,
-        }
-    }
-
-    fn count(mode: BreakUiMode, huge: usize) -> usize {
+    fn take_n(mode: BreakUiMode, len: usize, huge: usize) -> usize {
         match mode {
             BreakUiMode::Normal | BreakUiMode::Empty => 0,
-            BreakUiMode::One => 1,
-            BreakUiMode::WorstCase => 3,
+            BreakUiMode::One => len.min(1),
+            BreakUiMode::WorstCase => len,
             BreakUiMode::Huge => huge,
         }
     }
 
     pub fn preview_remote_leases(
         mode: BreakUiMode,
-        dismissed: &BTreeSet<String>,
+        skip: &BTreeSet<String>,
     ) -> Vec<RemoteMcpLeaseSummary> {
         const ROWS: &[&str] = &[
             "rmcp-preview-01|Preview Cloud Hermes Runner|cloak-rmcp-7f2a…|42|5|19|2",
             "rmcp-worst-01|enterprise-eu-automated-release-orchestrator-runner-01|cloak-rmcp-ffff9999…|5|14|9842|47",
         ];
-        Format::pipe_parse(slice(mode, ROWS), 7, |p| RemoteMcpLeaseSummary {
+        Format::pipe_parse(&ROWS[..take_n(mode, 2, 2)], 7, |p| RemoteMcpLeaseSummary {
             id: p[0].into(),
             label: p[1].into(),
             token_prefix: p[2].into(),
@@ -158,14 +148,11 @@ mod imp {
             secrets_redacted_count: p[6].parse().unwrap_or(0),
         })
         .into_iter()
-        .filter(|l| !dismissed.contains(&l.id))
+        .filter(|l| !skip.contains(&l.id))
         .collect()
     }
 
-    pub fn preview_perm_grants(
-        mode: BreakUiMode,
-        dismissed: &BTreeSet<String>,
-    ) -> Vec<PermissionGrant> {
+    pub fn preview_perm_grants(mode: BreakUiMode, skip: &BTreeSet<String>) -> Vec<PermissionGrant> {
         let now = Utc::now();
         let rows = [
             (
@@ -185,11 +172,11 @@ mod imp {
                 999_999_990_000,
             ),
         ];
-        slice(mode, &rows)
+        rows[..take_n(mode, 2, 2)]
             .iter()
             .filter_map(|&(raw, app, scope, duration, uses, cap)| {
                 let id = Uuid::from_u128(raw);
-                (!dismissed.contains(&id.to_string())).then(|| PermissionGrant {
+                (!skip.contains(&id.to_string())).then(|| PermissionGrant {
                     id,
                     app_id: id,
                     app_name: app.into(),
@@ -209,39 +196,35 @@ mod imp {
 
     pub fn build_unified_proposals(
         mode: BreakUiMode,
-        policy_epoch: u64,
-        offline: bool,
+        epoch: u64,
+        off: bool,
     ) -> Vec<UnifiedProposalRow> {
-        (0..count(mode, 1_020))
+        (0..take_n(mode, 3, 1_020))
             .map(|i| {
                 let (dom_id, dom_title) = ALL_MCP_DOMAINS[i % ALL_MCP_DOMAINS.len()];
-                let stale = offline || (mode == BreakUiMode::WorstCase && i == 1) || (i % 19 == 0);
+                let stale = off || (mode == BreakUiMode::WorstCase && i == 1) || (i % 19 == 0);
+                let title = if mode == BreakUiMode::WorstCase && i == 0 {
+                    format!("{} · Submit benchmark bundle", H::WORST_NAME)
+                } else {
+                    format!("{dom_title} proposal #{:04}", i + 1)
+                };
                 UnifiedProposalRow {
                     id: format!("prop-{}-{i:04}", mode.id()),
                     domain_id: dom_id.into(),
                     domain_title: dom_title.into(),
-                    title: if mode == BreakUiMode::WorstCase && i == 0 {
-                        format!("{WORST_NAME} · Submit benchmark bundle")
-                    } else {
-                        format!("{dom_title} proposal #{:04}", i + 1)
-                    },
+                    title,
                     exact_effect: format!(
-                        "Canonical JCS digest bound to epoch {policy_epoch} ({WORST_HASH})."
+                        "Canonical JCS digest bound to epoch {epoch} ({}).",
+                        H::WORST_HASH
                     ),
-                    proposed_by: Format::pick(
-                        i % 2 == 0,
-                        "Claude Code",
-                        BreakUiHarness::WORST_EMAIL,
-                    )
-                    .into(),
+                    proposed_by: Format::pick(i % 2 == 0, "Claude Code", H::WORST_EMAIL).into(),
                     status: if stale {
                         PendingProposalStatus::Stale
                     } else {
                         PendingProposalStatus::Pending
                     },
-                    stale_reason: stale.then(|| {
-                        format!("Policy epoch {policy_epoch} or offline requires re-check.")
-                    }),
+                    stale_reason: stale
+                        .then(|| format!("Policy epoch {epoch} or offline requires re-check.")),
                     cost_micro_usd: (i % 4 == 0).then_some(((i as u64 % 25) + 1) * 50_000),
                     wallet_proposal_id: None,
                 }
@@ -254,10 +237,10 @@ mod imp {
             "pack-juniper|Juniper Pottery|3|sha256:4a9c71e2b8f014c9d3a108f2e6b7c5412a8e910f|1|ReadProjects · WritePackHandoffs",
             "pack-gpui|Regents Cloak Desktop Rebuild|11|sha256:9c18d4e07f5a3b2c1d8e6f4a0921b3c7d5e8f1a2|7|ReadLibraryFiles · ReadProjects",
         ];
-        Format::pipe_parse(slice(mode, ROWS), 6, |p| ContextPackRow {
+        Format::pipe_parse(&ROWS[..take_n(mode, 2, 2)], 6, |p| ContextPackRow {
             id: p[0].into(),
             title: if mode == BreakUiMode::WorstCase && p[0] == "pack-juniper" {
-                format!("Juniper Pottery · {WORST_NAME}")
+                format!("Juniper Pottery · {}", H::WORST_NAME)
             } else {
                 p[1].into()
             },
@@ -292,14 +275,14 @@ mod imp {
                 "2h ago",
             ),
         ];
-        slice(mode, &all)
+        all[..take_n(mode, 3, 3)]
             .iter()
-            .map(|&(job_id, op_id, state, summary, updated)| JobRow {
-                job_id: job_id.into(),
-                op_id: op_id.into(),
+            .map(|&(id, op, state, sum, upd)| JobRow {
+                job_id: id.into(),
+                op_id: op.into(),
                 state,
-                summary: summary.into(),
-                updated_label: updated.into(),
+                summary: sum.into(),
+                updated_label: upd.into(),
                 stop_op: None,
                 proposal_id: None,
                 can_recover_handoff: false,
@@ -310,21 +293,22 @@ mod imp {
     pub fn build_extra_activity_rows(mode: BreakUiMode, base_seq: u64) -> Vec<LiveActivityRow> {
         const CATS: &[&str] = &["Firewall", "MCP", "Proposals", "Lifecycle"];
         const OUTS: &[&str] = &["Allowed", "Masked", "Blocked", "Logged"];
-        (0..count(mode, 1_080))
+        (0..take_n(mode, 3, 1_080))
             .map(|i| {
-                let (seq, cat) = (base_seq + i as u64 + 1, CATS[i % CATS.len()]);
+                let (seq, cat) = (base_seq + i as u64 + 1, CATS[i % 4]);
+                let source = if mode == BreakUiMode::WorstCase && i == 0 {
+                    format!("{} · {}", H::WORST_NAME, H::WORST_EMAIL)
+                } else {
+                    Format::pick(i % 2 == 0, "Claude Code", "Hermes").into()
+                };
                 LiveActivityRow {
                     request_id: None,
                     seq,
                     category: cat,
-                    source: if mode == BreakUiMode::WorstCase && i == 0 {
-                        format!("{WORST_NAME} · {WORST_EMAIL}")
-                    } else {
-                        Format::pick(i % 2 == 0, "Claude Code", "Hermes").into()
-                    },
+                    source,
                     title: format!("Virtualized event #{:04} · {cat}", i + 1),
                     detail: format!("127.0.0.1:8742 · policy seq {seq}"),
-                    outcome: OUTS[i % OUTS.len()],
+                    outcome: OUTS[i % 4],
                     timestamp_label: format!("{}m ago", i + 1),
                 }
             })

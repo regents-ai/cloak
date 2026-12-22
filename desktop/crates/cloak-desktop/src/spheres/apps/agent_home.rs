@@ -1,7 +1,6 @@
-//! Connected Apps -> Agent Home sub-tab: unified Proposals Inbox across all 19 MCP domains
-//! (`uniform_list`), live OS Owner Presence approve/decline & legacy pre-V3 re-rehearsal,
-//! `PolicyEpoch` & hard-blocked scopes, Project Context Packs, strictly side-effect-free
-//! read-only Job Journal inspection with explicit recovery, and verified Ed25519 receipts.
+//! Connected Apps -> Agent Home sub-tab: unified Proposals Inbox across all 19 MCP domains,
+//! live OS Owner Presence approve/decline & legacy pre-V3 re-rehearsal, `PolicyEpoch` &
+//! hard-blocked scopes, Project Context Packs, read-only Job Journal, and Ed25519 receipts.
 
 use super::break_ui::{
     ALL_MCP_DOMAINS, ContextPackRow, JobRow, UnifiedProposalRow, build_context_packs,
@@ -37,8 +36,8 @@ use cloak_platform::chrome::{
     WorkSubRoute,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, ConfirmSheet, FormPageBuilder, Format, NoticeTone, PageHeader, Row,
-    ThemeTokens, UiSurface, VirtualList, act_btn, end_truncate,
+    BreakUiMode, Btn, ConfirmSheet, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader,
+    Row, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, v_flex};
 use gpui_kit::*;
@@ -46,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 use wallet_clear_sign_core::InboxProposalRef;
 
-const WORK_SUB_ROUTES: &[(&str, WorkSubRoute)] = &[
+const WORK_ROUTES: &[(&str, WorkSubRoute)] = &[
     ("taskmarket", WorkSubRoute::Taskmarket),
     ("bio", WorkSubRoute::Bio),
     ("arkhai", WorkSubRoute::Arkhai),
@@ -60,226 +59,248 @@ const WORK_SUB_ROUTES: &[(&str, WorkSubRoute)] = &[
     ("visa", WorkSubRoute::Visa),
 ];
 
-fn cross_domain_destination(item: &PendingProposalItem) -> Option<CloakDestination> {
-    let (sphere, tab, dom) = (
-        item.sphere.as_str(),
-        item.tab_id.as_str(),
-        item.domain_id.as_str(),
+fn cross_domain_dest(it: &PendingProposalItem) -> Option<CloakDestination> {
+    let (sp, tab, dom) = (
+        it.sphere.as_str(),
+        it.tab_id.as_str(),
+        it.domain_id.as_str(),
     );
     let work = |sub| CloakDestination::Work {
         sub,
-        item_id: if sub == WorkSubRoute::Taskmarket && Uuid::parse_str(&item.id).is_ok() {
-            Some(item.id.clone())
+        item_id: if sub == WorkSubRoute::Taskmarket && Uuid::parse_str(&it.id).is_ok() {
+            Some(it.id.clone())
         } else {
-            item.target_id.clone()
+            it.target_id.clone()
         },
     };
-    if let Some(&(_, sub)) = WORK_SUB_ROUTES
+    if let Some(&(_, sub)) = WORK_ROUTES
         .iter()
-        .find(|&&(k, _)| (sphere == "localWork" && tab == k) || dom == k)
+        .find(|&&(k, _)| (sp == "localWork" && tab == k) || dom == k)
     {
         return Some(work(sub));
     }
-    Some(match (sphere, tab, dom) {
+    let loc = |sub| CloakDestination::Local { sub };
+    let pf = |sub| CloakDestination::PrivateFunds { sub };
+    Some(match (sp, tab, dom) {
         (_, _, "science" | "molecule") => work(WorkSubRoute::Bio),
-        ("local", "notebooks", _) | (_, _, "notebooks") => CloakDestination::Local {
-            sub: LocalSubRoute::Notebooks,
-        },
-        ("local", "models", _) | (_, _, "local_ai") => CloakDestination::Local {
-            sub: LocalSubRoute::Models,
-        },
-        ("local", "swarm", _) | (_, _, "model_swarm") => CloakDestination::Local {
-            sub: LocalSubRoute::Swarm,
-        },
-        (_, _, "core_context") => CloakDestination::Local {
-            sub: LocalSubRoute::AiProfile,
-        },
-        ("privateFunds", "zama", _) | (_, _, "zama") => CloakDestination::PrivateFunds {
-            sub: PrivateFundsSubRoute::Zama,
-        },
+        ("local", "notebooks", _) | (_, _, "notebooks") => loc(LocalSubRoute::Notebooks),
+        ("local", "models", _) | (_, _, "local_ai") => loc(LocalSubRoute::Models),
+        ("local", "swarm", _) | (_, _, "model_swarm") => loc(LocalSubRoute::Swarm),
+        (_, _, "core_context") => loc(LocalSubRoute::AiProfile),
+        ("privateFunds", "zama", _) | (_, _, "zama") => pf(PrivateFundsSubRoute::Zama),
         ("privateFunds", "aztec", _) | (_, _, "aztec" | "aztec_zkmoney") => {
-            CloakDestination::PrivateFunds {
-                sub: PrivateFundsSubRoute::Aztec,
-            }
+            pf(PrivateFundsSubRoute::Aztec)
         }
-        ("privateFunds", "monerium", _) | (_, _, "monerium") => CloakDestination::PrivateFunds {
-            sub: PrivateFundsSubRoute::Monerium,
-        },
+        ("privateFunds", "monerium", _) | (_, _, "monerium") => pf(PrivateFundsSubRoute::Monerium),
         ("privateFunds", "privacyPools" | "privacy_pools_v2", _) | (_, _, "private_funds") => {
-            CloakDestination::PrivateFunds {
-                sub: PrivateFundsSubRoute::PrivacyPools,
-            }
+            pf(PrivateFundsSubRoute::PrivacyPools)
         }
         ("cloud", "blackthorn", _) | (_, _, "blackthorn") => CloakDestination::Cloud {
             sub: CloudSubRoute::Blackthorn,
         },
         ("regents", _, _) | (_, _, "regents" | "regents_work") => CloakDestination::Regents {
             sub: RegentsSubRoute::Today,
-            item_id: item.target_id.clone(),
+            item_id: it.target_id.clone(),
         },
         _ => return None,
     })
 }
 
-fn proposal_status(stale: bool) -> PendingProposalStatus {
-    if stale {
+fn proposal_entry(
+    (id, domain_id, domain_title): (String, &str, &str),
+    (title, exact_effect, proposed_by): (String, String, String),
+    stale_reason: Option<String>,
+    cost_micro_usd: Option<u64>,
+    wallet_proposal_id: Option<String>,
+    action: ProposalActionKind,
+) -> AgentHomeProposalEntry {
+    let status = if stale_reason.is_some() {
         PendingProposalStatus::Stale
     } else {
         PendingProposalStatus::Pending
-    }
+    };
+    let row = UnifiedProposalRow {
+        id,
+        domain_id: domain_id.into(),
+        domain_title: domain_title.into(),
+        title,
+        exact_effect,
+        proposed_by,
+        status,
+        stale_reason,
+        cost_micro_usd,
+        wallet_proposal_id,
+    };
+    AgentHomeProposalEntry { row, action }
 }
 
-fn epoch_drift_reason(epoch: u64, verb: &str) -> String {
-    format!("Security posture changed since Epoch #{epoch} — {verb} before approving.")
-}
-
-fn build_pack_proposal_entry(
-    prop: &Proposal,
-    live_epoch: u64,
-    live_posture_hash: Option<&str>,
-    posture_mismatched: bool,
+fn build_pack_entry(
+    p: &Proposal,
+    epoch: u64,
+    hash: Option<&str>,
+    mismatch: bool,
     now: DateTime<Utc>,
 ) -> AgentHomeProposalEntry {
-    let is_handoff = prop.op_id.eq_ignore_ascii_case("cloak_pack_save_handoff");
-    let pending = prop.status == ProposalStatus::Pending;
-    let missing_v3 =
-        pending && requires_approval_binding_v3(&prop.op_id) && prop.approval_binding_v3.is_none();
-    let epoch_drifted = pending
-        && (posture_mismatched
-            || (live_epoch > 0 && prop.policy_epoch != live_epoch)
-            || live_posture_hash.is_some_and(|h| !h.is_empty() && prop.posture_hash != h));
-    let stale_reason = if missing_v3 {
+    let is_ho = p.op_id.eq_ignore_ascii_case("cloak_pack_save_handoff");
+    let pend = p.status == ProposalStatus::Pending;
+    let no_v3 = pend && requires_approval_binding_v3(&p.op_id) && p.approval_binding_v3.is_none();
+    let drift = pend
+        && (mismatch
+            || (epoch > 0 && p.policy_epoch != epoch)
+            || hash.is_some_and(|h| !h.is_empty() && p.posture_hash != h));
+    let stale = if no_v3 {
         Some("Legacy draft lacks ApprovalBindingV3 — click Re-rehearse (V3) under the current posture before approving.".into())
-    } else if pending && now >= prop.expires_at {
+    } else if pend && now >= p.expires_at {
         Some("Proposal expired before approval — ask the agent to rehearse again.".into())
-    } else if prop.status == ProposalStatus::Stale || epoch_drifted {
-        Some(epoch_drift_reason(prop.policy_epoch, "re-stage"))
+    } else if p.status == ProposalStatus::Stale || drift {
+        Some(format!(
+            "Security posture changed since Epoch #{} — re-stage before approving.",
+            p.policy_epoch
+        ))
     } else {
         None
     };
-    let status = proposal_status(stale_reason.is_some());
-    AgentHomeProposalEntry {
-        row: UnifiedProposalRow {
-            id: prop.proposal_id.to_string(),
-            domain_id: "agent_home_packs".into(),
-            domain_title: "Agent Home".into(),
-            title: if prop.plain_english_summary.trim().is_empty() {
-                format!("Agent Home · {}", prop.op_id)
-            } else {
-                prop.plain_english_summary.clone()
-            },
-            exact_effect: prop.exact_effect.clone(),
-            proposed_by: if prop.destination_label.trim().is_empty() {
-                "Connected Agent".into()
-            } else {
-                prop.destination_label.clone()
-            },
-            status,
-            stale_reason,
-            cost_micro_usd: (prop.cost_ceiling_micro_usd > 0)
-                .then_some(prop.cost_ceiling_micro_usd),
-            wallet_proposal_id: None,
+    let title = if p.plain_english_summary.trim().is_empty() {
+        format!("Agent Home · {}", p.op_id)
+    } else {
+        p.plain_english_summary.clone()
+    };
+    let by = if p.destination_label.trim().is_empty() {
+        "Connected Agent".into()
+    } else {
+        p.destination_label.clone()
+    };
+    let action = ProposalActionKind::OwnerVerified {
+        proposal_id: p.proposal_id,
+        proposal_hash: p.proposal_hash.clone(),
+        policy_epoch: p.policy_epoch,
+        kind: VerifiedProposalKind::Handoff {
+            is_handoff: is_ho,
+            missing_v3_binding: is_ho && no_v3,
         },
-        action: ProposalActionKind::OwnerVerified {
-            proposal_id: prop.proposal_id,
-            proposal_hash: prop.proposal_hash.clone(),
-            policy_epoch: prop.policy_epoch,
-            kind: VerifiedProposalKind::Handoff {
-                is_handoff,
-                missing_v3_binding: is_handoff && missing_v3,
-            },
-            can_approve: is_handoff && status == PendingProposalStatus::Pending && !missing_v3,
-            can_deny: pending || prop.status == ProposalStatus::Stale,
-        },
-    }
+        can_approve: is_ho && stale.is_none() && !no_v3,
+        can_deny: pend || p.status == ProposalStatus::Stale,
+    };
+    proposal_entry(
+        (p.proposal_id.to_string(), "agent_home_packs", "Agent Home"),
+        (title, p.exact_effect.clone(), by),
+        stale,
+        (p.cost_ceiling_micro_usd > 0).then_some(p.cost_ceiling_micro_usd),
+        None,
+        action,
+    )
 }
 
-fn build_siwa_proposal_entry(
-    prop: &SiwaGrantProposal,
-    live_epoch: u64,
-    posture_mismatched: bool,
-) -> AgentHomeProposalEntry {
-    let stale_reason = if prop.policy_epoch == 0 {
+fn build_siwa_entry(p: &SiwaGrantProposal, epoch: u64, mismatch: bool) -> AgentHomeProposalEntry {
+    let stale = if p.policy_epoch == 0 {
         Some("Missing valid PolicyEpoch — run cloak siwa grant again.".into())
-    } else if posture_mismatched || (live_epoch > 0 && prop.policy_epoch != live_epoch) {
-        Some(epoch_drift_reason(prop.policy_epoch, "re-propose"))
+    } else if mismatch || (epoch > 0 && p.policy_epoch != epoch) {
+        Some(format!(
+            "Security posture changed since Epoch #{} — re-propose before approving.",
+            p.policy_epoch
+        ))
     } else {
         None
     };
-    let status = proposal_status(stale_reason.is_some());
-    let actions: Vec<_> = prop.allowed_actions.iter().map(|a| a.summary()).collect();
-    AgentHomeProposalEntry {
-        row: UnifiedProposalRow {
-            id: prop.proposal_id.to_string(),
-            domain_id: "agent_home_packs".into(),
-            domain_title: "SIWA Agents".into(),
-            title: format!("Grant access for {}", prop.agent_name),
-            exact_effect: format!(
-                "Allow {} (up to {} calls) after OS owner verification.",
-                actions.join(", "),
-                prop.max_calls
-            ),
-            proposed_by: "SIWA Agent".into(),
-            status,
-            stale_reason,
-            cost_micro_usd: None,
-            wallet_proposal_id: None,
+    let acts = p
+        .allowed_actions
+        .iter()
+        .map(|a| a.summary())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let effect = format!(
+        "Allow {acts} (up to {} calls) after OS owner verification.",
+        p.max_calls
+    );
+    let action = ProposalActionKind::OwnerVerified {
+        proposal_id: p.proposal_id,
+        proposal_hash: p.proposal_hash.clone(),
+        policy_epoch: p.policy_epoch,
+        kind: VerifiedProposalKind::SiwaGrant {
+            agent_name: p.agent_name.clone(),
         },
-        action: ProposalActionKind::OwnerVerified {
-            proposal_id: prop.proposal_id,
-            proposal_hash: prop.proposal_hash.clone(),
-            policy_epoch: prop.policy_epoch,
-            kind: VerifiedProposalKind::SiwaGrant {
-                agent_name: prop.agent_name.clone(),
-            },
-            can_approve: status == PendingProposalStatus::Pending,
-            can_deny: prop.status == SiwaGrantProposalStatus::Pending,
-        },
-    }
+        can_approve: stale.is_none(),
+        can_deny: p.status == SiwaGrantProposalStatus::Pending,
+    };
+    proposal_entry(
+        (p.proposal_id.to_string(), "agent_home_packs", "SIWA Agents"),
+        (
+            format!("Grant access for {}", p.agent_name),
+            effect,
+            "SIWA Agent".into(),
+        ),
+        stale,
+        None,
+        None,
+        action,
+    )
 }
 
-fn build_shielded_proposal_entry(
-    prop: &ShieldedReservation,
-    live_epoch: u64,
-    blocked_by_posture: bool,
+fn build_shielded_entry(
+    p: &ShieldedReservation,
+    epoch: u64,
+    blocked: bool,
 ) -> AgentHomeProposalEntry {
-    let stale_reason = blocked_by_posture.then(|| {
-        "Private Funds execution requires Anon only (Tor) or All modes with Offline Session off."
-            .into()
-    });
-    let status = proposal_status(stale_reason.is_some());
-    let summary = format!("{} ({})", prop.asset_symbol, prop.merchant_id);
-    AgentHomeProposalEntry {
-        row: UnifiedProposalRow {
-            id: prop.reservation_id.to_string(),
-            domain_id: "private_funds".into(),
-            domain_title: "Private Funds · Privacy Pools v2".into(),
-            title: format!("Private payment proposal: {summary}"),
-            exact_effect: format!(
-                "Reserve {} atomic {} for {} (plan {}…)",
-                prop.amount_atomic,
-                prop.asset_symbol,
-                prop.merchant_id,
-                prop.plan_sha256.chars().take(12).collect::<String>(),
-            ),
-            proposed_by: prop.caller_label.clone(),
-            status,
-            stale_reason,
-            cost_micro_usd: None,
-            wallet_proposal_id: None,
+    let stale = blocked.then(|| "Private Funds execution requires Anon only (Tor) or All modes with Offline Session off.".into());
+    let summary = format!("{} ({})", p.asset_symbol, p.merchant_id);
+    let sha: String = p.plan_sha256.chars().take(12).collect();
+    let effect = format!(
+        "Reserve {} atomic {} for {} (plan {sha}…)",
+        p.amount_atomic, p.asset_symbol, p.merchant_id
+    );
+    let action = ProposalActionKind::OwnerVerified {
+        proposal_id: p.reservation_id,
+        proposal_hash: p.plan_sha256.clone(),
+        policy_epoch: epoch,
+        kind: VerifiedProposalKind::ShieldedPrivatePay {
+            summary: summary.clone(),
         },
-        action: ProposalActionKind::OwnerVerified {
-            proposal_id: prop.reservation_id,
-            proposal_hash: prop.plan_sha256.clone(),
-            policy_epoch: live_epoch,
-            kind: VerifiedProposalKind::ShieldedPrivatePay { summary },
-            can_approve: status == PendingProposalStatus::Pending && live_epoch > 0,
-            can_deny: true,
-        },
-    }
+        can_approve: stale.is_none() && epoch > 0,
+        can_deny: true,
+    };
+    proposal_entry(
+        (
+            p.reservation_id.to_string(),
+            "private_funds",
+            "Private Funds · Privacy Pools v2",
+        ),
+        (
+            format!("Private payment proposal: {summary}"),
+            effect,
+            p.caller_label.clone(),
+        ),
+        stale,
+        None,
+        None,
+        action,
+    )
 }
 
-fn summarize_durable_job(job: &DurableJob) -> String {
+fn wallet_entry(it: &InboxProposalRef) -> AgentHomeProposalEntry {
+    let stale = (it.state != "awaiting_review").then(|| format!("Current state: {}", it.state));
+    let effect = format!(
+        "rev {} · {} · {} (detail loads strictly on open)",
+        it.revision, it.state, it.environment_badge
+    );
+    proposal_entry(
+        (
+            format!("wallet-{}", it.proposal_id),
+            "agent_home_packs",
+            "Wallet Review",
+        ),
+        (
+            format!("{} · {}", it.proposal_id, it.summary_label),
+            effect,
+            "Owner / Wallet Broker".into(),
+        ),
+        stale,
+        None,
+        Some(it.proposal_id.clone()),
+        ProposalActionKind::Wallet,
+    )
+}
+
+fn summarize_job(job: &DurableJob) -> String {
     if let Some(r) = job
         .stop_unconfirmed_reason
         .as_deref()
@@ -290,10 +311,8 @@ fn summarize_durable_job(job: &DurableJob) -> String {
     }
     let mut parts = Vec::new();
     if let Some(pid) = job.proposal_id {
-        parts.push(format!(
-            "Proposal {}",
-            pid.to_string().chars().take(8).collect::<String>()
-        ));
+        let s: String = pid.to_string().chars().take(8).collect();
+        parts.push(format!("Proposal {s}"));
     }
     if job.checkpoint_json.is_some() {
         parts.push("checkpoint saved".into());
@@ -320,128 +339,112 @@ fn summarize_durable_job(job: &DurableJob) -> String {
 }
 
 pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnapshot {
-    let Some(snapshot) = service.load_agent_home_disk_snapshot() else {
+    let Some(snap) = service.load_agent_home_disk_snapshot() else {
         return AgentHomeDiskSnapshot::default();
     };
-    let now = Utc::now();
-    let epoch = snapshot.epoch;
-    let persisted_policy_epoch = (epoch.policy_epoch > 0).then_some(epoch.policy_epoch);
-    let live_epoch = persisted_policy_epoch.unwrap_or(snapshot.live.policy_epoch);
-    let persisted_posture_hash =
-        (!epoch.last_posture_hash.is_empty()).then_some(epoch.last_posture_hash);
-    let posture_mismatched = epoch.last_dimensions.is_some_and(|d| {
-        d.security_profile != snapshot.live.effective_profile
-            || d.offline_session_enforced != snapshot.live.offline
-            || d.apps_paused != snapshot.live.apps_paused
+    let (now, epoch) = (Utc::now(), snap.epoch);
+    let persisted = (epoch.policy_epoch > 0).then_some(epoch.policy_epoch);
+    let live_ep = persisted.unwrap_or(snap.live.policy_epoch);
+    let hash = (!epoch.last_posture_hash.is_empty()).then_some(epoch.last_posture_hash);
+    let mismatch = epoch.last_dimensions.is_some_and(|d| {
+        d.security_profile != snap.live.effective_profile
+            || d.offline_session_enforced != snap.live.offline
+            || d.apps_paused != snap.live.apps_paused
     });
-    let (mut pack_proposals, mut approved_ids) = (BTreeMap::new(), BTreeSet::new());
-    for p in snapshot.context.proposals {
+    let (mut pack_props, mut approved) = (BTreeMap::new(), BTreeSet::new());
+    for p in snap.context.proposals {
         if p.status == ProposalStatus::Approved {
-            approved_ids.insert(p.proposal_id);
+            approved.insert(p.proposal_id);
         } else if matches!(p.status, ProposalStatus::Pending | ProposalStatus::Stale) {
-            pack_proposals.insert(p.proposal_id.to_string(), p);
+            pack_props.insert(p.proposal_id.to_string(), p);
         }
     }
-    let packs = snapshot
+    let packs = snap
         .context
         .packs
         .into_iter()
-        .map(|pack| ContextPackRow {
-            sha256: if pack.pack_sha256.trim().is_empty() {
-                pack.compute_digest()
+        .map(|pk| {
+            let sha256 = if pk.pack_sha256.trim().is_empty() {
+                pk.compute_digest()
                     .unwrap_or_else(|_| "sha256:uncomputed".into())
             } else {
-                pack.pack_sha256.clone()
-            },
-            scopes_summary: summarize_pack_scopes(&pack),
-            id: pack.project_id.to_string(),
-            title: pack.name,
-            version: pack.pack_version,
-            handoff_count: pack.handoff_artifacts.len(),
+                pk.pack_sha256.clone()
+            };
+            ContextPackRow {
+                sha256,
+                scopes_summary: summarize_pack_scopes(&pk),
+                id: pk.project_id.to_string(),
+                title: pk.name,
+                version: pk.pack_version,
+                handoff_count: pk.handoff_artifacts.len(),
+            }
         })
         .collect();
-
-    let mut seen_ids = BTreeSet::new();
-    let mut proposals: Vec<AgentHomeProposalEntry> = pack_proposals
+    let mut seen = BTreeSet::new();
+    let mut proposals: Vec<_> = pack_props
         .into_iter()
-        .map(|(id, prop)| {
-            seen_ids.insert(id);
-            build_pack_proposal_entry(
-                &prop,
-                live_epoch,
-                persisted_posture_hash.as_deref(),
-                posture_mismatched,
-                now,
-            )
+        .map(|(id, p)| {
+            seen.insert(id);
+            build_pack_entry(&p, live_ep, hash.as_deref(), mismatch, now)
         })
         .collect();
-    for prop in snapshot
+    for p in snap
         .grant_proposals
         .into_iter()
         .filter(|p| p.status == SiwaGrantProposalStatus::Pending)
     {
-        if seen_ids.insert(prop.proposal_id.to_string()) {
-            proposals.push(build_siwa_proposal_entry(
-                &prop,
-                live_epoch,
-                posture_mismatched,
-            ));
+        if seen.insert(p.proposal_id.to_string()) {
+            proposals.push(build_siwa_entry(&p, live_ep, mismatch));
         }
     }
-    let pp_blocked =
-        snapshot.live.offline || snapshot.live.effective_profile == SecurityProfile::LocalOnly;
-    for prop in snapshot.shielded_proposals {
-        if seen_ids.insert(prop.reservation_id.to_string()) {
-            proposals.push(build_shielded_proposal_entry(&prop, live_epoch, pp_blocked));
+    let pp_blk = snap.live.offline || snap.live.effective_profile == SecurityProfile::LocalOnly;
+    for p in snap.shielded_proposals {
+        if seen.insert(p.reservation_id.to_string()) {
+            proposals.push(build_shielded_entry(&p, live_ep, pp_blk));
         }
     }
-    for item in snapshot.proposals {
-        if !seen_ids.insert(item.id.clone()) {
+    for it in snap.proposals {
+        if !seen.insert(it.id.clone()) {
             continue;
         }
-        let action = match cross_domain_destination(&item) {
-            Some(dest) => ProposalActionKind::CrossDomainRoute {
+        let action = cross_domain_dest(&it).map_or(ProposalActionKind::ReadOnly, |dest| {
+            ProposalActionKind::CrossDomainRoute {
                 dest,
-                target_id: item.target_id.clone(),
+                target_id: it.target_id.clone(),
                 label: "Open",
-            },
-            None => ProposalActionKind::ReadOnly,
-        };
-        proposals.push(AgentHomeProposalEntry {
-            row: UnifiedProposalRow {
-                id: item.id,
-                domain_id: canonical_domain_filter_id(&item.domain_id),
-                domain_title: item.domain_title,
-                title: item.title,
-                exact_effect: item.exact_effect,
-                proposed_by: item.proposed_by,
-                status: item.status,
-                stale_reason: item.stale_reason,
-                cost_micro_usd: item.cost_micro_usd,
-                wallet_proposal_id: None,
-            },
-            action,
+            }
         });
+        let row = UnifiedProposalRow {
+            id: it.id,
+            domain_id: canonical_domain_filter_id(&it.domain_id),
+            domain_title: it.domain_title,
+            title: it.title,
+            exact_effect: it.exact_effect,
+            proposed_by: it.proposed_by,
+            status: it.status,
+            stale_reason: it.stale_reason,
+            cost_micro_usd: it.cost_micro_usd,
+            wallet_proposal_id: None,
+        };
+        proposals.push(AgentHomeProposalEntry { row, action });
     }
-
-    let current_sid = current_runtime_session_id();
-    let mut abandoned_job_count = 0usize;
-    let jobs = snapshot
+    let (sid, mut abandoned) = (current_runtime_session_id(), 0usize);
+    let jobs = snap
         .jobs
         .into_iter()
         .map(|job| {
-            if job.owner_session_id.as_deref() != Some(current_sid)
+            if job.owner_session_id.as_deref() != Some(sid)
                 && matches!(job.state, JobState::Running | JobState::StopRequested)
             {
-                abandoned_job_count += 1;
+                abandoned += 1;
             }
-            let short: String = job.job_id.to_string().chars().take(8).collect();
-            let job_id = job.job_id;
+            let jid = job.job_id;
+            let short: String = jid.to_string().chars().take(8).collect();
             let stop_op = match (job.op_id.as_str(), job.state) {
                 (AGENT_TURN_OP_ID, JobState::Running) => {
-                    agent_run(&job).map(|(_, run_generation)| AgentHomeOp::StopAgentTurn {
-                        job_id,
-                        run_generation,
+                    agent_run(&job).map(|(_, g)| AgentHomeOp::StopAgentTurn {
+                        job_id: jid,
+                        run_generation: g,
                     })
                 }
                 (AGENT_TURN_OP_ID, _) => None,
@@ -451,25 +454,25 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
                     | JobState::Queued
                     | JobState::Reconciling
                     | JobState::SuspendedOnSleep,
-                ) => Some(AgentHomeOp::RequestJobStop { job_id }),
+                ) => Some(AgentHomeOp::RequestJobStop { job_id: jid }),
                 (_, JobState::StopRequested | JobState::StopUnconfirmed) => {
-                    Some(AgentHomeOp::ConfirmJobStop { job_id })
+                    Some(AgentHomeOp::ConfirmJobStop { job_id: jid })
                 }
                 _ => None,
             };
-            let approved = job.proposal_id.is_some_and(|id| approved_ids.contains(&id));
+            let app = job.proposal_id.is_some_and(|id| approved.contains(&id));
             JobRow {
                 job_id: format!("job-{short}"),
                 summary: if job.state == JobState::Running && stop_op.is_none() {
                     "This run needs review in Chat.".into()
                 } else {
-                    summarize_durable_job(&job)
+                    summarize_job(&job)
                 },
                 updated_label: format_relative_age(job.updated_at, now),
                 can_recover_handoff: is_recoverable_handoff_job(
                     &job.op_id,
                     job.state,
-                    approved,
+                    app,
                     job.checkpoint_json.is_some(),
                 ),
                 stop_op,
@@ -479,28 +482,27 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
             }
         })
         .collect();
-
     AgentHomeDiskSnapshot {
-        persisted_policy_epoch,
-        policy_epoch_error: snapshot.policy_epoch_error,
+        persisted_policy_epoch: persisted,
+        policy_epoch_error: snap.policy_epoch_error,
         proposals,
         packs,
-        packs_error: snapshot.packs_error,
-        siwa_error: snapshot.siwa_error,
+        packs_error: snap.packs_error,
+        siwa_error: snap.siwa_error,
         jobs,
-        jobs_error: snapshot.jobs_error,
-        receipts: snapshot.receipts,
-        receipts_error: snapshot.receipts_error,
-        abandoned_job_count,
+        jobs_error: snap.jobs_error,
+        receipts: snap.receipts,
+        receipts_error: snap.receipts_error,
+        abandoned_job_count: abandoned,
     }
 }
 
-fn posture_for_service(stamp: AppsPostureStamp, apps_paused: bool) -> AgentHomePosture {
+fn service_posture(s: AppsPostureStamp, apps_paused: bool) -> AgentHomePosture {
     AgentHomePosture {
-        policy_epoch: stamp.policy_epoch,
-        service_generation: stamp.service_generation,
-        effective_profile: stamp.effective_profile,
-        offline: stamp.offline,
+        policy_epoch: s.policy_epoch,
+        service_generation: s.service_generation,
+        effective_profile: s.effective_profile,
+        offline: s.offline,
         apps_paused,
     }
 }
@@ -516,143 +518,101 @@ impl WorkspaceWindow {
         if st.slot(Slot::AhAction).busy {
             return;
         }
-        let my_seq = st.slot_mut(Slot::AhSnap).next();
-        let svc = self.service.clone();
+        let (seq, svc) = (st.slot_mut(Slot::AhSnap).next(), self.service.clone());
         spawn_bg_guarded(
             cx,
             move || agent_home_snapshot(&svc),
-            move |this, cx| {
-                this.apps_session_current(start_gen, cx)
-                    && this.apps_ui(cx).is_some_and(|st| {
-                        st.slot(Slot::AhSnap).seq == my_seq && !st.slot(Slot::AhAction).busy
+            move |t, cx| {
+                t.apps_session_current(start_gen, cx)
+                    && t.apps_ui(cx).is_some_and(|st| {
+                        st.slot(Slot::AhSnap).seq == seq && !st.slot(Slot::AhAction).busy
                     })
             },
-            move |this, snap, cx| this.update_apps_ui(cx, |st| st.agent_home = snap),
+            |t, snap, cx| t.update_apps_ui(cx, |st| st.agent_home = snap),
         );
     }
 
-    fn begin_agent_home_action(
+    fn begin_ah_action(
         &self,
         action: &str,
-        warn_auth_busy: bool,
+        warn_busy: bool,
         cx: &mut Context<Self>,
     ) -> Option<(AppSession, u64)> {
         let sess = self.session.read(cx).clone();
         if let Err(msg) = check_posture(&sess, PostureRequirement::UnlockedLocal, action) {
-            self.update_apps_ui(cx, |st| st.set_notice(NoticeTone::SecurityOrange, msg));
+            self.apps_note(NoticeTone::SecurityOrange, msg, cx);
             return None;
         }
         if sess.os_auth_in_progress {
-            if warn_auth_busy {
-                self.update_apps_ui(cx, |st| {
-                    st.set_notice(
-                        NoticeTone::SecurityOrange,
-                        "Owner authentication is already in progress.",
-                    );
-                });
+            if warn_busy {
+                self.apps_note(
+                    NoticeTone::SecurityOrange,
+                    "Owner authentication is already in progress.",
+                    cx,
+                );
             }
             return None;
         }
-        let in_break = self.is_any_break_ui_active(cx);
+        let brk = self.is_any_break_ui_active(cx);
         let st = self.apps_ui_mut(cx);
         st.clear_stale_agent_home_presence(
             self.presence_request_gen,
             self.pending_presence_task.is_some(),
         );
-        if in_break {
-            return None;
-        }
-        st.slot_mut(Slot::AhAction)
-            .try_start()
-            .map(|seq| (sess, seq))
+        (!brk)
+            .then(|| st.slot_mut(Slot::AhAction).try_start().map(|s| (sess, s)))
+            .flatten()
     }
 
-    fn start_verified_agent_home_op(&mut self, op: VerifiedAgentHomeOp, cx: &mut Context<Self>) {
-        let Some((sess, action_seq)) =
-            self.begin_agent_home_action("approving or recovering Agent Home actions", true, cx)
+    fn start_verified_ah_op(&mut self, op: VerifiedAgentHomeOp, cx: &mut Context<Self>) {
+        let Some((sess, seq)) =
+            self.begin_ah_action("approving or recovering Agent Home actions", true, cx)
         else {
             return;
         };
         let stamp = stamp_from_session(&sess);
-        let expected = posture_for_service(stamp, sess.apps_paused);
+        let expected = service_posture(stamp, sess.apps_paused);
         let prompt = match &op {
-            VerifiedAgentHomeOp::ApproveHandoff { title, .. } => {
-                format!(
-                    "Confirm it is you to approve handoff: {}",
-                    Format::end_truncate(title, 60)
-                )
-            }
+            VerifiedAgentHomeOp::ApproveHandoff { title, .. } => format!(
+                "Confirm it is you to approve handoff: {}",
+                Format::end_truncate(title, 60)
+            ),
             VerifiedAgentHomeOp::ApproveSiwaGrant { agent_name, .. } => {
                 format!("Confirm it is you to approve SIWA grant for {agent_name}")
             }
             VerifiedAgentHomeOp::RecoverHandoff { job_short, .. } => {
                 format!("Confirm it is you to recover handoff commit {job_short}")
             }
-            VerifiedAgentHomeOp::ApproveShieldedProposal { summary, .. } => {
-                format!(
-                    "Confirm it is you to approve private payment reservation: {}",
-                    end_truncate(summary, 60)
-                )
-            }
+            VerifiedAgentHomeOp::ApproveShieldedProposal { summary, .. } => format!(
+                "Confirm it is you to approve private payment reservation: {}",
+                Format::end_truncate(summary, 60)
+            ),
         };
-        let my_pgen = self.start_owner_presence_task(
-            prompt,
-            stamp.service_generation,
-            None,
-            move |this, auth_res, cx| {
-                this.refresh_all_stores(cx);
-                let live_sess = this.session.read(cx).clone();
-                let live_stamp = stamp_from_session(&live_sess);
-                let st = this.apps_ui_mut(cx);
-                if st.slot(Slot::AhAction).seq != action_seq {
-                    return;
-                }
-                st.agent_home_presence_gen = None;
-                let reject = |msg: String, cx: &mut Context<Self>| {
-                    this.update_apps_ui(cx, |st| {
-                        st.slot_mut(Slot::AhAction).busy = false;
-                        st.set_notice(NoticeTone::SecurityOrange, msg);
-                    });
-                };
-                if live_stamp.locked
-                    || posture_for_service(live_stamp, live_sess.apps_paused) != expected
-                {
-                    return reject(
-                        "Session or security posture changed during owner confirmation; action was not executed."
-                            .into(),
-                        cx,
-                    );
-                }
-                let presence = match auth_res {
-                    Ok(Ok(p))
-                        if p.is_verified()
-                            && p.auth_generation() == live_stamp.service_generation =>
-                    {
-                        p
-                    }
-                    Ok(Ok(p)) => {
-                        return reject(
-                            p.reason()
-                                .unwrap_or("Owner presence was not verified.")
-                                .to_owned(),
-                            cx,
-                        );
-                    }
-                    Ok(Err(err)) => return reject(err.to_string(), cx),
-                    Err(_) => return reject("Owner authentication did not complete.".into(), cx),
-                };
-                this.run_agent_home_op(
-                    live_stamp.service_generation,
-                    action_seq,
-                    NoticeTone::LiveGreen,
-                    move |svc| svc.execute_verified_agent_home_op(op, expected, &presence),
-                    cx,
-                );
-            },
-            cx,
-        );
+        let pgen = self.start_owner_presence_task(prompt, stamp.service_generation, None, move |t, res, cx| {
+            t.refresh_all_stores(cx);
+            let live_s = t.session.read(cx).clone();
+            let live = stamp_from_session(&live_s);
+            let st = t.apps_ui_mut(cx);
+            if st.slot(Slot::AhAction).seq != seq { return; }
+            st.agent_home_presence_gen = None;
+            let reject = |msg: String, cx: &mut Context<Self>| t.update_apps_ui(cx, |st| {
+                st.slot_mut(Slot::AhAction).busy = false;
+                st.set_notice(NoticeTone::SecurityOrange, msg);
+            });
+            if live.locked || service_posture(live, live_s.apps_paused) != expected {
+                return reject("Session or security posture changed during owner confirmation; action was not executed.".into(), cx);
+            }
+            let pres = match res {
+                Ok(Ok(p)) if p.is_verified() && p.auth_generation() == live.service_generation => p,
+                Ok(Ok(p)) => return reject(p.reason().unwrap_or("Owner presence was not verified.").to_owned(), cx),
+                Ok(Err(e)) => return reject(e.to_string(), cx),
+                Err(_) => return reject("Owner authentication did not complete.".into(), cx),
+            };
+            let work = move |s: &DesktopService| s.execute_verified_agent_home_op(op, expected, &pres);
+            t.run_ah_op(live.service_generation, seq, NoticeTone::LiveGreen, work, cx);
+        }, cx);
         self.update_apps_ui(cx, |st| {
-            st.agent_home_presence_gen = Some(my_pgen);
+            st.agent_home_presence_gen = Some(pgen);
             st.set_notice(
                 NoticeTone::InfoBlue,
                 "Confirm your identity to authorize this Agent Home action…",
@@ -660,62 +620,59 @@ impl WorkspaceWindow {
         });
     }
 
-    fn dispatch_simple_agent_home_op(&self, op: AgentHomeOp, cx: &mut Context<Self>) {
-        let Some((sess, action_seq)) =
-            self.begin_agent_home_action("modifying Agent Home items", false, cx)
+    fn dispatch_simple_ah_op(&self, op: AgentHomeOp, cx: &mut Context<Self>) {
+        let Some((sess, seq)) = self.begin_ah_action("modifying Agent Home items", false, cx)
         else {
             return;
         };
         cx.notify();
-        self.run_agent_home_op(
+        self.run_ah_op(
             sess.service_generation,
-            action_seq,
+            seq,
             NoticeTone::InfoBlue,
-            move |svc| svc.execute_agent_home_op(op),
+            move |s| s.execute_agent_home_op(op),
             cx,
         );
     }
 
-    fn run_agent_home_op(
+    fn run_ah_op(
         &self,
         start_gen: u64,
-        action_seq: u64,
-        success_tone: NoticeTone,
-        execute: impl FnOnce(&DesktopService) -> Result<String, String> + Send + 'static,
+        seq: u64,
+        ok_tone: NoticeTone,
+        exec: impl FnOnce(&DesktopService) -> Result<String, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         self.apps_ui_mut(cx).slot_mut(Slot::AhSnap).next();
         let svc = self.service.clone();
         spawn_bg_apply(
             cx,
-            move || execute(&svc),
-            move |this, res, cx| {
-                let current =
-                    this.apps_session_current(start_gen, cx) && !this.is_any_break_ui_active(cx);
+            move || exec(&svc),
+            move |t, res, cx| {
+                let cur = t.apps_session_current(start_gen, cx) && !t.is_any_break_ui_active(cx);
                 let mut applied = false;
-                this.update_apps_ui(cx, |st| {
-                    if !st.slot_mut(Slot::AhAction).finish(action_seq) || !current {
+                t.update_apps_ui(cx, |st| {
+                    if !st.slot_mut(Slot::AhAction).finish(seq) || !cur {
                         return;
                     }
                     applied = true;
                     match res {
                         Ok(msg) => {
                             st.draft_preview = None;
-                            st.set_notice(success_tone, msg);
+                            st.set_notice(ok_tone, msg);
                         }
                         Err(err) => st.set_notice(NoticeTone::SecurityOrange, err),
                     }
                 });
                 if applied {
-                    this.refresh_all_stores(cx);
-                    // Catch worker exits that arrived while this action owned the journal.
-                    this.trigger_agent_home_refresh(cx);
+                    t.refresh_all_stores(cx);
+                    t.trigger_agent_home_refresh(cx);
                 }
             },
         );
     }
 
-    fn trigger_inspect_staged_handoff(&self, proposal_id: Uuid, cx: &mut Context<Self>) {
+    fn trigger_inspect_handoff(&self, pid: Uuid, cx: &mut Context<Self>) {
         let sess = self.session.read(cx);
         if sess.locked {
             return;
@@ -725,23 +682,21 @@ impl WorkspaceWindow {
         if st.slot(Slot::AhAction).busy {
             return;
         }
-        let my_seq = st.slot_mut(Slot::AhInspect).next();
-        let svc = self.service.clone();
+        let (seq, svc) = (st.slot_mut(Slot::AhInspect).next(), self.service.clone());
         spawn_bg_guarded(
             cx,
-            move || svc.inspect_staged_handoff_readonly(proposal_id),
-            move |this, cx| {
-                this.apps_session_current(start_gen, cx)
-                    && !this.is_any_break_ui_active(cx)
-                    && this
-                        .apps_ui(cx)
-                        .is_some_and(|st| st.slot(Slot::AhInspect).seq == my_seq)
+            move || svc.inspect_staged_handoff_readonly(pid),
+            move |t, cx| {
+                t.apps_session_current(start_gen, cx)
+                    && !t.is_any_break_ui_active(cx)
+                    && t.apps_ui(cx)
+                        .is_some_and(|st| st.slot(Slot::AhInspect).seq == seq)
             },
-            move |this, res, cx| {
-                this.update_apps_ui(cx, |st| match res {
+            |t, res, cx| {
+                t.update_apps_ui(cx, |st| match res {
                     Ok(prev) => st.draft_preview = Some(prev),
                     Err(err) => st.set_notice(NoticeTone::SecurityOrange, err),
-                });
+                })
             },
         );
     }
@@ -750,317 +705,295 @@ impl WorkspaceWindow {
         &self,
         ui: &AppsUiState,
         stamp: AppsPostureStamp,
-        os_auth_in_progress: bool,
+        auth_busy: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sess = self.session.read(cx).clone();
-        let posture_hash =
-            compute_posture_hash(stamp.effective_profile, stamp.offline, sess.policy_epoch);
-        let (snap, break_mode) = (&ui.agent_home, self.break_ui_mode(cx));
-        let (mut proposals, packs, jobs, receipts) = match break_mode {
+        let hash = compute_posture_hash(stamp.effective_profile, stamp.offline, sess.policy_epoch);
+        let (snap, mode) = (&ui.agent_home, self.break_ui_mode(cx));
+        let (mut props, packs, jobs, receipts) = match mode {
             BreakUiMode::Normal => {
                 let mut seen = BTreeSet::new();
-                let props: Vec<_> = self
+                let ps: Vec<_> = self
                     .inbox
                     .read(cx)
                     .items
                     .iter()
-                    .map(wallet_proposal_entry)
+                    .map(wallet_entry)
                     .chain(snap.proposals.iter().cloned())
                     .filter(|e| seen.insert(e.row.id.clone()))
                     .collect();
                 (
-                    props,
+                    ps,
                     snap.packs.clone(),
                     snap.jobs.clone(),
                     snap.receipts.clone(),
                 )
             }
             BreakUiMode::Empty => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-            mode => (
-                build_unified_proposals(mode, sess.policy_epoch, stamp.offline)
+            m => (
+                build_unified_proposals(m, sess.policy_epoch, stamp.offline)
                     .into_iter()
                     .map(|row| AgentHomeProposalEntry {
                         row,
                         action: ProposalActionKind::ReadOnly,
                     })
                     .collect(),
-                build_context_packs(mode),
-                build_job_journal_rows(mode),
+                build_context_packs(m),
+                build_job_journal_rows(m),
                 Vec::new(),
             ),
         };
-        if let Some(domain) = ui.selected_domain_filter.as_deref() {
-            proposals.retain(|e| e.row.domain_id == domain);
+        if let Some(dom) = ui.selected_domain_filter.as_deref() {
+            props.retain(|e| e.row.domain_id == dom);
         }
-        let (filtered_len, locked) = (proposals.len(), sess.locked);
-        let can_mutate = !locked
-            && !os_auth_in_progress
-            && break_mode == BreakUiMode::Normal
-            && !ui.slot(Slot::AhAction).busy;
-        let normal = break_mode == BreakUiMode::Normal;
-        let group_title =
-            |title: &str, n, s: &str, p: &str| format!("{title} ({})", Format::plural(n, s, p));
-        let store_epoch_note = snap
+        let (len, locked, normal) = (props.len(), sess.locked, mode == BreakUiMode::Normal);
+        let can_mut = !locked && !auth_busy && normal && !ui.slot(Slot::AhAction).busy;
+        let grp = |t: &str, n, s: &str, p: &str| format!("{t} ({})", Format::plural(n, s, p));
+        let ep_note = snap
             .persisted_policy_epoch
             .filter(|&e| e != sess.policy_epoch)
             .map(|e| format!(" · Store Epoch {e}"))
             .unwrap_or_default();
-        let drawer_open = ui.approval_binding_drawer_open;
-        let policy = Row::custom(
-            format!(
-                "PolicyEpoch {}{store_epoch_note} · Gen {} · Accounting Rev {}",
-                sess.policy_epoch, sess.service_generation, sess.accounting_revision
-            ),
-            Some(
-                format!(
-                    "Posture digest: {} · Hard-blocked scopes: {} (never grantable)",
-                    Format::middle_truncate(&posture_hash, 34),
-                    CapabilityScope::HARD_BLOCKED.len()
-                )
-                .into(),
-            ),
-            UiSurface::row_wrap()
-                .gap_1()
-                .child(Btn::v_ghost(
-                    "agent-home-refresh-btn",
-                    "Refresh",
-                    |this, cx| this.trigger_agent_home_refresh(cx),
-                    cx,
-                ))
-                .child(Btn::v_ghost(
-                    "agent-home-toggle-v3-drawer",
-                    Format::pick(drawer_open, "Hide ApprovalBindingV3", "ApprovalBindingV3…"),
-                    |this, cx| {
-                        this.update_apps_ui(cx, |st| {
-                            st.approval_binding_drawer_open = !st.approval_binding_drawer_open
-                        })
-                    },
-                    cx,
-                )),
-            cx,
-        );
-        let now = Utc::now();
-        let domain_chips = UiSurface::bar()
+        let (drawer, now) = (ui.approval_binding_drawer_open, Utc::now());
+        let chips = UiSurface::bar()
             .id("agent-home-domain-filter-chips")
             .gap_1()
-            .children(ALL_MCP_DOMAINS.iter().map(|&(dom_id, dom_label)| {
+            .children(ALL_MCP_DOMAINS.iter().map(|&(id, lbl)| {
+                let on = ui.selected_domain_filter.as_deref() == Some(id);
                 Btn::v_toggle(
-                    format!("dom-chip-{dom_id}"),
-                    dom_label,
-                    ui.selected_domain_filter.as_deref() == Some(dom_id),
-                    move |this, cx| {
-                        this.update_apps_ui(cx, |st| {
+                    format!("dom-chip-{id}"),
+                    lbl,
+                    on,
+                    move |t, cx| {
+                        t.update_apps_ui(cx, |st| {
                             st.selected_domain_filter = (st.selected_domain_filter.as_deref()
-                                != Some(dom_id))
-                            .then(|| dom_id.to_owned());
+                                != Some(id))
+                            .then(|| id.to_owned())
                         });
                     },
                     cx,
                 )
             }));
-        let prop_list = VirtualList::or_empty(
-            filtered_len == 0,
-            Format::pick(
-                ui.selected_domain_filter.is_some(),
-                "No proposals in this domain",
-                "No pending proposals",
-            ),
-            "Staged agent proposals across all 19 MCP domains appear here for owner review.",
-            cx,
-            |cx| {
-                VirtualList::fixed(
-                    "agent-home-proposals-virtual-box",
-                    260.0,
-                    uniform_list(
-                        "agent-home-proposals-uniform-list",
-                        filtered_len,
-                        cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
-                            range
-                                .map(|ix| {
-                                    render_proposal_row(ix, &proposals[ix], locked, can_mutate, cx)
-                                })
-                                .collect()
-                        }),
-                    )
-                    .size_full(),
-                    cx,
-                )
+        let empty = EmptyState::new(
+            "agent-home-proposals-empty",
+            if ui.selected_domain_filter.is_some() {
+                "No proposals in this domain"
+            } else {
+                "No pending proposals"
             },
+            "Staged agent proposals across all 19 MCP domains appear here for owner review.",
         );
-        let prop_hdr = PageHeader::new(format!(
-            "Unified Proposals Inbox ({} across {} domains)",
-            Format::plural(filtered_len, "proposal", "proposals"),
-            ALL_MCP_DOMAINS.len()
-        ))
-        .compact()
-        .subtitle(
-            "Virtualized feed across all 19 MCP domains · wallet proposals route to Lock #2 review.",
-        )
-        .maybe_right(ui.selected_domain_filter.is_some().then(|| {
+        let prop_list = VirtualList::uniform_or_empty(
+            "agent-home-proposals-virtual",
+            cx.entity(),
+            (len, 58.0, 260.0),
+            None,
+            empty,
+            move |_, ix, _, cx| render_proposal_row(ix, &props[ix], locked, can_mut, cx),
+            cx,
+        );
+        let clear_btn = ui.selected_domain_filter.is_some().then(|| {
             Btn::v_ghost(
                 "agent-home-clear-domain-filter",
                 "All Domains",
-                |this, cx| this.update_apps_ui(cx, |st| st.selected_domain_filter = None),
+                |t, cx| t.update_apps_ui(cx, |st| st.selected_domain_filter = None),
                 cx,
             )
             .into_any_element()
-        }))
-        .render(cx);
-        let draft_card = ui
+        });
+        let p_title = format!(
+            "Unified Proposals Inbox ({} across {} domains)",
+            Format::plural(len, "proposal", "proposals"),
+            ALL_MCP_DOMAINS.len()
+        );
+        let prop_hdr = PageHeader::new(p_title).compact()
+            .subtitle("Virtualized feed across all 19 MCP domains · wallet proposals route to Lock #2 review.")
+            .maybe_right(clear_btn).render(cx);
+        let pack_rows: Vec<_> = packs
+            .iter()
+            .map(|p| {
+                let t = format!(
+                    "{} · {} · v{}",
+                    p.title,
+                    Format::middle_truncate(&p.id, 18),
+                    p.version
+                );
+                let s = format!(
+                    "{} · {}",
+                    Format::middle_truncate(&p.sha256, 36),
+                    p.scopes_summary
+                );
+                Row::kv_sub(
+                    t,
+                    s,
+                    Format::plural(p.handoff_count, "handoff", "handoffs"),
+                    cx,
+                )
+            })
+            .collect();
+        let rcpt_rows: Vec<_> = receipts
+            .iter()
+            .map(|e| {
+                let p = &e.receipt.payload;
+                let sig = if e.verified {
+                    "Verified"
+                } else {
+                    "Invalid signature"
+                };
+                let t = format!(
+                    "{} · {}",
+                    Format::middle_truncate(&p.receipt_id.to_string(), 16),
+                    p.op_id
+                );
+                Row::kv_sub(
+                    t,
+                    format!("PolicyEpoch {} · {sig}", p.policy_epoch),
+                    format_relative_age(p.recorded_at, now),
+                    cx,
+                )
+            })
+            .collect();
+        let job_rows = self.job_journal_rows(&jobs, can_mut, mode, cx);
+        let draft_el = ui
             .draft_preview
             .clone()
-            .map(|prev| render_draft_preview_card(prev, cx));
-        let job_rows = self.job_journal_rows(&jobs, can_mutate, break_mode, cx);
-        let mut page = FormPageBuilder::new("agent-home-tab-scroll")
+            .map(|p| render_draft_preview(p, cx));
+        let ep_title = format!(
+            "PolicyEpoch {}{ep_note} · Gen {} · Accounting Rev {}",
+            sess.policy_epoch, sess.service_generation, sess.accounting_revision
+        );
+        let ep_sub = format!(
+            "Posture digest: {} · Hard-blocked scopes: {} (never grantable)",
+            Format::middle_truncate(&hash, 34),
+            CapabilityScope::HARD_BLOCKED.len()
+        );
+        let ep_ctrl = UiSurface::row_wrap()
+            .gap_1()
+            .child(Btn::v_ghost(
+                "agent-home-refresh-btn",
+                "Refresh",
+                |t, cx| t.trigger_agent_home_refresh(cx),
+                cx,
+            ))
+            .child(Btn::v_ghost(
+                "agent-home-toggle-v3-drawer",
+                if drawer {
+                    "Hide ApprovalBindingV3"
+                } else {
+                    "ApprovalBindingV3…"
+                },
+                |t, cx| {
+                    t.update_apps_ui(cx, |st| {
+                        st.approval_binding_drawer_open = !st.approval_binding_drawer_open
+                    })
+                },
+                cx,
+            ));
+        let abandoned_msg = "Some jobs from a previous session could not be marked for recovery. Restart Cloak to try again.";
+        FormPageBuilder::new("agent-home-tab-scroll")
             .gap(12.)
             .bare_section("agent-home-policy-epoch-group", cx)
-            .row(policy);
-        if drawer_open {
-            page = page.row(
-                v_flex()
-                    .id("approval-binding-v3-drawer")
-                    .px_3()
-                    .py_2()
-                    .gap_1()
-                    .child(UiSurface::heading_xs(format!(
-                        "ApprovalBindingV3 (schema v{}) · Canonical RFC 8785 JCS Execution Revalidation",
-                        APPROVAL_BINDING_SCHEMA_VERSION
-                    )))
-                    .child(UiSurface::quiet(
-                        format!(
-                            "Required V3 operation IDs ({}): {}",
-                            V3_REQUIRED_OPERATION_IDS.len(),
-                            Format::end_truncate(&V3_REQUIRED_OPERATION_IDS.join(", "), 150)
-                        ),
-                        cx,
-                    ))
-                    .child(UiSurface::quiet(
-                        "Hard-blocked scopes: ReadFinancialInfo, ExternalPublication, \
-                         ModifySecurityPosture. Any epoch drift invalidates pending \
-                         approvals automatically.",
-                        cx,
-                    )),
-            );
-        }
-        for err in [&snap.policy_epoch_error, &snap.siwa_error] {
-            if let Some(n) = store_notice(err, normal, cx) {
-                page = page.standalone(n, cx);
-            }
-        }
-        page = page.standalone(prop_hdr, cx).standalone(domain_chips, cx);
-        if let Some(card) = draft_card {
-            page = page.standalone(card, cx);
-        }
-        page = page.standalone(prop_list, cx);
-        if let Some(n) = store_notice(&snap.packs_error, normal, cx) {
-            page = page.standalone(n, cx);
-        }
-        let pack_rows = packs.iter().map(|p| {
-            let (id, sha) = (
-                Format::middle_truncate(&p.id, 18),
-                Format::middle_truncate(&p.sha256, 36),
-            );
-            let count = Format::plural(p.handoff_count, "handoff", "handoffs");
-            Row::kv_sub(
-                format!("{} · {id} · v{}", p.title, p.version),
-                format!("{sha} · {}", p.scopes_summary),
-                count,
-                cx,
+            .sub(ep_title, ep_sub, ep_ctrl, cx)
+            .when(drawer, |b| b.row(render_v3_drawer(cx)))
+            .when_some(
+                store_notice(&snap.policy_epoch_error, normal, cx),
+                |b, n| b.standalone(n, cx),
             )
-        });
-        page = page
+            .when_some(store_notice(&snap.siwa_error, normal, cx), |b, n| {
+                b.standalone(n, cx)
+            })
+            .standalone(prop_hdr, cx)
+            .standalone(chips, cx)
+            .when_some(draft_el, |b, el| b.standalone(el, cx))
+            .standalone(prop_list, cx)
+            .when_some(store_notice(&snap.packs_error, normal, cx), |b, n| {
+                b.standalone(n, cx)
+            })
             .section_sub(
                 "agent-home-context-packs",
-                group_title("Project Context Packs", packs.len(), "pack", "packs"),
+                grp("Project Context Packs", packs.len(), "pack", "packs"),
                 "Scoped project packs with non-overwriting 0600 handoff artifacts.",
                 cx,
             )
             .empty_fallback("No Project Context Packs saved on disk yet.")
-            .rows(pack_rows);
-        if let Some(n) = store_notice(&snap.jobs_error, normal, cx) {
-            page = page.standalone(n, cx);
-        }
-        if normal && snap.abandoned_job_count > 0 {
-            let msg = "Some jobs from a previous session could not be marked for recovery. \
-                       Restart Cloak to try again.";
-            page = page.banner(NoticeTone::SecurityOrange, msg, None, cx);
-        }
-        page = page
+            .rows(pack_rows)
+            .when_some(store_notice(&snap.jobs_error, normal, cx), |b, n| {
+                b.standalone(n, cx)
+            })
+            .when(normal && snap.abandoned_job_count > 0, |b| {
+                b.banner(NoticeTone::SecurityOrange, abandoned_msg, None, cx)
+            })
             .section_sub(
                 "agent-home-job-journal",
-                group_title("Job Journal & Handoff Recovery", jobs.len(), "job", "jobs"),
+                grp("Job Journal & Handoff Recovery", jobs.len(), "job", "jobs"),
                 "Cloak checks for interrupted jobs at startup.",
                 cx,
             )
             .empty_fallback("Job journal is empty (read-only inspection).")
-            .rows(job_rows);
-        if let Some(n) = store_notice(&snap.receipts_error, normal, cx) {
-            page = page.standalone(n, cx);
-        }
-        let receipt_rows = receipts.iter().map(|e| {
-            let p = &e.receipt.payload;
-            let rid = Format::middle_truncate(&p.receipt_id.to_string(), 16);
-            let status = Format::pick(e.verified, "Verified", "Invalid signature");
-            Row::kv_sub(
-                format!("{rid} · {}", p.op_id),
-                format!("PolicyEpoch {} · {status}", p.policy_epoch),
-                format_relative_age(p.recorded_at, now),
+            .rows(job_rows)
+            .when_some(store_notice(&snap.receipts_error, normal, cx), |b, n| {
+                b.standalone(n, cx)
+            })
+            .section_sub(
+                "agent-home-receipts",
+                grp(
+                    "Verified Execution Receipts",
+                    receipts.len(),
+                    "receipt",
+                    "receipts",
+                ),
+                "Ed25519-signed execution receipts verified read-only from disk.",
                 cx,
             )
-        });
-        page.section_sub(
-            "agent-home-receipts",
-            group_title(
-                "Verified Execution Receipts",
-                receipts.len(),
-                "receipt",
-                "receipts",
-            ),
-            "Ed25519-signed execution receipts verified read-only from disk.",
-            cx,
-        )
-        .empty_fallback("No execution receipts recorded yet.")
-        .rows(receipt_rows)
-        .finish_scroll(cx)
+            .empty_fallback("No execution receipts recorded yet.")
+            .rows(rcpt_rows)
+            .finish_scroll(cx)
     }
 
     fn job_journal_rows(
         &self,
         jobs: &[JobRow],
-        can_mutate: bool,
+        can_mut: bool,
         mode: BreakUiMode,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         jobs.iter()
             .map(|job| {
-                let mut right = UiSurface::row_wrap().gap_1().child(UiSurface::quiet(
-                    format!("{} · {}", job_state_label(job.state), job.updated_label),
-                    cx,
-                ));
+                let status = format!("{} · {}", job_state_label(job.state), job.updated_label);
+                let mut right = UiSurface::row_wrap()
+                    .gap_1()
+                    .child(UiSurface::quiet(status, cx));
                 if mode == BreakUiMode::Normal {
                     if job.can_recover_handoff
                         && let Some(pid) = job.proposal_id
                     {
-                        right = right.child(verified_button(
+                        let op = VerifiedAgentHomeOp::RecoverHandoff {
+                            proposal_id: pid,
+                            job_short: job.job_id.clone(),
+                        };
+                        right = right.child(v_btn(
                             format!("ah-recover-{}", job.job_id),
                             "Recover",
-                            VerifiedAgentHomeOp::RecoverHandoff {
-                                proposal_id: pid,
-                                job_short: job.job_id.clone(),
-                            },
-                            can_mutate,
+                            op,
+                            can_mut,
                             cx,
                         ));
                     }
                     if let Some(op) = job.stop_op.clone() {
-                        let (id, label) = if matches!(op, AgentHomeOp::ConfirmJobStop { .. }) {
-                            (format!("ah-confirm-stop-{}", job.job_id), "Confirm Stop")
+                        let (pfx, lbl) = if matches!(op, AgentHomeOp::ConfirmJobStop { .. }) {
+                            ("ah-confirm-stop", "Confirm Stop")
                         } else {
-                            (format!("ah-stop-{}", job.job_id), "Stop")
+                            ("ah-stop", "Stop")
                         };
-                        right =
-                            right.child(simple_button(id, label, Btn::Ghost, op, can_mutate, cx));
+                        right = right.child(s_btn(
+                            format!("{pfx}-{}", job.job_id),
+                            lbl,
+                            Btn::Ghost,
+                            op,
+                            can_mut,
+                            cx,
+                        ));
                     }
                 }
                 Row::sub(
@@ -1074,50 +1007,49 @@ impl WorkspaceWindow {
     }
 }
 
-fn wallet_proposal_entry(item: &InboxProposalRef) -> AgentHomeProposalEntry {
-    let stale = item.state != "awaiting_review";
-    AgentHomeProposalEntry {
-        row: UnifiedProposalRow {
-            id: format!("wallet-{}", item.proposal_id),
-            domain_id: "agent_home_packs".into(),
-            domain_title: "Wallet Review".into(),
-            title: format!("{} · {}", item.proposal_id, item.summary_label),
-            exact_effect: format!(
-                "rev {} · {} · {} (detail loads strictly on open)",
-                item.revision, item.state, item.environment_badge
-            ),
-            proposed_by: "Owner / Wallet Broker".into(),
-            status: proposal_status(stale),
-            stale_reason: stale.then(|| format!("Current state: {}", item.state)),
-            cost_micro_usd: None,
-            wallet_proposal_id: Some(item.proposal_id.clone()),
-        },
-        action: ProposalActionKind::Wallet,
-    }
+fn render_v3_drawer(cx: &App) -> Stateful<Div> {
+    let head = format!(
+        "ApprovalBindingV3 (schema v{APPROVAL_BINDING_SCHEMA_VERSION}) · Canonical RFC 8785 JCS Execution Revalidation"
+    );
+    let ops = format!(
+        "Required V3 operation IDs ({}): {}",
+        V3_REQUIRED_OPERATION_IDS.len(),
+        Format::end_truncate(&V3_REQUIRED_OPERATION_IDS.join(", "), 150)
+    );
+    let hard = concat!(
+        "Hard-blocked scopes: ReadFinancialInfo, ExternalPublication, ModifySecurityPosture. ",
+        "Any epoch drift invalidates pending approvals automatically."
+    );
+    v_flex()
+        .id("approval-binding-v3-drawer")
+        .px_3()
+        .py_2()
+        .gap_1()
+        .child(UiSurface::heading_xs(head))
+        .child(UiSurface::quiet(ops, cx))
+        .child(UiSurface::quiet(hard, cx))
 }
 
-fn render_draft_preview_card(
+fn render_draft_preview(
     prev: StagedHandoffPreview,
     cx: &mut Context<WorkspaceWindow>,
 ) -> Stateful<Div> {
-    let binding_label = Format::pick(
-        prev.proposal.approval_binding_v3.is_some(),
-        "ApprovalBindingV3 attached",
-        "Legacy pre-V3 draft (re-rehearse before approving)",
+    let bind = if prev.proposal.approval_binding_v3.is_some() {
+        "ApprovalBindingV3 attached"
+    } else {
+        "Legacy pre-V3 draft (re-rehearse before approving)"
+    };
+    let sub = format!(
+        "By {} · sha256:{} · {bind}",
+        prev.proposer.label,
+        Format::middle_truncate(&prev.content_sha256, 20)
     );
     ConfirmSheet::modal(
         "agent-home-draft-preview",
         format!("Staged Handoff Preview: {}", prev.title),
-        Some(
-            format!(
-                "By {} · sha256:{} · {binding_label}",
-                prev.proposer.label,
-                Format::middle_truncate(&prev.content_sha256, 20)
-            )
-            .into(),
-        ),
+        Some(sub.into()),
         "ah-close-draft-preview",
-        cx.listener(|this, _, _, cx| this.update_apps_ui(cx, |st| st.draft_preview = None)),
+        cx.listener(|t, _, _, cx| t.update_apps_ui(cx, |st| st.draft_preview = None)),
         cx,
     )
     .bg(cx.theme().secondary)
@@ -1129,36 +1061,36 @@ fn render_draft_preview_card(
     )
 }
 
-fn verified_button(
+fn v_btn(
     id: String,
-    label: &'static str,
+    lbl: &'static str,
     op: VerifiedAgentHomeOp,
-    can_mutate: bool,
+    can: bool,
     cx: &mut Context<WorkspaceWindow>,
 ) -> Button {
     Btn::v_primary(
         id,
-        label,
-        !can_mutate,
-        move |this, cx| this.start_verified_agent_home_op(op.clone(), cx),
+        lbl,
+        !can,
+        move |t, cx| t.start_verified_ah_op(op.clone(), cx),
         cx,
     )
 }
 
-fn simple_button(
+fn s_btn(
     id: String,
-    label: &'static str,
-    kind: Btn,
+    lbl: &'static str,
+    k: Btn,
     op: AgentHomeOp,
-    can_mutate: bool,
+    can: bool,
     cx: &mut Context<WorkspaceWindow>,
 ) -> Button {
     Btn::view(
         id,
-        label,
-        kind,
-        !can_mutate,
-        move |this, cx| this.dispatch_simple_agent_home_op(op.clone(), cx),
+        lbl,
+        k,
+        !can,
+        move |t, cx| t.dispatch_simple_ah_op(op.clone(), cx),
         cx,
     )
 }
@@ -1167,47 +1099,46 @@ fn render_proposal_row(
     ix: usize,
     entry: &AgentHomeProposalEntry,
     locked: bool,
-    can_mutate: bool,
+    can_mut: bool,
     cx: &mut Context<WorkspaceWindow>,
 ) -> AnyElement {
-    let prop = &entry.row;
-    let cost = prop
+    let p = &entry.row;
+    let cost = p
         .cost_micro_usd
         .map(Format::usd_micros)
         .unwrap_or_else(|| "No spend".into());
-    let sub = prop.stale_reason.as_deref().unwrap_or(&prop.exact_effect);
-    let mut right = h_flex().gap_1().items_center().child(
-        UiSurface::quiet(
-            format!("{} · {cost}", proposal_status_label(prop.status)),
-            cx,
-        )
-        .font_features(ThemeTokens::tabular_nums()),
-    );
-
+    let sub = p.stale_reason.as_deref().unwrap_or(&p.exact_effect);
+    let st_lbl = format!("{} · {cost}", proposal_status_label(p.status));
+    let mut right = h_flex()
+        .gap_1()
+        .items_center()
+        .child(UiSurface::quiet(st_lbl, cx).font_features(ThemeTokens::tabular_nums()));
     match entry.action.clone() {
         ProposalActionKind::Wallet => {
-            if let Some(pid) = prop.wallet_proposal_id.clone() {
+            if let Some(pid) = p.wallet_proposal_id.clone() {
+                let cb = cx.listener(move |t, _, w, cx| t.open_proposal_review(&pid, w, cx));
                 right = right.child(Btn::of(
-                    format!("ah-open-wallet-{pid}"),
+                    format!(
+                        "ah-open-wallet-{}",
+                        p.wallet_proposal_id.as_deref().unwrap_or("")
+                    ),
                     "Review",
                     Btn::Primary,
                     locked,
-                    cx.listener(move |this, _, window, cx| {
-                        this.open_proposal_review(&pid, window, cx)
-                    }),
+                    cb,
                 ));
             }
         }
         ProposalActionKind::OwnerVerified {
-            proposal_id,
-            proposal_hash,
-            policy_epoch,
+            proposal_id: id,
+            proposal_hash: hash,
+            policy_epoch: ep,
             kind,
             can_approve,
             can_deny,
         } => {
-            let short = proposal_id.simple().to_string();
-            let (id_pfx, approve_op, deny_op, missing_v3) = match kind {
+            let short = id.simple().to_string();
+            let (pfx, app, den, no_v3) = match kind {
                 VerifiedProposalKind::Handoff {
                     is_handoff,
                     missing_v3_binding,
@@ -1218,88 +1149,87 @@ fn render_proposal_row(
                             "Inspect",
                             Btn::Ghost,
                             locked,
-                            move |this, cx| this.trigger_inspect_staged_handoff(proposal_id, cx),
+                            move |t, cx| t.trigger_inspect_handoff(id, cx),
                             cx,
                         ));
                     }
                     (
                         "ah",
                         VerifiedAgentHomeOp::ApproveHandoff {
-                            proposal_id,
-                            expected_proposal_hash: proposal_hash,
-                            expected_policy_epoch: policy_epoch,
-                            title: prop.title.clone(),
+                            proposal_id: id,
+                            expected_proposal_hash: hash,
+                            expected_policy_epoch: ep,
+                            title: p.title.clone(),
                         },
-                        AgentHomeOp::DenyHandoff { proposal_id },
+                        AgentHomeOp::DenyHandoff { proposal_id: id },
                         missing_v3_binding,
                     )
                 }
                 VerifiedProposalKind::SiwaGrant { agent_name } => (
                     "ah-siwa",
                     VerifiedAgentHomeOp::ApproveSiwaGrant {
-                        proposal_id,
-                        expected_proposal_hash: proposal_hash,
-                        expected_policy_epoch: policy_epoch,
+                        proposal_id: id,
+                        expected_proposal_hash: hash,
+                        expected_policy_epoch: ep,
                         agent_name,
                     },
-                    AgentHomeOp::DenySiwaGrant { proposal_id },
+                    AgentHomeOp::DenySiwaGrant { proposal_id: id },
                     false,
                 ),
                 VerifiedProposalKind::ShieldedPrivatePay { summary } => {
-                    right = right.child(act_btn(
+                    let cb = cx.listener(|t, _, w, cx| {
+                        t.navigate_destination(
+                            CloakDestination::PrivateFunds {
+                                sub: PrivateFundsSubRoute::PrivacyPools,
+                            },
+                            w,
+                            cx,
+                        );
+                    });
+                    right = right.child(Btn::act(
                         format!("ah-pf-open-{short}"),
                         "Open Pool",
                         Btn::Ghost,
-                        cx.listener(|this, _, window, cx| {
-                            this.navigate_destination(
-                                CloakDestination::PrivateFunds {
-                                    sub: PrivateFundsSubRoute::PrivacyPools,
-                                },
-                                window,
-                                cx,
-                            );
-                        }),
+                        cb,
                     ));
                     (
                         "ah-pf",
                         VerifiedAgentHomeOp::ApproveShieldedProposal {
-                            reservation_id: proposal_id,
-                            expected_plan_sha256: proposal_hash,
-                            expected_policy_epoch: policy_epoch,
+                            reservation_id: id,
+                            expected_plan_sha256: hash,
+                            expected_policy_epoch: ep,
                             summary,
                         },
-                        AgentHomeOp::ReleaseShieldedProposal {
-                            reservation_id: proposal_id,
-                        },
+                        AgentHomeOp::ReleaseShieldedProposal { reservation_id: id },
                         false,
                     )
                 }
             };
-            if missing_v3 {
-                right = right.child(simple_button(
+            if no_v3 {
+                right = right.child(s_btn(
                     format!("ah-upgrade-v3-{short}"),
                     "Re-rehearse (V3)",
                     Btn::Primary,
-                    AgentHomeOp::UpgradeLegacyHandoff { proposal_id },
-                    can_mutate,
+                    AgentHomeOp::UpgradeLegacyHandoff { proposal_id: id },
+                    can_mut,
                     cx,
                 ));
             } else if can_approve {
-                right = right.child(verified_button(
-                    format!("{id_pfx}-approve-{short}"),
+                right = right.child(v_btn(
+                    format!("{pfx}-approve-{short}"),
                     "Approve",
-                    approve_op,
-                    can_mutate,
+                    app,
+                    can_mut,
                     cx,
                 ));
             }
             if can_deny {
-                right = right.child(simple_button(
-                    format!("{id_pfx}-decline-{short}"),
+                right = right.child(s_btn(
+                    format!("{pfx}-decline-{short}"),
                     "Decline",
                     Btn::Danger,
-                    deny_op,
-                    can_mutate,
+                    den,
+                    can_mut,
                     cx,
                 ));
             }
@@ -1309,44 +1239,43 @@ fn render_proposal_row(
             target_id,
             label,
         } => {
+            let cb = cx.listener(move |t, _, w, cx| {
+                if matches!(
+                    dest,
+                    CloakDestination::Local {
+                        sub: LocalSubRoute::Notebooks
+                    }
+                ) {
+                    t.stage_pending_notebook_target(target_id.clone(), cx);
+                }
+                t.navigate_destination(dest.clone(), w, cx);
+            });
             right = right.child(Btn::act(
                 format!("ah-open-domain-{ix}"),
                 label,
                 Btn::Ghost,
-                cx.listener(move |this, _, window, cx| {
-                    if matches!(
-                        dest,
-                        CloakDestination::Local {
-                            sub: LocalSubRoute::Notebooks
-                        }
-                    ) {
-                        this.stage_pending_notebook_target(target_id.clone(), cx);
-                    }
-                    this.navigate_destination(dest.clone(), window, cx);
-                }),
+                cb,
             ));
         }
         ProposalActionKind::ReadOnly => {}
     }
-
+    let title = format!(
+        "[{}] {} ({})",
+        p.domain_title,
+        Format::end_truncate(&p.title, 42),
+        Format::middle_truncate(&p.id, 14)
+    );
+    let detail = format!(
+        "{} · {}",
+        Format::end_truncate(&p.proposed_by, 20),
+        Format::end_truncate(sub, 50)
+    );
     VirtualList::row(
         ("ah-prop-row", ix),
         58.0,
         cx.theme().border,
-        format!(
-            "[{}] {} ({})",
-            prop.domain_title,
-            Format::end_truncate(&prop.title, 42),
-            Format::middle_truncate(&prop.id, 14)
-        ),
-        Some(
-            format!(
-                "{} · {}",
-                Format::end_truncate(&prop.proposed_by, 20),
-                Format::end_truncate(sub, 50)
-            )
-            .into(),
-        ),
+        title,
+        Some(detail.into()),
         right,
         cx,
     )
