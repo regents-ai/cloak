@@ -102,13 +102,7 @@ pub fn resolve_non_symlink_path(path: &Path) -> Result<PathBuf, String> {
     Ok(clean)
 }
 
-pub fn normalize_arch(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "x86_64" | "amd64" | "x64" => "x86_64",
-        "aarch64" | "arm64" => "aarch64",
-        _ => "",
-    }
-}
+pub use cloak_core::sidecar_integrity::runtime_pack::{normalize_arch, target_matches};
 
 pub fn expected_service_binary_name(arch: &str) -> Option<&'static str> {
     match normalize_arch(arch) {
@@ -138,27 +132,6 @@ fn basename_lower(rel: &str) -> String {
         .next()
         .unwrap_or(rel)
         .to_ascii_lowercase()
-}
-
-/// Checks whether optional manifest `(declared_os, declared_arch)` match `(target_os, target_arch)`,
-/// returning `(compatible, explicit_both_matched)`.
-pub fn target_matches(
-    declared_os: Option<&str>,
-    declared_arch: Option<&str>,
-    target_os: &str,
-    target_arch: &str,
-) -> (bool, bool) {
-    fn non_empty(opt: Option<&str>) -> Option<&str> {
-        opt.map(str::trim).filter(|s| !s.is_empty())
-    }
-    let norm_arch = normalize_arch(target_arch);
-    let os_ok = non_empty(declared_os).map(|s| s.eq_ignore_ascii_case(target_os));
-    let arch_ok =
-        non_empty(declared_arch).map(|s| !norm_arch.is_empty() && normalize_arch(s) == norm_arch);
-    (
-        os_ok.unwrap_or(true) && arch_ok.unwrap_or(true),
-        os_ok == Some(true) && arch_ok == Some(true),
-    )
 }
 
 fn parse_manifest_guest_pins(

@@ -15,48 +15,17 @@ use crate::domains::workspace_agent::execution_guest::{
 };
 use cloak_core::app_platform::{DEFAULT_JOURNAL_MAX_BYTES, read_bounded_json};
 use cloak_core::integration_kit::IntegrationHttp;
+use cloak_core::sidecar_integrity::runtime_pack::{
+    AZTEC_PACK, locate_aztec_helper_binary, private_runtime_pack_roots,
+};
+pub(super) use cloak_core::sidecar_integrity::runtime_pack::{
+    RuntimeManifestDoc, RuntimeManifestPack, RuntimeManifestPin,
+};
 use cloak_core::sidecar_integrity::{locate_bundled_manifest, verify_sidecar_against_manifest};
 use cloak_core::storage::reject_symlink_path;
-use serde::Deserialize;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub(super) struct RuntimeManifestDoc {
-    #[serde(default, alias = "targetOs")]
-    pub(super) target_os: Option<String>,
-    #[serde(default, alias = "targetArch")]
-    pub(super) target_arch: Option<String>,
-    #[serde(default)]
-    pub(super) pins: Vec<RuntimeManifestPin>,
-    #[serde(default, alias = "runtimePacks")]
-    pub(super) runtime_packs: Vec<RuntimeManifestPack>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(super) struct RuntimeManifestPin {
-    pub(super) part: String,
-    pub(super) path: String,
-    pub(super) sha256: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(super) struct RuntimeManifestPack {
-    pub(super) id: String,
-    #[serde(default, alias = "targetOs")]
-    pub(super) target_os: Option<String>,
-    #[serde(default, alias = "targetArch")]
-    pub(super) target_arch: Option<String>,
-    #[serde(default, alias = "archiveUrl")]
-    pub(super) archive_url: String,
-    #[serde(default, alias = "archiveSize")]
-    pub(super) archive_size: u64,
-    #[serde(default, alias = "archiveSha256")]
-    pub(super) archive_sha256: String,
-    #[serde(default)]
-    pub(super) parts: Vec<String>,
-}
 
 pub(super) struct PackDiskScan {
     pub(super) total_parts: usize,
@@ -117,12 +86,10 @@ fn default_pack_parts(id: &str) -> &'static [(&'static str, &'static str)] {
             ("ppv2_node", "anon_funds_ppv2/node"),
             ("ppv2_worker", "anon_funds_ppv2/worker/src/worker.mjs"),
         ],
+        "anon_funds_zcash" if cfg!(windows) => {
+            &[("zcash_wallet", "anon_funds_zcash/cloak-zcash-wallet.exe")]
+        }
         "anon_funds_zcash" => &[("zcash_wallet", "anon_funds_zcash/cloak-zcash-wallet")],
-        "anon_funds_aztec" => &[
-            ("aztec_helper", "anon_funds_aztec/cloak-aztec-helper"),
-            ("aztec_prover", "anon_funds_aztec/bb"),
-            ("aztec_crs", "anon_funds_aztec/crs/bn254_g1_compressed.dat"),
-        ],
         "anon_funds_zama" => &[
             ("zama_node", "anon_funds_zama/node"),
             ("zama_worker", "anon_funds_zama/worker/src/worker.mjs"),
@@ -142,26 +109,10 @@ fn private_runtime_pack_parts(pack_id: &str) -> Option<(String, Option<&'static 
     let (binary, worker) = match pack_id {
         "anon_funds_ppv2" | "anon_funds_zama" => ("node", Some("worker/src/worker.mjs")),
         "anon_funds_zcash" => ("cloak-zcash-wallet", None),
-        "anon_funds_aztec" => ("cloak-aztec-helper", None),
         "anon_funds_seal" => ("seal", None),
         _ => return None,
     };
     Some((format!("{binary}{}", std::env::consts::EXE_SUFFIX), worker))
-}
-
-/// Candidate directories for a directory-based runtime pack across current
-/// (`runtime-packs/<id>`), legacy (`packs/<id>`), and bundled app layouts.
-fn private_runtime_pack_roots(data_dir: &Path, exe: Option<&Path>, pack_id: &str) -> Vec<PathBuf> {
-    let mut bases = vec![data_dir.join("runtime-packs"), data_dir.join("packs")];
-    if let Some(dir) = exe.and_then(Path::parent) {
-        if let Some(parent) = dir.parent() {
-            bases.push(parent.join("Resources"));
-            bases.push(parent.join("lib/Regents Cloak"));
-            bases.push(parent.join("lib/regents-cloak"));
-        }
-        bases.push(dir.to_owned());
-    }
-    bases.into_iter().map(|base| base.join(pack_id)).collect()
 }
 
 /// Selects the single highest-precedence installation root whose required files
@@ -171,6 +122,11 @@ pub(crate) fn select_private_runtime_pack_root(
     exe: Option<&Path>,
     pack_id: &str,
 ) -> Option<PathBuf> {
+    if pack_id == AZTEC_PACK {
+        return locate_aztec_helper_binary(data_dir)?
+            .parent()
+            .map(Path::to_owned);
+    }
     let (binary, worker) = private_runtime_pack_parts(pack_id)?;
     private_runtime_pack_roots(data_dir, exe, pack_id)
         .into_iter()
@@ -189,6 +145,10 @@ impl crate::DesktopService {
         let Some(manifest) = locate_bundled_manifest(exe.as_deref()) else {
             return false;
         };
+        if pack_id == AZTEC_PACK {
+            return locate_aztec_helper_binary(&self.data_dir())
+                .is_some_and(|path| verify_sidecar_against_manifest(&path, &manifest).is_ok());
+        }
         let Some((binary, worker)) = private_runtime_pack_parts(pack_id) else {
             return false;
         };
@@ -316,6 +276,13 @@ fn resolve_pack_part_specs(
     pack_id: &str,
     manifest: Option<&RuntimeManifestDoc>,
 ) -> Vec<(String, String, Option<String>)> {
+    if pack_id == AZTEC_PACK
+        && manifest
+            .and_then(RuntimeManifestDoc::aztec_helper_name)
+            .is_none()
+    {
+        return vec![];
+    }
     let defaults = default_pack_parts(pack_id);
     let entry = manifest.and_then(|doc| doc.runtime_packs.iter().find(|p| p.id == pack_id));
     if let Some(doc) = manifest
@@ -407,10 +374,11 @@ pub(super) fn scan_pack_disk_parts(
         .filter(|d| *d != data_dir);
     let exe = std::env::current_exe().ok();
     // A partial install must never borrow a missing worker from another copy.
-    let private_root = private_runtime_pack_parts(pack_id).map(|_| {
-        select_private_runtime_pack_root(data_dir, exe.as_deref(), pack_id)
-            .unwrap_or_else(|| pack_root(data_dir, pack_id).join(pack_id))
-    });
+    let private_root = (pack_id == AZTEC_PACK || private_runtime_pack_parts(pack_id).is_some())
+        .then(|| {
+            select_private_runtime_pack_root(data_dir, exe.as_deref(), pack_id)
+                .unwrap_or_else(|| pack_root(data_dir, pack_id).join(pack_id))
+        });
     let private_base = private_root.as_deref().and_then(Path::parent);
     let parts = resolve_pack_part_specs(pack_id, manifest_pair.map(|(_, m)| m));
     let total_parts = parts.len();
@@ -575,6 +543,9 @@ pub(super) fn published_archive(
             std::env::consts::OS,
             std::env::consts::ARCH
         ));
+    }
+    if pack.id == AZTEC_PACK && doc.aztec_helper_name().is_none() {
+        return Err("No verified Aztec runtime is published for this device.".into());
     }
     let archive_url = mpack.archive_url.trim();
     let expected_archive_sha = mpack.archive_sha256.trim().to_ascii_lowercase();

@@ -1619,17 +1619,7 @@ impl DesktopService {
             &["tacit", "binaries", ""],
         );
         let tacit_view = starfish_journal::build_journal_view(&data_dir, Utc::now()).ok();
-        let aztec_ok = self.verify_private_runtime_pack("anon_funds_aztec")
-            || sidecar_ok(
-                "CLOAK_AZTEC_HELPER_BIN",
-                "cloak-aztec-helper",
-                &[
-                    "runtime-packs/anon_funds_aztec",
-                    "packs/anon_funds_aztec",
-                    "binaries",
-                    "",
-                ],
-            );
+        let aztec_ok = self.verify_private_runtime_pack("anon_funds_aztec");
 
         let conn_of = |connected: bool, staged: bool| match (connected, staged) {
             (true, _) => Conn::ConnectedSynced,
@@ -1694,9 +1684,9 @@ impl DesktopService {
         } else if aztec_live.1 {
             format!("Aztec {} helper running (wallet locked).", aztec_live.3)
         } else if aztec_ok {
-            "cloak-aztec-helper staged on disk; unlock or create an Aztec account.".into()
+            "Aztec is installed. Unlock or create an account.".into()
         } else {
-            "Install anon_funds_aztec runtime pack to unlock Aztec & zk.money.".into()
+            "Install the Aztec runtime pack to use Aztec and zk.money.".into()
         };
         let zama_worker_staged = self.verify_private_runtime_pack("anon_funds_zama");
         let zama_live = self

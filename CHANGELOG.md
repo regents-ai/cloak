@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Keep new preference suggestions in memory until you save them. A note marked “Just this chat” stays with the chat you picked.
+- Import encrypted chats without closing Cloak. Repeating an import skips existing chats and preserves your history setting.
+- Use the optional Aztec helper named in the device’s package manifest. The production app ships without the preview tools.
+
 - Keep the Chat model picker usable after a reply and in narrow windows. Clear comparisons across chats, skip unavailable providers in the tray, and refresh Private after reconnecting.
 - Switch between installed local models in Chat without manually unloading the last one. Ask and Agent use the selected model even when an external server is configured.
 - Keep a Private wallet review separate from a dry run if the wallet is unavailable. Refresh Tor-dependent views after a disconnect, hide stale amounts and distinguish verified tools from files present on disk.
