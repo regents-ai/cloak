@@ -17,6 +17,14 @@ All notable changes to Cloak are documented in this file.
 - **Draft Visa work with Boundless on Mac.** Compare model costs with a bounty's listed reward, open the brief in a separate chat and bring a reply back for review. Activity compares a payout you record with settled Boundless costs. Visa purchases remain off.
 - The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
 
+## v0.11.12 (macOS Stable) — 2026-12-22
+
+macOS Stable release (`main`) adding Arcium Blackthorn Direct CVM API mode (default) with DeepSeek V4.1 Flash 1214, Boundless zero-data-retention (`ZDR`) privacy taxonomy support, and Antseed Colony Join & navigation upgrades.
+
+- **Mac, Windows, Linux & Core · Arcium Blackthorn Direct CVM API Mode (Default) & DeepSeek V4.1 Flash 1214.** Added Direct CVM API support (`https://bt-api.arcium.com/v1`, Intel TDX + NVIDIA Blackwell B300 Confidential Computing behind Arcium's SEV-SNP gateway) as the default Blackthorn connection mode with zero local CLI setup, live gateway attestation nonce checks, optional Tor routing, and `deepseek-ai/DeepSeek-V4.1-Flash-1214` (1M context, vision, tools, logprobs). Existing Local CLI Bridge (`blackthorn serve`) Sealed GPU-only MPC sessions remain available via the Connection Mode switcher and are preserved on upgrade.
+- **Mac, Windows, Linux & Core · Boundless Zero-Data-Retention (`ZDR`) Privacy Tag.** Updated Boundless privacy metadata across Tempo MPP, Base x402, and API key routes to reflect verified `ZDR` (`zeroRetentionContract`) in the Cloud provider privacy matrix and filters.
+- **Mac · Antseed Colony Join Import Fixes & Universal Back Arrow.** Fixed Antseed Colony Join `.command` shell-variable parsing and `.zip` archive import with tightened file-picker filtering and added a universal Back arrow (`←`) across top-level navigation views.
+
 ## v0.11.11 (macOS Stable + Beta) — 2026-12-21
 
 Synchronized macOS Stable + Beta release (`main` == `beta`) shipping 17 audited integration, privacy, local-inference, and native wallet-signer lanes alongside cross-OS `/break-ui` fixes and a 70x Yukon 1,000-row virtualization speedup. Windows and Linux installers remain on their published tracks.

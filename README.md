@@ -196,6 +196,8 @@ The unreleased [LM Studio add-on](lmstudio-plugin/README.md) routes text chats t
 
 ## Desktop release notes
 
+**Mac 0.11.12 Stable.** Adds **Arcium Blackthorn Direct CVM API** mode (Intel TDX + Blackwell B300, default, no local CLI required) with `DeepSeek V4.1 Flash 1214` (1M context, vision, tools) alongside Local CLI Bridge Sealed mode, adds **ZDR** privacy tagging for **Boundless**, and ships **Antseed Colony Join** shell-var/`.zip` import fixes with a universal **Back arrow** (`←`).
+
 **Mac 0.11.11 Stable + Beta.** Ships **Arcium Blackthorn** GPU-only Confidential Computing with offline Sigstore/Rekor verification, **Monerium SEPA Instant ↔ EURe** with OAuth PKCE and 1-click Cloak Wallet clear-signing, **NostrFace** decentralized P2P model catalog, **Adaptive KV-Spill & Speculative Speed-Guard** local inference, **Native Wallet-Signer** USB HID & Safe passkey upgrades, **Cloak Agent** structured tool hardening, **Aztec / Zama / SEAL** private rail updates, **Taskmarket / Visa / Pearl / Bio / IMD / POIDH / Darkbloom / Yukon** upgrades, and 70x faster virtualized Yukon lists.
 
 **Mac 0.11.10 Stable + Beta.** Adds **Multi-Tier Cloud Waterfall** orchestration (drag-to-reorder across tiers, Fill first / Round robin / Weighted round robin, per-provider mute, automatic `15s → 60s → 180s` cooldowns, and subagent-safe session affinity), **GPT-6.3 Astra Persistent Mode** worker streaming, **1-click Subagent Delegation** (`Codex`, `Claude Code`, `Pi`), unified **Connected Apps** (`1 USDC` default Base `x402` per-request cap), the 7-chapter **Beginner Mode** Quickstart Gallery (`Settings → General`), and **Network Watcher** leak alert toasts with pre-filled bug reports.

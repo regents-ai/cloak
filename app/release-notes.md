@@ -1,5 +1,5 @@
-Cloak 0.11.11 for Mac
+Cloak 0.11.12 for Mac
 
-- Adds Arcium Blackthorn GPU-CC attestation, Monerium SEPA/EURe, NostrFace P2P catalog, and adaptive local inference.
-- Upgrades Wallet-Signer USB HID & Safe passkeys, Cloak Agent structured tools, and Darkbloom/NEAR/Pearl/Yukon/Visa.
-- Adds Aztec/Zama/SEAL private rail upgrades, Taskmarket 500 MiB media staging, and 70x faster Yukon 1k-row lists.
+- Adds Arcium Blackthorn Direct CVM API mode (Intel TDX + Blackwell B300) with DeepSeek V4.1 Flash 1214 by default.
+- Adds ZDR privacy verification for Boundless across Tempo MPP, Base x402, and API key routes.
+- Fixes Antseed Colony Join shell-var & .zip imports with tight picker filtering and adds a universal Back arrow.

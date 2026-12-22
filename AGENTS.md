@@ -1,8 +1,8 @@
 # Regents Cloak: agent instructions
 
-Desktop release scope as of `2026-12-21`
+Desktop release scope as of `2026-12-22`
 
-- **macOS Stable + Beta `0.11.11`.** Ships 17 audited lanes atop `0.11.10`: Arcium Blackthorn GPU-CC + Sigstore/Rekor attestation, Monerium SEPA Instant ↔ EURe (`ApprovalBindingV3` + 1-click Cloak Wallet EIP-191 clear-signing), NostrFace BIP-340/BEP-52 P2P catalog, Adaptive KV-Spill & speculative speed-guard local inference, Native Wallet-Signer USB HID & Safe passkey upgrades, Cloak Agent v1 hardening, Aztec/Zama/SEAL private rail upgrades, Darkbloom/NEAR broker, Taskmarket/Visa/Pearl/Bio/IMD/POIDH/Yukon upgrades, and 10-screen `/break-ui` fixes (`70x` faster Yukon 1k-row lists). Aztec, PQAI, SEAL, Tacit, Zama, and Zcash mainnet locks remain active.
+- **macOS Stable `0.11.12`.** Adds Arcium Blackthorn Direct CVM API mode (Intel TDX + Blackwell B300, default) with DeepSeek V4.1 Flash 1214, Boundless `ZDR` privacy taxonomy support, and Antseed Colony Join shell-var/`.zip` import fixes plus a universal Back arrow atop `0.11.11`. Aztec, PQAI, SEAL, Tacit, Zama, and Zcash mainnet locks remain active.
 - **Windows 11 & Linux (`0.11.6` source / live prereleases):** Source manifests aligned at `0.11.6` for `windows-hyperv-boot.yml` and `linux-release.yml` (published prereleases remain on their live tags until `windows-0.11.6` / `linux-0.11.6` publish).
 
 Verify each platform's release record, signed artifact, and download independently before announcing availability. Never describe unshipped `main` commits as released.

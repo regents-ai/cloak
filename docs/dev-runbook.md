@@ -1,5 +1,7 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
+**Mac 0.11.12 Stable.** Verify Arcium Blackthorn Direct CVM API mode (`bt-api.arcium.com/v1` gateway SEV-SNP attestation nonce + `deepseek-ai/DeepSeek-V4.1-Flash-1214` + Tor option) and Local CLI Bridge fallback, Boundless `ZDR` privacy tags, and Antseed Colony Join `.command`/`.zip` imports + universal Back arrow (`←`), atop `0.11.11` verification.
+
 **Mac 0.11.11 Stable + Beta.** Verify Arcium Blackthorn Sigstore/Rekor attestation and local bridge, Monerium Sandbox/Production OAuth PKCE (`127.0.0.1:47814` loopback + `cloak://`) and 1-click Cloak Wallet EIP-191 SEPA clear-signing with live `PolicyEpochStore` enforcement, NostrFace catalog & DHT opt-in, Adaptive KV-Spill disk probing, Wallet-Signer USB HID signer checks & Safe passkeys, Aztec/Zama/SEAL private rail upgrades, and 10-screen `/break-ui` responsive layouts (`--only-01111`, 54/54 green).
 
 **Mac 0.11.10 Stable + Beta.** Verify Multi-Tier Cloud Waterfall drag-to-reorder, Weighted Round Robin weights, per-provider mute (`Hide disabled`), automatic cooldown recovery (`Reset cooldowns`), 1-click Codex / Claude Code / Pi subagent delegation (`Subagents…` with owner-only backups), Beginner Mode (`Settings → General → Start Beginner Mode` and upper-right `Exit Beginner Mode`), and Network Watcher leak alert toasts alongside Boundless Base/Tempo receipts.

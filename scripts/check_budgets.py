@@ -35,12 +35,10 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE_REV = "100896de"
 BASELINE_TOTAL_LOC = 375_162
 BASELINE_PROD_LOC = 324_016
-# 0.11.11 ratifies MAX_LEGACY_PROD_LOC = 536,000 (owner-approved ceiling
-# covering the 17 merged 0.11.11 lanes: Blackthorn Sigstore/GPU-CC, Monerium
-# SEPA/EURe, NostrFace/Model Swarm, Native Wallet-Signer USB HID & Safe passkey,
-# Cloak Agent v1, Adaptive Inference/KV-Spill, Local Frontier Models, Aztec/Zama/
-# SEAL private rails, Darkbloom/NEAR broker, Pearl, Bio, IMD, POIDH, Taskmarket,
-# Visa, and Yukon). Combined MAX_PROD_LOC = MAX_LEGACY_PROD_LOC + MAX_DESKTOP_PROD_LOC.
+# 0.11.12 ratifies MAX_LEGACY_PROD_LOC = 537,000 (owner-approved ceiling
+# extending 0.11.11's 536,000 for Arcium Blackthorn Direct CVM API mode &
+# DeepSeek V4.1 Flash 1214, Boundless ZDR, and Antseed Colony Join + Back arrow).
+# Combined MAX_PROD_LOC = MAX_LEGACY_PROD_LOC + MAX_DESKTOP_PROD_LOC.
 #   - MAX_DESKTOP_PROD_LOC provides a dedicated 65,000 LOC runway for `desktop/`
 #     and `desktop-gpui/` during the GPUI rebuild before legacy deletion ratchets
 #     total production LOC <= 200,000.
@@ -48,7 +46,7 @@ BASELINE_PROD_LOC = 324_016
 # Discipline remains strict: zero LOC gaming / line compression is enforced by
 # scripts/check_cloak_guards.py. Tests, formal specs, and Dev harnesses remain
 # uncapped; MIN_TLA_MODELS and MIN_TLA_CONFIGS remain strict.
-MAX_LEGACY_PROD_LOC = 536_000
+MAX_LEGACY_PROD_LOC = 537_000
 MAX_DESKTOP_PROD_LOC = 65_000
 MAX_PROD_LOC = MAX_LEGACY_PROD_LOC + MAX_DESKTOP_PROD_LOC
 

@@ -1,5 +1,7 @@
 # Regents Cloak Formal State-Machine & Policy Checks (`Everystate` + `OpenShell Z3`)
 
+**Mac 0.11.12 Stable.** The formal suite is unchanged (`50` Everystate TLA+ models / `233` configs, `6` OpenShell Z3 checks, `21` Lean 4 `CloakPPv2` theorems). Verify Blackthorn Direct CVM gateway attestation + Sigstore/Rekor checks, Boundless `ZDR`, Antseed Colony Join imports, Monerium OAuth PKCE & SEPA `ApprovalBindingV3` clear-signing, Wallet-Signer USB HID & Safe passkeys, Aztec/Zama/SEAL private rails, and [Boundless payment approval and receipt recovery](../docs/dev-runbook.md) separately.
+
 **Mac 0.11.11 Stable + Beta.** The formal suite is unchanged (`50` Everystate TLA+ models / `233` configs, `6` OpenShell Z3 checks, `21` Lean 4 `CloakPPv2` theorems). Verify Blackthorn Sigstore/Rekor checks, Monerium OAuth PKCE & SEPA `ApprovalBindingV3` clear-signing, Wallet-Signer USB HID & Safe passkeys, Aztec/Zama/SEAL private rails, and [Boundless payment approval and receipt recovery](../docs/dev-runbook.md) separately.
 
 **Mac 0.11.10 Stable + Beta.** The formal suite is unchanged (`50` Everystate TLA+ models / `233` configs, `6` OpenShell Z3 checks, `21` Lean 4 `CloakPPv2` theorems). Verify Cloud Waterfall failover/cooldowns, subagent delegation backups, Network Watcher leak toasts, and [Boundless payment approval and receipt recovery](../docs/dev-runbook.md) separately.
