@@ -454,12 +454,15 @@ pub(crate) fn render_message_card(
             super::completion_status_suffix(msg.completion_status),
         )
     };
-    let head = UiSurface::quiet(
-        format!("{who} · {} · {}{sfx}", msg.mode.label(), msg.created_at),
-        cx,
-    )
-    .font_semibold()
-    .font_features(ThemeTokens::tabular_nums());
+    let mut label = format!("{who} · {}", msg.mode.label());
+    if !msg.created_at.is_empty() {
+        label.push_str(" · ");
+        label.push_str(&msg.created_at);
+    }
+    label.push_str(sfx);
+    let head = UiSurface::quiet(label, cx)
+        .font_semibold()
+        .font_features(ThemeTokens::tabular_nums());
     let hdr = match actions {
         Some(a) => h_between(8.).child(head).child(a).into_any_element(),
         None => head.into_any_element(),
