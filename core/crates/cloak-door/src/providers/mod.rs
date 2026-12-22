@@ -5,6 +5,7 @@ pub mod blackthorn;
 pub mod boundless;
 pub mod chutes;
 pub mod deepinfra;
+pub mod dolphin;
 pub mod engy;
 pub mod gray;
 pub mod malibu;
@@ -86,6 +87,11 @@ pub use boundless::{
 };
 pub use chutes::{CHUTES_API_BASE, CHUTES_STANDARD_HTTPS_WARNING, CHUTES_WINDOWS_UNSUPPORTED_NOTE, ChutesStandardHttpsHooks};
 pub use deepinfra::{DEEPINFRA_API_BASE, DeepInfraHooks};
+pub use dolphin::{
+    DOLPHIN_API_BASE, DOLPHIN_DEFAULT_MODEL, DOLPHIN_METRICS_MODELS_URL, DOLPHIN_METRICS_STATS_URL,
+    DolphinHooks, DolphinModelMetric, DolphinPoolStats, parse_dolphin_models_metrics,
+    parse_dolphin_pool_stats,
+};
 pub use engy::{ENGY_API_BASE, EngyHooks, TOPLOC_UNVERIFIED_NOTE, extract_toploc_evidence};
 pub use gray::{GrayHooks, extract_gray_receipt_evidence};
 pub use malibu::{MALIBU_API_BASE, MALIBU_DEFAULT_MODEL, MalibuHooks};
@@ -115,6 +121,7 @@ fn hooks_for_route(route: DoorRoute, s: &CloudRouteSettings, for_inference: bool
         DoorRoute::BoundlessKey => Box::new(BoundlessKeyHooks),
         DoorRoute::DeepInfra => Box::new(DeepInfraHooks),
         DoorRoute::AkashMl => Box::new(AkashMlHooks),
+        DoorRoute::Dolphin => Box::new(DolphinHooks),
         DoorRoute::Malibu => Box::new(MalibuHooks {
             attribution_opt_in: s.malibu_attribution, security_profile: s.security_profile, conversation_id: None,
         }),

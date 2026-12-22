@@ -40,6 +40,7 @@ pub const COMPILED_ALLOWED_ORIGINS: &[(&str, &[&str])] = &[
         ],
     ),
     ("gray", &["https://api.gray.ai", "https://gray.ai"]),
+    ("dolphin", &["https://lighthouse.dphn.ai", "https://api.dphn.ai"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -48,7 +49,7 @@ pub enum ProviderId {
     Local, Near, Venice, Tempo, Surplus, BoundlessX402, BoundlessKey, Zkapi,
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Malibu, Antseed, Chutes,
     OrbioIncognito, OrbioGateway,
-    OpenGradientPrivate, OpenGradientVerified, Phala, Pearl, Blackthorn, Gray,
+    OpenGradientPrivate, OpenGradientVerified, Phala, Pearl, Blackthorn, Gray, Dolphin,
     #[serde(untagged)] Custom(String),
 }
 
@@ -68,6 +69,7 @@ impl ProviderId {
             Self::OpenGradientVerified => "opengradient_verified", Self::Phala => "phala", Self::Pearl => "pearl",
             Self::Blackthorn => "blackthorn",
             Self::Gray => "gray",
+            Self::Dolphin => "dolphin",
             Self::Custom(s) => s.as_str(),
         }
     }
@@ -89,6 +91,7 @@ impl ProviderId {
             DoorRoute::OpenGradientVerified => Self::OpenGradientVerified, DoorRoute::Phala => Self::Phala, DoorRoute::Pearl => Self::Pearl,
             DoorRoute::Blackthorn => Self::Blackthorn,
             DoorRoute::Gray => Self::Gray,
+            DoorRoute::Dolphin => Self::Dolphin,
         }
     }
     pub fn door_route(&self) -> Option<DoorRoute> {
@@ -109,6 +112,7 @@ impl ProviderId {
             Self::OpenGradientVerified => DoorRoute::OpenGradientVerified, Self::Phala => DoorRoute::Phala, Self::Pearl => DoorRoute::Pearl,
             Self::Blackthorn => DoorRoute::Blackthorn,
             Self::Gray => DoorRoute::Gray,
+            Self::Dolphin => DoorRoute::Dolphin,
             Self::Custom(_) => return None,
         })
     }
@@ -129,6 +133,7 @@ impl ProviderId {
             "pearl" | "pearl_inference" => Self::Pearl,
             "blackthorn" | "arcium" | "arcium_blackthorn" => Self::Blackthorn,
             "gray" | "gray_ai" | "grayai" | "megaeth_gray" => Self::Gray,
+            "dolphin" | "dphn" | "dolphin_network" | "dolphin_ai" => Self::Dolphin,
             other => Self::Custom(other.to_string()),
         }
     }

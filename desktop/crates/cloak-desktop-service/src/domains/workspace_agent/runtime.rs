@@ -1792,6 +1792,7 @@ fn prepare_cloud_provider(
             | DoorRoute::Engy
             | DoorRoute::DeepInfra
             | DoorRoute::AkashMl
+            | DoorRoute::Dolphin
             | DoorRoute::Malibu
             | DoorRoute::Antseed
             | DoorRoute::Chutes

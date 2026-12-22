@@ -68,6 +68,7 @@ fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElem
         CloudProviderKey::Engy => BrandLogo::Engy,
         CloudProviderKey::DeepInfra => BrandLogo::DeepInfra,
         CloudProviderKey::AkashMl => BrandLogo::AkashMl,
+        CloudProviderKey::Dolphin => BrandLogo::Dolphin,
         CloudProviderKey::Malibu => BrandLogo::Malibu,
         CloudProviderKey::Antseed => BrandLogo::Antseed,
         CloudProviderKey::Chutes => BrandLogo::Chutes,
@@ -105,6 +106,7 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             &[
                 Pearl,
                 Boundless,
+                Dolphin,
                 Engy,
                 OpenRouter,
                 Gray,

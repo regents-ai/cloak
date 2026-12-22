@@ -388,6 +388,7 @@ impl CloudUiState {
             Some("prime" | "prime-inference") => Provider(Key::PrimeInference),
             Some("sn53") => Provider(Key::Engy),
             Some("akash" | "akash_ml") => Provider(Key::AkashMl),
+            Some("dphn" | "dolphin_network" | "dolphin-network") => Provider(Key::Dolphin),
             Some("antseed_buyer") => Provider(Key::Antseed),
             Some("arcium") => Provider(Key::Blackthorn),
             Some(

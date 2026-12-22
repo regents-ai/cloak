@@ -712,6 +712,7 @@ pub(super) fn chat_route_brand_mark(route_id: &str, size_px: f32, cx: &App) -> A
         "engy" => Some(BrandLogo::Engy),
         "deepinfra" => Some(BrandLogo::DeepInfra),
         "akashml" => Some(BrandLogo::AkashMl),
+        "dolphin" => Some(BrandLogo::Dolphin),
         "malibu" => Some(BrandLogo::Malibu),
         "antseed" => Some(BrandLogo::Antseed),
         "chutes" => Some(BrandLogo::Chutes),

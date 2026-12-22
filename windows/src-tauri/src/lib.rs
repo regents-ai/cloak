@@ -753,7 +753,12 @@ impl CloakRuntime {
             DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway => !cfg.orbio_tor,
             DoorRoute::Pearl => !cfg.pearl_tor,
             DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::OpenRouter | DoorRoute::Engy
-            | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Chutes | DoorRoute::Phala
+            | DoorRoute::DeepInfra
+            | DoorRoute::AkashMl
+            | DoorRoute::Dolphin
+            | DoorRoute::Malibu
+            | DoorRoute::Chutes
+            | DoorRoute::Phala
             | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => !sw.token_tor,
             DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey => false,
         };
@@ -2755,6 +2760,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
         | DoorRoute::Engy
         | DoorRoute::DeepInfra
         | DoorRoute::AkashMl
+        | DoorRoute::Dolphin
         | DoorRoute::Malibu
         | DoorRoute::Antseed
         | DoorRoute::Chutes
@@ -2971,6 +2977,7 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
         DoorRoute::Engy => (FK::AccountCredit, CS::Unknown, nz, "Engy (SN53)"),
         DoorRoute::DeepInfra => (FK::AccountCredit, CS::Unknown, nz, "DeepInfra"),
         DoorRoute::AkashMl => (FK::AccountCredit, CS::Unknown, nz, "AkashML"),
+        DoorRoute::Dolphin => (FK::AccountCredit, CS::Unknown, nz, "Dolphin"),
         DoorRoute::Malibu => (FK::AccountCredit, CS::Unknown, nz, "Malibu"),
         DoorRoute::Antseed => (FK::WalletPayment, CS::Unknown, nz, "Antseed P2P (Base USDC)"),
         DoorRoute::Chutes => (FK::AccountCredit, CS::Unknown, nz, "Chutes (SN64)"),
@@ -3535,6 +3542,7 @@ rt_cmds! { async
             | DoorRoute::Engy
             | DoorRoute::DeepInfra
             | DoorRoute::AkashMl
+            | DoorRoute::Dolphin
             | DoorRoute::Malibu
             | DoorRoute::Antseed
             | DoorRoute::Chutes

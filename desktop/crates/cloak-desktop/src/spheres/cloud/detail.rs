@@ -51,9 +51,10 @@ use cloak_core::state::constant_time_eq;
 use cloak_core::storage::{SecretStore, read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_core::vault::WalletKind;
 use cloak_core::{
-    build_strict_loopback_client, fetch_and_verify_blackthorn_attestation,
-    fetch_gray_catalog_snapshot, fetch_gray_key_status, probe_blackthorn_bridge,
-    validate_blackthorn_port,
+    DOLPHIN_METRICS_MODELS_URL, DOLPHIN_METRICS_STATS_URL, build_strict_loopback_client,
+    fetch_and_verify_blackthorn_attestation, fetch_gray_catalog_snapshot, fetch_gray_key_status,
+    format_dolphin_pool_detail, parse_dolphin_models_metrics, parse_dolphin_pool_stats,
+    probe_blackthorn_bridge, validate_blackthorn_port,
 };
 use cloak_desktop_service::{DesktopService, TurnNearProof};
 use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
@@ -755,6 +756,67 @@ async fn probe_provider_health_inner(
             out.near_verified = true;
             out.near_proof = Some(proof);
             return Ok(out);
+        }
+        CloudProviderKey::Dolphin => {
+            let live_models = match send_bounded_http!(
+                client
+                    .get(DOLPHIN_METRICS_MODELS_URL)
+                    .header("Accept", "application/json"),
+                MAX_CLOUD_HTTP_BYTES,
+                "Dolphin metrics"
+            ) {
+                Ok((200..300, b)) => parse_dolphin_models_metrics(&b).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let pool_stats = match send_bounded_http!(
+                client
+                    .get(DOLPHIN_METRICS_STATS_URL)
+                    .header("Accept", "application/json"),
+                MAX_CLOUD_HTTP_BYTES,
+                "Dolphin pool stats"
+            ) {
+                Ok((200..300, b)) => parse_dolphin_pool_stats(&b).ok(),
+                _ => None,
+            };
+            let pool_detail = format_dolphin_pool_detail(&live_models, pool_stats.as_ref());
+            if api_key.is_some() {
+                let models_url = format!("{}/models", ctx.base_url.trim_end_matches('/'));
+                let (code, bytes) = probe_fetch!(
+                    ctx,
+                    json_get(&models_url),
+                    "Dolphin Lighthouse endpoint unreachable",
+                    Some(models_url.clone())
+                )?;
+                let count = count_models_in_json(&bytes).map_or_else(
+                    || format!("HTTP {code}"),
+                    |n| format!("{n} online model(s)"),
+                );
+                let detail = if pool_detail.is_empty() {
+                    Some(models_url)
+                } else {
+                    Some(pool_detail)
+                };
+                return Ok(ctx.ok(
+                    format!("Dolphin accepted your key · {count} ({via})"),
+                    detail,
+                ));
+            }
+            if live_models.is_empty() && pool_stats.is_none() {
+                return Err(ctx.fail(
+                    "Could not load Dolphin public pool metrics",
+                    Some(DOLPHIN_METRICS_MODELS_URL.into()),
+                ));
+            }
+            let summary = format!(
+                "Dolphin live pool lists {} ({via})",
+                Format::plural(live_models.len(), "model", "models")
+            );
+            let detail = if pool_detail.is_empty() {
+                "Add your Dolphin API key from app.dphn.ai to chat.".into()
+            } else {
+                format!("{pool_detail} · Add your Dolphin API key from app.dphn.ai to chat.")
+            };
+            return Ok(ctx.ok(summary, Some(detail)));
         }
         _ => {}
     }
@@ -2204,6 +2266,10 @@ impl WorkspaceWindow {
                 ("Gray.ai public catalog", "Check models")
             }
             CloudProviderKey::Gray => ("Gray.ai account", "Check key and balance"),
+            CloudProviderKey::Dolphin if saved_mask.is_none() => {
+                ("Dolphin public pool & pricing", "Check pool & pricing")
+            }
+            CloudProviderKey::Dolphin => ("Dolphin key & live pool", "Check key & pool"),
             _ => ("Live Endpoint Health & Balance", "Check Health & Balance"),
         };
         let probe_sub = match state {
@@ -2216,6 +2282,10 @@ impl WorkspaceWindow {
             ),
             Readiness::Ready if key == CloudProviderKey::Gray && saved_mask.is_none() => {
                 "You can check available models before adding an API key.".into()
+            }
+            Readiness::Ready if key == CloudProviderKey::Dolphin && saved_mask.is_none() => {
+                "Check live GPU pool capacity and pricing before adding an API key from app.dphn.ai."
+                    .into()
             }
             Readiness::Ready => endpoint.as_ref().err().cloned().unwrap_or_else(|| {
                 let via = Format::pick(
@@ -2636,7 +2706,7 @@ impl WorkspaceWindow {
                     ),
                 ],
             ),
-            K::Phala | K::DeepInfra | K::AkashMl => {
+            K::Phala | K::DeepInfra | K::AkashMl | K::Dolphin => {
                 let (gid, title, sub, val) = match key {
                     K::Phala => (
                         "phala-panel",
@@ -2650,6 +2720,13 @@ impl WorkspaceWindow {
                         "Direct hosted models document ZDR with exceptions; third-party models are \
                          excluded and not filtered automatically.",
                         "Direct HTTPS",
+                    ),
+                    K::Dolphin => (
+                        "dolphin-panel",
+                        "Dolphin Lighthouse Pool",
+                        "Decentralized GPU pool with server-side logprobs checks; hardware faults \
+                         fall back to OpenRouter ZDR. Create keys and credits at app.dphn.ai.",
+                        "Prepaid USD",
                     ),
                     _ => (
                         "akashml-panel",

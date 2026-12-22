@@ -134,6 +134,7 @@ fn map_route_to_mac(route: ProjectRoutePreference) -> &'static str {
         ProjectRoutePreference::Pearl => "pearl",
         ProjectRoutePreference::Blackthorn => "blackthorn",
         ProjectRoutePreference::Gray => "gray",
+        ProjectRoutePreference::Dolphin => "dolphin",
     }
 }
 
@@ -159,6 +160,9 @@ fn parse_route_flexible(raw: Option<&str>) -> ProjectRoutePreference {
         "blackthorn" | "arcium" => ProjectRoutePreference::Blackthorn,
         "gray" | "gray_ai" | "gray-ai" | "megaeth_gray" | "megaeth-gray" => {
             ProjectRoutePreference::Gray
+        }
+        "dolphin" | "dphn" | "dolphin_network" | "dolphin-network" => {
+            ProjectRoutePreference::Dolphin
         }
         _ => ProjectRoutePreference::KeepCurrent,
     }

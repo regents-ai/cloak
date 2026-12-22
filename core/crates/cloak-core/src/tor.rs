@@ -485,7 +485,8 @@ impl CoverTrafficPolicy {
             | DoorRoute::OpenGradientVerified
             | DoorRoute::Phala
             | DoorRoute::Pearl
-            | DoorRoute::Gray => user_enabled,
+            | DoorRoute::Gray
+            | DoorRoute::Dolphin => user_enabled,
         }
     }
     pub fn target_count(&self) -> usize { self.config.urls.len() }

@@ -99,7 +99,6 @@ pub use domains::workspace_agent::{
     build_unified_diff, compute_check_binding, is_check_report_stale, validate_scoped_rel_path,
 };
 pub use domains::zama::{ZamaActionRequest, ZamaServiceSnapshot};
-pub use ipc::{IPC_ENDPOINT_FILE, IPC_PROTOCOL_VERSION, IPC_SOCKET_ENV, MAX_IPC_FRAME_BYTES};
 #[cfg(any(test, feature = "fixture-pilot"))]
 pub use fake_worker::{FakeCustodyWorker, WorkerDispatchBehavior, WorkerPrepBehavior};
 pub use host_readonly::{
@@ -110,6 +109,7 @@ pub use host_readonly::{
     evaluate_update_channel, inspect_readonly_host_dir, parse_deep_link_url,
     parse_deep_link_with_oauth_params, sample_process_memory_mib,
 };
+pub use ipc::{IPC_ENDPOINT_FILE, IPC_PROTOCOL_VERSION, IPC_SOCKET_ENV, MAX_IPC_FRAME_BYTES};
 pub use ledger::{
     ActivityOutcome, AttemptRecord, ClearSignActivityRecord, HeldPositionBinding, HoldEffectRole,
     HostLedger, LedgerError, ProposalRecord, ServiceMeta, clear_sign_proposal_id,

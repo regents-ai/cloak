@@ -731,6 +731,56 @@
           }
         }
       }
+    },
+    {
+      "id": "dolphin",
+      "displayName": "Dolphin",
+      "doorRoute": "dolphin",
+      "protocol": "openAiCompat",
+      "baseUrl": "https://lighthouse.dphn.ai/run/text-v/v1",
+      "allowedOrigins": ["https://lighthouse.dphn.ai", "https://api.dphn.ai"],
+      "allowedPathPrefixes": [
+        "/run/text-v/v1/models",
+        "/run/text-v/v1/chat/completions",
+        "/health",
+        "/metrics/network/models",
+        "/metrics/network/stats"
+      ],
+      "authType": "bearerApiKey",
+      "optionalHeaders": [],
+      "modelDiscovery": "liveOpenAiModels",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "supportsLiveModels": true,
+      "capabilities": {
+        "streaming": true,
+        "tools": true,
+        "structuredOutputs": true,
+        "vision": false,
+        "promptCaching": true,
+        "zdrParameter": false,
+        "regionFilter": false,
+        "proofParameter": false,
+        "upstreamCancellation": false
+      },
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": { "macos": true, "linux": true, "windows": true },
+      "privacyMatrix": {
+        "executionLocation": "routedGatewayAndHost",
+        "accountLinkage": "accountApiKey",
+        "retentionPolicy": {
+          "kind": "providerStandard",
+          "policySource": "https://dphn.ai/docs/dphn-api (Lighthouse routes across community GPU nodes; worker policy disables logging and hardware faults fall back to OpenRouter ZDR providers, with no client-verified E2EE or formal ZDR contract)",
+          "checkedAt": "2026-12-22"
+        },
+        "plaintextAccess": "gatewayAndServingHost",
+        "verificationStatus": "none",
+        "paymentVisibility": {
+          "accountBilled": {
+            "meteringDelayNote": "Prepaid Dolphin USD credits at app.dphn.ai (HTTP 402 when exhausted); Cloak enforces local spend caps."
+          }
+        }
+      }
     }
   ],
   "models": [
@@ -1033,6 +1083,21 @@
       "tools": true,
       "reasoning": true,
       "pricing": { "inputUsdPerMtok": 1.50, "outputUsdPerMtok": 6.00, "cachedInputUsdPerMtok": 0.15 }
+    },
+    {
+      "stableId": "dolphin:deepseek-ai/DeepSeek-V4.1-Flash",
+      "upstreamModelId": "deepseek-ai/DeepSeek-V4.1-Flash",
+      "providerId": "dolphin",
+      "servingProvider": "dolphin_lighthouse_pool",
+      "gateway": "dolphin_lighthouse",
+      "hostClass": null,
+      "displayName": "DeepSeek V4.1 Flash (Dolphin)",
+      "contextWindow": 1048576,
+      "maxOutput": 16384,
+      "modalities": ["text"],
+      "tools": true,
+      "reasoning": true,
+      "pricing": { "inputUsdPerMtok": 0.10, "outputUsdPerMtok": 0.45, "cachedInputUsdPerMtok": 0.006 }
     }
   ],
   "privacyTaxonomy": {
@@ -1211,6 +1276,22 @@
             "runnableByDefault": false,
             "nonPrivacyBadge": "TDX gateway · Unverified receipt ID",
             "caveat": "Anonymous model hosts can read prompts and set their own retention terms. Keep Privacy Shield on."
+          }
+        ]
+      },
+      {
+        "providerId": "dolphin",
+        "catalogIds": ["dolphin"],
+        "modes": [
+          {
+            "id": "default",
+            "label": "Direct API (Lighthouse Pool)",
+            "baseEnforcedTags": [],
+            "upstreamTags": [],
+            "torGate": "tokenTor",
+            "runnableByDefault": true,
+            "nonPrivacyBadge": "Server-Side Logprobs Validation (Unverified)",
+            "caveat": "Lighthouse routes plaintext prompts to decentralized GPU workers and falls back to OpenRouter ZDR on hardware faults. Keep Privacy Shield enabled."
           }
         ]
       }

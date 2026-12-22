@@ -96,6 +96,7 @@ define_brand_logos! {
     ],
     extra: [
         Blackthorn => "blackthorn.png", "../assets/blackthorn.png", TILE;
+        Dolphin => "dolphin.png", "../../../packaging/assets/logos/dolphin.png", TILE;
         Visa => "visa.png", "../assets/visa.png", TEMPLATE;
         TempoWordmark => "tempo-wordmark.png", "../../../packaging/assets/logos/tempo-wordmark.png", TEMPLATE;
     ],
@@ -123,7 +124,7 @@ impl BrandLogo {
         match self {
             Self::Darkbloom | Self::DarkbloomWordmark => I::Zap,
             Self::Antseed => I::Globe,
-            Self::Blackthorn | Self::Malibu => I::Cpu,
+            Self::Blackthorn | Self::Dolphin | Self::Malibu => I::Cpu,
             Self::Taskmarket => I::Briefcase,
             Self::Visa => I::CreditCard,
             Self::Poidh => I::CircleCheck,
