@@ -571,10 +571,10 @@ mod tests {
         assert_eq!(first.journal.notes.len(), 1);
         assert_eq!(first.journal.operations.len(), 1);
         assert_eq!(first.journal.operations[0].op_id, staged.op_id);
-        let path = default_starfish_journal_path(dir);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let path = default_starfish_journal_path(dir);
             assert_eq!(
                 fs::metadata(&path).unwrap().permissions().mode() & 0o777,
                 0o600

@@ -19,7 +19,7 @@ pub(crate) use cloak_desktop_service::domains::local_runtime::model_download::{
     ModelDownloadFailureKind, classify_download_outcome,
 };
 #[cfg(test)]
-use std::path::PathBuf;
+use std::sync::Arc;
 #[cfg(test)]
 use std::time::{Duration, Instant};
 
@@ -326,10 +326,10 @@ impl WorkspaceWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cloak_core::models::{ModelFileSpec, ModelRole};
+    use cloak_core::models::{ModelFileSpec, ModelRole, inspect_model_on_disk};
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     const TEST_CHUNK: &[u8] = b"cloak-desktop-live-model-download-test-payload-";
     const TEST_REPEATS: usize = 512;

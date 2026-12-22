@@ -375,6 +375,8 @@ mod tests {
             offline_session_enforced: offline,
             tor_available,
             locked,
+            private_unlocked: false,
+            private_unlocked_until_unix: None,
             lock_reason: None,
             os_auth_in_progress: false,
             display_locale: DisplayLocale::EnUs,

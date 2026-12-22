@@ -1062,7 +1062,7 @@ impl WorkspaceWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppsUiState, server_status_summary};
+    use super::{AppsUiState, NoticeTone, server_status_summary};
     use crate::workspace::WorkspaceWindow;
     use cloak_core::external_mcp::{ExternalMcpPolicyMode, ExternalMcpTransport};
     use cloak_desktop_service::{DesktopService, ExternalMcpServerView};

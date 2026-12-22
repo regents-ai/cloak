@@ -52,7 +52,12 @@ pub(super) fn load_siwa(svc: &DesktopService) -> Vec<SiwaAgentIdentity> {
     map_siwa_records(svc.list_readonly_siwa_identities(MAX_ACCOUNT_STATE_BYTES))
 }
 
-fn labeled(el: Div, id: &'static str, role: Role, lbl: impl Into<SharedString>) -> Stateful<Div> {
+fn labeled(
+    el: Div,
+    id: &'static str,
+    role: Role,
+    lbl: impl Into<SharedString>,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
     el.id(id).role(role).aria_label(lbl).test_support()
 }
 

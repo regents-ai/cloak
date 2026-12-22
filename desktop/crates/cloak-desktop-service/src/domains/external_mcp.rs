@@ -1135,13 +1135,12 @@ fn estimate_tool_schema_tokens(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domains::types::LifecycleEvent;
-    use cloak_core::security_profile::SecurityProfile;
-    use std::fs;
     use tempfile::TempDir;
 
     #[cfg(unix)]
     fn make_mock_stdio_server(dir: &Path) -> String {
+        use std::fs;
+
         let path = dir.join("svc_mock_mcp.py");
         let script = r#"#!/usr/bin/env python3
 import json, sys
@@ -1179,6 +1178,9 @@ for raw in sys.stdin:
     #[cfg(unix)]
     #[test]
     fn service_external_mcp_crud_refresh_tool_call_and_lifecycle_teardown() {
+        use crate::domains::types::LifecycleEvent;
+        use cloak_core::security_profile::SecurityProfile;
+
         let dir = TempDir::new().unwrap();
         let svc = DesktopService::open_production(dir.path(), None).unwrap();
         let cmd = make_mock_stdio_server(dir.path());
