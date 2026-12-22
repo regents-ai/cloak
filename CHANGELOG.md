@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Reopen an existing Zcash testnet wallet with its 24 words. Setup now follows the installed pack’s verification status.
+- Keep the original wallet key when two windows start setup together.
 - Keep new preference suggestions in memory until you save them. A note marked “Just this chat” stays with the chat you picked.
 - Import encrypted chats without closing Cloak. Repeating an import skips existing chats and preserves your history setting.
 - Use the optional Aztec helper named in the device’s package manifest. The production app ships without the preview tools.

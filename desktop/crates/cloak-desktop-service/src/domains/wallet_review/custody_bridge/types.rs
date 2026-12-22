@@ -681,6 +681,8 @@ pub struct AllRailsRuntimeStatus {
     #[serde(default)]
     pub wallet_chain_id: Option<u64>,
     pub wallet_synced_block: u64,
+    #[serde(skip)]
+    pub zcash_wallet_exists: bool,
     pub zcash_unified_address: Option<String>,
     pub zcash_spendable_zatoshis: u64,
     pub zcash_synced_height: u64,

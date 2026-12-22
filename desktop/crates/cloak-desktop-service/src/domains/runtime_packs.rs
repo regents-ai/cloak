@@ -133,11 +133,11 @@ const RUNTIME_PACK_CATALOG: &[RuntimePackSpec] = &[
     ),
     pack(
         "anon_funds_zcash",
-        "Zcash Orchard + Sapling Pack",
+        "Zcash · Testnet",
         RuntimePackGroup::PrivateMoney,
-        210,
+        7,
         true,
-        "Isolated shielded ZEC wallet prover downloaded over Tor.",
+        "Shielded Orchard wallet. Downloads over Tor.",
     ),
     pack(
         "anon_funds_aztec",

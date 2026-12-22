@@ -596,7 +596,6 @@ pub struct WalletRuntimeState {
     pub public_address: Option<String>,
     pub private_address: Option<String>,
     pub chain_id: Option<u64>,
-    pub zcash_pack_installed: bool,
     pub zcash_synced_height: u64,
     pub zcash_tip_height: u64,
     pub zcash_unknown_outcome_txs: Vec<String>,
@@ -881,6 +880,20 @@ impl PrivateFundsUiState {
         self.async_op_seq
     }
 
+    pub fn zcash_ready(&self, pack: Option<&crate::runtime_packs::RuntimePackStatus>) -> bool {
+        use crate::runtime_packs::RuntimePackStatus as Pack;
+        match pack {
+            Some(Pack::InstalledVerified { .. }) => true,
+            Some(Pack::InstalledUnverified { .. }) => self
+                .runtime
+                .all
+                .zcash_sidecar
+                .as_ref()
+                .is_some_and(|s| s.staged && s.verified),
+            _ => false,
+        }
+    }
+
     pub fn wallet_sidecar_ready(&self) -> bool {
         self.runtime
             .all
@@ -933,9 +946,6 @@ impl PrivateFundsUiState {
         self.preview.zama_wrapper_valid =
             status.zama_wrapper_valid && !self.preview.zama_wrapper_revoked;
         self.preview.zama_interrupted_reconcile_count = status.zama_interrupted_count;
-        if let Some(ref zc) = status.zcash_sidecar {
-            rt.zcash_pack_installed = zc.staged && zc.verified;
-        }
         if let Some(ref ws) = status.wallet_sidecar {
             self.hw.sidecar_staged = Some(ws.staged && ws.verified);
         }

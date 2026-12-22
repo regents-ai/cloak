@@ -150,8 +150,7 @@ fn apply_seed_reply(s: &mut PrivateFundsUiState, reply: SeedReply) -> String {
             )
         }
         SeedReply::ZcashRestored(r) => {
-            s.runtime.zcash_unified_address =
-                (!r.unified_address.is_empty()).then_some(r.unified_address);
+            s.runtime.zcash_unified_address = Some(r.unified_address);
             (
                 s.runtime.zcash_synced_height,
                 s.runtime.zcash_tip_height,
@@ -159,7 +158,7 @@ fn apply_seed_reply(s: &mut PrivateFundsUiState, reply: SeedReply) -> String {
             ) = (0, 0, 0);
             s.runtime.zcash_unknown_outcome_txs = r.pending_txids;
             format!(
-                "Restored Zcash Orchard wallet ({}, birthday {}). Balance unknown until synced.",
+                "Opened Zcash · {} · From block {}. Waiting for sync.",
                 r.network, r.birthday_height
             )
         }
@@ -480,17 +479,17 @@ const SEED_META: [SeedMeta; 2] = [
     },
     SeedMeta {
         pfx: "pf-seed-zcash",
-        rev_t: "24-Word Zcash Orchard Seed (Volatile RAM Only)",
-        title: "24-Word Zcash Orchard Seed (cloak-zcash-wallet)",
-        detail: "Isolated Zcash Orchard mnemonic (separate from EVM; transparent t-addresses blocked).",
+        rev_t: "Zcash · Testnet recovery phrase",
+        title: "Zcash · Testnet",
+        detail: "Use your 24 Zcash recovery words. Your EVM phrase is separate.",
         cid: "pf-seed-zcash-create",
-        clbl: "Create 24-Word Seed",
+        clbl: "Create wallet",
         oid: "pf-seed-zcash-restore",
-        olbl: "Restore 24-Word (Tor)",
+        olbl: "Restore wallet",
         lbl: "24-word Zcash phrase",
         words: 24,
         create_prompt: "Confirm it is you to create an isolated 24-word Zcash Orchard seed.",
-        open_prompt: "Confirm it is you to restore a 24-word Zcash Orchard wallet over Tor.",
+        open_prompt: "Open your Zcash testnet wallet using your recovery phrase.",
         word_err: "Enter an exact 24-word Zcash recovery phrase above first.",
     },
 ];
@@ -2049,11 +2048,13 @@ impl WorkspaceWindow {
                 cx,
             );
         }
+        let existing = zc && st.runtime.all.zcash_wallet_exists;
+        let active = zc && st.runtime.zcash_unified_address.is_some();
         let mk = Btn::view(
             m.cid,
             m.clbl,
             if zc { Btn::Ghost } else { Btn::Primary },
-            gated || unavail.is_some(),
+            gated || unavail.is_some() || existing || active,
             move |t: &mut Self, cx| {
                 t.run_seed_job(m.create_prompt, false, SeedJob::Create { zcash: zc }, cx);
             },
@@ -2061,9 +2062,9 @@ impl WorkspaceWindow {
         );
         let open = Btn::view(
             m.oid,
-            m.olbl,
+            if existing { "Open wallet" } else { m.olbl },
             Btn::Ghost,
-            gated || unavail.is_some() || !tor,
+            gated || unavail.is_some() || !tor || active,
             move |t: &mut Self, cx| {
                 let phrase = t.take_secret_draft(|s| &mut s.recovery.import_draft, true, cx);
                 if phrase.split_whitespace().count() != m.words {
@@ -2088,12 +2089,19 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        Row::sub(
-            m.title,
-            unavail.unwrap_or(m.detail),
-            Btn::pair(mk, open),
-            cx,
-        )
+        if active {
+            return Row::sub(m.title, "Wallet open", UiSurface::quiet("Testnet", cx), cx);
+        }
+        let detail = unavail.unwrap_or(if zc && !tor {
+            "Connect to Tor to open or restore a wallet."
+        } else {
+            m.detail
+        });
+        if existing {
+            Row::sub(m.title, detail, open, cx)
+        } else {
+            Row::sub(m.title, detail, Btn::pair(mk, open), cx)
+        }
     }
 
     fn render_privacy_audit_modal(

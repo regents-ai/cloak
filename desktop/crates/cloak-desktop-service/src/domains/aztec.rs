@@ -635,7 +635,7 @@ impl DesktopService {
         }
         let db_key_hex = load_or_create_sealed_32b_hex(
             &dir,
-            "aztec",
+            &db_path,
             AZTEC_DB_KEY_FILE,
             AZTEC_DB_KEY_AAD,
             "Aztec DB key",

@@ -747,7 +747,10 @@ impl WorkspaceWindow {
             );
             (curr, sc)
         });
-        let pack_ready = self.is_runtime_pack_verified("anon_funds_aztec", cx);
+        let pack_ready = matches!(
+            self.runtime_pack_status("anon_funds_aztec", cx),
+            Some(crate::runtime_packs::RuntimePackStatus::InstalledVerified { .. })
+        );
         let pack_row =
             self.render_inline_runtime_pack_row("anon_funds_aztec", "aztec-pack", sess, cx);
         let pack_notice = crate::runtime_packs::RuntimePacksGlobal::notice(&self.window_id, cx)

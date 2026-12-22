@@ -128,10 +128,16 @@ fn validate_seed_words(raw: &str, expected_words: usize) -> Result<String, Servi
     Ok(normalized)
 }
 
+// Matches the worker’s database name under CLOAK_ZCASH_DATA_DIR.
+const ZCASH_DATABASE: &str = "zcash/wallet-testnet.sqlite";
+fn zcash_wallet_exists(data_dir: &Path) -> bool {
+    crate::domains::wallet_review::is_regular_non_symlink(&data_dir.join(ZCASH_DATABASE))
+}
+
 fn load_or_create_zcash_db_key_hex(data_dir: &Path) -> Result<String, ServiceError> {
     crate::domains::wallet_review::load_or_create_sealed_32b_hex(
         data_dir,
-        "zcash",
+        &data_dir.join(ZCASH_DATABASE),
         "zcash/db.key.sealed",
         ZCASH_DB_KEY_AAD,
         "Zcash DB key",
@@ -1264,7 +1270,9 @@ impl DesktopService {
         bad_addr_err: &str,
     ) -> Result<(String, String, u64, Vec<String>), ServiceError> {
         let wallet_id = j_str_or(val, "walletId", "default");
-        let unified_address = j_str_or(val, "unifiedAddress", "");
+        let unified_address = j_nonempty(val, "unifiedAddress")
+            .ok_or_else(|| worker_err("Zcash did not return a receive address."))?
+            .to_owned();
         if is_blocked_zcash_address(&unified_address) {
             return Err(worker_err(bad_addr_err));
         }
@@ -1338,11 +1346,18 @@ impl DesktopService {
         presence: &PresenceEvidence,
     ) -> Result<ZcashRestoreResult, ServiceError> {
         let clean = ZeroizingText::new(validate_seed_words(mnemonic24, 24)?);
-        self.authorize_recovery(presence, "Zcash wallet restore")?;
+        self.authorize_recovery(presence, "Zcash wallet recovery")?;
         let slot = custody_slot_for_service(self);
+        // Restore creates a new database. Open instead checks the phrase against
+        // the existing account and returns its pending transactions.
+        let existing = zcash_wallet_exists(&slot.data_dir);
         let db_key = ZeroizingText::new(load_or_create_zcash_db_key_hex(&slot.data_dir)?);
         let (val, instance_id) = self.call_zcash_op_with_id(
-            "RestoreWallet",
+            if existing {
+                "OpenWallet"
+            } else {
+                "RestoreWallet"
+            },
             json!({
                 "mnemonic24": &*clean,
                 "dbKeyHex": &*db_key,
@@ -1364,10 +1379,14 @@ impl DesktopService {
                 birthday_height.unwrap_or(0),
                 "Refused non-Orchard transparent or Sapling Zcash address on restore.",
             )?;
-        self.record_custody_success(
-            "zcash_seed_restore",
-            "Restored isolated 24-word Zcash Orchard wallet via verified sidecar.",
-        );
+        if existing {
+            self.record_custody_success(
+                "zcash_wallet_open",
+                "Opened the existing Zcash testnet wallet.",
+            );
+        } else {
+            self.record_custody_success("zcash_seed_restore", "Restored a Zcash testnet wallet.");
+        }
         Ok(ZcashRestoreResult {
             wallet_id,
             network,
@@ -1797,6 +1816,7 @@ impl DesktopService {
         let mut status = AllRailsRuntimeStatus {
             wallet_sidecar: Some(wallet_st),
             zcash_sidecar: Some(zcash_st),
+            zcash_wallet_exists: !posture.locked && zcash_wallet_exists(&data_dir),
             tor_endpoint: tor_ep,
             zama_wrapper_valid: zama_valid,
             zama_interrupted_count: zama_interrupted,

@@ -16,6 +16,35 @@ The dev scripts look for Tor in `CLOAK_TOR_DIR` first. Linux and Windows then se
 - Linux — `usr/bin/tor` (set `CLOAK_ALLOW_SYSTEM_TOR=1` to also search `/usr/bin/tor` last)
 - Windows — `binaries/tor.exe`
 
+## Optional Zcash testnet wallet
+
+Build the native `cloak-zcash-wallet` on the target OS. The reviewed worker revision is
+`fe47da75a5553c507e41b8c0a4d73469ca9d3baf`. It supports Orchard on testnet.
+Use `cargo build --locked --release --bin cloak-zcash-wallet` in that checkout.
+Sign the executable before packaging on platforms that require it.
+
+From the Cloak root, point `WORKER` at the worker checkout and `OUT` at an empty staging directory.
+On Windows, use the executable ending in `.exe`.
+
+```sh
+python3 desktop/scripts/package_zcash_runtime_pack.py \
+  --binary "$WORKER/target/release/cloak-zcash-wallet" \
+  --notices "$WORKER/THIRD-PARTY-NOTICES.md" --out-dir "$OUT"
+```
+
+The archive contains the worker and its notices. The companion manifest pins both files and the archive.
+For local verification, extract it under a disposable profile’s `runtime-packs/` directory.
+Use the following inputs when building the desktop package.
+
+- **macOS and Linux** — set `CLOAK_RUNTIME_PACK_FRAGMENTS_DIR` to `$OUT`.
+  On Apple Silicon, also pass `--runtime-packs-manifest desktop/packaging/runtime-packs-macos-arm64.json` to keep the other packs.
+- **Windows** — pass the generated `.manifest-fragment.json` file to `-RuntimePacksManifest`.
+  For a combined manifest, include its entries in the existing `pins` and `runtimePacks` arrays.
+
+For a separately approved release, pass `--release-tag` with the intended GitHub tag to the packaging command.
+This records the download URL. The command never uploads files.
+Verify the published bytes against the archive digest before distributing an app that offers the download.
+
 ## macOS (`arm64`)
 
 Use [`desktop/scripts/build_macos_dev.sh`](../scripts/build_macos_dev.sh) with a mandatory single uppercase letter (`A`–`Z`) to build, sign, verify, and install an isolated `Cloak Dev <Letter>.app` bundle:
