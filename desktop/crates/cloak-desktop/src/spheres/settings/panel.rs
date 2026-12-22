@@ -2,13 +2,15 @@
 use super::schema::{SIDEBAR_GROUPS, tab_meta};
 use super::{SettingsGlobal, SettingsSphereSurface};
 use crate::window_frame::{
-    WindowFrameSpec, attach_window_frame_persistence, load_clamped_window_bounds,
+    PersistedWindowFrame, WindowFrameSpec, attach_window_frame_persistence,
+    load_clamped_window_bounds, save_window_frame_atomic,
 };
 use crate::window_menu::CloseWindow;
 use crate::workspace::WorkspaceWindow;
 use cloak_platform::chrome::SettingsSubRoute;
 use cloak_ui_kit::{BrandMark, NavRow, NoticeTone, StatusPill};
 use gpui_kit::*;
+use std::path::PathBuf;
 
 const FRAME: WindowFrameSpec = WindowFrameSpec {
     filename: "settings-window-frame.json",
@@ -36,8 +38,10 @@ pub(crate) enum Presentation {
 struct SettingsWindow {
     parent: WeakEntity<WorkspaceWindow>,
     main: AnyWindowHandle,
+    frame_dir: PathBuf,
     closing: bool,
     _win_closed: Subscription,
+    _frame_subs: Vec<Subscription>,
 }
 
 impl Render for SettingsWindow {
@@ -66,7 +70,12 @@ impl Render for SettingsWindow {
         };
         div()
             .size_full()
-            .on_action(|_: &CloseWindow, w, _| w.remove_window())
+            .on_action(cx.listener(|this, _: &CloseWindow, w, cx| {
+                if let Some(frame) = PersistedWindowFrame::capture_windowed(w, cx) {
+                    save_window_frame_atomic(&this.frame_dir, FRAME, &frame);
+                }
+                w.remove_window();
+            }))
             .child(SettingsSphereSurface { parent })
     }
 }
@@ -176,7 +185,7 @@ impl WorkspaceWindow {
         let task = gpui_kit::open_window(opts, cx, move |w, cx| {
             let panel = w.window_handle();
             let panel_id = panel.window_id();
-            let view = cx.new(|cx: &mut Context<SettingsWindow>| {
+            cx.new(|cx: &mut Context<SettingsWindow>| {
                 if let Some(ws) = parent.upgrade() {
                     cx.observe(&ws, |_, _, cx| cx.notify()).detach();
                 }
@@ -208,15 +217,16 @@ impl WorkspaceWindow {
                     let _ = owner_release.update(cx, |ws, cx| ws.detach_panel(panel_id, cx));
                 })
                 .detach();
+                let frame_subs = attach_window_frame_persistence(dir.clone(), FRAME, w, cx);
                 SettingsWindow {
                     parent,
                     main,
+                    frame_dir: dir,
                     closing: false,
                     _win_closed: win_closed,
+                    _frame_subs: frame_subs,
                 }
-            });
-            attach_window_frame_persistence(&view, dir, FRAME, w, cx);
-            view
+            })
         });
         cx.spawn(async move |owner, cx| {
             let opened = task.await;

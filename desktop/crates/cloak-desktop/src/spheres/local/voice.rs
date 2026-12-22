@@ -185,7 +185,10 @@ fn sync_voice_dictation_and_notes(
     let (Some(dgen), Some(tr)) = (dgen, tr_opt) else {
         return;
     };
-    let cur = tr.read(cx).value().to_string();
+    let (cur, composing) = {
+        let state = tr.read(cx);
+        (state.value().to_string(), state.is_composing())
+    };
     let mut sync = |draft: &str, cx: &mut App| {
         tr.update(cx, |i, cx| i.set_value(draft.to_owned(), window, cx));
         ent.update(cx, |s, _| draft.clone_into(&mut s.last_synced_note_draft));
@@ -197,6 +200,9 @@ fn sync_voice_dictation_and_notes(
     } = &snap.dictation_state
         && *generation == dgen
     {
+        if composing {
+            return;
+        }
         if cur != last {
             service.voice_sync_live_draft(dgen, &cur);
             ent.update(cx, |s, _| s.last_synced_note_draft = cur);
@@ -211,6 +217,9 @@ fn sync_voice_dictation_and_notes(
         && cur == last
         && final_draft != &last
     {
+        if composing {
+            return;
+        }
         sync(final_draft, cx);
     }
     ent.update(cx, |s, _| s.note_dictation_gen = None);
@@ -539,6 +548,7 @@ impl WorkspaceWindow {
                     s.note_dictation_gen = Some(generation);
                     s.last_synced_note_draft = composed_draft;
                     s.pending_source = VoiceNoteSource::LiveMic;
+                    s.pending_duration_secs = 0.0;
                 });
                 let msg = Format::pick(
                     in_composer,
@@ -1158,13 +1168,23 @@ impl WorkspaceWindow {
         let Some(sgen) = self.voice_job_generation(cx) else {
             return;
         };
+        let (wav_gen, edit_rev) = {
+            let st = voice_ui_entity(&self.window_id, cx).read(cx);
+            (st.wav_import_gen, st.note_edit_revision)
+        };
         Self::prompt_local_path(
             "Choose a PCM WAV recording",
             false,
             w,
             cx,
             move |t, path, w, cx| {
-                if t.voice_job_generation(cx) == Some(sgen) {
+                let unchanged = {
+                    let st = voice_ui_entity(&t.window_id, cx).read(cx);
+                    st.wav_start.is_none()
+                        && st.wav_import_gen == wav_gen
+                        && st.note_edit_revision == edit_rev
+                };
+                if t.voice_job_generation(cx) == Some(sgen) && unchanged {
                     let p = path.to_string_lossy().into_owned();
                     inp.update(cx, |s, cx| s.set_value(p, w, cx));
                 }

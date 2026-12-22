@@ -255,19 +255,13 @@ pub fn attach_window_frame_debounced_quit<V: 'static>(
 }
 
 /// Attaches debounced resize/move persistence plus close/quit flushes for a managed window.
-pub fn attach_window_frame_persistence<V: 'static>(
-    entity: &Entity<V>,
+pub(crate) fn attach_window_frame_persistence<V: 'static>(
     data_dir: std::path::PathBuf,
     spec: WindowFrameSpec,
     window: &mut Window,
-    cx: &mut App,
-) {
-    let subs = entity.update(cx, |_, cx| {
-        attach_frame_observers(data_dir, spec, true, window, cx)
-    });
-    for sub in subs {
-        sub.detach();
-    }
+    cx: &mut Context<V>,
+) -> Vec<Subscription> {
+    attach_frame_observers(data_dir, spec, true, window, cx)
 }
 
 fn attach_frame_observers<V: 'static>(

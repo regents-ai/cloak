@@ -1395,21 +1395,21 @@ impl SettingsGlobal {
     }
 
     pub(super) fn unmount_panel(wid: &str, panel_window_id: Option<WindowId>, cx: &mut App) {
-        if !Self::win(cx, wid)
-            .is_some_and(|u| panel_window_id.is_none_or(|id| u.inputs_window_id == Some(id)))
-        {
+        let Some(inputs_win) = Self::win(cx, wid).map(|u| u.inputs_window_id) else {
+            return;
+        };
+        if matches!((panel_window_id, inputs_win), (Some(old), Some(current)) if old != current) {
             return;
         }
         Self::sync_inputs(wid, None, cx);
         Self::with_win(cx, wid, |u| {
-            if panel_window_id.is_some_and(|id| u.inputs_window_id != Some(id)) {
-                return;
-            }
             u.inputs = None;
             u.inputs_window_id = None;
             u.input_subs.clear();
             u.l.sections = Default::default();
             u.l.recording_shortcut_id = None;
+            u.l.shortcut_error = None;
+            u.l.restore_confirm_open = false;
             if matches!(
                 u.l.pending_external_browser,
                 Some((ExternalConfirmOrigin::Settings, _))
