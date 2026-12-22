@@ -32,7 +32,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-const fn cloud_provider_display_label(key: CloudProviderKey) -> &'static str {
+pub(super) const fn cloud_provider_display_label(key: CloudProviderKey) -> &'static str {
     match key {
         CloudProviderKey::Zkapi => "Anon Inference",
         _ => key.short_label(),
@@ -77,7 +77,7 @@ fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElem
     BrandMark::logo(logo, size_px, is_dark)
 }
 
-const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudProviderKey])] = {
+pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudProviderKey])] = {
     use CloudProviderKey::*;
     &[
         (
