@@ -118,6 +118,21 @@ pub trait ContextBackend: Send + Sync {
     ) -> Result<(Value, bool), (u16, &'static str, String)> {
         Err((501, "peer_bridge_unavailable", format!("Cloak Peer Bridge MCP tool '{name}' is not attached to this backend.")))
     }
+    fn invoke_delegate_completion<'a>(
+        &'a self,
+        _app_id: Uuid,
+        _route_header: Option<&'a str>,
+        _session_id: Option<&'a str>,
+        _body: Vec<u8>,
+    ) -> BoxFuture<'a, Result<(StatusCode, Vec<u8>), DoorFailure>> {
+        Box::pin(async {
+            Err(DoorFailure::new(
+                StatusCode::NOT_IMPLEMENTED,
+                "delegate_unavailable",
+                "Model delegation is not attached to this Context API backend.",
+            ))
+        })
+    }
 }
 
 pub async fn authorize_scope_grant(
@@ -248,6 +263,7 @@ fn core_mcp_tools() -> Vec<Value> {
 
 fn local_only_mcp_tools() -> Vec<Value> {
     vec![
+        crate::delegate_mcp::tool_definition(),
         mcp_tool_def("cloak_tacit_review",
             "Save an offline Tacit/STARFISH/Prove/PQ review checklist in Private Inbox with draft permission. No wallet access.",
             props_map(&[], &[("path", enum_prop(&["Pay", "STARFISH", "Prove", "PQ"]))]), &["path"], false),
@@ -433,6 +449,9 @@ async fn dispatch_mcp_tool_call(
                 backend, app_id, app_name, S::WriteDrafts, &format!("MCP tool cloak_write_draft ({})", draft_req.title.trim()),
             ).await?;
             json_val(validate_and_write_draft(backend, app_id, app_name, &draft_req, grant.allowed_output_folder.as_deref())?)
+        }
+        "cloak_delegate" => {
+            crate::delegate_mcp::dispatch(backend, app_id, app_name, args, is_remote).await
         }
         "cloak_tacit_review" if !is_remote => {
             let (title, content) = cloak_core::starfish::review_checklist(str_arg("path").unwrap_or(""))
