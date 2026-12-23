@@ -7,7 +7,7 @@
 //! `autopilot_models`) are strictly blocked unless Security Profile is `PrivateCloud` and
 //! `offline_session_enforced` is `false`.
 
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -389,7 +389,9 @@ pub fn load_connection(home_dir: &Path) -> Result<ConnectionFile, McpErr> {
     #[cfg(unix)]
     {
         let pid_t = libc::pid_t::try_from(conn.pid).map_err(|_| invalid_err("Invalid Darkbloom PID."))?;
-        if unsafe { libc::kill(pid_t, 0) } != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        if unsafe { libc::kill(pid_t, 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
             return Err((503, "darkbloom_not_running", NOT_RUNNING_MSG.into()));
         }
     }

@@ -224,7 +224,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/v1/device":
 		caps := dev.effectiveCapabilities()
-		if desktopPlatform() == "macos" && !slices.Contains(caps, "aztec-zktls") {
+		if !slices.Contains(caps, "aztec-zktls") {
 			caps = append(caps, "aztec-zktls")
 		}
 		reply(w, 200, map[string]string{
