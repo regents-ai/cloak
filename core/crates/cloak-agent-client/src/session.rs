@@ -1867,7 +1867,7 @@ impl AgentService {
             st.messages.push(AgentMessage {
                 id: Uuid::new_v4(),
                 role: "assistant".into(),
-                text: format!("Proposed an edit to {path}. Review the diff to Apply or Discard."),
+                text: format!("Review the change to {path} before editing another file."),
                 sources_read: turn_sources_read,
                 created_at: Utc::now(),
             });
@@ -1957,19 +1957,15 @@ impl AgentService {
                 .and_then(|s| s.to_str())
                 .unwrap_or(&rec.relative_path)
                 .to_owned();
-            let content = if rec.content.len() <= MAX_SOURCE_EXCERPT_BYTES {
-                rec.content.clone()
-            } else {
-                rec.content
-                    .chars()
-                    .take(MAX_SOURCE_EXCERPT_BYTES)
-                    .collect::<String>()
-            };
+            let mut end = rec.content.len().min(MAX_SOURCE_EXCERPT_BYTES);
+            while !rec.content.is_char_boundary(end) {
+                end -= 1;
+            }
             let excerpt = SourceExcerpt {
                 relative_path: rec.relative_path.clone(),
                 file_name,
                 line_count: rec.content.lines().count(),
-                content,
+                content: rec.content[..end].to_owned(),
             };
             if let Some(existing) = st
                 .source_excerpts
@@ -2106,7 +2102,7 @@ fn validate_observed_batch(
     }
     if (has_patch || has_peer_propose) && calls.len() > 1 {
         return Err(AgentClientError::InvalidToolCall(
-            "Only one proposal tool call is allowed per turn.".into(),
+            "Ask for one file change at a time. No files were changed.".into(),
         ));
     }
     Ok(())

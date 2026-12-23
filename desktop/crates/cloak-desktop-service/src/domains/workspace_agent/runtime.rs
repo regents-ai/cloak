@@ -19,7 +19,7 @@ use crate::domains::door_gateway::{
 use crate::domains::external_mcp::{ExternalMcpAgentTool, LocalAskMcp};
 use cloak_agent_client::{
     AgentService, AgentServiceConfig, AgentSessionSnapshot, DoorHttpTransport, HostModelTransport,
-    SessionPhase, SourceExcerpt, StagedProposal, locate_agent_worker_binary,
+    SessionPhase, StagedProposal, locate_agent_worker_binary,
 };
 use cloak_core::agent_home::{JobState, PolicySnapshot};
 use cloak_core::approval_contract::{
@@ -6651,15 +6651,9 @@ fn proposal_to_staged_patch(
     grant: &ProjectGrant,
     pref_rev: u64,
     citations: Vec<String>,
-    excerpts: &[SourceExcerpt],
     policy_snap: &PolicySnapshot,
 ) -> StagedPatch {
-    let original_text = excerpts
-        .iter()
-        .find(|e| e.relative_path == prop.relative_path)
-        .map(|e| e.content.clone())
-        .or_else(|| fs::read_to_string(grant.root_path.join(&prop.relative_path)).ok())
-        .unwrap_or_default();
+    let original_text = prop.original_text.clone();
     let proposed_text = String::from_utf8_lossy(&prop.result_bytes).into_owned();
     let unified_diff = if prop.preview_diff.trim().is_empty() {
         build_unified_diff(&prop.relative_path, &original_text, &proposed_text)
@@ -6711,11 +6705,10 @@ fn commit_agent_success(
         .map(|m| m.text.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
-            if snap.staged_proposal.is_some() {
-                "Prepared a staged diff for your review. Original files remain untouched until you click Apply changes."
-                    .into()
+            if let Some(prop) = &snap.staged_proposal {
+                format!("Review the change to {}.", prop.relative_path)
             } else {
-                format!("Inspected {}. No file changes were proposed.", task.grant.name)
+                format!("Inspected {}. No changes proposed.", task.grant.name)
             }
         });
     let turn_sources_read = turn_assistant
@@ -6820,7 +6813,6 @@ fn commit_agent_success(
             &task.grant,
             task.pref_rev,
             citations.clone(),
-            &snap.source_excerpts,
             &policy_snap,
         ));
         t.log_event(
