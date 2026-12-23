@@ -2097,7 +2097,7 @@ impl ReqTrace {
     }
     fn err(&self, err: DoorFailure) -> DoorFailure { self.fail("error", err, None) }
     fn block(&self, err: DoorFailure, summary: Option<String>) -> DoorFailure { self.fail("blocked", err, summary) }
-    fn log_answered(&self, restored_count: usize, summary: String, usage: Option<&cloak_core::NormalizedTokenUsage>) {
+    fn log_answered(&self, restored_count: usize, summary: String, usage: Option<&cloak_core::NormalizedTokenUsage>) -> Uuid {
         let (id, timestamp) = (Uuid::new_v4(), Utc::now());
         let routing = self.build_routing_event(RoutingRecordInput {
             id,
@@ -2134,6 +2134,7 @@ impl ReqTrace {
             },
             routing,
         );
+        id
     }
 }
 
@@ -2295,6 +2296,14 @@ fn billing_meta(route: DoorRoute, venice_pays: VenicePays) -> (SpendFundingKind,
     }
 }
 
+/// Recorded by Cloak for this response, independent of the upstream model label.
+#[derive(Clone)]
+pub(crate) struct AppSelection {
+    pub activity_id: Uuid,
+    pub route: DoorRoute,
+    pub model: String,
+}
+
 impl DoorState {
     /// Invokes the shared CloakDoor non-streaming Chat Completions pipeline on behalf of an
     /// already-registered Connected App (`app_id`), preserving full admission, routing,
@@ -2306,6 +2315,17 @@ impl DoorState {
         session_id: Option<&str>,
         body: Vec<u8>,
     ) -> Result<(StatusCode, Vec<u8>), DoorFailure> {
+        let (status, bytes, _) = self.routed_app_completion(app_id, route_header, session_id, body).await?;
+        Ok((status, bytes))
+    }
+
+    pub(crate) async fn routed_app_completion(
+        &self,
+        app_id: Uuid,
+        route_header: Option<&str>,
+        session_id: Option<&str>,
+        body: Vec<u8>,
+    ) -> Result<(StatusCode, Vec<u8>, Option<AppSelection>), DoorFailure> {
         let started = Instant::now();
         if body.len() > MAX_REQUEST_BODY_BYTES {
             return Err(DoorFailure::request_too_large());
@@ -2332,7 +2352,7 @@ impl DoorState {
             }
             _ => body,
         };
-        let resp = tokio::select! {
+        let mut resp = tokio::select! {
             biased;
             () = wait_for_shutdown(self.shutdown.clone()) => {
                 return Err(DoorFailure::unavailable(
@@ -2351,10 +2371,11 @@ impl DoorState {
             ) => res?,
         };
         let status = resp.status();
+        let selection = resp.extensions_mut().remove::<AppSelection>();
         let bytes = to_bytes(resp.into_body(), MAX_REQUEST_BODY_BYTES * 2)
             .await
             .map_err(|_| DoorFailure::invalid_upstream())?;
-        Ok((status, bytes.to_vec()))
+        Ok((status, bytes.to_vec(), selection))
     }
 }
 
@@ -2735,8 +2756,11 @@ async fn run_completion_admitted(
                 "Answered via {} ({reworded} reworded, {masked_count} masked, {restored_count} restored){cache_note}{deg}.",
                 route.provider_name(),
             );
-            trace.log_answered(restored_count, summary, parsed_usage.as_ref());
+            let activity_id = trace.log_answered(restored_count, summary, parsed_usage.as_ref());
             let mut resp = ok_response(content_type, response_body);
+            if delegated {
+                resp.extensions_mut().insert(AppSelection { activity_id, route, model });
+            }
             if let Some(pct) = parsed_usage.as_ref().and_then(cloak_core::NormalizedTokenUsage::cache_hit_percent)
                 && let Ok(hv) = HeaderValue::from_str(&pct.to_string())
             {

@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::context_api::{ContextBackend, authorize_scope};
 use crate::error::DoorFailure;
-use crate::server::{CONTEXT_CALL, check_context_request, is_local_model_alias};
+use crate::server::{AppSelection, CONTEXT_CALL, check_context_request, is_local_model_alias};
 
 pub const TOOL_NAME: &str = "cloak_delegate";
 pub const MAX_PROMPT_CHARS: usize = 64_000;
@@ -122,7 +122,9 @@ pub struct PreparedDelegation {
 pub fn tool_definition() -> Value {
     let desc = concat!(
         "Delegate one task to a local model or a permitted cloud route. Privacy Shield and app ",
-        "spending limits apply. Verify replies before acting. Never retry an uncertain payment."
+        "spending limits apply. Check selectedRoute and selectedModel for Cloak's choice. ",
+        "Use activityId to match the request in Activity. Verify replies before acting. ",
+        "Never retry an uncertain payment."
     );
     let target_desc = concat!(
         "Execution target: 'local' ($0 on-device, default), 'waterfall' (Cloak cloud ",
@@ -350,6 +352,7 @@ pub fn parse_delegation_response(
             Value::String(prepared.target.as_str().into()),
         ),
         ("requestedRoute".into(), json!(prepared.route_header)),
+        ("requestedModel".into(), json!(prepared.requested_model)),
         (
             "untrustedWorkerNotice".into(),
             Value::String(UNTRUSTED_WORKER_NOTICE.into()),
@@ -421,20 +424,26 @@ pub async fn dispatch(
         .as_deref()
         .and_then(DoorRoute::from_cli_slug);
     enforce_posture(prepared.target, route, profile, offline)?;
-    let (status, body) = invoke_completion(backend, app_id, &prepared).await?;
+    let (status, body, selection) = invoke_completion(backend, app_id, &prepared).await?;
     check_context_request(app_id)?;
 
-    parse_delegation_response(&prepared, status, &body)
+    let mut result = parse_delegation_response(&prepared, status, &body)?;
+    if let Some(selection) = selection {
+        result["selectedRoute"] = json!(selection.route.as_str());
+        result["selectedModel"] = Value::String(selection.model);
+        result["activityId"] = json!(selection.activity_id);
+    }
+    Ok(result)
 }
 
 async fn invoke_completion(
     backend: &Arc<dyn ContextBackend>,
     app_id: Uuid,
     prepared: &PreparedDelegation,
-) -> Result<(StatusCode, Vec<u8>), DoorFailure> {
+) -> Result<(StatusCode, Vec<u8>, Option<AppSelection>), DoorFailure> {
     if let Ok((state, _, Some(_))) = CONTEXT_CALL.try_with(Clone::clone) {
         return state
-            .invoke_chat_completion_for_app(
+            .routed_app_completion(
                 app_id,
                 prepared.route_header.as_deref(),
                 prepared.session_id.as_deref(),
@@ -450,6 +459,7 @@ async fn invoke_completion(
             prepared.request_body.clone(),
         )
         .await
+        .map(|(status, bytes)| (status, bytes, None))
 }
 
 fn live_posture(backend: &Arc<dyn ContextBackend>) -> (SecurityProfile, bool) {
