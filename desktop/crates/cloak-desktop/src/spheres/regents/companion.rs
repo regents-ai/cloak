@@ -18,6 +18,7 @@ use cloak_pack_regents_network::account::{
     MAX_ACCOUNT_STATE_BYTES, account_manager, disconnect_account, download_techtree_order_package,
     fetch_techtree_orders, poll_device_link, run_siwa_agent, start_device_link,
 };
+use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute};
 use cloak_ui_kit::{
     BreakUiMode, Btn, ConfirmSheet, CopySecretButton, FormPageBuilder, Format, NoticeTone,
     PostureBanner, QrCard, QrMatrix, Row, UiSurface,
@@ -1763,7 +1764,13 @@ impl RegentsWorkbenchView {
             "regents-open-aztec-zktls",
             format!("Open Private → Aztec ({badge})"),
             Btn::Ghost,
-            cx.listener(|t, _, w, cx| t.open_sphere(CloakSphere::PrivateFunds, w, cx)),
+            cx.listener(|t, _, w, cx| {
+                let dest = CloakDestination::PrivateFunds {
+                    sub: PrivateFundsSubRoute::Aztec,
+                };
+                t.shell
+                    .navigate_with_return("Mobile", t.current_nav_destination(), dest, w, cx);
+            }),
         );
         let sub = format!(
             "Bonjour {CLOAK_HANDOFF_BONJOUR_SERVICE} (port {CLOAK_HANDOFF_DEFAULT_PORT}) · iOS (29229ad8) & Android (75f398ec)."

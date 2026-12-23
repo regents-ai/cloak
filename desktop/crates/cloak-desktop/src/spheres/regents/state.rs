@@ -1079,12 +1079,14 @@ impl RegentsWorkbenchView {
             Some(id) if !id.is_empty() => CloakDestination::regents_item(route, id),
             _ => CloakDestination::regents(route),
         };
-        match self
-            .shell
-            .open_local_chat_draft_with_return(thread_title, draft, return_dest, w, cx)
-        {
-            Ok(()) => self.ok_note(format!("Local draft ready for {title}."), cx),
-            Err(msg) => self.fail(msg, cx),
-        }
+        let (shell, view) = (self.shell.clone(), cx.weak_entity());
+        w.defer(cx, move |w, cx| {
+            let result =
+                shell.open_local_chat_draft_with_return(thread_title, draft, return_dest, w, cx);
+            let _ = view.update(cx, |t, cx| match result {
+                Ok(()) => t.ok_note(format!("Local draft ready for {title}."), cx),
+                Err(msg) => t.fail(msg, cx),
+            });
+        });
     }
 }

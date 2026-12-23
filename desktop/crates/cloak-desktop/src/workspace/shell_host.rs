@@ -10,6 +10,19 @@ use gpui_kit::{AnyWindowHandle, App, AppContext, Context, WeakEntity, Window};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+// Navigation reads the current page for history. Let the page finish its click handler first.
+fn defer_navigation(
+    host: &WeakEntity<WorkspaceWindow>,
+    w: &mut Window,
+    cx: &mut App,
+    navigate: impl FnOnce(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) + 'static,
+) {
+    let host = host.clone();
+    w.defer(cx, move |w, cx| {
+        let _ = host.update(cx, |ws, cx| navigate(ws, w, cx));
+    });
+}
+
 impl ShellHost for WeakEntity<WorkspaceWindow> {
     #[cfg(feature = "pack-work-markets")]
     fn is_alive(&self) -> bool {
@@ -45,9 +58,9 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
         feature = "pack-regents-network"
     ))]
     fn select_sphere(&self, sphere: CloakSphere, w: &mut Window, cx: &mut App) {
-        if let Some(ws) = self.upgrade() {
-            ws.update(cx, |ws, cx| ws.select_sphere(sphere, w, cx));
-        }
+        defer_navigation(self, w, cx, move |ws, w, cx| {
+            ws.select_sphere(sphere, w, cx)
+        });
     }
 
     fn record_sub_navigation(&self, prev: CloakDestination, next: CloakDestination, cx: &mut App) {
@@ -59,7 +72,8 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
     #[cfg(any(
         feature = "pack-work-markets",
         feature = "pack-p2p-serving",
-        feature = "pack-science-notebooks"
+        feature = "pack-science-notebooks",
+        feature = "pack-regents-network"
     ))]
     fn navigate_with_return(
         &self,
@@ -69,18 +83,16 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
         w: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(ws) = self.upgrade() {
-            ws.update(cx, |ws, cx| {
-                ws.navigate_with_return(label, return_dest, target, w, cx);
-            });
-        }
+        defer_navigation(self, w, cx, move |ws, w, cx| {
+            ws.navigate_with_return(label, return_dest, target, w, cx)
+        });
     }
 
     fn open_settings_slug(&self, slug: &'static str, w: &mut Window, cx: &mut App) {
-        if let Some(anchor) = SettingsAnchor::from_slug(slug)
-            && let Some(ws) = self.upgrade()
-        {
-            ws.update(cx, |ws, cx| ws.open_settings_at(anchor, w, cx));
+        if let Some(anchor) = SettingsAnchor::from_slug(slug) {
+            defer_navigation(self, w, cx, move |ws, w, cx| {
+                ws.open_settings_at(anchor, w, cx);
+            });
         }
     }
 
@@ -92,11 +104,9 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
         w: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(ws) = self.upgrade() {
-            ws.update(cx, |ws, cx| {
-                ws.open_local_models_with_return(label, return_url, w, cx);
-            });
-        }
+        defer_navigation(self, w, cx, move |ws, w, cx| {
+            ws.open_local_models_with_return(label, return_url, w, cx)
+        });
     }
 
     #[cfg(feature = "pack-science-notebooks")]
@@ -108,15 +118,14 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
 
     #[cfg(feature = "pack-work-markets")]
     fn activate_work_draft_if_eligible(&self, w: &mut Window, cx: &mut App) -> bool {
-        self.upgrade().is_some_and(|ws| {
-            ws.update(cx, |ws, cx| {
-                if !ws.should_activate_taskmarket_draft(cx) {
-                    return false;
-                }
-                ws.select_sphere(CloakSphere::Chat, w, cx);
-                true
-            })
-        })
+        if !self
+            .read_with(cx, |ws, cx| ws.should_activate_taskmarket_draft(cx))
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        self.select_sphere(CloakSphere::Chat, w, cx);
+        true
     }
 
     #[cfg(feature = "pack-regents-network")]
