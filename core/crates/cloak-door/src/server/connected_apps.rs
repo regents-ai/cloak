@@ -100,10 +100,20 @@ impl DoorState {
     pub fn file_app_states(&self) -> (Vec<FileAppState>, Option<String>) {
         let mut g = self.lock_inner();
         let error = g.refresh_apps().err().map(|e| e.to_string());
-        let rows = g.saved_apps.clone().into_iter().map(|saved| FileAppState {
+        (Self::app_rows(&mut g), error)
+    }
+
+    /// Display the effective rules without reading the registration file on a UI render.
+    pub fn live_file_app_states(&self) -> (Vec<FileAppState>, Option<String>) {
+        let mut g = self.lock_inner();
+        let error = g.apps_unavailable.then(|| "Unable to read Connected Apps. Refresh to try again.".into());
+        (Self::app_rows(&mut g), error)
+    }
+
+    fn app_rows(g: &mut DoorInner) -> Vec<FileAppState> {
+        g.saved_apps.clone().into_iter().map(|saved| FileAppState {
             effective: g.apps.iter().find(|a| a.id == saved.id).map(|a| a.policy.clone()), revision: g.revision(saved.id), saved,
-        }).collect();
-        (rows, error)
+        }).collect()
     }
     fn write_file_apps(
         &self, edited: Option<Uuid>, update: impl FnOnce(&mut DoorInner, &mut Vec<ConnectedAppRecord>) -> io::Result<()>,

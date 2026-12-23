@@ -243,27 +243,7 @@ pub fn scan_installed_tools_blocking(
             }
         })
         .collect();
-    let local_apps = apps
-        .into_iter()
-        .filter_map(|app| {
-            let policy = app.effective?;
-            if !policy.local_only
-                || rows
-                    .iter()
-                    .any(|r| r.registration.is_some_and(|(id, _)| id == app.saved.id))
-            {
-                return None;
-            }
-            Some(LocalAppRow {
-                id: app.saved.id,
-                revision: app.revision,
-                name: app.saved.name,
-                paused: policy.is_paused,
-            })
-        })
-        .collect();
     ToolScanSnapshot {
-        local_apps,
         detected_count: rows.iter().filter(|r| r.detected).count(),
         hermes_profile: profile.to_owned(),
         hermes_provider_wired: chosen.map_or_else(

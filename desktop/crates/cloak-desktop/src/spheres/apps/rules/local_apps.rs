@@ -6,6 +6,7 @@ impl WorkspaceWindow {
         &self,
         mut page: FormPageBuilder,
         ui: &AppsUiState,
+        registrations: &[FileAppState],
         can_add: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -13,8 +14,16 @@ impl WorkspaceWindow {
         let disabled = self.service.has_external_readonly_host()
             || ui.slot(Slot::Wire).busy
             || ui.scan_snap.apps_error.is_some();
-        for app in &ui.scan_snap.local_apps {
-            let (id, rev) = (app.id, app.revision);
+        for app in registrations {
+            let Some(policy) = app.effective.as_ref() else {
+                continue;
+            };
+            let (id, rev) = (app.saved.id, app.revision);
+            let wired =
+                |tool: &CodingToolUiRow| tool.registration.is_some_and(|(linked, _)| linked == id);
+            if !policy.local_only || ui.scan_snap.tools.iter().any(wired) {
+                continue;
+            }
             let action = |edit: AppRuleEdit, label: &'static str| {
                 move |t: &mut Self, cx: &mut Context<Self>| {
                     t.run_wire_op(
@@ -31,12 +40,12 @@ impl WorkspaceWindow {
             };
             let pause = Btn::view(
                 format!("local-pause-{id}"),
-                Format::pick(app.paused, "Resume", "Pause"),
+                Format::pick(policy.is_paused, "Resume", "Pause"),
                 Btn::Ghost,
-                disabled || (!can_add && app.paused),
+                disabled || (!can_add && policy.is_paused),
                 action(
-                    AppRuleEdit::Pause(!app.paused),
-                    Format::pick(app.paused, "Access resumed.", "Access paused."),
+                    AppRuleEdit::Pause(!policy.is_paused),
+                    Format::pick(policy.is_paused, "Access resumed.", "Access paused."),
                 ),
                 cx,
             );
@@ -49,8 +58,8 @@ impl WorkspaceWindow {
                 cx,
             );
             page = page.sub(
-                app.name.clone(),
-                Format::pick(app.paused, "Paused", "Local only"),
+                app.saved.name.clone(),
+                Format::pick(policy.is_paused, "Paused", "Local only"),
                 Btn::pair(pause, revoke),
                 cx,
             );

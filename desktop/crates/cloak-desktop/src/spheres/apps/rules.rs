@@ -31,7 +31,7 @@ use cloak_core::storage;
 use cloak_desktop_service::domains::boundless_sessions::{
     CloudAgentRoutingSnapshot, cloud_route_compatibility_for_app,
 };
-use cloak_desktop_service::domains::door_gateway::connected_apps::AppRuleEdit;
+use cloak_desktop_service::domains::door_gateway::connected_apps::{AppRuleEdit, FileAppState};
 use cloak_desktop_service::{
     ALL_CLOUD_ROUTES, DesktopService, LifecycleEvent, TRAY_CYCLE_CLOUD_ROUTES,
     cloud_route_effective_for_tool, cloud_route_short_label, parse_usd_micros_checked,
@@ -604,7 +604,16 @@ impl WorkspaceWindow {
                 Format::plural(wired_n, "coding tool", "coding tools")
             );
         }
-        let can_add = can_mut && door.running && on && !self.service.has_external_readonly_host();
+        let registrations = if can_mut {
+            self.service.connected_app_snapshot()
+        } else {
+            Default::default()
+        };
+        let can_add = can_mut
+            && door.running
+            && on
+            && registrations.1.is_none()
+            && !self.service.has_external_readonly_host();
         let add = Btn::v_toggle(
             "apps-local-add",
             "Add Local App…",
@@ -649,7 +658,12 @@ impl WorkspaceWindow {
             .bare_section("apps-incognito-hero", cx)
             .sub("Connected Apps", hero_sub, Btn::pair(add, hero_sw), cx)
             .when(normal && !stamp.locked, |b| {
-                self.add_local_setup(b, ui, can_add, window, cx)
+                let rows = if ui.tools_scanned && registrations.1.is_none() {
+                    registrations.0.as_slice()
+                } else {
+                    &[]
+                };
+                self.add_local_setup(b, ui, rows, can_add, window, cx)
             })
             .when(door.pause_save_pending, |b| {
                 let act = ("apps-pause-retry", "Retry", Btn::Primary, !can_mut);
@@ -723,7 +737,7 @@ impl WorkspaceWindow {
             )
             .rows(agent_rows);
         page = self
-            .add_per_app_spending(page, ui, tools, (stamp, can_mut), window, cx)
+            .add_per_app_spending(page, ui, registrations, (stamp, can_mut), window, cx)
             .standalone(backup, cx)
             .standalone(share_card, cx)
             .section_sub(

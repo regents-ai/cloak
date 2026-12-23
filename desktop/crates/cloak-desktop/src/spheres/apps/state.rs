@@ -454,17 +454,8 @@ pub struct AgentHomeDiskSnapshot {
     pub abandoned_job_count: usize,
 }
 
-#[derive(Debug, Clone)]
-pub struct LocalAppRow {
-    pub id: Uuid,
-    pub revision: Uuid,
-    pub name: String,
-    pub paused: bool,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct ToolScanSnapshot {
-    pub local_apps: Vec<LocalAppRow>,
     pub tools: Vec<CodingToolUiRow>,
     pub detected_count: usize,
     pub hermes_profile: String,

@@ -3,7 +3,7 @@
 //! inherit-global toggles via Door's revision-aware `set_connected_app_spend_limits`.
 
 use super::super::break_ui::preview_spend_caps;
-use super::super::state::{AppsPostureStamp, AppsUiState, CodingToolUiRow, Slot};
+use super::super::state::{AppsPostureStamp, AppsUiState, Slot};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::DoorRoute;
 use cloak_core::spend_guard::{AppSpendSummary, SpendPolicy, format_micro_usd};
@@ -220,7 +220,7 @@ impl WorkspaceWindow {
             return;
         }
         let live_gen = self.session.read(cx).service_generation;
-        let (apps, apps_err) = self.service.connected_app_rules();
+        let (apps, apps_err) = self.service.connected_app_snapshot();
         if key_id.is_some_and(|id| {
             apps_err.is_some()
                 || !apps
@@ -308,7 +308,7 @@ impl WorkspaceWindow {
         &self,
         mut b: FormPageBuilder,
         ui: &AppsUiState,
-        tools: &[CodingToolUiRow],
+        registrations: (Vec<super::FileAppState>, Option<String>),
         (stamp, can_mut): (AppsPostureStamp, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -421,14 +421,16 @@ impl WorkspaceWindow {
                     .collect();
                 (items, None)
             } else {
-                let (live_apps, live_err) = self.service.connected_app_rules();
+                let (live_apps, live_err) = registrations;
                 let items = live_apps
                     .into_iter()
                     .map(|app| {
                         let pending_removal = app.effective.is_none();
                         let unsaved = app.effective.as_ref() != Some(&app.saved.policy);
                         let pol = app.effective.as_ref().unwrap_or(&app.saved.policy);
-                        let tool_id = tools
+                        let tool_id = ui
+                            .scan_snap
+                            .tools
                             .iter()
                             .find(|t| {
                                 t.registration.is_some_and(|(id, _)| id == app.saved.id)

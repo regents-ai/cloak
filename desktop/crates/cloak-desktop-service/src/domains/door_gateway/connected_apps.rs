@@ -4,7 +4,7 @@ use super::DoorGatewayRuntime;
 use crate::domains::types::ServiceEventKind;
 use crate::service::DesktopService;
 use cloak_core::security_profile::DoorRoute;
-use cloak_door::server::FileAppState;
+pub use cloak_door::server::FileAppState;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
@@ -22,8 +22,17 @@ pub enum AppRuleEdit {
 }
 
 impl DesktopService {
-    /// Read from the running gateway, including any restriction still waiting for disk.
+    /// Reload external changes for an explicit scan or a background operation.
     pub fn connected_app_rules(&self) -> (Vec<FileAppState>, Option<String>) {
+        self.read_app_rules(true)
+    }
+
+    /// Display only. Reads and edits still validate the underlying file at point of use.
+    pub fn connected_app_snapshot(&self) -> (Vec<FileAppState>, Option<String>) {
+        self.read_app_rules(false)
+    }
+
+    fn read_app_rules(&self, refresh: bool) -> (Vec<FileAppState>, Option<String>) {
         let rt = {
             let g = self.lock_inner();
             if g.meta.locked {
@@ -32,7 +41,8 @@ impl DesktopService {
             g.door_gateway.get()
         };
         match rt {
-            Some(rt) => rt.door_state.file_app_states(),
+            Some(rt) if refresh => rt.door_state.file_app_states(),
+            Some(rt) => rt.door_state.live_file_app_states(),
             None => (Vec::new(), Some("App rules are unavailable.".into())),
         }
     }
