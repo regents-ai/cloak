@@ -122,7 +122,7 @@ else
   DESKTOP_SRC="$ROOT/desktop/packaging/linux/sh.regents.cloak.desktop"
   DESKTOP_NAME="sh.regents.cloak.desktop"
   ICON_BASENAME="sh.regents.cloak.png"
-  SHORT_VERSION="0.12.0"
+  SHORT_VERSION="0.12.0-beta.1"
   DEFAULT_INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/regents-cloak-gpui"
 fi
 
@@ -166,7 +166,7 @@ SOURCE_BEFORE="$(source_snapshot)"
 BUILD_NUMBER="$(git -C "$ROOT" rev-list --count "${SOURCE_BEFORE%% *}" 2>/dev/null || echo 1)"
 
 echo "==> Building cloak-desktop (${BUILD_PROFILE}, channel=${CHANNEL})"
-(cd "$ROOT/desktop" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
+(cd "$ROOT/desktop" && CLOAK_APP_VERSION="$SHORT_VERSION" CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
   "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} -p cloak-desktop --bin cloak-desktop)
 
 BIN_DIR="${CARGO_TARGET_DIR}/${BUILD_PROFILE}"

@@ -53,7 +53,7 @@ foreach ($req in @($IconSrc, $ManifestTemplate, $NsisTemplate)) {
     }
 }
 
-$ShortVersion = if ($Channel -eq "dev") { "0.12.0-dev" } else { "0.12.0" }
+$ShortVersion = if ($Channel -eq "dev") { "0.12.0-dev" } else { "0.12.0-beta.1" }
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "desktop\target" }
 $ProfileArgs = if ($Profile -eq "release") { @("--release") } else { @() }
 $DesktopToolchain = "1.100.1"
@@ -79,12 +79,15 @@ $SourceBefore = Get-SourceSnapshot
 $BuildNumber = try { (git -C $Root rev-list --count $SourceBefore.Commit).Trim() } catch { "1" }
 
 Write-Host "==> Building cloak-desktop.exe ($Profile, channel=$Channel)"
+$PreviousAppVersion = $env:CLOAK_APP_VERSION
 Push-Location (Join-Path $Root "desktop")
 try {
+    $env:CLOAK_APP_VERSION = $ShortVersion
     $env:CARGO_TARGET_DIR = $TargetDir
     & cargo build --locked @ProfileArgs -p cloak-desktop --bin cloak-desktop
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 } finally {
+    $env:CLOAK_APP_VERSION = $PreviousAppVersion
     Pop-Location
 }
 

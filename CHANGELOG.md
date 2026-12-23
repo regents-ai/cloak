@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Windows and Linux now identify this beta as 0.12.0-beta.1 in the app and package. Linux updates remain manual.
 - Reduce stack use during CLI startup so Windows development builds can open commands reliably.
 - Taskmarket and Yukon use Work approval rules. Private Funds and Guardian still require an unlocked Private wallet.
 - Show when a local engine has stopped after restart and open model setup from an empty Chat picker.
