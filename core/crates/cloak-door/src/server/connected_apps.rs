@@ -149,6 +149,20 @@ impl DoorState {
             Ok(())
         })
     }
+    /// Manual clients get a fresh identity and cannot inherit a cloud route or another app's grants.
+    pub fn add_local_file_app(&self, name: &str, raw_key: &str) -> Result<Uuid, String> {
+        let mut record = ConnectedAppRecord::new(name, raw_key);
+        record.policy.local_only = true;
+        let id = record.id;
+        self.write_file_apps(None, |_, disk| {
+            if disk.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
+                return Err(io::Error::other("An app already uses that name. Choose a different name."));
+            }
+            disk.push(record);
+            Ok(())
+        })?;
+        Ok(id)
+    }
     pub fn register_file_app(&self, name: &str, raw_key: &str) -> Result<(), String> {
         self.write_file_apps(None, |g, disk| {
             let mut record = ConnectedAppRecord::new(name.to_owned(), raw_key);

@@ -55,11 +55,11 @@ impl DesktopService {
         self.writable_gateway(generation).map(drop)
     }
 
-    fn change_registration(
+    fn change_registration<T>(
         &self,
         generation: u64,
-        change: impl FnOnce(&DoorGatewayRuntime) -> Result<(), String>,
-    ) -> Result<(), String> {
+        change: impl FnOnce(&DoorGatewayRuntime) -> Result<T, String>,
+    ) -> Result<T, String> {
         let _dispatch = self.dispatch_invalidation_gate.lock().expect("gate");
         let rt = self.writable_gateway(generation)?;
         let result = change(&rt);
@@ -67,6 +67,29 @@ impl DesktopService {
         self.lock_inner()
             .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
         result
+    }
+
+    pub fn add_local_connected_app(
+        &self,
+        generation: u64,
+        name: &str,
+        key: &str,
+    ) -> Result<Uuid, String> {
+        let name = name.trim();
+        if name.is_empty()
+            || name.chars().count() > 48
+            || name.chars().any(char::is_control)
+            || !cloak_core::privacy_shield::PrivacyShield::detect_secrets(name).is_empty()
+        {
+            return Err("Enter a short app name without private information.".into());
+        }
+        if cloak_core::agents::LocalToolDetector::KNOWN_SPECS
+            .iter()
+            .any(|tool| tool.name.eq_ignore_ascii_case(name) || tool.id.eq_ignore_ascii_case(name))
+        {
+            return Err("Choose this app in Coding Agents, or use a different name.".into());
+        }
+        self.change_registration(generation, |rt| rt.door_state.add_local_file_app(name, key))
     }
 
     pub fn register_connected_app(

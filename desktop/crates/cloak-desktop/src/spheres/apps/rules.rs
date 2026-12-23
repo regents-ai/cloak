@@ -5,13 +5,14 @@
 mod coding_agents;
 mod delegation;
 mod firewall;
+mod local_apps;
 mod spending;
 
 use super::break_ui::preview_remote_leases;
 use super::state::{
-    AppsPostureStamp, AppsUiState, CancelHandle, CodingToolUiRow, LeaseResult, OneTimeLeaseBanner,
-    Slot, ToolChange, check_remote_mcp_store_safe, door_status_label, download_neural_pii,
-    execute_batch_cloud_connect, execute_tool_change, format_lease_scope_note,
+    AppsPostureStamp, AppsUiState, CancelHandle, CodingToolUiRow, KeyTarget, LeaseResult,
+    OneTimeLeaseBanner, Slot, ToolChange, check_remote_mcp_store_safe, door_status_label,
+    download_neural_pii, execute_batch_cloud_connect, execute_tool_change, format_lease_scope_note,
     inspect_neural_pii_readonly, load_remote_leases_readonly, patch_gateway_firewall,
     remove_neural_pii_blocking, stamp_from_session, store_notice, unscanned_tools,
 };
@@ -539,7 +540,7 @@ impl WorkspaceWindow {
         }
     }
 
-    fn dismiss_one_time_lease(&mut self, cx: &mut Context<Self>) {
+    fn dismiss_one_time_lease(&self, cx: &mut Context<Self>) {
         let (b, clip) = {
             let st = self.apps_ui_mut(cx);
             (st.one_time_lease.take(), st.lease_clipboard.clone())
@@ -593,11 +594,25 @@ impl WorkspaceWindow {
             (on, !can_mut),
             cx.listener(|t, c: &bool, _, cx| t.toggle_incognito(*c, cx)),
         );
-        let hero_sub = format!(
-            "{} · localhost:{port} · {} configured",
-            door_status_label(stamp, paused, &door),
-            Format::plural(wired_n, "app", "apps")
+        let mut hero_sub = format!(
+            "{} · localhost:{port}",
+            door_status_label(stamp, paused, &door)
         );
+        if wired_n > 0 {
+            hero_sub += &format!(
+                " · {} configured",
+                Format::plural(wired_n, "coding tool", "coding tools")
+            );
+        }
+        let can_add = can_mut && door.running && on && !self.service.has_external_readonly_host();
+        let add = Btn::v_toggle(
+            "apps-local-add",
+            "Add Local App…",
+            ui.add_local_app_open,
+            |t, cx| t.update_apps_ui(cx, |s| s.add_local_app_open = !s.add_local_app_open),
+            cx,
+        )
+        .disabled(!can_add || ui.slot(Slot::Lease).busy || ui.one_time_lease.is_some());
         let scan_btn = Btn::view(
             "apps-scan-tools-btn",
             scan_lbl,
@@ -632,7 +647,10 @@ impl WorkspaceWindow {
         let mut page = FormPageBuilder::new("apps-rules-scroll")
             .gap(12.)
             .bare_section("apps-incognito-hero", cx)
-            .sub("Connected Apps", hero_sub, hero_sw, cx)
+            .sub("Connected Apps", hero_sub, Btn::pair(add, hero_sw), cx)
+            .when(normal && !stamp.locked, |b| {
+                self.add_local_setup(b, ui, can_add, window, cx)
+            })
             .when(door.pause_save_pending, |b| {
                 let act = ("apps-pause-retry", "Retry", Btn::Primary, !can_mut);
                 b.view_action(
@@ -735,12 +753,7 @@ impl WorkspaceWindow {
             .finish_scroll(cx)
     }
 
-    fn one_time_lease_row(
-        &self,
-        b: &OneTimeLeaseBanner,
-        tok: String,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn one_time_lease_row(&self, b: &OneTimeLeaseBanner, cx: &mut Context<Self>) -> AnyElement {
         let copy = |json: bool, what: &'static str| {
             let b = b.clone();
             cx.listener(move |t, _, _, cx| {
@@ -761,7 +774,11 @@ impl WorkspaceWindow {
         };
         let c_tok = CopySecretButton::ephemeral(
             "rmcp-copy-token-btn",
-            "Copy Token",
+            Format::pick(
+                matches!(b.target, KeyTarget::Local { .. }),
+                "Copy API Key",
+                "Copy Token",
+            ),
             false,
             false,
             copy(false, "one-time token"),
@@ -775,10 +792,10 @@ impl WorkspaceWindow {
         );
         let dismiss = Btn::view(
             "rmcp-dismiss-token-btn",
-            "Dismiss & Wipe",
-            Btn::Danger,
+            "Done",
+            Btn::Ghost,
             false,
-            Self::dismiss_one_time_lease,
+            |t, cx| t.dismiss_one_time_lease(cx),
             cx,
         );
         let bar = ActionBar::new("rmcp-one-time-actions")
@@ -786,15 +803,22 @@ impl WorkspaceWindow {
             .secondary(c_json)
             .danger(dismiss)
             .render(cx);
-        let head = format!(
-            "One-time bearer token for {} — shown once, never saved in plaintext",
-            b.label
-        );
-        let body = format!(
-            "{tok} · Expires: {} · Tunnel: {}",
-            b.expires_at,
-            Format::end_truncate(&b.ssh_tunnel_command, 84)
-        );
+        let (head, body) = match &b.target {
+            KeyTarget::Local { .. } => (
+                format!("{} · Local only", b.label),
+                "Copy the key or MCP settings now. The key is hidden when you finish.".into(),
+            ),
+            KeyTarget::Remote {
+                expires_at, tunnel, ..
+            } => (
+                format!("One-time token for {}", b.label),
+                format!(
+                    "{} · Expires: {expires_at} · Tunnel: {}",
+                    b.secret_snapshot(false).unwrap_or_default(),
+                    Format::end_truncate(tunnel, 84)
+                ),
+            ),
+        };
         PostureBanner::new(NoticeTone::SecurityOrange, head)
             .body(body)
             .action(bar)
@@ -908,7 +932,7 @@ impl WorkspaceWindow {
             "hermes-mint-remote-lease-btn",
             Format::pick(l_busy, "Creating…", "Create Lease"),
             Btn::Ghost,
-            l_dis,
+            l_dis || ui.one_time_lease.is_some(),
             Self::create_remote_lease,
             cx,
         );
@@ -974,8 +998,8 @@ impl WorkspaceWindow {
             .when_some(ui.remote_leases_error.as_ref().filter(|_| !self.is_any_break_ui_active(cx)), |b, e| {
                 b.row(PostureBanner::new(NoticeTone::SecurityOrange, e.clone()).padded(cx))
             })
-            .when_some(ui.one_time_lease.as_ref().filter(|x| !x.is_wiped()).and_then(|x| x.secret_snapshot(false).map(|t| (x, t))),
-                |b, (x, tok)| b.row(self.one_time_lease_row(x, tok, cx)));
+            .when_some(ui.one_time_lease.as_ref().filter(|x| matches!(x.target, KeyTarget::Remote { .. }) && !x.is_wiped()),
+                |b, x| b.row(self.one_time_lease_row(x, cx)));
         if leases.is_empty() {
             return b.row(EmptyState::padded_quiet("No active Remote MCP leases.", cx));
         }

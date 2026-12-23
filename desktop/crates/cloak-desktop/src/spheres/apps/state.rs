@@ -198,18 +198,28 @@ impl Drop for LeaseSecretInner {
 }
 
 #[derive(Clone)]
+pub enum KeyTarget {
+    Local {
+        app: Uuid,
+        port: u16,
+    },
+    Remote {
+        id: String,
+        expires_at: String,
+        tunnel: String,
+    },
+}
+
+#[derive(Clone)]
 pub struct OneTimeLeaseBanner {
-    pub lease_id: String,
+    pub target: KeyTarget,
     pub label: String,
-    pub expires_at: String,
-    pub ssh_tunnel_command: String,
     secret: Arc<Mutex<LeaseSecretInner>>,
 }
 
 impl fmt::Debug for OneTimeLeaseBanner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OneTimeLeaseBanner")
-            .field("lease_id", &self.lease_id)
             .field("label", &self.label)
             .field("secret", &"<redacted>")
             .finish()
@@ -217,13 +227,40 @@ impl fmt::Debug for OneTimeLeaseBanner {
 }
 
 impl OneTimeLeaseBanner {
+    pub fn create_local(
+        service: &DesktopService,
+        generation: u64,
+        label: String,
+        port: u16,
+    ) -> Result<Self, String> {
+        let mut secret = LeaseSecretInner {
+            token: generate_app_api_key(),
+            json_snippet: String::new(),
+        };
+        let app = service.add_local_connected_app(generation, &label, &secret.token)?;
+        secret.json_snippet = format!(
+            concat!(
+                r#"{{"mcpServers":{{"cloak":{{"type":"http","url":"http://127.0.0.1:{}/v1/context/mcp","#,
+                r#""headers":{{"Authorization":"Bearer {}"}}}}}}}}"#
+            ),
+            port, secret.token
+        );
+        Ok(Self {
+            target: KeyTarget::Local { app, port },
+            label,
+            secret: Arc::new(Mutex::new(secret)),
+        })
+    }
+
     pub fn from_outcome(mut out: RemoteMcpCreateOutcome) -> Self {
         wipe_secret_string(&mut out.remote_hermes_yaml_snippet);
         Self {
-            lease_id: out.lease.id,
             label: out.lease.label,
-            expires_at: out.lease.expires_at,
-            ssh_tunnel_command: out.ssh_tunnel_command,
+            target: KeyTarget::Remote {
+                id: out.lease.id,
+                expires_at: out.lease.expires_at,
+                tunnel: out.ssh_tunnel_command,
+            },
             secret: Arc::new(Mutex::new(LeaseSecretInner {
                 token: std::mem::take(&mut out.one_time_token),
                 json_snippet: std::mem::take(&mut out.remote_mcp_json_snippet),
@@ -412,8 +449,17 @@ pub struct AgentHomeDiskSnapshot {
     pub abandoned_job_count: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct LocalAppRow {
+    pub id: Uuid,
+    pub revision: Uuid,
+    pub name: String,
+    pub paused: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ToolScanSnapshot {
+    pub local_apps: Vec<LocalAppRow>,
     pub tools: Vec<CodingToolUiRow>,
     pub detected_count: usize,
     pub hermes_profile: String,
@@ -498,6 +544,7 @@ pub struct AppsUiState {
     pub selected_item_id: Option<String>,
     pub quick_connect_show_all_providers: bool,
     pub quick_connect_custom_cap_open: bool,
+    pub add_local_app_open: bool,
     pub notice: Option<(NoticeTone, String)>,
 }
 
@@ -572,6 +619,7 @@ impl AppsUiState {
         self.mcp_import_open = false;
         self.mcp_import_textarea = None;
         self.quick_connect_custom_cap_open = false;
+        self.add_local_app_open = false;
         let _ = self.cancel_neural_pii_download();
         self.slots.iter_mut().for_each(|s| {
             s.reset();
@@ -819,7 +867,7 @@ impl AppsUiState {
                 let scrub = self
                     .one_time_lease
                     .as_ref()
-                    .is_some_and(|b| b.lease_id == id)
+                    .is_some_and(|b| matches!(&b.target, KeyTarget::Remote { id: selected, .. } if selected == &id))
                     .then(|| {
                         if let Some(b) = self.one_time_lease.take() {
                             b.wipe();

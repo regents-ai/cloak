@@ -211,15 +211,29 @@ pub(super) fn quick_connect_policy_banner(
 
 impl WorkspaceWindow {
     pub(crate) fn clear_stale_spend_cap_error(&self, cx: &mut Context<Self>) {
-        let (err_entry, exp_id) = match self.apps_ui(cx) {
-            Some(st) => (st.spend_cap_error.clone(), st.expanded_spend_app),
+        let (err_entry, exp_id, key_id) = match self.apps_ui(cx) {
+            Some(st) => {
+                let key = st.one_time_lease.as_ref().and_then(|k| match k.target {
+                    super::KeyTarget::Local { app, .. } => Some(app),
+                    _ => None,
+                });
+                (st.spend_cap_error.clone(), st.expanded_spend_app, key)
+            }
             None => return,
         };
-        if err_entry.is_none() && exp_id.is_none() {
+        if err_entry.is_none() && exp_id.is_none() && key_id.is_none() {
             return;
         }
         let live_gen = self.session.read(cx).service_generation;
         let (apps, apps_err) = self.service.connected_app_rules();
+        if key_id.is_some_and(|id| {
+            apps_err.is_some()
+                || !apps
+                    .iter()
+                    .any(|a| a.saved.id == id && a.effective.is_some())
+        }) {
+            self.dismiss_one_time_lease(cx);
+        }
         let clear_err = err_entry.is_some_and(|(app_id, rev, err_gen, _)| {
             err_gen != live_gen
                 || apps_err.is_some()
