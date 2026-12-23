@@ -308,11 +308,19 @@ impl ProviderHealth {
             }
         }
         let profile = cfg.effective_security_profile();
-        if !cfg.smart_auto_failover || profile != SecurityProfile::PrivateCloud || !primary.is_cloud() {
+        if !cfg.smart_auto_failover || profile == SecurityProfile::LocalOnly || !primary.is_cloud() {
+            return (primary, routes);
+        }
+        let eligible = self.failover(primary, cfg.smart_private_preset, profile, now);
+        if profile == SecurityProfile::AnonCloud {
+            for r in eligible {
+                if !routes.contains(&r) {
+                    routes.push(r);
+                }
+            }
             return (primary, routes);
         }
         let backups = cfg.cloud_backups();
-        let eligible = self.failover(primary, cfg.smart_private_preset, profile, now);
         // Keep the priority of explicit alternatives. A cooling backup goes behind
         // every healthy tier and contributes no weight to the current selection.
         let mut cooling = Vec::new();
