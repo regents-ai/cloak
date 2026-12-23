@@ -107,6 +107,30 @@ const RUNTIME_PACK_CATALOG: &[RuntimePackSpec] = &[
         false,
         "High-throughput local Metal inference on Apple Silicon.",
     ),
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+    ))]
+    pack(
+        "tensorfold",
+        "TensorFold 1.4.8",
+        RuntimePackGroup::LocalAi,
+        if cfg!(target_os = "macos") { 25 } else { 161 },
+        false,
+        "Run compatible local checkpoints on Apple Silicon or a supported Linux GPU.",
+    ),
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pack(
+        "mlx_serve",
+        "mlx-serve 26.12.6",
+        RuntimePackGroup::LocalAi,
+        129,
+        false,
+        "Serve local models on Apple Silicon.",
+    ),
     pack(
         "linux_vm",
         "Execution-Only Linux Guest Pack",

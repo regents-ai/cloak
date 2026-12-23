@@ -38,8 +38,36 @@ pub struct RuntimeManifestPack {
     pub archive_size: u64,
     #[serde(default, alias = "archiveSha256")]
     pub archive_sha256: String,
+    #[serde(default, alias = "archiveSignature")]
+    pub archive_signature: Option<String>,
     #[serde(default)]
     pub parts: Vec<String>,
+}
+
+impl RuntimeManifestPack {
+    /// TensorFold publishes an Ed25519 signature over a domain tag and the exact SHA-256 checksum line.
+    /// Public key and message format: ashhart/TensorFold v1.4.8, packaging/install.sh.
+    pub fn verify_tensorfold_signature(&self) -> bool {
+        const PUBLIC_KEY: &str = "f34145a3a6bdfcd5c7357f73055dffdad33d01b0bffe64a16ec786ef89a4906c";
+        let Some(signature) = self
+            .archive_signature
+            .as_deref()
+            .and_then(|s| hex::decode(s).ok())
+        else {
+            return false;
+        };
+        let Ok(key) = hex::decode(PUBLIC_KEY) else {
+            return false;
+        };
+        let name = self.archive_url.rsplit('/').next().unwrap_or_default();
+        let line = format!(
+            "tensorfold-native-checksum-v1\n{}  {name}\n",
+            self.archive_sha256
+        );
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+            .verify(line.as_bytes(), &signature)
+            .is_ok()
+    }
 }
 
 pub fn normalize_arch(raw: &str) -> &'static str {

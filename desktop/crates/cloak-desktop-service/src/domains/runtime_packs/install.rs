@@ -41,8 +41,8 @@ fn part_install_permissions(part: &str) -> u32 {
     match part {
         "worker" | "vmlx_worker" | "nano_worker" | "nano_engine" | "ppv2_node" | "orbio_node"
         | "zcash_wallet" | "aztec_helper" | "aztec_prover" | "seal_cli" | "mlx_serve_bin"
-        | "agent_worker" | "tor" | "near" | "sender" | "zama_node" | "firecracker"
-        | "check_service" | "cloak_check_host" => 0o755,
+        | "tensorfold_native" | "tensorfold_dsv41" | "agent_worker" | "tor" | "near" | "sender"
+        | "zama_node" | "firecracker" | "check_service" | "cloak_check_host" => 0o755,
         _ => 0o644,
     }
 }
@@ -685,6 +685,20 @@ fn extract_verify_and_install_blocking(
     })?;
     walk_pack_tree(staging_dir, pack.id, true)
         .map_err(|e| format!("Refused unsafe extracted archive for '{title}': {e}"))?;
+
+    // The publishers use versioned archive roots. Persist only the stable pack name.
+    if matches!(pack.id, "tensorfold" | "mlx_serve") {
+        let mut roots = fs::read_dir(staging_dir).map_err(|e| e.to_string())?;
+        let root = roots.next().transpose().map_err(|e| e.to_string())?;
+        let Some(root) = root.filter(|p| p.path().is_dir() && roots.next().is_none()) else {
+            return Err(format!("Expected one engine folder in {title}."));
+        };
+        let destination = staging_dir.join(pack.id);
+        if root.path() != destination {
+            fs::rename(root.path(), destination)
+                .map_err(|e| format!("Could not stage {title}: {e}"))?;
+        }
+    }
 
     let mut first_part_prefix = String::new();
     for pin in required_pins {

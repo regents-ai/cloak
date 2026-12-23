@@ -58,6 +58,7 @@ pub(super) fn is_directory_pack(id: &str) -> bool {
             | "anon_funds_seal"
             | "anon_funds_zama"
             | "mlx_serve"
+            | "tensorfold"
     )
 }
 
@@ -537,6 +538,22 @@ pub(super) fn published_archive(
                  in this build's manifest yet."
             )
         })?;
+    if matches!(pack.id, "tensorfold" | "mlx_serve") {
+        let caps = cloak_platform::PlatformCapabilities::current();
+        let (os, arch) = (caps.runtime_pack_os, caps.runtime_pack_arch);
+        let target = target_matches(
+            mpack.target_os.as_deref(),
+            mpack.target_arch.as_deref(),
+            os,
+            arch,
+        );
+        if target != (true, true) {
+            return Err(format!("{title} is unavailable for {os} on {arch}."));
+        }
+        if pack.id == "tensorfold" && !mpack.verify_tensorfold_signature() {
+            return Err("Could not verify the TensorFold release signature.".into());
+        }
+    }
     if pack.id == "linux_vm" && !linux_vm_manifest_target_matches(doc, Some(mpack)) {
         return Err(format!(
             "Refused downloading '{title}': manifest entry does not explicitly match {}/{}.",

@@ -1,0 +1,48 @@
+{
+  "runtimePacks": [
+    {
+      "id": "tensorfold",
+      "title": "TensorFold 1.4.8",
+      "target_os": "linux",
+      "target_arch": "x86_64",
+      "archive_url": "https://github.com/ashhart/TensorFold/releases/download/v1.4.8/tensorfold-1.4.8-linux-x86_64.tar.gz",
+      "archive_size": 168236581,
+      "archive_sha256": "f60bcf1b95ab233393ce8361d93ead6ed2217419b86f6ae451e7ff46a2ef56fa",
+      "archive_signature": "0d9814406f63d0e207f840fe84a7ced084c3ef77e1a8ff6f643ee6f568bc890ed976ad84a8f8edfab57fac5a05d93f03d753eb731415447bfaef5dd5131d080f",
+      "parts": [
+        "tensorfold_native",
+        "tensorfold_libtfgrammar_so",
+        "tensorfold_chat_template_jinja",
+        "tensorfold_provenance_json",
+        "tensorfold_tokenizer_json"
+      ]
+    }
+  ],
+  "pins": [
+    {
+      "part": "tensorfold_native",
+      "path": "tensorfold/bin/tensorfold-native",
+      "sha256": "18f603aacb744392ba0a2475d80207fcb786d28e4f118f33fa241aae473c1ef8"
+    },
+    {
+      "part": "tensorfold_libtfgrammar_so",
+      "path": "tensorfold/lib/libtfgrammar.so",
+      "sha256": "d28cf847c83d2bf39567cff04f3610e6c36e093c69a7bd951befe87a474ea6d3"
+    },
+    {
+      "part": "tensorfold_chat_template_jinja",
+      "path": "tensorfold/share/tensorfold/tokenizers/qwen4-ultra/chat_template.jinja",
+      "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+    },
+    {
+      "part": "tensorfold_provenance_json",
+      "path": "tensorfold/share/tensorfold/tokenizers/qwen4-ultra/provenance.json",
+      "sha256": "4dd2585c73d0ee8b1640dd6c6524cb9265ca2b0f8a30d3726173df7f5dc861a1"
+    },
+    {
+      "part": "tensorfold_tokenizer_json",
+      "path": "tensorfold/share/tensorfold/tokenizers/qwen4-ultra/tokenizer.json",
+      "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+    }
+  ]
+}

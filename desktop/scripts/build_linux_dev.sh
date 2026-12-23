@@ -353,8 +353,13 @@ fi
 echo "    tor : ${TOR_STATUS}"
 SOURCE_AFTER="$(source_snapshot)"
 
-if [ -z "$RUNTIME_PACKS_MANIFEST" ] && [ -f "$ROOT/desktop/packaging/runtime-packs-linux.json" ]; then
-  RUNTIME_PACKS_MANIFEST="$ROOT/desktop/packaging/runtime-packs-linux.json"
+if [ -z "$RUNTIME_PACKS_MANIFEST" ]; then
+  for manifest in "$ROOT/desktop/packaging/runtime-packs-linux-$(uname -m).json" "$ROOT/desktop/packaging/runtime-packs-linux.json"; do
+    if [ -f "$manifest" ]; then
+      RUNTIME_PACKS_MANIFEST="$manifest"
+      break
+    fi
+  done
 fi
 
 # Generate SHA-256 manifest.json pinning every staged helper relative to usr/lib/regents-cloak/.
