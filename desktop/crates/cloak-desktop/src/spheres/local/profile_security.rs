@@ -1362,7 +1362,16 @@ impl WorkspaceWindow {
                 levels.insert(id.to_owned(), lvl);
             }
         }
-        let tor_ready = policy.tor_available && !policy.offline;
+        let tor_ready = policy.downloads_allowed() && policy.tor_available;
+        let connection = if policy.offline {
+            "Offline session"
+        } else if policy.profile == SecurityProfile::LocalOnly {
+            "Local only"
+        } else if tor_ready {
+            "Tor available for private packs"
+        } else {
+            "Tor unavailable"
+        };
         let packs = apply_packs_break_ui(
             build_categorized_offline_packs(
                 &levels,
@@ -1375,7 +1384,7 @@ impl WorkspaceWindow {
         let hdr = PageHeader::new("Offline Data")
             .subtitle("Datasets download directly from their publishers. Runtime packs are verified before use.")
             .posture(
-                Fmt::pick(tor_ready, "Tor available for Private Money", "Tor offline"),
+                connection,
                 if tor_ready { Badge::AnonymousTor } else { Badge::Neutral },
             )
             .right(Btn::v_ghost("local-pack-rescan-disk", "Rescan Disk", Self::rescan_runtime_packs_on_disk, cx))
@@ -1637,28 +1646,32 @@ impl WorkspaceWindow {
 
     pub(crate) fn render_local_access_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let sess = self.session.read(cx).clone();
-        let port = self.host_readonly.read(cx).host.door_port;
+        let door = self.service.door_gateway_snapshot();
+        let port = door.bound_port.unwrap_or(door.configured_port);
+        let status = sess.door_status_label(door.paused, &door);
         page_form(
             "local-access-page",
             "Local Access",
-            "Control loopback API binding, Strict Offline enforcement, and local folder permissions.",
+            "Manage connections to this device.",
             None,
             None,
             cx,
         )
         .bare_section("local-access-group", cx)
         .sub(
-            "CloakDoor Loopback Listener",
-            format!(
-                "Always bound to 127.0.0.1:{port} (never 0.0.0.0) · Apps paused: {}. \
-                 Use Settings -> Remote Hosts for encrypted tunnels.",
-                Fmt::pick(sess.apps_paused, "Yes", "No")
-            ),
+            "Connected Apps",
+            format!("{status} · 127.0.0.1:{port}"),
             Btn::pair(
-                priv_pill("127.0.0.1 loopback-only", true, cx),
+                Btn::v_win_act(
+                    "local-access-open-apps",
+                    "Manage Apps",
+                    Btn::Ghost,
+                    |this, w, cx| this.select_sphere(crate::state::CloakSphere::Apps, w, cx),
+                    cx,
+                ),
                 Btn::v_win_act(
                     "local-access-open-remote-hosts",
-                    "Open Settings",
+                    "Remote Hosts",
                     Btn::Ghost,
                     |this, w, cx| {
                         let _ = this.open_settings_at(SettingsAnchor::RemoteHosts, w, cx);

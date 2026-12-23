@@ -332,6 +332,24 @@ pub struct AppSession {
 }
 
 impl AppSession {
+    pub fn door_status_label(
+        &self,
+        paused: bool,
+        door: &cloak_desktop_service::domains::types::DoorGatewaySnapshot,
+    ) -> &'static str {
+        if self.locked || door.suspended {
+            "Locked"
+        } else if self.offline_session_enforced {
+            "Offline"
+        } else if paused {
+            "Paused"
+        } else if door.running {
+            "Listening"
+        } else {
+            "Stopped"
+        }
+    }
+
     pub fn from_snapshot(snap: &ServiceSnapshot) -> Self {
         Self {
             cursor_seq: snap.cursor_seq,

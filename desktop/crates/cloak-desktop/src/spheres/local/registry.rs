@@ -622,14 +622,18 @@ pub(crate) fn render_inline_mode_switch_bar(
         },
         cx,
     );
-    PostureBanner::new(
-        NoticeTone::SecurityOrange,
-        format!("Blocked by privacy mode · {action_label}"),
-    )
-    .body(blocked_download_reason(profile, offline_enforced))
-    .action(switch_btn)
-    .render(cx)
-    .id(elem_id)
+    let mode = if offline_enforced {
+        "Offline session"
+    } else if profile == SecurityProfile::LocalOnly {
+        "Local only"
+    } else {
+        "Anonymous Cloud"
+    };
+    PostureBanner::new(NoticeTone::Neutral, format!("{action_label} · Paused"))
+        .body(format!("{mode} blocks this connection."))
+        .action(switch_btn)
+        .render(cx)
+        .id(elem_id)
 }
 
 fn wrappable_display_url(url: &str) -> String {

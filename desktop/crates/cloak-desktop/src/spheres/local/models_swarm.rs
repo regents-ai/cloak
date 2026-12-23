@@ -15,10 +15,8 @@ use crate::spheres::local::model_download::{
     resolve_downloadable_model_spec, scan_local_models_dir_readonly, spawn_model_download,
     validate_model_download_request,
 };
-#[cfg(feature = "pack-p2p-serving")]
-use crate::spheres::local::registry::LocalPage;
 use crate::spheres::local::registry::{
-    blocked_download_reason, direct_downloads_allowed, render_inline_mode_switch_bar,
+    LocalPage, blocked_download_reason, direct_downloads_allowed, render_inline_mode_switch_bar,
     render_virtual_rows, render_wrapped_url_row,
 };
 #[cfg(feature = "pack-p2p-serving")]
@@ -761,6 +759,24 @@ impl WorkspaceWindow {
                 Format::plural(installed_count, "model", "models"),
             ))
             .posture(posture_label, posture_tone)
+            .right(Btn::v_win(
+                "models-import-from-disk",
+                "Import…",
+                Btn::active_kind(!online_ok || installed_count == 0),
+                sess.locked
+                    || break_mode != BreakUiMode::Normal
+                    || ui.studio_inspecting
+                    || ui.studio_importing,
+                |this, w, cx| {
+                    let mlx = local_ui_entity(&this.window_id, cx)
+                        .read(cx)
+                        .studio_format_mlx;
+                    this.navigate_local_page(LocalPage::Studio, cx);
+                    this.select_models_studio_tab(StudioToolTab::StudioInspector, cx);
+                    this.prompt_and_inspect_local_model(mlx, w, cx);
+                },
+                cx,
+            ))
             .render(cx);
         let reveal_btn = Btn::of(
             "models-reveal-overrides",

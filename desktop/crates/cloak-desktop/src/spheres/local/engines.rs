@@ -1413,7 +1413,7 @@ impl WorkspaceWindow {
             Some("warming") => (NoticeTone::SecurityOrange, "Warming"),
             Some("loading") => (NoticeTone::SecurityOrange, "Loading"),
             Some("unavailable") => (NoticeTone::ErrorRed, "Unavailable"),
-            _ => (NoticeTone::LiveGreen, "Verified loopback"),
+            _ => (NoticeTone::LiveGreen, "Responding on this device"),
         };
         let mut title = format!("{} · {}", srv.kind, srv.base_url);
         if let Some(v) = &srv.server_version {

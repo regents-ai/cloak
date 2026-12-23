@@ -31,8 +31,8 @@ use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_core::state::{CloakConfig, DEFAULT_DOOR_PORT, generate_app_api_key};
 use cloak_core::storage;
 use cloak_desktop_service::domains::host_fs_ops;
+use cloak_desktop_service::domains::types::DoorGatewayConfig;
 pub use cloak_desktop_service::domains::types::{DOOR_GATEWAY_POLICY_FILE, DoorGatewayPolicy};
-use cloak_desktop_service::domains::types::{DoorGatewayConfig, DoorGatewaySnapshot};
 pub use cloak_desktop_service::reject_store_and_lock_symlink;
 use cloak_desktop_service::{
     DesktopService, ExternalMcpSnapshot, cloud_route_effective_for_tool, cloud_route_short_label,
@@ -1019,24 +1019,6 @@ impl AppsUiState {
                 "Optional {sz} on-device NER transformer for names, organizations, phone numbers, and street addresses."
             )
         }
-    }
-}
-
-pub fn door_status_label(
-    stamp: AppsPostureStamp,
-    paused: bool,
-    door: &DoorGatewaySnapshot,
-) -> &'static str {
-    if stamp.locked || door.suspended {
-        "Locked"
-    } else if stamp.offline {
-        "Offline"
-    } else if paused {
-        "Paused"
-    } else if door.running {
-        "Listening"
-    } else {
-        "Stopped"
     }
 }
 

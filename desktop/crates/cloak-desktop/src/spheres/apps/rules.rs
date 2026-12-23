@@ -11,8 +11,8 @@ mod spending;
 use super::break_ui::preview_remote_leases;
 use super::state::{
     AppsPostureStamp, AppsUiState, CancelHandle, CodingToolUiRow, KeyTarget, LeaseResult,
-    OneTimeLeaseBanner, Slot, ToolChange, check_remote_mcp_store_safe, door_status_label,
-    download_neural_pii, execute_batch_cloud_connect, execute_tool_change, format_lease_scope_note,
+    OneTimeLeaseBanner, Slot, ToolChange, check_remote_mcp_store_safe, download_neural_pii,
+    execute_batch_cloud_connect, execute_tool_change, format_lease_scope_note,
     inspect_neural_pii_readonly, load_remote_leases_readonly, patch_gateway_firewall,
     remove_neural_pii_blocking, stamp_from_session, store_notice, unscanned_tools,
 };
@@ -604,7 +604,7 @@ impl WorkspaceWindow {
         );
         let mut hero_sub = format!(
             "{} · localhost:{port}",
-            door_status_label(stamp, paused, &door)
+            self.session.read(cx).door_status_label(paused, &door)
         );
         if wired_n > 0 {
             hero_sub += &format!(
