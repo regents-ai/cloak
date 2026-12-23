@@ -98,12 +98,6 @@ const PICKER_SPEC: AgentDetailsSpec = AgentDetailsSpec {
     mcp_tools: &["cloak_models_matrix", "cloak_models_adopt_scan"],
 };
 
-fn effective_route(t: Option<&ConversationThread>) -> &str {
-    t.and_then(|t| t.locked_route.as_ref().map(|l| l.route_id.as_str()))
-        .or_else(|| t.map(|t| t.selected_route_id.as_str()))
-        .unwrap_or("local")
-}
-
 impl WorkspaceWindow {
     pub(crate) fn render_chat_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
         ChatSphereSurface {
@@ -176,6 +170,8 @@ impl ChatCtx {
 }
 
 pub(crate) struct ChatViewCtx<'a> {
+    route: &'a str,
+    model: String,
     pub ws: &'a WorkspaceAgentSnapshot,
     pub voice: &'a VoiceDomainSnapshot,
     pub sess: &'a AppSession,
@@ -625,7 +621,12 @@ impl RenderOnce for ChatSphereSurface {
         if bmode == BreakUiMode::Normal {
             self.sync_rail(&ui, active_g, w, cx);
         }
+        let (route, model) = self
+            .service
+            .workspace_chat_destination(active_t, &ws.local_models);
         let vc = ChatViewCtx {
+            route,
+            model,
             ws: &ws,
             voice: &voice,
             sess: &sess,
@@ -857,24 +858,19 @@ fn render_top_workspace_bar(
         vc.service.door_gateway_snapshot(),
     );
     let (ptxt, ptone) = build_posture_summary_for(
-        t,
+        vc.route,
         grant,
         sess.security_profile,
         sess.offline_session_enforced,
         &door,
         compact,
     );
-    let eff = effective_route(t).to_owned();
-    let is_cloud = !matches!(eff.as_str(), "local" | "external_local");
-    let mlbl = t
-        .filter(|t| !t.selected_model.trim().is_empty())
-        .map(|t| Format::end_truncate(&t.selected_model, 26))
-        .unwrap_or_else(|| {
-            (!is_cloud)
-                .then(|| vc.service.workspace_local_server_label())
-                .flatten()
-                .unwrap_or_else(|| "No local model".into())
-        });
+    let eff = vc.route;
+    let is_cloud = route_by_id(eff).is_cloud;
+    let mlbl = Format::end_truncate(
+        Format::pick(vc.model.is_empty(), "Select model", &vc.model),
+        26,
+    );
     let in_break = BreakUiHarness::mode_for(&win_id, cx) != BreakUiMode::Normal;
     let (paranoid, locked) = (door.paranoid.enabled, sess.locked);
     let tid = t.map(|t| t.id.clone()).unwrap_or_default();
@@ -894,11 +890,11 @@ fn render_top_workspace_bar(
         .unwrap_or_else(|| "No Project".into());
     let (usage_lbl, credits_lbl) = toolbar_usage_credits(t, cloud_ok);
     let (wid_sb, ctx_p) = (win_id.clone(), ctx.clone());
-    let picker_group = route_by_id(&eff).provider_group;
+    let picker_group = route_by_id(eff).provider_group;
 
     let picker = marked_btn(
         "chat-open-model-picker",
-        chat_route_brand_mark(&eff, 14.0, cx),
+        chat_route_brand_mark(eff, 14.0, cx),
         format!("{mlbl} ▾"),
         false,
         false,
@@ -953,7 +949,7 @@ fn render_top_workspace_bar(
 
     let mode_dest = if is_cloud {
         Dest::Cloud {
-            sub: CloudSubRoute::from_alias(&eff).unwrap_or(CloudSubRoute::Overview),
+            sub: CloudSubRoute::from_alias(eff).unwrap_or(CloudSubRoute::Overview),
         }
     } else {
         Dest::Local {
@@ -1152,14 +1148,14 @@ fn toolbar_usage_credits(t: Option<&ConversationThread>, cloud_ok: bool) -> (Str
 }
 
 pub(super) fn build_posture_summary_for(
-    t: Option<&ConversationThread>,
+    eff: &str,
     g: Option<&ProjectGrant>,
     profile: SecurityProfile,
     offline: bool,
     door: &DoorGatewaySnapshot,
     narrow: bool,
 ) -> (String, PrivacyBadgeTone) {
-    let eff = effective_route(t);
+    let route = route_by_id(eff);
     let (lbl, tone): (String, PrivacyBadgeTone) = if door.paranoid.enabled {
         if offline {
             (
@@ -1174,24 +1170,18 @@ pub(super) fn build_posture_summary_for(
         }
     } else if offline {
         ("Strict Offline".into(), PrivacyBadgeTone::LocalOnly)
-    } else if eff == "external_local" {
-        ("Loopback server".into(), PrivacyBadgeTone::PrivateCloud)
-    } else if let Some(lock) = t.and_then(|t| t.locked_route.as_ref()) {
-        if lock.is_cloud {
-            (lock.privacy_label.clone(), PrivacyBadgeTone::PrivateCloud)
-        } else {
-            ("On this device".into(), PrivacyBadgeTone::LocalOnly)
-        }
+    } else if route.route_id != eff || !route.is_allowed(profile, offline) {
+        ("Route unavailable".into(), PrivacyBadgeTone::PrivateCloud)
     } else {
-        match profile {
-            SecurityProfile::LocalOnly => ("On this device".into(), PrivacyBadgeTone::LocalOnly),
-            SecurityProfile::AnonCloud => {
-                ("Anonymous cloud".into(), PrivacyBadgeTone::AnonymousTor)
-            }
-            SecurityProfile::PrivateCloud => {
-                ("Cloud allowed".into(), PrivacyBadgeTone::PrivateCloud)
-            }
-        }
+        let tone =
+            if route.requires_tor || (route.is_cloud && profile == SecurityProfile::AnonCloud) {
+                PrivacyBadgeTone::AnonymousTor
+            } else if route.is_cloud || route.is_external_loopback {
+                PrivacyBadgeTone::PrivateCloud
+            } else {
+                PrivacyBadgeTone::LocalOnly
+            };
+        (route.privacy_label.to_owned(), tone)
     };
     let raw = match g {
         Some(g) if !g.revoked => format!(
@@ -1993,12 +1983,7 @@ fn render_shield_mcp_popover(
             SecurityProfile::PrivateCloud => "Private cloud",
         }
     };
-    let eff = effective_route(t);
-    let route = if eff == "local" {
-        "On this device · offline".into()
-    } else {
-        format!("Route: {eff}")
-    };
+    let route = route_by_id(vc.route).privacy_label;
     let on = p.block_secrets || p.mask_entities || door.paranoid.enabled;
     let trig_txt = if total > 0 {
         format!("Shield · {}", Format::plural(total, "tool", "tools"))
@@ -2177,11 +2162,11 @@ fn render_composer_footer_bar(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
-    let (ctx, eff) = (vc.ctx(), effective_route(t));
-    let mname = t
-        .filter(|t| !t.selected_model.trim().is_empty())
-        .map(|t| Format::end_truncate(&t.selected_model, if tight { 14 } else { 24 }))
-        .unwrap_or_else(|| "Select model".into());
+    let (ctx, eff) = (vc.ctx(), vc.route);
+    let mname = Format::end_truncate(
+        Format::pick(vc.model.is_empty(), "Select model", &vc.model),
+        if tight { 14 } else { 24 },
+    );
     let ctx_p = ctx.clone();
     let picker_group = route_by_id(eff).provider_group;
     let mpill = marked_btn(
@@ -2476,7 +2461,7 @@ fn render_boundless_composer_bar(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Option<AnyElement> {
-    let rail = BoundlessRailKind::from_route_id(effective_route(Some(t)))?;
+    let rail = BoundlessRailKind::from_route_id(vc.route)?;
     let (ctx, bs) = (vc.ctx(), vc.service.boundless_snapshot());
     let locked = vc.sess.locked || in_break || vc.sess.offline_session_enforced;
     let mode_lbl = Format::pick(mode == ChatMode::Agent, "Nanocode", "Chat");

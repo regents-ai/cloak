@@ -3087,6 +3087,40 @@ impl DesktopService {
         self.workspace_agent_snapshot()
     }
 
+    /// Describe the next request from cached state. Only dispatch resolves a live endpoint.
+    pub fn workspace_chat_destination<'a>(
+        &self,
+        thread: Option<&'a ConversationThread>,
+        models: &[LocalPickerModel],
+    ) -> (&'a str, String) {
+        let route = thread.map_or("local", ConversationThread::effective_route_id);
+        let name = thread
+            .map_or("", ConversationThread::effective_model_name)
+            .trim();
+        if !matches!(route, "local" | "external_local") {
+            return (route, name.to_owned());
+        }
+        let id = thread.and_then(ConversationThread::effective_model_id);
+        let model = if runtime::is_placeholder_local_model(name) {
+            id.filter(|id| !runtime::is_placeholder_local_model(id))
+                .unwrap_or("")
+        } else {
+            name
+        };
+        if let Some(server) = self.workspace_local_server_label() {
+            if model.is_empty() {
+                return ("external_local", server);
+            }
+            if route == "external_local"
+                || !find_local_picker_model(models, id, name)
+                    .is_some_and(|m| m.installed || m.running)
+            {
+                return ("external_local", model.into());
+            }
+        }
+        (route, model.into())
+    }
+
     pub fn workspace_local_server_label(&self) -> Option<String> {
         let g = self.lock_inner();
         if g.meta.offline_session_enforced || g.meta.locked {

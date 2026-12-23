@@ -719,12 +719,12 @@ impl PopOutChatWindow {
             });
         }
     }
-    fn posture_badge(&self, t: &ConversationThread) -> (String, PrivacyBadgeTone) {
+    fn posture_badge(&self, route: &str) -> (String, PrivacyBadgeTone) {
         let snap = self.service.snapshot().ok();
         let off = snap.as_ref().is_some_and(|s| s.offline_session_enforced);
         let prof = snap.map_or(SecurityProfile::LocalOnly, |s| s.security_profile);
         super::build_posture_summary_for(
-            Some(t),
+            route,
             None,
             prof,
             off,
@@ -1003,11 +1003,12 @@ impl Render for PopOutChatWindow {
             w.set_window_title(&desired);
         }
         self.scroller.sync(&t.messages, t.messages.len(), None, cx);
-        let (plbl, ptone) = self.posture_badge(&t);
-        let (paranoid, saving) = (
-            self.service.workspace_agent_snapshot().paranoid_mode,
-            t.saved,
-        );
+        let ws = self.service.workspace_agent_snapshot();
+        let (route, _) = self
+            .service
+            .workspace_chat_destination(Some(&t), &ws.local_models);
+        let (plbl, ptone) = self.posture_badge(route);
+        let (paranoid, saving) = (ws.paranoid_mode, t.saved);
         let hk = crate::spheres::settings::shortcut_display_for(
             &self.parent_window_id,
             &self.service.db_path(),

@@ -687,7 +687,7 @@ pub(crate) fn local_model_matches(
         .any(|candidate| models_match(requested_display, requested_wire, candidate))
 }
 
-fn is_placeholder_local_model(raw: &str) -> bool {
+pub(super) fn is_placeholder_local_model(raw: &str) -> bool {
     let trimmed = raw.trim();
     trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("local")
