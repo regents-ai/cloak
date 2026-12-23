@@ -11,6 +11,7 @@ All notable changes to Cloak are documented in this file.
 - Connected Apps shows the current port and uses it when connecting tools after a port change.
 - Send local agent tasks to the model selected in Cloak. Check pending requests from the command wheel.
 - Open Engines and Model Studio directly from Local. Install TensorFold 1.4.9 or mlx-serve on supported devices.
+- Fixed a Linux launch setting that prevented TensorFold from starting in confidential mode.
 - Run mlx-serve on Apple Silicon or a supported Windows or Linux NVIDIA system. Use GLP vectors on compatible models.
 - Stream experts from disk on Apple Silicon with compatible models.
 - See when Tor is saved but disconnected. Downloads keep the current privacy settings.

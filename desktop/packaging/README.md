@@ -76,6 +76,12 @@ Use [`desktop/scripts/build_linux_dev.sh`](../scripts/build_linux_dev.sh) to bui
 ./desktop/scripts/build_linux_dev.sh --no-install --channel dev
 ```
 
+Optional inference engines have additional host requirements.
+
+- The Linux x86_64 mlx-serve pack needs CUDA 13 and `libdns_sd.so.1`. On Ubuntu 24.04 the latter comes from `libavahi-compat-libdnssd1`.
+- TensorFold 1.4.9 needs a supported CUDA device and enough locked memory for confidential mode.
+  Its protected process rejects `LD_LIBRARY_PATH`, including values inherited from AppRun.
+
 Templates live under `desktop/packaging/linux/` and are strictly split by channel so no desktop entry claims both URL schemes:
 
 - `sh.regents.cloak.desktop` — Production desktop entry (`Name=Regents Cloak`, `Icon=sh.regents.cloak`, `StartupWMClass=sh.regents.cloak`, `MimeType=x-scheme-handler/cloak;` only).

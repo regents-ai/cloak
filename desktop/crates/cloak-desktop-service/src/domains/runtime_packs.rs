@@ -129,7 +129,11 @@ const RUNTIME_PACK_CATALOG: &[RuntimePackSpec] = &[
         RuntimePackGroup::LocalAi,
         if cfg!(target_os = "macos") { 25 } else { 161 },
         false,
-        "Run compatible local checkpoints on Apple Silicon or a supported Linux GPU.",
+        if cfg!(target_os = "macos") {
+            "Run local models on Apple Silicon."
+        } else {
+            "Run local models on supported NVIDIA GPUs with CUDA."
+        },
     ),
     #[cfg(any(
         all(target_os = "macos", target_arch = "aarch64"),

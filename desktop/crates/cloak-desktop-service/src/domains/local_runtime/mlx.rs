@@ -753,19 +753,20 @@ mod managed {
                 &model_c,
                 Some(PathBuf::from(&tmp_c)),
             );
-            // Bubblewrap clears the parent environment, including the session HOME.
-            let libs = if tf {
-                format!("{pack_c}/lib")
+            let mut args = if tf {
+                // Confidential TensorFold rejects even the loader path inherited from AppRun.
+                vec!["-u".into(), "LD_LIBRARY_PATH".into()]
             } else {
-                format!("{pack_c}/lib/mlx/lib:{pack_c}/lib/llama/lib:/usr/local/cuda/lib64")
+                vec![format!(
+                    "LD_LIBRARY_PATH={pack_c}/lib/mlx/lib:{pack_c}/lib/llama/lib:/usr/local/cuda/lib64"
+                )]
             };
-            let mut args = vec![
+            args.extend([
                 "HF_HUB_OFFLINE=1".into(),
                 "TRANSFORMERS_OFFLINE=1".into(),
                 format!("HOME={tmp_c}"),
-                format!("LD_LIBRARY_PATH={libs}"),
                 bin_c,
-            ];
+            ]);
             args.extend(engine_args);
             wrap_command_with_bwrap(&policy, Path::new("/usr/bin/env"), &args)
                 .map_err(|e| cleanup(format!("Could not start the isolated model: {e}")))?
