@@ -155,7 +155,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn sync_work_from_router(&self, cx: &mut Context<Self>) -> bool {
         let Some(CloakDestination::Work { sub, item_id }) =
-            crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+            crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
                 matches!(d, CloakDestination::Work { .. })
             })
         else {

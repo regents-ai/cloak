@@ -1317,7 +1317,7 @@ impl SettingsGlobal {
     }
 
     pub(super) fn consume_latest_destination(wid: &str, db: &Path, cx: &mut App) -> bool {
-        let Some((seq, dest)) = crate::router::latest_destination_for_window(wid, cx) else {
+        let Some((seq, dest)) = crate::shared_shell::latest_destination_for_window(wid, cx) else {
             return false;
         };
         Self::mutate_ui(wid, db, cx, |ui| {

@@ -8,10 +8,10 @@ use super::schema::{
     profile_wire_str,
 };
 use super::tabs_primary::door_gateway_short_status;
-use crate::router::from_core_profile;
 use crate::runtime_packs::{
     PackPolicy, RuntimePackGroup, RuntimePackStatus, RuntimePacksGlobal, pack_action_view,
 };
+use crate::shared_shell::from_core_profile;
 use crate::state::{GuardToken, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode as RM;

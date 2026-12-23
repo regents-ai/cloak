@@ -136,7 +136,7 @@ mod enabled {
 
         pub(crate) fn sync_regents_from_router(&self, cx: &mut Context<Self>) -> bool {
             let Some(CloakDestination::Regents { sub, item_id }) =
-                crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+                crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
                     matches!(d, CloakDestination::Regents { .. })
                 })
             else {
@@ -218,7 +218,7 @@ mod disabled {
         }
 
         pub(crate) fn sync_regents_from_router(&self, cx: &mut Context<Self>) -> bool {
-            crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+            crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
                 matches!(d, cloak_platform::chrome::CloakDestination::Regents { .. })
             })
             .is_some()

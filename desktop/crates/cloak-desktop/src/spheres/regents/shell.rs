@@ -10,9 +10,9 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, input::Inp
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::shared_shell::LayoutTier;
 use crate::spheres::shared_integration::{REGENTS_ONLINE_BADGE, integration_posture_banner};
 use crate::state::{AppSession, gallery};
-use crate::workspace::LayoutTier;
 
 use super::schema::{
     REGENTS_PRODUCTS, RegentsProductSpec, RegentsResultItem, RegentsSlug, regents_online_allowed,

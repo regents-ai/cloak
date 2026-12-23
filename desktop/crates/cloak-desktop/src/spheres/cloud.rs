@@ -22,7 +22,7 @@ mod traces;
 
 use self::schema::{CloudProviderKey, CloudTab, build_provider_schemas, visible_cloud_tabs};
 use self::state::{CloudSphereGlobal, CloudUiState};
-use crate::router::cloud_settings_anchor;
+use crate::spheres::settings::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::provider_registry::ProviderRegistry;
 use cloak_core::security_profile::SecurityProfile;
@@ -198,7 +198,7 @@ impl WorkspaceWindow {
     }
 
     fn take_cloud_route(&self, cx: &mut App) -> Option<&'static str> {
-        match crate::router::consume_destination_for_window(&self.window_id, cx, |dest| {
+        match crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |dest| {
             matches!(dest, CloakDestination::Cloud { .. })
         })? {
             CloakDestination::Cloud { sub } => Some(sub.canonical_slug()),

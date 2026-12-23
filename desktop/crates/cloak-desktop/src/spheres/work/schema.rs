@@ -4,9 +4,8 @@
 //! revalidation live in `cloak-pack-work-markets::catalog`.
 
 use super::shell::app_shell::WorkPosture;
-use crate::router::cloud_settings_anchor;
 use crate::spheres::local::{notebook_trust_label, runtime_kind_label};
-use crate::spheres::settings::SettingsAnchor;
+use crate::spheres::settings::{SettingsAnchor, cloud_settings_anchor};
 use cloak_core::app_platform::MalibuHostProposal;
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::arkhai::{AgentDealProposal, AlkahestDeal};

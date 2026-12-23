@@ -33,12 +33,13 @@ pub(crate) use registry::{
 };
 pub(crate) use state::{CaptureReview, LocalUiState, ensure_local_inputs, local_ui_entity};
 
+use crate::shared_shell::LayoutTier;
 use crate::spheres::local::registry::{
     LOCAL_PILLARS, LocalPage, LocalPillar, page_spec, pillar_spec, resolve_page_from_route_alias,
 };
 use crate::spheres::local::state::StudioToolTab;
 use crate::state::LocalSubTab;
-use crate::workspace::{LayoutTier, WorkspaceWindow};
+use crate::workspace::WorkspaceWindow;
 use cloak_platform::chrome::{CloakDestination, LocalSubRoute};
 use cloak_preferences::PreferenceStatus;
 use cloak_ui_kit::{
@@ -160,7 +161,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn sync_local_from_router(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(CloakDestination::Local { sub }) =
-            crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+            crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
                 matches!(d, CloakDestination::Local { .. })
             })
         else {
@@ -195,13 +196,14 @@ impl WorkspaceWindow {
             .iter()
             .filter(|i| i.status == PreferenceStatus::Pending)
             .count();
-        let routed_page = crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
-            matches!(d, CloakDestination::Local { .. })
-        })
-        .and_then(|d| match d {
-            CloakDestination::Local { sub } => Some(local_page_for_sub_route(sub)),
-            _ => None,
-        });
+        let routed_page =
+            crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
+                matches!(d, CloakDestination::Local { .. })
+            })
+            .and_then(|d| match d {
+                CloakDestination::Local { sub } => Some(local_page_for_sub_route(sub)),
+                _ => None,
+            });
 
         let was_first_visit = !self.service.is_fixture_mode()
             && !cx

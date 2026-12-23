@@ -11,7 +11,7 @@ use super::shell::app_shell::{
 };
 use super::state::{Cx, WorkWorkbenchView};
 #[cfg(feature = "pack-p2p-serving")]
-use crate::router::cloud_settings_anchor;
+use crate::spheres::settings::cloud_settings_anchor;
 use crate::state::AppSession;
 #[cfg(feature = "pack-p2p-serving")]
 use crate::state::CloakSphere;

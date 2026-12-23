@@ -7,7 +7,7 @@ mod panel;
 pub(crate) use panel::Presentation;
 mod schema;
 mod sections;
-pub(crate) use sections::SettingsAnchor;
+pub(crate) use sections::{SettingsAnchor, cloud_settings_anchor};
 mod tabs_primary;
 mod tabs_system;
 mod theme;
@@ -803,7 +803,7 @@ impl WorkspaceWindow {
         let root = div()
             .id("settings-sphere-surface")
             .on_action(
-                cx.listener(|this, _: &crate::window_menu::FindInPage, w, cx| {
+                cx.listener(|this, _: &crate::shared_shell::FindInPage, w, cx| {
                     if !w.has_active_dialog(cx)
                         && let Some(a) = this.settings_entry(cx).0.inputs.clone()
                     {

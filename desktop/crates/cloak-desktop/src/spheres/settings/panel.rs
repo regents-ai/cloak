@@ -1,11 +1,11 @@
 //! Settings has its own window in the desktop app. Embedded workspaces render the same page inline.
 use super::schema::{SIDEBAR_GROUPS, tab_meta};
 use super::{SettingsGlobal, SettingsSphereSurface};
-use crate::window_frame::{
+use crate::shared_shell::CloseWindow;
+use crate::shared_shell::window_frame::{
     PersistedWindowFrame, WindowFrameSpec, attach_window_frame_persistence,
     load_clamped_window_bounds, save_window_frame_atomic,
 };
-use crate::window_menu::CloseWindow;
 use crate::workspace::WorkspaceWindow;
 use cloak_platform::chrome::{CloakDestination, SettingsSubRoute};
 use cloak_ui_kit::{BrandMark, NavRow, NoticeTone, StatusPill};

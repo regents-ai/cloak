@@ -555,7 +555,7 @@ impl WorkspaceWindow {
     }
 
     fn take_apps_sub_route(&self, cx: &mut App) -> Option<&'static str> {
-        match crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+        match crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
             matches!(d, CloakDestination::Apps { .. })
         })? {
             CloakDestination::Apps { sub } => Some(sub.canonical_slug()),

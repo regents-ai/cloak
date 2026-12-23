@@ -9,12 +9,12 @@ use super::state::{
     render_message_card, render_message_scroller, render_running_activity_bar,
     render_work_trace_section, sent_files,
 };
-use crate::state::CloakSphere;
-use crate::window_frame::{
+use crate::shared_shell::window_frame::{
     POPOUT_WINDOW_FRAME, PersistedWindowFrame, attach_window_frame_debounced_quit,
     default_window_bounds, load_clamped_window_bounds, save_window_frame_atomic,
 };
-use crate::window_menu::{CloseWindow, FocusMainWindow, TogglePopOutChat};
+use crate::shared_shell::{CloseWindow, FocusMainWindow, TogglePopOutChat};
+use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{AgentRunState, ConversationThread, DesktopService, EventSubscriber};

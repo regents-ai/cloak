@@ -859,7 +859,7 @@ impl WorkWorkbenchView {
     pub(crate) fn sync_deep_link(&mut self, cx: &mut Cx) -> bool {
         let is_w = |d: &CloakDestination| matches!(d, CloakDestination::Work { .. });
         let Some(CloakDestination::Work { sub, item_id }) =
-            crate::router::consume_destination_for_window(&self.window_id, cx, is_w)
+            crate::shared_shell::consume_destination_for_window(&self.window_id, cx, is_w)
         else {
             return false;
         };

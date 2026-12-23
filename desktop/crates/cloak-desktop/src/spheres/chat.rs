@@ -642,7 +642,7 @@ impl RenderOnce for ChatSphereSurface {
         let find_ui = ui.clone();
         let body = v_flex()
             .id("chat-sphere-surface")
-            .on_action(move |_: &crate::window_menu::FindInPage, w, cx| {
+            .on_action(move |_: &crate::shared_shell::FindInPage, w, cx| {
                 let focus = find_ui.update(cx, |u, cx| {
                     u.sidebar_open = true;
                     if compact {

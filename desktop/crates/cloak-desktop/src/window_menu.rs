@@ -1,5 +1,9 @@
 //! Native application menus and standard shortcuts. Workspace actions run in the focused window.
 use crate::request_quit;
+use crate::shared_shell::{
+    CloseWindow, FindInPage, FocusMainWindow, HideApp, HideOtherApps, MinimizeWindow, NewLocalChat,
+    QuitCloak, ShowAllApps, ShowSettings, ToggleChatSidebar, TogglePopOutChat, ZoomWindow,
+};
 use crate::state::CloakSphere;
 use crate::workspace::{WorkspaceWindow, dispatch_tray_action_on_app, pick_live_workspace_target};
 use cloak_desktop_service::DesktopService;
@@ -7,25 +11,6 @@ use cloak_platform::TrayAction;
 use cloak_platform::chrome::ShellCommand;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
-
-gpui_kit::actions!(
-    cloak,
-    [
-        CloseWindow,
-        QuitCloak,
-        ShowSettings,
-        FindInPage,
-        HideApp,
-        HideOtherApps,
-        ShowAllApps,
-        NewLocalChat,
-        ToggleChatSidebar,
-        TogglePopOutChat,
-        MinimizeWindow,
-        ZoomWindow,
-        FocusMainWindow,
-    ]
-);
 
 fn on_active_window(cx: &mut App, f: impl FnOnce(&mut Window)) {
     if let Some(active) = cx.active_window() {

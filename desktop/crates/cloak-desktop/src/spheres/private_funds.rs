@@ -386,7 +386,7 @@ impl WorkspaceWindow {
     }
 
     fn take_private_funds_sub_route(&self, cx: &mut App) -> Option<&'static str> {
-        match crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+        match crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
             matches!(d, CloakDestination::PrivateFunds { .. })
         })? {
             CloakDestination::PrivateFunds { sub } => Some(sub.canonical_slug()),

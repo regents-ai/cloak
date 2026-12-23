@@ -70,6 +70,14 @@ impl SettingsAnchor {
     }
 }
 
+pub(crate) fn cloud_settings_anchor(offline: bool) -> SettingsAnchor {
+    if offline {
+        SettingsAnchor::OfflineSession
+    } else {
+        SettingsAnchor::Connections
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Sections {
     pub scroll: ScrollHandle,

@@ -13,8 +13,8 @@ use super::schema::{
     WorkProposalDrawer, WorkTabId, WorkTabSpec, platform_honesty_notice,
 };
 use super::state::{Cx, TaskDetailIntent, WorkWorkbenchView};
+use crate::shared_shell::LayoutTier;
 use crate::state::AppSession;
-use crate::workspace::LayoutTier;
 use cloak_ui_kit::{
     ActionBar, BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, EmptyState,
     Format, LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PostureBanner, Row, SectionTabs,

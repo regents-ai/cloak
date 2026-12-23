@@ -4,15 +4,17 @@
 mod unlock;
 
 use crate::onboarding::{OnboardingInit, OnboardingState};
-use crate::router::destination_sphere;
+use crate::shared_shell::window_frame::{
+    MAIN_WINDOW_FRAME, PersistedWindowFrame, save_window_frame_atomic,
+};
+use crate::shared_shell::{CloseWindow, FindInPage, TogglePopOutChat};
+use crate::shared_shell::{LayoutTier, destination_sphere};
 use crate::spheres::chat::saved_work::{SavedWork, request_quit};
 use crate::spheres::settings::{AppIconVisibility, Presentation, SettingsAnchor};
 use crate::state::{
     AppSession, ChatStore, CloakSphere, FundsStore, HostReadOnlyStore, InboxStore,
     PreferencesStore, ReviewSession,
 };
-use crate::window_frame::{MAIN_WINDOW_FRAME, PersistedWindowFrame, save_window_frame_atomic};
-use crate::window_menu::{CloseWindow, FindInPage, TogglePopOutChat};
 use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewaySnapshot};
 use cloak_desktop_service::{
@@ -46,40 +48,12 @@ use wallet_clear_sign_core::ReviewSemantics;
 
 const MAX_ACTIVATIONS_PER_WAKE: usize = 64;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum LayoutTier {
-    Compact,
-    Medium,
-    Wide,
-}
-
-impl LayoutTier {
-    pub(crate) fn from_viewport(width: Pixels, rem_size: Pixels) -> Self {
-        let eff = f32::from(width) / (f32::from(rem_size) / 16.0).max(1.0);
-        if eff < 640.0 {
-            Self::Compact
-        } else if eff < 1024.0 {
-            Self::Medium
-        } else {
-            Self::Wide
-        }
-    }
-
-    fn rail_width(self, compact: bool) -> f32 {
-        match self {
-            Self::Compact => 184.,
-            Self::Medium => 56.,
-            Self::Wide if compact => 64.,
-            Self::Wide => 72.,
-        }
-    }
-
-    pub(crate) fn is_compact(self) -> bool {
-        self == Self::Compact
-    }
-
-    pub(crate) fn is_narrow(self) -> bool {
-        self != Self::Wide
+fn layout_rail_width(layout: LayoutTier, compact: bool) -> f32 {
+    match layout {
+        LayoutTier::Compact => 184.,
+        LayoutTier::Medium => 56.,
+        LayoutTier::Wide if compact => 64.,
+        LayoutTier::Wide => 72.,
     }
 }
 
@@ -3406,7 +3380,7 @@ impl Render for WorkspaceWindow {
             layout
         };
         let dense = self.settings_pane_density_compact(cx);
-        let raw_w = rail_layout.rail_width(dense);
+        let raw_w = layout_rail_width(rail_layout, dense);
         let rail_w = if rail_layout.is_narrow() {
             px(raw_w).max(window.rem_size() * (raw_w / 16.))
         } else {

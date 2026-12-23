@@ -2,7 +2,8 @@
 //! (`0.11.5` parity with `CommandWheelModel.swift`, `CommandWheel.swift`, `commandWheel.ts`,
 //! and `CommandWheelWindow.tsx`).
 
-use crate::router::{cloud_settings_anchor, from_core_profile};
+use crate::shared_shell::from_core_profile;
+use crate::spheres::settings::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::PermissionDuration;
 use cloak_core::private_inbox::{PrivateInboxSource, PrivateInboxStore};
