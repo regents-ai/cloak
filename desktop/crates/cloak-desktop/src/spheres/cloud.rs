@@ -24,7 +24,7 @@ use self::schema::{CloudProviderKey, CloudTab, build_provider_schemas, visible_c
 use self::state::{CloudSphereGlobal, CloudUiState};
 use crate::spheres::settings::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
-use cloak_core::provider_registry::ProviderRegistry;
+use cloak_core::provider_registry::{CloudPrivacyTag, ProviderRegistry};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
 use cloak_ui_kit::{
@@ -306,7 +306,10 @@ impl WorkspaceWindow {
 
         let tabs = visible_cloud_tabs(profile, offline);
         let privacy_ctx = ui.privacy_context(tor && tor_ready);
-        let taxonomy = ProviderRegistry::bundled().evaluate_taxonomy(&privacy_ctx);
+        let mut taxonomy = ProviderRegistry::bundled().evaluate_taxonomy(&privacy_ctx);
+        taxonomy
+            .tags
+            .retain(|tag| tag.id != CloudPrivacyTag::Unlinkable);
         let schemas = build_provider_schemas(&privacy_ctx, &taxonomy, &ui);
         let active_notice = ui
             .status_notice

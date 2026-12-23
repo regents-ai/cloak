@@ -19,6 +19,7 @@ use wallet_clear_sign_core::{DisplayLocale, FreshnessStatus};
 pub struct BoundlessModel {
     pub id: String,
     pub pricing: Option<BoundlessPrice>,
+    pub data_retention: Option<String>,
 }
 #[derive(Clone, Deserialize)]
 pub struct BoundlessPrice {

@@ -93,7 +93,9 @@ pub(super) fn provider_card_copy(
     let warn =
         warn.or_else(|| (!schema.platform_supported).then_some("Unavailable on this platform"));
     let line: SharedString = match mode {
-        Some(m) if multi_mode_filtered => format!("Via {}", m.label).into(),
+        Some(m) if multi_mode_filtered && schema.key != CloudProviderKey::Boundless => {
+            format!("Via {}", m.label).into()
+        }
         _ => desc.into(),
     };
     let mut tip = schema.subtitle.to_owned();
@@ -144,7 +146,11 @@ pub(super) fn render_card_type_dots<V: 'static>(
             let mut color = Hsla::from(rgb(tag_accent_hex(meta, dark)));
             color.a = if dimmed { 0.28 } else { 0.95 };
             let a11y = format!("{}{mode_note}", meta.label);
-            let tip = format!("{a11y}: {}", meta.tooltip);
+            let tip = if key == CloudProviderKey::Boundless && tag == CloudPrivacyTag::Zdr {
+                "Boundless discards prompts. Upstream retention varies by model.".to_owned()
+            } else {
+                format!("{a11y}: {}", meta.tooltip)
+            };
             let on_tag = on_tag.clone();
             Some(
                 Button::new(format!("provider-tag-{}-{tag:?}", key.id()))

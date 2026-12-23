@@ -371,6 +371,17 @@ pub fn build_provider_schemas(
                 };
                 modes.retain(|m| m.id == mode);
             }
+            if key == CloudProviderKey::Boundless {
+                for mode in &mut modes {
+                    let caveat = match mode.id.as_str() {
+                        "x402" => "Quotes share messages. Payments are public on Base.",
+                        "mpp" => "Your Tempo wallet can link requests.",
+                        "key" => "Requests are linked to your account.",
+                        _ => continue,
+                    };
+                    mode.caveat = Some(format!("{caveat} Upstream retention varies by model."));
+                }
+            }
             let models = catalog
                 .models
                 .iter()

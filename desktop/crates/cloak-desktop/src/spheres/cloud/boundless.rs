@@ -1,3 +1,5 @@
+mod models;
+
 use super::detail::reset_cloud_transport;
 use super::schema::{CloudProviderKey, CloudTab};
 use super::state::BoundlessMethod;
@@ -979,105 +981,6 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(crate) fn boundless_model_rows(
-        &self,
-        parent: Entity<Self>,
-        route: &'static str,
-        allowed: bool,
-        selected: Option<&str>,
-        on_select: impl Fn(&str, &mut Window, &mut App) + Clone + 'static,
-        cx: &App,
-    ) -> AnyElement {
-        let empty = ModelCatalog::default();
-        let ui = self.boundless_ui.catalogs.get(route).unwrap_or(&empty);
-        let allowed = allowed && self.boundless_scope(cx).is_some();
-        let label = if ui.loading {
-            "Loading…"
-        } else if ui.models.is_empty() {
-            "Show models"
-        } else {
-            "Refresh"
-        };
-        let muted = cx.theme().muted_foreground;
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(UiSurface::quiet("Input / output per 1M tokens", cx))
-                    .child(Btn::of(
-                        SharedString::from(format!("boundless-models-{route}")),
-                        label,
-                        Btn::Ghost,
-                        !allowed || ui.loading,
-                        move |_, _, cx| {
-                            parent.update(cx, |w, cx| w.load_boundless_models(route, cx))
-                        },
-                    )),
-            )
-            .when_some(ui.error.clone(), |el, msg| {
-                el.child(div().text_xs().child(msg))
-            })
-            .children(ui.models.iter().map(|m| {
-                let chosen = selected == Some(m.id.as_str());
-                let (id, select) = (m.id.clone(), on_select.clone());
-                let price = m
-                    .pricing
-                    .as_ref()
-                    .map(|p| format!("${} / ${}", p.input, p.output))
-                    .unwrap_or_else(|| "—".into());
-                let button =
-                    Button::new(SharedString::from(format!("boundless-model-{route}-{id}")))
-                        .small()
-                        .w_full()
-                        .disabled(!allowed)
-                        .accessibility_label(id.clone())
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .gap_2()
-                                .justify_between()
-                                .child(div().flex_1().min_w_0().truncate().child(id.clone()))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(price),
-                                ),
-                        )
-                        .on_click(move |_, wind, cx| select(&id, wind, cx));
-                if chosen {
-                    button.outline()
-                } else {
-                    button.ghost()
-                }
-            }))
-            .into_any_element()
-    }
-
-    fn boundless_model_picker(
-        &self,
-        method: BoundlessMethod,
-        allowed: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let parent = cx.entity();
-        self.boundless_model_rows(
-            parent.clone(),
-            method.route_id(),
-            allowed,
-            None,
-            move |id, window, cx| {
-                parent.update(cx, |w, cx| w.start_boundless_chat(method, id, window, cx));
-            },
-            cx,
-        )
-    }
-
     fn focus_manual_tx_input(
         &mut self,
         receipt_id: Uuid,
@@ -1316,10 +1219,9 @@ impl WorkspaceWindow {
                 .bare_section("boundless-task-sessions", cx)
                 .rows(session_rows);
         }
-        form.bare_section("boundless-activity-card", cx)
+        form.standalone(rows, cx)
+            .bare_section("boundless-activity-card", cx)
             .rows(activity_rows)
-            .standalone(self.render_boundless_plans_promo(cx), cx)
-            .standalone(rows, cx)
             .finish(cx)
             .into_any_element()
     }
@@ -1394,7 +1296,6 @@ impl WorkspaceWindow {
             .when_some(ui.export_error.clone(), |f, err| {
                 f.banner(NoticeTone::ErrorRed, "Wallet export", Some(err.into()), cx)
             })
-            .standalone(self.render_boundless_plans_promo(cx), cx)
             .standalone(rows, cx)
             .finish(cx)
             .into_any_element()
@@ -1407,8 +1308,8 @@ impl WorkspaceWindow {
             .id("boundless-api-key")
             .w_full()
             .gap_3()
-            .child(self.render_boundless_plans_promo(cx))
             .child(rows)
+            .child(self.render_boundless_plans_promo(cx))
             .into_any_element()
     }
 

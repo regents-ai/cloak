@@ -2692,7 +2692,7 @@ impl WorkspaceWindow {
             let st = match schema.key {
                 CloudProviderKey::Boundless => match mode.id.as_str() {
                     "mpp" => "Session deposit",
-                    "key" => "API key",
+                    "key" => "Account credits",
                     _ => "Pay per request",
                 },
                 CloudProviderKey::Blackthorn
