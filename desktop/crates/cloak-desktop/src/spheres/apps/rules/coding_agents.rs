@@ -1,6 +1,7 @@
 //! Coding agent connection rows, details and the per-tool actions they expose.
 
 use super::*;
+use cloak_desktop_service::domains::types::DoorGatewaySnapshot;
 
 const PRIORITY_TOOL_IDS: &[&str] = &[
     "claude-code",
@@ -40,7 +41,7 @@ impl WorkspaceWindow {
         ui: &AppsUiState,
         tools: &[CodingToolUiRow],
         cloud: &CloudAgentRoutingSnapshot,
-        (can_mut, paused, live): (bool, bool, bool),
+        (can_mut, paused, door): (bool, bool, &DoorGatewaySnapshot),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Vec<&'static str>, Vec<AnyElement>) {
@@ -80,7 +81,7 @@ impl WorkspaceWindow {
                     ui,
                     tool,
                     cloud,
-                    (can_mut, paused, live, worst && i == 0),
+                    (can_mut, paused, door, worst && i == 0),
                     window,
                     cx,
                 )
@@ -94,7 +95,7 @@ impl WorkspaceWindow {
         ui: &AppsUiState,
         tool: &CodingToolUiRow,
         cloud: &CloudAgentRoutingSnapshot,
-        (can_mut, paused, live, worst_first): (bool, bool, bool, bool),
+        (can_mut, paused, door, worst_first): (bool, bool, &DoorGatewaySnapshot, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -137,21 +138,23 @@ impl WorkspaceWindow {
             && tool.configured_route == Some(target);
         let (pill_lbl, pill_tone) = if tool.removed {
             ("Removed", NoticeTone::SecurityOrange)
-        } else if tool.wired && (paused || tool.per_app_paused) {
+        } else if (tool.wired || tool.context_mcp_wired) && (paused || tool.per_app_paused) {
             ("Paused", NoticeTone::SecurityOrange)
-        } else if tool.wired && !live {
+        } else if tool.wired && (!door.running || door.offline_session_enforced || door.suspended) {
             ("Configured", NoticeTone::Neutral)
         } else if tool.wired && tool.per_app_local_only {
             ("Local only", NoticeTone::InfoBlue)
         } else if tool.wired && cloud_ready && !compat.compatible {
             ("Incompatible", NoticeTone::SecurityOrange)
         } else if tool.wired && cloud_ready && cloud_matched {
-            (t_lbl, NoticeTone::LiveGreen)
+            (t_lbl, NoticeTone::InfoBlue)
         } else if tool.wired {
             match tool.configured_route.filter(|r| *r != DoorRoute::Local) {
                 Some(r) => (cloud_route_short_label(r), NoticeTone::InfoBlue),
-                None => ("Connected", NoticeTone::LiveGreen),
+                None => ("Configured", NoticeTone::Neutral),
             }
+        } else if tool.context_mcp_wired {
+            ("MCP configured", NoticeTone::Neutral)
         } else if !ui.tools_scanned {
             (
                 Format::pick(scan_busy, "Scanning…", "Not scanned"),
@@ -163,6 +166,10 @@ impl WorkspaceWindow {
             ("Not detected", NoticeTone::Neutral)
         };
         let mut detail = tool.subtitle(worst_first);
+        if let Some(count) = reg.and_then(|(id, _)| door.app_requests.get(&id)) {
+            detail.push_str(" · ");
+            detail.push_str(&Format::plural(*count as usize, "request", "requests"));
+        }
         if cloud_ready
             && !compat.compatible
             && let Some(reason) = compat.reason.as_deref()

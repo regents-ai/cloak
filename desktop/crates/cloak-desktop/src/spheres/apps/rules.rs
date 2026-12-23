@@ -624,14 +624,8 @@ impl WorkspaceWindow {
         } else {
             Vec::new()
         };
-        let (unconn, agent_rows) = self.coding_agent_rows(
-            ui,
-            tools,
-            &cloud,
-            (can_mut, paused, door.running && !stamp.offline),
-            window,
-            cx,
-        );
+        let (unconn, agent_rows) =
+            self.coding_agent_rows(ui, tools, &cloud, (can_mut, paused, &door), window, cx);
         let batch_route = cloud.selected_route;
         let batch_lbl = cloud.route_label.clone();
         let batch_dis = !can_mut || ui.slot(Slot::Wire).busy;

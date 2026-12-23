@@ -303,7 +303,6 @@ pub struct CodingToolUiRow {
     pub per_app_paused: bool,
     pub configured_route: Option<DoorRoute>,
     pub daily_limit_micro_usd: Option<u64>,
-    pub request_count: u64,
     pub registration: Option<(Uuid, Uuid)>,
     pub unsaved: bool,
     pub removed: bool,
@@ -347,11 +346,6 @@ impl CodingToolUiRow {
         if !self.primary_config_path.is_empty() {
             parts.push(Format::middle_truncate(&self.primary_config_path, 30));
         }
-        parts.push(Format::plural(
-            self.request_count as usize,
-            "request",
-            "requests",
-        ));
         parts.join(" · ")
     }
 }

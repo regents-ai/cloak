@@ -680,6 +680,12 @@ impl DoorState {
         g.invalidate_app(app_id);
         g.apps.len() != before
     }
+    /// Read counters for the UI without loading credentials, policies or the activity log.
+    pub fn request_counts(&self) -> (HashMap<Uuid, u64>, u64) {
+        let g = self.lock_inner();
+        let counts = g.apps.iter().filter(|a| a.requests > 0).map(|a| (a.id, a.requests)).collect();
+        (counts, g.activity.len() as u64)
+    }
     pub fn list_recent_activity(&self) -> Vec<ActivityEntryDto> { self.lock_inner().activity.iter().cloned().collect() }
     pub fn list_routing_events(&self) -> Vec<DoorRoutingEvent> {
         self.lock_inner().routing_events.iter().cloned().collect()
@@ -1428,14 +1434,17 @@ fn admit_app_by_index(
         0
     };
     let (primary, candidates) = g.provider_health.connected_app_candidates(&g.config, &policy, model_override.is_some(), slot, now);
-    Ok(AdmittedApp {
+    let admitted = AdmittedApp {
         id, revision: Some(g.revision(id)), name, agent: false, primary, candidates, model_override,
         local_only: policy.local_only, pinned_route: policy.route,
         project_id: policy.project_id, app_daily_limit: policy.daily_limit_micro_usd,
         app_monthly_limit: policy.monthly_limit_micro_usd, app_per_call_limit: policy.per_request_limit_micro_usd,
         lean_local_mode: policy.lean_local_mode, thinking_budget_tokens: policy.thinking_budget_tokens,
         repetition_guard_enabled: policy.repetition_guard_enabled,
-    })
+    };
+    drop(g);
+    if count_usage { state.changes.send_replace(()); }
+    Ok(admitted)
 }
 
 fn apply_explicit_route_header(

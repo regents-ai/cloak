@@ -649,6 +649,8 @@ pub struct DoorGatewaySnapshot {
     pub last_error: Option<String>,
     pub policy_error: Option<String>,
     pub requests_handled: u64,
+    #[serde(skip)]
+    pub app_requests: std::collections::HashMap<Uuid, u64>,
     pub generation: u64,
     pub security_profile: SecurityProfile,
     pub offline_session_enforced: bool,

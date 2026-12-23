@@ -750,7 +750,7 @@ impl WorkspaceWindow {
             .collect();
         FormPageBuilder::group_section(
             Format::pick(rows.is_empty(), "mcp-hub-connected-empty", "mcp-hub-connected-servers"),
-            format!("Connected MCP Servers ({})", snap.servers.len()), Some(sub.into()), rows,
+            format!("Configured MCP Servers ({})", snap.servers.len()), Some(sub.into()), rows,
             Some("No external MCP servers configured yet. Choose one from Popular MCPs below or add a custom server.".into()), cx)
     }
 

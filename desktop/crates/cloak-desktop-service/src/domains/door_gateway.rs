@@ -2158,8 +2158,8 @@ impl DoorGatewayRuntime {
             }
         };
 
-        let app_reqs: u64 = self.door_state.list_apps().iter().map(|a| a.requests).sum();
-        let act_reqs = self.door_state.list_recent_activity().len() as u64;
+        let (app_requests, act_reqs) = self.door_state.request_counts();
+        let app_reqs = app_requests.values().copied().fold(0, u64::saturating_add);
         let requests_handled = self
             .requests_handled
             .load(Ordering::Relaxed)
@@ -2181,6 +2181,7 @@ impl DoorGatewayRuntime {
             last_error,
             policy_error,
             requests_handled,
+            app_requests,
             generation: self.generation.load(Ordering::Acquire),
             security_profile,
             offline_session_enforced: offline,
@@ -2569,7 +2570,7 @@ impl DesktopService {
         (ready, label)
     }
 
-    /// Returns an `O(1)` live snapshot of `CloakDoor`, Paranoid Mode, Tor cover traffic, and the prompt rewriter.
+    /// Returns a live snapshot of `CloakDoor`, Paranoid Mode, Tor cover traffic, and the prompt rewriter.
     pub fn door_gateway_snapshot(&self) -> DoorGatewaySnapshot {
         let rt = self.door_rt();
         let (local_ready, label) = self.local_model_readiness();
