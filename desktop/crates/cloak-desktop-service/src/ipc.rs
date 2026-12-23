@@ -162,6 +162,12 @@ struct IpcStatusPayload {
     offline_session_enforced: bool,
     tor_available: bool,
     token_tor: Option<bool>,
+    paranoid_mode: Option<bool>,
+    save_new_chats: Option<bool>,
+    cover_traffic: Option<cloak_core::paranoid::CoverLiveState>,
+    rewriter_enabled: Option<bool>,
+    rewriter_ready: Option<bool>,
+    pause_save_pending: Option<bool>,
     managed_engine_state: &'static str,
     managed_engine_kind: Option<&'static str>,
     service_generation: u64,
@@ -222,7 +228,8 @@ fn build_status_payload(svc: &DesktopService) -> IpcStatusPayload {
     let door = svc.door_gateway_snapshot();
     let data_dir = svc.data_dir().display().to_string();
     let g = svc.inner.lock().unwrap_or_else(|e| e.into_inner());
-    let running = !g.meta.locked && door.running;
+    let unlocked = !g.meta.locked;
+    let running = unlocked && door.running;
     let agent = &g.workspace_agent;
     let (managed_engine_state, managed_engine_kind) = if g.meta.locked {
         ("locked", None)
@@ -255,8 +262,14 @@ fn build_status_payload(svc: &DesktopService) -> IpcStatusPayload {
         security_profile: wire_to_profile(&g.meta.security_profile),
         apps_paused: g.meta.apps_paused,
         offline_session_enforced: g.meta.offline_session_enforced,
-        tor_available: !g.meta.locked && door.cover_traffic.tor_available,
+        tor_available: unlocked && door.cover_traffic.tor_available,
         token_tor: g.live_token_tor(),
+        paranoid_mode: unlocked.then_some(door.paranoid.enabled),
+        save_new_chats: unlocked.then(|| agent.default_saved()),
+        cover_traffic: unlocked.then_some(door.cover_traffic.live_state),
+        rewriter_enabled: unlocked.then_some(door.rewrite.enabled),
+        rewriter_ready: unlocked.then_some(door.rewrite.ready),
+        pause_save_pending: unlocked.then_some(door.pause_save_pending),
         managed_engine_state,
         managed_engine_kind,
         service_generation: g.meta.service_generation,

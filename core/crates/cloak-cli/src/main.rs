@@ -705,6 +705,12 @@ mod desktop_ipc {
         pub(super) offline_session_enforced: bool,
         pub(super) tor_available: bool,
         pub(super) token_tor: Option<bool>,
+        pub(super) paranoid_mode: Option<bool>,
+        pub(super) save_new_chats: Option<bool>,
+        pub(super) cover_traffic: Option<String>,
+        pub(super) rewriter_enabled: Option<bool>,
+        pub(super) rewriter_ready: Option<bool>,
+        pub(super) pause_save_pending: Option<bool>,
         pub(super) managed_engine_state: Option<String>,
         pub(super) managed_engine_kind: Option<String>,
         pub(super) door_suspended: Option<bool>,
@@ -883,6 +889,12 @@ fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -
             "offlineSessionEnforced": st.offline_session_enforced,
             "torAvailable": st.tor_available,
             "tokenTor": st.token_tor,
+            "paranoidMode": st.paranoid_mode,
+            "saveNewChats": st.save_new_chats,
+            "coverTraffic": st.cover_traffic,
+            "rewriterEnabled": st.rewriter_enabled,
+            "rewriterReady": st.rewriter_ready,
+            "pauseSavePending": st.pause_save_pending,
             "managedEngineState": st.managed_engine_state,
             "managedEngineKind": st.managed_engine_kind,
             "doorSuspended": st.door_suspended,
@@ -909,6 +921,9 @@ fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -
         format!("Door: {door}"),
         format!("Tor: {}", if st.tor_available { "available" } else { "unavailable" }),
     ];
+    if st.pause_save_pending == Some(true) {
+        lines.push("Connected Apps paused. Save pending.".into());
+    }
     if let Some(enabled) = st.token_tor {
         lines.push(format!("Shared Cloud route: {}", if enabled { "Tor" } else { "Direct HTTPS" }));
     }

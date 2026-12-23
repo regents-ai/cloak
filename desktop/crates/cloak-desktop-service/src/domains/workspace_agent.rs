@@ -1418,7 +1418,7 @@ impl WorkspaceAgentState {
         }
     }
 
-    fn default_saved(&self) -> bool {
+    pub(crate) fn default_saved(&self) -> bool {
         self.save_history_enabled && !self.paranoid_mode
     }
 
