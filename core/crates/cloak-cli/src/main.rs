@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use cloak_core::{
     AgentAutoWirer, AiProfileCategory, AiProfileStore, BridgeAsset, CloakConfig,
     ConnectedAppRecord, ContextPermissionScope, CoverTrafficPolicy, CrossRailBridgePolicy,
@@ -149,8 +149,12 @@ enum Commands {
     },
     /// Report machine-readable CLI, platform, sandbox, and route capabilities for coding agents.
     Capabilities {
-        #[arg(long)]
+        /// Inspect saved policy instead of querying a running desktop.
+        #[arg(long, conflicts_with = "data_dir")]
         config: Option<PathBuf>,
+        /// Target the same running profile as cloak status --data-dir.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -631,47 +635,55 @@ fn main() -> ExitCode {
         Commands::Pearl { data_dir: d, json, action } => run_cli(|| run_pearl(d, json, action)),
         Commands::Bench { data_dir: d, action } => run_cli(|| run_bench(d, action)),
         Commands::Home { data_dir: d, json, action } => run_cli(|| run_home(d, action, json)),
-        Commands::Capabilities { config, json } => run_cli(|| run_capabilities(config, json)),
+        Commands::Capabilities { config, data_dir, json } => run_cli(|| run_capabilities(config, data_dir, json)),
     }
 }
 
-fn run_capabilities(config_path: Option<PathBuf>, json_out: bool) -> CliRes {
-    let cfg = config_path
-        .as_deref()
-        .map(CloakConfig::load_or_default)
-        .unwrap_or_default();
-    let profile = cfg.security_profile();
+fn run_capabilities(config: Option<PathBuf>, dir: Option<PathBuf>, json_out: bool) -> CliRes {
+    let (profile, source, state) = if let Some(path) = config {
+        let file = fs::File::open(path).map_err(|_| CliErr::fail("Could not read the selected Cloak config."))?;
+        let cfg: CloakConfig = serde_json::from_reader(BufReader::new(file))
+            .map_err(|_| CliErr::fail("Could not parse the selected Cloak config."))?;
+        (Some(cfg.effective_security_profile().as_str().to_owned()), "config", None)
+    } else if let Some(desktop) = desktop_ipc::query_status(dir).map_err(CliErr::fail)? {
+        let state = desktop.state();
+        let profile = if desktop.offline_session_enforced {
+            SecurityProfile::LocalOnly.as_str().to_owned()
+        } else {
+            desktop.security_profile
+        };
+        (Some(profile), "cloakd", Some(state))
+    } else {
+        (None, "unavailable", None)
+    };
+    let cli = Cli::command();
     let payload = json!({
         "schemaVersion": 1,
         "cliVersion": env!("CARGO_PKG_VERSION"),
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "securityProfile": profile,
+        "profileSource": source,
+        "desktopState": state,
         "approvalBindingVersion": cloak_core::APPROVAL_BINDING_SCHEMA_VERSION,
         "doorRoutes": DoorRoute::ALL.iter().map(|r| r.as_str()).collect::<Vec<_>>(),
-        "supportedCommands": [
-            "status", "start", "pause", "resume", "stop", "verify", "doctor",
-            "serve", "scrub", "mcp-proxy", "mcp-bridge", "agents", "rag", "vault",
-            "models", "mesh", "bridge", "tor", "hyperv", "trust", "pqc", "posture",
-            "verify-release", "service", "quickbar", "wheel", "profile", "inbox",
-            "permissions", "demo", "taskmarket", "siwa", "record", "pearl", "bench",
-            "home", "capabilities"
-        ],
+        "supportedCommands": cli.get_subcommands().map(|c| c.get_name()).collect::<Vec<_>>(),
         "platformCapabilities": {
             "macosNativeApp": cfg!(target_os = "macos"),
             "windowsHyperV": cfg!(target_os = "windows"),
             "linuxSandbox": cfg!(target_os = "linux"),
             "workerSandboxPosture": worker_sandbox_posture_summary(),
         },
-        "honestyNote": "Capability discovery reports locally supported CLI contracts; runtime network/egress remains gated by active SecurityProfile and owner approvals."
+        "honestyNote": "Routes describe build support. The active profile, app permissions and owner approvals determine access."
     });
     Ok(emit_json_or(json_out, &payload, |_| {
         println!(
-            "cloak {} ({}/{}) · profile={:?} · routes={} · approvalBinding=v{}",
+            "cloak {} ({}/{}) · profile={} ({}) · routes={} · approvalBinding=v{}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
-            profile,
+            profile.as_deref().unwrap_or("unknown"),
+            state.unwrap_or(source),
             DoorRoute::ALL.len(),
             cloak_core::APPROVAL_BINDING_SCHEMA_VERSION
         );
@@ -722,6 +734,18 @@ mod desktop_ipc {
         pub(super) door_paused: bool,
         pub(super) door_port: Option<u16>,
         pub(super) configured_door_port: u16,
+    }
+
+    impl DesktopStatus {
+        pub(super) fn state(&self) -> &'static str {
+            if self.locked {
+                "Locked"
+            } else if self.apps_paused || self.door_paused {
+                "Paused"
+            } else {
+                "Running"
+            }
+        }
     }
 
     #[derive(Debug, Deserialize)]
@@ -883,13 +907,7 @@ mod desktop_ipc {
 }
 
 fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -> String {
-    let state = if st.locked {
-        "Locked"
-    } else if st.apps_paused || st.door_paused {
-        "Paused"
-    } else {
-        "Running"
-    };
+    let state = st.state();
     if json_mode {
         return serde_json::to_string(&json!({
             "version": 1,
