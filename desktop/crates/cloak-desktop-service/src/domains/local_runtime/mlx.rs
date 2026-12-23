@@ -82,7 +82,7 @@ mod managed {
     use std::net::{Ipv4Addr, SocketAddr, TcpListener};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -248,26 +248,31 @@ mod managed {
         } else {
             match read_bounded_json::<RuntimeManifestDoc>(mp, MAX_MANIFEST_BYTES) {
                 Ok(Some(doc)) => Ok(doc),
-                _ => {
-                    Err("Bundled manifest.json could not be parsed; refusing unverified mlx-serve.")
-                }
+                _ => Err("Cloak couldn’t read its runtime manifest."),
             }
         };
         let doc = match doc {
             Ok(d) => d,
             Err(err) => {
-                seen.insert(ManagedMlxKind::MlxServe);
-                let found = bundle_dir
-                    .map(|d| d.join("mlx_serve/mlx-serve"))
-                    .filter(|p| p.exists())
-                    .unwrap_or_else(|| data_dir.join("runtime-packs/mlx_serve/mlx-serve"));
-                let mut bin = DetectedMlxBinary::candidate(
-                    ManagedMlxKind::MlxServe,
-                    found,
-                    "Cloak runtime pack",
-                );
-                bin.pin_error = Some(err.into());
-                report.binaries.push(bin);
+                for (kind, rel) in [
+                    (ManagedMlxKind::MlxServe, "mlx_serve/mlx-serve"),
+                    (
+                        ManagedMlxKind::TensorFold,
+                        "tensorfold/bin/tensorfold-native",
+                    ),
+                ] {
+                    if !kind.supported_here() {
+                        continue;
+                    }
+                    seen.insert(kind);
+                    let found = bundle_dir
+                        .map(|d| d.join(rel))
+                        .filter(|p| p.exists())
+                        .unwrap_or_else(|| data_dir.join("runtime-packs").join(rel));
+                    let mut bin = DetectedMlxBinary::candidate(kind, found, "Cloak runtime pack");
+                    bin.pin_error = Some(err.into());
+                    report.binaries.push(bin);
+                }
                 return true;
             }
         };
@@ -513,15 +518,18 @@ mod managed {
         let canon = |p: &Path| runtime_path(p).map_err(cleanup);
         let bin_c = canon(&bin.path)?;
         let tf = bin.kind == ManagedMlxKind::TensorFold;
+        // The verified executable may live in the app bundle or in a downloaded pack.
+        let parent = bin.path.parent();
         let root = if tf {
-            packs.join(sub)
+            parent.and_then(Path::parent)
         } else {
-            bin.path.parent().unwrap_or(data_dir).to_owned()
-        };
-        let pack_c = canon(&root)?;
+            parent
+        }
+        .ok_or_else(|| cleanup(format!("Missing {lbl} runtime directory.")))?;
+        let pack_c = canon(root)?;
         let model_c = canon(model_path)?;
         let tmp_c = canon(&tmp_dir)?;
-        let key_path = tmp_dir.join("inference.key");
+        let key_path = Path::new(&tmp_c).join("inference.key");
         let client = if tf {
             Some(std::sync::Arc::new(
                 cloak_door::LocalLoopbackClient::for_tensorfold(port, &key_path)
@@ -546,7 +554,7 @@ mod managed {
             let policy = build_seatbelt_policy(&pack_c, &model_c, &tmp_c, &home_c, &data_c, port);
             let port_s = port.to_string();
             let ceil_s = ceiling.to_string();
-            let mut cmd = Command::new(sandbox);
+            let mut cmd = std::process::Command::new(sandbox);
             cmd.args(["-p", &policy, &bin_c]);
             if tf {
                 cmd.args(tensorfold_args(&model_c, port, &key_path));
@@ -610,14 +618,18 @@ mod managed {
             let policy = LinuxSandboxPolicy::local_inference_worker(
                 &pack_c,
                 &model_c,
-                Some(tmp_dir.clone()),
+                Some(PathBuf::from(&tmp_c)),
             );
-            wrap_command_with_bwrap(
-                &policy,
-                Path::new(&bin_c),
-                &tensorfold_args(&model_c, port, &key_path),
-            )
-            .map_err(|e| cleanup(format!("Could not start the isolated model: {e}")))?
+            // Bubblewrap clears the parent environment. Set offline mode inside the sandbox.
+            let mut args = vec![
+                "HF_HUB_OFFLINE=1".into(),
+                "TRANSFORMERS_OFFLINE=1".into(),
+                format!("LD_LIBRARY_PATH={pack_c}/lib"),
+                bin_c,
+            ];
+            args.extend(tensorfold_args(&model_c, port, &key_path));
+            wrap_command_with_bwrap(&policy, Path::new("/usr/bin/env"), &args)
+                .map_err(|e| cleanup(format!("Could not start the isolated model: {e}")))?
         };
         cmd.current_dir(&tmp_dir)
             .env_clear()
