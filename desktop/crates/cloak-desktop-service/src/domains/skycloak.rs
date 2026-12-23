@@ -15,6 +15,7 @@ use cloak_core::skycloak::{
 use serde::{Deserialize, Serialize};
 
 use crate::domains::types::ServiceError;
+use crate::domains::workspace_agent::stop_thread_run_locked;
 use crate::service::{DesktopService, ServiceInner, broadcast_workspace_update};
 
 const MAX_RETAINED_UNCERTAIN_CALLS: usize = 64;
@@ -187,6 +188,7 @@ impl DesktopService {
     ) -> PredictionPacingGate {
         let gate = PredictionPacingGate::new(thread_id, run_gen);
         let mut g = self.inner.lock().expect("service lock");
+        g.skycloak.last_completion_assessment = None;
         if let Some(prev) = g
             .skycloak
             .pacing_gates
@@ -208,10 +210,9 @@ impl DesktopService {
         }
     }
 
-    pub(crate) fn skycloak_record_turn_outcome(
+    pub(crate) fn skycloak_record_uncertain_calls(
         &self,
         uncertain_calls: Vec<UncertainCallRecord>,
-        assessment: Option<CompletionAssessment>,
     ) {
         let mut g = self.inner.lock().expect("service lock");
         let calls = &mut g.skycloak.uncertain_calls;
@@ -225,9 +226,6 @@ impl DesktopService {
                 removed += usize::from(drop_row);
                 !drop_row
             });
-        }
-        if let Some(a) = assessment {
-            g.skycloak.last_completion_assessment = Some(a);
         }
     }
 
@@ -387,9 +385,15 @@ impl DesktopService {
     pub fn skycloak_emergency_stop(&self, reason: &str) -> SkycloakSnapshot {
         self.with_skycloak_mut(None, |g| {
             let report = g.skycloak.emergency_stop_locked(reason);
-            let active: Vec<String> = g.workspace_agent.active_cancels.keys().cloned().collect();
+            let active: Vec<_> = g
+                .workspace_agent
+                .threads
+                .iter()
+                .filter(|thread| thread.can_stop())
+                .map(|thread| thread.id.clone())
+                .collect();
             for tid in active {
-                let _ = g.workspace_agent.halt_thread_run(&tid, reason);
+                let _ = stop_thread_run_locked(g, &tid, None);
             }
             let msg = format!(
                 "Skycloak emergency stop ({reason}): epoch={}, released={} held input(s), uncertain={}.",

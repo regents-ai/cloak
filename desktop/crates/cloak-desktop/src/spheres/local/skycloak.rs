@@ -119,18 +119,17 @@ impl WorkspaceWindow {
         let header_actions = ActionBar::new("local-skycloak-header-actions")
             .danger(Btn::view(
                 "local-skycloak-emergency-stop",
-                "Stop Skycloak",
+                "Stop all tasks",
                 Btn::Danger,
                 false,
                 |this, cx| {
                     let r = this.service.skycloak_emergency_stop("owner_stop_button");
-                    this.set_skycloak_notice(
-                        format!(
-                            "Skycloak stopped. Authority rotated to epoch {} and held inputs unwound.",
-                            r.authority_epoch
-                        ),
-                        cx,
-                    );
+                    let message = if r.has_unresolved_held_inputs {
+                        "Stop requested. Some inputs still need review."
+                    } else {
+                        "Stop requested for all tasks."
+                    };
+                    this.set_skycloak_notice(message.into(), cx);
                 },
                 cx,
             ))
@@ -259,7 +258,7 @@ impl WorkspaceWindow {
         let lite_card = self.render_skycloak_lite_card(&snap, locked, busy, narrow_320, cx);
         let mut page = FormPageBuilder::new("local-skycloak-wrap").standalone(
             PageHeader::new("Skycloak")
-                .subtitle("Supervise live tasks, verify completion evidence, and enforce strict desktop controls.")
+                .subtitle("Supervise tasks and manage desktop access.")
                 .right(header_actions)
                 .render(cx),
             cx,
@@ -294,22 +293,26 @@ impl WorkspaceWindow {
         redirect_input: &Option<Entity<gpui_kit::component::input::InputState>>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let mut card = UiSurface::card("local-skycloak-guide-card", cx)
-            .child(UiSurface::section_header(
-            "Active Tasks, Pacing & Completion Evidence",
-            Some(
-                "Pause, single-step, redirect, or stop agent turns right before each model call. \
-                 Completion requires fresh tool observations."
-                    .into(),
-            ),
-            cx,
-        ));
-        if snap.active_pacing_gates.is_empty() {
-            card = card.child(UiSurface::quiet(
-                "No agent turns are running right now. Start a Cloak Agent task in Chat to pause, \
-                 step, or redirect live predictions here.",
+        let mut card =
+            UiSurface::card("local-skycloak-guide-card", cx).child(UiSurface::section_header(
+                "Agent tasks",
+                Some("Pause, step or redirect before the next model call.".into()),
                 cx,
             ));
+        if snap.active_pacing_gates.is_empty() {
+            card = card.child(UiSurface::quiet("No tasks running.", cx));
+            if let Some(a) = &snap.last_completion_assessment {
+                let tone = match a.verdict {
+                    CompletionVerdict::VerifiedComplete => NoticeTone::InfoBlue,
+                    CompletionVerdict::IncompleteNeedsEvidence => NoticeTone::SecurityOrange,
+                    CompletionVerdict::BlockedByUncertainCall => NoticeTone::ErrorRed,
+                };
+                card = card.child(
+                    PostureBanner::new(tone, format!("Latest check · {}", a.verdict.label()))
+                        .body(a.summary.clone())
+                        .render(cx),
+                );
+            }
         } else {
             if let Some(inp) = redirect_input.as_ref() {
                 card = card.child(
@@ -393,8 +396,12 @@ impl WorkspaceWindow {
                         Btn::Danger,
                         locked,
                         move |this, cx| {
-                            let _ = this.service.workspace_stop_thread_run(&t_x, Some(rgen));
-                            this.set_skycloak_notice("Stop requested for active task.".into(), cx);
+                            let message =
+                                match this.service.workspace_stop_thread_run(&t_x, Some(rgen)) {
+                                    Ok(_) => "Stop requested.".into(),
+                                    Err(error) => error,
+                                };
+                            this.set_skycloak_notice(message, cx);
                         },
                         cx,
                     ));
@@ -409,21 +416,6 @@ impl WorkspaceWindow {
                     cx,
                 ));
             }
-        }
-        if let Some(a) = &snap.last_completion_assessment {
-            let tone = match a.verdict {
-                CompletionVerdict::VerifiedComplete => NoticeTone::LiveGreen,
-                CompletionVerdict::IncompleteNeedsEvidence => NoticeTone::SecurityOrange,
-                CompletionVerdict::BlockedByUncertainCall => NoticeTone::ErrorRed,
-            };
-            card = card.child(
-                PostureBanner::new(
-                    tone,
-                    format!("Latest Completion Check · {}", a.verdict.label()),
-                )
-                .body(a.summary.clone())
-                .render(cx),
-            );
         }
         let resolutions = [
             (

@@ -421,7 +421,7 @@ pub enum CompletionVerdict {
 impl CompletionVerdict {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::VerifiedComplete => "Verified with fresh evidence",
+            Self::VerifiedComplete => "Tool results received",
             Self::IncompleteNeedsEvidence => "Needs fresh verification",
             Self::BlockedByUncertainCall => "Uncertain call pending review",
         }
@@ -487,7 +487,14 @@ pub fn assess_completion(
         CompletionVerdict::IncompleteNeedsEvidence
     };
     let summary = match verdict {
-        CompletionVerdict::VerifiedComplete => format!("Verified with {eligible_observation_count} fresh tool observation(s)."),
+        CompletionVerdict::VerifiedComplete => {
+            let noun = if eligible_observation_count == 1 {
+                "result"
+            } else {
+                "results"
+            };
+            format!("{eligible_observation_count} fresh tool {noun}. Review proposed edits in Chat.")
+        }
         CompletionVerdict::BlockedByUncertainCall => format!(
             "{unresolved_uncertain_calls} interrupted mutating call(s) need reconciliation before completion."
         ),

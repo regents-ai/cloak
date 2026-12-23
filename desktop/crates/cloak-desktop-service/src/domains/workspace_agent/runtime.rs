@@ -6492,14 +6492,11 @@ async fn execute_agent_inner(
     service
         .get()
         .skycloak_unregister_pacing_gate(&task.thread_id, task.run_gen);
-    let final_agent_snap = agent_service.observe();
-    if !final_agent_snap.uncertain_calls.is_empty()
-        || final_agent_snap.completion_assessment.is_some()
-    {
-        service.get().skycloak_record_turn_outcome(
-            final_agent_snap.uncertain_calls,
-            final_agent_snap.completion_assessment,
-        );
+    let uncertain_calls = agent_service.observe().uncertain_calls;
+    if !uncertain_calls.is_empty() {
+        service
+            .get()
+            .skycloak_record_uncertain_calls(uncertain_calls);
     }
     // Keep the confined worker alive across completed turns for follow-up continuity; tear it down
     // immediately on failure, Stop, or if lock/revoke/delete already evicted it from the map.
@@ -6903,7 +6900,10 @@ fn commit_agent_success(
             AgentRunState::NeedsReview { reason },
             JobState::StopUnconfirmed,
         ),
-        None => (next_state, JobState::Completed),
+        None => {
+            g.skycloak.last_completion_assessment = snap.completion_assessment;
+            (next_state, JobState::Completed)
+        }
     };
     target.complete_turn(
         &mut g,
