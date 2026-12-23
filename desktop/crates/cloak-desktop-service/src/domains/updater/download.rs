@@ -54,9 +54,7 @@ fn feed_url_for_host(channel: UpdateChannel) -> Option<&'static str> {
         {
             Some(WINDOWS_STABLE_FEED_URL)
         }
-        (HostOs::Linux, UpdateChannel::Beta)
-            if !caps.updater_requires_manual_install_current() =>
-        {
+        (HostOs::Linux, UpdateChannel::Beta) if !caps.updater_requires_manual_install_current() => {
             Some(WINDOWS_BETA_FEED_URL)
         }
         _ => None,
