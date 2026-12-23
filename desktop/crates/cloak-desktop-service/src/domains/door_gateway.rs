@@ -53,8 +53,8 @@ use cloak_door::{
     BoxFuture, ChatTemplate, CloudRouteSettings, CompositeUpstreamAdapter, ContextBackend,
     CoverLog, DoorFailure, DoorServer, DoorState, LiveParanoidReadiness, LoopbackUpstreamAdapter,
     ManagedLlamaConfig, ManagedLlamaRuntime, Reworder, RewriteStop, StreamEvent, UpstreamAdapter,
-    cover_fetch_wait, cover_idle_wait, fetch_cover_page, is_loopback_url, locate_llama_server,
-    pick_cover_page, pick_cover_pages, rewrite,
+    cover_fetch_wait, cover_idle_wait, fetch_cover_page, locate_llama_server, pick_cover_page,
+    pick_cover_pages, rewrite,
 };
 pub use cloak_door::{CoverEntry, CoverLogClear};
 use cloak_model_share::runtime::ShareRuntimeManager;
@@ -202,7 +202,6 @@ pub(crate) struct DoorGatewayRuntime {
     fixture_mode: bool,
     runtime_handle: Handle,
     inner_weak: Weak<Mutex<ServiceInner>>,
-    local_adapter: Arc<LoopbackUpstreamAdapter>,
     fallback_local_url: Arc<Mutex<Option<String>>>,
     credentials: Arc<Mutex<EncryptedCredentialStore>>,
     cred_reload_lock: Mutex<()>,
@@ -294,39 +293,17 @@ impl Drop for DoorGatewaySlot {
 
 struct CountingDoorUpstream {
     inner: Arc<CompositeUpstreamAdapter>,
-    local: Arc<LoopbackUpstreamAdapter>,
-    managed_llama: Arc<ManagedLlamaRuntime>,
-    fallback_local_url: Arc<Mutex<Option<String>>>,
     requests_handled: Arc<AtomicU64>,
 }
 
 impl CountingDoorUpstream {
-    fn count_request(&self, route: DoorRoute) {
-        if route == DoorRoute::Local {
-            self.sync_local_url();
-        }
+    fn count_request(&self) {
         self.requests_handled.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn sync_local_url(&self) {
-        let live = self
-            .managed_llama
-            .base_url()
-            .or_else(|| lock_unpoison(&self.fallback_local_url).clone())
-            .or_else(|| {
-                std::env::var("CLOAK_LOCAL_SERVER_URL")
-                    .ok()
-                    .filter(|u| is_loopback_url(u))
-            });
-        let _ = self.local.set_local_server_url(live);
     }
 }
 
 impl UpstreamAdapter for CountingDoorUpstream {
     fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
-        if route == DoorRoute::Local {
-            self.sync_local_url();
-        }
         // Do not increment here: `DoorState` calls `list_models(Local)` internally before every
         // chat completion, while external `GET /v1/models` already increments `app.requests`.
         self.inner.list_models(route)
@@ -338,7 +315,7 @@ impl UpstreamAdapter for CountingDoorUpstream {
         openai_body: Vec<u8>,
         identity: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
-        self.count_request(route);
+        self.count_request();
         self.inner.complete(route, openai_body, identity)
     }
 
@@ -349,7 +326,7 @@ impl UpstreamAdapter for CountingDoorUpstream {
         identity: &'a str,
         redaction_map: Option<cloak_core::RedactionMap>,
     ) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
-        self.count_request(route);
+        self.count_request();
         self.inner
             .complete_stream(route, openai_body, identity, redaction_map)
     }
@@ -361,7 +338,7 @@ impl UpstreamAdapter for CountingDoorUpstream {
         identity: &'a str,
         amount: u64,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
-        self.count_request(route);
+        self.count_request();
         self.inner.complete_reserved(route, body, identity, amount)
     }
 
@@ -373,7 +350,7 @@ impl UpstreamAdapter for CountingDoorUpstream {
         map: Option<cloak_core::RedactionMap>,
         amount: u64,
     ) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
-        self.count_request(route);
+        self.count_request();
         self.inner
             .complete_stream_reserved(route, body, identity, map, amount)
     }
@@ -383,7 +360,7 @@ impl UpstreamAdapter for CountingDoorUpstream {
         route: DoorRoute,
         openai_body: Vec<u8>,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
-        self.count_request(route);
+        self.count_request();
         self.inner.embeddings(route, openai_body)
     }
 }
@@ -992,7 +969,6 @@ struct DoorGatewayInit {
     fixture_mode: bool,
     runtime_handle: Handle,
     inner_weak: Weak<Mutex<ServiceInner>>,
-    managed_llama: Arc<ManagedLlamaRuntime>,
     share_manager: Arc<ShareRuntimeManager>,
     swarm_proposals_epoch: Arc<AtomicU64>,
     initial_profile: SecurityProfile,
@@ -1018,7 +994,6 @@ impl DoorGatewayRuntime {
             fixture_mode,
             runtime_handle,
             inner_weak,
-            managed_llama,
             share_manager,
             swarm_proposals_epoch,
             initial_profile,
@@ -1086,11 +1061,35 @@ impl DoorGatewayRuntime {
             cfg.paranoid_saved_posture = None;
         }
 
-        let local_adapter = Arc::new(
-            LoopbackUpstreamAdapter::new(configured_local_url.clone())
-                .unwrap_or_else(|_| LoopbackUpstreamAdapter::new(None).expect("empty loopback")),
-        );
         let fallback_local_url = Arc::new(Mutex::new(configured_local_url));
+        let fallback = Arc::clone(&fallback_local_url);
+        let owner = inner_weak.clone();
+        let local_adapter = LoopbackUpstreamAdapter::from_resolver(move || {
+            use cloak_door::{LocalLoopbackClient, LocalServerError::NotConnected};
+
+            let service = owner.upgrade().ok_or(NotConnected)?;
+            let (managed, llama) = {
+                let g = lock_unpoison(&service);
+                let agent = &g.workspace_agent;
+                (
+                    agent.managed_mlx_endpoint.clone(),
+                    Arc::clone(&agent.managed_llama),
+                )
+            };
+            // A stopped authenticated engine must not fall through to a different server.
+            if let Some(ep) = managed {
+                return match ep.client {
+                    Some(c) => c.0.upgrade().as_deref().cloned().ok_or(NotConnected),
+                    None => LocalLoopbackClient::new(ep.base_url),
+                };
+            }
+            let url = llama
+                .base_url()
+                .or_else(|| lock_unpoison(&fallback).clone())
+                .or_else(|| std::env::var("CLOAK_LOCAL_SERVER_URL").ok())
+                .ok_or(NotConnected)?;
+            LocalLoopbackClient::new(url)
+        });
         let creds = Arc::new(Mutex::new(open_credentials_non_mutating(
             &data_dir,
             fixture_mode,
@@ -1101,7 +1100,7 @@ impl DoorGatewayRuntime {
         let surplus_gate = Arc::new(tokio::sync::Mutex::new(()));
         let tempo_gate = Arc::new(tokio::sync::Mutex::new(()));
         let mut composite_builder = CompositeUpstreamAdapter::new(
-            Arc::clone(&local_adapter),
+            Arc::new(local_adapter),
             Arc::clone(&creds),
             route_settings,
         )
@@ -1119,9 +1118,6 @@ impl DoorGatewayRuntime {
         let requests_handled = Arc::new(AtomicU64::new(0));
         let upstream = Arc::new(CountingDoorUpstream {
             inner: Arc::clone(&composite),
-            local: Arc::clone(&local_adapter),
-            managed_llama: Arc::clone(&managed_llama),
-            fallback_local_url: Arc::clone(&fallback_local_url),
             requests_handled: Arc::clone(&requests_handled),
         });
         let apps_path = data_dir.join("connected-apps.json");
@@ -1166,7 +1162,6 @@ impl DoorGatewayRuntime {
             fixture_mode,
             runtime_handle,
             inner_weak,
-            local_adapter,
             fallback_local_url,
             credentials: creds,
             cred_reload_lock: Mutex::new(()),
@@ -2515,7 +2510,6 @@ impl DesktopService {
                 fixture_mode: g.fixture_mode,
                 runtime_handle: self.runtime_bridge().handle(),
                 inner_weak: Arc::downgrade(&self.inner),
-                managed_llama: Arc::clone(&g.workspace_agent.managed_llama),
                 share_manager,
                 swarm_proposals_epoch,
                 initial_profile: wire_to_profile(&g.meta.security_profile),
@@ -3565,10 +3559,7 @@ impl DesktopService {
                 if host_cfg.door_port >= MIN_DOOR_PORT {
                     st.configured_port = host_cfg.door_port;
                 }
-                *lock_unpoison(&rt.fallback_local_url) = host_cfg.local_server_url.clone();
-                let _ = rt
-                    .local_adapter
-                    .set_local_server_url(host_cfg.local_server_url);
+                *lock_unpoison(&rt.fallback_local_url) = host_cfg.local_server_url;
             }
         }
         rt.sync_door_config_and_readiness();

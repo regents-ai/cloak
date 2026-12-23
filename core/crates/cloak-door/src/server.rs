@@ -90,7 +90,7 @@ pub trait UpstreamAdapter: Send + Sync {
 
 pub struct LoopbackUpstreamAdapter {
     local_server_url: Mutex<Option<String>>,
-    managed: Option<std::sync::Weak<LocalLoopbackClient>>,
+    resolve: Option<Box<dyn Fn() -> Result<LocalLoopbackClient, LocalServerError> + Send + Sync>>,
 }
 
 impl LoopbackUpstreamAdapter {
@@ -100,11 +100,15 @@ impl LoopbackUpstreamAdapter {
     }
     pub fn new(local_server_url: Option<String>) -> Result<Self, LocalServerError> {
         Self::validate_loopback(&local_server_url)?;
-        Ok(Self { local_server_url: Mutex::new(local_server_url), managed: None })
+        Ok(Self { local_server_url: Mutex::new(local_server_url), resolve: None })
     }
 
     pub fn for_managed(client: std::sync::Weak<LocalLoopbackClient>) -> Self {
-        Self { local_server_url: Mutex::new(None), managed: Some(client) }
+        Self::from_resolver(move || client.upgrade().as_deref().cloned().ok_or(LocalServerError::NotConnected))
+    }
+    /// Resolve one client per call without publishing a temporary port or credential to other requests.
+    pub fn from_resolver(f: impl Fn() -> Result<LocalLoopbackClient, LocalServerError> + Send + Sync + 'static) -> Self {
+        Self { local_server_url: Mutex::new(None), resolve: Some(Box::new(f)) }
     }
     pub fn set_local_server_url(&self, url: Option<String>) -> Result<(), LocalServerError> {
         Self::validate_loopback(&url)?;
@@ -127,9 +131,8 @@ impl LoopbackUpstreamAdapter {
         }
     }
     fn local_client(&self) -> Result<LocalLoopbackClient, DoorFailure> {
-        if let Some(bound) = &self.managed {
-            return bound.upgrade().map(|client| (*client).clone())
-                .ok_or_else(|| DoorFailure::unavailable("local_unavailable", "The local engine stopped."));
+        if let Some(resolve) = &self.resolve {
+            return resolve().map_err(|_| DoorFailure::unavailable("local_unavailable", "Start a local model in Local Models."));
         }
         let url = self.local_server_url.lock().ok().and_then(|g| g.clone()).ok_or_else(|| DoorFailure::unavailable(
             "local_unavailable",
