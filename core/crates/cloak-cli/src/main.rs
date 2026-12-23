@@ -266,8 +266,34 @@ struct McpBridgeArgs {
     #[arg(long)] allow_remote_url: bool,
 }
 
+#[derive(Debug, Args)]
+struct DelegateArgs {
+    /// Connected coding tool, e.g. codex. Otherwise supply a named key variable or CLOAK_API_KEY.
+    #[arg(long, conflicts_with = "api_key_env")]
+    app: Option<String>,
+    #[arg(long)]
+    api_key_env: Option<String>,
+    /// Select a running desktop profile. Its listener takes precedence over the default port.
+    #[arg(long, conflicts_with = "port")]
+    data_dir: Option<PathBuf>,
+    #[arg(long)]
+    port: Option<u16>,
+    /// local, cloud or waterfall. Uses the same owner approvals as cloak_delegate.
+    #[arg(long, default_value = "local")]
+    target: String,
+    /// Provider slug for --target cloud.
+    #[arg(long)]
+    provider: Option<String>,
+    #[arg(long)]
+    model: Option<String>,
+    #[arg(long)]
+    max_tokens: Option<u64>,
+}
+
 #[derive(Debug, Subcommand)]
 enum AgentsAction {
+    /// Send one task from stdin through the connected app's existing Cloak permissions.
+    Delegate(DelegateArgs),
     Detect { #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16 },
     Wire {
         tool_id: String,
@@ -1471,20 +1497,17 @@ fn check_mcp_bridge_target_policy(
     Ok(false)
 }
 
-fn run_mcp_bridge(args: McpBridgeArgs) -> CliRes {
-    let home = storage::user_home_dir()
-        .ok_or_else(|| CliErr::fail("cloak mcp-bridge: could not determine home directory"))?;
-    let url = args
-        .url
-        .unwrap_or_else(|| format!("http://127.0.0.1:{}/v1/context/mcp", args.port));
-    let is_loopback =
-        check_mcp_bridge_target_policy(&url, args.allow_remote_url, args.config.as_deref())
-            .map_err(CliErr::fail)?;
+fn mcp_key(
+    key: Option<String>,
+    key_env: Option<String>,
+    app: Option<String>,
+    is_loopback: bool,
+) -> Result<String, CliErr> {
     // A named source selects its own permissions. Never borrow an unrelated shell key.
-    let token = match (args.api_key, args.api_key_env, args.app) {
+    match (key, key_env, app) {
         (Some(key), _, _) => Some(key),
         (_, Some(name), _) => std::env::var(name).ok(),
-        (_, _, Some(id)) if is_loopback => AgentAutoWirer::wired_api_key(&id, &home),
+        (_, _, Some(id)) if is_loopback => storage::user_home_dir().and_then(|home| AgentAutoWirer::wired_api_key(&id, &home)),
         (_, _, Some(_)) => None,
         _ => std::env::var("CLOAK_API_KEY").ok(),
     }
@@ -1492,11 +1515,70 @@ fn run_mcp_bridge(args: McpBridgeArgs) -> CliRes {
     .filter(|s| !s.is_empty())
     .ok_or_else(|| {
         if is_loopback {
-            CliErr::fail("cloak mcp-bridge: no key for this connection. Reconnect the app or choose a key with --api-key-env.")
+            CliErr::fail("No key for this connection. Reconnect the app or choose a key with --api-key-env.")
         } else {
             CliErr::fail("cloak mcp-bridge: choose a remote lease token with --api-key-env. Local app keys stay on this device.")
         }
-    })?;
+    })
+}
+
+// Keep approval, model selection, spending and receipts in the existing MCP handler.
+fn run_delegate(args: DelegateArgs, json_out: bool) -> CliRes {
+    let port = match args.port {
+        Some(port) => port,
+        None => match desktop_ipc::query_status(args.data_dir).map_err(CliErr::fail)? {
+            Some(st) => st.door_port.ok_or_else(|| CliErr::fail("Open Connected Apps and start the listener."))?,
+            None => DEFAULT_DOOR_PORT,
+        },
+    };
+    let key = mcp_key(None, args.api_key_env, args.app, true)?;
+    let mut prompt = String::new();
+    io::stdin().take((4 * cloak_door::delegate_mcp::MAX_PROMPT_CHARS + 1) as u64)
+        .read_to_string(&mut prompt).ctx("Read the task from stdin")?;
+    let mut task = json!({"target": args.target, "prompt": prompt});
+    if let Some(provider) = args.provider {
+        task["provider"] = json!(provider);
+    }
+    if let Some(model) = args.model {
+        task["model"] = json!(model);
+    }
+    if let Some(limit) = args.max_tokens {
+        task["maxTokens"] = json!(limit);
+    }
+    let request = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": cloak_door::delegate_mcp::TOOL_NAME, "arguments": task }
+    });
+    let url = format!("http://127.0.0.1:{port}/v1/context/mcp");
+    let task_id = std::env::var("CLOAK_TASK_ID").ok();
+    let grant_id = std::env::var("CLOAK_GRANT_ID").ok();
+    let response = block_on_current_thread("cloak agents delegate", cloak_core::forward_mcp_jsonrpc_http(
+        &url, &key, request.to_string().as_bytes(), task_id.as_deref(), grant_id.as_deref(), false,
+    ))??.ok_or_else(|| CliErr::fail("No response from Cloak."))?;
+    let result: serde_json::Value = serde_json::from_slice(&response).ctx("Read the delegation result")?;
+    if let Some(err) = result.get("error") {
+        if json_out {
+            println!("{}", json!({"error": err}));
+            return Ok(ExitCode::FAILURE);
+        }
+        return Err(CliErr::fail(err["message"].as_str().unwrap_or("Delegation failed.")));
+    }
+    let data = &result["result"]["structuredContent"];
+    let reply = data["reply"].as_str().ok_or_else(|| CliErr::fail("Missing delegated response."))?;
+    Ok(emit_json_or(json_out, data, |_| {
+        let printable: String = reply.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        println!("{printable}");
+    }))
+}
+
+fn run_mcp_bridge(args: McpBridgeArgs) -> CliRes {
+    let url = args
+        .url
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}/v1/context/mcp", args.port));
+    let is_loopback =
+        check_mcp_bridge_target_policy(&url, args.allow_remote_url, args.config.as_deref())
+            .map_err(CliErr::fail)?;
+    let token = mcp_key(args.api_key, args.api_key_env, args.app, is_loopback)?;
     let task_id = args.task.or_else(|| std::env::var("CLOAK_TASK_ID").ok());
     let grant_id = args.grant.or_else(|| std::env::var("CLOAK_GRANT_ID").ok());
     let rt = new_current_thread_rt("cloak mcp-bridge: runtime")?;
@@ -1540,6 +1622,7 @@ fn pump_lines<R: BufRead>(mut reader: R, max_bytes: usize, mut on_line: impl FnM
 fn run_agents(action: AgentsAction, json: bool) -> CliRes {
     let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
     match action {
+        AgentsAction::Delegate(args) => run_delegate(args, json),
         AgentsAction::Detect { port } => {
             let base = format!("http://127.0.0.1:{port}");
             let mut tools = LocalToolDetector::detect_installed(&home, &base, &format!("{base}/v1"), None, true);
