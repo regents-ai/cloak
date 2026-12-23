@@ -689,7 +689,6 @@ impl PopOutChatWindow {
         if self.closed_cleanly
             || PopOutGlobal::is_quitting(cx)
             || !is_unlocked(&self.service)
-            || w.has_active_dialog(cx)
             || !self.editor.update(cx, |e, cx| e.close_for_dock(w, cx))
         {
             return false;

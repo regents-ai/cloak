@@ -1150,10 +1150,10 @@ before requesting this action again."
         cx: &mut Context<Self>,
     ) -> bool {
         self.capture(w, cx);
-        let prev = self.closing.take();
-        if is_quitting(cx) || has_quit_review(w, cx) {
+        if w.has_active_dialog(cx) || is_quitting(cx) || has_quit_review(w, cx) {
             return false;
         }
+        let prev = self.closing.take();
         if intent == CloseIntent::Dock && prev == Some(CloseIntent::Close) {
             self.closing = prev;
             return false;

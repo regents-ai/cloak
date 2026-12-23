@@ -2743,14 +2743,10 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_context_prompt.is_some() || self.is_settings_recording_shortcut(cx) {
+        if !self.can_use_workspace_shortcut(window, cx) {
             return;
         }
-        let locked = self.session.read(cx).locked;
-        if !locked && self.handle_onboarding_modal_key(ev, window, cx) {
-            return;
-        }
-        if !locked && self.handle_shell_shortcut(&ev.keystroke, window, cx) {
+        if self.handle_shell_shortcut(&ev.keystroke, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -2760,9 +2756,6 @@ impl WorkspaceWindow {
             window.focus(&self.rail_peek_focus, cx);
             cx.stop_propagation();
             cx.notify();
-            return;
-        }
-        if locked {
             return;
         }
         if key == "f1" {
