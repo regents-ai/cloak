@@ -748,6 +748,19 @@ impl SavedWork {
         self.view.as_ref().map(|view| &view.scope)
     }
 
+    pub(super) fn protected_draft(&self, id: &str, cx: &App) -> Option<&SaveAckScope> {
+        let v = self.view.as_ref()?;
+        (v.draft_unavailable
+            && v.scope.thread_id == id
+            && !v.has_pending_save
+            && !v.thread.run_state.is_active()
+            && !self.edits.contains_key(id)
+            && !self.submits.contains_key(id)
+            && !self.input.read(cx).is_composing()
+            && self.input.read(cx).value() == self.displayed)
+            .then_some(&v.scope)
+    }
+
     pub(super) fn attachment_target(
         &self,
         t: &cloak_desktop_service::ConversationThread,
@@ -1455,8 +1468,11 @@ before requesting this action again."
                 match &cmd {
                     BarCmd::Compare => t.compare(w, cx),
                     BarCmd::Retry => {
-                        let _ = t.service.chat_retry_save_scoped(&sc);
-                        t.refresh(w, cx);
+                        let (svc, scope) = (t.service.clone(), sc.clone());
+                        cx.background_spawn(async move {
+                            svc.chat_retry_save_scoped(&scope);
+                        })
+                        .detach();
                     }
                     BarCmd::Tools(rg) => t.review_tools(sc.clone(), *rg, w, cx),
                     BarCmd::Waiting => t.waiting(w, cx),
@@ -1715,6 +1731,13 @@ impl Render for SavedWork {
         let Some(v) = &self.view else {
             return v_flex().w_full().into_any_element();
         };
+        if self.secondary && self.protected_draft(&self.thread_id, cx).is_some() {
+            return UiSurface::quiet(
+                "Draft unavailable. Return to Chat to continue in a copy.",
+                cx,
+            )
+            .into_any_element();
+        }
         let running = v.thread.run_state.is_active();
         let tight = w.viewport_size().width < cx.theme().font_size * 28.;
         if self.compact_input != tight {

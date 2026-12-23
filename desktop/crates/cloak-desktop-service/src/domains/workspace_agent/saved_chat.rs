@@ -170,6 +170,7 @@ pub struct SavedThreadView {
     pub latest_snapshot_seq: u64,
     pub acked_snapshot_seq: u64,
     pub last_save_error: Option<String>,
+    pub draft_unavailable: bool,
     pub draft: String,
     pub waiting_items: Vec<WaitingItem>,
     pub active_run_id: Option<String>,
@@ -1000,11 +1001,6 @@ pub(crate) fn hydrate_saved_chat_sidecars(
         restore_partial_turn_onto_thread(thread, &mut partial);
         thread.save.partial_turn = partial;
     }
-    for thread in threads {
-        if let Some(error) = gate_store.draft_error(&thread.id) {
-            Arc::make_mut(thread).persistence_error = Some(error);
-        }
-    }
 }
 
 pub(crate) fn scope_for_thread(g: &ServiceInner, t: &ConversationThread) -> SaveAckScope {
@@ -1180,6 +1176,8 @@ fn build_thread_view_locked(g: &ServiceInner, thread_id: &str) -> Option<SavedTh
         latest_snapshot_seq: s.latest_snapshot_seq,
         acked_snapshot_seq: s.acked_snapshot_seq,
         last_save_error,
+        // An unreadable draft is protected by the store. It is not a pending write.
+        draft_unavailable: wa.gate_store.draft_error(thread_id).is_some(),
         draft: thread.draft.clone(),
         waiting_items: s.waiting_items.clone(),
         active_run_id: s.active_run_id.clone(),

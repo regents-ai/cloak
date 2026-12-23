@@ -1503,7 +1503,7 @@ fn collect_guidance_items(
         push_b(
             &mut items,
             NoticeTone::SecurityOrange,
-            "Could not load one or more earlier saved chats from disk".into(),
+            "Some saved content couldn’t be opened".into(),
             Some(err),
             None,
         );
@@ -2286,6 +2286,34 @@ fn render_unified_composer(
     cx: &App,
 ) -> Stateful<Div> {
     let (ctx, mode) = (vc.ctx(), t.map_or(ChatMode::Ask, |t| t.mode));
+    if let Some(scope) = t
+        .and_then(|t| vc.saved_work.read(cx).protected_draft(&t.id, cx))
+        .cloned()
+    {
+        let copy = ctx.btn(
+            "chat-copy-protected",
+            "Continue in a copy",
+            Btn::Primary,
+            !ctx.is_live_unlocked_normal(cx),
+            move |c, w, cx| {
+                if c.is_live_unlocked_normal(cx)
+                    && c.saved_work.read(cx).protected_draft(&scope.thread_id, cx) == Some(&scope)
+                {
+                    let next = c.service.workspace_fork_thread(&scope.thread_id, None);
+                    c.switch_thread(next.active_thread_id, w, cx);
+                }
+            },
+        );
+        return UiSurface::card("chat-unified-composer", cx).p_2().child(
+            UiSurface::bar()
+                .justify_between()
+                .child(UiSurface::quiet(
+                    "Draft unavailable. The original file is unchanged.",
+                    cx,
+                ))
+                .child(copy),
+        );
+    }
     let target = t.and_then(|t| vc.saved_work.read(cx).attachment_target(t, cx));
     let par = vc.parent.read(cx);
     let in_break = par.is_any_break_ui_active(cx);
