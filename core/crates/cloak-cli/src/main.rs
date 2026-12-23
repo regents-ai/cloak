@@ -704,6 +704,10 @@ mod desktop_ipc {
         pub(super) apps_paused: bool,
         pub(super) offline_session_enforced: bool,
         pub(super) tor_available: bool,
+        pub(super) token_tor: Option<bool>,
+        pub(super) managed_engine_state: Option<String>,
+        pub(super) managed_engine_kind: Option<String>,
+        pub(super) door_suspended: Option<bool>,
         pub(super) service_generation: u64,
         pub(super) policy_epoch: u64,
         pub(super) door_running: bool,
@@ -878,6 +882,10 @@ fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -
             "appsPaused": st.apps_paused,
             "offlineSessionEnforced": st.offline_session_enforced,
             "torAvailable": st.tor_available,
+            "tokenTor": st.token_tor,
+            "managedEngineState": st.managed_engine_state,
+            "managedEngineKind": st.managed_engine_kind,
+            "doorSuspended": st.door_suspended,
             "serviceGeneration": st.service_generation,
             "policyEpoch": st.policy_epoch,
             "doorRunning": st.door_running,
@@ -887,18 +895,27 @@ fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -
         }))
         .unwrap_or_default();
     }
-    let port = st.door_port.unwrap_or(st.configured_door_port);
+    let door = match st.door_port {
+        Some(port) if st.door_running => format!("listening on http://127.0.0.1:{port}"),
+        _ if st.door_suspended == Some(true) => "suspended".into(),
+        _ => format!("stopped (configured port {})", st.configured_door_port),
+    };
     let mut lines = vec![
         format!("Cloak ({state}, pid {})", st.pid),
         format!(
             "Profile: {} · epoch {} · gen {}",
             st.security_profile, st.policy_epoch, st.service_generation
         ),
-        format!(
-            "Door: {} (http://127.0.0.1:{port})",
-            if st.door_running { "listening" } else { "stopped" }
-        ),
+        format!("Door: {door}"),
+        format!("Tor: {}", if st.tor_available { "available" } else { "unavailable" }),
     ];
+    if let Some(enabled) = st.token_tor {
+        lines.push(format!("Shared Cloud route: {}", if enabled { "Tor" } else { "Direct HTTPS" }));
+    }
+    if let Some(engine) = st.managed_engine_state.as_deref() {
+        let kind = st.managed_engine_kind.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
+        lines.push(format!("Managed engine: {engine}{kind}"));
+    }
     if st.offline_session_enforced {
         lines.push("Offline session: enforced".into());
     }
@@ -1004,68 +1021,42 @@ fn run_serve(args: ServeArgs) -> CliRes {
     let configured_port = cfg.door_port;
     let ignored_overrides = args.route.is_some() || args.profile.is_some() || args.local_url.is_some();
 
-    // Prefer attaching to a live DesktopService local IPC daemon first so CLI and GPUI Desktop
-    // share one running profile service instead of spawning conflicting DoorState instances.
-    if let Some(st) = desktop_ipc::query_status() {
-        let port = st.door_port.unwrap_or(st.configured_door_port);
-        eprintln!(
-            "Attached to running Cloak desktop service (profile={}, epoch={}) on \
-             http://127.0.0.1:{port} (OpenAI: http://127.0.0.1:{port}/v1) — reusing live state.",
-            st.security_profile, st.policy_epoch
-        );
+    // An existing owner can be alive while its listener is stopped. Never start a second
+    // writer or tell a caller to send requests to a configured but unbound port.
+    let attached = if let Some(st) = desktop_ipc::query_status() {
         if st.locked {
-            eprintln!("Note: Cloak is currently locked. Unlock Cloak to resume app requests.");
-        } else if st.apps_paused || st.door_paused {
-            eprintln!("Note: Cloak is currently paused. Run `cloak resume` to allow app requests.");
+            return Err(CliErr::fail("Unlock Cloak to resume app requests."));
         }
-        if ignored_overrides {
-            eprintln!(
-                "Note: --route/--profile/--local-url apply only to standalone mode; active routing \
-                 is owned by the running Cloak service."
-            );
+        if st.apps_paused || st.door_paused {
+            return Err(CliErr::fail("Resume Connected Apps in Cloak."));
         }
-        if args.print_key {
-            eprintln!(
-                "Note: Connected App keys are managed by the running Cloak service (use `cloak agents wire` \
-                 or Connected Apps)."
-            );
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    // Detect and attach to an already-running Cloak profile service before opening live
-    // spend-ledger / connected-apps writers, preventing conflicting DoorState instances.
-    if let Ok(resp) = control::send(control::Command::Status) {
-        let probe_port = rt.block_on(async {
-            if cloak_door::verify_door_connection(args.port, None).await.ok {
-                return args.port;
-            }
-            if configured_port != args.port
-                && cloak_door::verify_door_connection(configured_port, None).await.ok
-            {
-                return configured_port;
-            }
-            configured_port
-        });
-        eprintln!(
-            "Attached to running Cloak profile service ({}) on http://127.0.0.1:{probe_port} \
-             (OpenAI: http://127.0.0.1:{probe_port}/v1) — reusing live state.",
-            resp.status.state.title()
-        );
+        let port = st.door_port.filter(|_| st.door_running && st.door_suspended != Some(true))
+            .ok_or_else(|| CliErr::fail("Cloak is open. Connected Apps is not listening."))?;
+        Some((port, format!("desktop service (profile={}, epoch={})", st.security_profile, st.policy_epoch)))
+    } else if let Ok(resp) = control::send(control::Command::Status) {
         if resp.status.state == control::State::Paused {
-            eprintln!("Note: Cloak is currently paused. Run `cloak resume` to allow app requests.");
+            return Err(CliErr::fail("Cloak is paused. Run `cloak resume` to allow app requests."));
         }
+        let live = rt.block_on(async {
+            if cloak_door::verify_door_connection(args.port, None).await.ok {
+                Some(args.port)
+            } else if configured_port != args.port && cloak_door::verify_door_connection(configured_port, None).await.ok {
+                Some(configured_port)
+            } else {
+                None
+            }
+        }).ok_or_else(|| CliErr::fail("Cloak is open. Connected Apps is not listening."))?;
+        Some((live, format!("profile service ({})", resp.status.state.title())))
+    } else {
+        None
+    };
+    if let Some((port, name)) = attached {
+        eprintln!("Attached to running Cloak {name} on http://127.0.0.1:{port} (OpenAI: http://127.0.0.1:{port}/v1).");
         if ignored_overrides {
-            eprintln!(
-                "Note: --route/--profile/--local-url apply only to standalone mode; active routing \
-                 is owned by the running Cloak service."
-            );
+            eprintln!("The running service controls routing. --route, --profile and --local-url apply only in standalone mode.");
         }
         if args.print_key {
-            eprintln!(
-                "Note: Connected App keys are managed by the running Cloak service (use `cloak agents wire` \
-                 or Connected Apps)."
-            );
+            eprintln!("Manage app keys in Connected Apps or with `cloak agents wire`.");
         }
         return Ok(ExitCode::SUCCESS);
     }

@@ -295,7 +295,7 @@ pub struct ManagedLoopbackEndpoint {
 }
 
 impl ManagedLoopbackEndpoint {
-    fn live_identity(&self) -> Option<(&str, &str)> {
+    pub(crate) fn live_identity(&self) -> Option<(&str, &str)> {
         if self
             .client
             .as_ref()
