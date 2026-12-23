@@ -1652,33 +1652,47 @@ impl RegentsWorkbenchView {
             rows.push(Row::sub("Unpair All", scope, btn, cx));
         }
         rows.push(self.guardian_row(data.guardian, can_pair, sess, cx));
-        rows.push(Row::kv_sub(
-            "Cloak Mesh Peers (Pinned TLS SPKI + Ed25519)",
-            "Remote GPU hosts pinned via 64-hex SPKI SHA-256 and Ed25519 public key.",
-            Format::plural(self.mesh_peers.len(), "mesh peer", "mesh peers"),
+        let (hosts, summary) = match &self.mesh_peers {
+            _ if sess.locked => (&[][..], "Unlock Cloak to see paired hosts.".to_owned()),
+            None => (&[][..], "Checking paired hosts…".to_owned()),
+            Some(Err(())) => (&[][..], "Couldn’t read paired hosts.".to_owned()),
+            Some(Ok(hosts)) if hosts.is_empty() => (&[][..], "No paired GPU hosts".to_owned()),
+            Some(Ok(hosts)) => (
+                hosts.as_slice(),
+                Format::plural(hosts.len(), "paired host", "paired hosts"),
+            ),
+        };
+        rows.push(Row::view_action(
+            "Cloak Mesh",
+            summary,
+            (
+                "mesh-refresh",
+                "Refresh",
+                Btn::Ghost,
+                sess.locked
+                    || self.st.mesh_slot.busy
+                    || self.break_ui_mode(cx) != BreakUiMode::Normal,
+            ),
+            Self::refresh_mesh_peers,
             cx,
         ));
-        for p in &self.mesh_peers {
-            let pid = p.id.clone();
-            let st = if !online {
-                "Paused"
-            } else if p.enabled {
-                "Ready"
-            } else {
+        for p in hosts {
+            let status = if !p.enabled {
                 "Disabled"
+            } else if !online {
+                "Paused"
+            } else {
+                "Paired"
             };
             let spki = Format::end_truncate(&p.spki_sha256_pin, 13);
             let ed = Format::end_truncate(&p.ed25519_pubkey_hex, 13);
-            rows.push(Row::view_action(
-                format!("{} ({})", p.name, p.id),
-                format!("{} · spki:{spki} · ed25519:{ed} · {st}", p.base_url),
-                (
-                    format!("mesh-unpair-{pid}"),
-                    "Remove",
-                    Btn::Ghost,
-                    sess.locked,
+            rows.push(Row::kv_sub(
+                Format::end_truncate(&p.name, 44),
+                format!(
+                    "{} · TLS {spki} · Ed25519 {ed}",
+                    Format::end_truncate(&p.base_url, 52)
                 ),
-                move |t, cx| t.unpair_mesh_peer(&pid, cx),
+                status,
                 cx,
             ));
         }

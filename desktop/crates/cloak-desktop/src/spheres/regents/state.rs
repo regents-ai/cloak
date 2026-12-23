@@ -87,6 +87,7 @@ pub(crate) struct RegentsFlags {
     pub siwa_slot: AsyncSlot,
     pub siwa_read_only: bool,
     pub lookup_slot: AsyncSlot,
+    pub mesh_slot: AsyncSlot,
     pub pending_device_link: Option<PendingDeviceLink>,
     pub active_lookup_request_id: Option<String>,
     pub account_poll_task: Option<Task<()>>,
@@ -118,7 +119,7 @@ pub struct RegentsWorkbenchView {
     pub(crate) siwa_agents: Vec<SiwaAgentIdentity>,
     pub(crate) selected_siwa_id: Option<String>,
     pub(crate) companion: CompanionUiState,
-    pub(crate) mesh_peers: Vec<MeshPeerItem>,
+    pub(crate) mesh_peers: Option<Result<Vec<MeshPeerItem>, ()>>,
     pub(crate) st: RegentsFlags,
     last_posture: SessionPosture,
     pub(crate) scroll_handle: VirtualListScrollHandle,
@@ -171,7 +172,7 @@ impl RegentsWorkbenchView {
             siwa_agents,
             selected_siwa_id,
             companion,
-            mesh_peers: preview_mesh_peers(mode),
+            mesh_peers: (mode != BreakUiMode::Normal).then(|| Ok(preview_mesh_peers(mode))),
             st: RegentsFlags {
                 is_visible: true,
                 ask_include_source: true,
@@ -360,6 +361,9 @@ impl RegentsWorkbenchView {
             }));
         }
         self.trigger_account_state_hydration(false, cx);
+        if self.st.active_slug == RegentsSlug::Mobile && self.mesh_peers.is_none() {
+            self.refresh_mesh_peers(cx);
+        }
     }
 
     pub(crate) fn clear_secret_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -481,6 +485,7 @@ impl RegentsWorkbenchView {
         self.abort_account_and_orders();
         self.st.siwa_slot.cancel();
         self.st.siwa_read_only = false;
+        self.st.mesh_slot.cancel();
     }
 
     fn abort_account_and_orders(&mut self) {
@@ -665,6 +670,7 @@ impl RegentsWorkbenchView {
                 self.account_state = PkceDeviceLinkState::Disconnected;
                 if self.break_ui_mode(cx) == BreakUiMode::Normal {
                     self.techtree_orders.clear();
+                    self.mesh_peers = None;
                     self.siwa_agents.clear();
                     self.selected_siwa_id = None;
                 }
@@ -729,7 +735,7 @@ impl RegentsWorkbenchView {
             _ => preview_siwa_agents(),
         };
         self.selected_siwa_id = self.siwa_agents.first().map(|a| a.agent_id.clone());
-        self.mesh_peers = preview_mesh_peers(mode);
+        self.mesh_peers = (mode != BreakUiMode::Normal).then(|| Ok(preview_mesh_peers(mode)));
         self.st.selected_result_id = None;
         self.reset_scroll();
         self.ok_note(
@@ -1024,12 +1030,39 @@ impl RegentsWorkbenchView {
         );
     }
 
-    pub(crate) fn unpair_mesh_peer(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.session.read(cx).locked {
-            return self.fail("Unlock Cloak before modifying Cloak Mesh peers.", cx);
+    pub(super) fn refresh_mesh_peers(&mut self, cx: &mut Context<Self>) {
+        if self.st.mesh_slot.busy
+            || self.session.read(cx).locked
+            || self.break_ui_mode(cx) != BreakUiMode::Normal
+        {
+            return;
         }
-        self.mesh_peers.retain(|p| p.id != id);
-        self.ok_note(format!("Removed Cloak Mesh peer '{id}'."), cx);
+        let generation = self.st.mesh_slot.begin();
+        let service = self.service.clone();
+        spawn_bg_ui(
+            cx,
+            move || service.mesh_peer_summaries(),
+            move |t, result, cx| {
+                if t.st.mesh_slot.gen_id != generation {
+                    return;
+                }
+                t.st.mesh_slot.busy = false;
+                t.mesh_peers = Some(result.map_err(|_| ()).map(|hosts| {
+                    hosts
+                        .into_iter()
+                        .map(|p| MeshPeerItem {
+                            id: p.id,
+                            name: p.name,
+                            base_url: p.base_url,
+                            spki_sha256_pin: p.spki_sha256_pin,
+                            ed25519_pubkey_hex: p.ed25519_pubkey_hex,
+                            enabled: p.enabled,
+                        })
+                        .collect()
+                }));
+                cx.notify();
+            },
+        );
     }
 
     pub(crate) fn open_sphere(&mut self, sp: CloakSphere, w: &mut Window, cx: &mut Context<Self>) {

@@ -1797,16 +1797,24 @@ fn run_mesh(registry: Option<PathBuf>, action: MeshAction, json: bool) -> CliRes
     let reg = MeshPeerRegistry::open(registry.unwrap_or_else(MeshPeerRegistry::default_path));
     match action {
         MeshAction::Status => {
-            let peers = reg.list();
-            let doc = json!({ "registryPath": reg.path(), "peerCount": peers.len(), "enabledPeers": peers.iter().filter(|p| p.enabled).count(), "peers": peers });
+            let peers = reg.display_peers().ctx("cloak mesh")?;
+            let doc = json!({
+                "registryPath": reg.path(),
+                "peerCount": peers.len(),
+                "enabledPeers": peers.iter().filter(|p| p.enabled).count(),
+                "peers": peers,
+            });
             Ok(emit_json_or(json, &doc, |_| println!("Cloak Mesh: {} paired peer(s) ({})", peers.len(), reg.path().display())))
         }
         MeshAction::Peers => {
-            let peers = reg.list();
+            let peers = reg.display_peers().ctx("cloak mesh")?;
             Ok(emit_json_or(json, &peers, |l| for p in l { println!("  {} ({}) -> {}", p.id, p.name, p.base_url); }))
         }
         MeshAction::Pair { id, name, url, spki_pin, pubkey, hmac_secret, tailscale_host } => {
-            let peer = reg.pair(MeshPeerConfig { id, name, base_url: url, spki_sha256_pin: spki_pin, ed25519_pubkey_hex: pubkey, hmac_secret_hex: hmac_secret, tailscale_host, enabled: true }).ctx("cloak mesh pair")?;
+            let peer = reg.pair(MeshPeerConfig {
+                id, name, base_url: url, spki_sha256_pin: spki_pin, ed25519_pubkey_hex: pubkey,
+                hmac_secret_hex: hmac_secret, tailscale_host, enabled: true,
+            }).ctx("cloak mesh pair")?.for_display();
             Ok(emit_json_or(json, &peer, |p| println!("Paired peer '{}' ({}) at {}.", p.id, p.name, p.base_url)))
         }
         MeshAction::Unpair { id } => {

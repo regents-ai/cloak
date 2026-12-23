@@ -393,6 +393,15 @@ impl ApprovedDeviceScope {
     #[serde(default)] pub tailscale_host: Option<String>, #[serde(default = "default_peer_enabled")] pub enabled: bool, }
 fn default_peer_enabled() -> bool { true }
 impl MeshPeerConfig {
+    /// A display copy for the CLI and desktop. Only the connection code needs the
+    /// shared key or any private path and query components in the endpoint.
+    pub fn for_display(mut self) -> Self {
+        self.hmac_secret_hex = None;
+        self.base_url = Url::parse(&self.base_url)
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_default();
+        self
+    }
     pub fn validate(&self) -> Result<(), LocalServerError> { let url = Url::parse(&self.base_url).map_err(|e| LocalServerError::MeshConfigInvalid(e.to_string()))?;
         let hex64 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()); if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
             return Err(LocalServerError::MeshConfigInvalid("Mesh peers require credential-free https:// with pinned TLS 1.3 SPKI.".into())); }
@@ -403,11 +412,44 @@ impl MeshPeerRegistry {
     pub fn default_path() -> PathBuf { default_data_dir().join("mesh-peers.json") }
     pub fn open(path: impl Into<PathBuf>) -> Self { Self { path: path.into() } }
     pub fn path(&self) -> &Path { &self.path }
-    pub fn list(&self) -> Vec<MeshPeerConfig> { fs::read(&self.path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
-    pub fn pair(&self, peer: MeshPeerConfig) -> Result<MeshPeerConfig, LocalServerError> { peer.validate()?; let mut peers = self.list(); peers.retain(|p| p.id != peer.id);
-        peers.push(peer.clone()); self.save(&peers)?; Ok(peer) }
-    pub fn unpair(&self, peer_id: &str) -> Result<bool, LocalServerError> { let mut peers = self.list(); let before = peers.len(); peers.retain(|p| p.id != peer_id);
-        if peers.len() == before { return Ok(false); } self.save(&peers)?; Ok(true) }
+    pub fn list(&self) -> Vec<MeshPeerConfig> {
+        self.read().unwrap_or_default()
+    }
+
+    fn read(&self) -> Result<Vec<MeshPeerConfig>, LocalServerError> {
+        let bytes = match fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(LocalServerError::MeshConfigInvalid("Cannot read the paired hosts file.".into())),
+        };
+        serde_json::from_slice(&bytes)
+            .map_err(|_| LocalServerError::MeshConfigInvalid("Cannot decode the paired hosts file.".into()))
+    }
+
+    pub fn display_peers(&self) -> Result<Vec<MeshPeerConfig>, LocalServerError> {
+        Ok(self.read()?.into_iter().map(MeshPeerConfig::for_display).collect())
+    }
+
+    pub fn pair(&self, peer: MeshPeerConfig) -> Result<MeshPeerConfig, LocalServerError> {
+        peer.validate()?;
+        let mut peers = self.read()?;
+        peers.retain(|p| p.id != peer.id);
+        peers.push(peer.clone());
+        self.save(&peers)?;
+        Ok(peer)
+    }
+
+    pub fn unpair(&self, peer_id: &str) -> Result<bool, LocalServerError> {
+        let mut peers = self.read()?;
+        let before = peers.len();
+        peers.retain(|p| p.id != peer_id);
+        if peers.len() == before {
+            return Ok(false);
+        }
+        self.save(&peers)?;
+        Ok(true)
+    }
+
     fn save(&self, peers: &[MeshPeerConfig]) -> Result<(), LocalServerError> {
         let bytes = serde_json::to_vec_pretty(peers).map_err(|e| LocalServerError::MeshConfigInvalid(e.to_string()))?;
         write_owner_only_atomically(&self.path, &bytes).map_err(|e| LocalServerError::MeshConfigInvalid(e.to_string())) } }

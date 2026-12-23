@@ -15,6 +15,15 @@ use crate::host_readonly::{
 use crate::service::{DesktopService, profile_to_wire, wire_to_profile};
 
 impl DesktopService {
+    pub fn mesh_peer_summaries(&self) -> Result<Vec<cloak_door::MeshPeerConfig>, ServiceError> {
+        if self.lock_inner().meta.locked {
+            return Err(ServiceError::Locked("Cloak Mesh".into()));
+        }
+        cloak_door::MeshPeerRegistry::open(self.data_dir().join("mesh-peers.json"))
+            .display_peers()
+            .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))
+    }
+
     /// Attaches a host Cloak directory strictly READ-ONLY (zero writes to `host_dir`).
     pub fn attach_readonly_host_dir(
         &self,
