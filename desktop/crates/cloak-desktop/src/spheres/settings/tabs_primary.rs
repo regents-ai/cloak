@@ -796,20 +796,6 @@ impl WorkspaceWindow {
             .trailing(locale_btns)
             .render(p.cx);
         p.at(A::Locale, loc_row);
-        let off_lbl = Format::pick(
-            sess.offline_session_enforced,
-            "Disable Offline Session",
-            "Enforce Offline Session",
-        );
-        p.act_row(
-            Some(A::OfflineSession),
-            (
-                "Offline Session",
-                "Pauses all cloud routes, signed updates, CloakDoor, and remote hosts immediately.",
-            ),
-            ("settings-toggle-offline", off_lbl, dis),
-            PriAct::ToggleOffline,
-        );
         p.srow("Connected Apps Server", door_sub, door_bar);
         p.door_extras(&door, dis, false);
     }
@@ -927,12 +913,32 @@ impl WorkspaceWindow {
             Some(A::Connections),
         );
         p.el(prof_card);
-        if door.paranoid.enabled {
-            p.note("settings-paranoid-lock-note", Format::pick(
-                sess.offline_session_enforced,
-                "Strict Offline Session is active — network connections stay off while Paranoid Mode is armed.",
-                "Locked to Anon only (Tor) while Paranoid Mode is on.",
-            ), true);
+        let offline = sess.offline_session_enforced;
+        let offline_note = if offline {
+            match sess.security_profile {
+                SP::LocalOnly => "Connections paused. Your saved mode is Local only.",
+                SP::AnonCloud => "Connections paused. Resume with Tor in Anon only.",
+                SP::PrivateCloud => "Connections paused. Resume on Normal Web.",
+            }
+        } else {
+            "Pause cloud routes, updates, connected apps and remote hosts."
+        };
+        p.act_row(
+            Some(A::OfflineSession),
+            ("Offline Session", offline_note),
+            (
+                "settings-toggle-offline",
+                Format::pick(offline, "End Offline Session", "Go Offline"),
+                dis,
+            ),
+            PriAct::ToggleOffline,
+        );
+        if door.paranoid.enabled && !offline {
+            p.note(
+                "settings-paranoid-lock-note",
+                "Paranoid Mode keeps Anon only selected.",
+                true,
+            );
         }
         let p_row = p.mk_spec(
             &cloak_core::ui_settings_spec::SETTING_PARANOID_MODE,
@@ -989,15 +995,14 @@ impl WorkspaceWindow {
             "Connected means Cloak can reach the Tor proxy.",
             tor_ctrl,
         );
-        p.note(
-            "settings-tor-hint",
-            Format::pick(
-                can_cloud,
-                "Tor is managed together with the Connected Apps server.",
-                "Turn on Anon only or Normal Web above to use Tor.",
-            ),
-            true,
-        );
+        let tor_hint = if offline {
+            "Tor is paused during an offline session."
+        } else if can_cloud {
+            "Tor is managed with the Connected Apps server."
+        } else {
+            "Choose Anon only or Normal Web to use Tor."
+        };
+        p.note("settings-tor-hint", tor_hint, true);
 
         let level = self.service.settings_firewall();
         let notes = cloak_core::FirewallLevel::custom_highlights(&level).join(" · ");
@@ -1075,11 +1080,13 @@ impl WorkspaceWindow {
             D::regents(RegentsSubRoute::Gallery),
             dis || !all_modes,
         );
-        let acc_help = Format::pick(
-            all_modes,
-            "Link this device to your Regents account or view linked devices. You can use Cloak without an account.",
-            "To link an account, switch Connections to Normal Web.",
-        );
+        let acc_help = if all_modes {
+            "Link this device or view linked devices. No account required to use Cloak."
+        } else if offline {
+            "Account linking is paused during an offline session."
+        } else {
+            "Choose Normal Web to link an account."
+        };
         p.sec(
             "settings-regents-account",
             "Regents Account (Optional)",

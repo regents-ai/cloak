@@ -101,11 +101,21 @@ impl WorkspaceWindow {
         let (tid, reg, route) = (tool.id, tool.registration, cloud.selected_route);
         let sym_blocked = tool.primary_symlink_blocked || tool.mcp_symlink_blocked;
         let sym_tip = sym_blocked.then_some("Linked configuration files are read-only.");
+        let scan_busy = ui.slot(Slot::Scan).busy;
+        let needs_scan =
+            !tool.wsl && (!ui.tools_scanned || scan_busy || tool.config_revision.is_none());
+        let cfg_tip = sym_tip.or_else(|| {
+            needs_scan.then_some(Format::pick(
+                scan_busy,
+                "Scanning installed tools…",
+                "Scan installed apps before connecting.",
+            ))
+        });
         let (dis_w, exp) = (
             !can_mut || ui.slot(Slot::Wire).busy || tool.wsl,
             ui.expanded_tool_preflight == Some(tid),
         );
-        let dis_cfg = dis_w || sym_blocked;
+        let dis_cfg = dis_w || sym_blocked || needs_scan;
         let compat = cloud_route_compatibility_for_app(tid, route);
         let alt = compat.suggested_alternatives.first().copied();
         let target = if compat.compatible {
@@ -142,6 +152,11 @@ impl WorkspaceWindow {
                 Some(r) => (cloud_route_short_label(r), NoticeTone::InfoBlue),
                 None => ("Connected", NoticeTone::LiveGreen),
             }
+        } else if !ui.tools_scanned {
+            (
+                Format::pick(scan_busy, "Scanning…", "Not scanned"),
+                NoticeTone::Neutral,
+            )
         } else if tool.detected {
             ("Detected", NoticeTone::Neutral)
         } else {
@@ -218,7 +233,7 @@ impl WorkspaceWindow {
             )
         };
         let p_tip = matches!(primary_kind, ToolPrimary::Wire | ToolPrimary::CloudConnect)
-            .then_some(sym_tip)
+            .then_some(cfg_tip)
             .flatten();
         let primary_btn = Btn::view(
             p_id,
@@ -272,17 +287,17 @@ impl WorkspaceWindow {
                         (
                             "wire",
                             lbl,
-                            sym_blocked,
+                            sym_blocked || needs_scan,
                             ToolChange::Wire(!tool.wired, None),
-                            sym_tip,
+                            cfg_tip,
                         )
                     }),
                     Some((
                         "mcp-wire",
                         Format::pick(tool.context_mcp_wired, "MCP On", "MCP Off"),
-                        sym_blocked,
+                        sym_blocked || needs_scan,
                         ToolChange::ContextMcp(!tool.context_mcp_wired),
-                        sym_tip,
+                        cfg_tip,
                     )),
                     Some((
                         "rule-local",
@@ -339,7 +354,7 @@ impl WorkspaceWindow {
                         .children(super::delegation::subagent_delegation_panel(
                             tid,
                             tool.delegation.as_deref(),
-                            (ui.slot(Slot::Scan).seq, dis_cfg || ui.slot(Slot::Scan).busy),
+                            (ui.slot(Slot::Scan).seq, dis_cfg),
                             move |config, t, cx| {
                                 t.dispatch_tool_change(tid, ToolChange::Subagents(config), reg, cx)
                             },

@@ -727,6 +727,8 @@ pub async fn handle_mcp_jsonrpc_scoped(
             "serverInfo": {"name": "regents-cloak-context", "version": "0.9.7"},
             "capabilities": {"tools": {}}
         })), 0),
+        "notifications/initialized" => (StatusCode::ACCEPTED.into_response(), 0),
+        "ping" => (rpc_ok(id, json!({})), 0),
         "tools/list" => {
             let tools: Vec<Value> = match allowed_tools {
                 Some(allow) => all_tools.into_iter().filter(|t| {
