@@ -5,7 +5,7 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::ZeroizingText
 use cloak_ui_kit::InputCap;
 use gpui_kit::component::{input::Input, v_flex};
 
-use crate::spheres::shared_integration::spawn_owner_presence_op;
+use crate::spheres::shared_integration::{ApprovalArea, spawn_owner_presence_op};
 
 impl RegentsWorkbenchView {
     pub(super) fn guardian_actions(
@@ -140,6 +140,7 @@ impl RegentsWorkbenchView {
         spawn_owner_presence_op(
             cx,
             &self.service,
+            ApprovalArea::Private,
             "Stage an encrypted wallet backup for paired devices".into(),
             (snap.service_generation, epoch, false),
             move |t, err, _, cx| {

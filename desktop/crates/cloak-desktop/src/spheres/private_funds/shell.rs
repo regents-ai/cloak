@@ -26,8 +26,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::spheres::shared_integration::{
-    PRIVATE_FUNDS_TOR_BADGE, integration_posture_banner, session_fence_matches,
-    session_online_unlocked, spawn_bg_fenced,
+    ApprovalArea, PRIVATE_FUNDS_TOR_BADGE, integration_posture_banner, session_online_unlocked,
+    spawn_bg_fenced,
 };
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
@@ -272,7 +272,7 @@ impl WorkspaceWindow {
         self.service
             .snapshot()
             .ok()
-            .filter(|now| session_fence_matches(now, sgen, epoch, false))
+            .filter(|now| ApprovalArea::Private.matches(now, sgen, epoch, false))
     }
 
     pub(super) fn refresh_private_rails_runtime_status(&mut self, cx: &mut Context<Self>) {

@@ -50,7 +50,7 @@ use super::shell::app_shell::{
 #[cfg(feature = "pack-work-markets")]
 use super::state::{Cx, WorkWorkbenchView};
 #[cfg(feature = "pack-work-markets")]
-use crate::spheres::shared_integration::spawn_owner_presence_op;
+use crate::spheres::shared_integration::{ApprovalArea, spawn_owner_presence_op};
 #[cfg(feature = "pack-work-markets")]
 use crate::state::spawn_guarded;
 
@@ -881,6 +881,7 @@ impl WorkWorkbenchView {
         spawn_owner_presence_op(
             cx,
             &self.service,
+            ApprovalArea::Work,
             prompt,
             (sgen, epoch, via_tor),
             move |view, err, _, cx| {

@@ -1129,7 +1129,7 @@ impl WorkspaceWindow {
         let prompt = format!("{verb} {en} SEPA wire {amt} to {iban}.");
         cx.notify();
         let bef = move |s: &mut PrivateFundsUiState, now: &ServiceSnapshot| {
-            let ok = session_fence_matches(now, sgen, epoch, tor)
+            let ok = ApprovalArea::Private.matches(now, sgen, epoch, tor)
                 && s.monerium.review_acks_satisfied(epoch)
                 && s.monerium
                     .prepared_order

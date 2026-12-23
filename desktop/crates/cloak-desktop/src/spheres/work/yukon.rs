@@ -14,7 +14,7 @@ use super::state::WorkWorkbenchView;
 #[cfg(feature = "pack-work-markets")]
 use crate::shared_shell::ShellHandle;
 #[cfg(feature = "pack-work-markets")]
-use crate::spheres::shared_integration::spawn_owner_presence_op;
+use crate::spheres::shared_integration::{ApprovalArea, spawn_owner_presence_op};
 #[cfg(feature = "pack-work-markets")]
 use crate::state::{AppSession, CloakSphere, GuardToken, spawn_guarded};
 #[cfg(feature = "pack-work-markets")]
@@ -1030,6 +1030,7 @@ impl YukonPanelView {
         spawn_owner_presence_op(
             cx,
             &self.service,
+            ApprovalArea::Work,
             prompt,
             (sgen, epoch, false),
             move |t, err, _, cx| {

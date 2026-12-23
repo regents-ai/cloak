@@ -27,8 +27,8 @@ use gpui_kit::*;
 use wallet_clear_sign_core::parse_eip55_or_hex_address;
 
 use crate::spheres::shared_integration::{
-    plain_sel_row, readout_row, session_online_unlocked, spawn_owner_presence_op, wipe_opt_secret,
-    wipe_secret_string,
+    ApprovalArea, plain_sel_row, readout_row, session_online_unlocked, spawn_owner_presence_op,
+    wipe_opt_secret, wipe_secret_string,
 };
 use crate::workspace::WorkspaceWindow;
 
@@ -1311,6 +1311,7 @@ impl WorkspaceWindow {
         spawn_owner_presence_op(
             cx,
             &self.service,
+            ApprovalArea::Private,
             prompt,
             fence,
             move |t, msg, live_ok, cx| {
@@ -1920,6 +1921,7 @@ impl WorkspaceWindow {
         spawn_owner_presence_op(
             cx,
             &self.service,
+            ApprovalArea::Private,
             prompt.to_owned(),
             fence,
             move |t, msg, ok, cx| {

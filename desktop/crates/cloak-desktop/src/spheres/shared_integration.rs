@@ -106,16 +106,31 @@ pub(crate) fn session_online_unlocked(s: &ServiceSnapshot) -> bool {
         && s.security_profile != SecurityProfile::LocalOnly
 }
 
-pub(crate) fn session_fence_matches(
-    now: &ServiceSnapshot,
-    sgen: u64,
-    epoch: u64,
-    require_tor: bool,
-) -> bool {
-    session_online_unlocked(now)
-        && (!require_tor || now.tor_available)
-        && now.service_generation == sgen
-        && now.policy_epoch == epoch
+#[derive(Clone, Copy)]
+pub(crate) enum ApprovalArea {
+    Private,
+    #[cfg(feature = "pack-work-markets")]
+    Work,
+}
+
+impl ApprovalArea {
+    pub(crate) fn matches(
+        self,
+        now: &ServiceSnapshot,
+        sgen: u64,
+        epoch: u64,
+        require_tor: bool,
+    ) -> bool {
+        let allowed = match self {
+            Self::Private => session_online_unlocked(now),
+            #[cfg(feature = "pack-work-markets")]
+            Self::Work => crate::state::SessionPosture::from_snapshot(now).is_online(),
+        };
+        allowed
+            && (!require_tor || now.tor_available)
+            && now.service_generation == sgen
+            && now.policy_epoch == epoch
+    }
 }
 
 #[cfg(feature = "pack-regents-network")]
@@ -202,7 +217,7 @@ pub(crate) fn spawn_bg_fenced<V: 'static, T: Send + 'static>(
         move |view, out, cx| {
             let ok = svc_check
                 .snapshot()
-                .is_ok_and(|now| session_fence_matches(&now, sgen, epoch, require_tor));
+                .is_ok_and(|now| ApprovalArea::Private.matches(&now, sgen, epoch, require_tor));
             apply(view, out, ok, cx);
         },
     );
@@ -212,6 +227,7 @@ pub(crate) fn spawn_bg_fenced<V: 'static, T: Send + 'static>(
 pub(crate) fn spawn_owner_presence_op<V: 'static, T: Send + 'static>(
     cx: &mut Context<V>,
     service: &DesktopService,
+    area: ApprovalArea,
     prompt: String,
     (sgen, epoch, require_tor): (u64, u64, bool),
     on_auth_err: impl FnOnce(&mut V, String, bool, &mut Context<V>) + 'static,
@@ -223,7 +239,7 @@ pub(crate) fn spawn_owner_presence_op<V: 'static, T: Send + 'static>(
     let rx = svc.request_owner_presence_async(prompt, sgen);
     let check = move |s: &DesktopService| {
         s.snapshot()
-            .is_ok_and(|now| session_fence_matches(&now, sgen, epoch, require_tor))
+            .is_ok_and(|now| area.matches(&now, sgen, epoch, require_tor))
     };
     cx.spawn(async move |weak, cx| {
         let presence = match rx.recv().await {
@@ -242,8 +258,8 @@ pub(crate) fn spawn_owner_presence_op<V: 'static, T: Send + 'static>(
                 let now = svc.snapshot().ok();
                 let valid = now
                     .as_ref()
-                    .filter(|s| session_fence_matches(s, sgen, epoch, require_tor));
-                if valid.is_none() {
+                    .filter(|s| area.matches(s, sgen, epoch, require_tor));
+                if valid.is_none() && matches!(area, ApprovalArea::Private) {
                     svc.teardown_custody_sidecars("Posture changed during Owner Presence");
                 }
                 before_work(view, valid, cx)
