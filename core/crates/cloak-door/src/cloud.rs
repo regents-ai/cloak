@@ -1225,7 +1225,8 @@ impl CompositeUpstreamAdapter {
         matches!(
             route,
             PrimeInference | BoundlessKey | OpenRouter | Engy | DeepInfra | AkashMl | Dolphin
-                | Fireworks | Malibu | Antseed | Chutes | OrbioGateway | Pearl | Blackthorn | Gray
+                | Fireworks | Lutheos | Morph | Malibu | Antseed | Chutes | OrbioGateway | Pearl
+                | Blackthorn | Gray
         )
     }
     fn map_orbio_err(e: cloak_core::OrbioError) -> DoorFailure {

@@ -689,6 +689,7 @@ pub(crate) fn load_readonly_cloak_config(
         4 << 20,
         "blackthorn.json",
     ) {
+        cfg.blackthorn_connection_mode = state.config.connection_mode;
         if let Ok(port) = cloak_core::validate_blackthorn_port(state.config.bridge_port) {
             cfg.blackthorn_port = port;
         }

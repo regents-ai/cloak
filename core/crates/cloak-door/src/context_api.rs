@@ -660,6 +660,9 @@ async fn dispatch_mcp_tool_call(
                 dispatch_domain_mcp_tool_sync(&data_dir, &home, &tn, &ao, &ctx)
             }).await?;
             if is_science_mutation_tool(n) { backend.on_science_mutation(n); }
+            if matches!(n, "cloak_monerium_draft_sepa_order" | "cloak_gnosis_vpn_propose_switch") {
+                backend.on_agent_home_proposal();
+            }
             Ok(out)
         }
         n if n.starts_with("cloak_pack_") => {
