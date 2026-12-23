@@ -291,7 +291,7 @@ impl RegentsWorkbenchView {
     pub(crate) fn ensure_mounted(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.st.inputs.search.is_none() {
             let specs = [
-                ("Filter Regents results...", 256, false),
+                ("Search or filter…", 256, false),
                 ("Session draft title...", 256, false),
                 (
                     "Local draft notes (never sent automatically)...",
@@ -306,7 +306,19 @@ impl RegentsWorkbenchView {
             });
             type InputCb = fn(&mut RegentsWorkbenchView, String, &App);
             let cbs: [(&Entity<InputState>, InputCb); 4] = [
-                (&search, |v, q, _| {
+                (&search, |v, q, cx| {
+                    if v.st.active_slug == RegentsSlug::Patchbay
+                        && v.st.filter_query.trim() != q.trim()
+                        && v.break_ui_mode(cx) == BreakUiMode::Normal
+                    {
+                        v.invalidate_in_flight();
+                        v.results_by_slug.remove(&RegentsSlug::Patchbay);
+                        v.st.selected_result_id = None;
+                        v.st.status_notice = None;
+                        v.st.error_notice = None;
+                    } else if v.st.active_slug == RegentsSlug::Keyfleet {
+                        v.st.selected_result_id = None;
+                    }
                     v.st.filter_query = q;
                     v.reset_scroll();
                 }),
@@ -728,7 +740,12 @@ impl RegentsWorkbenchView {
     pub(crate) fn filtered_results(&self, mode: BreakUiMode) -> Vec<RegentsResultItem> {
         let by_lane =
             self.st.active_slug == RegentsSlug::Techtree && self.techtree_lane != "All lanes";
-        let q = self.st.filter_query.to_ascii_lowercase();
+        // Patchbay already ranked these matches. Its query need not appear in a title.
+        let q = if self.st.active_slug == RegentsSlug::Patchbay && mode == BreakUiMode::Normal {
+            String::new()
+        } else {
+            self.st.filter_query.to_ascii_lowercase()
+        };
         let toks: Vec<_> = q.split_whitespace().collect();
         self.results_by_slug
             .get(&self.st.active_slug)
@@ -762,6 +779,12 @@ impl RegentsWorkbenchView {
             .iter()
             .find(|r| r.id == id)
             .cloned()
+    }
+
+    pub(super) fn selected_fleet(&self) -> Option<String> {
+        self.selected_result()
+            .filter(|r| r.drill_op.as_deref() == Some("pulse"))
+            .and_then(|r| r.drill_input)
     }
 
     pub(crate) fn run_lookup(&mut self, op_label: &'static str, cx: &mut Context<Self>) {
@@ -826,34 +849,15 @@ impl RegentsWorkbenchView {
                 }
                 .into(),
                 (RegentsSlug::Keyfleet, "pulse") => {
-                    let is_f = |r: &RegentsResultItem| r.drill_op.as_deref() == Some("pulse");
-                    let id = self
-                        .selected_result()
-                        .filter(is_f)
-                        .and_then(|r| r.drill_input)
-                        .or_else(|| {
-                            self.results_by_slug
-                                .get(&slug)?
-                                .iter()
-                                .find(|r| is_f(r))?
-                                .drill_input
-                                .clone()
-                        });
-                    let Some(id) = id else {
-                        return self.fail(
-                            "Browse fleets first, then select a live fleet to read workspace activity.",
-                            cx,
-                        );
+                    let Some(id) = self.selected_fleet() else {
+                        return self.fail("Select a fleet to read its activity.", cx);
                     };
                     id
                 }
                 (RegentsSlug::Patchbay, _) => {
                     let q = self.st.filter_query.trim();
-                    if q.is_empty() {
-                        return self.fail(
-                            "Type a search query (1–120 chars) in the filter input below before searching Patchbay.",
-                            cx,
-                        );
+                    if !(1..=120).contains(&q.chars().count()) {
+                        return self.fail("Enter 1 to 120 characters.", cx);
                     }
                     q.to_owned()
                 }
