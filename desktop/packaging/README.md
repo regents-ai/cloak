@@ -12,7 +12,9 @@ All canonical icons and OS packaging fragments live under `desktop/packaging/ass
 
 Standard packages include the `cloak` CLI and MCP bridge. Connected Apps uses the bundled executable for stdio clients.
 It lives at `Contents/MacOS/cloak` on macOS, `usr/bin/cloak` inside the Linux AppDir and `binaries\cloak.exe` on Windows.
-Use `cloak status --json` with the default profile. Installation leaves the system PATH untouched.
+Run `cloak status --data-dir <profile> --json` for the intended desktop, or `cloak status --json` for the default profile.
+An explicit profile takes precedence over `CLOAK_IPC_SOCKET`. If that profile is unavailable the command returns an error.
+Installation leaves the system PATH untouched.
 
 ## Optional bundled Tor
 

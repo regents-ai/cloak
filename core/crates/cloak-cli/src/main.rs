@@ -55,7 +55,11 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Show the state and what to do next.
-    Status(ControlArgs),
+    Status {
+        /// Select a running desktop profile. Takes precedence over CLOAK_IPC_SOCKET.
+        #[arg(long)] data_dir: Option<PathBuf>,
+        #[arg(long)] json: bool,
+    },
     /// Start, opening Cloak if it isn't open, and wait until it runs.
     Start(ControlArgs),
     /// Stop everything and stay paused until started again.
@@ -591,7 +595,7 @@ fn write_locked_line(lock: &Mutex<()>, bytes: &[u8]) {
 
 fn main() -> ExitCode {
     match Cli::parse().command {
-        Commands::Status(a) => run_control(control::Command::Status, a),
+        Commands::Status { data_dir, json } => run_status(data_dir, json),
         Commands::Start(a) => run_control(control::Command::Start, a),
         Commands::Pause(a) => run_control(control::Command::Pause, a),
         Commands::Resume(a) => run_control(control::Command::Resume, a),
@@ -682,9 +686,7 @@ mod desktop_ipc {
     use cloak_core::trust_bundle::sha256_hex;
     use serde::Deserialize;
     use std::fs;
-    #[cfg(unix)]
-    use std::path::PathBuf;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     const IPC_PROTOCOL_VERSION: u32 = 1;
@@ -755,9 +757,6 @@ mod desktop_ipc {
 
     #[cfg(unix)]
     fn unix_socket_candidate(data_dir: &Path) -> Option<PathBuf> {
-        if let Some(raw) = std::env::var_os(SOCKET_ENV).filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(raw));
-        }
         let direct = data_dir.join("cloakd.sock");
         if direct.exists() {
             return Some(direct);
@@ -766,17 +765,16 @@ mod desktop_ipc {
     }
 
     #[cfg(unix)]
-    async fn send_request_async(data_dir: &Path, request: &str) -> Option<String> {
+    async fn send_request_async(path: &Path, request: &str) -> Option<String> {
         use std::os::unix::fs::MetadataExt;
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         use tokio::net::UnixStream;
 
-        let path = unix_socket_candidate(data_dir)?;
-        if !storage::unix_socket_owned_by_self(&path) {
+        if !storage::unix_socket_owned_by_self(path) {
             return None;
         }
-        let owner_uid = fs::symlink_metadata(&path).ok()?.uid();
-        let mut stream = tokio::time::timeout(IO_TIMEOUT, UnixStream::connect(&path))
+        let owner_uid = fs::symlink_metadata(path).ok()?.uid();
+        let mut stream = tokio::time::timeout(IO_TIMEOUT, UnixStream::connect(path))
             .await
             .ok()?
             .ok()?;
@@ -850,14 +848,30 @@ mod desktop_ipc {
         None
     }
 
-    pub(super) fn query_status() -> Option<DesktopStatus> {
-        let data_dir = storage::default_data_dir();
+    pub(super) fn query_status(dir: Option<PathBuf>) -> Result<Option<DesktopStatus>, &'static str> {
+        #[cfg(unix)]
+        let socket = std::env::var_os(SOCKET_ENV).filter(|s| dir.is_none() && !s.is_empty());
+        let explicit = dir.is_some();
+        #[cfg(unix)]
+        let explicit = explicit || socket.is_some();
+        let target = dir.unwrap_or_else(storage::default_data_dir);
+        #[cfg(unix)]
+        let status = socket.map(PathBuf::from).or_else(|| unix_socket_candidate(&target)).as_deref().and_then(read_status);
+        #[cfg(not(unix))]
+        let status = read_status(&target);
+        if explicit && status.is_none() {
+            return Err("The selected Cloak profile is unavailable.");
+        }
+        Ok(status)
+    }
+
+    fn read_status(target: &Path) -> Option<DesktopStatus> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .ok()?;
         let raw = rt.block_on(send_request_async(
-            &data_dir,
+            target,
             r#"{"version":1,"command":"status"}"#,
         ))?;
         let env: IpcEnvelope = serde_json::from_str(raw.trim()).ok()?;
@@ -925,7 +939,16 @@ fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -
         lines.push("Connected Apps paused. Save pending.".into());
     }
     if let Some(enabled) = st.token_tor {
-        lines.push(format!("Shared Cloud route: {}", if enabled { "Tor" } else { "Direct HTTPS" }));
+        let label = if st.offline_session_enforced || st.security_profile == "localOnly" {
+            "off"
+        } else if enabled && !st.tor_available {
+            "waiting for Tor"
+        } else if enabled {
+            "Tor"
+        } else {
+            "Direct HTTPS"
+        };
+        lines.push(format!("Shared Cloud route: {label}"));
     }
     if let Some(engine) = st.managed_engine_state.as_deref() {
         let kind = st.managed_engine_kind.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
@@ -940,13 +963,22 @@ fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -
     lines.join("\n")
 }
 
-fn run_control(command: control::Command, args: ControlArgs) -> ExitCode {
-    if command == control::Command::Status
-        && let Some(st) = desktop_ipc::query_status()
-    {
-        println!("{}", format_desktop_ipc_status(&st, args.json));
-        return ExitCode::SUCCESS;
+fn run_status(dir: Option<PathBuf>, json: bool) -> ExitCode {
+    match desktop_ipc::query_status(dir) {
+        Ok(Some(st)) => {
+            println!("{}", format_desktop_ipc_status(&st, json));
+            ExitCode::SUCCESS
+        }
+        Ok(None) => run_control(control::Command::Status, ControlArgs { json }),
+        Err(error) => {
+            let (text, _) = control_output(Err(control::ControlError::Failed(error.into())), json);
+            println!("{text}");
+            ExitCode::FAILURE
+        }
     }
+}
+
+fn run_control(command: control::Command, args: ControlArgs) -> ExitCode {
     let answer = match control::send(command) {
         Err(control::ControlError::NotRunning) if command == control::Command::Start => open_and_send(command),
         answer => answer,
@@ -1038,7 +1070,7 @@ fn run_serve(args: ServeArgs) -> CliRes {
 
     // An existing owner can be alive while its listener is stopped. Never start a second
     // writer or tell a caller to send requests to a configured but unbound port.
-    let attached = if let Some(st) = desktop_ipc::query_status() {
+    let attached = if let Some(st) = desktop_ipc::query_status(None).map_err(CliErr::fail)? {
         if st.locked {
             return Err(CliErr::fail("Unlock Cloak to resume app requests."));
         }
