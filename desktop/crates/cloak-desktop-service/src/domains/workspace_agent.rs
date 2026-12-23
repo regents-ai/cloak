@@ -126,39 +126,6 @@ pub struct ConversationThread {
 }
 
 impl ConversationThread {
-    pub fn to_sidebar_summary(&self) -> ThreadSidebarSummary {
-        let mut preview = String::new();
-        for m in self.messages.iter().rev().take(6) {
-            if preview.len() >= 320 {
-                break;
-            }
-            if !preview.is_empty() {
-                preview.push(' ');
-            }
-            preview.extend(m.content.chars().take(120));
-        }
-        ThreadSidebarSummary {
-            id: self.id.clone(),
-            title: self.title.clone(),
-            mode: self.mode,
-            saved: self.saved,
-            pinned: self.pinned,
-            selected_model: self.selected_model.clone(),
-            run_state_label: if self.run_state == AgentRunState::Stopped
-                && self.messages.last().and_then(|m| m.completion_status)
-                    == Some(MessageCompletionStatus::Interrupted)
-            {
-                "Interrupted".to_owned()
-            } else {
-                self.run_state.label().to_owned()
-            },
-            persistence_error: self.persistence_error.clone(),
-            updated_at: self.updated_at.clone(),
-            message_count: self.messages.len(),
-            search_preview: preview,
-        }
-    }
-
     pub(crate) fn log_event(&mut self, kind: &str, detail: impl Into<String>) {
         self.tool_chronology.push(ToolChronologyItem {
             timestamp: short_now(),
@@ -1846,7 +1813,7 @@ impl WorkspaceAgentState {
             thread_summaries: self
                 .threads
                 .iter()
-                .map(|t| t.to_sidebar_summary())
+                .map(|t| t.to_sidebar_summary(self.gate_store.draft_error(&t.id).is_some()))
                 .collect(),
             active_thread: active_arc,
             search_revision: self.effective_search_revision(),

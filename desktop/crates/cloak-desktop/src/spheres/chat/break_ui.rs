@@ -132,7 +132,7 @@ mod fixtures {
     ) -> ChatRenderData {
         ChatRenderData {
             thread_key: k.into(),
-            thread_summaries: vec![b.to_sidebar_summary()],
+            thread_summaries: vec![b.to_sidebar_summary(false)],
             active_thread: Some(Arc::new(b)),
             virtual_message_count: n,
             is_huge_virtual_10k: huge,

@@ -961,7 +961,10 @@ pub(crate) fn hydrate_saved_chat_sidecars(
                 Ok(Some(dto)) if HostGateStore::safe_id_matches(&dto.thread_id, &safe_id) => dto,
                 Ok(None) => continue,
                 _ => {
-                    gate_store.preserve_unreadable_draft(safe_id);
+                    let has_thread = threads
+                        .iter()
+                        .any(|t| HostGateStore::safe_id_matches(&t.id, &safe_id));
+                    gate_store.preserve_unreadable_draft(safe_id, has_thread);
                     continue;
                 }
             };
@@ -1515,7 +1518,7 @@ impl Sidecar {
                     .is_some_and(|r| !r.is_empty())
         });
         let paranoid = is_paranoid_active(g);
-        let recovery_error = g.workspace_agent.gate_store.draft_error(id);
+        let recovery_error = g.workspace_agent.gate_store.draft_error(id).cloned();
         let scope = scope_for_thread(g, g.workspace_agent.thread_by_id(id)?);
         let t = g.workspace_agent.thread_mut_by_id(id)?;
         if t.save.pending_retention.is_some() {

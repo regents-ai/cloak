@@ -1120,6 +1120,42 @@ impl WorkspaceMessage {
     }
 }
 
+impl ConversationThread {
+    pub fn to_sidebar_summary(&self, draft_unavailable: bool) -> ThreadSidebarSummary {
+        let mut preview = String::new();
+        for m in self.messages.iter().rev().take(6) {
+            if preview.len() >= 320 {
+                break;
+            }
+            if !preview.is_empty() {
+                preview.push(' ');
+            }
+            preview.extend(m.content.chars().take(120));
+        }
+        ThreadSidebarSummary {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            mode: self.mode,
+            saved: self.saved,
+            pinned: self.pinned,
+            selected_model: self.selected_model.clone(),
+            run_state_label: if self.run_state == AgentRunState::Stopped
+                && self.messages.last().and_then(|m| m.completion_status)
+                    == Some(MessageCompletionStatus::Interrupted)
+            {
+                "Interrupted".to_owned()
+            } else {
+                self.run_state.label().to_owned()
+            },
+            draft_unavailable,
+            persistence_error: self.persistence_error.clone(),
+            updated_at: self.updated_at.clone(),
+            message_count: self.messages.len(),
+            search_preview: preview,
+        }
+    }
+}
+
 /// Lightweight sidebar projection avoiding `O(N)` cloning of full message histories per frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadSidebarSummary {
@@ -1130,6 +1166,7 @@ pub struct ThreadSidebarSummary {
     pub pinned: bool,
     pub selected_model: String,
     pub run_state_label: String,
+    pub draft_unavailable: bool,
     pub persistence_error: Option<String>,
     pub updated_at: String,
     pub message_count: usize,

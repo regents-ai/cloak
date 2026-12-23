@@ -220,6 +220,8 @@ fn render_row(
     let tok = ThemeTokens::of(cx);
     let badge = if t.persistence_error.is_some() {
         Some(("Save failed", NoticeTone::ErrorRed))
+    } else if t.draft_unavailable {
+        Some(("Draft unavailable", NoticeTone::SecurityOrange))
     } else if popped {
         Some(("In another window", NoticeTone::Neutral))
     } else if !matches!(t.run_state_label.as_str(), "Ready" | "Idle" | "") {
