@@ -195,6 +195,22 @@ install -m 0644 "$APPARMOR_SRC" "$APPDIR/etc/apparmor.d/regents-cloak"
 install -m 0644 "$POLKIT_SRC" "$APPDIR/usr/share/polkit-1/actions/sh.regents.cloak.policy"
 install -m 0755 "$POSTINST_SRC" "$APPDIR/usr/lib/regents-cloak/deb-postinst.sh"
 
+# The default static x64 build of ONNX Runtime requires AVX even before main.
+# Ship Microsoft's CPU build with its notices. Only the voice engine loads it.
+if [ "$(uname -m)" = x86_64 ]; then
+  ort=onnxruntime-linux-x64-1.31.0
+  ort_sha=cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57
+  archive="$CARGO_TARGET_DIR/$ort.tgz"
+  if ! echo "$ort_sha  $archive" | sha256sum --check --status 2>/dev/null; then
+    curl -fsSL --retry 3 "https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/$ort.tgz" -o "$STAGE_ROOT/$ort.tgz"
+    echo "$ort_sha  $STAGE_ROOT/$ort.tgz" | sha256sum --check --status
+    mv "$STAGE_ROOT/$ort.tgz" "$archive"
+  fi
+  tar -xzf "$archive" -C "$STAGE_ROOT" "$ort/lib/libonnxruntime.so.1.31.0" "$ort/LICENSE" "$ort/ThirdPartyNotices.txt"
+  install -m 0755 "$STAGE_ROOT/$ort/lib/libonnxruntime.so.1.31.0" "$APPDIR/usr/lib/regents-cloak/libonnxruntime.so.1"
+  install -Dm 0644 -t "$APPDIR/usr/share/doc/regents-cloak/onnxruntime" "$STAGE_ROOT/$ort/"{LICENSE,ThirdPartyNotices.txt}
+fi
+
 TOR_STATUS="skipped (--no-helpers)"
 if [ -d "$ROOT/agent-worker/THIRD_PARTY_LICENSES/nanocode" ]; then
   mkdir -p "$APPDIR/usr/lib/regents-cloak/Nanocode-Licenses"
@@ -367,6 +383,7 @@ candidates = [
     manifest_dir / "cloak-handoff",
     manifest_dir / "cloak-dictate",
     manifest_dir / "cloak-wallet",
+    manifest_dir / "libonnxruntime.so.1",
     manifest_dir / "web-tools/cloak-web",
     manifest_dir / "web-tools/firecrawl-local",
     manifest_dir / "llama-runtime/llama-server",
