@@ -960,7 +960,8 @@ impl WorkspaceWindow {
                     Ok(()) => {
                         w.boundless_ui.manual_tx_receipt = None;
                         w.boundless_ui.manual_tx_input = None;
-                        w.boundless_ui.manual_tx_note =
+                        w.boundless_ui.manual_tx_note = None;
+                        w.boundless_ui.reconcile_note =
                             Some("Verified Base transaction and updated receipt.".into());
                     }
                     Err(err) => w.boundless_ui.manual_tx_note = Some(err),
@@ -976,17 +977,32 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.boundless_ui.manual_tx_receipt = Some(receipt_id);
+        if self.boundless_ui.manual_tx_busy {
+            return;
+        }
+        if self.boundless_ui.manual_tx_receipt != Some(receipt_id) {
+            self.boundless_ui.manual_tx_receipt = Some(receipt_id);
+            self.boundless_ui.manual_tx_input = None;
+            self.boundless_ui.manual_tx_note = None;
+        }
         let inp = self
             .boundless_ui
             .manual_tx_input
             .get_or_insert_with(|| {
-                cx.new(|cx| {
-                    InputCap::capped_input(window, cx, "Paste BaseScan 0x transaction hash…", 96)
-                })
+                cx.new(|cx| InputCap::capped_input(window, cx, "Base transaction hash (0x…)", 96))
             })
             .clone();
         window.focus(&inp.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn cancel_manual_tx_input(&mut self, cx: &mut Context<Self>) {
+        if self.boundless_ui.manual_tx_busy {
+            return;
+        }
+        self.boundless_ui.manual_tx_receipt = None;
+        self.boundless_ui.manual_tx_input = None;
+        self.boundless_ui.manual_tx_note = None;
         cx.notify();
     }
 
@@ -1038,7 +1054,7 @@ impl WorkspaceWindow {
         let allowed = self.boundless_allowed(cx);
         let network = allowed && self.boundless_scope(cx).is_some();
         let rows = self.boundless_model_picker(BoundlessMethod::Base, allowed, cx);
-        let history = if allowed {
+        let mut history = if allowed {
             self.service.boundless_activity()
         } else {
             vec![]
@@ -1083,19 +1099,24 @@ impl WorkspaceWindow {
             ))
         });
 
-        let needs_manual_id = ui.manual_tx_receipt.or_else(|| {
-            history.iter().find_map(|r| {
-                r.boundless
-                    .as_ref()
-                    .is_some_and(|p| p.needs_manual_tx && p.debit.is_none())
-                    .then_some(r.id)
-            })
+        history.sort_by_key(|r| {
+            if ui.manual_tx_receipt == Some(r.id) && receipt_can_paste_tx(r) {
+                0
+            } else if receipt_can_paste_tx(r) {
+                1
+            } else if r.status == SpendReceiptStatus::Reserved
+                || r.boundless.as_ref().is_some_and(|p| p.refund_pending())
+            {
+                2
+            } else {
+                3
+            }
         });
         let mut activity_rows = vec![Row::sub(
             "Recent Base Activity",
             ui.reconcile_note
                 .clone()
-                .unwrap_or_else(|| "Automatic confirmation via Base mainnet RPC failover.".into()),
+                .unwrap_or_else(|| "Checks payments and refunds without resending.".into()),
             Btn::view(
                 "boundless-activity-refresh",
                 Format::pick(ui.reconciling, "Checking…", "Refresh"),
@@ -1108,10 +1129,8 @@ impl WorkspaceWindow {
         )];
         for r in history.iter().take(6) {
             let rid = r.id;
-            let show_paste = r.status == SpendReceiptStatus::Ambiguous
-                || r.boundless
-                    .as_ref()
-                    .is_some_and(|p| p.needs_manual_tx || p.refund_pending());
+            let can_verify = network && receipt_can_paste_tx(r);
+            let editing = ui.manual_tx_receipt == Some(rid);
             let row_el = h_flex()
                 .w_full()
                 .px_3()
@@ -1120,64 +1139,56 @@ impl WorkspaceWindow {
                 .items_center()
                 .justify_between()
                 .child(div().flex_1().min_w_0().child(receipt_row(r, cx)))
-                .when(show_paste && network, |el| {
-                    el.child(Btn::v_win(
+                .when(can_verify && !editing, |el| {
+                    el.child(div().flex_shrink_0().child(Btn::v_win(
                         format!("boundless-manual-tx-{rid}"),
                         "Paste tx hash",
                         Btn::Ghost,
                         ui.manual_tx_busy,
                         move |this, w, cx| this.focus_manual_tx_input(rid, w, cx),
                         cx,
-                    ))
+                    )))
                 });
             activity_rows.push(row_el.into_any_element());
-        }
-        if let Some(target_id) = needs_manual_id.filter(|_| network) {
-            let inp_opt = ui.manual_tx_input.clone();
-            let manual_box = v_flex()
-                .px_3()
-                .py_2()
-                .gap_1p5()
-                .child(UiSurface::quiet(
-                    "Paste the BaseScan transaction hash (0x…) to confirm this receipt directly.",
-                    cx,
-                ))
-                .when_some(inp_opt.clone(), |el, inp| {
-                    let submit_inp = inp.clone();
-                    el.child(
-                        h_flex()
-                            .gap_2()
-                            .child(UiSurface::flex_input(
-                                "boundless-manual-tx-input",
-                                180.0,
-                                &inp,
-                                false,
-                            ))
-                            .child(Btn::view(
-                                "boundless-manual-tx-verify",
-                                Format::pick(ui.manual_tx_busy, "Verifying…", "Verify tx"),
-                                Btn::Primary,
-                                ui.manual_tx_busy,
-                                move |this, cx| {
-                                    let hash = submit_inp.read(cx).value().to_string();
-                                    this.trigger_reconcile_boundless_tx(target_id, hash, cx);
-                                },
-                                cx,
-                            )),
-                    )
-                })
-                .when(inp_opt.is_none(), |el| {
-                    el.child(Btn::v_win(
-                        "boundless-manual-tx-open",
-                        "Enter BaseScan tx hash…",
+            if can_verify
+                && editing
+                && let Some(inp) = ui.manual_tx_input.clone()
+            {
+                let edit = h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_2()
+                    .px_3()
+                    .child(UiSurface::flex_input(
+                        "boundless-manual-tx-input",
+                        180.0,
+                        &inp,
+                        false,
+                    ))
+                    .child(Btn::view(
+                        "boundless-manual-tx-cancel",
+                        "Cancel",
                         Btn::Ghost,
                         ui.manual_tx_busy,
-                        move |this, w, cx| this.focus_manual_tx_input(target_id, w, cx),
+                        Self::cancel_manual_tx_input,
                         cx,
                     ))
-                })
-                .children(ui.manual_tx_note.clone().map(|n| UiSurface::quiet(n, cx)));
-            activity_rows.push(manual_box.into_any_element());
+                    .child(Btn::view(
+                        "boundless-manual-tx-verify",
+                        Format::pick(ui.manual_tx_busy, "Verifying…", "Verify"),
+                        Btn::Primary,
+                        ui.manual_tx_busy,
+                        move |this, cx| {
+                            let hash = inp.read(cx).value().to_string();
+                            this.trigger_reconcile_boundless_tx(rid, hash, cx);
+                        },
+                        cx,
+                    ));
+                activity_rows.push(edit.into_any_element());
+                if let Some(note) = &ui.manual_tx_note {
+                    activity_rows.push(UiSurface::quiet(note.clone(), cx).into_any_element());
+                }
+            }
         }
 
         let mut form = FormPageBuilder::new("boundless-base")
@@ -1640,6 +1651,12 @@ fn review_details(view: &BoundlessReview, cx: &App) -> impl IntoElement {
         })
 }
 
+// Manual verification looks for a debit. Refunds use the receipt refresh path.
+fn receipt_can_paste_tx(r: &SpendReceipt) -> bool {
+    r.status == SpendReceiptStatus::Ambiguous
+        && r.boundless.as_ref().is_some_and(|p| p.debit.is_none())
+}
+
 fn receipt_row(receipt: &SpendReceipt, cx: &App) -> AnyElement {
     let Some(p) = &receipt.boundless else {
         return div().into_any_element();
@@ -1653,7 +1670,7 @@ fn receipt_row(receipt: &SpendReceipt, cx: &App) -> AnyElement {
             None => format!("{} upfront · Final cost unknown", usdc(paid)),
         },
         SpendReceiptStatus::Failed | SpendReceiptStatus::Released => "No payment".into(),
-        _ if p.needs_manual_tx && p.debit.is_none() => {
+        _ if p.needs_manual_tx && receipt_can_paste_tx(receipt) => {
             format!("{} · Paste BaseScan tx hash", usdc(paid))
         }
         _ => format!("{} · Confirming payment", usdc(paid)),
@@ -1664,6 +1681,10 @@ fn receipt_row(receipt: &SpendReceipt, cx: &App) -> AnyElement {
         .justify_between()
         .text_xs()
         .child(UiSurface::quiet(Format::middle_truncate(&p.model, 36), cx))
-        .child(status)
+        .child(
+            div()
+                .font_features(ThemeTokens::tabular_nums())
+                .child(status),
+        )
         .into_any_element()
 }

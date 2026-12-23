@@ -93,6 +93,7 @@ fn door_row(e: &ActivityEntryDto) -> LiveActivityRow {
         "answered" if e.shielded_count > 0 => "Scrubbed",
         "answered" => "Allowed",
         "blocked" => "Blocked",
+        "cancelled" | "canceled" => "Cancelled",
         _ => "Failed",
     };
     LiveActivityRow {
