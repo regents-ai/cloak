@@ -1006,31 +1006,40 @@ pub fn evaluate_update_channel(
     }
 }
 
+/// Read the former desktop configuration without rewriting or quarantining it.
+/// Missing means first launch. An unreadable file must not select cloud defaults.
+pub fn read_legacy_config(dir: &Path) -> Option<CloakConfig> {
+    cloak_core::app_platform::read_bounded_json(&dir.join("config.json"), 2 << 20).unwrap_or_else(
+        |_| {
+            let mut cfg = CloakConfig::fail_closed_default(
+                "Couldn’t read config.json. Connected Apps are paused in Local Only.".into(),
+                None,
+            );
+            cfg.door_paused = true;
+            cfg.offline_session_enforced = true;
+            Some(cfg)
+        },
+    )
+}
+
 /// Inspects an existing Cloak host data directory strictly READ-ONLY (zero writes/sockets).
 pub fn inspect_readonly_host_dir(host_dir: Option<&Path>) -> ReadOnlyHostSnapshot {
     let (cfg_opt, diag) = match host_dir {
         Some(dir) => {
-            let p = dir.join("config.json");
-            let (c, m) = match fs::read(&p) {
-                Ok(b) => match serde_json::from_slice::<CloakConfig>(&b) {
-                    Ok(c) => (
-                        Some(c),
-                        format!("Loaded read-only host config from {}", p.display()),
-                    ),
-                    Err(e) => (
-                        None,
-                        format!("Host config unreadable (left untouched): {e}"),
-                    ),
-                },
-                Err(_) => (
-                    None,
+            let cfg = read_legacy_config(dir);
+            let message = match &cfg {
+                Some(c) => c.config_load_error.clone().unwrap_or_else(|| {
                     format!(
-                        "No config.json found in {} (using safe defaults; read-only).",
-                        dir.display()
-                    ),
+                        "Loaded read-only host config from {}",
+                        dir.join("config.json").display()
+                    )
+                }),
+                None => format!(
+                    "No config.json found in {} (using defaults).",
+                    dir.display()
                 ),
             };
-            (c, redact_diagnostic_text(&m))
+            (cfg, redact_diagnostic_text(&message))
         }
         None => (
             None,

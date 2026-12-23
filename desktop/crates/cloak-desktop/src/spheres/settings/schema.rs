@@ -478,6 +478,13 @@ pub struct PersistedSettings {
 
 impl Default for PersistedSettings {
     fn default() -> Self {
+        Self::from(cloak_core::state::CloakConfig::default())
+    }
+}
+
+impl From<cloak_core::state::CloakConfig> for PersistedSettings {
+    fn from(cfg: cloak_core::state::CloakConfig) -> Self {
+        let spend = cfg.spend_policy;
         Self {
             schema_version: 1,
             device_label: "Cloak Desktop".into(),
@@ -500,14 +507,16 @@ impl Default for PersistedSettings {
             notify_downloads: true,
             notify_chat_replies: true,
             notify_work: true,
-            door_port: 8742,
-            spend_guard_enabled: true,
-            daily_cap_micro_usd: 10_000_000,
-            monthly_cap_micro_usd: 100_000_000,
-            per_call_cap_micro_usd: 2_000_000,
+            door_port: cfg
+                .door_port
+                .max(cloak_desktop_service::domains::door_gateway::MIN_DOOR_PORT),
+            spend_guard_enabled: spend.enabled,
+            daily_cap_micro_usd: spend.daily_limit_micro_usd,
+            monthly_cap_micro_usd: spend.monthly_limit_micro_usd.unwrap_or(0),
+            per_call_cap_micro_usd: spend.per_call_limit_micro_usd,
             show_agent_tooltips: false,
-            cover_traffic: true,
-            rewrite_mode: FirewallRewriteMode::Review,
+            cover_traffic: cfg.firewall_snapshot.cover,
+            rewrite_mode: cfg.firewall_snapshot.rewrite_mode,
             persist_kv_cache: false,
             model_preferences: None,
             remote_hosts: Vec::new(),
@@ -1945,6 +1954,12 @@ pub fn profile_wire_str(p: SecurityProfile) -> &'static str {
 }
 
 fn load_persisted_settings(path: &Path) -> Result<PersistedSettings, String> {
+    let initial = || {
+        path.parent()
+            .and_then(cloak_desktop_service::host_readonly::read_legacy_config)
+            .map(PersistedSettings::from)
+            .unwrap_or_default()
+    };
     match cloak_core::storage::read_bounded_regular_file_if_present(
         path,
         4 * 1024 * 1024,
@@ -1959,14 +1974,14 @@ fn load_persisted_settings(path: &Path) -> Result<PersistedSettings, String> {
             {
                 return Ok(PersistedSettings {
                     save_chat_history: Some(*s),
-                    ..Default::default()
+                    ..initial()
                 });
             }
             Err(format!(
                 "Saved settings file could not be parsed ({err}); showing safe defaults."
             ))
         }),
-        Ok(None) => Ok(PersistedSettings::default()),
+        Ok(None) => Ok(initial()),
         Err(err) => Err(format!(
             "Saved settings file could not be read ({err}); showing safe defaults."
         )),

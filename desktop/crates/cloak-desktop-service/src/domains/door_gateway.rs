@@ -654,9 +654,7 @@ pub(crate) fn load_readonly_cloak_config(
     readonly_host_dir: Option<&Path>,
 ) -> CloakConfig {
     let mut cfg = config_dirs(data_dir, readonly_host_dir)
-        .find_map(|dir| {
-            read_bounded_json_opt::<CloakConfig>(&dir.join("config.json"), 2 << 20, "config.json")
-        })
+        .find_map(crate::host_readonly::read_legacy_config)
         .unwrap_or_default();
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -2807,8 +2805,12 @@ impl DesktopService {
             c.apply_spend_policy_patch(SpendPolicyPatch {
                 enabled: Some(spend_guard_enabled),
                 daily_limit_micro_usd: Some(daily_cap_micro_usd),
+                // Settings uses zero for an unset monthly limit. Preserve a literal
+                // zero in an upgraded policy, where it means no spending.
                 monthly_limit_micro_usd: Some(
-                    (monthly_cap_micro_usd > 0).then_some(monthly_cap_micro_usd),
+                    (monthly_cap_micro_usd > 0
+                        || c.spend_policy.monthly_limit_micro_usd == Some(0))
+                    .then_some(monthly_cap_micro_usd),
                 ),
                 per_call_limit_micro_usd: Some(per_call_cap_micro_usd),
                 ..Default::default()
