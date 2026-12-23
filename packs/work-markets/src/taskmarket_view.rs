@@ -537,6 +537,12 @@ fn push_setup_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>) {
     let bal_sub = i
         .balance
         .map(|b| {
+            if b.rpc_error.is_some() {
+                return "Balance unavailable · Check again".to_owned();
+            }
+            if cloak_core::taskmarket::network_spec_for_chain(b.chain_id).is_some_and(|n| n.gas_sponsored) {
+                return format!("{} {} · Gas sponsored", format_usd_micros(b.stable_micro_usd), b.stable_symbol);
+            }
             format!(
                 "{} {} · {} wei {}",
                 format_usd_micros(b.stable_micro_usd),

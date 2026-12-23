@@ -609,7 +609,7 @@ impl super::state::WorkWorkbenchView {
                 EmptyState::new(
                     "taskmarket-pack-disabled-empty",
                     "Work Markets Pack Not Installed",
-                    "Enable the `pack-work-markets` feature to use Taskmarket 10x.",
+                    "Taskmarket requires the Work Markets pack.",
                 )
                 .render(cx),
             ),

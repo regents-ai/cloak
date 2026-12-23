@@ -2130,15 +2130,20 @@ pub async fn fetch_wallet_balance_with_unix(
         Ok((_, map)) => map,
         Err(e) => { out.rpc_error = Some(e.to_string()); return Ok(out); }
     };
-    for (id, item) in by_id {
-        if let Some(err) = item.get("error") { out.rpc_error = Some(err.to_string()); continue; }
-        if let Some(res) = item.get("result").and_then(Value::as_str) {
-            match id {
-                1 => out.native_wei = parse_rpc_hex_u128(res).to_string(),
-                2 => out.stable_micro_usd = parse_rpc_hex_u128(res).min(u64::MAX as u128) as u64,
-                _ => {}
-            }
-        }
+    // An incomplete reply cannot establish a zero balance.
+    let balance = |id| {
+        let item = by_id.get(&id)?;
+        if item.get("error").is_some() { return None; }
+        let hex = item.get("result")?.as_str()?.strip_prefix("0x")?;
+        u128::from_str_radix(hex, 16).ok()
+    };
+    let native = if gas_sponsored { Some(0) } else { balance(1) };
+    let stable = balance(2).and_then(|v| u64::try_from(v).ok());
+    if let (Some(native), Some(stable)) = (native, stable) {
+        out.native_wei = native.to_string();
+        out.stable_micro_usd = stable;
+    } else {
+        out.rpc_error = Some("The network did not return a valid balance.".into());
     }
     Ok(out)
 }

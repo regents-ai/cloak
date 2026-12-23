@@ -14,7 +14,7 @@ use cloak_core::spend_guard::parse_usd_to_micro;
 use cloak_core::taskmarket::{
     CombinedLegalDocument, DraftTaskRequestInput, LegalStatusSummary, MarketEvent, OpKind, OpPhase,
     PrepareOpRequest, QuarantinedSubmissionReport, TapStatusSummary, TaskmarketConfigPatch,
-    TaskmarketSnapshot, WalletBalanceSummary, WorkspaceDeliverableCandidate,
+    TaskmarketOperation, TaskmarketSnapshot, WalletBalanceSummary, WorkspaceDeliverableCandidate,
     is_tap_supported_chain,
 };
 #[cfg(feature = "pack-work-markets")]
@@ -461,11 +461,16 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_refresh_balance(&mut self, cx: &mut Cx) {
+        self.tm.wb.balance = None;
         let (svc, via_tor) = (self.service.clone(), self.taskmarket_via_tor);
         self.spawn_tm_service_op(
             via_tor,
             async move { svc.taskmarket_wallet_balance(via_tor).await },
             |view, bal, cx| {
+                if bal.rpc_error.is_some() {
+                    view.tm.wb.balance = Some(bal);
+                    return view.fail("Balance unavailable. Check the network and try again.", cx);
+                }
                 let msg = format!(
                     "Taskmarket balance: {} {} ({})",
                     Format::usd_micros(bal.stable_micro_usd),
@@ -573,6 +578,15 @@ impl WorkWorkbenchView {
                 if let Some(h) = &mut view.tm.active_handoff {
                     h.tap_ready = tap.ready_to_sign;
                 }
+                if !is_remove && tap.error.is_some() && (tap.ready_to_sign || tap.pending_session.is_none()) {
+                    let msg = if tap.ready_to_sign {
+                        "Couldn’t refresh Visa TAP. Showing the last saved status."
+                    } else {
+                        "Visa TAP verification failed. Check your status before trying again."
+                    };
+                    view.tm.wb.tap_status = Some(tap);
+                    return view.fail(msg, cx);
+                }
                 let msg = if is_remove {
                     "Removed local Visa TAP key for this wallet and network.".to_owned()
                 } else if tap.ready_to_sign {
@@ -586,8 +600,6 @@ impl WorkWorkbenchView {
                         "Visa TAP card check {} — finish in browser ($0 check), then click Poll TAP.",
                         s.status
                     )
-                } else if let Some(err) = &tap.error {
-                    format!("Visa TAP check: {err}")
                 } else {
                     "Visa TAP status refreshed.".to_owned()
                 };
@@ -921,19 +933,23 @@ impl WorkWorkbenchView {
                 match res {
                     Ok((op, snap)) => {
                         view.tm.wb.snapshot = Some(snap);
-                        let msg = op.user_message.clone().unwrap_or_else(|| {
-                            format!("{:?} — {}", op.kind, op_phase_label(op.phase))
-                        });
-                        if op.phase == OpPhase::Failed {
-                            view.fail(op.last_error.unwrap_or(msg), cx);
-                        } else {
-                            view.succeed(msg, cx);
-                        }
+                        view.show_tm_outcome(op, cx);
                     }
                     Err(e) => view.fail(e.to_string(), cx),
                 }
             },
         );
+    }
+
+    fn show_tm_outcome(&mut self, op: TaskmarketOperation, cx: &mut Cx) {
+        let msg = op
+            .user_message
+            .unwrap_or_else(|| format!("{:?} · {}", op.kind, op_phase_label(op.phase)));
+        if op.phase == OpPhase::Failed {
+            self.fail(op.last_error.unwrap_or(msg), cx);
+        } else {
+            self.succeed(msg, cx);
+        }
     }
 
     pub(crate) fn tm_cancel_op(&mut self, op_id: Uuid, cx: &mut Cx) {
@@ -949,12 +965,7 @@ impl WorkWorkbenchView {
         self.spawn_tm_snap_op(
             true,
             move |svc, via_tor| async move { svc.taskmarket_reconcile_op(op_id, via_tor).await },
-            |view, op, cx| {
-                view.succeed(
-                    format!("Reconciled {:?}: {}.", op.kind, op_phase_label(op.phase)),
-                    cx,
-                );
-            },
+            Self::show_tm_outcome,
             cx,
         );
     }
@@ -964,15 +975,24 @@ impl WorkWorkbenchView {
             true,
             |svc, via_tor| async move { svc.taskmarket_reconcile_all(via_tor).await },
             |view, ops, cx| {
-                let msg = if ops.is_empty() {
-                    "No Taskmarket operations awaiting reconciliation.".into()
+                if ops.is_empty() {
+                    return view.succeed("No pending Taskmarket operations.", cx);
+                }
+                let failed = ops.iter().filter(|op| op.phase == OpPhase::Failed).count();
+                let done = ops
+                    .iter()
+                    .filter(|op| matches!(op.phase, OpPhase::Completed | OpPhase::Cancelled))
+                    .count();
+                let pending = ops.len() - done - failed;
+                let summary = format!(
+                    "{} checked · {pending} pending · {failed} failed",
+                    ops.len()
+                );
+                if failed > 0 {
+                    view.fail(summary, cx);
                 } else {
-                    format!(
-                        "Reconciled {} via GET /api/intents.",
-                        Format::plural(ops.len(), "Taskmarket operation", "Taskmarket operations")
-                    )
-                };
-                view.succeed(msg, cx);
+                    view.succeed(summary, cx);
+                }
             },
             cx,
         );

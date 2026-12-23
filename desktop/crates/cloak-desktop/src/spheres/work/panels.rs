@@ -319,8 +319,8 @@ impl WorkWorkbenchView {
 
     fn render_taskmarket_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
         panel_header(
-            "Taskmarket 10x · Highlighted Listings & Isolated Local Chat",
-            "Paste taskmarket.dev/tasks/<id> or search above; isolated drafts exclude personal context.",
+            "Find a task",
+            "Search or paste a task link. Local drafts exclude personal context.",
             cx,
         )
         .child(self.render_taskmarket_panel_body(s, cx))

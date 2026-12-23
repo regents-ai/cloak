@@ -377,7 +377,7 @@ mod enabled {
         ) -> Result<TaskmarketOperation, String> {
             let (_g, _, mut ctrl) = self.open_tm_locked(true, Some(via_tor), false).await?;
             let op = pack_tm::resume_op(&mut ctrl, op_id).await?;
-            self.emit_tm_updated(format!("Reconciled Taskmarket op: {:?}", op.phase));
+            self.emit_tm_updated(format!("Taskmarket status · {:?}", op.phase));
             Ok(op)
         }
 
@@ -386,11 +386,13 @@ mod enabled {
             via_tor: bool,
         ) -> Result<Vec<TaskmarketOperation>, String> {
             let (_g, _, mut ctrl) = self.open_tm_locked(true, Some(via_tor), false).await?;
-            let out = pack_tm::reconcile_all_ops_on(&mut ctrl).await?;
-            if !out.is_empty() {
-                self.emit_tm_updated("Reconciled pending Taskmarket operations.");
+            let result = pack_tm::reconcile_all_ops_on(&mut ctrl).await;
+            match &result {
+                Ok(ops) if ops.is_empty() => {}
+                Ok(_) => self.emit_tm_updated("Checked pending Taskmarket operations."),
+                Err(_) => self.emit_tm_updated("Some Taskmarket operations still need review."),
             }
-            Ok(out)
+            result
         }
 
         pub async fn taskmarket_draft_and_prepare_task(

@@ -326,11 +326,16 @@ pub async fn reconcile_all_ops_on(
         })
         .map(|o| o.op_id)
         .collect();
-    let mut out = Vec::with_capacity(ids.len());
+    let total = ids.len();
+    let mut out = Vec::with_capacity(total);
     for id in ids {
         if let Ok(op) = resume_op(ctrl, id).await {
             out.push(op);
         }
+    }
+    if out.len() != total {
+        let missed = total - out.len();
+        return Err(format!("Couldn’t check {missed} of {total} operations. Review Activity before trying again."));
     }
     Ok(out)
 }

@@ -641,7 +641,7 @@ impl WorkWorkbenchView {
                 );
                 let tb = Btn::v_toggle(
                     "tm-link-tor-toggle",
-                    Format::pick(self.taskmarket_via_tor, "Tor: On", "Tor: Direct"),
+                    "Use Tor",
                     self.taskmarket_via_tor,
                     |t, cx| {
                         t.taskmarket_via_tor = !t.taskmarket_via_tor;
