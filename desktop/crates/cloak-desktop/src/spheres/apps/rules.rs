@@ -19,6 +19,7 @@ use super::state::{
 use crate::integration_shell::{
     PostureRequirement, spawn_await_apply, spawn_bg_apply, spawn_bg_guarded,
 };
+use crate::spheres::settings::SettingsAnchor;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::hermes::{HermesWireOptions, audit_hermes_profile_for_cloud};
 use cloak_core::neural_pii::TRACKED_LABELS;
@@ -1079,13 +1080,28 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FormPageBuilder {
+        let settings = if cloud.offline {
+            SettingsAnchor::OfflineSession
+        } else {
+            SettingsAnchor::Connections
+        };
+        let connection_settings = Btn::v_win(
+            "qc-switch-cloud-mode-btn",
+            "Connection Settings…",
+            Btn::Ghost,
+            !can_mut,
+            move |t, w, cx| {
+                t.open_settings_at(settings, w, cx);
+            },
+            cx,
+        );
+        if cloud.security_profile == SecurityProfile::LocalOnly {
+            let status = Format::pick(cloud.offline, "Off · Offline Session", "Off · Local only");
+            return b.sub("Cloud Routing", status, connection_settings, cx);
+        }
         let (route, r_lbl) = (cloud.selected_route, cloud.route_label.clone());
         let transport = transport_label(cloud);
-        let status = if stamp.offline {
-            "Offline Session".to_owned()
-        } else if cloud.security_profile == SecurityProfile::LocalOnly {
-            format!("Local only · {transport}")
-        } else if cloud.security_profile.route_refusal(route).is_some() {
+        let status = if cloud.security_profile.route_refusal(route).is_some() {
             format!("{r_lbl} · Unavailable in this mode")
         } else if cloud.blocked {
             format!("Apps paused · {transport}")
@@ -1100,29 +1116,12 @@ impl WorkspaceWindow {
             (cloud.enabled, !can_mut || cloud.blocked),
             cx.listener(move |t, c: &bool, _, cx| t.toggle_cloud_master(*c, route, cx)),
         );
-        let show_sw = !stamp.offline
-            && stamp.effective_profile != SecurityProfile::PrivateCloud
-            && !cloud.paranoid;
         let hdr_ctrl = UiSurface::row_wrap()
             .gap_2()
-            .when(show_sw, |el| {
-                el.child(Btn::view(
-                    "qc-switch-cloud-mode-btn",
-                    "Switch to Normal Web",
-                    Btn::Ghost,
-                    !can_mut || self.service.has_external_readonly_host(),
-                    |t, cx| {
-                        if let Err(e) = t.service.handle_lifecycle_event(
-                            LifecycleEvent::SecurityProfileChanged(SecurityProfile::PrivateCloud),
-                        ) {
-                            t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
-                        }
-                        t.refresh_all_stores(cx);
-                        t.sync_native_tray_state(cx);
-                    },
-                    cx,
-                ))
-            })
+            .when(
+                cloud.security_profile != SecurityProfile::PrivateCloud && !cloud.paranoid,
+                |el| el.child(connection_settings),
+            )
             .child(master_sw);
         let routes = if ui.quick_connect_show_all_providers {
             ALL_CLOUD_ROUTES

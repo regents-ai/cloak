@@ -142,7 +142,9 @@ impl WorkspaceWindow {
             ("Paused", NoticeTone::SecurityOrange)
         } else if tool.wired && (!door.running || door.offline_session_enforced || door.suspended) {
             ("Configured", NoticeTone::Neutral)
-        } else if tool.wired && tool.per_app_local_only {
+        } else if tool.wired
+            && (tool.per_app_local_only || cloud.security_profile == SecurityProfile::LocalOnly)
+        {
             ("Local only", NoticeTone::InfoBlue)
         } else if tool.wired && cloud_ready && !compat.compatible {
             ("Incompatible", NoticeTone::SecurityOrange)
