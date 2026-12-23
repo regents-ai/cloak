@@ -41,6 +41,14 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
         Some(self.upgrade()?.read(cx).is_any_break_ui_active(cx))
     }
 
+    fn show_agent_tooltips(&self, cx: &mut App) -> bool {
+        self.upgrade().is_some_and(|ws| {
+            let w = ws.read(cx);
+            let (id, db) = (w.window_id.clone(), w.service.db_path());
+            WorkspaceWindow::settings_show_agent_tooltips_for(&id, &db, cx)
+        })
+    }
+
     fn pinned_sphere_apps(&self, cx: &App) -> BTreeSet<String> {
         self.read_with(cx, |ws, cx| ws.command_wheel_state(cx).pinned_sphere_apps)
             .unwrap_or_default()

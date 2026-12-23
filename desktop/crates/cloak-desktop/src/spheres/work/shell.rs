@@ -156,6 +156,25 @@ impl Render for WorkWorkbenchView {
             Self::trigger_refresh,
             cx,
         );
+        let agent = if live
+            && pack_on
+            && !sess.locked
+            && !spec.mcp_tools_csv.is_empty()
+            && self.shell.show_agent_tooltips(cx)
+        {
+            cloak_ui_kit::AgentDetailsSpec::context_badge(
+                "work-tools",
+                spec.mcp_domain,
+                format!(
+                    "Work · {}\nMCP tools: {}\nCheck app permissions before use.",
+                    spec.label, spec.mcp_tools_csv
+                ),
+                true,
+                cx,
+            )
+        } else {
+            None
+        };
         let hdr_acts = h_flex()
             .id("work-header-actions")
             .min_w_0()
@@ -164,6 +183,7 @@ impl Render for WorkWorkbenchView {
             .items_center()
             .when(compact, SectionTabs::horizontal_scroll)
             .when(!compact, |r| r.flex_wrap())
+            .children(agent)
             .when(!full_panel, |r| r.child(div().flex_shrink_0().child(r_btn)))
             .into_any_element();
 
@@ -177,12 +197,6 @@ impl Render for WorkWorkbenchView {
         } else {
             self.render_split_body(filtered, compact, rem_scale, show_empty_list, &sess, cx)
         };
-        let tools = Format::pick(
-            spec.mcp_tools_csv.is_empty(),
-            "overview read-only",
-            spec.mcp_tools_csv,
-        );
-        let foot = format!("MCP domain: {} · Tools: {tools}", spec.mcp_domain);
         let mut notices: Vec<AnyElement> = Vec::new();
         if break_mode != BreakUiMode::Normal {
             let bn = if short {
@@ -208,14 +222,10 @@ impl Render for WorkWorkbenchView {
                     .into_any_element(),
             );
         }
-        if let Some(mut p) = blockers.first().cloned() {
-            if visa && p.cta_kind == ReadinessActionKind::ClearCollision {
-                p.cta_label = None;
-                p.detail = "Check existing Visa submissions in Activity. Their tasks remain reserved in Taskmarket.".into();
-            }
+        if let Some(p) = blockers.first() {
             let rem = blockers.len().saturating_sub(1);
             notices.push(
-                self.render_action_graph_strip(&p, rem, short, &sess, cx)
+                self.render_action_graph_strip(p, rem, short, &sess, cx)
                     .into_any_element(),
             );
         }
@@ -237,8 +247,7 @@ impl Render for WorkWorkbenchView {
                 cx,
             ))
             .notices(notices)
-            .child(body)
-            .footer(UiSurface::quiet(foot, cx));
+            .child(body);
         if show_search {
             wb = wb.toolbar(self.render_filter_bar(shown, total, compact, show_facets, &sess, cx));
         }
@@ -560,27 +569,16 @@ impl WorkWorkbenchView {
         let kind = b.cta_kind;
         let dis = matches!(
             kind,
-            ReadinessActionKind::ClearCollision | ReadinessActionKind::ReconcileAll
+            ReadinessActionKind::OpenVisa | ReadinessActionKind::ReconcileAll
         ) && sess.locked;
         let cta = b.cta_label.map(|lbl| {
             let id = format!("work-readiness-cta-{}", b.code);
             let cb = cx.listener(move |this, _, w, cx| match kind {
-                ReadinessActionKind::OpenSettings(anchor) => this.open_global_settings(anchor, w, cx),
+                ReadinessActionKind::OpenSettings(anchor) => {
+                    this.open_global_settings(anchor, w, cx)
+                }
                 ReadinessActionKind::ReconcileAll => this.batch_reconcile_active_tab(cx),
-                ReadinessActionKind::ClearCollision => {
-                    if !this.session.read(cx).locked {
-                        this.fail("Reconcile active Tempo (4217) Visa submissions before clearing this guard.", cx);
-                    }
-                }
-                ReadinessActionKind::ReviewProposal => {
-                    if this.proposal_drawer.is_none()
-                        && let Some(row) = this.selected_row(cx)
-                    {
-                        this.open_proposal_for_row(&row, cx);
-                    } else {
-                        this.succeed("ApprovalBindingV3 proposal drawer is ready for review.", cx);
-                    }
-                }
+                ReadinessActionKind::OpenVisa => this.select_tab(WorkTabId::Visa, w, cx),
                 ReadinessActionKind::None => {}
             });
             Btn::primary(id, lbl, dis, cb).into_any_element()

@@ -489,6 +489,7 @@ pub(crate) trait ShellHost {
     fn sphere_visible(&self, sphere: CloakSphere, cx: &App) -> Option<bool>;
     #[cfg(any(feature = "pack-work-markets", feature = "pack-regents-network"))]
     fn is_break_ui_active(&self, cx: &App) -> Option<bool>;
+    fn show_agent_tooltips(&self, cx: &mut App) -> bool;
     fn pinned_sphere_apps(&self, cx: &App) -> BTreeSet<String>;
     fn toggle_sphere_pin(&self, key: String, cx: &mut App);
     #[cfg(any(

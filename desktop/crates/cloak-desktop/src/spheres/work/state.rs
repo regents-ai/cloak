@@ -1457,10 +1457,8 @@ impl WorkWorkbenchView {
             offline: s.offline_session_enforced,
             tor_available: s.tor_available,
             locked: s.locked,
-            caps: self.service.platform_capabilities(),
             pending_reconcile_count: self.pending_reconcile_count(self.active_tab, cx),
             has_tempo_collision: !self.visa_active_tempo_tasks.is_empty(),
-            has_open_proposal: self.proposal_drawer.is_some(),
         })
     }
 
