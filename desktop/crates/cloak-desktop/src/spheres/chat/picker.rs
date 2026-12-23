@@ -231,8 +231,7 @@ pub(crate) fn render_picker_brand_strip(
         .ws
         .local_models
         .iter()
-        .find(|m| m.running || (m.installed && m.runnable_on_host))
-        .or_else(|| vc.ws.local_models.first());
+        .find(|m| m.running || (m.installed && m.runnable_on_host));
     let btns = ROUTE_CATALOG
         .iter()
         .filter(|r| r.provider_group == group)
@@ -258,6 +257,7 @@ pub(crate) fn render_picker_brand_strip(
             };
             let c = ctx.clone();
             let rid = r.route_id;
+            let setup_local = rid == "local" && first_local.is_none();
             let mark = div()
                 .when(!ok, |d| d.opacity(0.45))
                 .child(chat_route_brand_mark(rid, 14.0, cx));
@@ -266,9 +266,11 @@ pub(crate) fn render_picker_brand_strip(
                 mark,
                 r.display_name,
                 rid == active,
-                !(ok && target.is_some()),
+                !(ok && (setup_local || target.is_some())),
                 move |_, w, cx| {
-                    if let Some((mid, nm)) = target.as_ref() {
+                    if setup_local {
+                        open_local_from_chat(LocalSubRoute::Models, &c, w, cx);
+                    } else if let Some((mid, nm)) = target.as_ref() {
                         pick_spec(&c, rid, mid, nm, w, cx);
                     }
                 },

@@ -657,7 +657,7 @@ fn build_network_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
                             "Use offer"
                         },
                         active,
-                        false,
+                        i.try_ask_busy,
                         AntCmd::UseOffer(o.clone()),
                     ),
                 );

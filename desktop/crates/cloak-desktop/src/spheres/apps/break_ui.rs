@@ -16,31 +16,6 @@ use cloak_ui_kit::BreakUiMode;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-pub const ALL_MCP_DOMAINS: &[(&str, &str)] = &[
-    ("core_context", "Core Context"),
-    ("taskmarket", "Taskmarket"),
-    ("science_bio_mol", "Bio & Molecule"),
-    ("notebooks", "Notebooks"),
-    ("local_ai", "Local AI"),
-    ("agent_home_packs", "Agent Home Packs"),
-    ("imd", "IMD Swarm"),
-    ("arkhai", "Arkhai SCM"),
-    ("pearl", "Pearl"),
-    ("regents_work", "Regents Work"),
-    ("malibu", "Malibu"),
-    ("yukon", "Yukon"),
-    ("poidh", "POIDH"),
-    ("darkbloom", "Darkbloom"),
-    ("model_swarm", "Model Swarm"),
-    ("antseed", "Antseed"),
-    ("aztec_zkmoney", "Aztec zk.money"),
-    ("zama", "Zama"),
-    ("blackthorn", "Blackthorn"),
-    ("visa", "Visa"),
-    ("siwa", "SIWA"),
-    ("private_funds", "Private Funds"),
-];
-
 pub fn canonical_domain_filter_id(raw: &str) -> String {
     match raw {
         "science" | "bio" | "molecule" => "science_bio_mol",
@@ -257,9 +232,16 @@ mod imp {
         epoch: u64,
         off: bool,
     ) -> Vec<UnifiedProposalRow> {
-        (0..take_n(mode, 3, 1_020))
-            .map(|i| {
-                let (dom_id, dom_title) = ALL_MCP_DOMAINS[i % ALL_MCP_DOMAINS.len()];
+        std::iter::once(("core_context", "Core Context"))
+            .chain(
+                cloak_core::app_platform::domain_mcp_registry()
+                    .iter()
+                    .map(|d| (d.domain_id, d.display_name)),
+            )
+            .cycle()
+            .take(take_n(mode, 3, 1_020))
+            .enumerate()
+            .map(|(i, (dom_id, dom_title))| {
                 let stale = off || (mode == BreakUiMode::WorstCase && i == 1) || (i % 19 == 0);
                 let title = if mode == BreakUiMode::WorstCase && i == 0 {
                     format!("{} · Submit benchmark bundle", H::WORST_NAME)
@@ -268,7 +250,7 @@ mod imp {
                 };
                 UnifiedProposalRow {
                     id: format!("prop-{}-{i:04}", mode.id()),
-                    domain_id: dom_id.into(),
+                    domain_id: canonical_domain_filter_id(dom_id),
                     domain_title: dom_title.into(),
                     title,
                     exact_effect: format!(

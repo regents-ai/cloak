@@ -1036,7 +1036,10 @@ fn compute_local_models_cache_off_lock(inp: &LocalModelsRefreshInputs) -> Comput
     );
     let picker: Arc<[LocalPickerModel]> = resolved.iter().map(|e| e.picker.clone()).collect();
     let missing = compute_missing_from_models(&picker);
-    let approved_local_engine = load_approved_local_engine(&inp.workspace_root);
+    let approved_local_engine =
+        load_approved_local_engine(&inp.workspace_root).filter(|(url, kind)| {
+            !ManagedLoopbackEndpoint::route_stopped(kind.as_deref(), url, inp.managed_mlx.as_ref())
+        });
     let disk_bytes = probe_available_disk_bytes(&inp.workspace_root);
     let guidance = MissingModelRecommendation::tested_default(disk_bytes);
     ComputedLocalModelsCache {

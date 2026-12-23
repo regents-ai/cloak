@@ -678,6 +678,8 @@ impl WorkWorkbenchView {
             AntCmd::CheckBuyer => self.probe_antseed_buyer(cx),
             AntCmd::ToggleRequireVerifier => {
                 self.local.antseed_require_verifier = !self.local.antseed_require_verifier;
+                self.local.antseed_cockpit.try_ask_outcome = None;
+                self.local.antseed_confirming_repair = None;
                 if self.local.antseed_require_verifier {
                     let s = self.session.read(cx).clone();
                     self.refresh_antseed_runtime_async(&s, true, false, cx);

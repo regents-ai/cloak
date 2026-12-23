@@ -295,6 +295,19 @@ pub struct ManagedLoopbackEndpoint {
 }
 
 impl ManagedLoopbackEndpoint {
+    /// A saved loopback port outlives the process that owned it.
+    pub fn route_stopped(kind: Option<&str>, url: &str, active: Option<&Self>) -> bool {
+        use crate::domains::local_runtime::{MANAGED_MLX_KIND, MANAGED_TENSORFOLD_KIND};
+        let expected = match kind {
+            Some(MANAGED_TENSORFOLD_KIND) => "TensorFold",
+            Some(MANAGED_MLX_KIND) => "mlx-serve",
+            _ => return false,
+        };
+        active.is_none_or(|ep| {
+            ep.base_url != url || ep.kind_label != expected || ep.live_identity().is_none()
+        })
+    }
+
     pub(crate) fn live_identity(&self) -> Option<(&str, &str)> {
         if self
             .client
@@ -1311,10 +1324,10 @@ impl LocalEndpointSpec {
             #[cfg(any(debug_assertions, test))]
             LocalEndpointPlan::EnvLoopback { url, model_id } => Ok((url.clone(), model_id.clone())),
             LocalEndpointPlan::ApprovedExternal(approved) => {
-                use crate::domains::local_runtime::{MANAGED_MLX_KIND, MANAGED_TENSORFOLD_KIND};
-                if matches!(
+                if ManagedLoopbackEndpoint::route_stopped(
                     approved.kind.as_deref(),
-                    Some(MANAGED_TENSORFOLD_KIND | MANAGED_MLX_KIND)
+                    &approved.url,
+                    None,
                 ) {
                     return Err(Err(
                         "Start the engine in Local or select another local model.".into(),

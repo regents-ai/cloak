@@ -1497,7 +1497,7 @@ impl WorkspaceWindow {
                 s.legacy_import_running = true;
                 s.legacy_import_error = None;
                 s.legacy_import_report = None;
-                s.status_notice = Some("Reading chat history…".into());
+                s.status_notice = None;
             },
             move || {
                 let dir = dir.or_else(|| dev.then(|| svc.data_dir()));

@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Show when a local engine has stopped after restart and open model setup from an empty Chat picker.
+- Clear old Antseed replies when changing offers or verification settings. Keep chat import progress tied to the actual import.
+- Report Fireworks connectivity separately from key acceptance. Keep Swarm and cover traffic status in sync with connection settings.
+- Let people retry a failed Gnosis VPN status check without repeatedly contacting the helper.
 - Keep Skycloak redirects with their task and show when a pause takes effect in Chat and pop-outs.
 - Retain the transaction hash when verifying a Boundless receipt after restart.
 - Keep phone handoffs active through Refresh and Guardian actions. Refresh Tacit bookmarks with the local journal.

@@ -86,7 +86,7 @@ impl PrivateFundsUiState {
             } else {
                 self.runtime.status_loaded = false;
                 self.runtime.status_gen = None;
-                self.gnosis_vpn.snapshot_loaded = false;
+                self.gnosis_vpn.snapshot_requested = false;
                 #[cfg(feature = "pack-private-crypto")]
                 {
                     if sess.security_profile != SecurityProfile::PrivateCloud {

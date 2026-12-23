@@ -1081,30 +1081,26 @@ impl WorkspaceWindow {
         );
 
         let cover = &door.cover_traffic;
+        let offline = policy.offline || door.offline_session_enforced;
         let cover_locked = readonly
-            || door.paranoid.enabled
-            || policy.offline
+            || cover.required_by_policy
+            || offline
             || sess.security_profile != SP::PrivateCloud;
-        let cover_note = if !cover_locked {
-            cover.detail.clone()
-        } else if door.paranoid.enabled {
-            "Locked on while Paranoid Mode is on.".into()
-        } else if policy.offline {
+        let cover_on = !offline
+            && sess.security_profile != SP::LocalOnly
+            && (cover.required_by_policy || cover.configured_enabled);
+        let cover_note = if offline {
             "Paused while Offline Session is active.".into()
+        } else if cover.required_by_policy && cover.effective_enabled {
+            let why = if door.paranoid.enabled {
+                "Paranoid Mode"
+            } else {
+                "Anon only"
+            };
+            format!("Required by {why}. {}", cover.detail)
         } else {
-            match sess.security_profile {
-                SP::LocalOnly => "Off while Local only is active.",
-                SP::AnonCloud => "Required with Anon only (Tor).",
-                SP::PrivateCloud => {
-                    "Periodically fetches allow-listed public web pages over isolated Tor circuits."
-                }
-            }
-            .into()
+            cover.detail.clone()
         };
-        let cover_on = !policy.offline
-            && (door.paranoid.enabled
-                || sess.security_profile == SP::AnonCloud
-                || (cover.configured_enabled && sess.security_profile == SP::PrivateCloud));
         let cover_sw = p
             .sw_act(
                 "settings-cover-traffic",

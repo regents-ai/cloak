@@ -2997,6 +2997,10 @@ impl WorkWorkbenchView {
         cx: &mut Cx,
     ) {
         let prev = (self.active_tab == WorkTabId::Antseed).then(|| self.current_nav_destination());
+        if self.antseed_nav().selected_offer.as_ref() != Some(&offer) {
+            self.local.antseed_cockpit.try_ask_outcome = None;
+            self.local.antseed_confirming_repair = None;
+        }
         let n = self.antseed_nav_mut();
         n.selected_offer = Some(offer);
         n.active_sub_tab = AntseedSubTab::Use;

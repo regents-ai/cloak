@@ -1414,6 +1414,7 @@ impl WorkspaceWindow {
                     cx,
                 )
             });
+            let tor_ready = sw.tor_proxy_ready && sess.tor_available && browse_ok;
             let page = UiSurface::scroll_pane("local-swarm-page")
                 .child(
                     PageHeader::new("Swarm · OpenFace, PirateFace & NostrFace")
@@ -1444,7 +1445,7 @@ impl WorkspaceWindow {
                         ),
                         (
                             "Tor Control Plane",
-                            Format::pick(sw.tor_proxy_ready, "Tor Ready", "Tor Offline").into(),
+                            Format::pick(tor_ready, "Tor Ready", "Tor Offline").into(),
                             tor_sub,
                         ),
                     ],
@@ -1455,6 +1456,7 @@ impl WorkspaceWindow {
                         u,
                         sw,
                         (online_ok, p2p_ok, browse_ok, anon_tor),
+                        tor_ready,
                         downloads,
                         cx,
                     ))
@@ -1546,6 +1548,7 @@ impl WorkspaceWindow {
         u: &LocalUiState,
         sw: &SwarmUiState,
         (online_ok, posture_p2p_allowed, browse_ok, anon_tor): (bool, bool, bool, bool),
+        tor_ready: bool,
         downloads: SwarmDownloads,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -1560,7 +1563,7 @@ impl WorkspaceWindow {
         let (policy_hydrated, starting_seed) = (sw.policy_hydrated, sw.starting_seed.is_some());
         let via_tor_eff = anon_tor || u.swarm_via_tor || mirror == SwarmMirrorChoice::TorOnion;
         let transport_sub = swarm_transport_description(online_ok, posture_p2p_allowed);
-        let mirror_sub = swarm_mirror_description(via_tor_eff, sw.tor_proxy_ready);
+        let mirror_sub = swarm_mirror_description(via_tor_eff, tor_ready);
         let mirror_controls = UiSurface::row_wrap()
             .gap_2()
             .child(choice_strip(

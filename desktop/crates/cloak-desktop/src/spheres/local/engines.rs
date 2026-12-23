@@ -1610,7 +1610,13 @@ impl WorkspaceWindow {
                 let on = cfg.routing_enabled;
                 let target = approved.clone();
                 let kind = cfg.approved_server_kind.clone();
+                let stopped = cloak_desktop_service::ManagedLoopbackEndpoint::route_stopped(
+                    kind.as_deref(),
+                    &approved,
+                    self.service.managed_mlx_endpoint().as_ref(),
+                );
                 let state = match (on, sess.offline_session_enforced) {
+                    _ if stopped => "Stopped",
                     (false, _) => "Paused",
                     (true, true) => "Paused during Offline Session",
                     (true, false) => "Enabled",
@@ -1619,42 +1625,49 @@ impl WorkspaceWindow {
                     .approved_server_kind
                     .as_deref()
                     .unwrap_or(GENERIC_SERVER);
+                let toggle = (!stopped).then(|| {
+                    Self::config_button(
+                        "local-engines-routing-toggle",
+                        Format::pick(
+                            on,
+                            "Pause",
+                            if sess.offline_session_enforced {
+                                "Use When Online"
+                            } else {
+                                "Use in Chat"
+                            },
+                        ),
+                        choice_kind(!on),
+                        disabled,
+                        move |c| {
+                            if c.approved_server_url.as_deref() != Some(&target)
+                                || c.approved_server_kind != kind
+                            {
+                                return Ok("Server changed. Review the current choice.".into());
+                            }
+                            c.routing_enabled = !on;
+                            Ok(Format::pick(
+                                on,
+                                "Server preference paused.",
+                                "Server preference saved.",
+                            )
+                            .into())
+                        },
+                        cx,
+                    )
+                });
                 f.sub(
                     format!("{kind_lbl} · {state}"),
-                    format!(
-                        "{approved} · For external chat or when no built-in model is selected."
-                    ),
-                    Btn::pair(
-                        Self::config_button(
-                            "local-engines-routing-toggle",
-                            Format::pick(
-                                on,
-                                "Pause",
-                                if sess.offline_session_enforced {
-                                    "Use When Online"
-                                } else {
-                                    "Use in Chat"
-                                },
-                            ),
-                            choice_kind(!on),
-                            disabled,
-                            move |c| {
-                                if c.approved_server_url.as_deref() != Some(&target)
-                                    || c.approved_server_kind != kind
-                                {
-                                    return Ok("Server changed. Review the current choice.".into());
-                                }
-                                c.routing_enabled = !on;
-                                Ok(Format::pick(
-                                    on,
-                                    "Server preference paused.",
-                                    "Server preference saved.",
-                                )
-                                .into())
-                            },
-                            cx,
-                        ),
-                        Self::config_button(
+                    if stopped {
+                        "Start the engine below, then choose Use in Local Chat.".into()
+                    } else {
+                        format!(
+                            "{approved} · For external chat or when no built-in model is selected."
+                        )
+                    },
+                    UiSurface::row_wrap()
+                        .children(toggle)
+                        .child(Self::config_button(
                             "local-engines-clear-approved",
                             "Forget",
                             Btn::Ghost,
@@ -1668,8 +1681,7 @@ impl WorkspaceWindow {
                                 .into())
                             },
                             cx,
-                        ),
-                    ),
+                        )),
                     cx,
                 )
             })

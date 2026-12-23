@@ -36,7 +36,7 @@ use super::state::{
 #[derive(Clone, Default)]
 pub(super) struct GnosisVpnPanelState {
     pub snapshot: Option<(GnosisVpnWorkspaceSnapshot, bool)>,
-    pub snapshot_loaded: bool,
+    pub snapshot_requested: bool,
     pub selected_dest: String,
     pub pin_role: Option<Role>,
     pub pin_hash_draft: String,
@@ -76,7 +76,7 @@ impl GnosisVpnPanelState {
             self.pin_input = input;
             self.pending_sync_pin = true;
         } else {
-            self.snapshot_loaded = false;
+            self.snapshot_requested = false;
         }
     }
 
@@ -203,6 +203,7 @@ impl WorkspaceWindow {
             let seq = s.next_async_seq();
             let v = &mut s.gnosis_vpn;
             *slot(v) = Some(seq);
+            v.snapshot_requested |= is_refresh;
             v.last_error = None;
             if user_initiated && is_refresh {
                 v.last_notice = Some("Checking Gnosis VPN installation and daemon status…".into());
@@ -240,7 +241,7 @@ impl WorkspaceWindow {
                         }
                         Ok((Some((snap, managed)), _)) => {
                             v.last_checked = Some(checked.clone());
-                            v.snapshot_loaded = true;
+                            v.snapshot_requested = true;
                             if is_pin {
                                 v.pin_hash_draft.clear();
                                 v.pending_sync_pin = true;
@@ -300,11 +301,11 @@ impl WorkspaceWindow {
         let locked = sess.private_locked();
         let busy = v.action_seq.is_some() || locked || preview;
         let refreshing = v.status_seq.is_some();
-        if !locked && !preview && !v.snapshot_loaded && !refreshing {
+        if !locked && !preview && !v.snapshot_requested && !refreshing {
             defer_pf(cx, |this, cx| {
                 let need = with_window_state(cx, &this.window_id, |s| {
                     s.active_rail == PrivateFundsRailId::GnosisVpn
-                        && !s.gnosis_vpn.snapshot_loaded
+                        && !s.gnosis_vpn.snapshot_requested
                         && s.gnosis_vpn.status_seq.is_none()
                 });
                 if need {
