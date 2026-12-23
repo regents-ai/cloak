@@ -1429,6 +1429,8 @@ impl WorkspaceWindow {
             cx,
         ))
         .children(archive_btns);
+        let first_use =
+            grants.is_empty() && hits.is_empty() && raw_q.trim().is_empty() && scanning == 0;
         let empty_act = Btn::v_primary(
             "library-empty-open-projects",
             "Manage Approved Folders",
@@ -1437,6 +1439,21 @@ impl WorkspaceWindow {
             cx,
         )
         .into_any_element();
+        let (hint, empty_act) = if first_use {
+            let actions = UiSurface::col()
+                .gap_3()
+                .child(empty_act)
+                .child(cloak_ui_kit::StepGuide::FILES.inline("library-steps", 0x548cfc));
+            (
+                "Start in Memory & Projects. Cloak indexes files on this device.",
+                actions.into_any_element(),
+            )
+        } else {
+            (
+                "Grant a project folder in Memory & Projects or clear your search filter.",
+                empty_act,
+            )
+        };
         let metrics = [
             (
                 "Approved Folders",
@@ -1460,10 +1477,7 @@ impl WorkspaceWindow {
         library_page_shell("local-library-page", self.window_id.clone())
             .child(
                 PageHeader::new("Files & Search")
-                    .subtitle(
-                        "Local SQLite FTS5 RAG across approved folders with exact line citations, \
-                         pre-send freshness verification, and automatic secret-file exclusion.",
-                    )
+                    .subtitle("Cloak skips secret files and rechecks citations before sending.")
                     .right(actions)
                     .render(cx),
             )
@@ -1490,12 +1504,7 @@ impl WorkspaceWindow {
             })
             .child(render_virtual_or_empty(
                 hits,
-                (
-                    "library-rag-empty",
-                    empty_title,
-                    "Grant a project folder in Memory & Projects or clear your search filter.",
-                    Some(empty_act),
-                ),
+                ("library-rag-empty", empty_title, hint, Some(empty_act)),
                 "library-rag-virtual",
                 (76.0, 380.0),
                 &scroll,

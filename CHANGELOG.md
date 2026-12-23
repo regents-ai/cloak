@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Follow four illustrated steps to search a folder, run a recipe or set up LoRA training. Selected ⓘ examples also cover local chat, a NEAR AI prompt, signing review, an IMD watchlist and phone pairing. The steps stay visible with reduced motion.
 - Open ⓘ on a Local, Cloud, Private, Work or Regents card for a short introduction and an example in either theme. The same guide is available on the integration page, including Lutheos, Morph and Signer & DeFi.
 - Manage Pearl in Cloud. Connection settings, models, the playground, spending limits, receipts and coding apps now share one page. Saved Work links open Cloud → Pearl.
 - Keep folder access and file reviews with the chat you chose, even when another window is open.
