@@ -245,7 +245,7 @@ struct McpBridgeArgs {
     #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16,
     /// Explicit bearer token (overrides wired app key; prefer --api-key-env or --app to avoid process-list exposure).
     #[arg(long)] api_key: Option<String>,
-    /// Environment variable containing the Cloak API key or remote lease token (defaults to CLOAK_API_KEY).
+    /// Read the key from this variable. Without an explicit key source or --app, use CLOAK_API_KEY.
     #[arg(long)] api_key_env: Option<String>,
     /// Optional Taskmarket task ID forwarded as X-Cloak-Task-Id for per-task Margin Guard & spend attribution.
     #[arg(long)] task: Option<String>,
@@ -1430,39 +1430,23 @@ fn run_mcp_bridge(args: McpBridgeArgs) -> CliRes {
     let is_loopback =
         check_mcp_bridge_target_policy(&url, args.allow_remote_url, args.config.as_deref())
             .map_err(CliErr::fail)?;
-    let token = args
-        .api_key
-        .or_else(|| {
-            args.api_key_env
-                .as_deref()
-                .and_then(|k| std::env::var(k).ok())
-        })
-        .or_else(|| std::env::var("CLOAK_API_KEY").ok())
-        .or_else(|| {
-            is_loopback
-                .then(|| {
-                    args.app
-                        .as_deref()
-                        .and_then(|id| AgentAutoWirer::wired_api_key(id, &home))
-                })
-                .flatten()
-        })
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            if is_loopback {
-                CliErr::fail(concat!(
-                    "cloak mcp-bridge: no Cloak API key found. ",
-                    "Wire the agent with `cloak agents wire <tool>` or set CLOAK_API_KEY."
-                ))
-            } else {
-                CliErr::fail(concat!(
-                    "cloak mcp-bridge: remote MCP URLs require an explicit remote lease token ",
-                    "via --api-key-env, CLOAK_API_KEY, or --api-key ",
-                    "(local app keys are never forwarded off-device)."
-                ))
-            }
-        })?;
+    // A named source selects its own permissions. Never borrow an unrelated shell key.
+    let token = match (args.api_key, args.api_key_env, args.app) {
+        (Some(key), _, _) => Some(key),
+        (_, Some(name), _) => std::env::var(name).ok(),
+        (_, _, Some(id)) if is_loopback => AgentAutoWirer::wired_api_key(&id, &home),
+        (_, _, Some(_)) => None,
+        _ => std::env::var("CLOAK_API_KEY").ok(),
+    }
+    .map(|s| s.trim().to_owned())
+    .filter(|s| !s.is_empty())
+    .ok_or_else(|| {
+        if is_loopback {
+            CliErr::fail("cloak mcp-bridge: no key for this connection. Reconnect the app or choose a key with --api-key-env.")
+        } else {
+            CliErr::fail("cloak mcp-bridge: choose a remote lease token with --api-key-env. Local app keys stay on this device.")
+        }
+    })?;
     let task_id = args.task.or_else(|| std::env::var("CLOAK_TASK_ID").ok());
     let grant_id = args.grant.or_else(|| std::env::var("CLOAK_GRANT_ID").ok());
     let rt = new_current_thread_rt("cloak mcp-bridge: runtime")?;
