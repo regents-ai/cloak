@@ -58,7 +58,6 @@ pub use wiring::{
     scan_installed_tools_blocking,
 };
 
-const MAX_DOOR_POLICY_BYTES: u64 = 64 * 1024;
 const REMOTE_MCP_FILES: [&str; 2] = ["remote_mcp_leases.json", "hermes_remote_mcp_leases.json"];
 const AGENT_ENV_EXTS: &[&str] = &["env", "fish", "ps1", "cmd"];
 
@@ -445,7 +444,7 @@ pub fn unscanned_tools() -> Vec<CodingToolUiRow> {
 
 pub type DiskRefreshBatch = (
     Option<ToolScanSnapshot>,
-    Option<Result<Option<DoorGatewayPolicy>, String>>,
+    Option<(DoorGatewayPolicy, Option<String>)>,
     Option<Result<NeuralPiiDiskSnapshot, String>>,
     Option<(Vec<RemoteMcpLeaseSummary>, Option<String>)>,
     Option<(Vec<PermissionGrant>, Option<String>)>,
@@ -756,17 +755,16 @@ impl AppsUiState {
             }
             None => None,
         };
-        match policy.filter(|_| self.slot(Slot::Firewall).is_ready(seqs[2])) {
-            Some(Ok(p)) => {
-                self.firewall_policy_error = n_err;
-                self.apply_firewall_policy(Some(p.unwrap_or_default()), None);
-            }
-            Some(Err(e)) => {
-                self.firewall_policy_error =
-                    Some(n_err.map_or(e.clone(), |ne| format!("{e} | {ne}")))
-            }
-            None if n_err.is_some() => self.firewall_policy_error = n_err,
-            None => {}
+        if let Some((active, error)) =
+            policy.filter(|_| self.slot(Slot::Firewall).is_ready(seqs[2]))
+        {
+            self.apply_firewall_policy(Some(active), None);
+            self.firewall_policy_error = match (error, n_err) {
+                (Some(p), Some(n)) => Some(format!("{p} | {n}")),
+                (p, n) => p.or(n),
+            };
+        } else if n_err.is_some() {
+            self.firewall_policy_error = n_err;
         }
         if let Some((rows, err)) = leases
             && self.slot(Slot::Lease).is_ready(seqs[1])
@@ -1068,14 +1066,6 @@ impl AppsSphereGlobal {
 
 pub fn neural_pii_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("models").join("newmean-pii")
-}
-
-pub fn load_firewall_policy_readonly(data_dir: &Path) -> Result<Option<DoorGatewayPolicy>, String> {
-    read_bounded_json(
-        &data_dir.join(DOOR_GATEWAY_POLICY_FILE),
-        MAX_DOOR_POLICY_BYTES,
-    )
-    .map_err(|e| format!("Could not read {DOOR_GATEWAY_POLICY_FILE} safely (no changes made): {e}"))
 }
 
 pub fn reject_neural_pii_symlinks(dir: &Path, mgr: &NeuralPiiManager) -> Result<(), String> {

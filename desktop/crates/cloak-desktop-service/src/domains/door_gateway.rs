@@ -417,13 +417,32 @@ fn load_gateway_json<T: serde::de::DeserializeOwned>(
     (None, Some(format!("{problem}; {recovery}.")))
 }
 
-fn load_policy_readonly(data_dir: &Path) -> (DoorGatewayPolicy, Option<String>) {
+fn policy_from_config(cfg: &CloakConfig) -> DoorGatewayPolicy {
+    let fw = &cfg.firewall_snapshot;
+    DoorGatewayPolicy {
+        block_secrets: fw.block_secrets,
+        mask_entities: fw.mask_entities,
+        neural_pii_enabled: cfg.neural_pii,
+        cover_traffic: fw.cover,
+        rewrite_enabled: fw.rewrite_mode != FirewallRewriteMode::Off,
+        ..DoorGatewayPolicy::default()
+    }
+}
+
+fn load_policy_readonly(
+    data_dir: &Path,
+    fallback: &CloakConfig,
+) -> (DoorGatewayPolicy, Option<String>) {
     let (policy, error) = load_gateway_json::<DoorGatewayPolicy>(
         &policy_path(data_dir),
         DOOR_GATEWAY_POLICY_FILE,
         "using safe defaults without overwriting",
     );
-    let mut policy = policy.unwrap_or_default();
+    let mut policy = match (policy, &error) {
+        (Some(saved), _) => saved,
+        (None, None) => policy_from_config(fallback),
+        (None, Some(_)) => DoorGatewayPolicy::default(),
+    };
     if policy.version == 0 {
         policy.version = DOOR_GATEWAY_POLICY_VERSION;
     }
@@ -536,6 +555,7 @@ fn persist_paranoid_off(data_dir: &Path) -> Result<(), String> {
 /// (`0600` on Unix, owner-only DACL on Windows). Preserves any unknown keys owned by sibling lanes.
 fn persist_policy_fields(
     data_dir: &Path,
+    base: &DoorGatewayPolicy,
     patch: PolicyFieldPatch,
 ) -> Result<DoorGatewayPolicy, String> {
     let path = policy_path(data_dir);
@@ -545,7 +565,7 @@ fn persist_policy_fields(
             POLICY_MAX_BYTES,
             DOOR_GATEWAY_POLICY_FILE,
         ) {
-            Ok(None) => serde_json::to_value(DoorGatewayPolicy::default())
+            Ok(None) => serde_json::to_value(base)
                 .ok()
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default(),
@@ -999,12 +1019,12 @@ impl DoorGatewayRuntime {
         let has_external_readonly_host = readonly_host_dir
             .as_deref()
             .is_some_and(|ro| ro != data_dir);
-        let (mut policy, mut policy_error) = load_policy_readonly(&data_dir);
+        let mut cfg = load_readonly_cloak_config(&data_dir, readonly_host_dir.as_deref());
+        let (mut policy, mut policy_error) = load_policy_readonly(&data_dir, &cfg);
         let (persisted_paranoid, paranoid_err) = load_paranoid_state(&data_dir);
         if let Some(err) = paranoid_err {
             append_opt_err(&mut policy_error, err);
         }
-        let mut cfg = load_readonly_cloak_config(&data_dir, readonly_host_dir.as_deref());
         let configured_port = cfg.door_port.clamp(MIN_DOOR_PORT, MAX_DOOR_PORT);
         let configured_local_url = cfg.local_server_url.clone();
         cfg.door_port = configured_port;
@@ -1657,7 +1677,8 @@ impl DoorGatewayRuntime {
 
     // The caller holds policy_io_lock through error reporting.
     fn save_policy_patch(&self, patch: PolicyFieldPatch) -> Result<(), String> {
-        let mut saved = persist_policy_fields(&self.data_dir, patch)?;
+        let base = lock_unpoison(&self.state).policy.clone();
+        let mut saved = persist_policy_fields(&self.data_dir, &base, patch)?;
         let _ = sanitize_policy_cloud_backups(&mut saved);
         let mut st = lock_unpoison(&self.state);
         st.policy = saved;
