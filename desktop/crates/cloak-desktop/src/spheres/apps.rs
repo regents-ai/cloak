@@ -163,7 +163,7 @@ impl WorkspaceWindow {
             return None;
         }
         let profile = self.apps_ui_mut(cx).hermes_profile().to_owned();
-        let port = effective_door_port(self.host_readonly.read(cx).host.door_port);
+        let port = self.service.readonly_host_snapshot().door_port;
         Some((stamp, profile, port))
     }
 

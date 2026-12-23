@@ -62,6 +62,12 @@ impl DesktopService {
         snap.effective_profile = live.effective_profile;
         snap.offline_session_enforced = live.offline;
         snap.door_paused = live.apps_paused;
+        // Read the listener after releasing the service lock. A profile's saved port can be stale.
+        let gateway = g.door_gateway.get();
+        drop(g);
+        if let Some(gateway) = gateway {
+            snap.door_port = gateway.client_port();
+        }
         snap.update_channel = evaluate_update_channel(
             live.effective_profile,
             live.offline,

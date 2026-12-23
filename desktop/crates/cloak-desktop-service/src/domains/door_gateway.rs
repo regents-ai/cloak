@@ -978,6 +978,11 @@ struct DoorGatewayInit {
 }
 
 impl DoorGatewayRuntime {
+    pub(super) fn client_port(&self) -> u16 {
+        let state = lock_unpoison(&self.state);
+        state.bound_port.unwrap_or(state.configured_port)
+    }
+
     pub(crate) fn is_readonly_or_closed(&self) -> bool {
         self.fixture_mode || self.has_external_readonly_host || self.closed.load(Ordering::Acquire)
     }
