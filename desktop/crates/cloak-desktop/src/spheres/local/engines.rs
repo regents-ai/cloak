@@ -657,11 +657,7 @@ impl WorkspaceWindow {
         if matches {
             self.mutate_engines_config_async(
                 move |cfg| {
-                    if cfg.approved_server_url.as_deref() == Some(url.as_str()) {
-                        cfg.approved_server_url = None;
-                        cfg.approved_server_kind = None;
-                        cfg.routing_enabled = false;
-                    }
+                    cfg.forget_approval(&url);
                     Ok(msg.into())
                 },
                 cx,
@@ -709,7 +705,10 @@ impl WorkspaceWindow {
         self.bump_and_spawn_local_bg(
             true,
             |s| &mut s.engines.config_gen,
-            |s| s.engines.config_error = None,
+            |s| {
+                s.engines.config_error = None;
+                s.engines.config_notice = None;
+            },
             |dir| load_engines_config_readonly(&dir),
             |s, res, _| {
                 s.engines.config_loaded = true;
@@ -856,7 +855,7 @@ impl WorkspaceWindow {
             cancel,
             run,
             move |dir, cancel| {
-                let eps = if cfg_loaded {
+                let eps = if cfg_loaded && !manual {
                     eps
                 } else {
                     load_engines_config_readonly(dir)
@@ -1430,11 +1429,9 @@ impl WorkspaceWindow {
                 let canon =
                     canonicalize_loopback_to_numeric(&url).ok_or("Refused non-loopback URL.")?;
                 c.routing_enabled = false;
-                c.approved_server_url = Some(canon.clone());
+                c.approved_server_url = Some(canon);
                 c.approved_server_kind = Some(kind.clone());
-                Ok(format!(
-                    "Approved {kind} ({canon}). Enable routing above when ready."
-                ))
+                Ok(format!("{kind} approved. Routing is paused."))
             },
             cx,
         );
@@ -1555,6 +1552,7 @@ impl WorkspaceWindow {
                                 t.mutate_engines_config_inner(
                                     move |c| {
                                         c.custom_endpoints.retain(|u| u != &target);
+                                        c.forget_approval(&target);
                                         Ok(format!("Removed {target}."))
                                     },
                                     true,
@@ -1571,13 +1569,13 @@ impl WorkspaceWindow {
                 (
                     "local-engines-cfg-err",
                     NoticeTone::ErrorRed,
-                    "Engine Config Issue",
+                    "Local server settings",
                     cfg_err,
                 ),
                 (
                     "local-engines-cfg-notice",
                     NoticeTone::Neutral,
-                    "Engine Config",
+                    "Local server",
                     cfg_notice,
                 ),
             ],
@@ -1595,7 +1593,10 @@ impl WorkspaceWindow {
                     Btn::Primary,
                     scanning || disabled,
                 ),
-                |t, cx| t.trigger_loopback_server_scan(true, cx),
+                |t, cx| {
+                    t.load_engines_config_async(cx);
+                    t.trigger_loopback_server_scan(true, cx);
+                },
                 cx,
             )
             .rows(notices)
@@ -1607,35 +1608,47 @@ impl WorkspaceWindow {
             })
             .when_some(cfg.approved_server_url.clone(), |f, approved| {
                 let on = cfg.routing_enabled;
+                let target = approved.clone();
+                let kind = cfg.approved_server_kind.clone();
+                let state = match (on, sess.offline_session_enforced) {
+                    (false, _) => "Paused",
+                    (true, true) => "Paused during Offline Session",
+                    (true, false) => "Enabled",
+                };
                 let kind_lbl = cfg
                     .approved_server_kind
                     .as_deref()
                     .unwrap_or(GENERIC_SERVER);
                 f.sub(
-                    format!("Approved External Endpoint · {kind_lbl}"),
+                    format!("{kind_lbl} · {state}"),
                     format!(
-                        "{approved} · Saved in local-engines.json (routing {} — when enabled with \
-                         Offline Session off, External Local chat and unselected Local chat use \
-                         this numeric loopback endpoint without overriding a selected built-in \
-                         model).",
-                        Format::pick(on, "enabled", "paused")
+                        "{approved} · For external chat or when no built-in model is selected."
                     ),
                     Btn::pair(
                         Self::config_button(
                             "local-engines-routing-toggle",
-                            Format::pick(on, "Pause Routing Pref", "Enable Routing Pref"),
-                            choice_kind(on),
+                            Format::pick(
+                                on,
+                                "Pause",
+                                if sess.offline_session_enforced {
+                                    "Use When Online"
+                                } else {
+                                    "Use in Chat"
+                                },
+                            ),
+                            choice_kind(!on),
                             disabled,
                             move |c| {
+                                if c.approved_server_url.as_deref() != Some(&target)
+                                    || c.approved_server_kind != kind
+                                {
+                                    return Ok("Server changed. Review the current choice.".into());
+                                }
                                 c.routing_enabled = !on;
                                 Ok(Format::pick(
-                                    c.routing_enabled,
-                                    "Enabled external loopback routing in local-engines.json. \
-                                     External Local chat and unselected Local chat now use this \
-                                     approved numeric loopback endpoint whenever Offline Session \
-                                     is off.",
-                                    "Paused external loopback routing in local-engines.json. \
-                                     Local chat dispatch uses built-in or configured endpoints.",
+                                    on,
+                                    "Server preference paused.",
+                                    "Server preference saved.",
                                 )
                                 .into())
                             },
@@ -1643,14 +1656,16 @@ impl WorkspaceWindow {
                         ),
                         Self::config_button(
                             "local-engines-clear-approved",
-                            "Clear",
+                            "Forget",
                             Btn::Ghost,
                             disabled,
-                            |c| {
-                                c.approved_server_url = None;
-                                c.approved_server_kind = None;
-                                c.routing_enabled = false;
-                                Ok("Cleared approved external loopback endpoint.".into())
+                            move |c| {
+                                Ok(Format::pick(
+                                    c.forget_approval(&approved),
+                                    "Server approval removed.",
+                                    "Server changed. Review the current choice.",
+                                )
+                                .into())
                             },
                             cx,
                         ),

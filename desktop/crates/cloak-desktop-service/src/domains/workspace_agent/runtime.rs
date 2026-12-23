@@ -17,6 +17,7 @@ use crate::domains::door_gateway::{
     load_readonly_cloak_config as load_readonly_config, resolve_tor_socket_addr,
 };
 use crate::domains::external_mcp::{ExternalMcpAgentTool, LocalAskMcp};
+use crate::domains::local_runtime::engines::{MAX_CUSTOM_ENDPOINTS, read_engines_config};
 use cloak_agent_client::{
     AgentService, AgentServiceConfig, AgentSessionSnapshot, DoorHttpTransport, HostModelTransport,
     SessionPhase, StagedProposal, locate_agent_worker_binary,
@@ -49,8 +50,7 @@ use cloak_core::provider_registry::{
 use cloak_core::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
 use cloak_core::state::CloakConfig;
 use cloak_core::storage::{
-    SecretStore, read_bounded_regular_file_if_present, reject_symlink_path, with_file_lock,
-    write_owner_only_atomically,
+    SecretStore, read_bounded_regular_file_if_present, with_file_lock, write_owner_only_atomically,
 };
 use cloak_core::task_grant::GrantCaller;
 use cloak_core::vault::WalletKind;
@@ -754,19 +754,6 @@ fn external_loopback_target(
     })
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApprovedLocalEnginePref {
-    #[serde(default)]
-    custom_endpoints: Vec<String>,
-    #[serde(default)]
-    approved_server_url: Option<String>,
-    #[serde(default)]
-    approved_server_kind: Option<String>,
-    #[serde(default)]
-    routing_enabled: bool,
-}
-
 pub(super) fn debug_local_server_url() -> Option<String> {
     #[cfg(any(debug_assertions, test))]
     {
@@ -817,18 +804,8 @@ pub(super) fn normalize_strict_loopback_origin(raw: &str) -> Option<String> {
         .map(|_| canon)
 }
 
-fn load_local_engines_pref(data_dir: &Path) -> Option<ApprovedLocalEnginePref> {
-    let path = data_dir.join("local-engines.json");
-    if reject_symlink_path(&path).is_err() {
-        return None;
-    }
-    let bytes =
-        read_bounded_regular_file_if_present(&path, 64 * 1024, "local-engines.json").ok()??;
-    serde_json::from_slice(&bytes).ok()
-}
-
 pub(super) fn load_approved_local_engine(data_dir: &Path) -> Option<(String, Option<String>)> {
-    let pref = load_local_engines_pref(data_dir)?;
+    let pref = read_engines_config(data_dir).ok()?;
     if !pref.routing_enabled {
         return None;
     }
@@ -837,7 +814,7 @@ pub(super) fn load_approved_local_engine(data_dir: &Path) -> Option<(String, Opt
 }
 
 fn load_custom_local_engine_urls(data_dir: &Path) -> Vec<String> {
-    let Some(pref) = load_local_engines_pref(data_dir) else {
+    let Ok(pref) = read_engines_config(data_dir) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -845,7 +822,7 @@ fn load_custom_local_engine_urls(data_dir: &Path) -> Vec<String> {
         .approved_server_url
         .iter()
         .filter(|_| pref.routing_enabled);
-    for raw in approved.chain(pref.custom_endpoints.iter().take(8)) {
+    for raw in approved.chain(pref.custom_endpoints.iter().take(MAX_CUSTOM_ENDPOINTS)) {
         if let Some(url) = normalize_strict_loopback_origin(raw)
             && !out.contains(&url)
         {

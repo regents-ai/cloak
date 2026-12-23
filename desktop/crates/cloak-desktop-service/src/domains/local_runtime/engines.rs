@@ -111,6 +111,18 @@ pub struct LocalEnginesConfig {
     pub routing_enabled: bool,
 }
 
+impl LocalEnginesConfig {
+    pub fn forget_approval(&mut self, url: &str) -> bool {
+        if self.approved_server_url.as_deref() != Some(url) {
+            return false;
+        }
+        self.approved_server_url = None;
+        self.approved_server_kind = None;
+        self.routing_enabled = false;
+        true
+    }
+}
+
 fn enrich_provider_evidence(
     kind: &str,
     probe: &LoopbackProbe<'_>,
@@ -388,13 +400,16 @@ fn sanitize_engines_config(mut cfg: LocalEnginesConfig) -> LocalEnginesConfig {
     cfg
 }
 
-pub fn load_engines_config_readonly(data_dir: &Path) -> Result<LocalEnginesConfig, String> {
+pub(crate) fn read_engines_config(data_dir: &Path) -> Result<LocalEnginesConfig, String> {
     read_checked_json(
         &data_dir.join(ENGINES_CONFIG_FILE),
         ENGINES_CONFIG_FILE,
         MAX_CONFIG_BYTES,
     )
-    .map(sanitize_engines_config)
+}
+
+pub fn load_engines_config_readonly(data_dir: &Path) -> Result<LocalEnginesConfig, String> {
+    read_engines_config(data_dir).map(sanitize_engines_config)
 }
 
 pub fn mutate_engines_config_locked(
