@@ -1073,7 +1073,7 @@ impl CloudUiState {
         self.pearl_residency_verified_host = None;
         self.venice_live = None;
     }
-    fn checking_keys(&self) -> bool {
+    pub(super) fn checking_keys(&self) -> bool {
         self.vault_scan.busy || self.provider_key.busy || !self.vault_snapshot.loaded
     }
 }
@@ -2401,12 +2401,14 @@ impl WorkspaceWindow {
                 ("Morph open & uncensored catalog", "Check catalog")
             }
             CloudProviderKey::Morph => ("Morph key & live models", "Check key & models"),
+            CloudProviderKey::Boundless => ("Boundless API", "Check models"),
             _ => ("Live Endpoint Health & Balance", "Check Health & Balance"),
         };
         let probe_sub = match state {
             Readiness::Blocked(r, Some(a)) => format!("{r} · {a}"),
             Readiness::Blocked(r, None) => r.to_owned(),
             Readiness::Ready if probe_busy => "Checking…".into(),
+            Readiness::Ready if key == CloudProviderKey::Boundless => "Request the model list without sending a chat.".into(),
             Readiness::Ready
                 if key == CloudProviderKey::Blackthorn
                     && ui.blackthorn_connection_mode == BlackthornConnectionMode::DirectCvm =>
@@ -2624,7 +2626,9 @@ impl WorkspaceWindow {
         };
         let content = content
             .child(self.render_provider_modes_group(schema, taxonomy, dark, cx))
-            .child(self.render_provider_vault_and_health_group(panel, cx))
+            .when(schema.key != CloudProviderKey::Boundless || ui.boundless_method == BoundlessMethod::ApiKey, |el| {
+                el.child(self.render_provider_vault_and_health_group(panel, cx))
+            })
             .when(!self.session.read(cx).locked, |el| el.child(self.render_provider_specific_panel(panel, cx)))
             .when_some(def_opt, |el, def| {
                 let (pm, cap) = (&def.privacy_matrix, &def.capabilities);
@@ -3443,7 +3447,7 @@ impl WorkspaceWindow {
                 cx,
             ),
             Row::view_switch(
-                "Route token rails (Venice / Surplus / Boundless) over Tor",
+                "Use Tor for shared Cloud routes",
                 panel.tor_route_sub(ui.token_tor),
                 (
                     "venice-token-tor-switch",

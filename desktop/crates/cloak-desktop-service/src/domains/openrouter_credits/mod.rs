@@ -255,26 +255,34 @@ impl DesktopService {
 
     /// Creates Cloak's shared Tempo wallet (`WalletKind::Tempo`) if not yet present,
     /// returning its EIP-55 address.
-    pub fn openrouter_ensure_tempo_wallet_async(
+    pub fn ensure_tempo_wallet_async(
         &self,
+        generation: u64,
     ) -> smol::channel::Receiver<Result<String, String>> {
         let (tx, rx) = smol::channel::bounded(1);
         let svc = OffRuntimeServiceHandle::new(self.clone());
         self.runtime_bridge().handle().spawn_blocking(move || {
-            let res = svc.get().openrouter_ensure_tempo_wallet_blocking();
+            let res = svc.get().ensure_tempo_wallet_blocking(generation);
             let _ = tx.send_blocking(res);
         });
         rx
     }
 
-    fn openrouter_ensure_tempo_wallet_blocking(&self) -> Result<String, String> {
+    fn ensure_tempo_wallet_blocking(&self, generation: u64) -> Result<String, String> {
+        let data_dir = self.data_dir();
         {
             let g = self.lock_inner();
-            if g.meta.locked || g.fixture_mode {
-                return Err("Unlock Cloak before creating a Tempo wallet.".into());
+            if g.meta.locked || g.meta.service_generation != generation {
+                return Err("Unlock Cloak and try again.".into());
+            }
+            if g.fixture_mode
+                || g.readonly_host_dir
+                    .as_ref()
+                    .is_some_and(|host| *host != data_dir)
+            {
+                return Err("Creating a wallet requires a writable profile.".into());
             }
         }
-        let data_dir = self.data_dir();
         let cred_path = data_dir.join("credentials.enc");
         let addr = with_file_lock(&cred_path, || {
             let mut store = EncryptedCredentialStore::open(&cred_path, SecretStore::new(&data_dir))

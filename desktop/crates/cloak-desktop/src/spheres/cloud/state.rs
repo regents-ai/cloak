@@ -606,6 +606,7 @@ impl CloudUiState {
         self.status_notice = None;
         self.selected_item_id = None;
         self.vault_panel_open = false;
+        self.terms_accepted = false;
         self.near_selected_trace_idx = 0;
         self.pearl_section = CloudSubRoute::Pearl;
         self.pearl_custom_url_draft.clear();

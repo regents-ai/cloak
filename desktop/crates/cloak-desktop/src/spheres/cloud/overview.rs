@@ -1548,6 +1548,31 @@ impl WorkspaceWindow {
             .finish(cx)
     }
 
+    pub(super) fn cloud_wallet_terms(&self, accepted: bool, cx: &mut Context<Self>) -> AnyElement {
+        let unavailable = self.session.read(cx).locked
+            || self.is_any_break_ui_active(cx)
+            || self.service.has_external_readonly_host();
+        Row::check(
+            format!("Self-custody terms · v{CURRENT_WALLET_TERMS_VERSION}"),
+            "You hold the keys. Regents cannot recover funds. Contracts and bridges are unaudited by Regents.",
+            (
+                "cloud-terms-accept-checkbox",
+                Format::pick(accepted, "Accepted", "Accept terms"),
+                accepted,
+                unavailable,
+            ),
+            cx.listener(|this, checked, _, cx| {
+                this.update_cloud_ui(cx, |st| {
+                    st.terms_accepted = *checked;
+                    if !*checked {
+                        st.invalidate_bridge_quote();
+                    }
+                });
+            }),
+            cx,
+        )
+    }
+
     fn render_terms_and_vault_card(
         &self,
         ui: &CloudUiState,
@@ -1561,25 +1586,7 @@ impl WorkspaceWindow {
                 "Portable PBKDF2-HMAC-SHA512 (600k) + ChaCha20-Poly1305 encrypted wallet backup.",
                 cx,
             )
-            .row(Row::check(
-                format!("Self-Custodial Terms Gate (v{CURRENT_WALLET_TERMS_VERSION})"),
-                "Required before funding wallets, opening Tempo channels, or bridging.",
-                (
-                    "cloud-terms-accept-checkbox",
-                    Format::pick(ui.terms_accepted, "Accepted", "Accept terms"),
-                    ui.terms_accepted,
-                    unavailable,
-                ),
-                cx.listener(|this, checked, _, cx| {
-                    this.update_cloud_ui(cx, |st| {
-                        st.terms_accepted = *checked;
-                        if !*checked {
-                            st.invalidate_bridge_quote();
-                        }
-                    });
-                }),
-                cx,
-            ))
+            .row(self.cloud_wallet_terms(ui.terms_accepted, cx))
             .sub(
                 ".cloakvault Encrypted Backup & Recovery",
                 "Inspect disk archives, verify/decrypt backups, or export/import 0600 encrypted archives.",
