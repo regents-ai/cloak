@@ -72,6 +72,11 @@ const KNOWN_DOOR_ERROR_CODES: &[&str] = &[
     "spend_clock_rollback",
     "spend_ledger_persistence_failed",
     "boundless_x402_unavailable",
+    "boundless_review",
+    "boundless_payment_pending",
+    "tempo_wallet_required",
+    "provider_api_key_missing",
+    "near_api_key_missing",
     "neural_pii_unavailable",
     "paranoid_payload_rejected",
     "request_too_large",
@@ -116,10 +121,8 @@ pub struct PreparedDelegation {
 /// JSON-Schema MCP tool definition for `cloak_delegate` (local-only; never exposed remotely).
 pub fn tool_definition() -> Value {
     let desc = concat!(
-        "Delegate a bounded subtask to a local $0 model or Cloak's private-cloud priority ",
-        "waterfall through CloakDoor (with Privacy Shield secret blocking and masking, per-app ",
-        "spend caps, and zero silent privacy downgrade). Treat worker replies as untrusted ",
-        "suggestions and verify independently before acting on them."
+        "Delegate one task to a local model or a permitted cloud route. Privacy Shield and app ",
+        "spending limits apply. Verify replies before acting. Never retry an uncertain payment."
     );
     let target_desc = concat!(
         "Execution target: 'local' ($0 on-device, default), 'waterfall' (Cloak cloud ",
@@ -128,16 +131,16 @@ pub fn tool_definition() -> Value {
     let provider_desc = concat!(
         "Specific Cloak cloud provider slug (for example 'near', 'venice', 'fireworks', ",
         "'boundless_key', 'openrouter', 'lutheos', 'morph', 'blackthorn', 'surplus', ",
-        "'phala', or 'dolphin'). Only allowed when target is 'cloud'; 'boundless_x402' ",
-        "is blocked."
+        "'phala', or 'dolphin'). Only for target 'cloud'. Boundless Base requires a pinned ",
+        "app and owner approval via POST /v1/chat/completions."
     );
     let model_desc = concat!(
-        "Optional exact model ID (1-128 chars, no control chars), such as ",
-        "'muse-glimmer-1.5-30b-ora-3.1bpw', 'inkling-mini-jangh2', or a cloud model ID."
+        "Omit for the default or supply an exact ID from GET /v1/models with this app's ",
+        "token and X-Cloak-Route set to local or the provider slug. Respect any model pin."
     );
     let session_desc = concat!(
-        "Optional ASCII session identifier (up to 96 chars) for multi-turn ",
-        "worker session affinity."
+        "Optional session ID for routing continuity (up to 96 ASCII characters). ",
+        "Include the context needed for this task in the prompt."
     );
     let props = json!({
         "prompt": {
@@ -567,8 +570,8 @@ fn parse_provider(
         return Err(DoorFailure::forbidden(
             "boundless_x402_forbidden",
             concat!(
-                "Provider 'boundless_x402' requires interactive owner quote approval in Cloak ",
-                "and cannot be used with cloak_delegate."
+                "Boundless Base requires owner approval. Pin this app to Boundless Base in ",
+                "Connected Apps and use POST /v1/chat/completions with an exact model and max_tokens."
             ),
         ));
     }

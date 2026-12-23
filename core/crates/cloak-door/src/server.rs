@@ -2452,7 +2452,10 @@ async fn run_completion_admitted(
     } else { None };
     let exec_req = serde_json::from_slice::<Value>(&openai_bytes)
         .map(|v| extract_execution_requirements(&v, endpoint, false)).unwrap_or_default();
-    let explicit_model = delegated && !is_local_model_alias(&requested_model)
+    // A named route and concrete model are one selection, including for HTTP clients.
+    // Anthropic clients send their own model names for translation.
+    let explicit_model = (delegated || (!anthropic && matches!(route_header, RouteHeader::Route(_))))
+        && !is_local_model_alias(&requested_model)
         && !cloak_core::is_economy_auto_model(&requested_model)
         && !matches!(requested_model.as_str(), "cloak" | "cloak/cloak" | "cloak-auto" | "cloak/cloak-auto");
     let (route, list, model) = match state.resolve_route_and_model(
