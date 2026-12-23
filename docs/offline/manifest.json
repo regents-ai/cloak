@@ -1809,7 +1809,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "49c2630357507a7ef79d4deae184df71113c55bd40f77bf6e3a3ecfe17df41e4",
+      "sha256": "6e3a92237d574df22cd5f373fc42ca46aed716972c3fdafb40fa1760b53bb071",
       "aliases": [
         "/docs/cloak/apps",
         "cloak/apps",
@@ -3220,7 +3220,7 @@
       "language": "en",
       "applicableVersion": "GPUI",
       "supplement": true,
-      "sha256": "da7c981746d5137aa52003a0e5316c52d1a89efcff863784b83554aec873b340",
+      "sha256": "88466ea8f42ea8dddb1842a741b6e7d83b9eb7ca5c0282dfb0f3f0b076ba242b",
       "aliases": [
         "/docs/cloak/desktop-workflow",
         "cloak/desktop-workflow",

@@ -262,6 +262,7 @@ fn wire_standard_tool(
     Ok(with_hint(out.summary, out.launch_hint))
 }
 
+#[cfg(feature = "pack-work-markets")]
 pub fn wire_coding_tool_for_door(
     service: &DesktopService,
     generation: u64,

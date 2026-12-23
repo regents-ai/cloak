@@ -1,6 +1,6 @@
 # Work with Cloak on this device
 
-This page and [Import earlier chats](/docs/cloak/legacy) cover the desktop preview. The other articles describe Cloak 0.11.5. Some controls differ by build or platform. You can read the whole guide offline.
+This page and [Import earlier chats](/docs/cloak/legacy) cover the Cloak 0.12.0 native desktop app across macOS, Windows, and Linux. Some controls differ by platform or installed optional pack. You can read the whole guide offline.
 
 ## Turn off cloud {#turn-off-cloud}
 

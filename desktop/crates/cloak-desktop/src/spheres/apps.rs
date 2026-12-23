@@ -102,6 +102,7 @@ fn tx_status_label(status: TxStatus) -> &'static str {
 }
 
 impl WorkspaceWindow {
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn wire_coding_tool_for_door(
         service: &DesktopService,
         generation: u64,

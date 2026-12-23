@@ -52,9 +52,11 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 mod wiring;
+#[cfg(feature = "pack-work-markets")]
+pub use wiring::wire_coding_tool_for_door;
 pub use wiring::{
     ToolChange, ToolConfigRevision, execute_batch_cloud_connect, execute_tool_change,
-    scan_installed_tools_blocking, wire_coding_tool_for_door,
+    scan_installed_tools_blocking,
 };
 
 const MAX_DOOR_POLICY_BYTES: u64 = 64 * 1024;
