@@ -218,17 +218,19 @@ fn wire_model_id(route_id: &str, selected_model_id: Option<&str>, selected_model
     {
         return id.to_owned();
     }
-    let entry = route_by_id(route_id).models.iter().find(|m| {
-        trimmed_id.is_some_and(|id| m.id == id) || m.display_name == trimmed || m.id == trimmed
+    let clean = trimmed_id.unwrap_or_else(|| {
+        route_by_id(route_id)
+            .models
+            .iter()
+            .find(|m| m.display_name == trimmed || m.id == trimmed)
+            .map_or(
+                trimmed
+                    .trim_end_matches("(Local import)")
+                    .trim_end_matches("(Local)")
+                    .trim(),
+                |m| m.id,
+            )
     });
-    let clean = match entry {
-        Some(model) => model.id,
-        None => trimmed_id
-            .unwrap_or(trimmed)
-            .trim_end_matches("(Local import)")
-            .trim_end_matches("(Local)")
-            .trim(),
-    };
     let pfx = format!("{route_id}:");
     clean
         .strip_prefix(&pfx)

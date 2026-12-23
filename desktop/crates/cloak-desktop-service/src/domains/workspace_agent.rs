@@ -411,10 +411,16 @@ impl ConversationThread {
     }
 
     pub(crate) fn effective_model_id(&self) -> Option<&str> {
-        self.locked_route
-            .as_ref()
-            .and_then(|l| l.model_id.as_deref())
-            .or(self.selected_model_id.as_deref())
+        if let Some(lock) = &self.locked_route {
+            let id = lock.model_id.as_deref().filter(|id| !id.trim().is_empty());
+            if id.is_some()
+                || lock.route_id != self.selected_route_id
+                || self.effective_model_name() != self.selected_model
+            {
+                return id;
+            }
+        }
+        self.selected_model_id.as_deref()
     }
 
     pub(crate) fn effective_model_name(&self) -> &str {
