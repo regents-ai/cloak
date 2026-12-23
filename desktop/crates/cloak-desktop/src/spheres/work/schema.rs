@@ -252,7 +252,10 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 11] = [
         (WorkTabId::Malibu, "malibu", "Malibu"),
         "Live pool status, HF-repo alias bridge, Incognito route, MLX host.",
         (Earn, ClientMac, 1),
-        "cloak_malibu_pool_status, cloak_malibu_models, cloak_malibu_route_plan",
+        concat!(
+            "cloak_malibu_describe, cloak_malibu_host_status, ",
+            "cloak_malibu_pool_status, cloak_malibu_agent_route_plan",
+        ),
         "pool model or HF alias",
         ("pool model", "pool models"),
         "All|Online|HF Aliased|MLX Host",
@@ -296,7 +299,10 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 11] = [
         (WorkTabId::Yukon, "yukon", "Yukon"),
         "Research Workbench, frontier/Pareto, safe checkout inspector.",
         (Mkt, AllOs, 1),
-        "cloak_yukon_challenges, cloak_yukon_inspect_checkout, cloak_yukon_preflight_scan, cloak_yukon_ops",
+        concat!(
+            "cloak_yukon_describe, cloak_yukon_preflight_scan, cloak_yukon_inspect_checkout, ",
+            "cloak_yukon_ledger, cloak_yukon_stage_candidate, cloak_yukon_propose_submission",
+        ),
         "track, receipt, or run",
         ("research run", "research runs"),
         "All|Frontier|Pareto|Staged Op",

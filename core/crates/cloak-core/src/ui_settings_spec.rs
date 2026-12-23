@@ -105,7 +105,7 @@ pub const SETTING_PARANOID_MODE: SettingSpec = SettingSpec {
         "Single global SecurityProfile + PolicyEpoch boundary; forces ephemeral new chats ",
         "and terminates clearnet/direct routes.",
     ),
-    mcp_tools: &["cloak_status"],
+    mcp_tools: &[],
 };
 
 pub const SETTING_SAVE_CHAT_HISTORY: SettingSpec = SettingSpec {
@@ -146,7 +146,7 @@ pub const SETTING_COVER_TRAFFIC: SettingSpec = SettingSpec {
     preconditions: "Requires PrivateCloud, online session, unlocked app, and Paranoid Mode off.",
     authority: "Owner UI toggle routed to DoorGatewayConfig; agents cannot disable cover traffic.",
     security_boundary: "Zero prompt, attachment, or identity data enters cover traffic.",
-    mcp_tools: &["cloak_status"],
+    mcp_tools: &[],
 };
 
 pub const SETTING_VENICE_ANONYMOUS: SettingSpec = SettingSpec {
@@ -223,7 +223,7 @@ pub const SETTING_SHOW_AGENT_TOOLTIPS: SettingSpec = SettingSpec {
     preconditions: "Cloak must be unlocked and writable.",
     authority: "Local presentation preference only.",
     security_boundary: "Read-only metadata inspection; exposes no secrets, keys, or prompts.",
-    mcp_tools: &["cloak_status"],
+    mcp_tools: &[],
 };
 
 pub const SETTING_CLOUD_ROUTE_TOR: SettingSpec = SettingSpec {
@@ -246,7 +246,7 @@ pub const SETTING_CLOUD_ROUTE_TOR: SettingSpec = SettingSpec {
     ),
     authority: "Owner UI toggle; agents cannot disable Tor (`modify_security_posture`).",
     security_boundary: "AI-route network privacy boundary; independent of Private Funds Tor.",
-    mcp_tools: &["cloak_status"],
+    mcp_tools: &[],
 };
 
 pub const SETTING_NEAR_VERIFY_SIGNATURE: SettingSpec = SettingSpec {

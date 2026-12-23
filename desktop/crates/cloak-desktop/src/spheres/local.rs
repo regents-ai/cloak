@@ -284,6 +284,7 @@ impl WorkspaceWindow {
         if let Some((spec, models_dir)) = aborted_model {
             self.inspect_aborted_model_on_disk_async(spec, models_dir, cx);
         }
+        let show_spec = !sess.locked && (show_spec || self.settings_show_agent_tooltips(cx));
 
         let active_spec = page_spec(active_page);
         let active_pillar = pillar_spec(active_spec.pillar);

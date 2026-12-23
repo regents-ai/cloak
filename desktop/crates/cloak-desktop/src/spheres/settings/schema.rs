@@ -197,16 +197,11 @@ pub(super) fn tab_meta(tab: SettingsTab) -> &'static TabMeta {
             .iter()
             .map(|row| {
                 let p = split_pipe::<5>(row);
-                let mcp: &[&str] = if p[0] == "settings-tab-general" {
-                    &["cloak_status"]
-                } else {
-                    &[]
-                };
                 let agent = AgentDetailsSpec {
                     element_id: p[3],
                     tier: ElementTier::Surface,
                     boundary: p[4],
-                    mcp_tools: mcp,
+                    mcp_tools: &[],
                 };
                 TabMeta {
                     id: p[0],

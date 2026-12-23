@@ -199,7 +199,13 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Verified on-device weights, hardware recommendations, Model Studio, KV cache, and local servers.",
         &["models", "local-models"],
         "Local weights; online downloads blocked in Local only",
-        &["cloak_local_models_status", "cloak_local_servers_scan"],
+        &[
+            "cloak_models_matrix",
+            "cloak_models_adopt_scan",
+            "cloak_kv_cache_inspect",
+            "cloak_speculative_check",
+            "cloak_lora_plan_or_propose",
+        ],
     ),
     page(
         (Pg::Benchmarks, Pl::Models),
@@ -208,7 +214,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Offline loopback speed and tool-calling suites with signed Ed25519 JCS receipts.",
         &["benchmarks", "bench"],
         "Strict loopback execution (0 bytes out); opt-in submit",
-        &["cloak_bench_list_receipts"],
+        &[],
     ),
     page(
         (Pg::Swarm, Pl::Swarm),
@@ -226,7 +232,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Approved local RAG folders, exact citations, renewal checks, and encrypted .cloaklibrary backups.",
         &["library", "files", "rag"],
         "Approved local folders only; secret files automatically excluded",
-        &["cloak_rag_search", "cloak_rag_list_folders"],
+        &["cloak_search_library"],
     ),
     page(
         (Pg::Websites, Pl::Files),
@@ -280,7 +286,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Capture local notes and transcripts with automatic .env and key-file refusal, then promote to Library.",
         &["inbox", "private-inbox"],
         "Refuses .env, .pem, .key, .p12, .kdbx, and .cloakvault files",
-        &[],
+        &["cloak_write_draft"],
     ),
     page(
         (Pg::AiProfile, Pl::InboxProfile),
@@ -289,7 +295,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "How I work, Onefold v0.2.3 read-only import, lossless 500/1,200-char storage, and immediate revocation.",
         &["profile", "ai-profile", "aiprofile", "default"],
         "Host-owned preferences; never auto-writes external coding apps",
-        &[],
+        &["cloak_get_profile"],
     ),
     page(
         (Pg::MemoryProjects, Pl::InboxProfile),
@@ -298,7 +304,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Granted project folders, saved project profiles, and versioned Knowledge Snapshots with rollback.",
         &["projects", "memory", "memory-projects"],
         "Scoped folder grants and owner-only 0600 snapshot rollback",
-        &[],
+        &["cloak_get_memory", "cloak_get_projects"],
     ),
     page(
         (Pg::SecretsBroker, Pl::SecretsBroker),
