@@ -367,6 +367,7 @@ try {
         pins = $Pins
         runtimePacks = $RuntimePacks
     }
+    if ($DevLabel) { $ManifestObj["devLabel"] = $DevLabel }
     $ManifestPath = Join-Path $StageDir "manifest.json"
     # Windows PowerShell 5.1 adds a BOM with Set-Content -Encoding utf8.
     $ManifestJson = ($ManifestObj | ConvertTo-Json -Depth 6) + "`n"
@@ -379,7 +380,7 @@ try {
     Remove-Item Env:CLOAK_SENDER_BIN -ErrorAction SilentlyContinue
     Remove-Item Env:CLOAK_WALLET_BIN -ErrorAction SilentlyContinue
     Remove-Item Env:CLOAK_CHANNEL -ErrorAction SilentlyContinue
-    if ($DevLabel -ne "") { $env:CLOAK_DEV_LABEL = $DevLabel }
+    Remove-Item Env:CLOAK_DEV_LABEL -ErrorAction SilentlyContinue
     $ProbeJson = & (Join-Path $StageDir "cloak-desktop.exe") --bundle-probe-json -
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     Write-Output $ProbeJson
@@ -413,7 +414,12 @@ try {
         Write-Host "==> Packaging NSIS installer ($Channel, $ShortVersion)"
         $NsisArgs = @("/DCLOAK_CHANNEL=$Channel", "/DCLOAK_VERSION=$ShortVersion", "/DCLOAK_STAGE_DIR=$StageDir")
         if ($Channel -eq "dev") {
-            $Setup = Join-Path $TargetDir "RegentsCloak-GPUI-Dev-$ShortVersion-x64-setup.exe"
+            $Suffix = ""
+            if ($DevLabel) {
+                $Suffix = "-$DevLabel"
+                $NsisArgs += @("/DCLOAK_DEV_LABEL=$DevLabel", "/DCLOAK_DEV_LOWER=$($DevLabel.ToLowerInvariant())")
+            }
+            $Setup = Join-Path $TargetDir "RegentsCloak-GPUI-Dev$Suffix-$ShortVersion-x64-setup.exe"
             $NsisArgs += "/DCLOAK_OUT_FILE=$Setup"
         }
         & $Makensis.Source @NsisArgs $NsisTemplate

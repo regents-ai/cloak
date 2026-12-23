@@ -80,7 +80,7 @@ while [ "$#" -gt 0 ]; do
       exit 0
       ;;
     [A-Za-z])
-      DEV_LABEL="$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+      DEV_LABEL="$1"
       ;;
     *)
       echo "error: unrecognized argument '$1'" >&2
@@ -110,9 +110,13 @@ if [ "$CHANNEL" = "dev" ]; then
   ICON_BASENAME="sh.regents.cloak-dev.png"
   SHORT_VERSION="0.12.0-dev"
   DEFAULT_INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/regents-cloak-gpui-dev"
-  if [ -n "$DEV_LABEL" ]; then
+  if [[ "$DEV_LABEL" == [A-Za-z] ]]; then
+    DEV_LABEL="$(printf '%s' "$DEV_LABEL" | tr '[:lower:]' '[:upper:]')"
     DEV_LOWER="$(printf '%s' "$DEV_LABEL" | tr '[:upper:]' '[:lower:]')"
     DEFAULT_INSTALL_DIR="${DEFAULT_INSTALL_DIR}-${DEV_LOWER}"
+    DESKTOP_NAME="sh.regents.cloak-dev-$DEV_LOWER.desktop"
+  else
+    DEV_LABEL=""
   fi
 else
   DESKTOP_SRC="$ROOT/desktop/packaging/linux/sh.regents.cloak.desktop"
@@ -188,7 +192,6 @@ mkdir -p \
 install -m 0755 "$APPRUN_SRC" "$APPDIR/AppRun"
 install -m 0755 "$DESKTOP_BIN" "$APPDIR/usr/bin/cloak-desktop"
 install -m 0644 "$DESKTOP_SRC" "$APPDIR/usr/share/applications/$DESKTOP_NAME"
-install -m 0644 "$DESKTOP_SRC" "$APPDIR/$DESKTOP_NAME"
 install -m 0644 "$ICON_SRC" "$APPDIR/usr/share/icons/hicolor/128x128/apps/$ICON_BASENAME"
 install -m 0644 "$ICON_SRC" "$APPDIR/$ICON_BASENAME"
 install -m 0644 "$APPARMOR_SRC" "$APPDIR/etc/apparmor.d/regents-cloak"
@@ -356,7 +359,7 @@ fi
 
 # Generate SHA-256 manifest.json pinning every staged helper relative to usr/lib/regents-cloak/.
 python3 - "$APPDIR" "$CHANNEL" "$SHORT_VERSION" "$BUILD_NUMBER" "$BUILD_PROFILE" \
-  "$SOURCE_BEFORE" "$SOURCE_AFTER" "$RUNTIME_PACKS_MANIFEST" "$(uname -m)" <<'PY'
+  "$SOURCE_BEFORE" "$SOURCE_AFTER" "$RUNTIME_PACKS_MANIFEST" "$(uname -m)" "$DEV_LABEL" "$DESKTOP_NAME" <<'PY'
 import hashlib, json, os, sys
 from pathlib import Path
 
@@ -469,8 +472,17 @@ manifest = {
     "pins": pins,
     "runtimePacks": runtime_packs,
 }
+label, desktop_name = sys.argv[10:12]
+if label:
+    manifest["devLabel"] = label
+    desktop = appdir / "usr/share/applications" / desktop_name
+    entry = desktop.read_text().replace("Name=Regents Cloak Dev", f"Name=Regents Cloak Dev {label}")
+    entry = entry.replace("x-scheme-handler/cloak-dev;", f"x-scheme-handler/cloak-dev-{label.lower()};")
+    entry = entry.replace("StartupWMClass=sh.regents.cloak-dev", f"StartupWMClass=sh.regents.cloak.dev.{label.lower()}")
+    desktop.write_text(entry)
 manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 PY
+install -m 0644 "$APPDIR/usr/share/applications/$DESKTOP_NAME" "$APPDIR/$DESKTOP_NAME"
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
   desktop-file-validate "$APPDIR/usr/share/applications/$DESKTOP_NAME"
@@ -478,7 +490,8 @@ fi
 
 if [ "$(uname -s)" = "Linux" ]; then
   echo "==> Probing staged Linux AppDir bundle"
-  PROBE_JSON="$(env -u CLOAK_HANDOFF_BIN -u CLOAK_WEB_HELPER_BIN -u CLOAK_NEAR_BIN -u CLOAK_SENDER_BIN CLOAK_CHANNEL="$CHANNEL" \
+  PROBE_JSON="$(env -u CLOAK_HANDOFF_BIN -u CLOAK_WEB_HELPER_BIN -u CLOAK_NEAR_BIN -u CLOAK_SENDER_BIN \
+    -u CLOAK_CHANNEL -u CLOAK_DEV_LABEL \
     "$APPDIR/usr/bin/cloak-desktop" --bundle-probe-json -)"
   printf '%s\n' "$PROBE_JSON"
   PROBE_ARGS=(--platform linux --channel "$CHANNEL")

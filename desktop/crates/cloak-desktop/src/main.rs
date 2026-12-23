@@ -945,6 +945,11 @@ impl BundleContext {
             .and_then(|id| id.strip_prefix("sh.regents.cloak.dev."))
             .and_then(parse_single_dev_letter)
             .or_else(|| self.dev_letter_from_bundle_name())
+            .or_else(|| {
+                self.manifest["devLabel"]
+                    .as_str()
+                    .and_then(parse_single_dev_letter)
+            })
             .or_else(|| env_dev_label.and_then(parse_single_dev_letter))
     }
 
