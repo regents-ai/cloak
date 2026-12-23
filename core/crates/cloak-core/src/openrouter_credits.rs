@@ -339,7 +339,7 @@ impl OpenRouterCreditJournal {
     pub fn list_readonly(data_dir: &Path) -> Result<Vec<OpenRouterPurchaseRecord>, String> {
         let store = TypedStore::<JournalDoc>::new(Self::path(data_dir));
         let mut records = store.load_read_only().map_err(|e| e.to_string())?.records;
-        records.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        records.sort_by_key(|a| std::cmp::Reverse(a.created_at));
         Ok(records)
     }
 
@@ -390,7 +390,7 @@ impl OpenRouterCreditJournal {
             } else {
                 doc.records.push(record);
             }
-            doc.records.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            doc.records.sort_by_key(|a| std::cmp::Reverse(a.created_at));
             prune_journal_records(&mut doc.records);
             store.save_atomic(&doc)?;
             Ok(())
@@ -416,7 +416,7 @@ fn prune_journal_records(records: &mut Vec<OpenRouterPurchaseRecord>) {
     }
     let remaining = MAX_JOURNAL_ENTRIES.saturating_sub(kept.len());
     kept.extend(terminal.into_iter().take(remaining));
-    kept.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    kept.sort_by_key(|a| std::cmp::Reverse(a.created_at));
     *records = kept;
 }
 

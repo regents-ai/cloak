@@ -21,7 +21,7 @@ const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 static COLONY_WS_TLS_CONFIG: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut cfg = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(rustls::ALL_VERSIONS).expect("rustls protocol versions")
         .with_root_certificates(roots).with_no_client_auth();

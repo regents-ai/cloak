@@ -11,3 +11,5 @@ description = "Shared framed JSON protocol types for the Regents Cloak agent wor
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+
+[lints]

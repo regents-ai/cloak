@@ -22,7 +22,8 @@ use cloak_core::aztec::{
     AztecZkTlsCreateRequest, AztecZkTlsHandoffListResponse, AztecZkTlsProofSubmission,
     AztecZkTlsStatus, ZkMoneyFundingAsset, ZkMoneyFundingQuote, ZkMoneyHandleLookup,
     ZkMoneyInspectedLink, ZkTlsVerifyConfig, approve_aztec_handoff_in_journal,
-    create_aztec_handoff_in_journal, decline_aztec_handoff_in_journal, encode_v3_request_link,
+    V3RequestLinkInput, create_aztec_handoff_in_journal, decline_aztec_handoff_in_journal,
+    encode_v3_request_link,
     execute_aztec_broker_http, inspect_zkmoney_url, load_aztec_handoff_journal_read_only,
     load_aztec_status_read_only, mint_aztec_handoff_approval_binding,
     record_aztec_handoff_settlement, resolve_zkmoney_handle_tor, save_aztec_status_summary,
@@ -1060,16 +1061,16 @@ impl DesktopService {
             .lock()
             .ok()
             .and_then(|s| s.account_address.clone());
-        encode_v3_request_link(
+        encode_v3_request_link(&V3RequestLinkInput {
             requester_tag,
             amount_atomic,
-            symbol,
-            decimals,
+            token_symbol: symbol,
+            token_decimals: decimals,
             note,
-            network.helper_network_arg(),
-            addr.as_deref(),
-            None,
-        )
+            network_id: network.helper_network_arg(),
+            requester_address_hex: addr.as_deref(),
+            expires_at_unix_ms: None,
+        })
         .ok_or_else(|| {
             ServiceError::ExecutionBlocked(
                 "Invalid tag or amount for zk.money v3 request link.".into(),

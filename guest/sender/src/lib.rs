@@ -81,7 +81,7 @@ impl<'de> Deserialize<'de> for SecretKey {
             return Err(serde::de::Error::custom("expected 32-byte hex private key"));
         }
         let mut out = Zeroizing::new([0u8; 32]);
-        for (i, chunk) in body.as_bytes().chunks_exact(2).enumerate() {
+        for (i, chunk) in body.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let hi = (chunk[0] as char).to_digit(16).ok_or_else(|| serde::de::Error::custom("invalid hex"))? as u8;
             let lo = (chunk[1] as char).to_digit(16).ok_or_else(|| serde::de::Error::custom("invalid hex"))? as u8;
             out[i] = (hi << 4) | lo;

@@ -40,7 +40,7 @@ pub use zkmoney::{
     AztecBrokerHttpOutcome, ZkMoneyFundingAsset, ZkMoneyFundingQuote, ZkMoneyHandleLookup,
     ZkMoneyInspectedLink, ZkMoneyOxideVerification, ZkMoneyPaylinkInspection,
     ZkMoneyPaymentRequest, ZkMoneyProfile, compose_wire_namehash, decode_paylink_fragment,
-    decode_request_fragment, display_zkmoney_handle, encode_v3_request_link, ens_namehash,
+    V3RequestLinkInput, decode_request_fragment, display_zkmoney_handle, encode_v3_request_link, ens_namehash,
     execute_aztec_broker_http, inspect_zkmoney_url, is_handle_send_compatible,
     is_target_network_compatible, normalize_zkmoney_tag, resolve_zkmoney_handle_tor,
     sanitize_zkmoney_note, verify_oxide_enclave_and_portal_tor,

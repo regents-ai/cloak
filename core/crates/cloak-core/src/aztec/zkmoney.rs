@@ -376,38 +376,41 @@ pub fn decode_request_fragment(fragment: &str) -> Option<ZkMoneyPaymentRequest> 
     })
 }
 
-pub fn encode_v3_request_link(
-    requester_tag: &str,
-    amount_atomic: u128,
-    token_symbol: &str,
-    token_decimals: u8,
-    note: Option<&str>,
-    network_id: &str,
-    requester_address_hex: Option<&str>,
-    expires_at_unix_ms: Option<i64>,
-) -> Option<String> {
-    let bare = normalize_zkmoney_tag(requester_tag, ZkMoneyProfile::ENS_DOMAIN)?;
-    if amount_atomic == 0 || token_decimals > 36 {
+pub struct V3RequestLinkInput<'a> {
+    pub requester_tag: &'a str,
+    pub amount_atomic: u128,
+    pub token_symbol: &'a str,
+    pub token_decimals: u8,
+    pub note: Option<&'a str>,
+    pub network_id: &'a str,
+    pub requester_address_hex: Option<&'a str>,
+    pub expires_at_unix_ms: Option<i64>,
+}
+
+pub fn encode_v3_request_link(input: &V3RequestLinkInput<'_>) -> Option<String> {
+    let bare = normalize_zkmoney_tag(input.requester_tag, ZkMoneyProfile::ENS_DOMAIN)?;
+    if input.amount_atomic == 0 || input.token_decimals > 36 {
         return None;
     }
     let mut entries = vec![
         (0, CborVal::Uint(3)),
         (1, CborVal::Bytes(uuid::Uuid::new_v4().as_bytes().to_vec())),
         (2, CborVal::Text(bare)),
-        (3, CborVal::Bytes(amount_atomic.to_be_bytes().to_vec())),
-        (4, CborVal::Text(token_symbol.trim().to_owned())),
-        (5, CborVal::Uint(u64::from(token_decimals))),
+        (3, CborVal::Bytes(input.amount_atomic.to_be_bytes().to_vec())),
+        (4, CborVal::Text(input.token_symbol.trim().to_owned())),
+        (5, CborVal::Uint(u64::from(input.token_decimals))),
     ];
-    if let Some(clean_note) = sanitize_zkmoney_note(note) {
+    if let Some(clean_note) = sanitize_zkmoney_note(input.note) {
         entries.push((7, CborVal::Text(clean_note)));
     }
-    if let Some(exp) = expires_at_unix_ms.filter(|&v| v > 0) {
+    if let Some(exp) = input.expires_at_unix_ms.filter(|&v| v > 0) {
         entries.push((8, CborVal::Uint(exp as u64)));
     }
-    let net = network_id.trim().to_ascii_lowercase();
+    let net = input.network_id.trim().to_ascii_lowercase();
     if !net.is_empty() && net.len() <= 32 {
         entries.push((10, CborVal::Text(net.clone())));
     }
+    let requester_address_hex = input.requester_address_hex;
     if let Some(addr_hex) = requester_address_hex {
         let raw = hex::decode(strip_0x(addr_hex)).ok()?;
         if raw.len() == 32 && net != "mainnet" {

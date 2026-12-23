@@ -1335,10 +1335,8 @@ impl MoneriumClient {
                 match k.as_ref() {
                     "code" => code = Some(v.into_owned()),
                     "state" => state = Some(v.into_owned()),
-                    "error_description" | "error" => {
-                        if oauth_error.is_none() {
-                            oauth_error = Some(v.into_owned());
-                        }
+                    "error_description" | "error" if oauth_error.is_none() => {
+                        oauth_error = Some(v.into_owned());
                     }
                     _ => {}
                 }

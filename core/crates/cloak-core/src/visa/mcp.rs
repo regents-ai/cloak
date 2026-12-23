@@ -510,7 +510,7 @@ mod tests {
                 refreshed: Utc::now().timestamp(),
             });
             let ws = j.projects.entry("personal".into()).or_default();
-            ws.results.push(tasks::Listing {
+            ws.results.push(super::tasks::Listing {
                 task: Brief {
                     id: task_id.into(),
                     title: "Public docs summary".into(),
