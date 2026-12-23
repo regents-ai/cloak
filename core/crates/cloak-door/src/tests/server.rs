@@ -405,18 +405,18 @@ async fn routing_failover_model_override_pause_and_spend_caps() {
     let key = created.one_time_api_key.clone();
     let server = DoorServer::bind(state.clone(), 0).await.unwrap();
     assert_eq!(
-        ask_door(&server, &key, "cloak-local").await.0,
+        ask_door(&server, &key, "cloak").await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
     state.update_config(|c| c.smart_auto_failover = true);
     assert_eq!(
-        ask_door(&server, &key, "cloak-local").await.0,
+        ask_door(&server, &key, "cloak").await.0,
         StatusCode::OK
     );
     assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Tempo));
     state.update_config(|c| c.set_security_profile(SecurityProfile::AnonCloud));
     assert_eq!(
-        ask_door(&server, &key, "cloak-local").await.0,
+        ask_door(&server, &key, "cloak").await.0,
         StatusCode::OK
     );
     assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Zkapi));
@@ -425,7 +425,7 @@ async fn routing_failover_model_override_pause_and_spend_caps() {
     pol.model_override = Some("qwen3:8b".into());
     state.set_app_policy(created.app.id, pol.clone());
     assert_eq!(
-        ask_door(&server, &key, "cloak-local").await.0,
+        ask_door(&server, &key, "cloak").await.0,
         StatusCode::OK
     );
     assert_eq!(
@@ -435,11 +435,11 @@ async fn routing_failover_model_override_pause_and_spend_caps() {
     pol.is_paused = true;
     state.set_app_policy(created.app.id, pol.clone());
     assert_eq!(
-        ask_door(&server, &key, "cloak-local").await.0,
+        ask_door(&server, &key, "cloak").await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(
-        ask_door(&server, &other.one_time_api_key, "cloak-local")
+        ask_door(&server, &other.one_time_api_key, "cloak")
             .await
             .0,
         StatusCode::OK
@@ -454,7 +454,7 @@ async fn routing_failover_model_override_pause_and_spend_caps() {
         c.spend_policy.enabled = false;
     });
     assert_eq!(
-        ask_door(&server, &key, "cloak-local").await.0,
+        ask_door(&server, &key, "cloak").await.0,
         StatusCode::PAYMENT_REQUIRED
     );
     server.shutdown().await;
@@ -475,7 +475,7 @@ async fn corrupt_spend_ledger_and_paid_hold_outcomes() {
     rewording(&state);
     let key = state.create_app("Codex").one_time_api_key;
     let srv = DoorServer::bind(state, 0).await.unwrap();
-    let (st, body) = ask_door(&srv, &key, "cloak-local").await;
+    let (st, body) = ask_door(&srv, &key, "cloak").await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains("spend_ledger_corrupted"));
     srv.shutdown().await;
@@ -491,7 +491,7 @@ async fn corrupt_spend_ledger_and_paid_hold_outcomes() {
         "down",
     ));
     assert_eq!(
-        ask_door(&srv, &key, "cloak-local").await.0,
+        ask_door(&srv, &key, "cloak").await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(state.spend_snapshot().spent_today_micro_usd, 0);
@@ -501,7 +501,7 @@ async fn corrupt_spend_ledger_and_paid_hold_outcomes() {
         "cut",
     ));
     assert_eq!(
-        ask_door(&srv, &key, "cloak-local").await.0,
+        ask_door(&srv, &key, "cloak").await.0,
         StatusCode::BAD_GATEWAY
     );
     assert!(state.spend_snapshot().spent_today_micro_usd > 0);
@@ -521,7 +521,7 @@ async fn rewording_tor_identities_streaming_and_guest_door() {
     let key = state.create_app("Codex").one_time_api_key;
     let server = DoorServer::bind(state.clone(), 0).await.unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let (st, body) = ask_door(&server, &key, "cloak-local").await;
+    let (st, body) = ask_door(&server, &key, "cloak").await;
     assert_eq!(
         (st, body.contains("cloak_stopped")),
         (StatusCode::SERVICE_UNAVAILABLE, true)
@@ -530,7 +530,7 @@ async fn rewording_tor_identities_streaming_and_guest_door() {
     state.set_reworder(stand_in(Arc::clone(&rewords), Arc::clone(&answer)));
     let r = client.post(format!("{}/v1/chat/completions", server.base_url()))
         .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
-        .body(r#"{"model":"cloak-local","stream":true,"messages":[{"role":"user","content":"Meet me at the north gate"}]}"#)
+        .body(r#"{"model":"cloak","stream":true,"messages":[{"role":"user","content":"Meet me at the north gate"}]}"#)
         .send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()[header::CONTENT_TYPE], "text/event-stream; charset=utf-8");
@@ -541,9 +541,9 @@ async fn rewording_tor_identities_streaming_and_guest_door() {
         "tor_down",
         "down",
     ));
-    let _ = ask_door(&server, &key, "cloak-local").await;
+    let _ = ask_door(&server, &key, "cloak").await;
     *mock.failure.lock().unwrap() = None;
-    let _ = ask_door(&server, &key, "cloak-local").await;
+    let _ = ask_door(&server, &key, "cloak").await;
     assert_ne!(
         mock.identities.lock().unwrap().last().cloned().unwrap(),
         id1
@@ -554,7 +554,7 @@ async fn rewording_tor_identities_streaming_and_guest_door() {
         .header("Authorization", format!("Bearer {key}"))
         .header("Content-Type", "application/json")
         .body(
-            r#"{"model":"cloak-local","messages":[{"role":"user","content":"Call Dana tonight"}]}"#,
+            r#"{"model":"cloak","messages":[{"role":"user","content":"Call Dana tonight"}]}"#,
         )
         .send()
         .await
@@ -1523,7 +1523,7 @@ async fn offline_session_enforced_blocks_cloud_door_routes() {
     let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
     let key = state.create_app("OfflineCheck").one_time_api_key;
     let srv = DoorServer::bind(state.clone(), 0).await.unwrap();
-    let (st, body) = ask_door(&srv, &key, "cloak-local").await;
+    let (st, body) = ask_door(&srv, &key, "cloak").await;
     assert_ne!(
         st,
         StatusCode::OK,
@@ -1538,7 +1538,7 @@ async fn offline_session_enforced_blocks_cloud_door_routes() {
         "cloud upstream must not be called while offline"
     );
     state.update_config(|c| c.offline_session_enforced = false);
-    let (st_ok, _) = ask_door(&srv, &key, "cloak-local").await;
+    let (st_ok, _) = ask_door(&srv, &key, "cloak").await;
     assert_eq!(st_ok, StatusCode::OK);
     srv.shutdown().await;
 }
@@ -1565,7 +1565,7 @@ async fn local_route_bypasses_neural_pii_while_cloud_route_fails_closed_without_
 
     // Cloud route with neural_pii enabled and no detector must still fail closed with 503.
     state.update_config(|c| c.default_route = DoorRoute::Near);
-    let (cloud_status, cloud_body) = ask_door(&srv, &key, "cloak-local").await;
+    let (cloud_status, cloud_body) = ask_door(&srv, &key, "cloak").await;
     assert_eq!(
         cloud_status,
         StatusCode::SERVICE_UNAVAILABLE,
@@ -1585,7 +1585,7 @@ async fn local_route_bypasses_neural_pii_while_cloud_route_fails_closed_without_
         &key,
         "/v1/chat/completions",
         &[],
-        r#"{"model":"cloak-local","messages":[{"role":"user","content":"Email dev@private.org"}]}"#,
+        r#"{"model":"cloak","messages":[{"role":"user","content":"Email dev@private.org"}]}"#,
     )
     .await;
     assert_eq!(degraded.status(), 200);

@@ -1454,6 +1454,12 @@ fn apply_explicit_route_header(
         admitted.primary = target_route;
         admitted.candidates = vec![target_route];
     } else {
+        if admitted.agent && admitted.primary != DoorRoute::Local {
+            return Err(DoorFailure::forbidden(
+                "route_override_forbidden",
+                "Guest pass route is pinned and cannot be overridden via X-Cloak-Route.",
+            ));
+        }
         if admitted.primary.is_cloud() {
             admitted.model_override = None;
         }
@@ -2340,7 +2346,7 @@ async fn run_completion_admitted(
         return Err(trace.block(err, None));
     }
     let strict_project_agent = header_str(&headers, "x-cloak-agent-policy").is_some_and(|v| v.eq_ignore_ascii_case("project_agent"));
-    let may_reroute_local = !boundless_base && {
+    let may_reroute_local = !boundless_base && !admitted.agent && {
         let hdr = strict_project_agent || route_header == RouteHeader::Economy
             || route_header == RouteHeader::Route(DoorRoute::Local);
         let mdl = !matches!(route_header, RouteHeader::Route(r) if r.is_cloud())
@@ -2388,7 +2394,7 @@ async fn run_completion_admitted(
         && let Some(err) = check_blocked_secrets(&state, &admitted, &requested_model, endpoint, started, &[&raw_bytes, &openai_bytes])
     { return Err(err); }
     let session_key: SessionKey = (admitted.id, extract_session_id(&headers));
-    let force_local_req = strict_project_agent || requests_local_only(&headers, &requested_model);
+    let force_local_req = strict_project_agent || (!admitted.agent && requests_local_only(&headers, &requested_model));
     if force_local_req {
         if strict_project_agent || admitted.primary.is_cloud() { admitted.model_override = None; }
         (admitted.primary, admitted.candidates) = (DoorRoute::Local, vec![DoorRoute::Local]);
