@@ -303,6 +303,17 @@ impl WorkspaceWindow {
             pane_width
         };
         let narrow_320 = LayoutTier::from_viewport(width, window.rem_size()).is_compact();
+        let has_subpages = active_pillar.pages.len() > 1;
+        let guide = || {
+            active_spec.value_card().map(|card| {
+                if narrow_320 {
+                    card.info_button()
+                } else {
+                    card.guide(cx)
+                }
+            })
+        };
+        let reserved = if narrow_320 { px(40.) } else { px(222.) };
         let tabs = LOCAL_PILLARS.iter().map(|pillar| {
             let label = if pillar.id == LocalPillar::InboxProfile && attention > 0 {
                 format!("{} ({attention})", pillar.label).into()
@@ -314,7 +325,7 @@ impl WorkspaceWindow {
         let sections = SectionTabs::segmented(
             tabs,
             Some(active_pillar.id),
-            width - px(32.),
+            width - px(32.) - if has_subpages { px(0.) } else { reserved },
             window,
             cx,
             cx.listener(|this, pillar: &LocalPillar, window, cx| {
@@ -335,24 +346,45 @@ impl WorkspaceWindow {
             .child(WindowStore::mount_hook(move |window, cx| {
                 ensure_local_default_eviction(&win_hook_id, window, cx);
             }))
-            .child(bar("local-pillar-bar", 8., cx).child(sections))
-            .when(active_pillar.pages.len() > 1, |el| {
+            .child(
+                bar("local-pillar-bar", 8., cx)
+                    .child(sections)
+                    .when(!has_subpages, |bar| {
+                        bar.children(guide().map(|b| b.ml_auto()))
+                    }),
+            )
+            .when(has_subpages, |el| {
                 let pages = active_pillar.pages.iter().map(|pg| {
                     let spec = page_spec(*pg);
                     (*pg, spec.element_id, spec.title.into(), None)
                 });
                 el.child(
-                    bar("local-subpage-bar", 7., cx).child(SectionTabs::segmented(
-                        pages,
-                        Some(active_page),
-                        width - px(32.),
-                        window,
-                        cx,
-                        cx.listener(|this, page: &LocalPage, window, cx| {
-                            window.focus(&this.window_focus, cx);
-                            this.navigate_local_page(*page, cx)
-                        }),
-                    )),
+                    bar("local-subpage-bar", 7., cx)
+                        .gap_2()
+                        .child(SectionTabs::segmented(
+                            pages,
+                            Some(active_page),
+                            width - px(32.) - reserved,
+                            window,
+                            cx,
+                            cx.listener(|this, page: &LocalPage, window, cx| {
+                                window.focus(&this.window_focus, cx);
+                                this.navigate_local_page(*page, cx)
+                            }),
+                        ))
+                        .children(guide().map(|b| {
+                            if matches!(
+                                active_page,
+                                LocalPage::Models
+                                    | LocalPage::Benchmarks
+                                    | LocalPage::Voice
+                                    | LocalPage::Media
+                            ) {
+                                b.ml_auto()
+                            } else {
+                                b
+                            }
+                        })),
                 )
             })
             .when(show_spec, |el| {

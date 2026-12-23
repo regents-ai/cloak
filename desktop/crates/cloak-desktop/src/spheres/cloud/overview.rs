@@ -1817,6 +1817,7 @@ impl WorkspaceWindow {
                                 .child(w),
                         )
                     });
+                let info = key.value_card(ui).map(|card| card.info_button());
                 let Some(cooldowns) = cooldowns else {
                     #[cfg(feature = "pack-work-markets")]
                     let body = body.when(
@@ -1841,6 +1842,7 @@ impl WorkspaceWindow {
                     return (
                         text,
                         base.child(body)
+                            .child(UiSurface::row_wrap().mt_auto().justify_end().children(info))
                             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
                     );
                 };
@@ -1876,7 +1878,7 @@ impl WorkspaceWindow {
                             .gap_x(px(6.))
                             .gap_y(px(4.))
                             .child(status)
-                            .child(actions.ml_auto().justify_end()),
+                            .child(actions.ml_auto().justify_end().children(info)),
                     )
                     .tooltip(move |w, cx| Tooltip::new(card_tip.clone()).build(w, cx));
                 (text, tile)

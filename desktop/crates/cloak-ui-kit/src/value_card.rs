@@ -9,10 +9,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::{StyledExt as _, TestSupportExt as _, box_shadow};
+use gpui_kit::component::{
+    Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    dialog::DialogEntrance,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::controls::{CraftLayoutExt as _, h_row, v_col};
+use crate::controls::{CraftLayoutExt as _, a11y_btn, h_row, v_col};
 use crate::{BrandMark, LucideIcon, ThemeTokens, a11y_id_from_element_id};
 
 /// A single action in the current Cloak theme. The panel is decorative.
@@ -135,9 +140,75 @@ pub struct IntegrationCard {
     accent: u32,
 }
 
-impl RenderOnce for IntegrationCard {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id, cx, |_, _| false);
+impl IntegrationCard {
+    pub fn find(id: &str) -> Option<Self> {
+        INTEGRATION_CARDS
+            .iter()
+            .chain(catalog::LOCAL_PAGES)
+            .find(|entry| entry.id == id)
+            .copied()
+    }
+
+    /// The trigger is separate from the tile's Open, Pin and website actions.
+    fn trigger(self, id: impl Into<ElementId>, name: SharedString) -> Button {
+        a11y_btn(id)
+            .accessibility_label(format!("More about {name}"))
+            .tooltip("More info")
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let name = name.clone();
+                let example = cx.new(|_| false);
+                window.open_dialog(cx, move |dialog, window, cx| {
+                    let body =
+                        self.face(format!("example-{}", self.id), example.clone(), window, cx);
+                    dialog
+                        .entrance(DialogEntrance::None)
+                        .centered()
+                        .width(px(326.))
+                        .p(px(12.))
+                        .title(name.clone())
+                        // Enter already activates the focused card. Keep the dialog open.
+                        .on_ok(|_, _, _| false)
+                        .child(div().w_full().flex_shrink_0().child(body))
+                });
+            })
+    }
+
+    pub fn info_button(self) -> Button {
+        self.info_for(format!("info-{}", self.id), self.name)
+    }
+
+    pub fn info_for(self, id: impl Into<ElementId>, name: impl Into<SharedString>) -> Button {
+        self.trigger(id, name.into())
+            .ghost()
+            .xsmall()
+            .size(px(32.))
+            .p_0()
+            .child(BrandMark::icon(LucideIcon::Info, 16.))
+    }
+
+    /// A single focus target, including the mark, caption and info icon.
+    pub fn guide(self, cx: &App) -> Button {
+        let art = self
+            .mark
+            .art(20., ThemeTokens::of(cx).dark, rgb(self.accent), cx);
+        self.trigger(format!("guide-{}", self.id), self.name.into())
+            .small()
+            .outline()
+            .max_w_full()
+            .h(px(32.))
+            .child(art)
+            .child(div().text_sm().min_w_0().truncate().child(self.headline))
+            .child(BrandMark::icon(LucideIcon::Info, 15.))
+    }
+
+    fn face(
+        self,
+        id: impl Into<ElementId>,
+        state: Entity<bool>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
         let showing = *state.read(cx);
         let dark = ThemeTokens::of(cx).dark;
         let accent = rgb(self.accent);
@@ -174,16 +245,23 @@ impl RenderOnce for IntegrationCard {
             tint: accent.into(),
         }
         .render(
-            self.id,
+            id,
             panel,
             move |_, _, cx| {
-                state.update(cx, |open, cx| {
-                    *open = !*open;
+                state.update(cx, |example, cx| {
+                    *example = !*example;
                     cx.notify();
                 });
             },
             cx,
         )
+    }
+}
+
+impl RenderOnce for IntegrationCard {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id, cx, |_, _| false);
+        self.face(self.id, state, window, cx)
     }
 }
 

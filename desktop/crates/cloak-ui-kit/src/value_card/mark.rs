@@ -35,28 +35,7 @@ pub(super) const ZK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="36
 
 impl Mark {
     pub(super) fn original(self, dark: bool, color: Rgba, cx: &App) -> AnyElement {
-        use BrandLogo::*;
-        let fg = ThemeTokens::of(cx).fg;
-        let art = match self {
-            Self::Brand(logo) => match logo {
-                Darkbloom => BrandMark::logo_sized(DarkbloomWordmark, 164., 54., dark),
-                Tempo => BrandMark::logo_sized(TempoWordmark, 164., 54., dark),
-                Visa | ThinkingMachines => BrandMark::logo_sized(logo, 164., 90., dark),
-                _ => BrandMark::logo(logo, 110., dark),
-            },
-            Self::Symbol(icon) => BrandMark::icon(icon, 100.)
-                .text_color(fg)
-                .into_any_element(),
-            Self::Vector(svg_data) => svg()
-                .data(svg_data.as_bytes())
-                .size(px(110.))
-                .text_color(fg)
-                .into_any_element(),
-            Self::Product(cells) => {
-                BrandMark::product_mark(cells, 110., color.into()).into_any_element()
-            }
-            Self::Crown => BrandMark::crown(110., color.into()).into_any_element(),
-        };
+        let art = self.art(110., dark, color, cx);
         div()
             .size_full()
             .flex()
@@ -65,6 +44,35 @@ impl Mark {
             .bg(color.opacity(0.07))
             .child(art)
             .into_any_element()
+    }
+
+    pub(super) fn art(self, size: f32, dark: bool, color: Rgba, cx: &App) -> AnyElement {
+        use BrandLogo::*;
+        let fg = ThemeTokens::of(cx).fg;
+        match self {
+            Self::Brand(logo) => match logo {
+                Darkbloom if size > 32. => {
+                    BrandMark::logo_sized(DarkbloomWordmark, 164., 54., dark)
+                }
+                Tempo if size > 32. => BrandMark::logo_sized(TempoWordmark, 164., 54., dark),
+                Visa | ThinkingMachines if size > 32. => {
+                    BrandMark::logo_sized(logo, 164., 90., dark)
+                }
+                _ => BrandMark::logo(logo, size, dark),
+            },
+            Self::Symbol(icon) => BrandMark::icon(icon, size * 0.91)
+                .text_color(fg)
+                .into_any_element(),
+            Self::Vector(svg_data) => svg()
+                .data(svg_data.as_bytes())
+                .size(px(size))
+                .text_color(fg)
+                .into_any_element(),
+            Self::Product(cells) => {
+                BrandMark::product_mark(cells, size, color.into()).into_any_element()
+            }
+            Self::Crown => BrandMark::crown(size, color.into()).into_any_element(),
+        }
     }
 
     fn image(self, dark: bool, cx: &App) -> Option<Arc<RenderImage>> {
@@ -155,7 +163,8 @@ impl Mark {
             Self::Brand(Near | Malibu | Bio | Yukon) => (r - 0.15) * 1.3,
             Self::Brand(Blackthorn | Dolphin) => (g - 0.53) * 2.25,
             Self::Brand(Phala | Techtree) => (0.65 - g) * 2.,
-            Self::Brand(Venice | Imd | Fireworks) => 1. - r,
+            Self::Brand(Morph) => (g - 0.10) * 1.6,
+            Self::Brand(Venice | Imd | Fireworks | Lutheos) => 1. - r,
             Self::Brand(Surplus) => (0.91 - b) * 2.5,
             Self::Brand(Poidh) => (r - 0.40) * 1.9,
             Self::Brand(Taskmarket) => (g - 0.25) * 1.55,

@@ -6,17 +6,17 @@ use super::mark::{ETH, GRAY, Mark::*, ZK};
 use crate::{BrandLogo as B, LucideIcon as I};
 
 macro_rules! cards {
-    ($(($id:literal, $name:literal, $section:literal, $mark:expr, $color:literal,
+    ($list:ident, $(($id:literal, $name:literal, $section:literal, $mark:expr, $color:literal,
         $headline:literal, $line:literal, $example:literal)),+ $(,)?) => {
         /// Local examples only. Availability and routing belong to the host app.
-        pub const INTEGRATION_CARDS: &[IntegrationCard] = &[$(IntegrationCard {
+        pub const $list: &[IntegrationCard] = &[$(IntegrationCard {
             id: $id, name: $name, section: $section, mark: $mark, accent: $color,
             headline: $headline, line: $line, example: $example,
         }),+];
     };
 }
 
-cards! {
+cards! { INTEGRATION_CARDS,
     ("near", "NEAR AI", "Cloud", Brand(B::Near), 0x2d9dff,
         "Check the hardware.",
         "Cloak checks the server’s identity before it sends an encrypted prompt.",
@@ -101,6 +101,14 @@ cards! {
         "Choose a deployment.",
         "Browse model choices available through your Fireworks account.",
         "Compare a small model for quick replies with a larger one for analysis."),
+    ("lutheos", "Lutheos", "Cloud", Brand(B::Lutheos), 0x9296d9,
+        "Compare models.",
+        "Explore open models from DeepSeek, Qwen, GLM and Kimi.",
+        "Give two models the same bug report and compare their proposed fixes."),
+    ("morph", "Morph", "Cloud", Brand(B::Morph), 0x00cb91,
+        "Refine a patch.",
+        "Use a coding model to suggest a small change to a function.",
+        "Ask for a shorter way to handle an empty list, then review the diff."),
     ("pearl", "Pearl Inference", "Cloud", Brand(B::Pearl), 0xba8bf1,
         "Pick a region.",
         "Choose between Pearl’s global and European inference routes.",
@@ -261,6 +269,10 @@ cards! {
         "Check the connection.",
         "Review the local Gnosis VPN installation and HOPR service status.",
         "Check whether the local service is present and whether it is running."),
+    ("native-signer-defi", "Signer & DeFi", "Private", Symbol(I::KeyRound), 0x3294ec,
+        "Review a request.",
+        "Check the token, amount and recipient before you decide to sign.",
+        "A request names a different recipient than you expected. Stop and check it."),
     ("hardware_custody", "Ledger & Trezor", "Private", Symbol(I::Usb), 0x9585ed,
         "Identify a device.",
         "Review which hardware wallet and account a request would use.",
@@ -417,4 +429,45 @@ cards! {
         "Check paired devices.",
         "Review the phones and peers linked to your Cloak workspace.",
         "Confirm which phone is paired before preparing a handoff."),
+}
+
+// Page help uses the same artwork and controls without adding navigation pages
+// to the standalone gallery of integration logos.
+cards! { LOCAL_PAGES,
+    ("local-page-websites", "Websites", "Local", Symbol(I::Globe), 0x307de8,
+        "Save a page.",
+        "Keep a copy of a documentation page in your local library.",
+        "Save a setup guide while online and read it on your next flight."),
+    ("local-page-recipes", "Recipes", "Local", Symbol(I::Folder), 0x268f7e,
+        "Prepare a dataset.",
+        "Review sensitive details in examples before you export them.",
+        "Check a folder of support chats for customer names before export."),
+    ("local-page-media", "Media", "Local", Symbol(I::Image), 0xcb7324,
+        "Search your media.",
+        "Find text in images and transcripts from folders you choose.",
+        "Search for a phrase from a slide to find a saved screenshot."),
+    ("local-page-inbox", "Private Inbox", "Local", Symbol(I::Inbox), 0x5686eb,
+        "Keep a note.",
+        "Collect notes and transcripts here before adding them to your library.",
+        "Review a voice note and keep just the part about the next meeting."),
+    ("local-page-ai-profile", "AI Profile", "Local", Symbol(I::User), 0x9b6fdd,
+        "Set a preference.",
+        "Tell your agent how you like to work and review what it remembers.",
+        "Ask for a one-line summary at the start of each answer."),
+    ("local-page-memory-projects", "Memory & Projects", "Local", Symbol(I::Folder), 0x378ad2,
+        "Choose a folder.",
+        "Review which folders your agent can use for each project.",
+        "Give a project access to its notes and leave unrelated files out."),
+    ("local-page-archive", "Backup & Restore", "Local", Symbol(I::Archive), 0x2a9e82,
+        "Bring chats over.",
+        "Import earlier conversations and review what was restored.",
+        "Find a familiar conversation after importing a chat archive."),
+    ("local-page-local-access", "Local Access", "Local", Symbol(I::Monitor), 0x4f83df,
+        "Check local access.",
+        "See which local services and folders are available on this device.",
+        "Check the local API address before connecting a coding tool."),
+    ("local-page-overview", "Local summary", "Local", Symbol(I::Cpu), 0x976ee2,
+        "Check your setup.",
+        "Review installed models, project access and your private inbox.",
+        "Check for an installed model before working offline."),
 }

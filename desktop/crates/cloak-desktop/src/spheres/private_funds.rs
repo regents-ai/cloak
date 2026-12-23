@@ -28,7 +28,7 @@ use cloak_desktop_service::{
 };
 use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute};
 use cloak_ui_kit::{
-    BreakUiHarness, BreakUiMode, NoticeTone, PostureBanner, VaultWorkbench, WindowStore,
+    BreakUiHarness, BreakUiMode, NoticeTone, PostureBanner, UiSurface, VaultWorkbench, WindowStore,
 };
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -73,6 +73,22 @@ fn sync_pending_rail_inputs(window: &mut Window, cx: &mut Context<WorkspaceWindo
     }
     #[cfg(not(feature = "pack-private-crypto"))]
     let _ = (window, cx, win_id);
+}
+
+fn rail_value_card(rail: PrivateFundsRailId) -> Option<cloak_ui_kit::IntegrationCard> {
+    use PrivateFundsRailId as R;
+    cloak_ui_kit::IntegrationCard::find(match rail {
+        R::Overview => return None,
+        R::PrivacyPoolsV2 => "privacy_pools_v2",
+        R::Zcash => "zcash_orchard",
+        R::PqaiEthereum => "pqai_ethereum",
+        R::Seal => "seal_pool",
+        R::Aztec => "aztec",
+        R::Zama => "zama",
+        R::Monerium => "monerium",
+        R::GnosisVpn => "gnosis-vpn",
+        R::Railgun | R::Tacit | R::NativeSignerDefi => rail.key(),
+    })
 }
 
 const fn private_funds_sub_route_for_rail(rail: PrivateFundsRailId) -> PrivateFundsSubRoute {
@@ -600,7 +616,17 @@ impl WorkspaceWindow {
                 })
                 .flatten(),
         )
-        .asset_section(self.render_active_rail_content(&st, &sess, &funds, &posture, cx))
+        .asset_section({
+            let body = self.render_active_rail_content(&st, &sess, &funds, &posture, cx);
+            if let Some(card) = rail_value_card(st.active_rail) {
+                UiSurface::col()
+                    .child(UiSurface::bar().justify_end().child(card.guide(cx)))
+                    .child(body)
+                    .into_any_element()
+            } else {
+                body
+            }
+        })
         .maybe_tx_section(shared_list);
         if show_sidebar {
             wb = wb.sidebar(self.render_rail_sidebar(st.active_rail, cx));

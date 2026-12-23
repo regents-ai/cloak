@@ -806,6 +806,14 @@ mod enabled {
                     cx,
                 ));
             }
+            let topic = if panel.tab == Labs {
+                "molecule"
+            } else {
+                "bio_molecule"
+            };
+            top = top.children(
+                cloak_ui_kit::IntegrationCard::find(topic).map(|c| Ui::bar().child(c.guide(cx))),
+            );
             if panel.tab == Explore || preview || s.locked {
                 top = top.child(self.render_bio_molecule_viewer(s, cx));
             }

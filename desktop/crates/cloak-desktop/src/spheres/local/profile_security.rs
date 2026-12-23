@@ -1786,12 +1786,19 @@ impl WorkspaceWindow {
             ),
         ];
         let jumps = Ui::bar().children(JUMPS.iter().enumerate().map(|(ix, &(lbl, target))| {
-            Btn::v_ghost(
-                format!("overview-jump-{ix}"),
-                lbl,
-                move |t, cx| t.navigate_local_page(target, cx),
-                cx,
-            )
+            Ui::bar()
+                .gap_0()
+                .child(Btn::v_ghost(
+                    format!("overview-jump-{ix}"),
+                    lbl,
+                    move |t, cx| t.navigate_local_page(target, cx),
+                    cx,
+                ))
+                .children(
+                    super::registry::page_spec(target)
+                        .value_card()
+                        .map(|c| c.info_button()),
+                )
         }));
         let sub = "Unified readiness across all 7 Local pillars on this device.";
         page_form(
@@ -2898,7 +2905,10 @@ fn render_offline_pack_group(
             format!("pack-card-{pid}"),
             title,
             Some(summary.into()),
-            None,
+            cloak_ui_kit::IntegrationCard::find("offline-datasets").map(|c| {
+                c.info_for(format!("pack-info-{pid}"), pack.name.clone())
+                    .into_any_element()
+            }),
             cx,
         )
         .child(

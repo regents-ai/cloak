@@ -1460,6 +1460,10 @@ impl WorkspaceWindow {
         let right = UiSurface::row_wrap()
             .child(StatusPill::label(status, tone, cx))
             .child(approve)
+            .children(
+                cloak_ui_kit::IntegrationCard::find("local-inference-engines")
+                    .map(|c| c.info_for(format!("server-info-{ix}"), srv.kind.clone())),
+            )
             .into_any_element();
         UiSurface::titled_card(
             format!("loopback-srv-card-{ix}"),

@@ -625,11 +625,13 @@ mod view_model_render {
                             .into_any_element()
                         })
                         .collect();
-                    Some(
-                        cloak_ui_kit::UiSurface::row_wrap()
-                            .children(btns)
-                            .into_any_element(),
-                    )
+                    let mut row = cloak_ui_kit::UiSurface::row_wrap().children(btns);
+                    if id == "imd-section"
+                        && let Some(card) = WorkTabId::Imd.value_card()
+                    {
+                        row = row.w_full().child(card.guide(cx).ml_auto());
+                    }
+                    Some(row.into_any_element())
                 }
                 ViewBlock::Confirm {
                     id,

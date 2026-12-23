@@ -129,6 +129,33 @@ pub(crate) struct LocalModelEntry {
     pub highlight_tag: Option<String>,
 }
 
+impl LocalModelEntry {
+    pub(super) fn more_info(&self, where_shown: &str) -> Option<gpui_kit::AnyElement> {
+        use gpui_kit::IntoElement as _;
+        let id = self.id.to_ascii_lowercase();
+        let card = if id.contains("qwen") {
+            "qwen"
+        } else if id.contains("inkling") {
+            "thinking-machines"
+        } else if id.contains("newmean") {
+            "newmean"
+        } else if id.contains("bioemu") {
+            "bioemu2-mlx"
+        } else if self.is_external_decision || !self.chat_runnable {
+            "local-inference-engines"
+        } else {
+            "local_models"
+        };
+        cloak_ui_kit::IntegrationCard::find(card).map(|c| {
+            c.info_for(
+                format!("info-{where_shown}-{}", self.id),
+                self.display_name.clone(),
+            )
+            .into_any_element()
+        })
+    }
+}
+
 pub(crate) fn model_matches_category(entry: &LocalModelEntry, cat: ModelCategoryTab) -> bool {
     entry.category == cat
         || (cat == ModelCategoryTab::UncensoredAbliterated && entry.supports_unfiltered_lora)

@@ -19,6 +19,13 @@ use super::schema::{
 };
 use super::state::RegentsWorkbenchView;
 
+fn product_card(slug: RegentsSlug) -> Option<cloak_ui_kit::IntegrationCard> {
+    cloak_ui_kit::IntegrationCard::find(match slug {
+        RegentsSlug::Protocol => "regents",
+        _ => slug.slug(),
+    })
+}
+
 impl Render for RegentsWorkbenchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sess = self.session.read(cx).clone();
@@ -37,6 +44,9 @@ impl Render for RegentsWorkbenchView {
             .compact_bar(self.render_compact_slug_bar(cx))
             .header(self.render_product_header(&sess, online, cx))
             .notices(notices);
+        if let Some(card) = product_card(self.st.active_slug) {
+            wb = wb.child(UiSurface::bar().child(card.guide(cx)));
+        }
         wb = match self.st.active_slug {
             RegentsSlug::Gallery => wb.child(self.render_all_apps_gallery(&sess, online, cx)),
             RegentsSlug::Mobile => wb
@@ -317,7 +327,13 @@ impl RegentsWorkbenchView {
                 let tile = card
                     .child(Self::gallery_heading(sp, cx))
                     .child(UiSurface::quiet(Format::end_truncate(sp.detail, 88), cx))
-                    .child(actions.mt_auto().justify_end().child(web));
+                    .child(
+                        actions
+                            .mt_auto()
+                            .justify_end()
+                            .child(web)
+                            .children(product_card(target).map(|c| c.info_button())),
+                    );
                 (
                     format!("{} {} {}", sp.display_title, sp.slug_str, sp.detail).to_lowercase(),
                     tile,

@@ -190,7 +190,11 @@ impl WorkWorkbenchView {
                             .justify_between()
                             .gap_2()
                             .child(status)
-                            .child(actions),
+                            .child(
+                                actions
+                                    .justify_end()
+                                    .children(tgt.value_card().map(|c| c.info_button())),
+                            ),
                     )
                 })
                 .collect(),

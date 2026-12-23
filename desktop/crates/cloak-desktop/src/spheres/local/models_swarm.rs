@@ -3685,24 +3685,29 @@ fn render_recommended_model_card(
         active_dl.filter(|a| a.matches_model(&rec.id, rec.pinned_catalog_id.as_deref()));
     let fits = host_ram_gib >= rec.min_ram_gib;
     let online_ok = direct_downloads_allowed(policy.0, policy.1);
-    model_card(
+    UiSurface::titled_card(
         "local-models-recommended-card",
         format!("Hardware-Matched Pick · {}", rec.display_name),
-        rec.summary.clone(),
+        Some(rec.summary.clone().into()),
+        rec.more_info("recommended"),
         cx,
     )
     .child(
         UiSurface::bar()
             .justify_between()
-            .child(UiSurface::quiet(
-                format!(
-                    "{} · {} · {}",
-                    model_requirements(rec),
-                    Format::pick(fits, "Fits this machine", "Needs more RAM"),
-                    rec.license
-                ),
-                cx,
-            ))
+            .child(
+                UiSurface::quiet(
+                    format!(
+                        "{} · {} · {}",
+                        model_requirements(rec),
+                        Format::pick(fits, "Fits this machine", "Needs more RAM"),
+                        rec.license
+                    ),
+                    cx,
+                )
+                .min_w_0()
+                .max_w_full(),
+            )
             .child(model_download_button(rec, rec_active, true, policy, cx)),
     )
     .children(model_download_details(rec, rec_active, online_ok, cx))
@@ -3725,12 +3730,16 @@ fn render_high_ram_abliterated_mlx_card(
         .filter(|m| is_orcarouter_abliterated_mlx(&m.id))
         .peekable();
     let first = *tiers.peek()?;
-    let card = model_card(
+    let card = UiSurface::titled_card(
         "local-models-high-ram-abliterated-card",
         "DeepSeek V4.1 Flash 1214 Abliterated (MLX · 256 GB+ Mac)",
-        "Opt-in abliterated 763B MLX (MIT · gated Hugging Face access). Serve externally via \
+        Some(
+            "Opt-in abliterated 763B MLX (MIT · gated Hugging Face access). Serve externally via \
          Lazarus-931/mlx-vlm@wip/deepseek-v41-support (mtp.* DSpark blocks discarded; \
-         peak RAM and tok/s unmeasured; refusal guardrails reduced).",
+         peak RAM and tok/s unmeasured; refusal guardrails reduced)."
+                .into(),
+        ),
+        first.more_info("mlx"),
         cx,
     )
     .children(tiers.map(|m| {
@@ -4023,9 +4032,9 @@ fn render_model_row_card(
         model_download_button(m, row_active, false, policy, cx)
     };
 
-    let actions = h_flex()
-        .flex_shrink_0()
+    let actions = UiSurface::row_wrap()
         .gap_1p5()
+        .justify_end()
         .when(can_select, |bar| {
             let model_id = m.id.clone();
             let chat_id = m.pinned_catalog_id.clone().unwrap_or_else(|| m.id.clone());
@@ -4068,7 +4077,8 @@ fn render_model_row_card(
                 }),
             ))
         })
-        .child(primary_action);
+        .child(primary_action)
+        .children(m.more_info("model"));
 
     UiSurface::card(format!("model-card-{}", m.id), cx)
         .gap_1p5()
@@ -5291,14 +5301,22 @@ impl StudioCards<'_> {
                     Format::bytes(m.total_bytes),
                     Format::middle_truncate(&m.path, 58)
                 ),
-                self.pin_button(
-                    format!("studio-remove-imported-{ix}"),
-                    "Remove Pin",
-                    Btn::Danger,
-                    StudioPinEdit::RemoveImported(m.model_id.clone()),
-                    true,
-                    cx,
-                ),
+                UiSurface::row_wrap()
+                    .child(self.pin_button(
+                        format!("studio-remove-imported-{ix}"),
+                        "Remove Pin",
+                        Btn::Danger,
+                        StudioPinEdit::RemoveImported(m.model_id.clone()),
+                        true,
+                        cx,
+                    ))
+                    .children(
+                        cloak_ui_kit::IntegrationCard::find("local-inference-engines").map(
+                            |card| {
+                                card.info_for(format!("imported-info-{ix}"), m.display_name.clone())
+                            },
+                        ),
+                    ),
                 cx,
             ))
             .child(UiSurface::selectable_mono(

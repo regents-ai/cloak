@@ -1,5 +1,6 @@
 //! Network, live status and actions for one rail in the private gallery.
 
+use super::super::rail_value_card;
 use super::super::shell::{private_rail_mark, private_rail_pin_key};
 use super::{
     Rail, RailConnectionState, RailCx, SecurityProfile, WorkspaceWindow, mask_if_shielded, pick,
@@ -214,7 +215,13 @@ impl RailCx<'_, '_, '_> {
         let tile = card
             .child(head)
             .child(UiSurface::quiet(spec.summary, self.cx))
-            .child(actions.mt_auto().justify_end().children(site))
+            .child(
+                actions
+                    .mt_auto()
+                    .justify_end()
+                    .children(site)
+                    .children(rail_value_card(rail).map(|card| card.info_button())),
+            )
             .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx));
         let preview = pick(spec.mainnet_compile_locked, "preview", "");
         let hay = format!(

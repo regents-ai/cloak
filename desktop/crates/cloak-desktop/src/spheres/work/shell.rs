@@ -165,6 +165,18 @@ impl Render for WorkWorkbenchView {
             .when(compact, SectionTabs::horizontal_scroll)
             .when(!compact, |r| r.flex_wrap())
             .when(!full_panel, |r| r.child(div().flex_shrink_0().child(r_btn)))
+            .when(
+                !matches!(spec.id, WorkTabId::Bio | WorkTabId::Imd) || !pack_on,
+                |row| {
+                    row.children(spec.id.value_card().map(|card| {
+                        if compact {
+                            card.info_button()
+                        } else {
+                            card.guide(cx)
+                        }
+                    }))
+                },
+            )
             .into_any_element();
 
         let body = if full_panel {

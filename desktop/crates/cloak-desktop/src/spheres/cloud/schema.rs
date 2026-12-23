@@ -215,6 +215,14 @@ impl CloudProviderKey {
         }
     }
 
+    pub(super) fn value_card(self, ui: &CloudUiState) -> Option<cloak_ui_kit::IntegrationCard> {
+        let id = match self {
+            Self::Antseed => "antseed_buyer",
+            _ => self.active_route_id(ui),
+        };
+        cloak_ui_kit::IntegrationCard::find(id)
+    }
+
     pub const fn door_routes(self) -> &'static [DoorRoute] {
         match self {
             Self::Zkapi => &[DoorRoute::Zkapi],

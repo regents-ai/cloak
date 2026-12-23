@@ -18,6 +18,10 @@ The [desktop interface](crates/cloak-desktop) calls the [shared service](crates/
 - **Evaluate work.** In [Taskmarket](crates/cloak-desktop/src/spheres/work/taskmarket.rs), **Open Isolated Local Chat** prepares a draft. Review the acceptance test, evidence and likely costs. A draft leaves the task unclaimed.
 - **Follow a payment.** Open the simulated transfer below. If a result is unknown, check the original status before retrying. Approval, submission and confirmation are distinct events.
 
+## Integration guides
+
+In Local, Cloud, Private, Work and Regents, choose the circled **i** to read about an integration without opening it. On a detail page, the shortcut shows a brief hint when there is room. Select **See an example** for a sample use, then **Back to overview** to return to the introduction. Press Escape or select Close to dismiss the guide. Examples work offline and use no account data.
+
 ## Connect Visa on an Apple silicon Mac
 
 Use a normal development launch. Each lettered GPUI build keeps its own Visa setup. The offline preview can show drafts but cannot connect.

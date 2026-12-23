@@ -77,6 +77,23 @@ pub(crate) struct PageSpec {
     pub agent_details: AgentDetailsSpec,
 }
 
+impl PageSpec {
+    pub(super) fn value_card(&self) -> Option<cloak_ui_kit::IntegrationCard> {
+        cloak_ui_kit::IntegrationCard::find(match self.id {
+            Pg::Models => "local_models",
+            Pg::Benchmarks => "cloak-benchmarks",
+            Pg::Swarm => "local_swarm",
+            Pg::Library => "local_library",
+            Pg::Notebooks => "marimo_notebooks",
+            Pg::Voice => "local_voice",
+            Pg::SecretsBroker => "secrets_broker",
+            Pg::Skycloak => "skycloak",
+            Pg::Datasets => "offline-datasets",
+            _ => self.element_id,
+        })
+    }
+}
+
 use LocalPage as Pg;
 use LocalPillar as Pl;
 

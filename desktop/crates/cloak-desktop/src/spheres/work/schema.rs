@@ -108,6 +108,14 @@ impl WorkTabId {
         Self::Imd,
         Self::Visa,
     ];
+    pub(super) fn value_card(self) -> Option<cloak_ui_kit::IntegrationCard> {
+        cloak_ui_kit::IntegrationCard::find(match self {
+            Self::Malibu => "malibu_host",
+            Self::Bio => "bio_molecule",
+            _ => self.slug(),
+        })
+    }
+
     pub const fn slug(self) -> &'static str {
         self.spec().slug
     }

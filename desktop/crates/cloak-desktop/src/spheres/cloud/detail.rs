@@ -2512,6 +2512,7 @@ impl WorkspaceWindow {
             &cooldowns,
             self.break_ui_mode(cx),
         );
+        let guide = || schema.key.value_card(ui).map(|c| c.guide(cx));
         let content = UiSurface::col()
             .flex_shrink_0()
             .gap_4()
@@ -2523,7 +2524,8 @@ impl WorkspaceWindow {
                             UiSurface::row_wrap()
                                 .gap_2()
                                 .child(UiSurface::quiet("Live Door status:", cx))
-                                .child(cooldown_pill.pill(cx)),
+                                .child(cooldown_pill.pill(cx))
+                                .children(guide().map(|b| b.ml_auto())),
                         )
                 },
                 |el| {
@@ -2531,7 +2533,7 @@ impl WorkspaceWindow {
                         PageHeader::new(schema.display_name.clone())
                             .compact()
                             .subtitle(header_sub)
-                            .right(cooldown_pill.pill(cx))
+                            .right(UiSurface::row_wrap().gap_2().child(cooldown_pill.pill(cx)).children(guide()))
                             .render(cx),
                     )
                 },
