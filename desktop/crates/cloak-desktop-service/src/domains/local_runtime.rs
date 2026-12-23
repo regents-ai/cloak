@@ -10,6 +10,7 @@ pub mod model_download;
 pub mod websites;
 
 pub const MANAGED_TENSORFOLD_KIND: &str = "TensorFold (managed)";
+pub const MANAGED_MLX_KIND: &str = "mlx-serve (managed)";
 
 use cloak_core::darkbloom_mcp::{
     LoopbackHttpLimits, LoopbackHttpResponse, loopback_http_request_raw,
@@ -281,27 +282,6 @@ impl PartialEq for ManagedEngineClient {
     }
 }
 impl Eq for ManagedEngineClient {}
-
-impl ManagedEngineClient {
-    pub async fn served_model(&self) -> Result<String, String> {
-        let client = self.0.upgrade().ok_or("The local engine stopped.")?;
-        let bytes = tokio::time::timeout(Duration::from_secs(5), client.fetch_models())
-            .await
-            .map_err(|_| "TensorFold took too long to return its models.")?
-            .map_err(|_| "Could not confirm access to this TensorFold session.")?;
-        serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|v| {
-                v["data"]
-                    .as_array()?
-                    .iter()
-                    .filter(|m| m["owned_by"] == "tensorfold")
-                    .find_map(model_id)
-                    .map(str::to_owned)
-            })
-            .ok_or_else(|| "TensorFold did not report a loaded model.".into())
-    }
-}
 
 /// Newly spawned local runtime process not yet attached to a `ManagedLocalProcessHandle`.
 /// Dropping without attaching automatically kills the child and cleans its isolated temp dir.

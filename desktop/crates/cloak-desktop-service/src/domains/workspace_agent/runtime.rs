@@ -1311,11 +1311,13 @@ impl LocalEndpointSpec {
             #[cfg(any(debug_assertions, test))]
             LocalEndpointPlan::EnvLoopback { url, model_id } => Ok((url.clone(), model_id.clone())),
             LocalEndpointPlan::ApprovedExternal(approved) => {
-                if approved.kind.as_deref()
-                    == Some(crate::domains::local_runtime::MANAGED_TENSORFOLD_KIND)
-                {
+                use crate::domains::local_runtime::{MANAGED_MLX_KIND, MANAGED_TENSORFOLD_KIND};
+                if matches!(
+                    approved.kind.as_deref(),
+                    Some(MANAGED_TENSORFOLD_KIND | MANAGED_MLX_KIND)
+                ) {
                     return Err(Err(
-                        "Start TensorFold in Local or select another local model.".into(),
+                        "Start the engine in Local or select another local model.".into(),
                     ));
                 }
                 set_thread_activity(

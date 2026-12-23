@@ -130,14 +130,33 @@ const RUNTIME_PACK_CATALOG: &[RuntimePackSpec] = &[
         false,
         "Run compatible local checkpoints on Apple Silicon or a supported Linux GPU.",
     ),
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(windows, target_arch = "x86_64")
+    ))]
     pack(
         "mlx_serve",
         "mlx-serve 26.12.6",
         RuntimePackGroup::LocalAi,
-        129,
+        if cfg!(target_os = "macos") {
+            129
+        } else if cfg!(windows) {
+            296
+        } else if cfg!(target_arch = "aarch64") {
+            303
+        } else {
+            312
+        },
         false,
-        "Serve local models on Apple Silicon.",
+        if cfg!(target_os = "macos") {
+            "Serve local models on Apple Silicon."
+        } else {
+            "Serve local models with an NVIDIA GPU and CUDA 13."
+        },
     ),
     pack(
         "linux_vm",

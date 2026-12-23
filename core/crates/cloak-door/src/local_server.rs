@@ -513,18 +513,13 @@ impl LocalLoopbackClient {
     }
 
     /// The key exists only for this child. Keep it out of arguments, URLs and saved endpoint metadata.
-    #[cfg(unix)]
-    pub fn for_tensorfold(port: u16, key_file: &Path) -> Result<Self, String> {
-        use std::io::Write;
+    pub fn for_managed_engine(port: u16, install: impl FnOnce(&str) -> Result<(), String>) -> Result<Self, String> {
         use zeroize::Zeroizing;
         let key = Zeroizing::new(format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()));
-        let mut file = cloak_core::storage::create_new_owner_only_file(key_file)
-            .map_err(|e| format!("Could not create the private TensorFold key file: {e}"))?;
-        writeln!(file, "cloak[inference]: {}", key.as_str())
-            .map_err(|e| format!("Could not write the TensorFold key file: {e}"))?;
+        install(key.as_str())?;
         let bearer = Zeroizing::new(format!("Bearer {}", key.as_str()));
         let mut value = reqwest::header::HeaderValue::from_bytes(bearer.as_bytes())
-            .map_err(|_| "Could not prepare TensorFold authentication.")?;
+            .map_err(|_| "Could not prepare local inference authentication.")?;
         value.set_sensitive(true);
         Self::connect(format!("http://127.0.0.1:{port}"), Some(value)).map_err(|e| e.to_string())
     }

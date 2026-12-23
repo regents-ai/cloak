@@ -16,6 +16,45 @@
         "tensorfold_provenance_json",
         "tensorfold_tokenizer_json"
       ]
+    },
+    {
+      "id": "mlx_serve",
+      "title": "mlx-serve 26.12.6",
+      "target_os": "linux",
+      "target_arch": "x86_64",
+      "archive_url": "https://github.com/ddalcu/mlx-serve/releases/download/v26.12.6/mlx-serve-linux-x64-cuda13.tar.gz",
+      "archive_size": 326969914,
+      "archive_sha256": "bc48d28ea29816e7193770160508c8f8c4d3e5736eae453483a0b8abded9cfd8",
+      "parts": [
+        "mlx_serve_libggml_base_so",
+        "mlx_serve_libggml_base_so_1",
+        "mlx_serve_libggml_base_so_1_3_0",
+        "mlx_serve_libggml_cpu_alderlake_so",
+        "mlx_serve_libggml_cpu_cannonlake_so",
+        "mlx_serve_libggml_cpu_cascadelake_so",
+        "mlx_serve_libggml_cpu_cooperlake_so",
+        "mlx_serve_libggml_cpu_haswell_so",
+        "mlx_serve_libggml_cpu_icelake_so",
+        "mlx_serve_libggml_cpu_ivybridge_so",
+        "mlx_serve_libggml_cpu_piledriver_so",
+        "mlx_serve_libggml_cpu_sandybridge_so",
+        "mlx_serve_libggml_cpu_sapphirerapids_so",
+        "mlx_serve_libggml_cpu_skylakex_so",
+        "mlx_serve_libggml_cpu_sse42_so",
+        "mlx_serve_libggml_cpu_x64_so",
+        "mlx_serve_libggml_cpu_zen4_so",
+        "mlx_serve_libggml_cuda_so",
+        "mlx_serve_libggml_rpc_so",
+        "mlx_serve_libggml_so",
+        "mlx_serve_libggml_so_1",
+        "mlx_serve_libggml_so_1_3_0",
+        "mlx_serve_libllama_so",
+        "mlx_serve_libllama_so_1",
+        "mlx_serve_libllama_so_1_2_0",
+        "mlx_serve_libmlx",
+        "mlx_serve_libmlxc_so",
+        "mlx_serve_bin"
+      ]
     }
   ],
   "pins": [
@@ -43,6 +82,146 @@
       "part": "tensorfold_tokenizer_json",
       "path": "tensorfold/share/tensorfold/tokenizers/qwen4-ultra/tokenizer.json",
       "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+    },
+    {
+      "part": "mlx_serve_libggml_base_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-base.so",
+      "sha256": "fab0b4e68eed2d836e17b62e63597a4c4f9ea887aaefb0002bab8c427dacd5fe"
+    },
+    {
+      "part": "mlx_serve_libggml_base_so_1",
+      "path": "mlx_serve/lib/llama/lib/libggml-base.so.1",
+      "sha256": "fab0b4e68eed2d836e17b62e63597a4c4f9ea887aaefb0002bab8c427dacd5fe"
+    },
+    {
+      "part": "mlx_serve_libggml_base_so_1_3_0",
+      "path": "mlx_serve/lib/llama/lib/libggml-base.so.1.3.0",
+      "sha256": "fab0b4e68eed2d836e17b62e63597a4c4f9ea887aaefb0002bab8c427dacd5fe"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_alderlake_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-alderlake.so",
+      "sha256": "3485723a56291935396bd96cabacdcec25102b2df508c100872b174cebb8bd35"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_cannonlake_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-cannonlake.so",
+      "sha256": "0b390e3a3c2edce686d86d647e729def21f60bdebe14c1e82cb40ae69be4c153"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_cascadelake_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-cascadelake.so",
+      "sha256": "2ef49432a01aaa9ea32be749b10496f37daedb3faa3c387a1c66a77ec9a96976"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_cooperlake_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-cooperlake.so",
+      "sha256": "4fe26ade15f31c96452d575a1349675307ed66186179b62e00c93313f0508dd5"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_haswell_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-haswell.so",
+      "sha256": "896f7f996290ba6803e848f0986f1760bd3e860ba2a60cb1c0a4861a8e6f8f29"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_icelake_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-icelake.so",
+      "sha256": "640e41e96f545095be3e7089404e8db2f5d2797dedbbe49f08106bede363ba0f"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_ivybridge_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-ivybridge.so",
+      "sha256": "68ad1488dfea271f89acb9fbb975dcd54f367281e66fe7874fa18d99369b3e1c"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_piledriver_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-piledriver.so",
+      "sha256": "e4533a22b50b59ff104cb00579675b3f6ed85e1e27a20e35a59bc8e200f07454"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_sandybridge_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-sandybridge.so",
+      "sha256": "772e51243c4040d6e5fc74fba558750af0555cfccb6ac92fd6672fc76120e7d3"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_sapphirerapids_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-sapphirerapids.so",
+      "sha256": "2653cc6b045e2e4207e2d93cb37ebe8652e3bbfda0fd30957f7d7c24a0e5665f"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_skylakex_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-skylakex.so",
+      "sha256": "59929862bee80e3e3036eb0483c10e3d6e60567f7b65f6b6e9ffe69ed95b8aa8"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_sse42_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-sse42.so",
+      "sha256": "1d66f36155e1831d7df7691407adb8ec6c581d74727e2d8744b29952de986d4d"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_x64_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-x64.so",
+      "sha256": "5b8d918b2dabd9b6f44713145d22dfacc64db5207ae48574442d012e193bba88"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_zen4_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-zen4.so",
+      "sha256": "314f1dbf8eeeaf847ac4f07baaccb531ba7cacc1621c8931bea221831cf87b95"
+    },
+    {
+      "part": "mlx_serve_libggml_cuda_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cuda.so",
+      "sha256": "a5f438f0959b5296c43fe098579c89d35170c911081081cd508efe0365343a70"
+    },
+    {
+      "part": "mlx_serve_libggml_rpc_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-rpc.so",
+      "sha256": "f0a20c32f8d88b6636eae34dee618e386223319f1a4001fc319a9f01fdef22b8"
+    },
+    {
+      "part": "mlx_serve_libggml_so",
+      "path": "mlx_serve/lib/llama/lib/libggml.so",
+      "sha256": "9793733fafb658222f073e551128f2f5b5862070f063fcb401f4c2e5421cf108"
+    },
+    {
+      "part": "mlx_serve_libggml_so_1",
+      "path": "mlx_serve/lib/llama/lib/libggml.so.1",
+      "sha256": "9793733fafb658222f073e551128f2f5b5862070f063fcb401f4c2e5421cf108"
+    },
+    {
+      "part": "mlx_serve_libggml_so_1_3_0",
+      "path": "mlx_serve/lib/llama/lib/libggml.so.1.3.0",
+      "sha256": "9793733fafb658222f073e551128f2f5b5862070f063fcb401f4c2e5421cf108"
+    },
+    {
+      "part": "mlx_serve_libllama_so",
+      "path": "mlx_serve/lib/llama/lib/libllama.so",
+      "sha256": "f159a5cc9c1da0412c451511d4ad3d37d1f812de72132595ac4d6229aa9f8f2c"
+    },
+    {
+      "part": "mlx_serve_libllama_so_1",
+      "path": "mlx_serve/lib/llama/lib/libllama.so.1",
+      "sha256": "f159a5cc9c1da0412c451511d4ad3d37d1f812de72132595ac4d6229aa9f8f2c"
+    },
+    {
+      "part": "mlx_serve_libllama_so_1_2_0",
+      "path": "mlx_serve/lib/llama/lib/libllama.so.1.2.0",
+      "sha256": "f159a5cc9c1da0412c451511d4ad3d37d1f812de72132595ac4d6229aa9f8f2c"
+    },
+    {
+      "part": "mlx_serve_libmlx",
+      "path": "mlx_serve/lib/mlx/lib/libmlx.so",
+      "sha256": "63f0a853243be2e3a7b676b4e715442ea7737f647aa007a064ceafc4b6061f21"
+    },
+    {
+      "part": "mlx_serve_libmlxc_so",
+      "path": "mlx_serve/lib/mlx/lib/libmlxc.so",
+      "sha256": "83bdd038150a13304f20b7a0ea185ef1b9e68eb8b0df6d0046a177fd6e1fd7ed"
+    },
+    {
+      "part": "mlx_serve_bin",
+      "path": "mlx_serve/zig-out/bin/mlx-serve",
+      "sha256": "594af593d8ba622ff93de628ff4ab9235a648eaf9657a751e03dc2fa36baf3d8"
     }
   ]
 }

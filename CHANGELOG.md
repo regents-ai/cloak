@@ -8,7 +8,8 @@ All notable changes to Cloak are documented in this file.
 - Connect a local app from Apps, allow a single request, or pause and disconnect that app independently.
 - Connected Apps shows the current port and uses it when connecting tools after a port change.
 - Send local agent tasks to the model selected in Cloak. Check pending requests from the command wheel.
-- Open Engines and Model Studio directly from Local. Install verified TensorFold or mlx-serve builds on supported devices.
+- Open Engines and Model Studio directly from Local. Install TensorFold or mlx-serve on supported devices.
+- Run mlx-serve on Apple Silicon or a supported Windows or Linux NVIDIA system. Choose expert streaming or a GLP vector for compatible models.
 - See when Tor is saved but disconnected. Downloads keep the current privacy settings.
 - Browse Boundless models by payment method. Set up the shared wallet from either Base or Tempo.
 - Opening Private from Mobile or drafting from Keyfleet no longer closes the app.

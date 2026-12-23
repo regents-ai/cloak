@@ -10,6 +10,7 @@ pub(super) use imp::MlxBackendState;
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
+    all(windows, target_arch = "x86_64"),
     all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
@@ -19,7 +20,8 @@ mod imp {
     use super::*;
     use crate::runtime_packs::RuntimePacksGlobal;
     use cloak_desktop_service::domains::local_runtime::mlx::{
-        ManagedMlxKind, MlxDetectionReport, detect_mlx_binaries_readonly, spawn_managed_mlx_process,
+        ManagedMlxKind, MlxDetectionReport, MlxOptions, detect_mlx_binaries_readonly,
+        spawn_managed_mlx_process,
     };
     use cloak_desktop_service::domains::local_runtime::{
         ManagedLocalProcessHandle, ManagedProcessPollRef, discover_loopback_model_id,
@@ -121,6 +123,7 @@ mod imp {
     #[derive(Default)]
     pub(crate) struct MlxBackendState {
         model_path: Option<Entity<InputState>>,
+        options: MlxOptions,
         _model_path_sub: Option<Subscription>,
         pub probe_gen: u64,
         pub runtime_gen: u64,
@@ -171,6 +174,7 @@ mod imp {
             self.probe_gen = self.probe_gen.saturating_add(1);
             self.probing = false;
             self.notice = None;
+            self.options = MlxOptions::default();
             self.stop();
         }
     }
@@ -244,7 +248,7 @@ mod imp {
                 return;
             }
             let ent = local_ui_entity(&self.window_id, cx);
-            let (kind, bin, model_raw) = {
+            let (kind, bin, model_raw, options) = {
                 let e = &ent.read(cx).engines;
                 let k = e.mlx.selected_kind;
                 (
@@ -256,6 +260,7 @@ mod imp {
                         .find(|b| b.kind == k)
                         .cloned(),
                     read_input_trimmed(&e.mlx.model_path, cx),
+                    e.mlx.options.clone(),
                 )
             };
             let Some(bin) = bin else {
@@ -309,6 +314,7 @@ mod imp {
                     });
                 };
                 let runtime = service.runtime_bridge().handle();
+                let launch_options = options.clone();
                 let spawned = cx
                     .background_executor()
                     .spawn(async move {
@@ -317,6 +323,7 @@ mod imp {
                             &bin,
                             &model_path,
                             strategy,
+                            &launch_options,
                             &data_dir,
                             &cancel_bg,
                         )
@@ -367,14 +374,20 @@ mod imp {
                             let probe_omlx = kind == ManagedMlxKind::Omlx;
                             let (served, ver) = if let Some(connection) = client.clone() {
                                 match runtime
-                                    .spawn(async move { connection.served_model().await })
+                                    .spawn(async move {
+                                        connection.served_model(kind, &options).await
+                                    })
                                     .await
                                 {
-                                    Ok(Ok(id)) => (id, Some("1.4.8".to_owned())),
+                                    Ok(Ok(id)) => (
+                                        id,
+                                        (kind == ManagedMlxKind::TensorFold)
+                                            .then(|| "1.4.8".to_owned()),
+                                    ),
                                     Ok(Err(message)) => return fail(message, cx),
                                     Err(_) => {
                                         return fail(
-                                            "TensorFold stopped during startup.".into(),
+                                            format!("{} stopped during startup.", kind.label()),
                                             cx,
                                         );
                                     }
@@ -481,6 +494,37 @@ mod imp {
             );
         }
 
+        fn choose_glp(&self, cx: &mut Context<Self>) {
+            let session = self.session.read(cx).service_generation;
+            let ent = local_ui_entity(&self.window_id, cx);
+            let run = ent
+                .read(cx)
+                .engines
+                .capture_run(&ent, |e| e.mlx.runtime_gen);
+            let rx = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Choose GLP Vector".into()),
+            });
+            cx.spawn(async move |weak, cx| {
+                let Ok(Ok(Some(mut paths))) = rx.await else {
+                    return;
+                };
+                if !run.active(cx, |e| {
+                    !e.mlx.is_busy() && e.mlx.selected_kind == ManagedMlxKind::MlxServe
+                }) {
+                    return;
+                }
+                let _ = weak.update(cx, |t, cx| {
+                    if t.engine_session_current(session, cx) {
+                        t.update_local_ui(cx, |s| s.engines.mlx.options.glp = paths.pop());
+                    }
+                });
+            })
+            .detach();
+        }
+
         fn ensure_mlx_model_path_sub(&self, cx: &mut Context<Self>) {
             let ent = local_ui_entity(&self.window_id, cx);
             let m = &ent.read(cx).engines.mlx;
@@ -489,9 +533,10 @@ mod imp {
                     if matches!(ev, InputEvent::Change) {
                         this.update_local_ui(cx, |s| {
                             let m = &mut s.engines.mlx;
-                            if matches!(m.phase, ManagedMlxPhase::Failed(_)) {
+                            if !m.is_busy() {
                                 m.stop();
                             }
+                            m.options = MlxOptions::default();
                             m.error = None;
                         });
                     }
@@ -515,6 +560,7 @@ mod imp {
             let probing = live.is_some_and(|s| s.mlx.probing);
             let det = live.map(|s| s.mlx.detection.clone()).unwrap_or_default();
             let selected = ui.engines.mlx.selected_kind;
+            let options = live.map(|e| e.mlx.options.clone()).unwrap_or_default();
             let phase = live.map(|s| s.mlx.phase.clone()).unwrap_or_default();
             let model_inp = ui.engines.mlx.model_path.clone();
             let has_model_path = !read_input_trimmed(&model_inp, cx).is_empty();
@@ -649,6 +695,7 @@ mod imp {
                                     let m = &mut s.engines.mlx;
                                     if m.selected_kind != kind && !m.is_busy() {
                                         m.stop();
+                                        m.options = MlxOptions::default();
                                         m.selected_kind = kind;
                                         m.notice = None;
                                     }
@@ -660,18 +707,21 @@ mod imp {
                 );
 
             let controls = UiSurface::row_wrap()
-                .child(Self::path_button(
-                    "mlx-model-browse-btn",
-                    "Choose Model Folder…",
-                    EnginePath::Model {
-                        title: "Choose Local Model Folder",
-                        input: |e| e.mlx.model_path.clone(),
-                        generation: |e| e.mlx.runtime_gen(),
-                        busy: |e| e.mlx.is_busy(),
-                    },
-                    sel_dis,
-                    cx,
-                ).when(choose_first, |b| b.primary()))
+                .child(
+                    Self::path_button(
+                        "mlx-model-browse-btn",
+                        "Choose Model Folder…",
+                        EnginePath::Model {
+                            title: "Choose Local Model Folder",
+                            input: |e| e.mlx.model_path.clone(),
+                            generation: |e| e.mlx.runtime_gen(),
+                            busy: |e| e.mlx.is_busy(),
+                        },
+                        sel_dis,
+                        cx,
+                    )
+                    .when(choose_first, |b| b.primary()),
+                )
                 .child(Btn::v_primary(
                     "mlx-runtime-start-btn",
                     "Start",
@@ -714,12 +764,17 @@ mod imp {
                             let canon = canonicalize_loopback_to_numeric(&url)
                                 .ok_or("Refused non-loopback URL.")?;
                             c.approved_server_url = Some(canon.clone());
-                            c.approved_server_kind =
-                                Some(if kind == ManagedMlxKind::TensorFold {
-                                    cloak_desktop_service::domains::local_runtime::MANAGED_TENSORFOLD_KIND.to_owned()
-                                } else {
-                                    kind_lbl.to_owned()
-                                });
+                            use cloak_desktop_service::domains::local_runtime::{
+                                MANAGED_MLX_KIND, MANAGED_TENSORFOLD_KIND,
+                            };
+                            c.approved_server_kind = Some(
+                                match kind {
+                                    ManagedMlxKind::TensorFold => MANAGED_TENSORFOLD_KIND,
+                                    ManagedMlxKind::MlxServe => MANAGED_MLX_KIND,
+                                    ManagedMlxKind::Omlx => kind_lbl,
+                                }
+                                .to_owned(),
+                            );
                             c.routing_enabled = true;
                             Ok(format!("Activated {kind_lbl} ({canon}) for local chat."))
                         },
@@ -727,6 +782,12 @@ mod imp {
                     ))
                 });
 
+            let streaming = options.stream_experts;
+            let file_name = options
+                .glp
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .map(|p| p.to_string_lossy().into_owned());
             FormPageBuilder::new("studio-mlx-managed-root")
                 .bare_section("studio-mlx-managed-group", cx)
                 .view_action(
@@ -776,6 +837,27 @@ mod imp {
                     Self::model_quick_picks("mlx-quick-pick", 30, picks, &model_inp, sel_dis, cx)
                         .map(IntoElement::into_any_element),
                 )
+                .when(selected == ManagedMlxKind::MlxServe && bin_ready && has_model_path, |f| {
+                    let stream = Btn::view(
+                        "mlx-stream-experts", "Stream experts", choice_kind(streaming), sel_dis,
+                        move |t, cx| t.update_local_ui(cx, |s| s.engines.mlx.options.stream_experts = !streaming),
+                        cx,
+                    ).toggled(streaming).tooltip("Load experts from disk as needed on supported models.");
+                    let clear = file_name.is_some();
+                    let vector = Btn::view(
+                        "mlx-glp-vector", Format::pick(clear, "Clear GLP", "Choose GLP…"),
+                        Btn::Secondary, sel_dis,
+                        move |t, cx| {
+                            if clear {
+                                t.update_local_ui(cx, |s| s.engines.mlx.options.glp = None);
+                            } else {
+                                t.choose_glp(cx);
+                            }
+                        },
+                        cx,
+                    ).tooltip("Use a GGUF control vector with Qwen4 or DeepSeek V4.1 for this session.");
+                    f.sub("Session options", file_name.unwrap_or_default(), Btn::pair(stream, vector), cx)
+                })
                 .finish(cx)
                 .into_any_element()
         }
@@ -784,6 +866,7 @@ mod imp {
 
 #[cfg(not(any(
     all(target_os = "macos", target_arch = "aarch64"),
+    all(windows, target_arch = "x86_64"),
     all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
@@ -818,9 +901,8 @@ mod imp {
                 "studio-mlx-managed-group",
                 [Row::kv_sub(
                     "Local engine",
-                    "Use a local server above. Cloak can start TensorFold on Linux or Apple Silicon, \
-                     and mlx-serve or oMLX on Apple Silicon.",
-                    "macOS arm64 / Linux only",
+                    "Connect a local server above. This device does not have a bundled engine.",
+                    "External server",
                     cx,
                 )],
                 cx,

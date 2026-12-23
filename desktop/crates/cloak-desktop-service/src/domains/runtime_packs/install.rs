@@ -79,7 +79,19 @@ fn check_cancelled(cancel: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
-fn run_tar_checked(args: &[&OsStr], cancel: &Arc<AtomicBool>) -> Result<String, String> {
+// Upstream's Linux archive uses symlinks for these sonames. Omit them on both
+// inspection and extraction, then make regular copies covered by the pack pins.
+const MLX_SONAMES: [(&str, &str); 3] = [
+    ("libggml.so", "1.3.0"),
+    ("libggml-base.so", "1.3.0"),
+    ("libllama.so", "1.2.0"),
+];
+
+fn run_tar_checked(
+    pack_id: &str,
+    args: &[&OsStr],
+    cancel: &Arc<AtomicBool>,
+) -> Result<String, String> {
     check_cancelled(cancel)?;
     #[cfg(windows)]
     let tar = {
@@ -105,6 +117,12 @@ fn run_tar_checked(args: &[&OsStr], cancel: &Arc<AtomicBool>) -> Result<String, 
         "/usr/bin/tar"
     };
     let mut cmd = Command::new(tar);
+    if cfg!(target_os = "linux") && pack_id == "mlx_serve" {
+        for (name, _) in MLX_SONAMES {
+            cmd.arg(format!("--exclude=lib/llama/lib/{name}"))
+                .arg(format!("--exclude=lib/llama/lib/{name}.1"));
+        }
+    }
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -160,7 +178,7 @@ fn tar_nonempty_lines(
     part_path: &Path,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Vec<String>, String> {
-    let raw = run_tar_checked(&[OsStr::new(flag), part_path.as_os_str()], cancel)?;
+    let raw = run_tar_checked(pack_id, &[OsStr::new(flag), part_path.as_os_str()], cancel)?;
     let mut lines = Vec::new();
     for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if lines.len() >= pack_entry_limit(pack_id) {
@@ -667,17 +685,26 @@ fn extract_verify_and_install_blocking(
     reject_symlink_path(staging_dir).map_err(|e| e.to_string())?;
     make_owner_only_dir(staging_dir)
         .map_err(|e| format!("Could not create staging directory: {e}"))?;
+    // The Windows ZIP and Linux tarball have no common top-level directory.
+    let flat_mlx = pack.id == "mlx_serve" && !cfg!(target_os = "macos");
+    let flat_root = staging_dir.join(pack.id);
+    let target = if flat_mlx {
+        make_owner_only_dir(&flat_root).map_err(|e| e.to_string())?;
+        flat_root.as_path()
+    } else {
+        staging_dir
+    };
     let extract_args: &[&OsStr] = &[
         OsStr::new("-xzf"),
         part_path.as_os_str(),
         OsStr::new("-C"),
-        staging_dir.as_os_str(),
+        target.as_os_str(),
         #[cfg(unix)]
         OsStr::new("--no-same-owner"),
         #[cfg(unix)]
         OsStr::new("--no-same-permissions"),
     ];
-    run_tar_checked(extract_args, cancel).map_err(|e| {
+    run_tar_checked(pack.id, extract_args, cancel).map_err(|e| {
         if e == "cancelled" {
             e
         } else {
@@ -687,8 +714,18 @@ fn extract_verify_and_install_blocking(
     walk_pack_tree(staging_dir, pack.id, true)
         .map_err(|e| format!("Refused unsafe extracted archive for '{title}': {e}"))?;
 
+    if flat_mlx && cfg!(target_os = "linux") {
+        let dir = target.join("lib/llama/lib");
+        for (name, version) in MLX_SONAMES {
+            let src = dir.join(format!("{name}.{version}"));
+            for alias in [name.to_owned(), format!("{name}.1")] {
+                fs::copy(&src, dir.join(alias))
+                    .map_err(|e| format!("Could not stage {name} for {title}: {e}"))?;
+            }
+        }
+    }
     // The publishers use versioned archive roots. Persist only the stable pack name.
-    if matches!(pack.id, "tensorfold" | "mlx_serve") {
+    if !flat_mlx && matches!(pack.id, "tensorfold" | "mlx_serve") {
         let mut roots = fs::read_dir(staging_dir).map_err(|e| e.to_string())?;
         let root = roots.next().transpose().map_err(|e| e.to_string())?;
         let Some(root) = root.filter(|p| p.path().is_dir() && roots.next().is_none()) else {
