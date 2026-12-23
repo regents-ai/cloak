@@ -22,7 +22,7 @@ NO_NOTARIZE=0
 SKIP_APPCAST=0
 OUT_DIR=""
 RUNTIME_PACKS_MANIFEST="${CLOAK_RUNTIME_PACKS_MANIFEST:-$ROOT/desktop/packaging/runtime-packs-macos-arm64.json}"
-NOTES_FILE="${CLOAK_RELEASE_NOTES_FILE:-$ROOT/app/release-notes.md}"
+NOTES_FILE="${CLOAK_RELEASE_NOTES_FILE:-$ROOT/desktop/release-notes.md}"
 
 usage() {
   cat >&2 <<'EOF'

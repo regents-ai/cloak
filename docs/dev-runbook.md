@@ -1,5 +1,16 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
+## Desktop beta rehearsal
+
+For `0.12.0-beta.1`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.1` at the repository root.
+The desktop build reads [its own release notes](../desktop/release-notes.md). The older Mac build reads `app/release-notes.md`.
+
+Use an isolated profile on each system. Import disposable 0.11.x chats from Local → Archive, quit and repeat the import.
+Check for duplicates and confirm that the original still opens in 0.11.x. Start a local reply, pause it in Skycloak,
+then stop it and reopen the chat. Check the saved draft and the final status in both windows.
+
+## Earlier releases
+
 **Mac, Windows & Linux 0.11.1 (Stable release line, 2026-12-14).** Ships strict `Local only` zero-egress enforcement, OS biometric owner auth across all value-moving wallet/bridge/Taskmarket/Agent Home operations, Linux Secret Service locked-keyring protection, Cloud Audit `B1`–`B8`/`B12`/`M1`–`M8`, 23 parser resource-limit bounds, 4-language RFC 8785 JCS conformance, and Cloud Model 7-day `New` & `Private` badges.
 
 For the Mac 0.11.0 beta, inspect a Taskmarket brief, switch networks and retry. Confirm that a missing task ID, mismatched network or absent instructions leaves the workspace unchanged. Check a successful copy and a refused copy. A workspace or launch request alone cannot prove the tool started.

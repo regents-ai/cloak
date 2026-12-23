@@ -1,5 +1,14 @@
 # Regents Cloak — Architecture & Tech Stack Reference
 
+## Desktop candidate for 0.12.0-beta.1
+
+The Rust workspace in [desktop](../desktop/README.md) uses GPUI Kit 1.1.0 for the Mac, Windows and Linux UI.
+`cloak-desktop-service` owns the running session. Chat and connected apps share the local gateway.
+Skycloak can pause a Chat agent before its next model call. Pausing a connected app is a separate action in Apps.
+Model engines and wallet helpers depend on the installed packs and host hardware.
+
+## Previous builds
+
 **Mac 0.11.0 Beta (985).** Live on the separate Beta feed. Taskmarket checks the selected ID, active network and brief before calling the workspace writer. File creation, copying a command and asking macOS to open a tool have separate outcomes.
 
 **Windows and Linux 0.11.0-beta.1.** Live prereleases. Taskmarket opens a separate editable Local Chat draft. The conversation keeps its origin when a user reviews a cloud model and returns to Local.

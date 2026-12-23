@@ -4,6 +4,16 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+## v0.12.0-beta.1 (Beta candidate) — 2026-12-23
+
+In development for Mac, Windows and Linux. This date marks the candidate snapshot. Public downloads are unchanged.
+
+- Compare two models in Chat and review which app made a request in Apps.
+- Pause a local agent, let it take one more step and stop it from Skycloak.
+- Use desktop release notes for the new app and keep the original notes for 0.11.x.
+
+### Detailed changes
+
 - Fixed cloud requests stopping when the local rewriter returned empty thinking tags.
 - Fixed a Mac and Linux startup issue that could stop the payment helper before a quote appeared.
 - In Boundless, copy your full Base and Tempo address or verify your identity to export the private key.
@@ -89,6 +99,11 @@ All notable changes to Cloak are documented in this file.
 - In the Rust desktop app, edit local profile and memory notes, review a Hermes import before saving, and open the workspace’s memory folder.
 - Saving the same website preview twice now keeps a single offline copy.
 - On Mac, AppleScript can bring Chat forward from Settings. Start and pause also refresh the menu bar status.
+
+## v0.11.12 (macOS Stable) — 2026-12-22
+
+- Added direct Arcium Blackthorn access and updated the privacy information for Boundless.
+- Improved Antseed Colony imports and back navigation on Mac.
 
 ## v0.11.11 (macOS Stable + Beta) — 2026-12-21
 
