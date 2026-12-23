@@ -16,7 +16,7 @@ use crate::spheres::chat::saved_work::{SavedWork, request_quit};
 use crate::spheres::settings::{Presentation, SettingsAnchor};
 use crate::state::{
     AppSession, ChatStore, CloakSphere, FundsStore, HostReadOnlyStore, InboxStore,
-    PreferencesStore, ReviewSession,
+    PreferencesStore, ReviewSession, SessionPosture,
 };
 use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewaySnapshot};
@@ -1577,7 +1577,7 @@ impl WorkspaceWindow {
         locked_msg: &str,
         break_msg: &str,
         cx: &mut Context<Self>,
-    ) -> Result<Option<u64>, String> {
+    ) -> Result<Option<SessionPosture>, String> {
         if self.session.read(cx).locked {
             self.sync_settings_door_banner(locked_msg.to_owned(), cx);
             return Err(locked_msg.to_owned());
@@ -1594,7 +1594,7 @@ impl WorkspaceWindow {
             self.sync_settings_door_banner(break_msg.to_owned(), cx);
             return Err(break_msg.to_owned());
         }
-        Ok(Some(snap.service_generation))
+        Ok(Some(SessionPosture::from_snapshot(&snap)))
     }
 
     pub(crate) fn finish_door_action_from_ui(
@@ -1631,7 +1631,7 @@ impl WorkspaceWindow {
         success_notice: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Ok(Some(expected_svc_gen)) = self.guard_door_ui_mutation(
+        let Ok(Some(shown)) = self.guard_door_ui_mutation(
             "Unlock Cloak to change CloakDoor settings.",
             "BreakUI preview active — real CloakDoor state unchanged.",
             cx,
@@ -1652,7 +1652,7 @@ impl WorkspaceWindow {
         crate::integration_shell::spawn_bg_guarded(
             cx,
             move || svc.door_gateway_apply_config(cfg),
-            move |this, _| this.is_unlocked_at_gen(expected_svc_gen),
+            move |this, _| this.is_unlocked_at_gen(shown.service_generation),
             move |this, snap, cx| {
                 if sync_cover.is_some() || sync_rewrite.is_some() {
                     let live = this.service.door_gateway_snapshot();
@@ -1673,7 +1673,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn toggle_paranoid_mode_from_ui(&mut self, enable: bool, cx: &mut Context<Self>) {
-        let Ok(Some(expected_svc_gen)) = self.guard_door_ui_mutation(
+        let Ok(Some(shown)) = self.guard_door_ui_mutation(
             "Unlock Cloak to change Paranoid Mode.",
             "BreakUI preview active — Paranoid Mode unchanged.",
             cx,
@@ -1688,7 +1688,7 @@ impl WorkspaceWindow {
             move |this, cx| {
                 this.door_action_gen == my_gen
                     && !this.session.read(cx).locked
-                    && this.is_unlocked_at_gen(expected_svc_gen)
+                    && this.is_unlocked_at_gen(shown.service_generation)
             },
             move |this, snap, cx| {
                 let notice = snap.paranoid.last_notice.clone();
@@ -1702,25 +1702,27 @@ impl WorkspaceWindow {
         prof: SecurityProfile,
         cx: &mut Context<Self>,
     ) {
-        let _ = self.set_security_profile_from_ui_checked(prof, cx);
+        let shown = SessionPosture::from_session(self.session.read(cx));
+        let _ = self.set_security_profile_from_ui_checked(prof, shown, cx);
     }
 
     pub(crate) fn set_security_profile_from_ui_checked(
         &mut self,
         prof: SecurityProfile,
+        shown: SessionPosture,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let locked_msg = "Unlock Cloak before changing Security Profile.";
-        if self
-            .guard_door_ui_mutation(
-                locked_msg,
-                "BreakUI preview active — Security Profile unchanged.",
-                cx,
-            )?
-            .is_none()
-        {
-            self.sync_settings_door_banner(locked_msg.to_owned(), cx);
-            return Err(locked_msg.to_owned());
+        let live = self.guard_door_ui_mutation(
+            locked_msg,
+            "BreakUI preview active — Security Profile unchanged.",
+            cx,
+        )?;
+        if !live.is_some_and(|now| now.same_network_posture(shown)) {
+            let msg = "Connection settings changed. Check your selection.";
+            self.sync_settings_door_banner(msg.to_owned(), cx);
+            self.refresh_all_stores(cx);
+            return Err(msg.into());
         }
         match self
             .service

@@ -823,7 +823,10 @@ impl WorkspaceWindow {
         let in_break = break_mode != BM::Normal;
         let dis = sess.locked || in_break;
         let (prof_name, prof_note) = match eff {
-            SP::LocalOnly => ("Local only", "Everything stays on this computer."),
+            SP::LocalOnly if sess.offline_session_enforced => {
+                ("Offline Session", "Connected apps and cloud AI are paused.")
+            }
+            SP::LocalOnly => ("Local only", crate::state::LOCAL_ONLY_SUMMARY),
             SP::AnonCloud => ("Anon only", "Cloud AI routed through Tor."),
             SP::PrivateCloud => ("Normal Web", "Local AI and private cloud providers."),
         };

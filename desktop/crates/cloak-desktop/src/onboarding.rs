@@ -4,7 +4,7 @@
 //! probe launches, locked sessions, or non-Normal `BreakUiMode`. Persists completion only in
 //! `Normal` mode when not read-only and not locked.
 
-use crate::state::{AppSession, CloakSphere};
+use crate::state::{AppSession, CloakSphere, SessionPosture};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
@@ -50,7 +50,7 @@ pub(crate) struct OnboardingState {
     pub step: usize,
     pub tour_open: bool,
     pub tour_index: usize,
-    pub selected_profile: Option<SecurityProfile>,
+    selected_profile: Option<(SessionPosture, SecurityProfile)>,
     pub mode_error: Option<String>,
     pub backdrop_press_started: bool,
     pending_after_unlock: Option<PendingOnboardingResume>,
@@ -69,7 +69,6 @@ impl OnboardingState {
         Self {
             modal_open,
             tour_open: allow_auto && init.completed && !init.tour_dismissed,
-            selected_profile: modal_open.then_some(SecurityProfile::PrivateCloud),
             ..Self::default()
         }
     }
@@ -80,10 +79,6 @@ impl OnboardingState {
             tour_index: self.tour_index,
             ..Self::default()
         };
-    }
-
-    fn staged_profile(&self, current: SecurityProfile) -> Option<SecurityProfile> {
-        self.selected_profile.filter(|&profile| profile != current)
     }
 
     fn close_modal(&mut self) {
@@ -233,8 +228,8 @@ const MODE_CHOICES: &[ModeChoice] = &[
         profile: SecurityProfile::LocalOnly,
         id: "onboarding-mode-local",
         title: "Local only",
-        badge: "Offline",
-        summary: "Everything stays on this computer.",
+        badge: "On device",
+        summary: crate::state::LOCAL_ONLY_SUMMARY,
     },
 ];
 
@@ -434,9 +429,7 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    /// Commits any staged Step 1 security profile change once on finish (since switching
-    /// profiles triggers the service's intentional hard-lock teardown to refresh session epoch),
-    /// then persists onboarding flags and launches (or queues across unlock) Tour or Phone Pairing.
+    /// Only a choice made on this screen can change the current connection mode.
     fn finish_onboarding(&mut self, finish: Finish, window: &mut Window, cx: &mut Context<Self>) {
         let sess = self.session.read(cx).clone();
         if sess.locked || self.is_any_break_ui_active(cx) {
@@ -445,12 +438,12 @@ impl WorkspaceWindow {
             cx.notify();
             return;
         }
-        let staged = self.onboarding.staged_profile(sess.security_profile);
-        if let Some(profile) = staged {
+        let staged = self.onboarding.selected_profile.take();
+        if let Some((shown, profile)) = staged {
             let door = self.service.door_gateway_snapshot();
             let result = match self.onboarding_mode_disabled_reason(&sess, &door, cx) {
                 Some(reason) => Err(reason.to_owned()),
-                None => self.set_security_profile_from_ui_checked(profile, cx),
+                None => self.set_security_profile_from_ui_checked(profile, shown, cx),
             };
             if let Err(err) = result {
                 self.onboarding.mode_error = Some(err);
@@ -869,11 +862,12 @@ impl WorkspaceWindow {
         let sess = self.session.read(cx).clone();
         let disabled_note = self.onboarding_mode_disabled_reason(&sess, door, cx);
         let disabled = disabled_note.is_some();
-        let staged = self
+        let shown = SessionPosture::from_session(&sess);
+        let chosen = self
             .onboarding
-            .staged_profile(sess.security_profile)
-            .filter(|_| !disabled);
-        let chosen = staged.unwrap_or(sess.security_profile);
+            .selected_profile
+            .filter(|(base, _)| !disabled && shown.same_network_posture(*base))
+            .map_or(shown.profile, |(_, profile)| profile);
         let tor_note = (!disabled && chosen == SecurityProfile::AnonCloud).then_some(Format::pick(
             door.cover_traffic.tor_available,
             "Tor connected.",
@@ -895,7 +889,8 @@ impl WorkspaceWindow {
                         if disabled {
                             return;
                         }
-                        this.onboarding.selected_profile = Some(profile);
+                        this.onboarding.selected_profile =
+                            (profile != shown.profile).then_some((shown, profile));
                         this.onboarding.mode_error = None;
                         cx.notify();
                     },

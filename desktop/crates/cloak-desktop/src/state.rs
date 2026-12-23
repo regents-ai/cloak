@@ -240,6 +240,8 @@ pub const LOCAL_WORK_INTEGRATIONS: &[LocalWorkIntegration] = {
     ]
 };
 
+pub(crate) const LOCAL_ONLY_SUMMARY: &str = "Local models and connected apps. Cloud AI is off.";
+
 /// The fields that invalidate in-flight work or a cached proposal across windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionPosture {
@@ -291,7 +293,6 @@ impl SessionPosture {
         !self.locked && !self.offline && self.profile != SecurityProfile::LocalOnly
     }
 
-    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn same_network_posture(self, other: Self) -> bool {
         !self.locked
             && self.policy_epoch == other.policy_epoch
