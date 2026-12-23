@@ -467,16 +467,16 @@ impl WorkspaceWindow {
         let sess = self.session.read(cx);
         let offline_or_local =
             sess.offline_session_enforced || sess.security_profile == SecurityProfile::LocalOnly;
-        let tor_on = sess.tor_available && self.cloud_state(cx).is_some_and(|st| st.token_tor);
+        let tor_selected = self.cloud_state(cx).is_some_and(|st| st.token_tor);
         let (badge, sub) = if offline_or_local {
             (
                 "Paused",
                 "Paused while Offline or Local only is active. View the offer to copy the link or switch to Cloud Mode.",
             )
-        } else if tor_on {
+        } else if tor_selected {
             (
-                "Tor On · 20% OFF",
-                "Code CLOAK saves 20% on Boundless API plans. Opening in your browser goes direct (copy link for Tor Browser).",
+                "20% OFF",
+                "Code CLOAK saves 20%. The link opens outside Cloak. Copy it for Tor Browser.",
             )
         } else {
             (
@@ -524,9 +524,8 @@ impl WorkspaceWindow {
                 "Strict Offline Session is active. Copy the link below or end Offline Session in Settings."
             } else if blocked {
                 "External links are paused in Local only mode. Switch to Cloud Mode to open the offer in your browser."
-            } else if token_tor && sess.tor_available {
-                "Tor is enabled for Cloak API traffic, but your system browser opens links directly \
-                 and Boundless will see your IP address. Copy the link instead if you prefer Tor Browser."
+            } else if token_tor {
+                "Tor is selected in Cloak. A direct browser connection reveals your IP to Boundless. Copy the link for Tor Browser."
             } else {
                 "This opens https://inference.boundless.network/plans?promo=CLOAK in your default \
                  browser over direct HTTPS. Promo code CLOAK applies 20% off eligible Boundless plans."

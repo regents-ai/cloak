@@ -3245,6 +3245,7 @@ impl WorkspaceWindow {
         &mut self,
         window: &mut Window,
         pane_w: Pixels,
+        tor_ready: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.session.read(cx).locked {
@@ -3258,7 +3259,7 @@ impl WorkspaceWindow {
             CloakSphere::Local => self
                 .render_local_sphere_with_tabs(window, pane_w, cx)
                 .into_any_element(),
-            CloakSphere::Cloud => self.render_cloud_sphere(cx).into_any_element(),
+            CloakSphere::Cloud => self.render_cloud_sphere(tor_ready, cx).into_any_element(),
             CloakSphere::Apps => self
                 .render_apps_and_review(window, pane_w, cx)
                 .into_any_element(),
@@ -3342,7 +3343,7 @@ impl Render for WorkspaceWindow {
             .then(|| self.render_onboarding_modal(&door, window, cx))
             .flatten();
 
-        let main_body = self.render_main_body(window, pane_w, cx);
+        let main_body = self.render_main_body(window, pane_w, door.cover_traffic.tor_available, cx);
         let top_strip = self.render_top_status_strip(&door, layout, narrow_collapse, cx);
         let main_col = v_flex()
             .flex_1()

@@ -258,7 +258,11 @@ impl WorkspaceWindow {
         open
     }
 
-    pub(crate) fn render_cloud_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_cloud_sphere(
+        &self,
+        tor_ready: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let session = self.session.read(cx);
         let epoch = session.policy_epoch;
         let generation = session.service_generation;
@@ -301,7 +305,7 @@ impl WorkspaceWindow {
         };
 
         let tabs = visible_cloud_tabs(profile, offline);
-        let privacy_ctx = ui.privacy_context(tor);
+        let privacy_ctx = ui.privacy_context(tor && tor_ready);
         let taxonomy = ProviderRegistry::bundled().evaluate_taxonomy(&privacy_ctx);
         let schemas = build_provider_schemas(&privacy_ctx, &taxonomy, &ui);
         let active_notice = ui
@@ -400,7 +404,7 @@ impl WorkspaceWindow {
                 } else if let CloudTab::Provider(key) = ui.active_tab
                     && let Some(schema) = schemas.iter().find(|schema| schema.key == key)
                 {
-                    pane.child(self.render_provider_detail(schema, &ui, &taxonomy, stamp, cx))
+                    pane.child(self.render_provider_detail(schema, privacy_ctx.tor_running, &taxonomy, stamp, cx))
                 } else {
                     pane.child(self.render_cloud_overview(&ui, &schemas, &taxonomy, stamp, cx))
                 })

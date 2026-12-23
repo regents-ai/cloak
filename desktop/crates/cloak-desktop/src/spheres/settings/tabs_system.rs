@@ -1751,7 +1751,7 @@ impl WorkspaceWindow {
             profile_wire_str(sess.security_profile),
             sess.offline_session_enforced,
             sess.locked,
-            sess.tor_available,
+            door.cover_traffic.tor_available,
             sess.policy_epoch,
             sess.service_generation,
             sess.accounting_revision

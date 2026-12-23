@@ -948,9 +948,21 @@ pub(super) struct ProviderPanel<'a> {
     definition: Option<&'a ProviderDefinition>,
     pub(super) ui: &'a CloudUiState,
     pub(super) stamp: CloudPostureStamp,
+    tor_ready: bool,
 }
 
 impl ProviderPanel<'_> {
+    fn tor_route_sub(self, selected: bool) -> &'static str {
+        if self.stamp.offline || self.stamp.effective_profile == SecurityProfile::LocalOnly {
+            return "Cloud requests paused";
+        }
+        match (selected, self.tor_ready) {
+            (true, false) => "Tor selected · Not connected",
+            (true, true) => TOR_ON_SUB,
+            (false, _) => TOR_OFF_SUB,
+        }
+    }
+
     fn base_url(self) -> String {
         if self.schema.key == CloudProviderKey::Blackthorn {
             return match self.ui.blackthorn_connection_mode {
@@ -2470,7 +2482,7 @@ impl WorkspaceWindow {
     pub(super) fn render_provider_detail(
         &self,
         schema: &CloudProviderSchema,
-        _ui: &CloudUiState,
+        tor_ready: bool,
         taxonomy: &EvaluatedPrivacyTaxonomy,
         stamp: CloudPostureStamp,
         cx: &mut Context<Self>,
@@ -2493,6 +2505,7 @@ impl WorkspaceWindow {
             definition: def_opt,
             ui,
             stamp,
+            tor_ready,
         };
         let header_sub = match def_opt {
             Some(d) => format!(
@@ -2750,14 +2763,19 @@ impl WorkspaceWindow {
         UiSurface::group_rows(id, rows, cx)
     }
 
-    fn build_cloud_rows(&self, specs: Vec<CloudRow>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn build_cloud_rows(
+        &self,
+        panel: ProviderPanel<'_>,
+        specs: Vec<CloudRow>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         specs
             .into_iter()
             .map(|r| match r {
                 CloudRow::Info(t, d, v) => Row::kv_sub(t, d, v, cx),
                 CloudRow::Sw(id, t, d, c, f) => self.cloud_sw(id, t, d, c, f, cx),
                 CloudRow::Tor(id, t, c, f) => {
-                    self.cloud_tor_sw(id, t, Format::pick(c, TOR_ON_SUB, TOR_OFF_SUB), c, f, cx)
+                    self.cloud_tor_sw(id, t, panel.tor_route_sub(c), c, f, cx)
                 }
                 CloudRow::El(el) => el,
             })
@@ -2844,7 +2862,7 @@ impl WorkspaceWindow {
                     Info(
                         "Tor circuit requirement",
                         "zkAPI unconditionally requires Tor; never falls back to direct HTTPS.",
-                        Format::pick(stamp.tor_available, "Tor ready", "Tor stopped (blocked)"),
+                        Format::pick(panel.tor_ready, "Tor ready", "Tor disconnected"),
                     ),
                     Info(
                         "Unlinkable ETH ticket pool",
@@ -3035,7 +3053,7 @@ impl WorkspaceWindow {
                 ],
             ),
         };
-        let mut rows = self.build_cloud_rows(specs, cx);
+        let mut rows = self.build_cloud_rows(panel, specs, cx);
         if key == K::Orbio {
             self.append_oauth_rows(&mut rows, key, ui, stamp, cx);
         }
@@ -3203,7 +3221,7 @@ impl WorkspaceWindow {
             self.cloud_tor_sw(
                 "near-tor-switch",
                 "Route NEAR AI over Tor",
-                Format::pick(ui.near_via_tor, TOR_ON_SUB, TOR_OFF_SUB),
+                panel.tor_route_sub(ui.near_via_tor),
                 ui.near_via_tor,
                 |st, v| {
                     st.near_via_tor = v;
@@ -3413,7 +3431,7 @@ impl WorkspaceWindow {
             self.cloud_tor_sw(
                 "venice-token-tor-switch",
                 "Route token rails (Venice / Surplus / Boundless) over Tor",
-                Format::pick(ui.token_tor, TOR_ON_SUB, TOR_OFF_SUB),
+                panel.tor_route_sub(ui.token_tor),
                 ui.token_tor,
                 |st, v| st.token_tor = v,
                 cx,
@@ -3692,7 +3710,7 @@ impl WorkspaceWindow {
             ),
             Row::view_switch(
                 "Route Pearl over Tor",
-                Format::pick(ui.pearl_via_tor, TOR_ON_SUB, TOR_OFF_SUB),
+                panel.tor_route_sub(ui.pearl_via_tor),
                 ("pearl-tor-switch", ui.pearl_via_tor, sess_locked),
                 |this, v, cx| {
                     this.apply_pearl_setting(
