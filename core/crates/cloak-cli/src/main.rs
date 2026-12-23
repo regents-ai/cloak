@@ -1551,7 +1551,8 @@ fn run_agents(action: AgentsAction, json: bool) -> CliRes {
 fn register_wired_app_key(data_dir: &Path, name: &str, api_key: &str) -> Result<(), String> {
     let path = data_dir.join("connected-apps.json");
     storage::with_file_lock(&path, || -> io::Result<()> {
-        let mut apps: Vec<ConnectedAppRecord> = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut apps: Vec<ConnectedAppRecord> =
+            cloak_core::read_bounded_json(&path, cloak_core::DEFAULT_JOURNAL_MAX_BYTES)?.unwrap_or_default();
         if !apps.iter().any(|a| a.matches_key(api_key)) {
             apps.push(ConnectedAppRecord::new(name, api_key));
             let data = serde_json::to_vec_pretty(&apps).map_err(io::Error::other)?;
