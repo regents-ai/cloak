@@ -1962,13 +1962,19 @@ impl WorkspaceAgentState {
             let thread = Arc::make_mut(arc_thread);
             let reviewing_cloud = thread.restore_cloud_draft();
             thread.halt_run_state(has_live, reviewing_cloud, false);
-            if let Some(patch) = thread.staged_patch.as_ref()
+            if let Some(patch) = thread.staged_patch.as_mut()
                 && patch.preference_revision < new_rev
             {
-                if !has_live && patch.has_pending_edits() {
+                // A refresh may rebuild a stale diff, but cannot restore a revoked proposal.
+                patch.mark_edits(StagedFileStatus::Revoked, |edit| {
+                    matches!(
+                        edit.status,
+                        StagedFileStatus::Pending | StagedFileStatus::ConflictStale
+                    )
+                });
+                if !has_live && patch.preferences_revoked() {
                     thread.run_state = AgentRunState::NeedsReview {
-                        reason: "Preferences were updated or revoked. Review again in a new chat."
-                            .into(),
+                        reason: StagedPatch::REVOKED.into(),
                     };
                 }
                 thread.cancel_pending_guest_check(true);
@@ -2722,7 +2728,10 @@ fn active_data_dir(g: &ServiceInner) -> PathBuf {
 
 // The rendered thread is copy-on-write. Each review action belongs to that
 // revision, even when another window changes the workspace selection.
-fn current_review(g: &ServiceInner, shown: &Arc<ConversationThread>) -> Result<(), ServiceError> {
+fn current_thread_view(
+    g: &ServiceInner,
+    shown: &Arc<ConversationThread>,
+) -> Result<(), ServiceError> {
     if g.meta.locked
         || !g
             .workspace_agent
@@ -2731,6 +2740,16 @@ fn current_review(g: &ServiceInner, shown: &Arc<ConversationThread>) -> Result<(
     {
         return Err(ServiceError::ExecutionBlocked(
             "This review changed. Check the latest version.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn current_review(g: &ServiceInner, shown: &Arc<ConversationThread>) -> Result<(), ServiceError> {
+    current_thread_view(g, shown)?;
+    if matches!(shown.review_state, Some(ReviewState::Uncertain(_))) {
+        return Err(ServiceError::ExecutionBlocked(
+            "Re-check the interrupted change first.".into(),
         ));
     }
     Ok(())
@@ -2944,10 +2963,7 @@ struct ActivePatchPending {
 
 impl ActivePatchPending {
     fn capture(wa: &WorkspaceAgentState, patch: &StagedPatch) -> Option<Self> {
-        let grant = wa
-            .grants
-            .get(&patch.grant_id)
-            .filter(|grant| !grant.revoked)?;
+        let grant = wa.current_grant(&patch.grant_id, patch.grant_generation)?;
         Some(Self {
             patch_id: patch.patch_id.clone(),
             check_binding: compute_check_binding(patch, Some(grant)),
@@ -4649,6 +4665,10 @@ impl DesktopService {
             AgentRunState::Applying | AgentRunState::Stopping
         ) {
             Err("Wait for the current action to finish before sending.")
+        } else if mode == ChatMode::Agent
+            && matches!(thread.review_state, Some(ReviewState::Uncertain(_)))
+        {
+            Err("Re-check the interrupted change before starting another task.")
         } else {
             validate_agent_attachments(&g, thread, &turn_attachments, trimmed)
         };
@@ -5436,12 +5456,18 @@ impl DesktopService {
             .project_grant(t)
             .cloned()
             .ok_or_else(|| ServiceError::NotFound("project grant".into()))?;
-        let reviewed_ops = g
-            .workspace_agent
-            .commit_intents
-            .cached_unresolved_ops_for_thread(&active_id);
-        let (thread_gen, run_gen) = (t.thread_generation, t.active_run_generation);
         let existing_patch = t.staged_patch.clone();
+        if existing_patch
+            .as_ref()
+            .is_some_and(StagedPatch::preferences_revoked)
+        {
+            return Err(ServiceError::ExecutionBlocked(StagedPatch::REVOKED.into()));
+        }
+        let pref_rev = existing_patch
+            .as_ref()
+            .map_or(t.preference_audit.preference_revision, |p| {
+                p.preference_revision
+            });
         let is_fixture = g.workspace_agent.fixture_mode;
         drop(g);
 
@@ -5533,17 +5559,9 @@ impl DesktopService {
         }
 
         let mut g = self.lock_inner();
-        // Disk reads can outlive the review, the selected files, or the run that requested them.
-        if g.meta.locked
-            || g.meta.policy_epoch != policy_epoch
-            || !g.workspace_agent.thread_by_id(&active_id).is_some_and(|t| {
-                !t.run_state.is_active()
-                    && t.thread_generation == thread_gen
-                    && t.active_run_generation == run_gen
-                    && t.project_grant_id.as_ref() == Some(&grant.id)
-                    && t.staged_patch == existing_patch
-            })
-        {
+        // Disk reads can outlive the review, its selections or its permissions.
+        current_review(&g, t)?;
+        if g.meta.policy_epoch != policy_epoch {
             return Err(ServiceError::ExecutionBlocked(
                 "This review changed. Check the latest version.".into(),
             ));
@@ -5590,7 +5608,7 @@ impl DesktopService {
                     StagedPatch::new(
                         patch_id,
                         &grant,
-                        t.preference_audit.preference_revision,
+                        pref_rev,
                         headline,
                         citations,
                         combined_edits,
@@ -5621,14 +5639,6 @@ impl DesktopService {
                 "Re-read live disk bytes for pending edits while preserving saved Undo records.",
             );
             t.updated_at = short_now();
-        }
-        // A newer commit may already have recorded its own recovery operation.
-        for op in reviewed_ops {
-            if g.workspace_agent.commit_intents.clear_intent(&op).is_ok()
-                && let Some(ops) = g.workspace_agent.reconciled_intent_ops.get_mut(&active_id)
-            {
-                ops.retain(|id| id != &op);
-            }
         }
         broadcast_workspace_update(&mut g, Some(active_id));
         Ok(())
@@ -5847,15 +5857,12 @@ impl DesktopService {
     /// cancellation and generation/grant/digest fencing.
     pub fn workspace_approve_and_run_guest_check_for(
         &self,
-        thread_id: &str,
-        expected_gen: u64,
+        thread: &Arc<ConversationThread>,
     ) -> WorkspaceAgentSnapshot {
         let approval = self.with_inner(|g| {
+            current_review(g, thread).ok()?;
             let wa = &g.workspace_agent;
-            let thread = wa.thread_by_id(thread_id)?;
-            if g.meta.locked
-                || thread.active_run_generation != expected_gen
-                || thread.mode != ChatMode::Agent
+            if thread.mode != ChatMode::Agent
                 || !matches!(thread.run_state, AgentRunState::AwaitingApproval { .. })
             {
                 return None;
@@ -6643,7 +6650,7 @@ impl DesktopService {
         expected_ops: &[String],
     ) -> Result<(), ServiceError> {
         let mut g = self.lock_inner();
-        current_review(&g, shown)?;
+        current_thread_view(&g, shown)?;
         if !matches!(shown.review_state, Some(ReviewState::Uncertain(_))) {
             return Ok(());
         }
@@ -6688,6 +6695,14 @@ impl DesktopService {
     ) -> Result<(), ServiceError> {
         let mut g = self.lock_inner();
         current_review(&g, shown)?;
+        if matches!(
+            shown.run_state,
+            AgentRunState::Applying | AgentRunState::Stopping
+        ) {
+            return Err(ServiceError::ExecutionBlocked(
+                "Wait for the current file change to finish.".into(),
+            ));
+        }
         let active_id = shown.id.clone();
         let stopping = g
             .workspace_agent

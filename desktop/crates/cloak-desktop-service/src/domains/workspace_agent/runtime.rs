@@ -89,6 +89,8 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use super::catalog::{LocalPickerModel, RouteCatalogDef, curated_catalog, route_by_id};
+use super::execution_guest::CheckRecipe;
+use super::project_commit::ReviewState;
 use super::saved_chat::{self, RunTerminalKind};
 use super::{
     AgentRunState, ConversationThread, MessageCompletionStatus, ProjectGrant, ReasoningEffort,
@@ -6815,6 +6817,9 @@ fn commit_agent_success(
             ),
             WorkTraceVerdict::Staged,
         ));
+        t.clear_staged_review();
+        t.check_recipe = CheckRecipe::default_for_paths(std::slice::from_ref(&prop.relative_path));
+        t.review_state = Some(ReviewState::Proposed);
         t.staged_patch = Some(proposal_to_staged_patch(
             prop,
             &task.grant,

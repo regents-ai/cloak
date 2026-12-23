@@ -668,6 +668,7 @@ pub enum StagedFileStatus {
     Pending,
     Applied,
     ConflictStale,
+    Revoked,
     Skipped,
     Reverted,
 }
@@ -678,6 +679,7 @@ impl StagedFileStatus {
             Self::Pending => "Pending review",
             Self::Applied => "Saved & verified",
             Self::ConflictStale => "Changed externally",
+            Self::Revoked => "Preferences revoked",
             Self::Skipped => "Excluded",
             Self::Reverted => "Undone",
         }
@@ -771,6 +773,8 @@ pub(super) fn selected_pending(edits: &[StagedFileEdit]) -> impl Iterator<Item =
 }
 
 impl StagedPatch {
+    pub(super) const REVOKED: &str = "Preferences revoked. Ask for a new proposal.";
+
     pub(crate) fn new(
         patch_id: String,
         grant: &ProjectGrant,
@@ -833,6 +837,11 @@ impl StagedPatch {
         policy_epoch: u64,
         outcomes: &BTreeMap<String, String>,
     ) -> Option<AgentRunState> {
+        if self.preferences_revoked() {
+            return Some(AgentRunState::NeedsReview {
+                reason: Self::REVOKED.into(),
+            });
+        }
         let has_pending = selected_pending(&self.edits).next().is_some();
         if !has_pending
             && let Some(prior_summary) = self
@@ -888,10 +897,10 @@ impl StagedPatch {
         )
     }
 
-    pub(super) fn has_pending_edits(&self) -> bool {
+    pub fn preferences_revoked(&self) -> bool {
         self.edits
             .iter()
-            .any(|edit| edit.status == StagedFileStatus::Pending)
+            .any(|edit| edit.status == StagedFileStatus::Revoked)
     }
 
     pub(crate) fn invalidate_guest_check(&mut self, prior_digest: String) {

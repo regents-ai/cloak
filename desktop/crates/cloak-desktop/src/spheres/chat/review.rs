@@ -60,9 +60,11 @@ fn review_status_banner(
 ) -> Div {
     let fl = |n| Format::plural(n, "file", "files");
     let (tone, title, detail) = match (&t.run_state, &t.review_state) {
-        (AgentRunState::Verified { summary }, Some(ReviewState::Undone)) => {
-            (NoticeTone::LiveGreen, "Changes undone", summary.clone())
-        }
+        (_, Some(ReviewState::Undone)) if !pend && !conflict => (
+            NoticeTone::LiveGreen,
+            "Changes undone",
+            "Original files restored and verified.".into(),
+        ),
         (AgentRunState::Verified { summary }, Some(ReviewState::Saved)) => (
             NoticeTone::LiveGreen,
             "Saved & verified on disk",
@@ -127,10 +129,11 @@ pub(crate) fn render_review_card(
         has(StagedFileStatus::Pending),
         !p.undo_records.is_empty(),
     );
-    let again = conflict
-        || matches!(t.run_state, AgentRunState::NeedsReview { .. })
-        || matches!(t.review_state, Some(ReviewState::Conflict(_)))
-        || (pend && p.approval_binding.is_none());
+    let again = !p.preferences_revoked()
+        && (conflict
+            || matches!(t.run_state, AgentRunState::NeedsReview { .. })
+            || matches!(t.review_state, Some(ReviewState::Conflict(_)))
+            || (pend && p.approval_binding.is_none()));
     let can_apply = sel > 0 && !again && !t.run_state.is_active();
     let sim = SHOW_BREAK_UI && g.is_some_and(|g| g.disposable_sample) && pend && !conflict;
     let sources = if p.citations.is_empty() {
@@ -346,7 +349,7 @@ fn review_action_bar(
             "chat-review-discard",
             "Discard",
             Btn::Ghost,
-            false,
+            t.run_state.is_active(),
             ReviewAct::Discard,
             true,
         ),
@@ -452,7 +455,7 @@ fn is_report_stale(t: &ConversationThread, p: &StagedPatch, g: Option<&ProjectGr
 }
 
 fn guest_check_section(
-    t: &ConversationThread,
+    t: &Arc<ConversationThread>,
     p: &StagedPatch,
     g: Option<&ProjectGrant>,
     vc: &ChatViewCtx<'_>,
@@ -488,12 +491,12 @@ Click Run checks to inspect command scope."
             candidate_digest,
             host_backend,
         } => {
-            let id_a = id.clone();
+            let shown = Arc::clone(t);
             let app = ctx.svc_act(
                 "chat-guest-approve-run",
                 "Approve & Run checks",
                 Btn::Primary,
-                move |s| s.workspace_approve_and_run_guest_check_for(&id_a, rg),
+                move |s| s.workspace_approve_and_run_guest_check_for(&shown),
             );
             footer = Some(
                 Btn::pair(app, stop_btn("chat-guest-cancel-run", "Cancel", Btn::Ghost))
