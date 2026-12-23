@@ -1167,7 +1167,18 @@ impl WorkspaceAgentState {
         let initial_save = read_persisted_save_chat_history(&workspace_root).unwrap_or(false);
 
         let active_id = if let Some(first) = threads.first() {
-            first.id.clone()
+            // A protected original can have a longer history than its editable copy.
+            let mut active = first;
+            if gate_store.draft_error(&first.id).is_some()
+                && let Some(copy) = threads.iter().find(|t| {
+                    t.parent_thread_id.as_ref() == Some(&first.id)
+                        && (!t.draft.is_empty() || !t.attachments.is_empty())
+                        && gate_store.draft_error(&t.id).is_none()
+                })
+            {
+                active = copy;
+            }
+            active.id.clone()
         } else {
             let initial = new_empty_thread(
                 "New conversation",
@@ -3409,8 +3420,18 @@ impl DesktopService {
         let mut g = self.lock_inner();
         let saved = g.workspace_agent.default_saved();
         if let Some(src) = g.workspace_agent.thread_by_id(thread_id).cloned() {
+            let title = if g
+                .workspace_agent
+                .gate_store
+                .draft_error(thread_id)
+                .is_some()
+            {
+                format!("Copy · {}", src.title)
+            } else {
+                format!("{} (fork)", src.title)
+            };
             let mut forked = new_empty_thread(
-                &format!("{} (fork)", src.title),
+                &title,
                 src.mode,
                 saved,
                 Some(src.id.clone()),
