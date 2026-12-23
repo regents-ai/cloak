@@ -477,7 +477,12 @@ impl DoorInner {
     fn touch_memory(&mut self, key: &SessionKey) -> Arc<tokio::sync::Mutex<Memory>> { Arc::clone(self.memories.touch(key)) }
 }
 
-struct AgentBox { pass: String, fingerprint: [u8; 32], route: DoorRoute }
+struct AgentBox {
+    pass: String,
+    fingerprint: [u8; 32],
+    route: DoorRoute,
+    replies: watch::Sender<Uuid>,
+}
 
 mod boundless;
 pub use boundless::{
@@ -609,9 +614,17 @@ impl DoorState {
     }
     pub fn update_config(&self, f: impl FnOnce(&mut CloakConfig)) -> CloakConfig {
         let mut g = self.lock_inner();
-        let paused = g.config.door_paused;
+        let policy = |c: &CloakConfig| (c.effective_security_profile(), c.offline_session_enforced, c.firewall_snapshot.token_tor);
+        let (paused, before) = (g.config.door_paused, policy(&g.config));
         f(&mut g.config);
-        if paused != g.config.door_paused {
+        let changed = before != policy(&g.config);
+        // A quick switch back must not revive replies already admitted under the old policy.
+        if changed {
+            for guest in g.boxes.values().filter(|guest| guest.route.is_cloud()) {
+                guest.replies.send_replace(Uuid::new_v4());
+            }
+        }
+        if changed || paused != g.config.door_paused {
             g.app_revisions.clear();
         }
         g.models_cache.clear();
@@ -1114,7 +1127,7 @@ impl GuestDoor {
     pub fn pass(&self, conversation: Uuid, route: DoorRoute) -> String {
         self.state.lock_inner().boxes.entry(conversation).or_insert_with(|| {
             let pass = generate_app_api_key();
-            AgentBox { fingerprint: hash_api_key(&pass), pass, route }
+            AgentBox { fingerprint: hash_api_key(&pass), pass, route, replies: watch::channel(Uuid::new_v4()).0 }
         }).pass.clone()
     }
     pub fn reworded(&self, conversation: Uuid) -> Option<String> {
@@ -1296,6 +1309,7 @@ fn check_json_content_type(headers: &HeaderMap) -> Result<(), DoorFailure> {
 }
 
 struct AdmittedApp {
+    guest_replies: Option<watch::Receiver<Uuid>>,
     id: Uuid, revision: Option<Uuid>, name: String, agent: bool, primary: DoorRoute, candidates: Vec<DoorRoute>,
     model_override: Option<String>, local_only: bool, pinned_route: Option<DoorRoute>, project_id: Option<Uuid>,
     app_daily_limit: Option<u64>, app_monthly_limit: Option<u64>, app_per_call_limit: Option<u64>,
@@ -1305,7 +1319,7 @@ struct AdmittedApp {
 impl AdmittedApp {
     fn agent(id: Uuid, name: &str, route: DoorRoute) -> Self {
         Self {
-            id, revision: None, name: name.into(), agent: true, primary: route, candidates: vec![route],
+            guest_replies: None, id, revision: None, name: name.into(), agent: true, primary: route, candidates: vec![route],
             model_override: None, local_only: route == DoorRoute::Local, pinned_route: Some(route),
             project_id: None, app_daily_limit: None, app_monthly_limit: None,
             app_per_call_limit: None, lean_local_mode: false, thinking_budget_tokens: None,
@@ -1314,15 +1328,18 @@ impl AdmittedApp {
     }
     fn app_id(&self) -> Option<Uuid> { (!self.agent).then_some(self.id) }
     fn check(&self, state: &DoorState) -> Result<(), DoorFailure> {
-        if let Some(revision) = self.revision { state.check_registration(self.id, revision)?; }
-        Ok(())
+        let mut inner = state.try_lock_inner()?;
+        self.check_locked(&mut inner)
     }
     fn check_locked(&self, inner: &mut DoorInner) -> Result<(), DoorFailure> {
-        if !self.agent { inner.current_app(self.id, self.revision)?; }
+        if !self.agent { return inner.current_app(self.id, self.revision); }
+        if self.guest_replies.as_ref().is_some_and(|rx| rx.has_changed().unwrap_or(true)) {
+            return Err(DoorFailure::security_profile_blocked("The guest session or its privacy settings changed."));
+        }
         Ok(())
     }
     fn observe(&self, state: &DoorState) -> Result<Option<watch::Receiver<Uuid>>, DoorFailure> {
-        if self.agent { return Ok(None); }
+        if self.agent { return self.check(state).map(|()| None); }
         let mut g = state.try_lock_inner()?;
         self.check_locked(&mut g)?;
         Ok(g.app_revisions.get(&self.id).map(watch::Sender::subscribe))
@@ -1367,10 +1384,12 @@ fn admit_request_scoped(
     if side == Side::Guest {
         let fp = hash_api_key(&presented);
         let found = g.boxes.iter().fold(None, |acc, (&conv, b)| {
-            if constant_time_eq(&b.fingerprint, &fp) { Some((conv, b.route)) } else { acc }
+            if constant_time_eq(&b.fingerprint, &fp) { Some((conv, b)) } else { acc }
         });
-        let (id, route) = found.ok_or_else(DoorFailure::unauthorized)?;
-        return Ok(AdmittedApp::agent(id, "Cloak agent", route));
+        let (id, guest) = found.ok_or_else(DoorFailure::unauthorized)?;
+        let mut app = AdmittedApp::agent(id, "Cloak agent", guest.route);
+        app.guest_replies = Some(guest.replies.subscribe());
+        return Ok(app);
     }
     if g.config.door_paused { return Err(DoorFailure::connected_apps_paused()); }
     let _ = g.refresh_apps();
@@ -1438,7 +1457,7 @@ fn admit_app_by_index(
     };
     let (primary, candidates) = g.provider_health.connected_app_candidates(&g.config, &policy, model_override.is_some(), slot, now);
     let admitted = AdmittedApp {
-        id, revision: Some(g.revision(id)), name, agent: false, primary, candidates, model_override,
+        guest_replies: None, id, revision: Some(g.revision(id)), name, agent: false, primary, candidates, model_override,
         local_only: policy.local_only, pinned_route: policy.route,
         project_id: policy.project_id, app_daily_limit: policy.daily_limit_micro_usd,
         app_monthly_limit: policy.monthly_limit_micro_usd, app_per_call_limit: policy.per_request_limit_micro_usd,
@@ -2631,7 +2650,7 @@ async fn run_completion_admitted(
         return Err(holds.reject_before_send(&trace, e, None));
     }
     let revision = match admitted.observe(&state) {
-        Ok(rx) => rx,
+        Ok(rx) => rx.or_else(|| admitted.guest_replies.clone()),
         Err(err) => return Err(holds.reject_before_send(&trace, err, None)),
     };
     let paid = if let Some(review) = boundless_checkout {
