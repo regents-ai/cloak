@@ -36,7 +36,6 @@ use super::handoff_bridge::{
     CompanionInvite, GuardianStatus, HandoffBridge, HandoffWireStatus, drain_companion_callbacks,
 };
 use super::schema::{
-    CLOAK_HANDOFF_BONJOUR_SERVICE, CLOAK_HANDOFF_CAPABILITIES, CLOAK_HANDOFF_DEFAULT_PORT,
     PkceDeviceLinkState, RegentsSlug, SiwaAgentIdentity, connected_account, format_account_label,
     map_siwa_records, regents_online_allowed, validate_siwa_agent_name,
 };
@@ -1389,8 +1388,9 @@ impl RegentsWorkbenchView {
         };
         let title = match (comp.busy, &data.pending_device, &data.paired_device) {
             (Some(b), ..) => b.to_owned(),
-            _ if local_only && persisted => "Phone Companion data saved on this computer".into(),
+            _ if sess.locked => "Phone pairing locked".into(),
             _ if !has_bin => "Phone Companion unavailable".into(),
+            _ if !online => "Phone pairing paused".into(),
             (_, Some(p), _) => format!("Pairing request waiting: {p}"),
             _ if !data.devices.is_empty() => format!(
                 "Paired ({})",
@@ -1400,44 +1400,61 @@ impl RegentsWorkbenchView {
             _ if invite.is_some_and(|(_, r)| r > 0) => {
                 "Waiting for your phone to scan the QR code".into()
             }
-            _ if persisted => "Saved phone pairing on disk (click Refresh to connect)".into(),
-            _ => "Ready to pair (no phone paired yet)".into(),
+            _ if persisted => "Pairing saved · Refresh to reconnect".into(),
+            _ => "Pair a phone".into(),
         };
-        let sub = if !has_bin {
-            "Install a signed copy of Cloak that includes Phone Companion.".to_owned()
+        let sub = if sess.locked {
+            "Unlock Cloak to pair a device.".into()
+        } else if !has_bin {
+            "Install a signed copy of Cloak that includes Phone Companion.".into()
+        } else if sess.offline_session_enforced {
+            "Offline Session is on.".into()
         } else if !online {
-            "Paused by Local only, Anonymous cloud, or Offline Session (sidecar stopped)."
-                .to_owned()
+            "Pairing requires Normal Web.".into()
+        } else if let Some(fp) = data.fingerprint.as_deref() {
+            let lan = data.lan_origin.as_deref().unwrap_or("unavailable");
+            let fallback = data.tailscale_origin.as_deref().unwrap_or("none");
+            format!("Fingerprint {fp} · LAN {lan} · Failover {fallback}")
         } else {
-            format!(
-                "Fingerprint {} · LAN {} · Failover {} · {}",
-                data.fingerprint.as_deref().unwrap_or("pending"),
-                data.lan_origin.as_deref().unwrap_or("detecting on check"),
-                data.tailscale_origin.as_deref().unwrap_or("none"),
-                Format::end_truncate(CLOAK_HANDOFF_CAPABILITIES, 42)
-            )
+            "Scan the QR code in Regents Mobile. It expires in five minutes.".into()
         };
-        let acts = Btn::pair(
-            Btn::view(
-                "phone-refresh-status",
-                "Refresh",
+        let acts = if !online && !sess.locked && has_bin {
+            let slug = if sess.offline_session_enforced {
+                "offline"
+            } else {
+                "connections"
+            };
+            Btn::act(
+                "phone-connection-settings",
+                "Settings",
                 Btn::Ghost,
-                !can_pair,
-                |t, cx| t.refresh_companion_status(false, cx),
-                cx,
-            ),
-            inv_btn(
-                "phone-create-qr",
-                if invite.is_some() {
-                    "Regenerate QR"
-                } else {
-                    "Prepare 5m QR"
-                },
-                Btn::Primary,
-                cx,
-            ),
-        )
-        .gap_1();
+                cx.listener(move |t, _, w, cx| t.shell.open_settings_slug(slug, w, cx)),
+            )
+            .into_any_element()
+        } else {
+            Btn::pair(
+                Btn::view(
+                    "phone-refresh-status",
+                    "Refresh",
+                    Btn::Ghost,
+                    !can_pair,
+                    |t, cx| t.refresh_companion_status(false, cx),
+                    cx,
+                ),
+                inv_btn(
+                    "phone-create-qr",
+                    if invite.is_some() {
+                        "Regenerate QR"
+                    } else {
+                        "Show QR"
+                    },
+                    Btn::Primary,
+                    cx,
+                ),
+            )
+            .gap_1()
+            .into_any_element()
+        };
         let mut rows = vec![
             labeled(
                 Row::custom(title.clone(), Some(sub.clone().into()), acts, cx),
@@ -1744,7 +1761,7 @@ impl RegentsWorkbenchView {
             self.build_companion_status_rows(sess, online, chrono::Utc::now().timestamp(), cx);
         let az = self.service.aztec_companion_summary();
         let az_sub = format!(
-            "Network {} · Tor {} · {} · Cryptographic zkTLS verifier active (zero mock bypasses)",
+            "{} · Tor {} · {}",
             az.network,
             az.tor_posture,
             Format::plural(
@@ -1772,15 +1789,12 @@ impl RegentsWorkbenchView {
                     .navigate_with_return("Mobile", t.current_nav_destination(), dest, w, cx);
             }),
         );
-        let sub = format!(
-            "Bonjour {CLOAK_HANDOFF_BONJOUR_SERVICE} (port {CLOAK_HANDOFF_DEFAULT_PORT}) · iOS (29229ad8) & Android (75f398ec)."
-        );
         FormPageBuilder::new("regents-phone-companion-card")
             .gap(8.)
             .section_sub(
                 "phone-companion-status-group",
-                "Phone Companion (cloak-handoff)",
-                sub,
+                "Phone Companion",
+                "iPhone and Android",
                 cx,
             )
             .rows(rows)

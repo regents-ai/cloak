@@ -88,7 +88,7 @@ impl RegentsWorkbenchView {
             out.push(BreakUiHarness::preview_banner(mode, msg, cx).into_any_element());
         }
         if !online {
-            let det = "You can still use SIWA, Defend, drafts and offline Phone Companion.";
+            let det = "Identity checks, repair records and local drafts are still available.";
             out.push(
                 integration_posture_banner(
                     REGENTS_ONLINE_BADGE,
@@ -181,7 +181,9 @@ impl RegentsWorkbenchView {
     }
 
     fn gallery_heading(sp: &RegentsProductSpec, cx: &App) -> Div {
-        let mode = if sp.local_only_capable {
+        let mode = if sp.slug == RegentsSlug::Mobile {
+            "Phone pairing"
+        } else if sp.local_only_capable {
             "Available offline"
         } else {
             "Public lookup"
