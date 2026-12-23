@@ -6860,10 +6860,10 @@ impl DesktopService {
         };
         if wait_exit && tokio::runtime::Handle::try_current().is_err() {
             let handle = self.runtime_bridge().handle();
-            let _ = handle.block_on(tokio::time::timeout(
-                std::time::Duration::from_millis(1_500),
-                clear_all,
-            ));
+            handle.block_on(async {
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_millis(1_500), clear_all).await;
+            });
             return;
         }
         drop(self.runtime_bridge().spawn(clear_all));

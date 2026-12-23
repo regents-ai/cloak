@@ -453,7 +453,8 @@ impl DesktopService {
                     break;
                 }
                 next = now + POLL_INTERVAL;
-                let Ok(res) = handle.block_on(tokio::time::timeout_at(deadline.into(), probe()))
+                let Ok(res) = handle
+                    .block_on(async { tokio::time::timeout_at(deadline.into(), probe()).await })
                 else {
                     break;
                 };
