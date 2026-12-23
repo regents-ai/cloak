@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Reduce stack use during CLI startup so Windows development builds can open commands reliably.
 - Taskmarket and Yukon use Work approval rules. Private Funds and Guardian still require an unlocked Private wallet.
 - Show when a local engine has stopped after restart and open model setup from an empty Chat picker.
 - Clear old Antseed replies when changing offers or verification settings. Keep chat import progress tied to the actual import.
