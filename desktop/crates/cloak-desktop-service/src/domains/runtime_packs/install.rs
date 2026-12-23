@@ -570,7 +570,8 @@ async fn stream_pack_archive(
 ) -> Result<Option<u64>, String> {
     let title = pack.title;
     let archive_size = archive.archive_size;
-    let client = TorSocksResolver::new(tor_proxy)
+    let tor_resolver = TorSocksResolver::new(tor_proxy);
+    let client = tor_resolver
         .build_http_client(
             must_use_tor,
             Duration::from_secs(300),

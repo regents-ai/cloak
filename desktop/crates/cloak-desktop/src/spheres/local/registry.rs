@@ -1,9 +1,9 @@
 //! Declarative 7-Pillar / 17-Page Local Workspace registry and shared `cloak-ui-kit` bridges.
 
 use crate::spheres::local::state::{LocalUiState, local_ui_entity};
+use crate::spheres::settings::SettingsAnchor;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_desktop_service::LifecycleEvent;
 use cloak_ui_kit::{
     AgentDetailsSpec, Btn, ConfirmSheet, CopySecretButton, ElementTier, EmptyState, LucideIcon,
     NoticeTone, PostureBanner, Row, SectionTabs, UiSurface, VirtualList,
@@ -489,19 +489,15 @@ pub(crate) fn direct_downloads_allowed(profile: SecurityProfile, offline_enforce
 
 pub(crate) fn blocked_download_reason(profile: SecurityProfile, offline_enforced: bool) -> String {
     if offline_enforced {
-        return "Offline Session is turned on. All external downloads and remote lookups are blocked.".into();
+        return "Offline Session blocks downloads.".into();
     }
     match profile {
-        SecurityProfile::LocalOnly => concat!(
-            "Local only blocks all external network connections. Switch to Private cloud ",
-            "to download verified files, or import from disk."
-        )
-        .into(),
-        SecurityProfile::AnonCloud => concat!(
-            "Anonymous cloud pauses direct HTTPS downloads so your IP is not exposed. ",
-            "Switch to Private cloud for direct model downloads, or import from disk."
-        )
-        .into(),
+        SecurityProfile::LocalOnly => {
+            "Local only blocks downloads. Use Normal Web or import from disk.".into()
+        }
+        SecurityProfile::AnonCloud => {
+            "Direct downloads expose your IP address. Use Normal Web or import from disk.".into()
+        }
         SecurityProfile::PrivateCloud => String::new(),
     }
 }
@@ -609,44 +605,29 @@ pub(crate) fn render_inline_mode_switch_bar(
 ) -> Stateful<Div> {
     let elem_id: ElementId = id.into();
     let btn_id = format!("{elem_id}-switch-btn");
-    let switch_label = match (offline_enforced, profile != SecurityProfile::PrivateCloud) {
-        (true, true) => "Turn off Offline & Switch to Private cloud",
-        (true, false) => "Turn off Offline Session",
-        (false, _) => "Switch to Private cloud",
+    let anchor = if offline_enforced {
+        SettingsAnchor::OfflineSession
+    } else {
+        SettingsAnchor::Connections
     };
-    let switch_btn =
-        Btn::v_primary(
-            btn_id,
-            switch_label,
-            false,
-            move |this, cx| {
-                if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
-                    return;
-                }
-                if offline_enforced {
-                    let _ = this
-                        .service
-                        .handle_lifecycle_event(LifecycleEvent::OfflineEnforced(false));
-                }
-                if profile != SecurityProfile::PrivateCloud {
-                    let _ = this.service.handle_lifecycle_event(
-                        LifecycleEvent::SecurityProfileChanged(SecurityProfile::PrivateCloud),
-                    );
-                }
-                this.update_local_ui(cx, |s| s.blocked_download_label = None);
-                this.refresh_all_stores(cx);
-            },
-            cx,
-        );
+    let switch_btn = Btn::v_win_act(
+        btn_id,
+        "Connection Settings",
+        Btn::Primary,
+        move |this, w, cx| {
+            if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
+                return;
+            }
+            this.open_settings_at(anchor, w, cx);
+        },
+        cx,
+    );
     PostureBanner::new(
         NoticeTone::SecurityOrange,
         format!("Blocked by privacy mode · {action_label}"),
     )
     .body(blocked_download_reason(profile, offline_enforced))
-    .action(Btn::pair(
-        switch_btn,
-        UiSurface::quiet("Nothing downloads until you click Download again.", cx),
-    ))
+    .action(switch_btn)
     .render(cx)
     .id(elem_id)
 }

@@ -3112,7 +3112,7 @@ fn sigil_posture(
     if sess.offline_session_enforced {
         (
             LucideIcon::WifiOff,
-            Format::pick(door.paranoid.enabled, "Paranoid · Off", "Offline"),
+            Format::pick(door.paranoid.enabled, "Paranoid · Offline", "Offline"),
             gray,
             false,
             false,

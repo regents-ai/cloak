@@ -874,7 +874,7 @@ impl WorkspaceWindow {
             .staged_profile(sess.security_profile)
             .filter(|_| !disabled);
         let chosen = staged.unwrap_or(sess.security_profile);
-        let tor_note = (chosen == SecurityProfile::AnonCloud).then_some(Format::pick(
+        let tor_note = (!disabled && chosen == SecurityProfile::AnonCloud).then_some(Format::pick(
             door.cover_traffic.tor_available,
             "Tor connected.",
             "Tor will start when needed.",
