@@ -1379,9 +1379,26 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
         let pins = self.w.command_wheel_state(self.cx).pinned_sphere_apps;
         let mut rails = Rail::RAILS_ONLY.to_vec();
         rails.sort_by_key(|&r| private_rail_pin_key(r, &pins).is_none());
+        let svc = &self.w.service;
         let cards = rails
             .into_iter()
-            .map(|r| self.overview_rail_card(r, &pins))
+            .map(|r| {
+                let weak = self.cx.weak_entity();
+                overview_card::render_card(
+                    r,
+                    &pins,
+                    (st, sess, mode),
+                    svc,
+                    (
+                        move |t: &mut WorkspaceWindow, w, cx| t.open_rail(r, w, cx),
+                        move |key, cx| {
+                            let _ = weak.update(cx, |ws, cx| ws.toggle_sphere_pin(key, cx));
+                        },
+                        |url, t: &mut WorkspaceWindow, w, cx| t.review_rail_website(url, w, cx),
+                    ),
+                    self.cx,
+                )
+            })
             .collect();
         let dis = probing || paused || preview;
         let r_lbl = pick(probing, "Refreshing…", "Refresh");

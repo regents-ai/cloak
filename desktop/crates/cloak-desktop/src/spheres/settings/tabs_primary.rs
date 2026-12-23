@@ -8,11 +8,13 @@ use super::schema::{
     SettingsGlobal, SettingsInputField as F, default_shortcuts, effective_remote_hosts,
     profile_wire_str, split_pipe,
 };
+use crate::shared_shell::is_headless_cli_probe;
+use crate::shared_shell::tray::native_tray_status;
 use crate::updater::{
     RELEASES_PAGE_URL, UpdateChannel, UpdaterState, cancel_active_update, current_bundle_identity,
     set_updater_channel, updater_snapshot,
 };
-use crate::workspace::{WorkspaceWindow, is_headless_cli_probe, native_tray_status};
+use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile as SP;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::domains::voice::VoicePackState;

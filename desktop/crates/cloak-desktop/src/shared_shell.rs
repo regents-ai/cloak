@@ -1,5 +1,6 @@
 //! Window layout, commands and navigation state shared by the workspace and its views.
 
+pub(crate) mod tray;
 pub mod window_frame;
 
 use crate::state::CloakSphere;
@@ -41,6 +42,22 @@ pub fn from_core_profile(profile: SecurityProfile) -> ShellSecurityProfile {
         SecurityProfile::AnonCloud => ShellSecurityProfile::AnonCloud,
         SecurityProfile::PrivateCloud => ShellSecurityProfile::PrivateCloud,
     }
+}
+
+pub(crate) fn is_headless_cli_probe() -> bool {
+    const FLAGS: &[&str] = &[
+        "--smoke-window-json",
+        "--perf-bench-json",
+        "--wait-for-activation-json",
+        "--bundle-probe-json",
+        "--fixture-pilot",
+    ];
+    std::env::args_os().skip(1).any(|arg| {
+        let s = arg.to_string_lossy();
+        FLAGS
+            .iter()
+            .any(|f| s == *f || s.starts_with(&format!("{f}=")))
+    })
 }
 
 const MAX_NAV_HISTORY: usize = 50;

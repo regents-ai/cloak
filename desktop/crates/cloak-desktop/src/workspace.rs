@@ -8,10 +8,12 @@ use crate::onboarding::{OnboardingInit, OnboardingState};
 use crate::shared_shell::window_frame::{
     MAIN_WINDOW_FRAME, PersistedWindowFrame, save_window_frame_atomic,
 };
-use crate::shared_shell::{CloseWindow, FindInPage, TogglePopOutChat};
-use crate::shared_shell::{LayoutTier, destination_sphere};
+use crate::shared_shell::{
+    CloseWindow, FindInPage, LayoutTier, TogglePopOutChat, destination_sphere,
+    is_headless_cli_probe, tray,
+};
 use crate::spheres::chat::saved_work::{SavedWork, request_quit};
-use crate::spheres::settings::{AppIconVisibility, Presentation, SettingsAnchor};
+use crate::spheres::settings::{Presentation, SettingsAnchor};
 use crate::state::{
     AppSession, ChatStore, CloakSphere, FundsStore, HostReadOnlyStore, InboxStore,
     PreferencesStore, ReviewSession,
@@ -25,7 +27,7 @@ use cloak_desktop_service::{
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination, RegentsSubRoute, ShellCommand};
 use cloak_platform::{
     NativeNotificationSink, NativeTrayConfig, NativeTrayHandle, PlatformError, TrayAction,
-    TrayMenuState, TrayStatus, evaluate_signed_updater_gate,
+    TrayMenuState, evaluate_signed_updater_gate,
 };
 use cloak_preferences::{PreferenceStatus, ResolveRequest};
 use cloak_ui_kit::{
@@ -75,22 +77,6 @@ const SECURITY_PROFILE_AGENT_SPEC: AgentDetailsSpec = AgentDetailsSpec {
     boundary: "Global posture switch; read-only for agents (modifySecurityPosture blocked)",
     mcp_tools: &["cloak_get_profile"],
 };
-
-pub(crate) fn is_headless_cli_probe() -> bool {
-    const FLAGS: &[&str] = &[
-        "--smoke-window-json",
-        "--perf-bench-json",
-        "--wait-for-activation-json",
-        "--bundle-probe-json",
-        "--fixture-pilot",
-    ];
-    std::env::args_os().skip(1).any(|arg| {
-        let s = arg.to_string_lossy();
-        FLAGS
-            .iter()
-            .any(|f| s == *f || s.starts_with(&format!("{f}=")))
-    })
-}
 
 fn is_interactive_host(service: &DesktopService) -> bool {
     !cfg!(test) && !service.is_fixture_mode() && !is_headless_cli_probe()
@@ -162,6 +148,9 @@ fn set_opt_global<G: Global + Default, T>(
 }
 
 pub fn set_closed_window_tray_handler(handler: Option<ClosedWindowTrayHandler>, cx: &mut App) {
+    if handler.is_some() {
+        tray::register_app_tray_dispatcher(dispatch_tray_action_on_app, cx);
+    }
     set_opt_global::<ClosedWindowTrayHandlerGlobal, _>(|g| &mut g.0, handler, cx);
 }
 
@@ -205,52 +194,9 @@ pub fn dispatch_tray_action_on_app(action: TrayAction, cx: &mut App) {
     }
 }
 
-struct NativeTrayGlobal {
-    icons: AppIconVisibility,
-    handle: Option<Arc<NativeTrayHandle>>,
-    status: TrayStatus,
-    last_state: Option<TrayMenuState>,
-    _task: Option<Task<()>>,
-}
-
-impl Global for NativeTrayGlobal {}
-
 pub fn teardown_native_tray(cx: &mut App) {
     set_closed_window_tray_handler(None, cx);
-    if cx.has_global::<NativeTrayGlobal>() {
-        cx.update_global::<NativeTrayGlobal, _>(|g, _| {
-            g._task = None;
-            g.handle = None;
-            g.last_state = None;
-        });
-    }
-}
-
-pub(crate) fn native_tray_status(cx: &App) -> Option<TrayStatus> {
-    cx.try_global::<NativeTrayGlobal>()
-        .map(|g| g.status.clone())
-}
-
-pub(crate) fn apply_app_icons(icons: AppIconVisibility, cx: &mut App) {
-    if !cloak_platform::PlatformCapabilities::current().app_icon_visibility_control {
-        return;
-    }
-    let Some(tray) = cx.try_global::<NativeTrayGlobal>() else {
-        return;
-    };
-    if tray.icons == icons || !matches!(tray.status, TrayStatus::Attached { .. }) {
-        return;
-    }
-    let Some(handle) = &tray.handle else { return };
-    handle.set_visible(icons != AppIconVisibility::DockOnly);
-    let was_accessory = tray.icons == AppIconVisibility::MenuBarOnly;
-    cx.global_mut::<NativeTrayGlobal>().icons = icons;
-    if icons == AppIconVisibility::MenuBarOnly {
-        cx.set_activation_policy(ActivationPolicy::Accessory);
-    } else if was_accessory {
-        cx.set_activation_policy(ActivationPolicy::Regular);
-        cx.activate(true);
-    }
+    tray::teardown_native_tray(cx);
 }
 
 struct RailItemSpec {
@@ -567,6 +513,7 @@ impl WorkspaceWindow {
         let onboarding_focus = cx.focus_handle();
 
         let initial_reply_seq = service.workspace_completed_assistant_replies();
+        tray::register_app_tray_dispatcher(dispatch_tray_action_on_app, cx);
         BreakUiHarness::bind_window_eviction(&window_id, window, cx);
         let db = service.db_path();
         Self::bind_settings_window_eviction(&window_id, &db, cx.weak_entity(), window, cx);
@@ -677,7 +624,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn sync_native_tray_state(&self, cx: &mut App) {
-        if !cx.has_global::<NativeTrayGlobal>() {
+        if !tray::has_native_tray(cx) {
             return;
         }
         let door = self.service.door_gateway_snapshot();
@@ -692,7 +639,7 @@ impl WorkspaceWindow {
             profile_label,
             avail,
         );
-        apply_native_tray_state(next, cx);
+        tray::apply_native_tray_state(next, cx);
     }
 
     fn run_cloud_tray_op(
@@ -2947,7 +2894,7 @@ fn init_native_tray(
         sess.offline_session_enforced,
         sess.security_profile,
     );
-    let has_tray = cx.has_global::<NativeTrayGlobal>();
+    let has_tray = tray::has_native_tray(cx);
     let avail = has_tray
         .then(|| crate::updater::updater_available_version(cx))
         .flatten();
@@ -2959,7 +2906,7 @@ fn init_native_tray(
         avail,
     );
     if has_tray {
-        apply_native_tray_state(init_state, cx);
+        tray::apply_native_tray_state(init_state, cx);
         return;
     }
     let ident = crate::updater::current_bundle_identity(cx);
@@ -2983,13 +2930,7 @@ fn init_native_tray(
             cx.update(|cx| dispatch_tray_action_on_app(action, cx));
         }
     });
-    cx.set_global(NativeTrayGlobal {
-        icons: AppIconVisibility::DockAndMenuBar,
-        handle: Some(handle),
-        status,
-        last_state: Some(init_state),
-        _task: Some(task),
-    });
+    tray::install_native_tray(handle, status, init_state, task, cx);
 }
 
 fn init_door_bootstrap(
@@ -3222,19 +3163,6 @@ fn sigil_posture(
     }
 }
 
-fn apply_native_tray_state(next: TrayMenuState, cx: &mut App) {
-    let handle = cx.update_global::<NativeTrayGlobal, Option<Arc<NativeTrayHandle>>>(|g, _| {
-        if g.last_state.as_ref() == Some(&next) {
-            return None;
-        }
-        g.last_state = Some(next.clone());
-        g.handle.clone()
-    });
-    if let Some(h) = handle {
-        h.update(&next);
-    }
-}
-
 pub fn sync_native_tray_after_lock(
     door: &DoorGatewaySnapshot,
     locked: bool,
@@ -3242,15 +3170,12 @@ pub fn sync_native_tray_after_lock(
     security_profile: SecurityProfile,
     cx: &mut App,
 ) {
-    if !cx.has_global::<NativeTrayGlobal>() {
+    if !tray::has_native_tray(cx) {
         return;
     }
-    let profile_label = cx
-        .try_global::<NativeTrayGlobal>()
-        .and_then(|g| g.last_state.as_ref().map(|s| s.profile_label.clone()))
-        .unwrap_or_default();
+    let profile_label = tray::native_tray_profile_label(cx);
     let avail = crate::updater::updater_available_version(cx);
-    apply_native_tray_state(
+    tray::apply_native_tray_state(
         build_tray_menu_state(
             door,
             None,

@@ -1,6 +1,6 @@
 //! Provider gallery captions and privacy filters.
 
-use super::{CloudProviderKey, CloudProviderSchema, CloudUiState, WorkspaceWindow, tag_accent_hex};
+use super::{CloudProviderKey, CloudProviderSchema, CloudUiState, tag_accent_hex};
 use cloak_core::provider_registry::{
     CloudPrivacyTag, EvaluatedPrivacyTaxonomy, EvaluatedProviderMode, ModelStyleTag,
 };
@@ -108,14 +108,19 @@ pub(super) fn provider_card_copy(
     (line, warn, tip)
 }
 
-pub(super) fn render_card_type_dots(
-    key: CloudProviderKey,
-    mode: Option<&EvaluatedProviderMode>,
-    model_styles: &[ModelStyleTag],
-    taxonomy: &EvaluatedPrivacyTaxonomy,
-    ui: &CloudUiState,
+pub(super) fn render_card_type_dots<V: 'static>(
+    (key, mode, model_styles): (
+        CloudProviderKey,
+        Option<&EvaluatedProviderMode>,
+        &[ModelStyleTag],
+    ),
+    (taxonomy, ui): (&EvaluatedPrivacyTaxonomy, &CloudUiState),
     (dark, pinned): (bool, bool),
-    cx: &mut Context<WorkspaceWindow>,
+    (on_tag, on_style): (
+        impl Fn(CloudPrivacyTag, &mut V, &mut Context<V>) + Clone + 'static,
+        impl Fn(ModelStyleTag, &mut V, &mut Context<V>) + 'static,
+    ),
+    cx: &mut Context<V>,
 ) -> Div {
     let selected = &ui.selected_tags;
     let selected_styles = &ui.selected_model_styles;
@@ -140,6 +145,7 @@ pub(super) fn render_card_type_dots(
             color.a = if dimmed { 0.28 } else { 0.95 };
             let a11y = format!("{}{mode_note}", meta.label);
             let tip = format!("{a11y}: {}", meta.tooltip);
+            let on_tag = on_tag.clone();
             Some(
                 Button::new(format!("provider-tag-{}-{tag:?}", key.id()))
                     .ghost()
@@ -152,11 +158,7 @@ pub(super) fn render_card_type_dots(
                     .tooltip(tip)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.update_cloud_ui(cx, |st| {
-                            if !st.selected_tags.remove(&tag) {
-                                st.selected_tags.insert(tag);
-                            }
-                        });
+                        on_tag(tag, this, cx);
                     }))
                     .child(
                         div()
@@ -186,11 +188,7 @@ pub(super) fn render_card_type_dots(
                     .tooltip(tip)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.update_cloud_ui(cx, |st| {
-                            if !st.selected_model_styles.remove(&style) {
-                                st.selected_model_styles.insert(style);
-                            }
-                        });
+                        on_style(style, this, cx);
                     }))
                     .child(
                         div()
@@ -253,11 +251,15 @@ fn filter_pill(
         .child(inner)
 }
 
-pub(super) fn render_gallery_filter_bar(
+pub(super) fn render_gallery_filter_bar<V: 'static>(
     ui: &CloudUiState,
     taxonomy: &EvaluatedPrivacyTaxonomy,
     dark: bool,
-    cx: &mut Context<WorkspaceWindow>,
+    (on_tag, on_style): (
+        impl Fn(CloudPrivacyTag, &mut V, &mut Context<V>) + Clone + 'static,
+        impl Fn(ModelStyleTag, &mut V, &mut Context<V>) + Clone + 'static,
+    ),
+    cx: &mut Context<V>,
 ) -> Stateful<Div> {
     let privacy_row = UiSurface::row_wrap()
         .id("cloud-privacy-taxonomy-bar")
@@ -271,19 +273,14 @@ pub(super) fn render_gallery_filter_bar(
             let accent = Hsla::from(rgb(tag_accent_hex(meta, dark)));
             let label = meta.label.clone();
             let tip = format!("{label}: {}", meta.tooltip);
+            let on_tag = on_tag.clone();
             filter_pill(
                 format!("taxonomy-tag-{tag:?}"),
                 label.clone(),
                 tip,
                 format!("Filter by {label}"),
                 (accent, active),
-                cx.listener(move |this, _, _, cx| {
-                    this.update_cloud_ui(cx, |st| {
-                        if !st.selected_tags.remove(&tag) {
-                            st.selected_tags.insert(tag);
-                        }
-                    });
-                }),
+                cx.listener(move |this, _, _, cx| on_tag(tag, this, cx)),
                 cx,
             )
         }));
@@ -299,19 +296,14 @@ pub(super) fn render_gallery_filter_bar(
             let accent = Hsla::from(rgb(style.accent_hex(dark)));
             let label = style.label();
             let tip = format!("{label}: {}", style.tooltip());
+            let on_style = on_style.clone();
             filter_pill(
                 format!("model-style-tag-{style:?}"),
                 label,
                 tip,
                 format!("Filter by {label} models"),
                 (accent, active),
-                cx.listener(move |this, _, _, cx| {
-                    this.update_cloud_ui(cx, |st| {
-                        if !st.selected_model_styles.remove(&style) {
-                            st.selected_model_styles.insert(style);
-                        }
-                    });
-                }),
+                cx.listener(move |this, _, _, cx| on_style(style, this, cx)),
                 cx,
             )
         }));

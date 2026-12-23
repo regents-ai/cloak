@@ -32,7 +32,8 @@ use cloak_core::credentials::{
 };
 use cloak_core::diagnostics::redact_diagnostic_text;
 use cloak_core::provider_registry::{
-    EvaluatedPrivacyTaxonomy, PrivacyTagMeta, provider_matches_gallery_filters,
+    CloudPrivacyTag, EvaluatedPrivacyTaxonomy, ModelStyleTag, PrivacyTagMeta,
+    provider_matches_gallery_filters,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::SpendPolicy;
@@ -1725,7 +1726,21 @@ impl WorkspaceWindow {
             )
         });
 
-        let tags = render_gallery_filter_bar(ui, taxonomy, dark, cx);
+        let toggle_tag = |tag: CloudPrivacyTag, this: &mut Self, cx: &mut Context<Self>| {
+            this.update_cloud_ui(cx, |st| {
+                if !st.selected_tags.remove(&tag) {
+                    st.selected_tags.insert(tag);
+                }
+            });
+        };
+        let toggle_style = |style: ModelStyleTag, this: &mut Self, cx: &mut Context<Self>| {
+            this.update_cloud_ui(cx, |st| {
+                if !st.selected_model_styles.remove(&style) {
+                    st.selected_model_styles.insert(style);
+                }
+            });
+        };
+        let tags = render_gallery_filter_bar(ui, taxonomy, dark, (toggle_tag, toggle_style), cx);
         let owner = cx.weak_entity();
         let pins = self.command_wheel_state(cx).pinned_sphere_apps;
         filtered.sort_by_key(|s| !pins.contains(&format!("cloud.{}", s.key.id())));
@@ -1780,12 +1795,10 @@ impl WorkspaceWindow {
                         })
                     });
                 let dots = render_card_type_dots(
-                    key,
-                    mode,
-                    &schema.model_styles,
-                    taxonomy,
-                    ui,
+                    (key, mode, &schema.model_styles),
+                    (taxonomy, ui),
                     (dark, pinned),
+                    (toggle_tag, toggle_style),
                     cx,
                 );
                 let identity = h_flex()

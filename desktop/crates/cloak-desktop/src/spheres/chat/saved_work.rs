@@ -2154,7 +2154,10 @@ fn settle(svc: DesktopService, discard: Option<Rc<Unwritten>>, cx: &mut App) {
                         return true;
                     }
                 }
-                crate::workspace::dispatch_tray_action_on_app(cloak_platform::TrayAction::Quit, cx);
+                crate::shared_shell::tray::dispatch_app_tray_action(
+                    cloak_platform::TrayAction::Quit,
+                    cx,
+                );
                 true
             });
             if done {

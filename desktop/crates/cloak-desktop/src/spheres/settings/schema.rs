@@ -112,7 +112,19 @@ macro_rules! pref_enum {
 pref_enum!(RemoteHostProtocol { Https => "HTTPS", Http => "HTTP", Ssh => "SSH" });
 pref_enum!(ColorSchemePref { Auto => "Auto", Light => "Light", Dark => "Dark" });
 pref_enum!(InterfaceStylePref { Classic => "Classic", Glass => "Glass" });
-pref_enum!(AppIconVisibility { DockAndMenuBar => "Dock and menu bar", MenuBarOnly => "Menu bar only", DockOnly => "Dock only" });
+pub(crate) use crate::shared_shell::tray::AppIconVisibility;
+
+impl AppIconVisibility {
+    pub const ALL: &'static [Self] = &[Self::DockAndMenuBar, Self::MenuBarOnly, Self::DockOnly];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DockAndMenuBar => "Dock and menu bar",
+            Self::MenuBarOnly => "Menu bar only",
+            Self::DockOnly => "Dock only",
+        }
+    }
+}
 pref_enum!(PaneDensityPref { Comfortable => "Comfortable", Compact => "Compact" });
 pref_enum!(no_all SurfaceTheme {
     Neutral => "Default", WarmPaper => "Warm Paper", CoastalLinen => "Coastal Linen",
