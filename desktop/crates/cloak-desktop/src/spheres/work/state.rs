@@ -345,7 +345,7 @@ impl TaskmarketUiState {
             .filter(|h| !locked && !row.flagged_untrusted && h.task_id == row.id)
     }
 
-    fn cancel_aux(&mut self) {
+    fn cancel_all(&mut self) {
         self.aux.cancel();
         self.wb.cancel();
     }
@@ -768,7 +768,7 @@ impl WorkWorkbenchView {
         }
         if changed && previous == WorkTabId::Taskmarket {
             self.tm.last_selected_id = self.selected_item_id.clone();
-            self.tm.cancel_aux();
+            self.tm.cancel_all();
         }
         if changed && previous == WorkTabId::Arkhai {
             self.arkhai.cancel_read_only();
@@ -1059,7 +1059,7 @@ impl WorkWorkbenchView {
             self.arkhai.cancel_read_only();
             super::imd::suspend_imd_panel(&self.window_id, s.locked, cx);
             self.live_dots.cancel();
-            self.tm.cancel_aux();
+            self.tm.cancel_all();
             self.invalidate_in_flight();
             self.darkbloom.clear_pending_confirmations();
             self.local.antseed_cockpit.cancel_in_flight();
@@ -1099,7 +1099,7 @@ impl WorkWorkbenchView {
             self.local.poidh_slot.cancel();
             self.local.poidh_slot_read_only = false;
             self.invalidate_in_flight();
-            self.tm.cancel_aux();
+            self.tm.cancel_all();
             if down
                 && !self.service.is_fixture_mode()
                 && super::darkbloom::is_apple_silicon_host(&self.service.platform_capabilities())
@@ -1232,7 +1232,7 @@ impl WorkWorkbenchView {
 
     pub(crate) fn on_break_ui_mode_changed(&mut self, mode: BreakUiMode, cx: &mut Cx) {
         self.invalidate_in_flight();
-        self.tm.cancel_aux();
+        self.tm.cancel_all();
         self.darkbloom.clear_pending_confirmations();
         super::yukon::on_yukon_break_ui_changed(&self.window_id, mode, cx);
         self.local.poidh_slot.cancel();
@@ -1665,7 +1665,7 @@ impl WorkWorkbenchView {
         apply: impl FnOnce(&mut Self, T, &mut Cx) + 'static,
         cx: &mut Cx,
     ) {
-        self.tm.cancel_aux();
+        self.tm.aux.cancel();
         self.tm.aux.busy = spawn_blocking_guarded(
             self,
             cx,
