@@ -464,13 +464,13 @@ struct SeedMeta {
 const SEED_META: [SeedMeta; 2] = [
     SeedMeta {
         pfx: "pf-seed-evm",
-        rev_t: "12-Word EVM Shielded Seed (Volatile RAM Only)",
-        title: "12-Word EVM Shielded Seed (cloak-wallet)",
-        detail: "Generated via verified custody sidecar; zero plaintext seed written to disk or logs.",
+        rev_t: "Shielded wallet · Recovery words",
+        title: "Shielded wallet",
+        detail: "Create a new wallet or enter your 12 recovery words to open one over Tor.",
         cid: "pf-seed-evm-create",
-        clbl: "Create 12-Word Seed",
+        clbl: "Create recovery words",
         oid: "pf-seed-evm-import",
-        olbl: "Import & Open (Tor)",
+        olbl: "Open via Tor",
         lbl: "12-word phrase",
         words: 12,
         create_prompt: "Confirm it is you to generate a 12-word EVM shielded seed.",
@@ -742,8 +742,12 @@ impl WorkspaceWindow {
             ),
             M::SeedRecovery => (
                 "private-seed-recovery-modal",
-                "Seed Creation, Import & .cloakvault Recovery",
-                "12-word EVM shielded seed, 24-word Zcash Orchard seed, and 0600 encrypted backups.",
+                "Vault & Seed",
+                if st.active_rail == PrivateFundsRailId::Zcash {
+                    "Zcash · Testnet"
+                } else {
+                    "Shielded wallet and backups"
+                },
                 self.render_seed_recovery_modal(st, tor, off, cx)
                     .into_any_element(),
             ),
@@ -2045,7 +2049,7 @@ impl WorkspaceWindow {
         let mk = Btn::view(
             m.cid,
             m.clbl,
-            if zc { Btn::Ghost } else { Btn::Primary },
+            Btn::Primary,
             gated || unavail.is_some() || existing || active,
             move |t: &mut Self, cx| {
                 t.run_seed_job(m.create_prompt, SeedJob::Create { zcash: zc }, cx);
@@ -2055,7 +2059,7 @@ impl WorkspaceWindow {
         let open = Btn::view(
             m.oid,
             if existing { "Open wallet" } else { m.olbl },
-            Btn::Ghost,
+            if existing { Btn::Primary } else { Btn::Ghost },
             gated || unavail.is_some() || (!zc && !tor) || active,
             move |t: &mut Self, cx| {
                 let phrase = t.take_secret_draft(|s| &mut s.recovery.import_draft, true, cx);

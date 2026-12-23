@@ -273,6 +273,15 @@ fn qr_context(st: &PfState, s: &AppSession) -> Option<QrContext> {
     })
 }
 
+pub(super) const PPV2_NETWORKS: [(u64, &str); 3] =
+    [(8_453, "Base"), (1, "Ethereum"), (11_155_111, "Sepolia")];
+pub(super) const RAILGUN_NETWORKS: [(u64, &str); 4] = [
+    (1, "Ethereum"),
+    (42_161, "Arbitrum"),
+    (137, "Polygon"),
+    (11_155_111, "Sepolia"),
+];
+
 pub(super) fn ppv2_chain_meta(chain: &str) -> (u64, bool) {
     match chain {
         "Ethereum" => (1, true),
@@ -617,8 +626,16 @@ impl PfState {
         if modal != Modal::ClearSign {
             self.discard_pool_review();
         }
-        if modal == Modal::SeedRecovery && self.active_rail == Rail::PrivacyPoolsV2 {
-            self.select_import_chain(ppv2_chain_meta(self.ppv2.chain).0);
+        if modal == Modal::SeedRecovery {
+            match self.active_rail {
+                Rail::PrivacyPoolsV2 => {
+                    self.select_import_chain(ppv2_chain_meta(self.ppv2.chain).0)
+                }
+                Rail::Railgun => {
+                    self.select_import_chain(railgun_chain_meta(self.preview.railgun_chain).0)
+                }
+                _ => {}
+            }
         }
         self.active_modal = modal;
         self.pending_modal_focus = modal != Modal::None;
@@ -641,8 +658,9 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
     }
 
     fn wallet_open_cta(&self, chain: &str) -> (String, bool) {
-        match wallet_runtime_gap(self.p.state) {
-            Some(msg) => (msg.into(), false),
+        let st = self.p.state;
+        match wallet_runtime_gap(st) {
+            Some(msg) => (msg.into(), st.runtime.status_gen.is_none()),
             None => (format!("Open your {chain} wallet in Vault & Seed."), true),
         }
     }
@@ -931,8 +949,8 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                 s.invalidate_clear_sign(pick(rg, rg_m, pp_m));
             }
         };
-        let rg_cs = ["Ethereum", "Arbitrum", "Polygon", "Sepolia"].map(|c| (c, c));
-        let pp_cs = ["Base", "Ethereum", "Sepolia"].map(|c| (c, c));
+        let rg_cs = RAILGUN_NETWORKS.map(|(_, c)| (c, c));
+        let pp_cs = PPV2_NETWORKS.map(|(_, c)| (c, c));
         let cs = if rg { &rg_cs[..] } else { &pp_cs[..] };
         let assets = ["USDC", "ETH"].map(|a| (a, a));
         let c_bar = self.tabs(pick(rg, "railgun-chain", "ppv2-chain"), cs, ctx.chain, on_c);

@@ -12,77 +12,56 @@ impl WorkspaceWindow {
     ) -> Stateful<Div> {
         let preview = self.is_any_break_ui_active(cx);
         let probing = st.runtime.status_gen.is_some();
-        let evm_ready = st.wallet_sidecar_ready();
-        let zc_ready = st.zcash_ready(self.runtime_pack_status("anon_funds_zcash", cx).as_ref());
-        let evm_unavail = if probing {
-            Some("Checking wallet…")
-        } else if !evm_ready {
-            Some(
-                st.runtime
-                    .all
-                    .wallet_sidecar
-                    .as_ref()
-                    .map(|s| s.detail.as_str())
-                    .unwrap_or("Wallet unavailable. Refresh to check again."),
-            )
+        let zc = st.active_rail == PrivateFundsRailId::Zcash;
+        let ready = if zc {
+            st.zcash_ready(self.runtime_pack_status("anon_funds_zcash", cx).as_ref())
         } else {
-            None
+            st.wallet_sidecar_ready()
         };
-        let zc_unavail = if probing {
-            Some("Checking Zcash wallet…")
-        } else if !zc_ready {
-            Some(
-                st.runtime
-                    .all
-                    .zcash_sidecar
-                    .as_ref()
-                    .map(|s| s.detail.as_str())
-                    .unwrap_or("Install and verify the Zcash pack, then refresh."),
-            )
-        } else {
+        let unavail = if probing {
+            Some("Checking wallet…")
+        } else if ready {
             None
+        } else {
+            let (status, hint) = if zc {
+                (
+                    &st.runtime.all.zcash_sidecar,
+                    "Install and verify the Zcash pack, then refresh.",
+                )
+            } else {
+                (
+                    &st.runtime.all.wallet_sidecar,
+                    "Wallet unavailable. Refresh to check again.",
+                )
+            };
+            Some(status.as_ref().map_or(hint, |s| s.detail.as_str()))
         };
         let gated = off || st.recovery.busy_gen.is_some() || preview;
-        let export_btn = |id: &'static str,
-                          lbl: &'static str,
-                          style: Btn,
-                          zc: bool,
-                          extra_dis: bool,
-                          cx: &mut Context<Self>| {
-            Btn::view(
-                id,
-                lbl,
-                style,
-                gated || extra_dis,
-                move |t: &mut Self, cx| {
-                    let pass = t.take_secret_draft(|s| &mut s.recovery.passphrase_draft, false, cx);
-                    if pass.trim().chars().count() < 12 {
-                        drop(pass);
-                        return t.seed_note(
-                            Format::pick(
-                                zc,
-                                "Enter a passphrase of at least 12 characters for .cloakzcash export.",
-                                "Enter a backup passphrase of at least 12 characters first.",
-                            ),
-                            cx,
-                        );
-                    }
-                    let p = Format::pick(
-                        zc,
-                        "Confirm it is you to export an encrypted 0600 Zcash recovery backup.",
-                        "Confirm it is you to export an encrypted 0600 .cloakvault backup.",
+        let export = Btn::view(
+            Format::pick(zc, "pf-seed-zcash-export", "pf-vault-export"),
+            Format::pick(zc, "Export .cloakzcash", "Export .cloakvault"),
+            Btn::Ghost,
+            gated || (zc && !ready),
+            move |t: &mut Self, cx| {
+                let pass = t.take_secret_draft(|s| &mut s.recovery.passphrase_draft, false, cx);
+                if pass.trim().chars().count() < 12 {
+                    drop(pass);
+                    return t.seed_note(
+                        Format::pick(
+                            zc,
+                            "Enter a passphrase of at least 12 characters for .cloakzcash export.",
+                            "Enter a backup passphrase of at least 12 characters first.",
+                        ),
+                        cx,
                     );
-                    t.run_seed_job(p, SeedJob::Export { zcash: zc, pass }, cx);
-                },
-                cx,
-            )
-        };
-        let exp_evm = export_btn(
-            "pf-vault-export",
-            "Export .cloakvault (0600)",
-            Btn::Primary,
-            false,
-            false,
+                }
+                let prompt = Format::pick(
+                    zc,
+                    "Export your encrypted Zcash backup.",
+                    "Export your encrypted wallet backup.",
+                );
+                t.run_seed_job(prompt, SeedJob::Export { zcash: zc, pass }, cx);
+            },
             cx,
         );
         let rst_evm = Btn::view(
@@ -113,37 +92,12 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        let exp_zc = export_btn(
-            "pf-seed-zcash-export",
-            "Export .cloakzcash",
-            Btn::Ghost,
-            true,
-            !zc_ready,
-            cx,
-        );
-        let bars = choice_bar(
-            "pf-seed-evm-chain",
-            st.recovery.evm_chain_id,
-            &[
-                (11_155_111, "Sepolia (Testnet)"),
-                (1, "Ethereum"),
-                (8_453, "Base"),
-            ],
-            &self.window_id,
-            PrivateFundsUiState::select_import_chain,
-            cx,
-        );
         let mut p = FormPageBuilder::new("private-seed-modal-body")
             .gap(10.)
             .banner(
                 NoticeTone::SecurityOrange,
-                "Fresh OS Owner Presence & Zero Plaintext Disk Storage",
-                Some(
-                    "Every seed creation, import, and encrypted backup export requires fresh \
-                     Owner Presence. Revealed seeds stay strictly in volatile RAM and wipe on \
-                     close, lock, or rail switch."
-                        .into(),
-                ),
+                "Keep your recovery words private",
+                Some("Save them offline. Cloak hides them when you close this window or lock the app.".into()),
                 cx,
             )
             .when_some(st.recovery.status_note.clone(), |p, note| {
@@ -154,7 +108,30 @@ impl WorkspaceWindow {
                     cx,
                 )
             })
-            .child(bars);
+            .bare_section("private-seed-recovery-group", cx);
+        if !zc {
+            use super::super::rail_panels::{PPV2_NETWORKS, RAILGUN_NETWORKS};
+
+            let options: &[(u64, &str)] = match st.active_rail {
+                PrivateFundsRailId::Railgun => &RAILGUN_NETWORKS,
+                PrivateFundsRailId::PrivacyPoolsV2 => &PPV2_NETWORKS,
+                _ => &[
+                    (8_453, "Base"),
+                    (1, "Ethereum"),
+                    (42_161, "Arbitrum"),
+                    (137, "Polygon"),
+                    (11_155_111, "Sepolia"),
+                ],
+            };
+            p = p.child(choice_bar(
+                "pf-seed-evm-chain",
+                st.recovery.evm_chain_id,
+                options,
+                &self.window_id,
+                PrivateFundsUiState::select_import_chain,
+                cx,
+            ));
+        }
         if let Some(inp) = st.inputs.as_ref() {
             if st.pending_modal_focus {
                 let fields = [inp.seed_import.clone(), inp.vault_passphrase.clone()];
@@ -164,22 +141,14 @@ impl WorkspaceWindow {
                     }
                 }));
             }
-            p = p
-                .field_strip([UiSurface::masked_input(
+            if !zc || st.runtime.zcash_unified_address.is_none() {
+                p = p.field_strip([UiSurface::masked_input(
                     "pf-seed-import-input",
                     &inp.seed_import,
                     false,
                 )
-                .into_any_element()])
-                .field_strip([
-                    UiSurface::masked_input(
-                        "pf-vault-passphrase-input",
-                        &inp.vault_passphrase,
-                        false,
-                    )
-                    .into_any_element(),
-                    flex_in("pf-vault-path-input", 180., &inp.vault_path),
-                ]);
+                .into_any_element()]);
+            }
         } else {
             p = p.field_strip([self.edit_inputs(
                 "pf-seed-init-inputs",
@@ -187,16 +156,8 @@ impl WorkspaceWindow {
                 cx,
             )]);
         }
-        let zc_exp_sub = if zc_ready {
-            "Exports an encrypted .cloakzcash recovery file via cloak-zcash-wallet using the passphrase above."
-        } else {
-            zc_unavail.unwrap_or("Verify the Zcash pack before exporting.")
-        };
-        let mut group = p
-            .bare_section("private-seed-recovery-group", cx)
-            .row(self.seed_section_row(st, false, (gated, tor, off), evm_unavail, cx))
-            .row(self.seed_section_row(st, true, (gated, tor, off), zc_unavail, cx));
-        if !off && !preview && (!evm_ready || !zc_ready) {
+        p = p.row(self.seed_section_row(st, zc, (gated, tor, off), unavail, cx));
+        if !off && !preview && !ready {
             let retry_btn = Btn::view(
                 "pf-seed-refresh-status",
                 Format::pick(probing, "Checking…", "Refresh Status"),
@@ -205,30 +166,47 @@ impl WorkspaceWindow {
                 |t: &mut Self, cx| t.refresh_private_rails_runtime_status(cx),
                 cx,
             );
-            group = group.sub(
-                "Wallet Sidecar Readiness",
-                "Check wallet and Zcash availability.",
-                retry_btn,
-                cx,
-            );
+            p = p.row(retry_btn);
         }
-        group
-            .sub(
-                "Encrypted .cloakvault Backup (PBKDF2 600k + ChaCha20-Poly1305)",
-                "Exports owner-only Encrypted archive · owner only into Cloak's backups folder; zero plaintext secrets.",
-                Btn::pair(exp_evm, rst_evm),
-                cx,
-            )
-            .sub("Encrypted 0600 Zcash Recovery Envelope", zc_exp_sub, exp_zc, cx)
-            .when_some(st.recovery.last_backup.as_ref(), |p, bkp| {
-                p.row(readout_row(
-                    "pf-vault-last-backup",
-                    "Latest Encrypted 0600 Backup",
-                    format!("{} · SHA-256 {}…", bkp.path, bkp.sha256_prefix),
-                    Format::plural(bkp.entry_count, "entry", "entries"),
+
+        if !zc || st.runtime.zcash_unified_address.is_some() {
+            p = p.bare_section("private-wallet-backup-group", cx);
+            if let Some(inp) = st.inputs.as_ref() {
+                let mut fields = vec![
+                    UiSurface::masked_input(
+                        "pf-vault-passphrase-input",
+                        &inp.vault_passphrase,
+                        false,
+                    )
+                    .into_any_element(),
+                ];
+                if !zc {
+                    fields.push(flex_in("pf-vault-path-input", 180., &inp.vault_path));
+                }
+                p = p.field_strip(fields);
+            }
+            p = if zc {
+                p.sub(
+                    "Zcash backup",
+                    "Save an encrypted recovery file for this testnet wallet.",
+                    export,
                     cx,
-                ))
-            })
-            .finish(cx)
+                )
+            } else {
+                p.sub("Wallet backup",
+                    "Back up supported Cloud and Work wallets. Save your shielded recovery words separately.",
+                    Btn::pair(export, rst_evm), cx)
+            };
+        }
+        p.when_some(st.recovery.last_backup.as_ref(), |p, bkp| {
+            p.row(readout_row(
+                "pf-vault-last-backup",
+                "Last encrypted backup",
+                format!("{} · SHA-256 {}…", bkp.path, bkp.sha256_prefix),
+                Format::plural(bkp.entry_count, "entry", "entries"),
+                cx,
+            ))
+        })
+        .finish(cx)
     }
 }
