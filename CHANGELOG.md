@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Fixed a Mac and Linux startup issue that could stop the payment helper before a quote appeared.
 - In Boundless, copy your full Base and Tempo address or verify your identity to export the private key.
 - Connect a local app from Apps, allow a single request, or pause and disconnect that app independently.
 - Connected Apps shows the current port and uses it when connecting tools after a port change.

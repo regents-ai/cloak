@@ -1,5 +1,7 @@
 use std::collections::BTreeMap; use std::io::{self, BufRead, BufReader, Read, Write}; use std::net::{Shutdown, SocketAddr, TcpStream}; use std::path::Path;
-#[cfg(unix)] use std::path::PathBuf; use std::process::{Child, ChildStdin, Command, Stdio}; use std::sync::{Arc, Mutex, PoisonError}; use std::time::Duration;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use axum::http::StatusCode; use base64::Engine as _; use base64::engine::general_purpose::STANDARD as BASE64; use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 #[cfg(unix)] use cloak_core::make_owner_only_dir; use cloak_core::{
     BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind, CrossRailBridgePolicy, ProcessJobObject, RelayBasePermitPayload, RelayBridgeQuote, RelayDepositReceipt, RelayIntentStatus,
@@ -218,13 +220,41 @@ fn tcp_opener(addr: SocketAddr) -> SenderStreamOpener { Arc::new(move || { let s
             .map_err(|e| helper_unreachable(format!("connecting to cloak-sender on {addr}: {e}")))?; let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
         let peer = stream.try_clone().map_err(|e| helper_unreachable(format!("holding the cloak-sender connection on {addr}: {e}")))?;
-        Ok(PayConnection { stream: Box::new(stream), hang_up: Box::new(move || { let _ = peer.shutdown(Shutdown::Both); }) }) }) } struct ManagedSenderProcess { child: Child,
+        Ok(PayConnection { stream: Box::new(stream), hang_up: Box::new(move || { let _ = peer.shutdown(Shutdown::Both); }) }) }) }
+
+#[cfg(unix)]
+fn sender_socket_dir(data_dir: &Path) -> io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let run = data_dir.join("run");
+    // macOS allows 103 path bytes. Reserve 16 for /s<12 random chars>/s
+    // and 16 for the sender's atomic .s.tmp.<pid> bind before rename.
+    let parent = if run.as_os_str().len() <= 71 {
+        make_owner_only_dir(&run)?;
+        run.as_path()
+    } else {
+        Path::new("/tmp")
+    };
+    tempfile::Builder::new()
+        .prefix("s")
+        .rand_bytes(12)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+}
+
+struct ManagedSenderProcess {
+    child: Child,
     _stdin_keepalive: ChildStdin,
     #[allow(dead_code)] job: Option<ProcessJobObject>,
-    #[cfg(unix)] socket_path: Option<PathBuf>, }
+    #[cfg(unix)]
+    _socket_dir: tempfile::TempDir,
+}
 impl Drop for ManagedSenderProcess {
-    fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait();
-        #[cfg(unix)] if let Some(p) = &self.socket_path { let _ = std::fs::remove_file(p); } } }
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
 pub struct SenderSidecarClient { opener: SenderStreamOpener, auth_token: Option<Arc<zeroize::Zeroizing<String>>>, _managed: Mutex<Option<ManagedSenderProcess>> }
 impl SenderSidecarClient {
     pub fn with_opener(opener: SenderStreamOpener) -> Self { Self { opener, auth_token: None, _managed: Mutex::new(None) } }
@@ -258,18 +288,18 @@ impl SenderSidecarClient {
             cmd.env_remove("CLOAK_SENDER_TOR_SOCKS");
         }
         #[cfg(windows)] { let _ = data_dir; cmd.args(["--tcp", "127.0.0.1:0"]); use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
-        #[cfg(unix)] let sock_path = { let run_dir = data_dir.join("run"); make_owner_only_dir(&run_dir).map_err(|e| {
+        #[cfg(unix)]
+        let (socket_dir, sock_path) = {
+            let dir = sender_socket_dir(data_dir).map_err(|e| {
                 DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "sender_io_error", HELPER_START_WORDS)
                     .with_detail(format!("making the owner-only cloak-sender socket folder: {e}"))
             })?;
-            let path = run_dir.join(format!("sender-{}-{}.sock", std::process::id(), uuid::Uuid::new_v4()));
+            let path = dir.path().join("s");
             cmd.arg("--unix").arg(&path);
-            path
+            (dir, path)
         };
         struct SpawnCleanup {
             child: Option<Child>,
-            #[cfg(unix)]
-            socket_path: Option<PathBuf>,
         }
         impl Drop for SpawnCleanup {
             fn drop(&mut self) {
@@ -277,21 +307,13 @@ impl SenderSidecarClient {
                     let _ = c.kill();
                     let _ = c.wait();
                 }
-                #[cfg(unix)]
-                if let Some(p) = self.socket_path.take() {
-                    let _ = std::fs::remove_file(p);
-                }
             }
         }
         let mut cleanup = SpawnCleanup {
             child: Some(cloak_core::spawn_managed_child(cmd).map_err(|e| {
-                #[cfg(unix)]
-                let _ = std::fs::remove_file(&sock_path);
                 DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_spawn_failed", HELPER_START_WORDS)
                     .with_detail(format!("starting cloak-sender: {e}"))
             })?),
-            #[cfg(unix)]
-            socket_path: Some(sock_path.clone()),
         };
         let child_ref = cleanup.child.as_mut().unwrap();
         let job = ProcessJobObject::attach_pid(child_ref.id()).ok();
@@ -328,7 +350,7 @@ impl SenderSidecarClient {
                 return Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_boot_failed", HELPER_START_WORDS)
                     .with_detail("cloak-sender exited before its ready line"));
             }
-            let path = sock_path.clone();
+            let path = sock_path;
             Arc::new(move || {
                 let stream = std::os::unix::net::UnixStream::connect(&path)
                     .map_err(|e| helper_unreachable(format!("connecting to the cloak-sender socket: {e}")))?;
@@ -339,14 +361,13 @@ impl SenderSidecarClient {
             })
         };
         let child = cleanup.child.take().unwrap();
-        #[cfg(unix)]
-        let managed_sock = cleanup.socket_path.take();
         Ok(Self {
             opener,
             auth_token: Some(auth_token),
             _managed: Mutex::new(Some(ManagedSenderProcess {
                 child, _stdin_keepalive: stdin_keepalive, job,
-                #[cfg(unix)] socket_path: managed_sock,
+                #[cfg(unix)]
+                _socket_dir: socket_dir,
             })),
         })
     }
