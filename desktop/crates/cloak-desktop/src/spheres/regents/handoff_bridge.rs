@@ -53,6 +53,8 @@ pub(crate) struct CompanionUiState {
     pub data: CompanionSession,
     pub revoked: BTreeSet<String>,
     pub cancelled: BTreeSet<String>,
+    #[cfg(feature = "pack-private-crypto")]
+    pub guardian_input: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
     pub busy: Option<&'static str>,
     pub error: Option<String>,
     pub task: Option<Task<()>>,
@@ -71,6 +73,8 @@ impl CompanionUiState {
             data: CompanionSession::default(),
             revoked: BTreeSet::new(),
             cancelled: BTreeSet::new(),
+            #[cfg(feature = "pack-private-crypto")]
+            guardian_input: None,
             busy: None,
             error: None,
             task: None,
@@ -95,14 +99,18 @@ impl CompanionUiState {
             || self.bridge.is_running()
     }
 
-    pub fn cancel_guardian_clear(&mut self) {
+    pub fn dismiss_guardian(&mut self) {
+        #[cfg(feature = "pack-private-crypto")]
+        {
+            self.guardian_input = None;
+        }
         if self.data.guardian == GuardianStatus::ConfirmClear {
             self.data.guardian = GuardianStatus::Staged;
         }
     }
 
     pub fn pause(&mut self) {
-        self.cancel_guardian_clear();
+        self.dismiss_guardian();
         self.gen_id = self.gen_id.saturating_add(1);
         self.task = None;
         self.poll_task = None;

@@ -467,7 +467,7 @@ impl RegentsWorkbenchView {
     }
 
     pub(crate) fn invalidate_in_flight(&mut self) {
-        self.companion.cancel_guardian_clear();
+        self.companion.dismiss_guardian();
         self.st.defend_picker_gen = self.st.defend_picker_gen.saturating_add(1);
         if let Some(id) = self.st.active_lookup_request_id.take() {
             regents_work::cancel_request(&id);
@@ -631,6 +631,10 @@ impl RegentsWorkbenchView {
 
     pub(crate) fn sync_session_posture(&mut self, sess: &AppSession, cx: &App) -> bool {
         let online = regents_online_allowed(sess.security_profile, sess.offline_session_enforced);
+        #[cfg(feature = "pack-private-crypto")]
+        if !sess.private_unlocked {
+            self.companion.guardian_input = None;
+        }
         let cur = SessionPosture::from_session(sess);
         let unlocked = self.last_posture.locked && !sess.locked;
         let active = self.st.pending_external_url.is_some()

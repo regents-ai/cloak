@@ -3,6 +3,9 @@
 //!
 //! All disk/subprocess/network runtime work delegates to `cloak_pack_regents_network`.
 
+#[cfg(feature = "pack-private-crypto")]
+mod guardian;
+
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
@@ -622,7 +625,7 @@ impl RegentsWorkbenchView {
     ) {
         self.companion.gen_id = self.companion.gen_id.saturating_add(1);
         let op_gen = self.companion.gen_id;
-        self.companion.cancel_guardian_clear();
+        self.companion.dismiss_guardian();
         self.st.status_notice = None;
         self.companion.busy = Some(busy);
         self.companion.task_requires_online = online;
@@ -669,6 +672,14 @@ impl RegentsWorkbenchView {
             true,
             move |b, ep| b.run_status_command(ep, pre, spawn, policy_epoch),
             move |t, op_gen, out, cx| {
+                if out
+                    .action
+                    .as_ref()
+                    .is_some_and(|cmd| cmd["command"] == "vault-guardian-set")
+                    && !out.wire.has_guardian_bundle
+                {
+                    return t.fail("Couldn’t confirm the backup. Refresh to check.", cx);
+                }
                 if let Some(cmd) = out.action
                     && let Some(id) = cmd["id"].as_str()
                 {
@@ -1640,7 +1651,7 @@ impl RegentsWorkbenchView {
             .tooltip(scope);
             rows.push(Row::sub("Unpair All", scope, btn, cx));
         }
-        rows.push(self.guardian_row(data.guardian, can_pair, cx));
+        rows.push(self.guardian_row(data.guardian, can_pair, sess, cx));
         rows.push(Row::kv_sub(
             "Cloak Mesh Peers (Pinned TLS SPKI + Ed25519)",
             "Remote GPU hosts pinned via 64-hex SPKI SHA-256 and Ed25519 public key.",
@@ -1678,17 +1689,34 @@ impl RegentsWorkbenchView {
         &self,
         g: GuardianStatus,
         can_pair: bool,
+        sess: &AppSession,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        #[cfg(feature = "pack-private-crypto")]
+        let editable = can_pair && self.guardian_available(cx);
+        #[cfg(feature = "pack-private-crypto")]
+        if editable
+            && sess.private_unlocked
+            && let Some(editor) = self.guardian_editor(cx)
+        {
+            return editor;
+        }
         let txt = match g {
-            GuardianStatus::Unknown if can_pair => {
-                "Refresh to check for a staged backup. This build can’t create a new one."
+            GuardianStatus::Unknown if sess.locked => "Unlock Cloak to check backups.",
+            GuardianStatus::Unknown if !self.companion.available => {
+                "Phone Companion is unavailable."
             }
-            GuardianStatus::Unknown => "This desktop build can’t create Guardian Vault backups.",
-            GuardianStatus::Empty => "No backup is staged. This build can’t create a new one.",
-            GuardianStatus::Staged => {
-                "A backup is staged in Phone Companion. This build can’t create a new one."
+            GuardianStatus::Unknown if !can_pair => "Backups paused.",
+            GuardianStatus::Unknown if !cfg!(feature = "pack-private-crypto") => {
+                "Backups require the Private pack."
             }
+            GuardianStatus::Unknown => "Check this computer for an encrypted backup.",
+            GuardianStatus::Empty if !cfg!(feature = "pack-private-crypto") => {
+                "Backups require the Private pack."
+            }
+            GuardianStatus::Empty if !sess.private_unlocked => "Unlock Private to back up wallets.",
+            GuardianStatus::Empty => "No backup staged on this computer.",
+            GuardianStatus::Staged => "Encrypted backup staged on this computer.",
             GuardianStatus::ConfirmClear => {
                 "Clear the staged backup from Phone Companion? Your local vault and pairings stay intact."
             }
@@ -1707,39 +1735,33 @@ impl RegentsWorkbenchView {
                     "phone-guardian-clear-cancel",
                     "Cancel",
                     |t, cx| {
-                        t.companion.cancel_guardian_clear();
+                        t.companion.dismiss_guardian();
                         cx.notify();
                     },
                     cx,
                 ),
             )
         } else {
-            UiSurface::row_wrap()
-                .child(
-                    Btn::of(
-                        "phone-guardian-open",
-                        "Stage Backup…",
-                        Btn::Ghost,
-                        true,
-                        |_, _, _| {},
-                    )
-                    .tooltip(txt),
-                )
-                .when(g == GuardianStatus::Staged, |r| {
-                    r.child(Btn::view(
-                        "phone-guardian-clear",
-                        "Clear Staged Backup…",
-                        Btn::Ghost,
-                        !can_pair,
-                        |t, cx| {
-                            if t.companion.data.guardian == GuardianStatus::Staged {
-                                t.companion.data.guardian = GuardianStatus::ConfirmClear;
-                                cx.notify();
-                            }
-                        },
-                        cx,
-                    ))
-                })
+            let actions = UiSurface::row_wrap();
+            #[cfg(feature = "pack-private-crypto")]
+            let actions = actions.when(editable, |r| {
+                r.child(self.guardian_actions(sess.private_unlocked, cx))
+            });
+            actions.when(g == GuardianStatus::Staged, |r| {
+                r.child(Btn::view(
+                    "phone-guardian-clear",
+                    "Clear Staged Backup…",
+                    Btn::Ghost,
+                    !can_pair,
+                    |t, cx| {
+                        if t.companion.data.guardian == GuardianStatus::Staged {
+                            t.companion.data.guardian = GuardianStatus::ConfirmClear;
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                ))
+            })
         };
         labeled(
             Row::custom("Guardian Vault", Some(txt.into()), acts, cx),
