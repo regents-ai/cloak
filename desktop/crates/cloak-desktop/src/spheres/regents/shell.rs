@@ -50,9 +50,17 @@ impl Render for RegentsWorkbenchView {
                 if self.st.draft_editor_slug == Some(self.st.active_slug) {
                     w = w.child(self.render_local_draft_editor(cx));
                 }
-                w = w.child(
-                    self.render_product_results_section(mode, online, compact, rem_scale, cx),
-                );
+                // Patchbay's text is a remote query. An edited or blank query has no result set.
+                let searching = self.st.active_slug == RegentsSlug::Patchbay
+                    && mode == BreakUiMode::Normal
+                    && online
+                    && (self.st.filter_query.trim().is_empty()
+                        || !self.results_by_slug.contains_key(&RegentsSlug::Patchbay));
+                if !searching {
+                    w = w.child(
+                        self.render_product_results_section(mode, online, compact, rem_scale, cx),
+                    );
+                }
                 if self.st.active_slug == RegentsSlug::Techtree {
                     w = w.child(self.render_regents_account_card(&sess, cx));
                 }
@@ -545,7 +553,7 @@ impl RegentsWorkbenchView {
                 _ if total > 0 => "Clear your filters to see all results.",
                 RegentsSlug::Siwa => "Check local identities or open Agents to add one.",
                 RegentsSlug::Defend => "Choose a repair record to check on this device.",
-                RegentsSlug::Patchbay if online => "Enter a topic to search fixes or threads.",
+                RegentsSlug::Patchbay if online => "No matches. Try another topic.",
                 RegentsSlug::Keyfleet if online => {
                     "Browse fleets, then select one to read its activity."
                 }
