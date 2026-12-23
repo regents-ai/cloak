@@ -1,6 +1,7 @@
 //! Authoritative model specs, cross-group search, and side-by-side comparison for Chat's picker.
 
-use super::super::state::{ChatCtx, ChatViewCtx, h_between, inset_box};
+use super::super::state::{h_between, inset_box};
+use super::super::{ChatCtx, ChatViewCtx};
 use super::{blackthorn_model_choice, local_badge};
 use cloak_core::pearl::{PearlCapability, PearlModelRecord};
 use cloak_core::security_profile::SecurityProfile;

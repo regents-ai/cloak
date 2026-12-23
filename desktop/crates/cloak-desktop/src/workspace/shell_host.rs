@@ -1,15 +1,14 @@
 use super::WorkspaceWindow;
 use crate::shared_shell::{ShellHandle, ShellHost};
+use crate::spheres::chat::popout::{self, PopOutCommand, PopOutHost};
 use crate::spheres::settings::SettingsAnchor;
-#[cfg(any(
-    feature = "pack-work-markets",
-    feature = "pack-p2p-serving",
-    feature = "pack-regents-network"
-))]
 use crate::state::CloakSphere;
+use cloak_desktop_service::DesktopService;
+use cloak_platform::TrayAction;
 use cloak_platform::chrome::CloakDestination;
-use gpui_kit::{App, Context, WeakEntity, Window};
+use gpui_kit::{AnyWindowHandle, App, AppContext, Context, WeakEntity, Window};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 impl ShellHost for WeakEntity<WorkspaceWindow> {
     #[cfg(feature = "pack-work-markets")]
@@ -159,7 +158,7 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
 
 impl WorkspaceWindow {
     pub(crate) fn shell_handle(&self, cx: &Context<Self>) -> ShellHandle {
-        std::rc::Rc::new(cx.weak_entity())
+        Rc::new(cx.weak_entity())
     }
 
     pub(crate) fn toggle_sphere_pin(&mut self, key: String, cx: &mut Context<Self>) {
@@ -169,5 +168,146 @@ impl WorkspaceWindow {
         }
         let hidden = self.settings_hidden_spheres(cx);
         self.set_command_wheel_sidebar_visibility(hidden, pins, cx);
+    }
+
+    fn restore_docked_chat(&mut self, tid: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.service.workspace_agent_snapshot().active_thread_id != tid {
+            self.saved_work.update(cx, |e, cx| e.sync(w, cx));
+            let _ = self.service.workspace_select_thread(tid);
+            self.bind_chat_thread(tid, w, cx);
+        }
+    }
+
+    pub(crate) fn execute_popout_command(
+        &mut self,
+        cmd: PopOutCommand,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+            return false;
+        }
+        let (tid, dock) = match cmd {
+            PopOutCommand::Dock(t) => (t, true),
+            PopOutCommand::PopOutOrFocus(t) => (t, false),
+            PopOutCommand::ToggleActive => {
+                let t = self.service.workspace_agent_snapshot().active_thread_id;
+                if t.is_empty() {
+                    return false;
+                }
+                let d = popout::is_thread_popped_out(&t, cx);
+                (t, d)
+            }
+        };
+        if dock {
+            self.dock_popout_from_main(&tid, w, cx)
+        } else {
+            self.popout_or_focus_thread(&tid, w, cx)
+        }
+    }
+
+    fn dock_popout_from_main(
+        &mut self,
+        tid: &str,
+        main_w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !popout::close_popout_for_main_dock(tid, main_w, cx) {
+            return false;
+        }
+        self.restore_docked_chat(tid, main_w, cx);
+        self.select_sphere(CloakSphere::Chat, main_w, cx);
+        main_w.activate_window();
+        cx.notify();
+        true
+    }
+
+    fn popout_or_focus_thread(
+        &mut self,
+        tid: &str,
+        main_w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let host: Rc<dyn PopOutHost> = Rc::new(WorkspacePopOutHost {
+            parent_window: cx.weak_entity(),
+            parent_handle: main_w.window_handle(),
+        });
+        let saved_work = self.saved_work.clone();
+        popout::open_or_focus_popout(
+            (&self.service, tid, self.window_id.clone()),
+            host,
+            main_w,
+            move |w, cx| saved_work.update(cx, |e, cx| e.sync(w, cx)),
+            cx,
+        )
+    }
+}
+
+fn ensure_main_window_for_dock(svc: &DesktopService, tid: &str, cx: &mut App) -> bool {
+    let reopen = !popout::is_popout_quitting(cx)
+        && super::pick_live_workspace_target(cx).is_none()
+        && svc.snapshot().is_ok_and(|s| !s.locked)
+        && svc.workspace_thread_by_id(tid).is_some();
+    if reopen {
+        let _ = svc.workspace_select_thread(tid);
+        super::dispatch_tray_action_on_app(TrayAction::OpenChat, cx);
+    }
+    reopen
+}
+
+struct WorkspacePopOutHost {
+    parent_window: WeakEntity<WorkspaceWindow>,
+    parent_handle: AnyWindowHandle,
+}
+
+impl PopOutHost for WorkspacePopOutHost {
+    fn notify_parent(&self, deferred: bool, cx: &mut App) {
+        let parent = self.parent_window.clone();
+        if !deferred {
+            let _ = parent.update(cx, |_, cx| cx.notify());
+            return;
+        }
+        cx.defer(move |cx| {
+            if parent.update(cx, |_, cx| cx.notify()).is_err()
+                && let Some(live) = super::any_workspace_entity(cx)
+            {
+                live.update(cx, |_, cx| cx.notify());
+            }
+        });
+    }
+
+    fn ensure_main_for_dock(&self, svc: &DesktopService, tid: &str, cx: &mut App) -> bool {
+        ensure_main_window_for_dock(svc, tid, cx)
+    }
+
+    fn focus_in_main(&self, svc: &DesktopService, tid: String, cx: &mut App) {
+        let (svc, fb_h, fb_e) = (svc.clone(), self.parent_handle, self.parent_window.clone());
+        cx.defer(move |cx| {
+            if popout::is_popout_quitting(cx) {
+                return;
+            }
+            cx.activate(true);
+            let target = super::pick_live_workspace_target(cx)
+                .or_else(|| fb_e.upgrade().map(|_| (fb_h, fb_e)));
+            let Some((h, ent)) = target else {
+                let _ = ensure_main_window_for_dock(&svc, &tid, cx);
+                return;
+            };
+            let _ = cx.update_window(h, |_, w, cx| {
+                let _ = ent.update(cx, |ws, cx| {
+                    if ws.session.read(cx).locked
+                        || ws.service.workspace_thread_by_id(&tid).is_none()
+                    {
+                        return;
+                    }
+                    w.activate_window();
+                    ws.restore_docked_chat(&tid, w, cx);
+                    ws.dismiss_command_wheel(w, cx);
+                    ws.dismiss_quick_bar(w, cx);
+                    ws.select_sphere(CloakSphere::Chat, w, cx);
+                    cx.notify();
+                });
+            });
+        });
     }
 }

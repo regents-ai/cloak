@@ -1,7 +1,8 @@
 //! Encrypted multi-conversation sidebar (`PRD §4.1, §11.1`).
 
 use super::popout::{self, PopOutCommand};
-use super::state::{ChatCtx, ChatViewCtx, h_between};
+use super::state::h_between;
+use super::{ChatCtx, ChatViewCtx};
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::{ChatMode, ConversationThread, ThreadSidebarSummary};
 use cloak_ui_kit::{
@@ -169,12 +170,7 @@ fn run_cmd(
 ) {
     match cmd {
         Cmd::PopOut => ctx.parent.update(cx, |ws, cx| {
-            _ = popout::execute_popout_command(
-                ws,
-                PopOutCommand::PopOutOrFocus(tid.to_owned()),
-                w,
-                cx,
-            )
+            _ = ws.execute_popout_command(PopOutCommand::PopOutOrFocus(tid.to_owned()), w, cx)
         }),
         Cmd::Pin => {
             let _ = ctx.service.workspace_toggle_pin_thread(tid);

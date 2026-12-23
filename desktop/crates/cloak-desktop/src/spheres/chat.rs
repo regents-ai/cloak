@@ -31,10 +31,9 @@ use self::review::{
 use self::saved_work::SavedWork;
 use self::sidebar::render_thread_sidebar;
 use self::state::{
-    ChatCtx, ChatUiState, ChatViewCtx, CompactPane, MessageLinks, banner, chat_activity_label,
-    h_between, info_box, inset_box, load_pane_prefs, marked_btn, render_message_card,
-    render_message_scroller, render_running_activity_bar, render_work_trace_section, sent_files,
-    set_pane_open, sr_live,
+    ChatUiState, CompactPane, MessageLinks, banner, chat_activity_label, h_between, info_box,
+    inset_box, load_pane_prefs, marked_btn, render_message_card, render_message_scroller,
+    render_running_activity_bar, render_work_trace_section, sent_files, set_pane_open, sr_live,
 };
 pub(crate) use self::state::{is_chat_narrow_320, toggle_chat_narrow_320};
 use crate::state::AppSession;
@@ -43,7 +42,9 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::format_micro_usd;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::domains::external_mcp::WorkspaceMcpTools;
-use cloak_desktop_service::domains::voice::{DictationState, PlaybackState, VoicePackState};
+use cloak_desktop_service::domains::voice::{
+    DictationState, PlaybackState, VoiceDomainSnapshot, VoicePackState,
+};
 use cloak_desktop_service::domains::workspace_agent::catalog::route_by_id;
 use cloak_desktop_service::domains::workspace_agent::project_commit::ReviewState;
 use cloak_desktop_service::domains::workspace_agent::{
@@ -51,8 +52,8 @@ use cloak_desktop_service::domains::workspace_agent::{
 };
 use cloak_desktop_service::{
     AgentRunState, BoundlessRailKind, BoundlessSessionScopeKind, ChatMode, ConversationThread,
-    DesktopService, MessageCompletionStatus, ProjectGrant, SaveAckScope, WorkspaceMessage,
-    parse_usd_micros_checked, validate_boundless_session_budget,
+    DesktopService, MessageCompletionStatus, ProjectGrant, SaveAckScope, WorkspaceAgentSnapshot,
+    WorkspaceMessage, parse_usd_micros_checked, validate_boundless_session_budget,
 };
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination as Dest, CloudSubRoute, LocalSubRoute, RegentsSubRoute,
@@ -124,6 +125,75 @@ struct ChatSphereSurface {
     saved_work: Entity<SavedWork>,
     session: Entity<AppSession>,
     prefs_header: AnyElement,
+}
+
+#[derive(Clone)]
+pub(crate) struct ChatCtx {
+    pub service: DesktopService,
+    pub parent: Entity<WorkspaceWindow>,
+    pub ui: Entity<ChatUiState>,
+    pub saved_work: Entity<SavedWork>,
+}
+
+impl ChatCtx {
+    pub fn notify(&self, cx: &mut App) {
+        self.parent.update(cx, |_, cx| cx.notify());
+    }
+    pub fn is_live_unlocked_normal(&self, cx: &App) -> bool {
+        let p = self.parent.read(cx);
+        !p.session.read(cx).locked && !p.is_any_break_ui_active(cx)
+    }
+    pub fn navigate(&self, d: Dest, w: &mut Window, cx: &mut App) {
+        self.parent
+            .update(cx, |ws, cx| _ = ws.navigate_destination(d, w, cx));
+    }
+    pub fn deep_link(&self, link: &str, w: &mut Window, cx: &mut App) {
+        self.parent
+            .update(cx, |ws, cx| _ = ws.apply_deep_link(link, w, cx));
+    }
+    pub fn switch_thread(&self, next_id: String, w: &mut Window, cx: &mut App) {
+        let prev_id = self.ui.read(cx).active_draft_thread_id.clone();
+        self.ui.update(cx, |u, cx| {
+            u.on_thread_changed(next_id.clone(), &self.service, w, cx);
+            cx.notify();
+        });
+        self.parent.update(cx, |ws, cx| {
+            if !next_id.is_empty() && prev_id != next_id {
+                ws.record_sub_navigation(
+                    Dest::Chat {
+                        item_id: (!prev_id.is_empty()).then_some(prev_id),
+                    },
+                    Dest::Chat {
+                        item_id: Some(next_id.clone()),
+                    },
+                    cx,
+                );
+            }
+            ws.bind_chat_thread(&next_id, w, cx);
+        });
+        self.notify(cx);
+    }
+}
+
+pub(crate) struct ChatViewCtx<'a> {
+    pub ws: &'a WorkspaceAgentSnapshot,
+    pub voice: &'a VoiceDomainSnapshot,
+    pub sess: &'a AppSession,
+    pub ui: &'a Entity<ChatUiState>,
+    pub chat_input: &'a Entity<TextareaState>,
+    pub saved_work: &'a Entity<SavedWork>,
+    pub service: &'a DesktopService,
+    pub parent: &'a Entity<WorkspaceWindow>,
+}
+impl ChatViewCtx<'_> {
+    pub fn ctx(&self) -> ChatCtx {
+        ChatCtx {
+            service: self.service.clone(),
+            parent: self.parent.clone(),
+            ui: self.ui.clone(),
+            saved_work: self.saved_work.clone(),
+        }
+    }
 }
 
 impl ChatSphereSurface {
@@ -933,9 +1003,8 @@ fn render_top_workspace_bar(
                 } else {
                     PopOutCommand::PopOutOrFocus(tid.clone())
                 };
-                c.parent.update(cx, |v, cx| {
-                    _ = popout::execute_popout_command(v, cmd, w, cx)
-                });
+                c.parent
+                    .update(cx, |v, cx| _ = v.execute_popout_command(cmd, w, cx));
             },
         )
         .tooltip(format!(

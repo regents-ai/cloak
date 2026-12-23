@@ -7,11 +7,11 @@ use self::compare::{
     CompareSpec, PickerLive, blocked_reason, load_live, pick_spec, render_compare_strip,
     route_haystack, route_specs,
 };
-use super::chat_route_brand_mark;
 use super::state::{
-    ChatCtx, ChatUiState, ChatViewCtx, banner, begin_chat_model_import, finish_chat_model_import,
-    inset_box, is_chat_model_importing, marked_btn,
+    ChatUiState, banner, begin_chat_model_import, finish_chat_model_import, inset_box,
+    is_chat_model_importing, marked_btn,
 };
+use super::{ChatCtx, ChatViewCtx, chat_route_brand_mark};
 use crate::spheres::local::{
     ActiveModelDownload, blocked_download_reason, build_local_model_catalog, detect_host_hardware,
     direct_downloads_allowed, ensure_local_inputs, local_ui_entity, model_download_details,

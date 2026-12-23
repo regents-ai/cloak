@@ -495,8 +495,7 @@ impl WorkspaceWindow {
             }
             "quick_bar" => self.dispatch_shell_command(ShellCommand::ToggleQuickBar, window, cx),
             "pop_out_chat" => {
-                let _ = crate::spheres::chat::popout::execute_popout_command(
-                    self,
+                let _ = self.execute_popout_command(
                     crate::spheres::chat::popout::PopOutCommand::ToggleActive,
                     window,
                     cx,

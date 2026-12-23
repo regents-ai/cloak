@@ -1,16 +1,12 @@
 //! Window-scoped Chat & Agent UI entity state, generation tokens, and shared transcript/ctx helpers.
 
+use super::ChatCtx;
 use super::project_rail::ProjectRailEntry;
-use super::saved_work::SavedWork;
-use crate::state::AppSession;
-use crate::workspace::WorkspaceWindow;
-use cloak_desktop_service::domains::voice::VoiceDomainSnapshot;
 use cloak_desktop_service::domains::workspace_agent::{
     WorkTraceStepKind, WorkTraceSummary, WorkTraceVerdict, format_step_duration_ms,
 };
 use cloak_desktop_service::{
-    AgentRunState, ConversationThread, DesktopService, SaveAckScope, StagedPatch,
-    WorkspaceAgentSnapshot, WorkspaceMessage,
+    AgentRunState, ConversationThread, DesktopService, SaveAckScope, StagedPatch, WorkspaceMessage,
 };
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
@@ -23,7 +19,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     diff::{DiffFile, DiffMode, DiffState},
     h_flex,
-    input::{InputState, TextareaState},
+    input::InputState,
     live_region::LiveRegion,
     message_scroller::{MessageScroller, MessageScrollerState},
     text::{SelectionFormat, TextView},
@@ -503,18 +499,7 @@ pub(crate) fn render_message_scroller(
     MessageScroller::new(id, st, f).flex_1().min_h_0()
 }
 
-#[derive(Clone)]
-pub(crate) struct ChatCtx {
-    pub service: DesktopService,
-    pub parent: Entity<WorkspaceWindow>,
-    pub ui: Entity<ChatUiState>,
-    pub saved_work: Entity<SavedWork>,
-}
-
 impl ChatCtx {
-    pub fn notify(&self, cx: &mut App) {
-        self.parent.update(cx, |_, cx| cx.notify());
-    }
     pub fn ui_set(&self, cx: &mut App, f: impl FnOnce(&mut ChatUiState)) {
         self.ui.update(cx, |u, cx| {
             f(u);
@@ -542,14 +527,6 @@ impl ChatCtx {
             }
             Err(e) => self.toast(e.to_string(), cx),
         }
-    }
-    pub fn navigate(&self, d: CloakDestination, w: &mut Window, cx: &mut App) {
-        self.parent
-            .update(cx, |ws, cx| _ = ws.navigate_destination(d, w, cx));
-    }
-    pub fn deep_link(&self, link: &str, w: &mut Window, cx: &mut App) {
-        self.parent
-            .update(cx, |ws, cx| _ = ws.apply_deep_link(link, w, cx));
     }
     pub fn toggle_picker(&self, group: &'static str, w: &mut Window, cx: &mut App) {
         let open = !self.ui.read(cx).s.picker_open;
@@ -582,28 +559,6 @@ impl ChatCtx {
             u.s.compact_controls_open = false;
             cx.notify();
         });
-    }
-    pub fn switch_thread(&self, next_id: String, w: &mut Window, cx: &mut App) {
-        let prev_id = self.ui.read(cx).active_draft_thread_id.clone();
-        self.ui.update(cx, |u, cx| {
-            u.on_thread_changed(next_id.clone(), &self.service, w, cx);
-            cx.notify();
-        });
-        self.parent.update(cx, |ws, cx| {
-            if !next_id.is_empty() && prev_id != next_id {
-                ws.record_sub_navigation(
-                    CloakDestination::Chat {
-                        item_id: (!prev_id.is_empty()).then_some(prev_id),
-                    },
-                    CloakDestination::Chat {
-                        item_id: Some(next_id.clone()),
-                    },
-                    cx,
-                );
-            }
-            ws.bind_chat_thread(&next_id, w, cx);
-        });
-        self.notify(cx);
     }
     pub fn pick_route(&self, r: &str, mid: &str, name: &str, cloud: bool, cx: &mut App) {
         let _ = self
@@ -689,8 +644,7 @@ impl ChatCtx {
         cx: &mut App,
         on_pick: impl FnOnce(PathBuf, &ChatCtx, &mut Window, &mut App) + 'static,
     ) {
-        let par = self.parent.read(cx);
-        if par.session.read(cx).locked || par.is_any_break_ui_active(cx) {
+        if !self.is_live_unlocked_normal(cx) {
             return;
         }
         let cap_gen = self.service.snapshot().ok().map(|s| s.service_generation);
@@ -699,9 +653,7 @@ impl ChatCtx {
         w.spawn(cx, async move |cx| {
             let result = rx.await;
             let _ = cx.update(|w, cx| {
-                let p = ctx.parent.read(cx);
-                let ok = !p.session.read(cx).locked
-                    && !p.is_any_break_ui_active(cx)
+                let ok = ctx.is_live_unlocked_normal(cx)
                     && ctx
                         .service
                         .snapshot()
@@ -755,9 +707,7 @@ impl ChatCtx {
         w.spawn(cx, async move |cx| {
             let out = bg.await;
             let _ = cx.update(|_, cx| {
-                let p = ctx.parent.read(cx);
-                let ok = !p.session.read(cx).locked
-                    && !p.is_any_break_ui_active(cx)
+                let ok = ctx.is_live_unlocked_normal(cx)
                     && ctx.service.snapshot().is_ok_and(|s| {
                         !s.locked
                             && Some(s.service_generation) == cap_gen
@@ -778,27 +728,6 @@ impl ChatCtx {
             });
         })
         .detach();
-    }
-}
-
-pub(crate) struct ChatViewCtx<'a> {
-    pub ws: &'a WorkspaceAgentSnapshot,
-    pub voice: &'a VoiceDomainSnapshot,
-    pub sess: &'a AppSession,
-    pub ui: &'a Entity<ChatUiState>,
-    pub chat_input: &'a Entity<TextareaState>,
-    pub saved_work: &'a Entity<SavedWork>,
-    pub service: &'a DesktopService,
-    pub parent: &'a Entity<WorkspaceWindow>,
-}
-impl ChatViewCtx<'_> {
-    pub fn ctx(&self) -> ChatCtx {
-        ChatCtx {
-            service: self.service.clone(),
-            parent: self.parent.clone(),
-            ui: self.ui.clone(),
-            saved_work: self.saved_work.clone(),
-        }
     }
 }
 

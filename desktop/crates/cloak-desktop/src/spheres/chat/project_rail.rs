@@ -2,8 +2,8 @@
 //! `Project Files` tree, and instant jump into Cloak's sandboxed Diff Review card).
 //! Auto-collapses below `900px`, runs off-UI-thread with generation tokens, skips symlinks and secrets.
 
-use super::attach_local_file;
-use super::state::{ChatCtx, ChatViewCtx, banner, h_between, inset_box, marked_btn, set_pane_open};
+use super::state::{banner, h_between, inset_box, marked_btn, set_pane_open};
+use super::{ChatCtx, ChatViewCtx, attach_local_file};
 pub(crate) use cloak_desktop_service::domains::host_fs_ops::{
     ProjectRailEntry, scan_project_files_bounded,
 };

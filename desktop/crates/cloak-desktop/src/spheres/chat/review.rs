@@ -2,7 +2,8 @@
 //! Plain-language summary, per-file checkboxes, before/after & `Diff` viewer, isolated Linux checks
 //! (zero host-shell fallback, NEVER green unless real Linux guest exited 0), and stale-edit recovery.
 
-use super::state::{ChatCtx, ChatUiState, ChatViewCtx, banner, inset_box};
+use super::state::{ChatUiState, banner, inset_box};
+use super::{ChatCtx, ChatViewCtx};
 use crate::runtime_packs::pack_supported_on_host;
 use crate::spheres::local::local_ui_entity;
 use cloak_desktop_service::domains::workspace_agent::execution_guest::{

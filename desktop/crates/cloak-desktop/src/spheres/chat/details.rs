@@ -1,6 +1,7 @@
 //! Collapsible `Chat -> Details` drawer (`PRD §4.1, §7, §9, §10, §11`). Never shows hidden reasoning.
 
-use super::state::{ChatViewCtx, DetailsTab, inset_box};
+use super::ChatViewCtx;
+use super::state::{DetailsTab, inset_box};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::workspace_agent::compute_context_usage_estimate;
 use cloak_desktop_service::{ConversationThread, ProjectGrant, TurnReceipt, UsageKind};
