@@ -286,7 +286,8 @@ pub fn parse_target_evidence_from_models_list(provider_id: &str, endpoint_id: &s
         let mut has_declared = false; let spec = item.get("model_spec").unwrap_or(item); let cap_obj = spec.get("capabilities").or_else(|| item.get("capabilities"));
         if let Some(arr) = cap_obj.and_then(Value::as_array) { has_declared = true; for v in arr.iter().filter_map(Value::as_str) { declared.insert(normalize_cap_token(v)); }
         } else if let Some(map) = cap_obj.and_then(Value::as_object) { has_declared = true; for (k, v) in map {
-                if v.as_bool() == Some(true) { declared.insert(normalize_cap_token(k)); } } } for key in ["modalities", "input_modalities"] {
+                if v.as_bool() == Some(true) { declared.insert(normalize_cap_token(k)); } } }
+        for key in ["modalities", "input_modalities", "input_types"] {
             if let Some(arr) = item.get(key).or_else(|| spec.get(key)).and_then(Value::as_array) { has_declared = true;
                 for v in arr.iter().filter_map(Value::as_str) { declared.insert(normalize_cap_token(v)); } } } for (flag, cap) in [
             ("supports_vision", "vision"), ("supportsVision", "vision"), ("vision", "vision"), ("supports_audio", "audio"), ("supportsAudio", "audio"),
@@ -620,6 +621,21 @@ fn extract_local_error_message(body: &str) -> Option<String> {
 }
 
 const GENERIC_SERVER: &str = "Local server";
+pub const WELL_KNOWN_LOCAL_SERVERS: &[(&str, u16, &str)] = &[
+    ("Ollama", 11434, "Ollama OpenAI + /api/show"),
+    ("LM Studio", 1234, "LM Studio OpenAI + /api/v0/models"),
+    ("mlx-serve", 11234, "mlx-serve OpenAI + /health"),
+    ("Splash", 8000, "Splash / vLLM / oMLX / muse-inference"),
+    (
+        GENERIC_SERVER,
+        8080,
+        "llama-server / Gufo / OpenVINO / Loom / TensorFold / Basalt / Strata / Kinetic",
+    ),
+    (GENERIC_SERVER, 18753, "Ciru RCS"),
+    ("Jan", 1337, "Jan local API"),
+    ("SGLang", 30000, "SGLang local API"),
+];
+
 const MAX_HEALTH_PROBE_BYTES: usize = 64 * 1024;
 
 async fn server_metadata(http: &Client, base: &str, path: &str) -> Option<Value> {
@@ -694,6 +710,7 @@ async fn identify_server(http: &Client, base: &str, hint: &'static str, models: 
 pub fn classify_server_tag(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "tensorfold" => Some("TensorFold"),
+        "ciru" | "ciru-rcs" | "ciru rcs" | "ciru_rcs" => Some("Ciru RCS"),
         "mlx-serve" | "mlx_serve" => Some("mlx-serve"),
         "omlx" => Some("oMLX"),
         "mlx-exl3" | "mlx_exl3" | "exl3" => Some("mlx-exl3"),
@@ -709,6 +726,10 @@ pub fn identify_from_health(health: &HealthProbeInfo) -> Option<&'static str> {
     classify_server_tag(tag)
 }
 
+pub fn probes_health(kind: &str) -> bool {
+    matches!(kind, GENERIC_SERVER | "TensorFold" | "mlx-serve" | "oMLX" | "mlx-exl3" | "muse-inference")
+}
+
 pub fn qualify_server_caveats(kind: &str, root: &Value, health: &HealthProbeInfo) -> (Option<String>, Vec<String>) {
     let mut caveats = vec!["External · Unverified".to_string()];
     let rows = root.get("data").and_then(Value::as_array);
@@ -717,12 +738,44 @@ pub fn qualify_server_caveats(kind: &str, root: &Value, health: &HealthProbeInfo
         .or_else(|| rows.and_then(|r| r.iter().find_map(|x| x.get("server_version").and_then(Value::as_str).map(str::to_string))));
     let hjson = health.body_json.as_ref();
     let hbool = |k| hjson.and_then(|v| v.get(k)).and_then(Value::as_bool);
+    let reported = |field: &str, value: &str| {
+        rows.is_some_and(|rs| rs.iter().any(|r| r[field].as_str().is_some_and(|v| v.eq_ignore_ascii_case(value))))
+    };
     match kind {
+        "Ciru RCS" => {
+            caveats.push("Closed binary · Check INT8 settings in Ciru".into());
+        }
+        "TensorFold" => {
+            // Discovery never sends credentials. A successful model list proves only this route was open.
+            caveats.push("Model list accessible without a key".into());
+            if version.as_deref().and_then(parse_semver_triple).is_some_and(|v| v < (1, 4, 8)) {
+                caveats.push("Update TensorFold to 1.4.8+ for scoped access".into());
+            }
+            if hbool("recall") == Some(true) || hjson.and_then(|v| v.pointer("/recall/enabled")).and_then(Value::as_bool) == Some(true) {
+                caveats.push("Recall enabled · Prompts may be saved".into());
+            }
+            for format in ["EXL3", "oQ4", "oQ6", "oQ8", "NVFP4"] {
+                if reported("quantization", format) {
+                    caveats.push(format.into());
+                }
+            }
+            if hbool("dflash2") == Some(true) {
+                caveats.push("DFlash 2".into());
+            }
+            if reported("model_type", "clef") || reported("architecture", "clef") {
+                caveats.push("Clef · SystemOne".into());
+            }
+        }
         "mlx-serve" => {
             if matches!(health.status.as_deref(), Some("warming" | "loading")) {
                 caveats.push("Warming model (HTTP 503) — wait for /health 200".into());
             }
-            if let Some(ver) = version.as_deref() && parse_semver_triple(ver).is_some_and(|t| t < (26, 12, 4)) {
+            let nemo = rows.is_some_and(|rs| rs.iter().any(|r| {
+                r["id"].as_str().is_some_and(|id| id.to_ascii_lowercase().contains("nemochonk"))
+            })) || reported("model_type", "mistral_large5");
+            if nemo && version.as_deref().and_then(parse_semver_triple).is_some_and(|t| t < (26, 12, 6)) {
+                caveats.push("Update mlx-serve to 26.12.6+ to reduce NemoChonk memory use".into());
+            } else if let Some(ver) = version.as_deref() && parse_semver_triple(ver).is_some_and(|t| t < (26, 12, 4)) {
                 caveats.push(format!("Upgrade mlx-serve {ver} to v26.12.4+ (fixes #1752 >32K KV prefix bug)"));
             }
             if hbool("int8_experts") == Some(true)
@@ -748,9 +801,14 @@ pub fn qualify_server_caveats(kind: &str, root: &Value, health: &HealthProbeInfo
                 });
             caveats.push(match disk_cache {
                 Some(false) => "RAM-Only KV",
-                Some(true) => "Disk KV spill enabled — disable disk prefix cache for private prompts",
+                Some(true) => "Disk KV spill enabled · Prompt data may stay on disk",
                 None => "Prefix cache posture unverified",
             }.into());
+            if disk_cache == Some(true)
+                && hjson.and_then(|v| v.pointer("/prefix_cache/unbounded")).and_then(Value::as_bool) == Some(true)
+            {
+                caveats.push("No disk limit · Set a cache limit in oMLX".into());
+            }
             if let Some(ver) = version.as_deref() && let Some(triple) = parse_semver_triple(ver) {
                 if triple >= OMLX_MIN_V088 {
                     caveats.extend([
@@ -842,12 +900,9 @@ pub async fn discover_loopback_servers(timeout: Duration) -> Vec<DiscoveredLocal
 /// Probes standard loopback servers (including `mlx-serve` on `127.0.0.1:11234`) plus up to
 /// 8 user-configured numeric loopback endpoints (`oMLX`, `mlx-exl3`, etc.), deduplicated by URL.
 pub async fn discover_loopback_servers_with_custom(timeout: Duration, custom_endpoints: &[String]) -> Vec<DiscoveredLocalServer> {
-    let mut targets: Vec<(&'static str, String)> = [
-        ("Ollama", "http://127.0.0.1:11434"), ("LM Studio", "http://127.0.0.1:1234"),
-        (GENERIC_SERVER, "http://127.0.0.1:8080"), ("Splash", "http://127.0.0.1:8000"),
-        ("SGLang", "http://127.0.0.1:30000"), ("Jan", "http://127.0.0.1:1337"),
-        ("mlx-serve", "http://127.0.0.1:11234"),
-    ].into_iter().map(|(k, u)| (k, u.into())).collect();
+    let mut targets: Vec<_> = WELL_KNOWN_LOCAL_SERVERS.iter()
+        .map(|&(kind, port, _)| (kind, format!("http://127.0.0.1:{port}")))
+        .collect();
     let mut seen_urls: BTreeSet<String> = targets.iter().map(|(_, u)| u.clone()).collect();
     for canon in custom_endpoints.iter().take(8).filter_map(|r| canonicalize_loopback_to_numeric(r)) {
         if seen_urls.insert(canon.clone()) { targets.push((GENERIC_SERVER, canon)); }
@@ -863,7 +918,7 @@ pub async fn discover_loopback_servers_with_custom(timeout: Duration, custom_end
             if !resp.status().is_success() { return None; }
             let root = serde_json::from_slice::<Value>(&read_response_bounded(resp, 2 * 1024 * 1024).await).ok()?;
             let (mut kind, props) = identify_server(&http, &base, hint, &root).await;
-            let mut health = if kind == GENERIC_SERVER || matches!(kind, "mlx-serve" | "oMLX" | "mlx-exl3" | "muse-inference") {
+            let mut health = if probes_health(kind) {
                 probe_server_health(&http, &base).await
             } else { HealthProbeInfo::default() };
             if kind == "oMLX" && health.version.is_none()

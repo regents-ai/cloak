@@ -20,7 +20,6 @@ use cloak_core::local_ai_power::{AppleSiliconLoraPlan, estimate_apple_silicon_lo
 use cloak_core::local_ai_wave2::LoraTrainingJob;
 use cloak_core::local_models_studio::{ArtifactFormat, ArtifactProvenance};
 use cloak_core::models::detect_system_memory_gib;
-use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::HealthProbeInfo;
 use cloak_desktop_service::domains::local_runtime::engines::{
     AUTO_SCAN_MIN_INTERVAL, ActiveLoraRunHandle, ActiveScanHandle, DiscoveredLocalServer,
@@ -1528,11 +1527,7 @@ impl WorkspaceWindow {
         let cfg_err = live.and_then(|s| s.config_error.clone());
         let cfg_notice = live.and_then(|s| s.config_notice.clone());
         let custom_inp = ui.engines.inputs.custom_endpoint.clone();
-        let profile_note = Format::pick(
-            sess.offline_session_enforced || sess.security_profile == SecurityProfile::LocalOnly,
-            "This computer only (127.0.0.1) — safe offline.",
-            "This computer only (127.0.0.1) — no internet access.",
-        );
+        let profile_note = "Cloak connects on this device. Other apps may forward requests.";
         let ports_hint = WELL_KNOWN_LOCAL_SERVERS
             .iter()
             .map(|(k, p, n)| format!("{k} :{p} ({n})"))
@@ -1543,8 +1538,7 @@ impl WorkspaceWindow {
                 EmptyState::new(
                     "local-servers-empty",
                     "No local inference servers detected",
-                    "Start Ollama, LM Studio, mlx-serve, oMLX, llama-server, TensorFold, Splash, \
-                     or Darkbloom Local on 127.0.0.1, then click Refresh Servers.",
+                    "Start a server on this device, then refresh. Add its address below if it uses a different port.",
                 )
                 .render(cx)
                 .into_any_element(),

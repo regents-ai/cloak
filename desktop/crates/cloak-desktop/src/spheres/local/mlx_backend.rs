@@ -298,8 +298,9 @@ mod imp {
                 .and_then(|n| n.to_str())
                 .unwrap_or(&model_raw)
                 .to_owned();
-            let data_dir = self.service.data_dir();
-            self.service.set_managed_mlx_endpoint(None);
+            let service = self.service.clone();
+            let data_dir = service.data_dir();
+            service.set_managed_mlx_endpoint(None);
             let (handle, poll) = ManagedLocalProcessHandle::pending();
             let cancel = poll.cancel_flag();
             let run = ent.update(cx, |s, cx| {
@@ -329,7 +330,14 @@ mod imp {
                 let spawned = cx
                     .background_executor()
                     .spawn(async move {
-                        spawn_managed_mlx_process(&bin, &model_path, &data_dir, &cancel_bg)
+                        let strategy = service.local_inference_policy().speculative_mode;
+                        spawn_managed_mlx_process(
+                            &bin,
+                            &model_path,
+                            strategy,
+                            &data_dir,
+                            &cancel_bg,
+                        )
                     })
                     .await;
                 let (proc, port) = match spawned {

@@ -54,6 +54,7 @@ pub use macos_mlx::{
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod macos_mlx {
     use super::SpawnedLocalProcess;
+    use crate::LocalSpeculativeStrategy;
     use crate::domains::runtime_packs::is_safe_rel_path;
     use cloak_core::app_platform::read_bounded_json;
     use cloak_core::models::detect_system_memory_gib;
@@ -403,6 +404,7 @@ mod macos_mlx {
     pub fn spawn_managed_mlx_process(
         bin: &DetectedMlxBinary,
         model_path: &Path,
+        strategy: LocalSpeculativeStrategy,
         data_dir: &Path,
         cancel: &AtomicBool,
     ) -> Result<(SpawnedLocalProcess, u16), String> {
@@ -500,6 +502,28 @@ mod macos_mlx {
                 "--shutdown-persist-secs",
                 "0",
             ]);
+            let config = model_path.join("config.json");
+            if reject_symlink_path(&config).is_ok()
+                && let Ok(Some(meta)) =
+                    read_bounded_json::<serde_json::Value>(&config, MAX_MANIFEST_BYTES)
+                && matches!(
+                    meta["model_type"].as_str(),
+                    Some("deepseek_v4" | "deepseek_v41")
+                )
+            {
+                match strategy {
+                    LocalSpeculativeStrategy::DflashMtp => {
+                        cmd.arg("--dspark");
+                    }
+                    LocalSpeculativeStrategy::Off => {
+                        cmd.arg("--no-mtp");
+                    }
+                    LocalSpeculativeStrategy::ExternalDraft => {}
+                }
+            }
+        } else {
+            // A private temporary home alone still lets long prompts fill the disk during a run.
+            cmd.arg("--no-cache");
         }
         cmd.env_clear()
             .envs([
