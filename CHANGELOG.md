@@ -6,6 +6,17 @@ All notable changes to Cloak are documented in this file.
 
 - Windows and Linux now identify this beta as 0.12.0-beta.1 in the app and package. Linux updates remain manual.
 - Reduce stack use during CLI startup so Windows development builds can open commands reliably.
+
+## v0.12.0-beta.1 (macOS Beta) — 2026-12-23
+
+On Mac, select Beta in Updates and check for updates. Keep your 0.11.x data while you check the import.
+
+- Compare two models in Chat and review which app made a request in Apps.
+- Pause a local agent, let it take one more step and stop it from Skycloak.
+- Copy chat history from Local → Archive. Reopen a conversation to check the result.
+
+### Detailed changes
+
 - Taskmarket and Yukon use Work approval rules. Private Funds and Guardian still require an unlocked Private wallet.
 - Show when a local engine has stopped after restart and open model setup from an empty Chat picker.
 - Clear old Antseed replies when changing offers or verification settings. Keep chat import progress tied to the actual import.
@@ -15,17 +26,7 @@ All notable changes to Cloak are documented in this file.
 - Retain the transaction hash when verifying a Boundless receipt after restart.
 - Keep phone handoffs active through Refresh and Guardian actions. Refresh Tacit bookmarks with the local journal.
 - Count approved AI Profile entries separately from pending suggestions. Clear the selected local route if MLX stops unexpectedly.
-
-## v0.12.0-beta.1 (Beta candidate) — 2026-12-23
-
-In development for Mac, Windows and Linux. This date marks the candidate snapshot. Public downloads are unchanged.
-
-- Compare two models in Chat and review which app made a request in Apps.
-- Pause a local agent, let it take one more step and stop it from Skycloak.
-- Use desktop release notes for the new app and keep the original notes for 0.11.x.
-
-### Detailed changes
-
+- Keep the Mac update compatible with 0.11.12’s signed download and application checks.
 - Fixed cloud requests stopping when the local rewriter returned empty thinking tags.
 - Fixed a Mac and Linux startup issue that could stop the payment helper before a quote appeared.
 - In Boundless, copy your full Base and Tempo address or verify your identity to export the private key.

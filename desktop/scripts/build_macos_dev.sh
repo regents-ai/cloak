@@ -893,6 +893,10 @@ if schemes != [expected_scheme]:
 PY
 
 plutil -lint "$STAGE_APP/Contents/Info.plist" >/dev/null
+if [ "$CHANNEL" = "prod" ]; then
+  # The 0.11.x updater checks the staged executable by its original name before installing.
+  ln -s cloak-desktop "$STAGE_APP/Contents/MacOS/RegentsCloak"
+fi
 
 echo "==> Signing bundle inside-out (identity=${SIGN_IDENTITY}, mode=${SIGN_MODE})"
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then

@@ -1,6 +1,6 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
-## Desktop beta rehearsal
+## Mac desktop beta
 
 For `0.12.0-beta.1`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.1` at the repository root.
 The desktop build reads [its own release notes](../desktop/release-notes.md). The older Mac build reads `app/release-notes.md`.

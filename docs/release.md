@@ -1,6 +1,9 @@
 # Release plan & historical release log
 
-## GPUI desktop · 0.12.0-beta.1 in development
+## GPUI desktop · 0.12.0-beta.1 on Mac
+
+This release goes to Mac users who choose Beta. Stable remains on 0.11.12 (1772).
+The Windows and Linux rows below describe packaging, independent of the Mac release.
 
 Run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.1`. Check the [desktop notes](../desktop/release-notes.md)
 against the installed build. Keep the existing feeds unchanged during rehearsal.
@@ -12,6 +15,9 @@ against the installed build. Keep the existing feeds unchanged during rehearsal.
 | Linux AppImage | `windows/beta-update.json` | `latest.json` | A separate AppImage |
 
 For Mac, ship the signed DMG, `SHA256SUMS.txt` and `SHA256SUMS.txt.mldsa65.sig` together.
+Also publish `checksums.json` and `checksums.json.mldsa65.sig` for the 0.11.12 updater.
+It verifies the disk image and checks the staged binary at `Contents/MacOS/RegentsCloak`,
+a relative link to the signed `cloak-desktop` executable. Keep both names in the Mac bundle.
 The GPUI updater verifies the appcast signature and requires both checksum files.
 Windows and AppImage verify the installer’s Minisign signature. Include the signed checksums there too.
 Linux distribution packages update manually. Check each channel on the installed system before promotion.

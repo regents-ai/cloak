@@ -1,6 +1,6 @@
 # Regents Cloak — Architecture & Tech Stack Reference
 
-## Desktop candidate for 0.12.0-beta.1
+## Desktop architecture in the Mac 0.12.0-beta.1 release
 
 The Rust workspace in [desktop](../desktop/README.md) uses GPUI Kit 1.1.0 for the Mac, Windows and Linux UI.
 `cloak-desktop-service` owns the running session. Chat and connected apps share the local gateway.
