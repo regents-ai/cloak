@@ -2307,7 +2307,8 @@ mod tests { use super::*;
         assert!(AgentAutoWirer::is_wired("codex", base_url, openai_url, home)); assert_eq!(AgentAutoWirer::wired_api_key("codex", home).as_deref(), Some(api_key.as_str()));
         assert!(AgentAutoWirer::unwire("codex", home, None).unwrap()); assert!(!home.join(".cloak/agents/codex.ps1").exists() && !home.join(".cloak/agents/codex.cmd").exists());
         assert!(!AgentAutoWirer::is_wired("codex", base_url, openai_url, home)); for spec in LocalToolDetector::KNOWN_SPECS {
-            let tool = mk_tool(spec.id, spec.name, &format!("/usr/local/bin/{}", spec.binaries[0]));
+            let bin = spec.binaries.first().copied().unwrap_or(spec.id);
+            let tool = mk_tool(spec.id, spec.name, &format!("/usr/local/bin/{bin}"));
             AgentAutoWirer::wire(&tool, base_url, openai_url, &api_key, home, None).unwrap();
             assert!(AgentAutoWirer::is_wired(spec.id, base_url, openai_url, home), "{} wired", spec.id);
             assert!(AgentAutoWirer::unwire(spec.id, home, None).unwrap(), "{} unwire", spec.id);

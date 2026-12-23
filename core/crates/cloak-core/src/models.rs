@@ -1685,11 +1685,14 @@ pub async fn check_model_updates(profile: SecurityProfile, installed: &[Installe
     Ok(updates) }
 fn model_family_key(id: &str) -> String {
     let low = id.to_ascii_lowercase();
+    if low.starts_with("inkling-mini-cyber") {
+        return "inkling-mini-cyber".into();
+    }
+    if low.starts_with("inkling-2-mini") || low.starts_with("inkling-mini") {
+        return "inkling-2-mini".into();
+    }
     [
-        "inkling-mini-cyber",
         "inkling-2-small",
-        "inkling-2-mini",
-        "inkling-mini",
         "muse-glimmer",
         "mistral-5-nemochonk-flash",
         "mistral-5-nemochonk-nano",
@@ -1790,8 +1793,8 @@ pub fn recommended_for_hardware(
     {
         best.insert(model_family_key(&sm.id), sm);
     }
-    let mut picks: Vec<CatalogModelSpec> = best.into_values().cloned().collect();
-    picks.sort_by(|a, b| {
+    let mut all_picks: Vec<CatalogModelSpec> = best.into_values().cloned().collect();
+    all_picks.sort_by(|a, b| {
         rank(a.role)
             .cmp(&rank(b.role))
             .then_with(|| {
@@ -1801,7 +1804,27 @@ pub fn recommended_for_hardware(
             })
             .then_with(|| a.id.cmp(&b.id))
     });
-    picks.truncate(5);
+    // Reserve up to 3 Everyday + 2 CodingTools picks so frontier coding models are never crowded out.
+    let mut picks: Vec<CatalogModelSpec> = Vec::with_capacity(5);
+    let mut used: Vec<bool> = vec![false; all_picks.len()];
+    for (role, cap) in [(ModelRole::Everyday, 3usize), (ModelRole::CodingTools, 2usize)] {
+        let mut taken = 0usize;
+        for (i, m) in all_picks.iter().enumerate() {
+            if !used[i] && m.role == role && taken < cap && picks.len() < 5 {
+                used[i] = true;
+                picks.push(m.clone());
+                taken += 1;
+            }
+        }
+    }
+    for (i, m) in all_picks.into_iter().enumerate() {
+        if picks.len() >= 5 {
+            break;
+        }
+        if !used[i] {
+            picks.push(m);
+        }
+    }
     picks
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)] #[serde(rename_all = "camelCase")] pub struct UserModelOverride {
