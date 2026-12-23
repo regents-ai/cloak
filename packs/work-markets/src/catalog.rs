@@ -362,7 +362,7 @@ fn dedup_task_subtitle(
                     .is_some_and(|p| p.eq_ignore_ascii_case(norm_title))
             {
                 let rest = norm_first[norm_title.len()..]
-                    .trim_start_matches(|c: char| matches!(c, ':' | '-' | '–' | '—' | '·' | ' '))
+                    .trim_start_matches([':', '-', '–', '—', '·', ' '])
                     .trim();
                 if !rest.is_empty() {
                     kept.push(rest);
