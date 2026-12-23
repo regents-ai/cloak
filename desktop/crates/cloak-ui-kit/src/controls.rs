@@ -158,10 +158,11 @@ macro_rules! btn_shorthands {
     };
 }
 
-/// Unified button hierarchy & factory constructors (Primary / Ghost / Danger / Choice / Toggle).
+/// Unified button hierarchy & factory constructors (Primary / Secondary / Ghost / Danger / Choice / Toggle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Btn {
     Primary,
+    Secondary,
     Ghost,
     Danger,
 }
@@ -179,6 +180,7 @@ impl Btn {
         let b = a11y_btn(id).xsmall().wrap_safe().on_click(on_click);
         match kind {
             Self::Primary => b.primary(),
+            Self::Secondary => b.small().outline(),
             Self::Ghost => b.ghost(),
             Self::Danger => b.danger(),
         }

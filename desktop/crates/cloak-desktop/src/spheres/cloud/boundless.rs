@@ -1138,38 +1138,38 @@ impl WorkspaceWindow {
                 );
         };
         let ui = &self.boundless_ui;
-        let address = Format::middle_truncate(&addr, 20);
-        let actions = UiSurface::row_wrap()
-            .gap_1()
-            .child(Btn::view(
-                "boundless-copy-address",
-                "Copy Address",
-                Btn::Ghost,
-                false,
-                move |this, cx| {
-                    if this.boundless_allowed(cx) {
-                        cx.write_to_clipboard(ClipboardItem::new_string(addr.clone()));
-                    }
-                },
-                cx,
-            ))
-            .child(Btn::v_win(
-                "boundless-export-key",
-                Format::pick(ui.export_busy, "Verifying…", "Export Private Key…"),
-                Btn::Ghost,
-                ui.export_busy,
-                Self::trigger_export_boundless_private_key,
-                cx,
-            ));
-        form.sub(
-            title,
-            format!("{address} · Shared by Base and Tempo"),
-            actions,
+        let short = format!(
+            "0x{}",
+            Format::middle_truncate(addr.trim_start_matches("0x"), 9)
+        );
+        let copy = Btn::view(
+            "boundless-copy-address",
+            "Copy",
+            Btn::Secondary,
+            false,
+            move |this, cx| {
+                if this.boundless_allowed(cx) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(addr.clone()));
+                }
+            },
             cx,
         )
-        .when_some(ui.export_error.clone(), |f, err| {
-            f.banner(NoticeTone::ErrorRed, "Wallet export", Some(err.into()), cx)
-        })
+        .accessibility_label("Copy wallet address")
+        .tooltip("Copy the full address for Base and Tempo");
+        let export = Btn::v_win(
+            "boundless-export-key",
+            Format::pick(ui.export_busy, "Verifying…", "Export"),
+            Btn::Secondary,
+            ui.export_busy,
+            Self::trigger_export_boundless_private_key,
+            cx,
+        )
+        .accessibility_label("Export private key")
+        .tooltip("Export private key after verification");
+        form.sub("Wallet Address", short, Btn::pair(copy, export), cx)
+            .when_some(ui.export_error.clone(), |f, err| {
+                f.banner(NoticeTone::ErrorRed, "Wallet export", Some(err.into()), cx)
+            })
     }
 
     pub(super) fn render_boundless_panel(&self, cx: &mut Context<Self>) -> AnyElement {

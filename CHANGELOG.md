@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- In Boundless, copy your full Base and Tempo address or verify your identity to export the private key.
 - Connect a local app from Apps, allow a single request, or pause and disconnect that app independently.
 - Send local agent tasks to the model selected in Cloak. Check pending requests from the command wheel.
 - Open Engines and Model Studio directly from Local. Install verified TensorFold or mlx-serve builds on supported devices.
