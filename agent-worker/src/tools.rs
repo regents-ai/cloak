@@ -303,6 +303,7 @@ pub fn profile_instructions_with_peer(
                     "Only two tools exist: `read_file` and `propose_patch`. Never invent tools or write fake tool calls in prose."
                 },
                 "Always call `read_file` for each referenced project file before answering or citing it.",
+                "Keep reply style preferences out of tool arguments and file edits. Preserve the exact text the user requests.",
                 concat!(
                     "When asked to propose an edit, read the file first, then call `propose_patch` ",
                     "with the returned `file_ref`, exact `base_sha256`, and a valid single-file unified diff ",
