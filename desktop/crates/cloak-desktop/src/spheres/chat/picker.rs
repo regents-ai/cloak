@@ -332,11 +332,7 @@ pub(crate) fn render_two_part_route_picker(
         live: &live,
         locked_or_break,
     };
-    let has_local = vc
-        .ws
-        .local_models
-        .iter()
-        .any(|m| m.running || (m.installed && m.runnable_on_host));
+    let has_local = !vc.ws.missing_local_model;
     let esc_inp = search_inp.clone();
     let esc_ctx = ctx.clone();
     let search_box = SearchInput::field("chat-picker-search", &search_inp, None, cx)

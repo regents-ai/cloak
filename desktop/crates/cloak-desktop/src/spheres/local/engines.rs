@@ -786,11 +786,11 @@ impl WorkspaceWindow {
                 }
             },
             move |this, ok, cx| {
-                if rescan_after
-                    && ok
-                    && !this.service.is_fixture_mode()
-                    && this.is_local_servers_visible(cx)
-                {
+                if !ok || this.service.is_fixture_mode() {
+                    return;
+                }
+                this.service.workspace_refresh_local_models_async();
+                if rescan_after && this.is_local_servers_visible(cx) {
                     this.trigger_loopback_server_scan(true, cx);
                 }
             },

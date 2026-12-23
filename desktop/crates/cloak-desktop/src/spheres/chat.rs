@@ -801,7 +801,7 @@ fn render_top_workspace_bar(
         .map(|t| Format::end_truncate(&t.selected_model, 26))
         .unwrap_or_else(|| {
             (!is_cloud)
-                .then(cloak_desktop_service::domains::workspace_agent::runtime::configured_env_local_server_label)
+                .then(|| vc.service.workspace_local_server_label())
                 .flatten()
                 .unwrap_or_else(|| "No local model".into())
         });

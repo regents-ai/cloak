@@ -2890,7 +2890,7 @@ mod saved_chat_rev1_1_tests {
             TurnPreferenceAudit::default(),
             None,
         )?;
-        let snap = g.workspace_agent.snapshot(g.meta.policy_epoch);
+        let snap = g.workspace_agent.snapshot(&g.meta);
         Ok(TurnSubmissionOutcome::Dispatched {
             thread_id: tid.to_owned(),
             run_gen,
@@ -4608,7 +4608,7 @@ mod saved_chat_rev1_1_tests {
                 th.start_turn(("local", None, "Fixture"), Default::default(), !preserve);
                 let run_gen = th.active_run_generation;
                 th.run_state = AgentRunState::ReviewReady;
-                let snap = g.workspace_agent.snapshot(g.meta.policy_epoch);
+                let snap = g.workspace_agent.snapshot(&g.meta);
                 Ok(TurnSubmissionOutcome::Dispatched {
                     thread_id: t.to_owned(),
                     run_gen,

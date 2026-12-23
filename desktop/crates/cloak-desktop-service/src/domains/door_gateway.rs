@@ -2547,9 +2547,8 @@ impl DesktopService {
             .find(|m| m.installed && m.runnable_on_host)
             .map(|m| m.display_name.clone())
             .or_else(|| llama_st.running.then_some(llama_st.model_name).flatten());
-        let ready = llama_st.running
-            || !g.workspace_agent.effective_missing_local_model()
-            || label.is_some();
+        let ready =
+            llama_st.running || !g.workspace_agent.missing_builtin_model() || label.is_some();
         (ready, label)
     }
 

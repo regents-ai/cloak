@@ -413,6 +413,7 @@ pub fn resolve_thread_context_window(
                 || (!model_name.is_empty() && model_name.eq_ignore_ascii_case(m.display_name))
         })
         .or_else(|| def.models.first())
+        .filter(|m| m.context_k > 0)
         .map_or(32_000, |m| u64::from(m.context_k).saturating_mul(1_000))
 }
 

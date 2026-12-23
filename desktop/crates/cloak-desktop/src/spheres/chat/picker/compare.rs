@@ -379,7 +379,13 @@ pub(super) fn route_specs(
                     route: r,
                     model_id: m.id.into(),
                     display_name: m.display_name.into(),
-                    chip_label: format!("{}{chip_cost}", m.display_name),
+                    chip_label: if r.route_id == "external_local" {
+                        vc.service
+                            .workspace_local_server_label()
+                            .unwrap_or_else(|| m.display_name.into())
+                    } else {
+                        format!("{}{chip_cost}", m.display_name)
+                    },
                     chip_tip: None,
                     selected: is_selected(t, r.route_id, m.id, m.display_name),
                     visible_collapsed: true,

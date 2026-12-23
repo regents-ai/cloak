@@ -696,7 +696,7 @@ fn external_loopback_target(
 ) -> Option<(String, Option<String>)> {
     load_approved_local_engine(workspace_root).or_else(|| {
         cfg.local_server_url
-            .or_else(|| std::env::var("CLOAK_LOCAL_SERVER_URL").ok())
+            .or_else(debug_local_server_url)
             .and_then(|url| normalize_strict_loopback_origin(&url))
             .map(|url| (url, None))
     })
@@ -715,18 +715,22 @@ struct ApprovedLocalEnginePref {
     routing_enabled: bool,
 }
 
+pub(super) fn debug_local_server_url() -> Option<String> {
+    #[cfg(any(debug_assertions, test))]
+    {
+        std::env::var("CLOAK_LOCAL_SERVER_URL")
+            .ok()
+            .and_then(|url| normalize_strict_loopback_origin(&url))
+    }
+    #[cfg(not(any(debug_assertions, test)))]
+    {
+        None
+    }
+}
+
 /// Normalizes a plain-HTTP loopback server origin (`http://127.0.0.1:<port>`,
 /// `http://localhost:<port>`, or `http://[::1]:<port>`), stripping trailing `/` and an optional
 /// single trailing `/v1` suffix while rejecting any other path, credentials, query, or fragment.
-/// Returns a concise host:port label when `CLOAK_LOCAL_SERVER_URL` points to a valid loopback origin.
-pub fn configured_env_local_server_label() -> Option<String> {
-    let origin = std::env::var("CLOAK_LOCAL_SERVER_URL")
-        .ok()
-        .and_then(|u| normalize_strict_loopback_origin(&u))?;
-    let host = origin.strip_prefix("http://").unwrap_or(&origin);
-    Some(format!("Local server ({host})"))
-}
-
 pub(super) fn normalize_strict_loopback_origin(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.chars().any(char::is_control) || trimmed.contains('\\') {
@@ -771,7 +775,7 @@ fn load_local_engines_pref(data_dir: &Path) -> Option<ApprovedLocalEnginePref> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn load_approved_local_engine(data_dir: &Path) -> Option<(String, Option<String>)> {
+pub(super) fn load_approved_local_engine(data_dir: &Path) -> Option<(String, Option<String>)> {
     let pref = load_local_engines_pref(data_dir)?;
     if !pref.routing_enabled {
         return None;
@@ -1319,9 +1323,7 @@ pub(crate) fn resolve_builtin_local_endpoint(
     if no_concrete_local
         && approved_external_dir.is_some()
         && !managed_llama.status().running
-        && let Some(env_url) = std::env::var("CLOAK_LOCAL_SERVER_URL")
-            .ok()
-            .and_then(|u| normalize_strict_loopback_origin(&u))
+        && let Some(env_url) = debug_local_server_url()
     {
         return Ok(LocalEndpointPlan::EnvLoopback {
             url: env_url,
@@ -3061,7 +3063,7 @@ async fn discover_matching_external_loopback(
         )
         .into());
     }
-    if is_placeholder_local_model(wire_model) && is_placeholder_local_model(requested_display) {
+    if is_placeholder_local_model(wire_model) {
         let listing = found
             .iter()
             .map(|s| format!("{} [{}]", s.base_url, s.models.join(", ")))
@@ -6403,7 +6405,19 @@ async fn execute_agent_inner(
             if snap.revision != last_rev {
                 last_rev = snap.revision;
                 if let Some(stage) = snap.progress_stage {
-                    let detail = snap.progress_detail.unwrap_or_else(|| format!("{stage:?}"));
+                    use cloak_agent_client::ProgressStage;
+                    let detail = snap.progress_detail.unwrap_or_else(|| {
+                        match stage {
+                            ProgressStage::StartingModel => "Starting model…",
+                            ProgressStage::WaitingForModel => "Thinking…",
+                            ProgressStage::ReadingFile => "Reading file…",
+                            ProgressStage::ProposingPatch => "Preparing changes…",
+                            ProgressStage::BridgingPeer => "Connecting to peer…",
+                            ProgressStage::SelectingPassages => "Finding relevant passages…",
+                            ProgressStage::Answering => "Writing reply…",
+                        }
+                        .into()
+                    });
                     step = step.saturating_add(1).min(99);
                     set_thread_activity(&t_obs, detail, step);
                 }

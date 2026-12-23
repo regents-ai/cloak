@@ -319,7 +319,7 @@ route_catalog! {
         | "Controlled by your external loopback server (Ollama / LM Studio / vLLM)."
         | ["Loopback"]
         | { required_profile: SecurityProfile::LocalOnly, is_cloud: false, is_external_loopback: true }
-        | [("ollama:qwen3:8b", "Ollama · qwen3:8b (127.0.0.1:11434)", 32, 0, 0)];
+        | [("local", "Server default", 0, 0, 0)];
     "zkapi" / "Anonymous Cloud" => "zkAPI (Unlinkable · Tor)" | "Anonymous cloud"
         | "zkapi.regents.sh (via Tor)"
         | "Unlinkable one-time ZK tickets over Tor; upstream host retention varies."
