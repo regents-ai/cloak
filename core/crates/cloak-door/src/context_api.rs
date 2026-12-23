@@ -277,8 +277,7 @@ fn local_only_mcp_tools() -> Vec<Value> {
                 "state chain, u128 totals). Does not verify SP1/Ziren ZK proofs; zero wallet access or network."),
             props_map(&["rawJson"], &[]), &["rawJson"], false),
         mcp_tool_def("cloak_tacit_journal_status",
-            concat!("Read recovered STARFISH V2 archive bookmarks, live share valuations, ",
-                "exodus/successor recovery advisory, and staged operation journal status. Read-only, zero private keys."),
+            "Read counts and the last Starfish check. Addresses, amounts and notes stay private.",
             json!({}), &[], false),
         mcp_tool_def("cloak_seal_registry",
             concat!("Read Cloak's pinned Sepolia SEAL deployment, private Aave V3 earn positions, ",
@@ -467,10 +466,9 @@ async fn dispatch_mcp_tool_call(
             auth(S::ReadProjects).await?;
             match name {
                 "cloak_tacit_registry" => json_val(cloak_core::starfish::registry_snapshot()),
-                "cloak_tacit_journal_status" => json_val(
-                    cloak_core::starfish_journal::build_journal_view(&data_dir, Utc::now())
-                        .map_err(|e| DoorFailure::internal(e.code, e.message))?,
-                ),
+                "cloak_tacit_journal_status" => cloak_core::starfish_journal::build_journal_view(&data_dir, Utc::now())
+                    .map(|view| view.agent_status())
+                    .map_err(|e| DoorFailure::internal(e.code, e.message)),
                 "cloak_seal_registry" => json_val(cloak_core::seal::registry_snapshot(16 * 1_073_741_824)),
                 "cloak_seal_validate_address" => json_val(
                     cloak_core::seal::validate_seal_address(str_arg("address").unwrap_or(""))
@@ -488,8 +486,7 @@ async fn dispatch_mcp_tool_call(
                     ))?;
                     Ok(json!({
                         "report": report, "zkProofsVerifiedOffline": false,
-                        "note": concat!("Verified SHA-256 tacit-v2-list commitments, state chain, and ",
-                            "u128 totals offline. SP1/Ziren ZK proofs are NOT verified offline.")
+                        "note": "Checked commitments, continuity and block totals offline. Proofs and ownership remain unverified."
                     }))
                 }
             }

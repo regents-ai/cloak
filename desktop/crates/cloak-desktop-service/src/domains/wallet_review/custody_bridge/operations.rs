@@ -1733,7 +1733,7 @@ impl DesktopService {
         let tacit_base = if tacit_ok {
             "tacit-prover binary staged on disk"
         } else {
-            "Sidecar / daemon not connected (tacit-prover not staged)"
+            "Public reads and bookmarks available without a local prover"
         };
         let tacit_det = match tacit_view.as_ref().filter(|v| {
             !v.journal.notes.is_empty() || v.active_op_count > 0 || v.needs_reconcile_count > 0

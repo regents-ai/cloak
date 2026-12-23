@@ -1,110 +1,72 @@
-//! Pure Tacit / STARFISH V2 note valuation, advisory, vanity-comparison, and readout helpers.
+//! Public Starfish archive and pool readouts.
 
-use cloak_core::starfish::QUANTUM_STATUS_NOTICE;
-use cloak_core::starfish_journal::{
-    self, StarfishJournalView, StarfishOpPhase, StarfishRecoveredNote,
-};
+use cloak_core::starfish::STARFISH_MAINNET_LANDER;
+use cloak_core::starfish_journal::{StarfishJournalView, StarfishOpPhase, StarfishRecoveredNote};
 use cloak_core::starfish_live::{PqCoverageReport, StarfishLiveSnapshot, VanityBatchResult};
 use cloak_pack_sdk::view_model::ViewTone;
 
-pub fn note_valuation_summary(
-    note: &StarfishRecoveredNote,
-    view: Option<&StarfishJournalView>,
-) -> String {
-    if let Some(rows) = view
-        .and_then(|v| v.valuations_by_bookmark.get(&note.bookmark))
-        .filter(|r| !r.is_empty())
-    {
-        return rows
-            .iter()
-            .map(|r| {
-                format!(
-                    "≈ {} (share {} · {})",
-                    r.estimated_asset_formatted,
-                    r.live_share_price_formatted,
-                    r.live_yield_formatted
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" · ");
+pub fn bookmark_source(note: &StarfishRecoveredNote) -> &'static str {
+    if note.example {
+        "Example"
+    } else if note.lander == STARFISH_MAINNET_LANDER {
+        "Beta"
+    } else {
+        "Alpha"
     }
-    note.totals
-        .iter()
-        .map(|(a, raw)| format!("{raw} {a} share units"))
-        .collect::<Vec<_>>()
-        .join(" · ")
+}
+
+pub fn destination_total(note: &StarfishRecoveredNote, view: &StarfishJournalView) -> String {
+    match view.destination_totals_by_bookmark.get(&note.bookmark) {
+        Some(total) if !total.is_empty() => format!("Block total to destination · {total}"),
+        _ => "No public total".into(),
+    }
 }
 
 pub fn op_phase_label(phase: StarfishOpPhase) -> &'static str {
     use StarfishOpPhase as P;
     match phase {
-        P::Staged => "Staged (V3)",
-        P::AwaitingExecution => "Awaiting Execution",
+        P::Staged => "Prepared",
+        P::AwaitingExecution => "Awaiting approval",
         P::Submitted => "Submitted",
         P::Executed => "Executed",
         P::Confirmed => "Confirmed",
         P::Cancelled => "Cancelled",
         P::Failed => "Failed",
-        P::StalePosture => "Stale Posture",
+        P::StalePosture => "Review expired",
     }
 }
 
 pub fn journal_summary_line(view: &StarfishJournalView, reconciled: Option<usize>) -> String {
     let mut parts = vec![format!("{} saved", view.journal.notes.len())];
     if view.active_op_count > 0 {
-        parts.push(format!("{} active ops", view.active_op_count));
+        parts.push(format!("{} active", view.active_op_count));
     } else if !view.journal.operations.is_empty() {
-        parts.push(format!("{} logged ops", view.journal.operations.len()));
+        parts.push(format!("{} recorded", view.journal.operations.len()));
     }
     if view.needs_reconcile_count > 0 {
-        parts.push(format!("{} to reconcile", view.needs_reconcile_count));
+        parts.push(format!("{} need review", view.needs_reconcile_count));
     }
     if let Some(n) = reconciled.filter(|&n| n > 0) {
         parts.push(format!("reconciled {n}"));
     }
-    if let Some(ep) = view.live_policy_epoch {
-        parts.push(format!("policy epoch {ep}"));
-    }
     parts.join(" · ")
 }
 
-pub fn recovery_advisory(
-    snap: Option<&StarfishLiveSnapshot>,
-    note_count: usize,
-) -> (ViewTone, &'static str, String) {
-    let title = "STARFISH V2 Exodus & Successor Advisory";
-    let warn = ViewTone::SecurityOrange;
-    let Some((s, adv)) = snap.and_then(|s| {
-        starfish_journal::build_recovery_advisory(Some(s), note_count).map(|a| (s, a))
-    }) else {
-        return (ViewTone::InfoBlue, title, QUANTUM_STATUS_NOTICE.into());
-    };
-    if adv.ready_for_exodus {
-        (warn, "STARFISH V2 Escape Hatch Open", adv.next_step)
-    } else if s.retired {
-        (warn, "Successor Migration", adv.next_step)
-    } else if adv.pool_frozen {
-        (warn, "STARFISH V2 Paused", adv.next_step)
-    } else if adv.dropping_verifier.is_some() {
-        let left = s.drop_at_unix.saturating_sub(s.fetched_at_unix);
-        (
-            warn,
-            "Verifier Drop",
-            format!("7-day · {left}s left · {}", adv.next_step),
-        )
-    } else if !(s.ziren_active && s.sp1_active) {
-        (
-            warn,
-            "Reduced Verification",
-            "A proof verifier leg is inactive on-chain.".into(),
-        )
-    } else {
-        (
+pub fn recovery_advisory(snap: Option<&StarfishLiveSnapshot>) -> (ViewTone, String, String) {
+    let Some(snap) = snap else {
+        return (
             ViewTone::InfoBlue,
-            title,
-            format!("Ziren WHIR + SP1 active · {}", adv.next_step),
-        )
-    }
+            "Starfish Beta".into(),
+            "Check Ethereum via Tor or open a public archive offline.".into(),
+        );
+    };
+    let adv = cloak_core::starfish_journal::build_recovery_advisory(snap);
+    let tone = if adv.severity == "ok" {
+        ViewTone::InfoBlue
+    } else {
+        ViewTone::SecurityOrange
+    };
+    (tone, adv.headline, adv.next_step)
 }
 
 pub fn vanity_is_better(cand: &VanityBatchResult, best: Option<&VanityBatchResult>) -> bool {

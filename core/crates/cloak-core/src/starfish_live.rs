@@ -14,11 +14,11 @@ use crate::integration_kit::{
 };
 use crate::regents_work::validate_tor_socks_proxy;
 use crate::security_profile::SecurityProfile;
-use crate::starfish::{STARFISH_MAINNET_LANDER, has_forbidden_control_or_bidi};
+use crate::starfish::{STARFISH_MAINNET_LANDER, STARFISH_TURNS, has_forbidden_control_or_bidi};
 use crate::taskmarket_tempo::TorSocksResolver;
 use crate::work_http::{self, CancelGuard, InFlightRegistry};
 
-pub const STARFISH_SEATS_V2: &str = "0x000000000001d9435df37952cec1fa0745303698";
+const STARFISH_STATUS_CALLS: usize = 18;
 pub const ERC8810_PQ_REGISTRY: &str = "0x0000000000002128fD14004c9f5EA831e93f2022";
 pub const CREATEX_FACTORY: &str = "0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed";
 pub const TACIT_SALT_DEPLOYER: &str = "0x68575b073de49a94e3e3acf6f3a0d6e3b66267c7";
@@ -100,10 +100,8 @@ pub struct StarfishLiveSnapshot {
     pub frozen: bool,
     pub stuck: bool,
     pub backlogged: bool,
-    pub seats_epoch: u64,
-    pub staked_seats: u64,
-    pub total_draw_seats: u64,
-    pub house_retired: bool,
+    #[serde(default)]
+    pub lander: String,
     pub current_leader: String,
     pub pools: Vec<StarfishLivePool>,
 }
@@ -278,12 +276,15 @@ fn decode_b32(hex_str: &str) -> Result<[u8; 32], String> {
     decode_hex_bytes(hex_str)?.try_into().map_err(|_| "Expected 32-byte ABI bytes32 word.".into())
 }
 
-pub fn format_value_units(units: u64) -> String {
-    let (whole, frac) = (units / UNIT_SCALE, units % UNIT_SCALE);
-    if frac == 0 { return whole.to_string(); }
-    let full = format!("{frac:08}");
-    let trimmed = full[..6].trim_end_matches('0');
-    if trimmed.is_empty() { whole.to_string() } else { format!("{whole}.{trimmed}") }
+pub fn format_value_units(units: impl Into<u128>) -> String {
+    let units = units.into();
+    let whole = units / u128::from(UNIT_SCALE);
+    let fraction = units % u128::from(UNIT_SCALE);
+    if fraction == 0 {
+        return whole.to_string();
+    }
+    let digits = format!("{fraction:08}");
+    format!("{whole}.{}", digits.trim_end_matches('0'))
 }
 
 fn format_share_price_and_yield(asset_index: usize, pool_units: u64, shares_units: u64) -> (u64, String, String) {
@@ -305,10 +306,9 @@ pub fn build_starfish_live_batch() -> Value {
         "height()", "lastLanded()", "lastTime()", "queued()", "queueDone()", "disabled()",
         "dropping()", "dropAt()", "successor()", "frozen()", "stuck()", "backlogged()", "caps()",
     ];
-    const SEAT_SIGS: &[&str] = &["epoch()", "seats()", "draw()", "leader()", "houseGoneFrom()"];
     let calls = BLOCK_SIGS.iter().map(|s| (STARFISH_MAINNET_LANDER, encode_call_words(s, &[])))
         .chain((1..=4).map(|i| (STARFISH_MAINNET_LANDER, encode_call_words("pools(bytes32)", &[u64_to_word(i)]))))
-        .chain(SEAT_SIGS.iter().map(|s| (STARFISH_SEATS_V2, encode_call_words(s, &[]))));
+        .chain([(STARFISH_TURNS, encode_call_words("turn()", &[]))]);
     Value::Array(calls.enumerate().map(|(i, (to, data))| EvmRpcClient::eth_call_request((i + 1) as u64, to, &data)).collect())
 }
 
@@ -321,9 +321,8 @@ fn extract_batch_results(body: &[u8], expected_len: usize) -> Result<Vec<String>
     for item in items {
         let id = item.get("id").and_then(Value::as_u64).filter(|&id| id > 0 && id as usize <= expected_len)
             .ok_or_else(|| "RPC batch response id missing or out of range.".to_string())?;
-        if let Some(e) = item.get("error") {
-            let msg = e.get("message").and_then(Value::as_str).unwrap_or("RPC call reverted");
-            return Err(format!("RPC error on call #{id}: {msg}"));
+        if item.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(format!("The RPC server could not complete read #{id}."));
         }
         let res = item.get("result").and_then(Value::as_str)
             .ok_or_else(|| format!("RPC response #{id} missing hex result."))?;
@@ -339,9 +338,10 @@ pub fn decode_starfish_live_batch(
     rpc_host: &str,
     fetched_at_unix: u64,
 ) -> Result<StarfishLiveSnapshot, String> {
-    if results.len() != 22 { return Err("Expected 22 STARFISH eth_call results.".into()); }
+    if results.len() != STARFISH_STATUS_CALLS { return Err("Incomplete STARFISH status response.".into()); }
     let (queued, queue_done) = (decode_u64(&results[3])?, decode_u64(&results[4])?);
-    let (disabled, dropping_raw) = (decode_u64(&results[5])? as u8, decode_u64(&results[6])? as u8);
+    let disabled = u8::try_from(decode_u64(&results[5])?).map_err(|_| "Invalid verifier status.")?;
+    let dropping_raw = u8::try_from(decode_u64(&results[6])?).map_err(|_| "Invalid verifier change.")?;
     let (successor_bytes, caps_word) = (decode_addr(&results[8])?, decode_b32(&results[12])?);
 
     let mut pools = Vec::with_capacity(4);
@@ -363,9 +363,7 @@ pub fn decode_starfish_live_batch(
         });
     }
 
-    let seats_epoch = decode_u64(&results[17])?;
-    let leader_bytes = decode_addr(&results[20])?;
-    let house_gone_from = decode_u64(&results[21])?;
+    let leader_bytes = decode_addr(&results[17])?;
     let retired = successor_bytes != [0u8; 20];
     Ok(StarfishLiveSnapshot {
         fetched_at_unix, rpc_host: rpc_host.into(),
@@ -375,8 +373,7 @@ pub fn decode_starfish_live_batch(
         dropping_verifier: dropping_raw.checked_sub(1), drop_at_unix: decode_u64(&results[7])?,
         retired, successor: retired.then(|| eip55_checksum(&successor_bytes)),
         frozen: decode_u64(&results[9])? != 0, stuck: decode_u64(&results[10])? != 0, backlogged: decode_u64(&results[11])? != 0,
-        seats_epoch, staked_seats: decode_u64(&results[18])?, total_draw_seats: decode_u64(&results[19])?,
-        house_retired: house_gone_from != 0 && house_gone_from <= seats_epoch,
+        lander: STARFISH_MAINNET_LANDER.into(),
         current_leader: if leader_bytes == [0u8; 20] { "Open (anyone may land)".into() } else { eip55_checksum(&leader_bytes) },
         pools,
     })
@@ -403,7 +400,8 @@ pub fn decode_pq_chain_batch(
     }
     let (registered_at_unix, contested_at_unix) = (word_to_u64(&raw[64..96])?, word_to_u64(&raw[224..256])?);
     let (registered, contested) = (registered_at_unix != 0, contested_at_unix != 0);
-    let algorithm = match word_to_u64(&raw[160..192])? as u8 {
+    let id = u8::try_from(word_to_u64(&raw[160..192])?).map_err(|_| "Invalid registry algorithm.")?;
+    let algorithm = match id {
         0xd1 => "ML-DSA-44".into(),
         0xfa => "Falcon-512".into(),
         0xfb => "Falcon-512 (Keccak)".into(),
@@ -508,7 +506,7 @@ pub async fn fetch_starfish_live_status(
     let tor = TorSocksResolver::new(tor_socks_proxy.map(ToOwned::to_owned));
     let payload = build_starfish_live_batch();
     let fetch_fut = async {
-        let (host, results) = post_tor_rpc_batch(&tor, ETH_RPCS, &payload, 22).await?;
+        let (host, results) = post_tor_rpc_batch(&tor, ETH_RPCS, &payload, STARFISH_STATUS_CALLS).await?;
         let now = Utc::now().timestamp().max(0) as u64;
         decode_starfish_live_batch(&results, &host, now).map_err(|m| err("starfish_decode", m))
     };

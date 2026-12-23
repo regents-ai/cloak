@@ -2,13 +2,13 @@ use super::rail_panels::RailPanel;
 use super::rail_panels::{funds_session_open, map_pack_tone};
 use super::*;
 use cloak_core::starfish;
-use cloak_core::starfish_journal::{StarfishJournalView, StarfishOpRecord, StarfishRecoveredNote};
+use cloak_core::starfish_journal::{StarfishJournalView, StarfishOpRecord};
 use cloak_core::starfish_live::{StarfishLiveSnapshot as Snapshot, *};
 use cloak_desktop_service::domains::wallet_review::read_starfish_archive_file;
 use cloak_pack_private_crypto::normalize_tor_endpoint as normalize_tor_proxy;
 use cloak_pack_private_crypto::tacit::{
-    active_verifiers_label, format_pq_coverage_summary, journal_summary_line,
-    note_valuation_summary, op_phase_label, recovery_advisory as pack_recovery_advisory,
+    active_verifiers_label, bookmark_source, destination_total, format_pq_coverage_summary,
+    journal_summary_line, op_phase_label, recovery_advisory as pack_recovery_advisory,
     vanity_is_better,
 };
 use cloak_ui_kit::{Btn, FormPageBuilder, Format, MetricItem, Row, UiSurface};
@@ -18,11 +18,8 @@ fn read_archive(path: &Path) -> anyhow::Result<String> {
     read_starfish_archive_file(path).map_err(anyhow::Error::msg)
 }
 
-fn recovery_advisory(
-    snap: Option<&Snapshot>,
-    note_count: usize,
-) -> (NoticeTone, &'static str, String) {
-    let (tone, title, body) = pack_recovery_advisory(snap, note_count);
+fn recovery_advisory(snap: Option<&Snapshot>) -> (NoticeTone, String, String) {
+    let (tone, title, body) = pack_recovery_advisory(snap);
     (map_pack_tone(tone), title, body)
 }
 
@@ -30,16 +27,13 @@ type Request = Option<(u64, Arc<str>)>;
 
 #[derive(Default, Clone)]
 pub(super) struct TacitUiState {
-    pub(super) pool_mining_opt_in: bool,
     prover_binary_verified: bool,
-    live_snapshot: Option<Snapshot>,
     pq_report: Option<PqCoverageReport>,
     live_req: Request,
     pq_req: Request,
     vault_req: Request,
-    journal_view: Option<StarfishJournalView>,
+    journal_view: Option<Arc<StarfishJournalView>>,
     archive_summary: String,
-    vault_loaded: bool,
     contracts_expanded: bool,
     vanity_best: Option<VanityBatchResult>,
     vanity_iterations: u64,
@@ -56,7 +50,7 @@ enum Job {
 }
 
 impl TacitUiState {
-    fn cancel_live_requests(&mut self) {
+    pub(super) fn cancel_network_only(&mut self) {
         for (_, id) in [self.live_req.take(), self.pq_req.take()]
             .into_iter()
             .flatten()
@@ -65,30 +59,19 @@ impl TacitUiState {
         }
     }
 
-    pub(super) fn cancel_network_only(&mut self) {
-        self.cancel_live_requests();
-        self.pool_mining_opt_in = false;
-    }
-
     pub(super) fn cancel_in_flight(&mut self) {
-        self.cancel_live_requests();
+        self.cancel_network_only();
         self.vault_req = None;
     }
 
     pub(super) fn teardown(&mut self, hard: bool) {
         self.cancel_in_flight();
-        self.pool_mining_opt_in = false;
         if hard {
             *self = Self::default();
         }
     }
 
-    fn apply_journal_view(&mut self, view: StarfishJournalView, reconciled: Option<usize>) {
-        self.vault_loaded = true;
-        if self.live_snapshot.is_none() {
-            self.live_snapshot
-                .clone_from(&view.journal.last_live_snapshot);
-        }
+    fn apply_journal_view(&mut self, view: Arc<StarfishJournalView>, reconciled: Option<usize>) {
         self.archive_summary = journal_summary_line(&view, reconciled);
         self.journal_view = Some(view);
     }
@@ -117,9 +100,8 @@ fn mine(s: &mut PrivateFundsUiState) {
 }
 
 enum Reply {
-    Status(Snapshot, StarfishJournalView),
     Coverage(PqCoverageReport),
-    Journal(StarfishJournalView, Option<usize>),
+    Journal(Arc<StarfishJournalView>, Option<usize>),
 }
 
 fn tacit_btn(
@@ -154,7 +136,7 @@ impl WorkspaceWindow {
             return cancel_live_request(&old);
         }
         let Ok(snap0) = self.service.snapshot() else {
-            return;
+            return s.set_error("Cloak is reconnecting. Try again.");
         };
         let (sgen, epoch) = (snap0.service_generation, snap0.policy_epoch);
         if snap0.locked
@@ -206,18 +188,25 @@ impl WorkspaceWindow {
                     valid().ok_or("Session changed.")?;
                     let raw = read_archive(path).map_err(|e| e.to_string())?;
                     Reply::Journal(
-                        svc.tacit_ingest_archive(&raw).map_err(|e| e.message)?.2,
+                        svc.tacit_ingest_archive(&raw)
+                            .map_err(|e| e.message)?
+                            .2
+                            .into(),
                         None,
                     )
                 }
-                Job::Load => Reply::Journal(svc.tacit_journal_view().map_err(|e| e.message)?, None),
+                Job::Load => Reply::Journal(
+                    svc.tacit_journal_view().map_err(|e| e.message)?.into(),
+                    None,
+                ),
                 Job::Reconcile => {
                     let (v, n) = svc.tacit_reconcile_journal().map_err(|e| e.message)?;
-                    Reply::Journal(v, Some(n))
+                    Reply::Journal(v.into(), Some(n))
                 }
-                Job::Remove(k) => {
-                    Reply::Journal(svc.tacit_remove_note(&k).map_err(|e| e.message)?, None)
-                }
+                Job::Remove(k) => Reply::Journal(
+                    svc.tacit_remove_note(&k).map_err(|e| e.message)?.into(),
+                    None,
+                ),
                 Job::Live | Job::Pq => {
                     let ep = svc.probe_private_funds_tor_readiness().0;
                     let tor = ep.as_deref().map(normalize_tor_proxy);
@@ -233,9 +222,9 @@ impl WorkspaceWindow {
                         Err(snap) => {
                             valid().ok_or("Request cancelled.")?;
                             let v = svc
-                                .tacit_record_live_snapshot(snap.clone())
+                                .tacit_record_live_snapshot(snap)
                                 .map_err(|e| e.message)?;
-                            Reply::Status(snap, v)
+                            Reply::Journal(v.into(), None)
                         }
                     }
                 }
@@ -254,10 +243,6 @@ impl WorkspaceWindow {
                         return;
                     }
                     match result {
-                        Ok(Some(Reply::Status(snap, view))) => {
-                            t.live_snapshot = Some(snap);
-                            t.apply_journal_view(view, None);
-                        }
                         Ok(Some(Reply::Coverage(r))) => t.pq_report = Some(r),
                         Ok(Some(Reply::Journal(view, n))) => t.apply_journal_view(view, n),
                         Ok(None) => return,
@@ -278,14 +263,11 @@ impl WorkspaceWindow {
         let (st, sess) = (panel.state, panel.session);
         let (t, locked) = (&st.tacit, sess.private_locked());
         let blocked = !panel.policy.network_allowed || !sess.tor_available;
-        let can_pool =
-            panel.policy.network_allowed && sess.security_profile == SecurityProfile::PrivateCloud;
-        let view = t.journal_view.as_ref();
-        let snap = t
-            .live_snapshot
-            .as_ref()
-            .or_else(|| view.and_then(|v| v.journal.last_live_snapshot.as_ref()));
-        let notes: &[StarfishRecoveredNote] = view.map_or(&[], |v| v.journal.notes.as_slice());
+        let view = t.journal_view.as_deref();
+        let snap = view.and_then(|v| v.journal.last_live_snapshot.as_ref());
+        let notes = view
+            .into_iter()
+            .flat_map(|v| v.journal.notes.iter().map(move |note| (note, v)));
         let ops: &[StarfishOpRecord] = view.map_or(&[], |v| v.journal.operations.as_slice());
         let mut rows = vec![self.rail_runtime_status_row(st, cx)];
         let mut metrics = Vec::new();
@@ -298,7 +280,8 @@ impl WorkspaceWindow {
                     .primary(),
                 MetricItem::new("Pending Queue", s.pending_queue.to_string()).subtitle("Moves"),
                 MetricItem::new("Verifiers", active).subtitle("Active"),
-                MetricItem::new("Staked Seats", s.staked_seats.to_string()).subtitle("Seats"),
+                MetricItem::new("Producer", Format::middle_truncate(&s.current_leader, 12))
+                    .subtitle("Current turn"),
             ];
             pools = format!(
                 "Last checked {}",
@@ -315,15 +298,23 @@ impl WorkspaceWindow {
                 );
             }
         }
-        let fetch = Format::pick(t.live_req.is_some(), "Cancel", "Fetch Live via Tor");
+        let fetch = Format::pick(t.live_req.is_some(), "Cancel", "Check via Tor");
+        let busy = locked || t.vault_req.is_some() || t.live_req.is_some();
         rows.push(Row::sub(
-            "STARFISH V2 Pools",
+            "Starfish Beta · Ethereum",
             pools,
-            tacit_btn("tacit-live", fetch, blocked, Job::Live, cx),
+            tacit_btn(
+                "tacit-live",
+                fetch,
+                t.live_req.is_none() && (blocked || busy),
+                Job::Live,
+                cx,
+            ),
             cx,
         ));
-        let count = Format::pick(t.vault_loaded, &t.archive_summary, "Vault not loaded");
-        let mut detail = format!("{count} · Archive checks exclude Ziren and SP1 proofs.");
+        let count = Format::pick(view.is_some(), &t.archive_summary, "Open saved bookmarks");
+        let mut detail =
+            format!("{count} · Public totals do not establish ownership. Proofs are unchecked.");
         if t.contracts_expanded {
             for c in starfish::registry_snapshot().contracts {
                 detail += &format!("\n{} · {}", c.label, c.address);
@@ -337,33 +328,38 @@ impl WorkspaceWindow {
             cx,
         );
         let vault_btns = [
-            ("tacit-load", "Load Vault", Job::Load),
+            ("tacit-load", "Bookmarks", Job::Load),
             ("tacit-reconcile", "Reconcile", Job::Reconcile),
             ("tacit-import", "Import Archive…", Job::Import),
         ];
         let actions = UiSurface::bar()
-            .children(vault_btns.map(|(id, l, j)| tacit_btn(id, l, locked, j, cx)))
+            .children(vault_btns.map(|(id, l, j)| tacit_btn(id, l, busy, j, cx)))
             .child(toggle);
         rows.push(Row::selectable(
             "tacit-pinned-contracts",
-            "Bookmark Vault (0600) & Contracts",
+            "Public archives",
             detail,
             false,
             actions,
             cx,
         ));
-        for (i, note) in notes.iter().enumerate() {
+        for (i, (note, journal)) in notes.enumerate() {
             let dest = Format::middle_truncate(&note.destination, 16);
             let rm = tacit_btn(
                 format!("tacit-remove-{i}"),
                 "Remove",
-                locked,
+                busy,
                 Job::Remove(note.bookmark.clone()),
                 cx,
             );
             rows.push(Row::sub(
-                format!("Block {} · Move {} · {dest}", note.block, note.position),
-                note_valuation_summary(note, view),
+                format!(
+                    "{} · Block {} · Move {} · {dest}",
+                    bookmark_source(note),
+                    note.block,
+                    note.position
+                ),
+                destination_total(note, journal),
                 rm,
                 cx,
             ));
@@ -402,7 +398,14 @@ impl WorkspaceWindow {
         rows.push(Row::sub(
             "ERC-8810 PQ Backup",
             pq,
-            tacit_btn("tacit-pq", pq_lbl, blocked, Job::Pq, cx),
+            tacit_btn(
+                "tacit-pq",
+                pq_lbl,
+                t.pq_req.is_none()
+                    && (blocked || locked || parse_address_strict(addr, false).is_err()),
+                Job::Pq,
+                cx,
+            ),
             cx,
         ));
         rows.push(Row::field_strip([match &st.inputs {
@@ -426,13 +429,6 @@ impl WorkspaceWindow {
             mine_btn,
             cx,
         ));
-        let pool = self.state_button(
-            "tacit-pool-optin",
-            Format::pick(t.pool_mining_opt_in, "Pool Opt-In On", "Local Only"),
-            !can_pool,
-            |s| s.tacit.pool_mining_opt_in ^= true,
-            cx,
-        );
         const DIRS: &[&str] = &["tacit", "binaries", ""];
         let verify = self.verify_button(
             "tacit-verify-prover",
@@ -443,13 +439,12 @@ impl WorkspaceWindow {
             cx,
         );
         rows.push(Row::sub(
-            "Local tacit-prover Binary",
-            "Verifies the installed tacit-prover binary against the bundled SHA-256 manifest. \
-             Subprocess launch is not enabled in GPUI yet.",
-            Btn::pair(pool, verify),
+            "Tacit Prover",
+            "Checks the local binary against Cloak’s manifest. The prover stays stopped.",
+            verify,
             cx,
         ));
-        let (tone, title, body) = recovery_advisory(snap, notes.len());
+        let (tone, title, body) = recovery_advisory(snap);
         FormPageBuilder::new("tacit-panel")
             .gap(12.)
             .banner(tone, title, Some(body.into()), cx)
@@ -511,7 +506,7 @@ mod tests {
     }
 
     fn snapshot() -> Snapshot {
-        let mut results = vec![format!("0x{:064x}", 0); 22];
+        let mut results = vec![format!("0x{:064x}", 0); 18];
         results[13..17].fill(format!("0x{:0128x}", 0));
         decode_starfish_live_batch(&results, "fixture", 123).unwrap()
     }
@@ -638,34 +633,30 @@ mod tests {
     #[core::prelude::v1::test]
     fn recovery_advisories_prioritize_escape_over_migration_and_pause() {
         assert_eq!(
-            recovery_advisory(None, 0),
+            recovery_advisory(None),
             (
                 NoticeTone::InfoBlue,
-                "STARFISH V2 Exodus & Successor Advisory",
-                starfish::QUANTUM_STATUS_NOTICE.into()
+                "Starfish Beta".into(),
+                "Check Ethereum via Tor or open a public archive offline.".into()
             )
         );
         let mut snap = snapshot();
-        assert!(
-            recovery_advisory(Some(&snap), 1)
-                .2
-                .contains("Ziren WHIR + SP1")
-        );
+        assert!(recovery_advisory(Some(&snap)).2.contains("Ziren and SP1"));
         snap.sp1_active = false;
-        assert_eq!(recovery_advisory(Some(&snap), 1).1, "Reduced Verification");
+        assert_eq!(recovery_advisory(Some(&snap)).1, "Verifier offline");
         snap.sp1_active = true;
         snap.dropping_verifier = Some(1);
         snap.drop_at_unix = snap.fetched_at_unix + 7200;
-        assert!(recovery_advisory(Some(&snap), 1).2.contains("7-day"));
+        assert!(recovery_advisory(Some(&snap)).1.contains("Verifier change"));
         snap.frozen = true;
-        assert!(recovery_advisory(Some(&snap), 1).1.contains("Paused"));
+        assert!(recovery_advisory(Some(&snap)).1.contains("frozen"));
         snap.retired = true;
         snap.successor = Some("0x123".into());
-        assert!(recovery_advisory(Some(&snap), 1).2.contains("0x123"));
+        assert!(recovery_advisory(Some(&snap)).1.contains("frozen"));
         snap.stuck = true;
-        let (tone, title, _) = recovery_advisory(Some(&snap), 1);
+        let (tone, title, _) = recovery_advisory(Some(&snap));
         assert_eq!(tone, NoticeTone::SecurityOrange);
-        assert_eq!(title, "STARFISH V2 Escape Hatch Open");
+        assert_eq!(title, "Pool frozen");
     }
 
     #[core::prelude::v1::test]
@@ -681,14 +672,14 @@ mod tests {
         let policy = PolicyEpochStore::open(dir).observe(dims, now).unwrap();
         let (_, _, pre_snap) = ingest_verified_archive(dir, &archive(), now).unwrap();
         let note = &pre_snap.journal.notes[0];
-        assert!(note_valuation_summary(note, Some(&pre_snap)).contains("100000001 ETH"));
+        assert!(destination_total(note, &pre_snap).contains("1.00000001 ETH"));
 
         let mut snap = snapshot();
         snap.pools[0].symbol = "ETH".into();
         snap.pools[0].share_price_e6 = 1_250_000;
         let with_snap = record_live_snapshot(dir, snap, now).unwrap();
-        let val = note_valuation_summary(&with_snap.journal.notes[0], Some(&with_snap));
-        assert!(val.contains("1.25000001 ETH"), "got: {val}");
+        let val = destination_total(&with_snap.journal.notes[0], &with_snap);
+        assert!(val.contains("1.00000001 ETH"), "got: {val}");
 
         let op = stage_operation(
             dir,
@@ -714,9 +705,9 @@ mod tests {
         assert_eq!(touched, 1);
         let summary = journal_summary_line(&reconciled_view, Some(touched));
         assert!(summary.contains("1 saved"));
-        assert!(summary.contains("1 active ops"));
-        assert!(summary.contains("1 to reconcile"));
-        assert!(summary.contains(&format!("policy epoch {}", policy.policy_epoch)));
+        assert!(summary.contains("1 active"));
+        assert!(summary.contains("1 need review"));
+        assert_eq!(reconciled_view.live_policy_epoch, Some(policy.policy_epoch));
     }
 
     fn vanity(bits: u8, zeros: u8) -> VanityBatchResult {
@@ -747,11 +738,10 @@ mod tests {
     #[core::prelude::v1::test]
     fn teardown_cancels_both_reads_and_clears_sensitive_state_on_disconnect() {
         let tmp = tempfile::tempdir().unwrap();
-        let (_, _, view) = ingest_verified_archive(tmp.path(), &archive(), Utc::now()).unwrap();
+        let (_, _, mut view) = ingest_verified_archive(tmp.path(), &archive(), Utc::now()).unwrap();
+        view.journal.last_live_snapshot = Some(snapshot());
         let mut state = TacitUiState {
-            pool_mining_opt_in: true,
             prover_binary_verified: true,
-            live_snapshot: Some(snapshot()),
             pq_report: Some(PqCoverageReport {
                 account: "0x123".into(),
                 registry: ERC8810_PQ_REGISTRY.into(),
@@ -764,26 +754,32 @@ mod tests {
             live_req: Some((1, "test-live".into())),
             pq_req: Some((2, "test-pq".into())),
             archive_summary: "1 saved".into(),
-            vault_loaded: true,
-            journal_view: Some(view),
+            journal_view: Some(view.into()),
             contracts_expanded: true,
             vanity_best: Some(vanity(10, 2)),
             vanity_iterations: 512,
             ..Default::default()
         };
         state.teardown(false);
-        assert!(!state.pool_mining_opt_in);
         assert!(state.live_req.is_none() && state.pq_req.is_none());
-        assert!(state.prover_binary_verified && state.vault_loaded);
-        assert!(state.live_snapshot.is_some() && state.pq_report.is_some());
+        assert!(state.prover_binary_verified && state.journal_view.is_some());
+        assert!(
+            state
+                .journal_view
+                .as_ref()
+                .unwrap()
+                .journal
+                .last_live_snapshot
+                .is_some()
+                && state.pq_report.is_some()
+        );
         assert!(state.journal_view.is_some());
         assert_eq!(state.vanity_iterations, 512);
         state.teardown(true);
         assert!(!state.prover_binary_verified && !state.contracts_expanded);
-        assert!(state.live_snapshot.is_none() && state.pq_report.is_none());
+        assert!(state.pq_report.is_none());
         assert!(state.journal_view.is_none());
         assert!(state.archive_summary.is_empty());
-        assert!(!state.vault_loaded);
         assert!(state.vanity_best.is_none());
         assert_eq!(state.vanity_iterations, 0);
     }

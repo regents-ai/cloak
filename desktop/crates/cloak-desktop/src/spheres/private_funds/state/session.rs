@@ -79,10 +79,6 @@ impl PrivateFundsUiState {
                 self.status_banner,
                 self.error_banner,
             ) = (None, None, None);
-            #[cfg(feature = "pack-private-crypto")]
-            {
-                self.tacit.pool_mining_opt_in = false;
-            }
             if restricted {
                 self.runtime.status_gen = None;
                 self.clear_sensitive_operations();
@@ -206,13 +202,6 @@ impl PrivateFundsUiState {
         {
             self.clear_recovery_secrets();
             self.pending_clipboard_scrub |= self.owned_clipboard_digest.is_some();
-        }
-        #[cfg(feature = "pack-private-crypto")]
-        if sess.security_profile != SecurityProfile::PrivateCloud
-            || sess.offline_session_enforced
-            || !sess.tor_available
-        {
-            self.tacit.pool_mining_opt_in = false;
         }
         self.mark_session_synced(sess);
     }

@@ -9,7 +9,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const MAX_ARCHIVE_BYTES: usize = 1_048_576;
-pub const STARFISH_MAINNET_LANDER: &str = "0x0000000000000c9e1d42cbd694a1dd3715e22d83";
+// z0r0z/starfish-beta @ acb3d774 and z0r0z/tacit @ 3644a877, dapp/starfish/tracker-config.js.
+// Both V2 deployments use the same published relation ID. Keep Alpha imports distinct from Beta.
+pub const STARFISH_MAINNET_LANDER: &str = "0x000000000000001a8f86d612db457d7c0252a282";
+const STARFISH_ALPHA_LANDER: &str = "0x0000000000000c9e1d42cbd694a1dd3715e22d83";
+pub const STARFISH_TURNS: &str = "0x000000000001c30175a9c8d3f72cd1b756fcd312";
 pub const STARFISH_MAINNET_RELATION: &str = "0x43f9d81777712d01fb2f81e718e7633476c3de291f1c563e112e8bd23907519d";
 pub const STARFISH_EXAMPLE_LANDER: &str = "0x0000000000000000000000000000007ac17b10c5";
 pub const QUANTUM_STATUS_NOTICE: &str = concat!(
@@ -43,6 +47,7 @@ pub struct StarfishMove {
 pub struct StarfishArchiveReport {
     pub example: bool,
     pub chain_id: u64,
+    pub lander: String,
     pub block_count: usize,
     pub moves: Vec<StarfishMove>,
 }
@@ -119,7 +124,7 @@ fn digest_v2_list(hex_str: &str, tag: u8, item_size: usize) -> Option<String> {
 /// Does NOT verify SP1 or Ziren ZK proofs.
 pub fn verify_archive(raw_json: &str) -> Result<StarfishArchiveReport, String> {
     if raw_json.len() > MAX_ARCHIVE_BYTES { return Err(ARCHIVE_GENESIS_ERR.into()); }
-    let trimmed = raw_json.trim();
+    let trimmed = raw_json.strip_prefix('\u{feff}').unwrap_or(raw_json).trim();
     if trimmed.is_empty() || has_forbidden_control_or_bidi(trimmed) {
         return Err("Archive input is empty or contains disallowed control/bidi characters.".into());
     }
@@ -131,14 +136,18 @@ pub fn verify_archive(raw_json: &str) -> Result<StarfishArchiveReport, String> {
         archive.relation.trim().to_ascii_lowercase(),
     );
     let example = archive.chain_id == 31337 && lander == STARFISH_EXAMPLE_LANDER;
-    if !(example || (archive.chain_id == 1 && lander == STARFISH_MAINNET_LANDER))
+    let mainnet = archive.chain_id == 1
+        && matches!(lander.as_str(), STARFISH_MAINNET_LANDER | STARFISH_ALPHA_LANDER)
+        && relation == STARFISH_MAINNET_RELATION;
+    if !(example || mainnet)
         || archive.count == 0 || archive.count != archive.blocks.len()
-        || !(example || relation == STARFISH_MAINNET_RELATION)
         || genesis.len() != 66 || !genesis.strip_prefix("0x").is_some_and(is_lower_hex)
     {
         return Err(ARCHIVE_GENESIS_ERR.into());
     }
 
+    // Preserve bookmarks created with the original Alpha and example datasets.
+    let label = if lander == STARFISH_MAINNET_LANDER { "STARFISH V2 Beta" } else { "STARFISH V2" };
     let (mut previous, mut moves) = (genesis, Vec::new());
     let mut seen_states = HashSet::from([previous.clone()]);
 
@@ -192,7 +201,7 @@ pub fn verify_archive(raw_json: &str) -> Result<StarfishArchiveReport, String> {
             last_move = rec;
             moves.push(StarfishMove {
                 block: n, position: pos,
-                bookmark: format!("STARFISH V2 | {} | {n} | {pos} | {state} | 0x{} | 0x{}", archive.chain_id, word(15), word(16)),
+                bookmark: format!("{label} | {} | {n} | {pos} | {state} | 0x{} | 0x{}", archive.chain_id, word(15), word(16)),
                 destination: dest, totals: amounts.clone(), item: format!("0x{}", &rec[40..104]),
             });
         }
@@ -202,60 +211,86 @@ pub fn verify_archive(raw_json: &str) -> Result<StarfishArchiveReport, String> {
         previous = state.to_string();
     }
 
-    Ok(StarfishArchiveReport { example, chain_id: archive.chain_id, block_count: archive.blocks.len(), moves })
+    Ok(StarfishArchiveReport { example, lander, chain_id: archive.chain_id, block_count: archive.blocks.len(), moves })
 }
 
 pub fn review_checklist(path: &str) -> Result<(&'static str, &'static str), String> {
     match path.trim().to_ascii_lowercase().as_str() {
-        "pay" => Ok(("Tacit · Pay review", concat!(
-            "Open Private → Tacit → Pay & PQ. Enter amount locally, review the unverified ",
-            "draft line, and verify deposit, sweep, and pool credit separately."
-        ))),
-        "starfish" | "starfish_v2" => Ok(("Tacit · Starfish V2 review", concat!(
-            "Open Private → Tacit → Starfish. Verify any public migration archive before ",
-            "reviewing successor notes. Do not retry an uncertain move."
-        ))),
-        "prove" | "swarm" => Ok(("Tacit · Swarm Node review", concat!(
-            "Open Private → Tacit → Swarm Node. Verify SHA-256 pins before starting ",
-            "tacit-prover or BLS12-381 ceremony, keep ServingQoS active on battery/thermals, ",
-            "and confirm your Cloak payout address."
-        ))),
-        "pq" | "erc8810" => Ok(("Tacit · ERC-8810 PQ recovery review", concat!(
-            "Open Private → Tacit → Pay & PQ. Verify PQRecoveryRegistry ",
-            "(0x0000000000002128fD14004c9f5EA831e93f2022) without pasting raw 24-word seeds into a browser."
-        ))),
+        "pay" => Ok((
+            "Tacit · Pay review",
+            "Open Private → Tacit. Check the amount and recipient. Verify deposit, sweep and credit separately.",
+        )),
+        "starfish" | "starfish_v2" => Ok((
+            "Tacit · Starfish V2 review",
+            "Open Private → Tacit → Starfish Beta. Check the archive and destination. Confirm pending moves before retrying.",
+        )),
+        "prove" | "swarm" => Ok((
+            "Tacit · Swarm Node review",
+            "Open Private → Tacit → Tacit Prover. Verify the local binary. This check does not start a worker.",
+        )),
+        "pq" | "erc8810" => Ok((
+            "Tacit · ERC-8810 PQ recovery review",
+            "Open Private → Tacit. Check recovery with your public address. Never enter your recovery words.",
+        )),
         _ => Err("Choose Pay, STARFISH, Prove, or PQ (case-insensitive).".into()),
     }
 }
 
 const REGISTRY_ROWS: &[(&str, &str, &str, &str)] = &[
     (
-        "TacitBlocksV2 (STARFISH Chain)", STARFISH_MAINNET_LANDER, "STARFISH V2",
-        "ETH/TAC/DAI/wstETH pools; 10 bps exit fee; 7d reclaim; 1h force; 30d exodus",
+        "TacitBlocksV2",
+        STARFISH_MAINNET_LANDER,
+        "STARFISH V2 Beta",
+        "Blocks, deposits and exits",
     ),
     (
-        "TacitSeatsV2", "0x000000000001d9435df37952cec1fa0745303698", "STARFISH V2",
-        "1,000 TAC/seat staking; 10-min exclusive leader window",
+        "FixedTurns",
+        STARFISH_TURNS,
+        "STARFISH V2 Beta",
+        "Current block producer",
     ),
     (
-        "TacitV2Boxes", "0x000000000000405778dce503380cfc52cd3b4116", "STARFISH V2",
-        "Fresh single-use CREATE2 EIP-712 deposit boxes (never reuse)",
-    ),
-    ("TacitV2Zap", "0x0000000000002b78a4b9cdfc4578cd47576b6d16", "STARFISH V2", "Permit2 + 1-tx ETH→wstETH double-yield shield"),
-    (
-        "ZirenBlockVerifier (Leg 0 Entry)", "0x000000000001a487b4bf52ac31f5f678f6375644", "STARFISH V2",
-        "Hash-based WHIR over KoalaBear + 30-round Poseidon2",
-    ),
-    ("Ziren Verifier", "0x00000000000142412d89f92d9bb215f96cf8741d", "STARFISH V2", "3-tx settlement (~20M gas total)"),
-    (
-        "SP1BlockVerifier (Leg 1 Entry)", "0x0000000000014948b52365a4bf3456aa6cd4a5a1", "STARFISH V2",
-        "Groth16 BN254 leg; 7-day one-way drop timelock",
+        "TacitV2Boxes",
+        "0x0000000000004a589ba6e2eda4b4f4909bba600c",
+        "STARFISH V2 Beta",
+        "Deposit boxes",
     ),
     (
-        "SP1 Verifier (Praxis 283)", "0x0000000000018f42cc24fb231a34e79ab7a88ff4", "STARFISH V2",
-        "Keyed by 283-contribution Praxis ceremony",
+        "TacitV2Zap",
+        "0x0000000000005d6d505cda49ff6c6b2fa23c3632",
+        "STARFISH V2 Beta",
+        "Single-step deposits",
     ),
-    ("TacitV2Hasher", "0x000000000001ff6d6228b14c7120565e801fbc0e", "STARFISH V2", "On-chain Poseidon2 for trustless 30-day exodus"),
+    (
+        "Ziren block verifier",
+        "0x0000000000005e0ddc8e5d477bcda62e21b5f1fc",
+        "STARFISH V2 Beta",
+        "Ziren proof check",
+    ),
+    (
+        "Ziren verifier",
+        "0x000000000001a133bb85ca514d60ef5a62acbeea",
+        "STARFISH V2 Beta",
+        "Ziren verification contract",
+    ),
+    (
+        "SP1 block verifier",
+        "0x000000000000d3a9d3c6ca12d444d32e4e42681b",
+        "STARFISH V2 Beta",
+        "SP1 proof check",
+    ),
+    (
+        "SP1 verifier",
+        "0x000000000000fa120efbce808fb2e21a1fba21f6",
+        "STARFISH V2 Beta",
+        "SP1 verification contract",
+    ),
+    (
+        "TacitV2Hasher",
+        "0x000000000000d60948f04bae9eef705346924947",
+        "STARFISH V2 Beta",
+        "Exodus hash contract",
+    ),
     (
         "PQRecoveryRegistry (ERC-8810)", "0x0000000000002128fD14004c9f5EA831e93f2022", "ERC-8810 PQ",
         "ML-DSA-44 backup registry on Ethereum, Base, Arbitrum & OP",
@@ -269,14 +304,14 @@ const REGISTRY_ROWS: &[(&str, &str, &str, &str)] = &[
 const ACTION_GRAPH_ROWS: &[(&str, &str, &[&str], &str)] = &[
     ("starfish_live_status", "Starfish",
      &["Security Profile: Anon only (Tor) or All modes", "Offline session disabled"],
-     "Switch out of Local only / Offline mode; Cloak bootstraps isolated Tor automatically on Fetch Live via Tor."),
+     "Connect Tor, then choose Check via Tor."),
     ("starfish_verify_archive", "Starfish",
      &["Complete public STARFISH JSON from genesis (<= 1 MiB)", "No symlinks or hidden control/bidi chars"],
      "Runs completely offline (also via MCP tool cloak_starfish_verify_archive). Does not verify SP1/Ziren ZK proofs."),
     ("swarm_prover", "Swarm Node",
-     &["Stage SHA-256-verified tacit-prover-v0.7.1 tar.gz", "ServingQoS ready (AC power & cool thermals)",
+     &["Verify the local Tacit prover", "ServingQoS ready (AC power & cool thermals)",
        "All modes + EIP-55 payout address only if remote pool mining is checked"],
-     "Uncheck remote pool mining to run loopback-only on 127.0.0.1:47815 in Anon only mode."),
+     "Verify the prover on this device. Verification starts no worker."),
     ("swarm_ceremony", "Swarm Node",
      &["Verify pinned tacit-p1ceremony-darwin-arm64 binary", "All modes (direct HTTP 18518 forbidden in Anon only)",
        ">= 22 GB free disk, >= 4 CPU cores, ServingQoS ready, transport opt-in checked"],
