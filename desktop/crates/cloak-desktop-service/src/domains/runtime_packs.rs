@@ -125,7 +125,7 @@ const RUNTIME_PACK_CATALOG: &[RuntimePackSpec] = &[
     ))]
     pack(
         "tensorfold",
-        "TensorFold 1.4.8",
+        "TensorFold 1.4.9",
         RuntimePackGroup::LocalAi,
         if cfg!(target_os = "macos") { 25 } else { 161 },
         false,

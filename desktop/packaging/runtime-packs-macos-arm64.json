@@ -38,13 +38,13 @@
     },
     {
       "id": "tensorfold",
-      "title": "TensorFold 1.4.8",
+      "title": "TensorFold 1.4.9",
       "target_os": "macos",
       "target_arch": "aarch64",
-      "archive_url": "https://github.com/ashhart/TensorFold/releases/download/v1.4.8/tensorfold-1.4.8-macos-arm64.tar.gz",
-      "archive_size": 25829313,
-      "archive_sha256": "b935ebd6a60e8e504f290b2a8fe02f7235f9397af386c0203f72390bf94943f9",
-      "archive_signature": "def07243d7b466c0168df6644dbb315da529389bb0e3b6fbf435896f1c6958e31fee0580fd271806e1dac983f46d9f0e21d2fb89bb68e3d2b192d9bcaaca2202",
+      "archive_url": "https://github.com/ashhart/TensorFold/releases/download/v1.4.9/tensorfold-1.4.9-macos-arm64.tar.gz",
+      "archive_size": 25544264,
+      "archive_sha256": "8e6415adcaae16c5705897c2cd1783838a34f53e1498bf3a548d5ea835a54449",
+      "archive_signature": "cffb56451821ae147899c0899069a5bbe7eef7c4ce68d22d5cc08fa43428bf4531e7fd65ef0eb50c977a445f61a0712eb6786038cc82cdef1ee380822cc53902",
       "parts": [
         "tensorfold_dsv41",
         "tensorfold_native",
@@ -110,12 +110,12 @@
     {
       "part": "tensorfold_dsv41",
       "path": "tensorfold/bin/tensorfold-dsv41",
-      "sha256": "1de079a3c3da6c026b61ed0cb8bedd101c92d171a6495a4c5a1d2d7e42de0260"
+      "sha256": "95a1040a762dae3e1db48f6bf3a6598bec030cb1376b615d6cd3a0c9a4dc48fe"
     },
     {
       "part": "tensorfold_native",
       "path": "tensorfold/bin/tensorfold-native",
-      "sha256": "f380dc042c312274cc3173dcea5c7eba2769844721209ab28833f95c3513f2a7"
+      "sha256": "2d9d8458548accf019e23aad4ddee9982bbc9f957a876d847ad37acfee3bcd58"
     },
     {
       "part": "tensorfold_libtfgrammar_dylib",

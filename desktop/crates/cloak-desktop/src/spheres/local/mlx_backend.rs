@@ -18,7 +18,7 @@ pub(super) use imp::MlxBackendState;
 ))]
 mod imp {
     use super::*;
-    use crate::runtime_packs::RuntimePacksGlobal;
+    use crate::runtime_packs::{RuntimePacksGlobal, find_spec};
     use cloak_desktop_service::domains::local_runtime::mlx::{
         ManagedMlxKind, MlxDetectionReport, MlxOptions, detect_mlx_binaries_readonly,
         spawn_managed_mlx_process,
@@ -106,7 +106,11 @@ mod imp {
                         tone,
                         format!(
                             "{} (PID {}){ver} · {} · model {} · health: {} (checked {})",
-                            r.kind.label(),
+                            match r.kind {
+                                ManagedMlxKind::TensorFold if ver.is_empty() =>
+                                    find_spec("tensorfold").map_or(r.kind.label(), |p| p.title),
+                                _ => r.kind.label(),
+                            },
                             r.pid,
                             r.base_url(),
                             r.served_model_id,
@@ -379,11 +383,7 @@ mod imp {
                                     })
                                     .await
                                 {
-                                    Ok(Ok(id)) => (
-                                        id,
-                                        (kind == ManagedMlxKind::TensorFold)
-                                            .then(|| "1.4.8".to_owned()),
-                                    ),
+                                    Ok(Ok(id)) => (id, None),
                                     Ok(Err(message)) => return fail(message, cx),
                                     Err(_) => {
                                         return fail(

@@ -2,13 +2,13 @@
   "runtimePacks": [
     {
       "id": "tensorfold",
-      "title": "TensorFold 1.4.8",
+      "title": "TensorFold 1.4.9",
       "target_os": "linux",
       "target_arch": "aarch64",
-      "archive_url": "https://github.com/ashhart/TensorFold/releases/download/v1.4.8/tensorfold-1.4.8-linux-aarch64.tar.gz",
-      "archive_size": 167234468,
-      "archive_sha256": "fb60fe4663ece0e82bc77ec032b07b84d7f9f2fdac834b4c2373c13f52e6c4cc",
-      "archive_signature": "7e76f1ed99f3a1a49d3c1ad9f5b88454bbd774288210c004951bf61b839783d0e88d5ff846522659df0d04b73b6c457cda3d020c2274115cd137b39882004602",
+      "archive_url": "https://github.com/ashhart/TensorFold/releases/download/v1.4.9/tensorfold-1.4.9-linux-aarch64.tar.gz",
+      "archive_size": 167614526,
+      "archive_sha256": "f0de19f0e0443c68eb8c3dd24567a5baa040d12f86ca98af758fdf8414c86c4a",
+      "archive_signature": "b7280c25e3d878fb02124f9b4729d2f2ee2cb1fc0d5dd477bbc2de4f449d0edcb3bc4fb6a36b9cc8af6217ba92e3c39f64560a077c61491a4a57aca522a89603",
       "parts": [
         "tensorfold_native",
         "tensorfold_libtfgrammar_so",
@@ -55,7 +55,7 @@
     {
       "part": "tensorfold_native",
       "path": "tensorfold/bin/tensorfold-native",
-      "sha256": "0d9ec48d29cd6184e728b30608103bd0b3f1cc84cc21d9f33118f34dc7a804fb"
+      "sha256": "1da8bb2bd506d815c63a775eb6872250e298394959e93a67c0320767a7203ed1"
     },
     {
       "part": "tensorfold_libtfgrammar_so",
