@@ -587,6 +587,11 @@ impl WorkspaceWindow {
                 cx,
             ),
         );
+        let setup_hint = Format::pick(
+            local_only,
+            "Add a local command or import mcp.json. Remote connections are paused.",
+            "Add a local command, connect via HTTPS or import mcp.json.",
+        );
         // Opening a form from a scrolled list must reveal it immediately.
         let editing = cfg.is_some() || ui.mcp_import_open || ui.mcp_setup_draft.is_some();
         UiSurface::scroll_pane(if editing {
@@ -594,46 +599,46 @@ impl WorkspaceWindow {
         } else {
             "apps-mcp-hub-scroll"
         })
-            .child(hdr)
-            .children(posture.map(|(t, h, b)| PostureBanner::note(t, h, b, cx)))
-            .children(snap.store_error.clone().map(|e| {
-                PostureBanner::note(NoticeTone::SecurityOrange, "External MCP config warning", e, cx)
-            }))
-            .children(
-                ui.mcp_setup_draft
-                    .as_ref()
-                    .map(|d| self.render_mcp_setup_modal(d, busy, window, cx)),
+        .child(hdr)
+        .children(posture.map(|(t, h, b)| PostureBanner::note(t, h, b, cx)))
+        .children(snap.store_error.clone().map(|e| {
+            PostureBanner::note(
+                NoticeTone::SecurityOrange,
+                "External MCP config warning",
+                e,
+                cx,
             )
-            .when(ui.mcp_import_open, |el| {
-                let (posture, tor_ok) = self.service.external_mcp_posture();
-                let writable = !self.is_any_break_ui_active(cx)
-                    && !self.service.is_fixture_mode()
-                    && !self.service.has_external_readonly_host()
-                    && !stamp.locked;
-                el.child(import::render_review(
-                    ui,
-                    (posture, tor_ok, writable, busy),
-                    move |digest, selected, t: &mut Self, w, cx| {
-                        t.submit_mcp_import(&digest, &selected, stamp, w, cx);
-                    },
-                    |t: &mut Self, w, cx| t.clear_mcp_overlays(w, cx),
-                    window,
-                    cx,
-                ))
-            })
-            .children(cfg.map(|s| self.render_mcp_config_sheet(s, locked, busy, window, cx)))
-            .child(self.render_connected_servers(snap, locked, busy, cx))
-            .child(self.render_popular_mcps(snap, &catalog, stamp.service_generation, locked, cx))
-            .child(UiSurface::group_rows(
-                "mcp-hub-manual-bar",
-                [Row::sub(
-                    "Manual MCP server setup",
-                    "Add any local stdio command, remote HTTPS endpoint, or import a standard mcp.json.",
-                    manual,
-                    cx,
-                )],
+        }))
+        .children(
+            ui.mcp_setup_draft
+                .as_ref()
+                .map(|d| self.render_mcp_setup_modal(d, busy, window, cx)),
+        )
+        .when(ui.mcp_import_open, |el| {
+            let (posture, tor_ok) = self.service.external_mcp_posture();
+            let writable = !self.is_any_break_ui_active(cx)
+                && !self.service.is_fixture_mode()
+                && !self.service.has_external_readonly_host()
+                && !stamp.locked;
+            el.child(import::render_review(
+                ui,
+                (posture, tor_ok, writable, busy),
+                move |digest, selected, t: &mut Self, w, cx| {
+                    t.submit_mcp_import(&digest, &selected, stamp, w, cx);
+                },
+                |t: &mut Self, w, cx| t.clear_mcp_overlays(w, cx),
+                window,
                 cx,
             ))
+        })
+        .children(cfg.map(|s| self.render_mcp_config_sheet(s, locked, busy, window, cx)))
+        .child(self.render_connected_servers(snap, locked, busy, cx))
+        .child(self.render_popular_mcps(snap, &catalog, stamp.service_generation, locked, cx))
+        .child(UiSurface::group_rows(
+            "mcp-hub-manual-bar",
+            [Row::sub("Manual MCP server setup", setup_hint, manual, cx)],
+            cx,
+        ))
     }
 
     fn render_connected_servers(

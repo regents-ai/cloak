@@ -850,6 +850,7 @@ impl WorkspaceWindow {
         p.free_at(A::RuntimePacks, packs_col);
 
         let tok = ThemeTokens::of(p.cx);
+        let shown = crate::state::SessionPosture::from_session(&sess);
         let prof_locked = door.paranoid.enabled || sess.offline_session_enforced || dis;
         let prof_btns = h_flex()
             .w_full()
@@ -871,7 +872,9 @@ impl WorkspaceWindow {
                         id,
                         lbl,
                         sess.security_profile == prof,
-                        move |t, cx| t.set_security_profile_from_ui(prof, cx),
+                        move |t, cx| {
+                            let _ = t.set_security_profile_from_ui_checked(prof, shown, cx);
+                        },
                         p.cx,
                     )
                     .min_w(px(78.))

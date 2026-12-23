@@ -366,7 +366,7 @@ impl AppSession {
             private_unlocked_until_unix: snap.private_unlocked_until_unix,
             os_auth_in_progress: snap.os_auth_in_progress,
             display_locale: DisplayLocale::EnUs,
-            last_announcement: "Offline fixture pilot ready.".into(),
+            last_announcement: String::new(),
             last_notice: None,
         }
     }

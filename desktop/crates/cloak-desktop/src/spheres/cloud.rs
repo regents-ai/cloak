@@ -264,6 +264,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let session = self.session.read(cx);
+        let shown = crate::state::SessionPosture::from_session(session);
         let epoch = session.policy_epoch;
         let generation = session.service_generation;
         let tor = session.tor_available;
@@ -380,11 +381,12 @@ impl WorkspaceWindow {
                                         .when(!offline, |row| {
                                             row.child(Btn::act(
                                                 "cloud-switch-private-cloud",
-                                                "Switch to Cloud Mode",
+                                                "Switch to Normal Web",
                                                 Btn::Primary,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.set_security_profile_from_ui(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    let _ = this.set_security_profile_from_ui_checked(
                                                         SecurityProfile::PrivateCloud,
+                                                        shown,
                                                         cx,
                                                     );
                                                 }),

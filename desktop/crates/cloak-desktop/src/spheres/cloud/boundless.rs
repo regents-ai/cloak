@@ -474,10 +474,7 @@ impl WorkspaceWindow {
             sess.offline_session_enforced || sess.security_profile == SecurityProfile::LocalOnly;
         let tor_selected = self.cloud_state(cx).is_some_and(|st| st.token_tor);
         let (badge, sub) = if offline_or_local {
-            (
-                "Paused",
-                "Paused while Offline or Local only is active. View the offer to copy the link or switch to Cloud Mode.",
-            )
+            ("Paused", "Copy the offer link to use later.")
         } else if tor_selected {
             (
                 "20% OFF",
@@ -515,41 +512,26 @@ impl WorkspaceWindow {
     }
 
     fn open_boundless_plans_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = ConfirmSheet::view_dialog("", 460.0, window, cx, |dialog, view, _, cx| {
-            let this = view.read(cx);
-            let sess = this.session.read(cx);
-            let (offline, profile, locked) = (
-                sess.offline_session_enforced,
-                sess.security_profile,
-                sess.locked,
-            );
-            let blocked = offline || profile == SecurityProfile::LocalOnly;
-            let token_tor = this.service.door_route_settings().token_tor;
-            let note = if offline {
-                "Strict Offline Session is active. Copy the link below or end Offline Session in Settings."
-            } else if blocked {
-                "External links are paused in Local only mode. Switch to Cloud Mode to open the offer in your browser."
-            } else if token_tor {
-                "Tor is selected in Cloak. A direct browser connection reveals your IP to Boundless. Copy the link for Tor Browser."
-            } else {
-                "This opens https://inference.boundless.network/plans?promo=CLOAK in your default \
-                 browser over direct HTTPS. Promo code CLOAK applies 20% off eligible Boundless plans."
-            };
-            let (svc, wid) = (this.service.clone(), this.window_id.clone());
-            let (copy_view, tor_view, mode_view) = (view.clone(), view.clone(), view.clone());
-            let primary = if blocked && !offline {
-                Btn::primary(
-                    "boundless-plans-switch-cloud",
-                    "Switch to Cloud Mode",
-                    locked,
-                    move |_, _, cx| {
-                        mode_view.update(cx, |this, cx| {
-                            this.set_security_profile_from_ui(SecurityProfile::PrivateCloud, cx)
-                        })
-                    },
-                )
-            } else {
-                dialog_ext_url_btn(
+        let _ =
+            ConfirmSheet::view_dialog("", 460.0, window, cx, |dialog, view, _, cx| {
+                let this = view.read(cx);
+                let sess = this.session.read(cx);
+                let (offline, profile, locked) = (
+                    sess.offline_session_enforced,
+                    sess.security_profile,
+                    sess.locked,
+                );
+                let blocked = offline || profile == SecurityProfile::LocalOnly;
+                let token_tor = this.service.door_route_settings().token_tor;
+                let note = if blocked {
+                    "External links are paused. Copy the link to use later."
+                } else if token_tor || profile == SecurityProfile::AnonCloud {
+                    "Your browser may bypass Cloak’s Tor connection. Copy the link for Tor Browser."
+                } else {
+                    "Use code CLOAK for 20% off eligible plans. Opens in your browser."
+                };
+                let (svc, wid) = (this.service.clone(), this.window_id.clone());
+                let primary = dialog_ext_url_btn(
                     "boundless-plans-go",
                     "Open in Browser",
                     Btn::Primary,
@@ -557,67 +539,49 @@ impl WorkspaceWindow {
                     BOUNDLESS_PLANS_URL,
                     svc.clone(),
                     wid.clone(),
-                )
-            };
-            let mut footer = ActionBar::new("boundless-plans-footer")
-                .leading(dialog_ext_url_btn(
-                    "boundless-plans-docs",
-                    "Docs",
-                    Btn::Ghost,
-                    false,
-                    BOUNDLESS_DOCS_URL,
-                    svc,
-                    wid,
-                ))
-                .secondary(Btn::ghost(
-                    "boundless-plans-copy",
-                    "Copy Link",
-                    move |_, _, cx| {
-                        if !copy_view.read(cx).session.read(cx).locked {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                BOUNDLESS_PLANS_URL.into(),
-                            ));
-                        }
-                    },
-                ));
-            if !offline && profile != SecurityProfile::AnonCloud {
-                footer = footer.secondary(Btn::of(
-                    "boundless-plans-toggle-tor",
-                    Format::pick(token_tor, "Use Direct HTTPS", "Turn Tor On"),
-                    Btn::Ghost,
-                    locked || this.service.has_external_readonly_host(),
-                    move |_, _, cx| {
-                        tor_view.update(cx, |this, cx| {
-                            this.set_token_tor_from_cloud_ui(!token_tor, cx)
-                        })
-                    },
-                ));
-            }
-            dialog
-                .title(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(BrandMark::logo(
-                            BrandLogo::Boundless,
-                            18.,
-                            cx.theme().is_dark(),
-                        ))
-                        .child("20% Off Boundless LLM Plans"),
-                )
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .text_sm()
-                        .child(note)
-                        .child(UiSurface::selectable_mono(
+                );
+                let footer = ActionBar::new("boundless-plans-footer")
+                    .leading(dialog_ext_url_btn(
+                        "boundless-plans-docs",
+                        "Docs",
+                        Btn::Ghost,
+                        blocked || locked,
+                        BOUNDLESS_DOCS_URL,
+                        svc,
+                        wid,
+                    ))
+                    .secondary(Btn::ghost(
+                        "boundless-plans-copy",
+                        "Copy Link",
+                        move |_, _, cx| {
+                            if !view.read(cx).session.read(cx).locked {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    BOUNDLESS_PLANS_URL.into(),
+                                ));
+                            }
+                        },
+                    ));
+                dialog
+                    .title(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(BrandMark::logo(
+                                BrandLogo::Boundless,
+                                18.,
+                                cx.theme().is_dark(),
+                            ))
+                            .child("20% Off Boundless LLM Plans"),
+                    )
+                    .child(v_flex().gap_2().text_sm().child(note).child(
+                        UiSurface::selectable_mono(
                             "boundless-plans-url-well",
                             BOUNDLESS_PLANS_URL,
                             cx,
-                        )),
-                )
-                .footer(footer.primary(primary).render(cx))
-        });
+                        ),
+                    ))
+                    .footer(footer.primary(primary).render(cx))
+            });
     }
 
     pub(crate) fn open_boundless_tour_dialog(

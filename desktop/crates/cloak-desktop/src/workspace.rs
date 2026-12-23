@@ -1697,15 +1697,6 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(crate) fn set_security_profile_from_ui(
-        &mut self,
-        prof: SecurityProfile,
-        cx: &mut Context<Self>,
-    ) {
-        let shown = SessionPosture::from_session(self.session.read(cx));
-        let _ = self.set_security_profile_from_ui_checked(prof, shown, cx);
-    }
-
     pub(crate) fn set_security_profile_from_ui_checked(
         &mut self,
         prof: SecurityProfile,
@@ -2202,6 +2193,7 @@ impl WorkspaceWindow {
         } else {
             "Enable 1-click Paranoid Mode (Anonymous cloud, Tor cover traffic, prompt rewriting)"
         });
+        let shown = SessionPosture::from_session(sess);
         let prof_btns: Vec<_> = [
             (
                 SecurityProfile::LocalOnly,
@@ -2212,7 +2204,7 @@ impl WorkspaceWindow {
             (
                 SecurityProfile::PrivateCloud,
                 "traffic-prof-private",
-                "Private",
+                "Normal Web",
             ),
         ]
         .into_iter()
@@ -2221,7 +2213,9 @@ impl WorkspaceWindow {
                 id,
                 lbl,
                 sess.security_profile == prof,
-                move |this, cx| this.set_security_profile_from_ui(prof, cx),
+                move |this, cx| {
+                    let _ = this.set_security_profile_from_ui_checked(prof, shown, cx);
+                },
                 cx,
             )
             .disabled(profile_locked)
