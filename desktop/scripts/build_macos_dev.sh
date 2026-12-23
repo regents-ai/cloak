@@ -924,7 +924,7 @@ fi
 if [ -z "$RUNTIME_PACKS_MANIFEST" ]; then
   if [ -f "$ROOT/desktop/packaging/runtime-packs-macos.json" ]; then
     RUNTIME_PACKS_MANIFEST="$ROOT/desktop/packaging/runtime-packs-macos.json"
-  elif [ "$(uname -m)" = arm64 ] && [ -z "${CLOAK_RUNTIME_PACK_FRAGMENTS_DIR:-}" ]; then
+  elif [ "$(uname -m)" = arm64 ] && [ -f "$ROOT/desktop/packaging/runtime-packs-macos-arm64.json" ]; then
     RUNTIME_PACKS_MANIFEST="$ROOT/desktop/packaging/runtime-packs-macos-arm64.json"
   fi
 fi
