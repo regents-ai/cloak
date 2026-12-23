@@ -1280,6 +1280,8 @@ fn render_chat_workbench(
             .child(render_guest_check_comparison_card(
                 tr, p, g, find_inp, &ctx, cx,
             ));
+    } else if !in_break && let Some(note) = review::past_proposal(g, vc, cx) {
+        scroll = scroll.child(note.flex_shrink_0());
     }
     let body = v_flex()
         .id("chat-center-column")

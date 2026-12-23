@@ -663,6 +663,64 @@ fn before_after_panel(e: &StagedFileEdit, cx: &App) -> Stateful<Div> {
         .child(pane("chat-ba-after", "After", &e.proposed_text))
 }
 
+// A saved trace records what was proposed, not whether the owner later applied it.
+pub(super) fn past_proposal(
+    grant: Option<&ProjectGrant>,
+    vc: &ChatViewCtx<'_>,
+    cx: &App,
+) -> Option<Div> {
+    use cloak_desktop_service::domains::workspace_agent::WorkTraceVerdict;
+    let t = vc.ws.active_thread.as_ref()?;
+    let last = t.messages.last()?;
+    if vc.sess.locked
+        || t.mode != super::ChatMode::Agent
+        || t.review_state.is_some()
+        || t.run_state != AgentRunState::Ready
+        || last.streaming
+        || last.completion_status.is_some()
+        || !t
+            .work_traces
+            .get(&last.id)?
+            .steps
+            .iter()
+            .any(|s| s.tool_name == "propose_patch" && s.verdict == WorkTraceVerdict::Staged)
+    {
+        return None;
+    }
+    let ctx = vc.ctx();
+    let action = if grant.is_none_or(|g| g.revoked) {
+        Some(
+            ctx.ui_act("chat-proposal-folder", "Choose folder", Btn::Ghost, |u| {
+                u.s.folder_picker_open = true
+            }),
+        )
+    } else {
+        let input = vc.chat_input.clone();
+        let shown = t.clone();
+        (t.draft.is_empty() && input.read(cx).value().is_empty()).then(|| {
+            ctx.act("chat-proposal-recheck", "Draft a recheck", Btn::Ghost, move |c, w, cx| {
+                let current = c.service.chat_get_thread(&shown.id);
+                if c.is_live_unlocked_normal(cx)
+                    && current.is_some_and(|v| Arc::ptr_eq(&v.thread, &shown))
+                    && c.saved_work.read(cx).attachment_target(&shown, cx).is_some()
+                    && input.read(cx).value().is_empty()
+                {
+                    let ask = "Check the previous proposal against the current file. Suggest a fresh edit only if needed.";
+                    c.saved_work.update(cx, |ed, cx| ed.set_draft(ask.into(), w, cx));
+                    w.focus(&input.focus_handle(cx), cx);
+                }
+            })
+        })
+    };
+    Some(banner(
+        NoticeTone::Neutral,
+        "No pending edit",
+        Some("Check the file before requesting another change.".into()),
+        action.map(IntoElement::into_any_element),
+        cx,
+    ))
+}
+
 pub(crate) fn render_uncertain_recovery_banner(
     t: &Arc<ConversationThread>,
     statuses: &[FileRecoveryStatus],
