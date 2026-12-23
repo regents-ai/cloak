@@ -22,7 +22,7 @@ use cloak_ui_kit::{
 };
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
+    ActiveTheme as _,
     checkbox::Checkbox,
     diff::{Diff, DiffMode},
     h_flex,
@@ -134,7 +134,13 @@ pub(crate) fn render_review_card(
             || matches!(t.run_state, AgentRunState::NeedsReview { .. })
             || matches!(t.review_state, Some(ReviewState::Conflict(_)))
             || (pend && p.approval_binding.is_none()));
-    let can_apply = sel > 0 && !again && !t.run_state.is_active();
+    let finished = !pend
+        && !conflict
+        && !again
+        && matches!(
+            t.review_state,
+            Some(ReviewState::Saved | ReviewState::Undone)
+        );
     let sim = SHOW_BREAK_UI && g.is_some_and(|g| g.disposable_sample) && pend && !conflict;
     let sources = if p.citations.is_empty() {
         "Sources: Granted project files".into()
@@ -161,7 +167,11 @@ pub(crate) fn render_review_card(
     });
     UiSurface::titled_card(
         "chat-review-card",
-        p.headline.clone(),
+        if finished {
+            "File changes".into()
+        } else {
+            p.headline.clone()
+        },
         Some(sources.into()),
         Some(toggle.into_any_element()),
         cx,
@@ -171,13 +181,17 @@ pub(crate) fn render_review_card(
         el.child(exact_diff_panel(ui, &p.candidate_digest, cx))
     })
     .child(UiSurface::col().gap_1().children(rows))
-    .child(guest_check_section(t, p, g, vc, cx))
-    .child(review_action_bar(
-        &ctx,
-        t,
-        (sel, can_apply, undo, again, sim),
-        cx,
-    ))
+    .when(!finished, |el| {
+        el.child(guest_check_section(t, p, g, vc, cx))
+    })
+    .when(!finished || undo, |el| {
+        el.child(review_action_bar(
+            &ctx,
+            t,
+            (sel, finished, undo, again, sim),
+            cx,
+        ))
+    })
 }
 
 fn staged_file_row(
@@ -192,7 +206,6 @@ fn staged_file_row(
     let shown = Arc::clone(t);
     let chk = Checkbox::new(format!("chat-staged-chk-{ix}"))
         .checked(e.selected)
-        .disabled(e.status != StagedFileStatus::Pending)
         .on_change(move |_, _, cx| {
             ctx.toast_result(
                 ctx.service.workspace_toggle_staged_file(&shown, &path),
@@ -220,7 +233,7 @@ fn staged_file_row(
         .min_w_0()
         .gap_2()
         .items_center()
-        .child(chk)
+        .when(e.status == StagedFileStatus::Pending, |el| el.child(chk))
         .child(
             v_flex()
                 .flex_1()
@@ -327,7 +340,7 @@ fn run_review_act(act: ReviewAct, shown: &Arc<ConversationThread>, ctx: &ChatCtx
 fn review_action_bar(
     ctx: &ChatCtx,
     t: &Arc<ConversationThread>,
-    (sel, can_apply, undo, again, sim): (usize, bool, bool, bool, bool),
+    (sel, finished, undo, again, sim): (usize, bool, bool, bool, bool),
     cx: &App,
 ) -> Stateful<Div> {
     let mk = |id: &'static str, lbl: &'static str, kind: Btn, dis: bool, act: ReviewAct| {
@@ -343,7 +356,7 @@ fn review_action_bar(
             Btn::Ghost,
             sel == 0 || t.has_pending_work(),
             ReviewAct::RunChecks,
-            true,
+            !finished,
         ),
         (
             "chat-review-discard",
@@ -351,13 +364,13 @@ fn review_action_bar(
             Btn::Ghost,
             t.run_state.is_active(),
             ReviewAct::Discard,
-            true,
+            !finished,
         ),
         (
             "chat-review-undo",
             "Undo",
             Btn::Ghost,
-            false,
+            t.run_state.is_active(),
             ReviewAct::Undo,
             undo,
         ),
@@ -380,13 +393,15 @@ fn review_action_bar(
     ];
     let mut bar = ActionBar::new("chat-review-actions")
         .bordered_top(true)
-        .primary(mk(
-            "chat-review-apply",
-            "Apply changes",
-            Btn::Primary,
-            !can_apply,
-            ReviewAct::Apply,
-        ));
+        .when(!finished, |bar| {
+            bar.primary(mk(
+                "chat-review-apply",
+                "Apply changes",
+                Btn::Primary,
+                sel == 0 || again || t.run_state.is_active(),
+                ReviewAct::Apply,
+            ))
+        });
     for (id, lbl, kind, dis, act, show) in extras {
         if show {
             bar = bar.secondary(mk(id, lbl, kind, dis, act));

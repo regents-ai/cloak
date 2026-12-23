@@ -65,20 +65,18 @@ fn diff_jump_card(p: &StagedPatch, fw: bool, ctx: &ChatCtx, cx: &App) -> Statefu
     let n = |st| p.edits.iter().filter(|e| e.status == st).count();
     let pend = n(StagedFileStatus::Pending);
     let app = n(StagedFileStatus::Applied);
-    let sub = match (pend > 0, app > 0) {
-        (true, true) => format!(
-            "{} pending · {app} saved (Undo ready)",
-            Format::plural(pend, "file", "files")
-        ),
-        (true, false) => format!(
-            "{} staged · 0 bytes written until you approve",
-            Format::plural(pend, "file", "files")
-        ),
-        (false, _) => format!(
-            "{} saved · Undo ready",
-            Format::plural(app, "file", "files")
-        ),
+    let mut sub = match (pend, app) {
+        (0, _) if n(StagedFileStatus::ConflictStale) > 0 => "Files changed · Refresh review".into(),
+        (0, _) if p.preferences_revoked() => "Preferences revoked".into(),
+        (0, 0) if n(StagedFileStatus::Reverted) > 0 => "Changes undone".into(),
+        (0, 0) => "No pending edits".into(),
+        (0, _) => format!("{} saved", Format::plural(app, "file", "files")),
+        (_, 0) => format!("{} pending", Format::plural(pend, "file", "files")),
+        _ => format!("{pend} pending · {app} saved"),
     };
+    if !p.undo_records.is_empty() {
+        sub.push_str(" · Undo ready");
+    }
     let jump = ctx.act(
         "chat-project-rail-jump-review",
         "Inspect Diff & Review",
