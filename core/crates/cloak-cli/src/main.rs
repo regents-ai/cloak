@@ -92,7 +92,7 @@ enum Commands {
     Mesh { #[arg(long, global = true)] registry: Option<PathBuf>, #[arg(long, global = true)] json: bool, #[command(subcommand)] action: MeshAction },
     /// Validate or fetch Relay.link cross-rail bridge quotes across Arc, Base, Tempo, and Ethereum.
     Bridge { #[command(subcommand)] action: BridgeAction },
-    /// Inspect managed Tor Expert Bundle discovery and cover traffic policy.
+    /// Check Tor availability, the managed binary and cover traffic.
     Tor { #[command(subcommand)] action: TorAction },
     /// Run Windows HCS / Hyper-V sealed NIC-less Linux MicroVM preflight diagnostics.
     Hyperv { #[command(subcommand)] action: HypervAction },
@@ -763,6 +763,10 @@ mod desktop_ipc {
     }
 
     impl DesktopStatus {
+        pub(super) fn tor_label(&self) -> &'static str {
+            if self.locked { "unknown (Cloak locked)" } else if self.tor_available { "available" } else { "unavailable" }
+        }
+
         pub(super) fn state(&self) -> &'static str {
             if self.locked {
                 "Locked"
@@ -977,7 +981,7 @@ fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -
             st.security_profile, st.policy_epoch, st.service_generation
         ),
         format!("Door: {door}"),
-        format!("Tor: {}", if st.tor_available { "available" } else { "unavailable" }),
+        format!("Tor: {}", st.tor_label()),
     ];
     if st.pause_save_pending == Some(true) {
         lines.push("Connected Apps paused. Save pending.".into());
@@ -2019,15 +2023,21 @@ fn run_bridge(action: BridgeAction) -> CliRes {
 
 fn run_tor(action: TorAction) -> ExitCode {
     let TorAction::Status { data_dir: d, json } = action;
+    let desktop = desktop_ipc::query_status(d.clone()).ok().flatten();
+    let available = desktop.as_ref().filter(|s| !s.locked).map(|s| s.tor_available);
+    let state = desktop.as_ref().map(|s| s.state());
     let tor_dir = data_dir(d).join("tor").to_string_lossy().into_owned();
     let bin = locate_tor_binary().map(|p| p.to_string_lossy().into_owned());
     let cover = CoverTrafficPolicy::embedded();
     let doc = json!({
+        "desktopState": state, "torAvailable": available,
         "binaryFound": bin.is_some(), "binaryPath": bin,
         "coverTrafficLockedOnForZkapi": cover.locked_on_for_zkapi(),
         "coverTargetCount": cover.target_count(), "dataDir": tor_dir,
     });
     emit_json_or(json, &doc, |_| {
+        let status = desktop.as_ref().map_or("unknown (Cloak unavailable)", |s| s.tor_label());
+        println!("Tor:           {status}");
         println!("Tor Binary:    {}\nCover Traffic: {} ({} targets from reference/cover.json)\nData Dir:      {tor_dir}",
             bin.as_deref().unwrap_or("not found"),
             if cover.locked_on_for_zkapi() { "LOCKED ON for zkAPI" } else { "unlocked" },
