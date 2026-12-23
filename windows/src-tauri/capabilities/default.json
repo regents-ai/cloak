@@ -21,6 +21,7 @@
       "allow": [
         { "url": "https://regents.sh/patchbay/cloak" },
         { "url": "https://regents.sh/docs/cloak/wallets" },
+        { "url": "https://regents.sh/docs/cloak/cloud/boundless" },
         { "url": "https://regents.sh/docs/trust-boundaries" },
         { "url": "https://regents.sh/cloak" },
         { "url": "https://regents.sh/account/agents" },
@@ -82,6 +83,12 @@
         { "url": "https://engy.ai" },
         { "url": "https://get.malibu.tech/skill.md" },
         { "url": "https://platform.pearlresearch.ai" },
+        { "url": "https://docs.arcium.com/blackthorn/cvm-mode" },
+        { "url": "https://gray.ai/docs/privacy-security-authenticity" },
+        { "url": "https://dphn.ai/docs/dphn-api" },
+        { "url": "https://fireworks.ai/blog/what-zero-data-retention-means-at-fireworks" },
+        { "url": "https://lutheos.com/en/privacy" },
+        { "url": "https://docs.morphllm.com/quickstart" },
         { "url": "mailto:build@regents.sh?subject=*" }
       ]
     },

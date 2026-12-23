@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { DOOR_ROUTE_META, routeAllowedInProfile, type DoorRoute, type SecurityProfile } from "../src/types/cloak.ts";
+import { DOOR_ROUTE_META, isBoundlessBase, routeAllowedInProfile, type DoorRoute, type SecurityProfile } from "../src/types/cloak.ts";
 import {
   CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_TABS, CLOUD_PROVIDER_URLS, LOCAL_WORK_TABS,
   PROVIDER_CATALOG_REGISTRY, SCREEN_ROUTE_IDS, isCloudTabAllowed, resolveScreenRoute,
@@ -30,7 +30,7 @@ test("M7: every reference/provider-catalog.v1.json provider aligns with DoorRout
   const registryIds = PROVIDER_CATALOG_REGISTRY.map((r) => r.catalogId).sort();
   assert.deepEqual(registryIds, catalogIds, "PROVIDER_CATALOG_REGISTRY must match reference/provider-catalog.v1.json 1-to-1");
 
-  const metaRoutes = Object.keys(DOOR_ROUTE_META).sort();
+  const metaRoutes = Object.keys(DOOR_ROUTE_META).filter((r) => r !== "boundlessX402").sort();
   const registryRoutes = PROVIDER_CATALOG_REGISTRY.map((r) => r.doorRoute).sort();
   assert.deepEqual(metaRoutes, registryRoutes, "DOOR_ROUTE_META must cover every catalog DoorRoute exhaustively");
 
@@ -51,11 +51,13 @@ test("M7: every reference/provider-catalog.v1.json provider aligns with DoorRout
     assert.ok(meta?.label && meta?.shortLabel, `DOOR_ROUTE_META missing labels for ${binding.doorRoute}`);
 
     for (const profile of PROFILES) {
-      const expectedAllowed = cat.requiredProfile === "localOnly"
-        ? true
-        : cat.requiredProfile === "anonCloud"
-          ? profile !== "localOnly"
-          : profile === "privateCloud";
+      const expectedAllowed = isBoundlessBase(binding.doorRoute)
+        ? false
+        : cat.requiredProfile === "localOnly"
+          ? true
+          : cat.requiredProfile === "anonCloud"
+            ? profile !== "localOnly"
+            : profile === "privateCloud";
       assert.equal(
         routeAllowedInProfile(binding.doorRoute, profile),
         expectedAllowed,

@@ -790,35 +790,49 @@ impl SiwaIdentityManager {
         live_policy_epoch: u64,
     ) -> Result<(SiwaGrantProposal, SiwaActionGrant), SiwaError> {
         self.mutate_state(|state| {
-            let (now, s) = (Utc::now(), state.proposal_mut(proposal_id)?.clone());
-            if s.status != SiwaGrantProposalStatus::Pending {
-                return Err(refused("proposal_not_pending", format!("SIWA grant proposal is {:?}, not pending.", s.status)));
+            let (now, snapshot) = (Utc::now(), state.proposal_mut(proposal_id)?.clone());
+            if snapshot.status != SiwaGrantProposalStatus::Pending {
+                return Err(refused("proposal_not_pending", format!("SIWA grant proposal is {:?}, not pending.", snapshot.status)));
             }
-            validate_siwa_grant_proposal_fields(&s.service_audience, &s.allowed_actions, s.max_calls, s.ttl_minutes)?;
-            if s.allowed_origins.is_empty() || s.allowed_origins.iter().any(|o| o.trim().is_empty()) {
+            validate_siwa_grant_proposal_fields(
+                &snapshot.service_audience,
+                &snapshot.allowed_actions,
+                snapshot.max_calls,
+                snapshot.ttl_minutes,
+            )?;
+            if snapshot.allowed_origins.is_empty() || snapshot.allowed_origins.iter().any(|o| o.trim().is_empty()) {
                 return Err(refused("invalid_origins", "SIWA grant proposal must specify at least one valid origin."));
             }
-            let validated_origins = self.resolve_grant_origins(s.allowed_origins.clone(), &s.allowed_actions)?;
-            let recomputed = s.recompute_hash()?;
-            if recomputed != s.proposal_hash || recomputed != expected_proposal_hash {
+            let validated_origins =
+                self.resolve_grant_origins(snapshot.allowed_origins.clone(), &snapshot.allowed_actions)?;
+            let recomputed = snapshot.recompute_hash()?;
+            if recomputed != snapshot.proposal_hash || recomputed != expected_proposal_hash {
                 return Err(refused("proposal_hash_mismatch",
                     "Approved digest does not match the recomputed SIWA grant proposal contents."));
             }
-            if s.policy_epoch == 0 || live_policy_epoch == 0 || s.policy_epoch != live_policy_epoch {
+            if snapshot.policy_epoch == 0 || live_policy_epoch == 0 || snapshot.policy_epoch != live_policy_epoch {
                 return Err(refused("policy_epoch_drift", format!(
                     concat!(
                         "Security posture changed or lacked a valid epoch when this grant was proposed ",
                         "(epoch {} vs live {}). Re-propose it to review."
                     ),
-                    s.policy_epoch, live_policy_epoch
+                    snapshot.policy_epoch, live_policy_epoch
                 )));
             }
-            state.agent(s.agent_id)?.require_not_revoked("Cannot approve a grant for a revoked agent identity.")?;
+            state
+                .agent(snapshot.agent_id)?
+                .require_not_revoked("Cannot approve a grant for a revoked agent identity.")?;
             let grant = GrantSpec {
-                agent_id: s.agent_id, caller: s.authenticated_caller, service_audience: s.service_audience,
-                allowed_origins: validated_origins, allowed_actions: s.allowed_actions,
-                max_calls: s.max_calls.max(1), ttl_minutes: s.ttl_minutes, task_label: s.task_label,
-            }.into_grant(now);
+                agent_id: snapshot.agent_id,
+                caller: snapshot.authenticated_caller,
+                service_audience: snapshot.service_audience,
+                allowed_origins: validated_origins,
+                allowed_actions: snapshot.allowed_actions,
+                max_calls: snapshot.max_calls.max(1),
+                ttl_minutes: snapshot.ttl_minutes,
+                task_label: snapshot.task_label,
+            }
+            .into_grant(now);
             state.grants.push(grant.clone());
             let prop = state.proposal_mut(proposal_id)?;
             (prop.status, prop.resolved_at, prop.approved_grant_id) =

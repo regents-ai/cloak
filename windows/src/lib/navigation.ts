@@ -92,6 +92,20 @@ export const PROVIDER_CATALOG_REGISTRY: readonly ProviderCatalogBinding[] = [
   { catalogId: "venice", doorRoute: "venice", cloudTab: "venice", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
   { catalogId: "tempo", doorRoute: "tempo", cloudTab: "boundless", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
   { catalogId: "surplus", doorRoute: "surplus", cloudTab: "surplus", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
+  {
+    catalogId: "boundless_key",
+    doorRoute: "boundless_key",
+    cloudTab: null,
+    clientPlatforms: ALL_OS,
+    desktopUiStatus: "pending_workspace",
+  },
+  {
+    catalogId: "boundless_x402",
+    doorRoute: "boundless_x402",
+    cloudTab: null,
+    clientPlatforms: ALL_OS,
+    desktopUiStatus: "pending_workspace",
+  },
   { catalogId: "zkapi", doorRoute: "zkapi", cloudTab: "zkapi", clientPlatforms: MAC_ONLY, runtimePlatforms: MAC_ONLY, desktopUiStatus: "active" },
   { catalogId: "prime_inference", doorRoute: "prime_inference", cloudTab: "prime_inference", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
   { catalogId: "openrouter", doorRoute: "openrouter", cloudTab: "openrouter", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
@@ -107,6 +121,12 @@ export const PROVIDER_CATALOG_REGISTRY: readonly ProviderCatalogBinding[] = [
   { catalogId: "orbio_gateway", doorRoute: "orbio_gateway", cloudTab: "orbio", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
   { catalogId: "opengradient_private", doorRoute: "opengradient_private", cloudTab: "opengradient", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
   { catalogId: "opengradient_verified", doorRoute: "opengradient_verified", cloudTab: "opengradient", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
+  { catalogId: "blackthorn", doorRoute: "blackthorn", cloudTab: null, clientPlatforms: ALL_OS, desktopUiStatus: "pending_workspace" },
+  { catalogId: "gray", doorRoute: "gray", cloudTab: null, clientPlatforms: ALL_OS, desktopUiStatus: "pending_workspace" },
+  { catalogId: "dolphin", doorRoute: "dolphin", cloudTab: null, clientPlatforms: ALL_OS, desktopUiStatus: "pending_workspace" },
+  { catalogId: "fireworks", doorRoute: "fireworks", cloudTab: null, clientPlatforms: ALL_OS, desktopUiStatus: "pending_workspace" },
+  { catalogId: "lutheos", doorRoute: "lutheos", cloudTab: null, clientPlatforms: ALL_OS, desktopUiStatus: "pending_workspace" },
+  { catalogId: "morph", doorRoute: "morph", cloudTab: null, clientPlatforms: ALL_OS, desktopUiStatus: "pending_workspace" },
 ];
 const CLOUD_PROVIDERS: ReadonlyArray<readonly [CloudProviderId, string, string]> = [
   ["near", "NEAR AI", "https://cloud.near.ai"], ["phala", "Phala", "https://phala.com"],

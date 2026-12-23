@@ -69,7 +69,7 @@ test("reference/models.json and reference/tested-local-models.json pin verified 
   const tested = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "reference/tested-local-models.json"), "utf8"));
   for (const rec of tested) {
     assert.ok(
-      ["fastDecisions", "everydayAgentic", "smarterSlower", "scientific"].includes(rec.catalogCategory),
+      ["fastDecisions", "everydayAgentic", "smarterSlower", "scientific", "uncensoredAbliterated"].includes(rec.catalogCategory),
       `missing or invalid catalogCategory on ${rec.id}`,
     );
   }
