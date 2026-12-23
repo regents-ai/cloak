@@ -5,6 +5,7 @@ super::simple_compat_hooks!(AkashMlHooks, "akashml", AKASHML_API_BASE);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openai_compat::OpenAiCompatHooks;
     use cloak_core::{ProviderRegistry, RetentionPolicyKind, VerificationStatus};
 
     #[test]

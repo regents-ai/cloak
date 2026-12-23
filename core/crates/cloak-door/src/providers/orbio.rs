@@ -24,6 +24,7 @@ pub fn split_incognito_model(raw: &str) -> (OrbioServingProvider, String) { spli
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
     use serde_json::json;
 
     #[test]

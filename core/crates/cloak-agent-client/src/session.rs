@@ -2414,7 +2414,7 @@ mod tests {
                 arguments: json!({"path": "package.json"}),
             },
         ];
-        assert!(validate_observed_batch(&reads).is_ok());
+        assert!(validate_observed_batch(&reads, false).is_ok());
 
         let mut used = HashSet::new();
         assert!(
@@ -2461,14 +2461,14 @@ mod tests {
             },
         ];
         assert!(matches!(
-            validate_observed_batch(&mixed),
+            validate_observed_batch(&mixed, false),
             Err(AgentClientError::InvalidToolCall(_))
         ));
 
         // Duplicate call_ids in batch rejected.
         let dup = vec![reads[0].clone(), reads[0].clone()];
         assert!(matches!(
-            validate_observed_batch(&dup),
+            validate_observed_batch(&dup, false),
             Err(AgentClientError::InvalidToolCall(_))
         ));
     }

@@ -4272,6 +4272,9 @@ async fn get_provider_privacy_taxonomy(runtime: State<'_, Arc<CloakRuntime>>) ->
         openrouter_require_zdr: cfg.openrouter_require_zdr, engy_require_zdr: cfg.engy_require_zdr,
         prime_show_gateway: cfg.prime_show_gateway_models, chutes_e2ee_enabled: cfg.chutes_e2ee_enabled,
         gray_tor: cfg.gray_via_tor, gray_trusted_hosts: cfg.gray_trusted_hosts,
+        blackthorn_direct_cvm: cfg.blackthorn_connection_mode == cloak_core::BlackthornConnectionMode::DirectCvm,
+        blackthorn_tor: cfg.blackthorn_tor,
+        fireworks_us_only: cfg.fireworks_residency == cloak_core::FireworksResidency::UsOnly,
     };
     Ok(serde_json::to_value(cloak_core::ProviderRegistry::bundled().evaluate_taxonomy(&ctx)).unwrap_or_else(|_| json!({})))
 }
