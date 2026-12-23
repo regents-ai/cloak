@@ -496,11 +496,15 @@ impl WorkspaceWindow {
         let empty = ExternalMcpSnapshot::default();
         let snap = if locked { &empty } else { &ui.external_mcp };
         let busy = ui.slot(Slot::McpAction).busy;
-        let catalog = if snap.catalog.is_empty() {
+        let mut catalog = if snap.catalog.is_empty() {
             cloak_core::external_mcp::popular_mcp_catalog()
         } else {
             snap.catalog.clone()
         };
+        let local_only = stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly;
+        if local_only {
+            catalog.retain(|tpl| !tpl.requires_network);
+        }
         let posture = if preview {
             None
         } else if locked {
@@ -515,11 +519,11 @@ impl WorkspaceWindow {
                 "Connected Apps paused",
                 "External MCP tool execution is paused until you resume Connected Apps.",
             ))
-        } else if stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly {
+        } else if local_only {
             Some((
                 NoticeTone::Neutral,
-                "Local only",
-                "Remote servers are unavailable.",
+                Format::pick(stamp.offline, "Offline session", "Local only"),
+                "Only local templates are shown. Remote servers are unavailable.",
             ))
         } else {
             None
@@ -749,9 +753,17 @@ impl WorkspaceWindow {
             })
             .collect();
         FormPageBuilder::group_section(
-            Format::pick(rows.is_empty(), "mcp-hub-connected-empty", "mcp-hub-connected-servers"),
-            format!("Configured MCP Servers ({})", snap.servers.len()), Some(sub.into()), rows,
-            Some("No external MCP servers configured yet. Choose one from Popular MCPs below or add a custom server.".into()), cx)
+            Format::pick(
+                rows.is_empty(),
+                "mcp-hub-connected-empty",
+                "mcp-hub-connected-servers",
+            ),
+            format!("Configured MCP Servers ({})", snap.servers.len()),
+            Some(sub.into()),
+            rows,
+            Some("Choose a template below or add a custom server.".into()),
+            cx,
+        )
     }
 
     fn render_mcp_config_sheet(
@@ -953,7 +965,7 @@ impl WorkspaceWindow {
             cards,
         )
         .heading("Popular MCPs", Some(catalog.len()))
-        .trailing("1-click Read-Only templates behind Cloak's secret & PII firewall.")
+        .trailing("Choose a server to review its setup.")
     }
 
     fn render_mcp_setup_modal(
