@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::context_api::{ContextBackend, authorize_scope};
 use crate::error::DoorFailure;
-use crate::server::{CONTEXT_CALL, check_context_request};
+use crate::server::{CONTEXT_CALL, check_context_request, is_local_model_alias};
 
 pub const TOOL_NAME: &str = "cloak_delegate";
 pub const MAX_PROMPT_CHARS: usize = 64_000;
@@ -57,6 +57,11 @@ const KNOWN_DOOR_ERROR_CODES: &[&str] = &[
     "connected_apps_paused",
     "app_paused",
     "app_dispatch_revoked",
+    "local_only_blocked",
+    "model_override_forbidden",
+    "model_not_found",
+    "local_model_not_found",
+    "route_override_forbidden",
     "invalid_api_key",
     "permission_denied",
     "permission_forbidden",
@@ -127,7 +132,7 @@ pub fn tool_definition() -> Value {
         "is blocked."
     );
     let model_desc = concat!(
-        "Optional model ID (1-128 chars, no control chars), such as ",
+        "Optional exact model ID (1-128 chars, no control chars), such as ",
         "'muse-glimmer-1.5-30b-ora-3.1bpw', 'inkling-mini-jangh2', or a cloud model ID."
     );
     let session_desc = concat!(
@@ -609,12 +614,11 @@ fn parse_model(
         ));
     }
     if target != DelegateTarget::Local
-        && (trimmed.eq_ignore_ascii_case(DEFAULT_LOCAL_MODEL)
-            || trimmed.eq_ignore_ascii_case("cloak/cloak-local-only"))
+        && (is_local_model_alias(trimmed) || cloak_core::is_economy_auto_model(trimmed))
     {
         return Err(DoorFailure::bad_request(
             "invalid_model",
-            "Model 'cloak-local-only' can only be used with target 'local'.",
+            "Choose a cloud model or omit model to use the configured provider.",
         ));
     }
     Ok(Some(trimmed.to_string()))

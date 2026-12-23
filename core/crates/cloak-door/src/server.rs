@@ -276,7 +276,7 @@ fn extract_session_id(headers: &HeaderMap) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-fn is_local_model_alias(requested_model: &str) -> bool {
+pub(crate) fn is_local_model_alias(requested_model: &str) -> bool {
     let model = requested_model.trim();
     model.eq_ignore_ascii_case("cloak-local")
         || model.eq_ignore_ascii_case("cloak/cloak-local")
@@ -980,10 +980,21 @@ fn effective_model(
 ) -> Result<String, DoorFailure> {
     let listed = |m: &&str| ordered.iter().any(|id| id == m);
     if strict_exact_model {
-        return listed(&asked).then(|| asked.into()).ok_or_else(|| DoorFailure::not_found(
-            "local_model_not_found",
-            format!("Selected local model '{asked}' is unavailable. Choose an installed model in Local Models."),
-        ));
+        if forced.is_some_and(|pin| pin != asked) {
+            return Err(DoorFailure::forbidden(
+                "model_override_forbidden", "This app has a different model pinned. Omit model to use that choice.",
+            ));
+        }
+        if listed(&asked) { return Ok(asked.into()); }
+        return Err(match route {
+            DoorRoute::Local => DoorFailure::not_found(
+                "local_model_not_found",
+                format!("Selected local model '{asked}' is unavailable. Choose an installed model in Local Models."),
+            ),
+            _ => DoorFailure::not_found(
+                "model_not_found", format!("{} does not list model '{asked}'.", route.provider_name()),
+            ),
+        });
     }
     let is_economy_alias = cloak_core::is_economy_auto_model(asked);
     let is_virtual_alias = is_economy_alias || matches!(asked, "cloak-local" | "cloak-auto");
@@ -2305,6 +2316,7 @@ impl DoorState {
                 Body::from(normalized_body),
                 WireFormat::ChatCompletions,
                 started,
+                true,
             ) => res?,
         };
         let status = resp.status();
@@ -2320,11 +2332,12 @@ async fn run_completion_inner(
 ) -> Result<Response, DoorFailure> {
     let started = Instant::now();
     let admitted = admit_request_scoped(&state, &headers, side, true, Some(wire))?;
-    run_completion_admitted(state, admitted, headers, body, wire, started).await
+    run_completion_admitted(state, admitted, headers, body, wire, started, false).await
 }
 
 async fn run_completion_admitted(
     state: DoorState, mut admitted: AdmittedApp, headers: HeaderMap, body: Body, wire: WireFormat, started: Instant,
+    delegated: bool,
 ) -> Result<Response, DoorFailure> {
     let (anthropic, endpoint) = (wire.is_anthropic(), wire.endpoint());
     let route_header = parse_route_header(&headers)?;
@@ -2355,6 +2368,16 @@ async fn run_completion_admitted(
         && let Err(err) = apply_explicit_route_header(&cfg, &mut admitted, target_route, Some(&mut trace))
     {
         return Err(trace.block(err, None));
+    }
+    // Local delegation always names its route. An unqualified cloud task may only
+    // use the owner's existing cloud choices, never fall back to the local model.
+    if delegated && route_header == RouteHeader::None {
+        if admitted.local_only || !admitted.primary.is_cloud() {
+            return Err(trace.block(DoorFailure::forbidden(
+                "local_only_blocked", "This app uses a local model. Choose a cloud provider in Connected Apps.",
+            ), None));
+        }
+        admitted.candidates.retain(|r| r.is_cloud());
     }
     let strict_project_agent = header_str(&headers, "x-cloak-agent-policy").is_some_and(|v| v.eq_ignore_ascii_case("project_agent"));
     let may_reroute_local = !boundless_base && !admitted.agent && {
@@ -2429,6 +2452,9 @@ async fn run_completion_admitted(
     } else { None };
     let exec_req = serde_json::from_slice::<Value>(&openai_bytes)
         .map(|v| extract_execution_requirements(&v, endpoint, false)).unwrap_or_default();
+    let explicit_model = delegated && !is_local_model_alias(&requested_model)
+        && !cloak_core::is_economy_auto_model(&requested_model)
+        && !matches!(requested_model.as_str(), "cloak" | "cloak/cloak" | "cloak-auto" | "cloak/cloak-auto");
     let (route, list, model) = match state.resolve_route_and_model(
         RouteResolveArgs {
             app: &admitted,
@@ -2436,7 +2462,7 @@ async fn run_completion_admitted(
             requested_model: &requested_model,
             req: &exec_req,
             anthropic,
-            strict_exact_model: strict_project_agent,
+            strict_exact_model: strict_project_agent || explicit_model,
         },
         &mut trace.skipped,
     ).await {
