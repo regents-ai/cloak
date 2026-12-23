@@ -1153,11 +1153,7 @@ impl WorkspaceWindow {
         };
         let wallet_addr = self
             .cloud_state(cx)
-            .and_then(|st| {
-                st.vault_snapshot
-                    .wallet_addresses
-                    .get(WalletKind::Tempo.title())
-            })
+            .and_then(|st| st.vault_snapshot.wallet_addresses.get(&WalletKind::Tempo))
             .cloned();
         let ui = &self.boundless_ui;
 
@@ -1333,7 +1329,7 @@ impl WorkspaceWindow {
         let has_wallet = self.cloud_state(cx).is_some_and(|st| {
             st.vault_snapshot
                 .wallet_addresses
-                .contains_key(WalletKind::Tempo.title())
+                .contains_key(&WalletKind::Tempo)
         });
         let ui = &self.boundless_ui;
         let active_session = allowed

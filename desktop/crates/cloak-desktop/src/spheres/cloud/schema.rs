@@ -279,6 +279,7 @@ pub struct CloudProviderSchema {
     pub modes: Vec<EvaluatedProviderMode>,
     pub model_styles: Vec<ModelStyleTag>,
     pub models: Vec<CatalogModelEntry>,
+    pub tor_ready: bool,
     pub platform_supported: bool,
     pub platform_note: Option<String>,
 }
@@ -411,6 +412,7 @@ pub fn build_provider_schemas(
                     .unwrap_or_else(|| key.short_label().to_owned()),
             };
             CloudProviderSchema {
+                tor_ready: ctx.tor_running,
                 key,
                 display_name,
                 subtitle: key.subtitle(),

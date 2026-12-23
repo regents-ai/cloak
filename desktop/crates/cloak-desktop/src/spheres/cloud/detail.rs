@@ -116,7 +116,7 @@ fn provider_wallet_kind(key: CloudProviderKey, ui: &CloudUiState) -> Option<Wall
 }
 
 fn provider_accepts_api_key(key: CloudProviderKey, def: Option<&ProviderDefinition>) -> bool {
-    matches!(key, CloudProviderKey::Orbio | CloudProviderKey::Boundless)
+    key == CloudProviderKey::Orbio
         || def.is_some_and(|d| {
             matches!(
                 d.auth_type,
@@ -160,9 +160,7 @@ pub(super) fn inspect_credentials_vault_readonly(
                 }
             }
             for w in store.list_wallets() {
-                snap.wallet_addresses
-                    .entry(w.kind.title().to_owned())
-                    .or_insert(w.address);
+                snap.wallet_addresses.entry(w.kind).or_insert(w.address);
             }
         }
         Ok(None) => {}
@@ -170,16 +168,7 @@ pub(super) fn inspect_credentials_vault_readonly(
     }
     if has_bounded_file(&data_dir.join("orbio-oauth.sealed"), "orbio-oauth.sealed") {
         let status = OrbioOAuthManager::new(data_dir.to_path_buf()).status(profile);
-        snap.orbio_oauth_state = Some(
-            match status.state {
-                OrbioConnectionState::Disconnected => "Disconnected",
-                OrbioConnectionState::Connected => "Connected (rotating OAuth PKCE)",
-                OrbioConnectionState::SuspendedByProfile => "Suspended by Security Profile",
-                OrbioConnectionState::RefreshUncertain => "Refresh uncertain — reconnect",
-                OrbioConnectionState::Revoked => "Revoked — reconnect",
-            }
-            .to_owned(),
-        );
+        snap.orbio_oauth_state = Some(status.state);
         if let Some(bal) = status.key_info.and_then(|i| valid_amount(i.balance_usd)) {
             snap.orbio_balance_label = Some(format!("${bal:.2} Orbio credit"));
         }
@@ -948,7 +937,6 @@ pub(super) struct ProviderPanel<'a> {
     definition: Option<&'a ProviderDefinition>,
     pub(super) ui: &'a CloudUiState,
     pub(super) stamp: CloudPostureStamp,
-    tor_ready: bool,
 }
 
 impl ProviderPanel<'_> {
@@ -956,7 +944,7 @@ impl ProviderPanel<'_> {
         if self.stamp.offline || self.stamp.effective_profile == SecurityProfile::LocalOnly {
             return "Cloud requests paused";
         }
-        match (selected, self.tor_ready) {
+        match (selected, self.schema.tor_ready) {
             (true, false) => "Tor selected · Not connected",
             (true, true) => TOR_ON_SUB,
             (false, _) => TOR_OFF_SUB,
@@ -2157,7 +2145,7 @@ impl WorkspaceWindow {
         let accepts_key = provider_accepts_api_key(key, panel.definition);
         let saved_mask = ui.vault_snapshot.configured_keys.get(route_id);
         let wallet_addr = provider_wallet_kind(key, ui)
-            .and_then(|wk| ui.vault_snapshot.wallet_addresses.get(wk.title()));
+            .and_then(|wk| ui.vault_snapshot.wallet_addresses.get(&wk));
         let probe_busy = ui.provider_health_busy == Some(key);
         let available = state == Readiness::Ready && ui.provider_health_busy.is_none();
         let health = ui
@@ -2183,10 +2171,16 @@ impl WorkspaceWindow {
             let vault = &ui.vault_snapshot;
             let mut parts = Vec::new();
             if key == CloudProviderKey::Orbio {
-                parts.push(format!(
-                    "OAuth: {}",
-                    vault.orbio_oauth_state.as_deref().unwrap_or("Disconnected")
-                ));
+                let status = match vault.orbio_oauth_state {
+                    Some(OrbioConnectionState::Connected) => "Connected (rotating OAuth PKCE)",
+                    Some(OrbioConnectionState::SuspendedByProfile) => {
+                        "Suspended by Security Profile"
+                    }
+                    Some(OrbioConnectionState::RefreshUncertain) => "Refresh uncertain — reconnect",
+                    Some(OrbioConnectionState::Revoked) => "Revoked — reconnect",
+                    _ => "Disconnected",
+                };
+                parts.push(format!("OAuth: {status}"));
                 parts.extend(vault.orbio_balance_label.clone());
                 parts.extend(saved_mask.map(|m| format!("Gateway key {m}")));
             } else if accepts_key {
@@ -2482,7 +2476,6 @@ impl WorkspaceWindow {
     pub(super) fn render_provider_detail(
         &self,
         schema: &CloudProviderSchema,
-        tor_ready: bool,
         taxonomy: &EvaluatedPrivacyTaxonomy,
         stamp: CloudPostureStamp,
         cx: &mut Context<Self>,
@@ -2505,7 +2498,6 @@ impl WorkspaceWindow {
             definition: def_opt,
             ui,
             stamp,
-            tor_ready,
         };
         let header_sub = match def_opt {
             Some(d) => format!(
@@ -2535,7 +2527,7 @@ impl WorkspaceWindow {
                         .child(
                             UiSurface::row_wrap()
                                 .gap_2()
-                                .child(UiSurface::quiet("Live Door status:", cx))
+                                .child(UiSurface::quiet("Status", cx))
                                 .child(cooldown_pill.pill(cx)),
                         )
                 },
@@ -2862,7 +2854,7 @@ impl WorkspaceWindow {
                     Info(
                         "Tor circuit requirement",
                         "zkAPI unconditionally requires Tor; never falls back to direct HTTPS.",
-                        Format::pick(panel.tor_ready, "Tor ready", "Tor disconnected"),
+                        Format::pick(panel.schema.tor_ready, "Tor ready", "Tor disconnected"),
                     ),
                     Info(
                         "Unlinkable ETH ticket pool",
@@ -3086,12 +3078,8 @@ impl WorkspaceWindow {
                     .map(|p| p.auth_url.as_str()),
             )
         };
-        let connected = orbio
-            && ui
-                .vault_snapshot
-                .orbio_oauth_state
-                .as_deref()
-                .is_some_and(|s| s.starts_with("Connected"));
+        let connected =
+            orbio && ui.vault_snapshot.orbio_oauth_state == Some(OrbioConnectionState::Connected);
         let controls = Btn::pair(
             Btn::view(
                 Format::pick(orbio, "orbio-start-pkce-btn", "openrouter-start-pkce-btn"),
@@ -3475,7 +3463,7 @@ impl WorkspaceWindow {
         } else {
             ui.vault_snapshot
                 .wallet_addresses
-                .get(WalletKind::Venice.title())
+                .get(&WalletKind::Venice)
                 .map(|a| Format::middle_truncate(a, 14))
                 .unwrap_or_else(|| "No Base wallet".into())
         };

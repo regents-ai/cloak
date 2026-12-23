@@ -1857,12 +1857,8 @@ impl WorkspaceWindow {
                             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
                     );
                 };
-                let disabled = !schema.platform_supported
-                    || (key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled);
-                let via_tor = ui.provider_uses_tor(key, stamp.effective_profile);
-                let cooldown = analytics::resolve_provider_cooldown(
-                    key, disabled, via_tor, ui, stamp, cooldowns, break_mode,
-                );
+                let cooldown =
+                    analytics::resolve_provider_cooldown(schema, ui, stamp, cooldowns, break_mode);
                 let weak = cx.weak_entity();
                 let (card, actions) = gallery::card(
                     base,

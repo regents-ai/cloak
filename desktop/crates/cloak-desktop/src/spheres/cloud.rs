@@ -404,7 +404,7 @@ impl WorkspaceWindow {
                 } else if let CloudTab::Provider(key) = ui.active_tab
                     && let Some(schema) = schemas.iter().find(|schema| schema.key == key)
                 {
-                    pane.child(self.render_provider_detail(schema, privacy_ctx.tor_running, &taxonomy, stamp, cx))
+                    pane.child(self.render_provider_detail(schema, &taxonomy, stamp, cx))
                 } else {
                     pane.child(self.render_cloud_overview(&ui, &schemas, &taxonomy, stamp, cx))
                 })

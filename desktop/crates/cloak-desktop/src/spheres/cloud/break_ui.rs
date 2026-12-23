@@ -171,7 +171,7 @@ mod fixtures {
                 CloudProviderKey::Near => TierCooldown::Unavailable {
                     remaining: Some(Format::countdown(120).into()),
                 },
-                CloudProviderKey::Boundless => TierCooldown::Healthy,
+                CloudProviderKey::Boundless => TierCooldown::Configured,
                 _ => TierCooldown::Idle,
             }),
         }

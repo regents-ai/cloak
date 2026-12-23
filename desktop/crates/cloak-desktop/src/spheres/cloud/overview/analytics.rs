@@ -7,7 +7,9 @@ use super::super::break_ui::{
     preview_provider_cooldown,
 };
 use super::super::schema::{CloudProviderKey, CloudProviderSchema};
-use super::super::state::{CloudPostureStamp, CloudUiState};
+use super::super::state::{
+    BoundlessMethod, CloudPostureStamp, CloudUiState, OpenGradientTab, OrbioModeTab,
+};
 use crate::spheres::shared_integration::{ensure, redacted_error};
 use crate::workspace::WorkspaceWindow;
 use chrono::Utc;
@@ -15,8 +17,10 @@ use cloak_core::cloud_usage::{
     ActivityRangeFilter, CloudFundingKind, CloudUsageStatus, build_cloud_spend_analytics,
     format_cloud_activity_csv,
 };
+use cloak_core::orbio::OrbioConnectionState;
 use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_core::storage::{make_owner_only_dir, reject_symlink_path, write_owner_only_atomically};
+use cloak_core::vault::WalletKind;
 use cloak_desktop_service::domains::types::{
     CloudActivitySnapshot, CloudBalanceFreshness, CloudRailBalanceItem, CloudRailBalancesSnapshot,
     CloudReceiptSummaryRow, CloudRefundStatus, ProviderCooldownSnapshot, RoutingOutcomeKind,
@@ -29,33 +33,24 @@ use cloak_ui_kit::{
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::*;
 
-pub(crate) fn provider_has_live_config(key: CloudProviderKey, ui: &CloudUiState) -> bool {
-    if matches!(
-        key,
-        CloudProviderKey::Zkapi | CloudProviderKey::Blackthorn | CloudProviderKey::Antseed
-    ) {
-        return true;
-    }
-    let has_key = key
-        .catalog_ids()
-        .iter()
-        .any(|id| ui.vault_snapshot.configured_keys.contains_key(*id));
-    if has_key {
-        return true;
-    }
+fn provider_has_live_config(key: CloudProviderKey, ui: &CloudUiState) -> bool {
+    let vault = &ui.vault_snapshot;
+    let wallet = |kind| vault.wallet_addresses.contains_key(&kind);
+    let has_key = vault.configured_keys.contains_key(key.active_route_id(ui));
     match key {
-        CloudProviderKey::Orbio => ui.vault_snapshot.orbio_oauth_state.is_some(),
-        CloudProviderKey::OpenGradient => {
-            ui.vault_snapshot.opengradient_auth_present
-                || ui
-                    .vault_snapshot
-                    .wallet_addresses
-                    .contains_key("OpenGradient")
+        CloudProviderKey::Orbio if ui.orbio_mode == OrbioModeTab::Incognito => {
+            vault.orbio_oauth_state == Some(OrbioConnectionState::Connected)
         }
-        CloudProviderKey::Boundless => ui.vault_snapshot.wallet_addresses.contains_key("Tempo"),
-        CloudProviderKey::Venice => ui.vault_snapshot.wallet_addresses.contains_key("Venice"),
-        CloudProviderKey::Surplus => ui.vault_snapshot.wallet_addresses.contains_key("Surplus"),
-        _ => false,
+        CloudProviderKey::OpenGradient => match ui.og_mode {
+            OpenGradientTab::PrivateOhttp => has_key || vault.opengradient_auth_present,
+            OpenGradientTab::VerifiedX402 => wallet(WalletKind::OpenGradient),
+        },
+        CloudProviderKey::Boundless if ui.boundless_method != BoundlessMethod::ApiKey => {
+            wallet(WalletKind::Tempo)
+        }
+        CloudProviderKey::Venice if !ui.venice_pays_with_key => wallet(WalletKind::Venice),
+        CloudProviderKey::Surplus => has_key || wallet(WalletKind::Surplus),
+        _ => has_key,
     }
 }
 
@@ -114,22 +109,21 @@ pub(crate) fn cooldown_for_routes(
         }
     }
     best.unwrap_or(if configured {
-        TierCooldown::Healthy
+        TierCooldown::Configured
     } else {
         TierCooldown::Idle
     })
 }
 
-pub(crate) fn resolve_provider_cooldown(
-    key: CloudProviderKey,
-    disabled: bool,
-    via_tor: bool,
+pub(super) fn resolve_provider_cooldown(
+    schema: &CloudProviderSchema,
     ui: &CloudUiState,
     stamp: CloudPostureStamp,
     cooldowns: &[ProviderCooldownSnapshot],
     break_mode: BreakUiMode,
 ) -> TierCooldown {
-    if disabled {
+    let key = schema.key;
+    if !schema.platform_supported || (key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled) {
         return TierCooldown::Disabled;
     }
     if break_mode != BreakUiMode::Normal {
@@ -138,11 +132,11 @@ pub(crate) fn resolve_provider_cooldown(
     if stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly {
         return TierCooldown::Disabled;
     }
-    if via_tor && !stamp.tor_available {
-        return TierCooldown::Degraded("Tor off".into());
+    if ui.provider_uses_tor(key, stamp.effective_profile) && !schema.tor_ready {
+        return TierCooldown::Degraded("Tor disconnected".into());
     }
     cooldown_for_routes(
-        key.door_routes(),
+        &[key.active_door_route(ui)],
         cooldowns,
         provider_has_live_config(key, ui),
     )
@@ -156,25 +150,8 @@ pub(crate) fn resolve_detail_cooldown(
     break_mode: BreakUiMode,
 ) -> (TierCooldown, Vec<String>) {
     let blocked = stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly;
-    let disabled = !schema.platform_supported
-        || (schema.key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled);
-    let via_tor = ui.provider_uses_tor(schema.key, stamp.effective_profile);
     let active_route = schema.key.active_door_route(ui);
-    let pill = if disabled
-        || break_mode != BreakUiMode::Normal
-        || blocked
-        || (via_tor && !stamp.tor_available)
-    {
-        resolve_provider_cooldown(
-            schema.key, disabled, via_tor, ui, stamp, cooldowns, break_mode,
-        )
-    } else {
-        cooldown_for_routes(
-            &[active_route],
-            cooldowns,
-            provider_has_live_config(schema.key, ui),
-        )
-    };
+    let pill = resolve_provider_cooldown(schema, ui, stamp, cooldowns, break_mode);
     if blocked && break_mode == BreakUiMode::Normal {
         return (pill, Vec::new());
     }

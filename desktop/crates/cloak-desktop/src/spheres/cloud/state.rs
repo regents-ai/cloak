@@ -8,6 +8,7 @@ use cloak_core::bridge::{BridgeAsset, RelayBridgeQuote};
 use cloak_core::cloud_usage::ActivityRangeFilter;
 use cloak_core::credentials::WalletSigningKey as SecretBuf;
 use cloak_core::gray::GrayRoutingMode;
+use cloak_core::orbio::OrbioConnectionState;
 use cloak_core::pearl::{
     PEARL_EU_BASE_URL, PEARL_GLOBAL_BASE_URL, PearlConnectionProfile, PearlPersistedState,
     PearlResidency, StorePromptsPosture, pearl_state_path, preview_pearl_egress,
@@ -17,6 +18,7 @@ use cloak_core::privacy_shield::PrivacyShieldPolicy;
 use cloak_core::provider_registry::{CloudPrivacyTag, RuntimePrivacyContext};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::read_bounded_regular_file_if_present;
+use cloak_core::vault::WalletKind;
 use cloak_desktop_service::{ServiceSnapshot, TurnNearProof};
 use cloak_platform::chrome::CloudSubRoute;
 use cloak_ui_kit::WindowStore;
@@ -156,9 +158,9 @@ impl OpenRouterPendingPkce {
 pub struct ProviderVaultSnapshot {
     pub loaded: bool,
     pub configured_keys: BTreeMap<String, String>,
-    pub wallet_addresses: BTreeMap<String, String>,
+    pub wallet_addresses: HashMap<WalletKind, String>,
     pub backing_label: String,
-    pub orbio_oauth_state: Option<String>,
+    pub orbio_oauth_state: Option<OrbioConnectionState>,
     pub orbio_balance_label: Option<String>,
     pub opengradient_auth_present: bool,
     pub vault_error: Option<String>,

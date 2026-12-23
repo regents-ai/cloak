@@ -1972,7 +1972,7 @@ impl TierStrategy {
 pub enum TierCooldown {
     #[default]
     Ready,
-    Healthy,
+    Configured,
     Idle,
     Busy {
         remaining: SharedString,
@@ -2000,7 +2000,7 @@ impl TierCooldown {
         };
         let (text, tone): (SharedString, NoticeTone) = match self {
             Self::Ready => ("Ready".into(), NoticeTone::LiveGreen),
-            Self::Healthy => ("Healthy".into(), NoticeTone::LiveGreen),
+            Self::Configured => ("Configured".into(), NoticeTone::Neutral),
             Self::Idle => ("Idle".into(), NoticeTone::Neutral),
             Self::Busy { remaining, detail } => (
                 match detail {
