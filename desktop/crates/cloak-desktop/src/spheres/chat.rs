@@ -1627,11 +1627,7 @@ fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> St
         .btn(
             "chat-try-sample-juniper",
             Format::pick(tight, "Try Juniper", "Try a sample (Juniper Pottery)"),
-            if juniper_ready {
-                Btn::Primary
-            } else {
-                Btn::Ghost
-            },
+            Btn::Primary,
             !juniper_ready,
             move |c, w, cx| {
                 if !juniper_ready {
@@ -1652,9 +1648,6 @@ fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> St
             },
         )
         .when(!tight, |b| b.small())
-        .when(!juniper_ready, |b| {
-            b.tooltip("Install or import a local model first")
-        })
         .when(tight, |b| {
             b.accessibility_label("Try a sample (Juniper Pottery)")
         });
@@ -1668,7 +1661,7 @@ fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> St
         .when(!tight, |b| b.small());
     let acts = UiSurface::row_wrap()
         .justify_center()
-        .child(sample)
+        .when(juniper_ready, |el| el.child(sample))
         .child(folder)
         .when(SHOW_BREAK_UI, |el| {
             el.child(ctx.svc_act(
@@ -1679,7 +1672,7 @@ fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> St
             ))
         });
     let desc = if !juniper_ready && on_local {
-        "Download or import a local model above, or choose a folder."
+        "Choose a local model or a project folder."
     } else {
         "Ask a question or choose a folder to work with an agent."
     };

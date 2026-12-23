@@ -435,21 +435,26 @@ pub(crate) fn render_two_part_route_picker(
             )
             .child(UiSurface::quiet(r.retention_summary, cx));
         if r.route_id == "local" && !has_local {
-            let open = ctx.act(
-                "chat-picker-open-local-models",
-                "Open Local Models",
-                Btn::Ghost,
-                open_local_models_with_chat_return,
-            );
-            let note = concat!(
-                "No local model installed yet. Download any curated model in ",
-                "Local → Models or import a GGUF file."
-            );
+            let offline = vc.sess.offline_session_enforced;
             bx = bx.child(
-                UiSurface::bar()
-                    .justify_between()
-                    .child(UiSurface::quiet(note, cx).flex_1().min_w_0())
-                    .child(open),
+                UiSurface::row_wrap()
+                    .child(UiSurface::quiet("Choose a model on this device.", cx))
+                    .child(ctx.btn(
+                        "chat-picker-open-local-models",
+                        "Local Models",
+                        Btn::Ghost,
+                        vc.sess.locked,
+                        |c, w, cx| open_local_from_chat(LocalSubRoute::Models, c, w, cx),
+                    ))
+                    .when(!offline, |row| {
+                        row.child(ctx.btn(
+                            "chat-picker-open-engines",
+                            "Local Servers",
+                            Btn::Ghost,
+                            vc.sess.locked,
+                            |c, w, cx| open_local_from_chat(LocalSubRoute::Engines, c, w, cx),
+                        ))
+                    }),
             );
         }
         bx = bx.child(route_models_el(t, r, &matched, blocked, &bar_ctx, &ctx, cx));
@@ -685,14 +690,12 @@ fn start_offline_model_import(
     .detach();
 }
 
-fn open_local_models_with_chat_return(c: &ChatCtx, w: &mut Window, cx: &mut App) {
+fn open_local_from_chat(sub: LocalSubRoute, c: &ChatCtx, w: &mut Window, cx: &mut App) {
     c.parent.update(cx, |ws, cx| {
         ws.navigate_with_return(
             "Chat",
             CloakDestination::Chat { item_id: None },
-            CloakDestination::Local {
-                sub: LocalSubRoute::Models,
-            },
+            CloakDestination::Local { sub },
             w,
             cx,
         );
@@ -754,36 +757,25 @@ impl RenderOnce for MissingModelCard {
             });
             let other_active = active_dl.as_ref().filter(|_| rec_active.is_none());
 
-            let dl_btn = rec.as_ref().map(|r| {
+            let dl_btn = rec.as_ref().filter(|r| {
+                rec_active.is_some() || r.installed || (online_ok && r.pinned_catalog_id.is_some())
+            }).map(|r| {
                 let (rec_id, rec_name) = (r.id.clone(), r.display_name.clone());
                 let is_cancelling = rec_active.is_some_and(|a| a.cancelling);
-                let can_start = !r.installed
-                    && r.pinned_catalog_id.is_some()
-                    && online_ok
-                    && other_active.is_none();
-                let disabled = self.sess.locked
-                    || self.in_break
-                    || is_cancelling
-                    || (rec_active.is_none() && !can_start);
-                let label = if r.installed {
-                    "Installed"
-                } else if is_cancelling {
+                let disabled = self.sess.locked || self.in_break || is_cancelling
+                    || (rec_active.is_none() && (r.installed || other_active.is_some()));
+                let label = if is_cancelling {
                     "Cancelling…"
                 } else if rec_active.is_some() {
                     "Cancel"
-                } else if r.pinned_catalog_id.is_none() {
-                    "Manual import"
+                } else if r.installed {
+                    "Installed"
                 } else if r.has_partials {
                     "Resume"
                 } else {
                     "Download"
                 };
-                let kind =
-                    if rec_active.is_some() || (can_start && !self.sess.locked && !self.in_break) {
-                        Btn::Primary
-                    } else {
-                        Btn::Ghost
-                    };
+                let kind = if disabled { Btn::Ghost } else { Btn::Primary };
                 let tip: SharedString = if self.sess.locked {
                     "Unlock Cloak to download a local model".into()
                 } else if self.in_break {
@@ -794,10 +786,6 @@ impl RenderOnce for MissingModelCard {
                     "Cancel active download (verified bytes stay on disk for resume)".into()
                 } else if other_active.is_some() {
                     "Wait for or cancel the active download first".into()
-                } else if r.pinned_catalog_id.is_none() {
-                    "Copy the source URL or import files locally".into()
-                } else if !online_ok {
-                    blocked_reason.clone().into()
                 } else {
                     format!("Download {} ({:.1} GB)", r.display_name, r.download_gb).into()
                 };
@@ -816,39 +804,24 @@ impl RenderOnce for MissingModelCard {
                 )
                 .tooltip(tip)
             });
-            let open = Btn::of(
-                "chat-missing-model-open-local",
-                "Local Models",
-                if dl_btn.is_none() {
-                    Btn::Primary
-                } else {
-                    Btn::Ghost
-                },
-                self.sess.locked,
-                cx.listener(|this, _, w, cx| {
-                    this.navigate_with_return(
-                        "Chat",
-                        CloakDestination::Chat { item_id: None },
-                        CloakDestination::Local {
-                            sub: LocalSubRoute::Models,
-                        },
-                        w,
-                        cx,
-                    );
-                }),
-            )
-            .accessibility_label("Open Local Models")
-            .tooltip("Browse all local models (Return to Chat available)");
+            let open = self.ctx.btn(
+                "chat-missing-model-open-local", "Local Models", Btn::Ghost, self.sess.locked,
+                |c, w, cx| open_local_from_chat(LocalSubRoute::Models, c, w, cx),
+            );
             let tog = self.ctx.ui_act(
                 "chat-missing-model-import-toggle",
                 Format::pick(self.show_imp, "Hide import", "Import…"),
-                Btn::Ghost,
+                if dl_btn.is_none() && !self.show_imp { Btn::Primary } else { Btn::Ghost },
                 |u| u.s.show_model_import = !u.s.show_model_import,
             );
             let actions = UiSurface::row_wrap()
                 .children(dl_btn)
-                .child(open)
                 .child(tog)
+                .child(open)
+                .when(!self.sess.offline_session_enforced, |row| row.child(self.ctx.btn(
+                    "chat-missing-model-open-engines", "Local Servers", Btn::Ghost, self.sess.locked,
+                    |c, w, cx| open_local_from_chat(LocalSubRoute::Engines, c, w, cx),
+                )))
                 .into_any_element();
             let mut card = UiSurface::titled_card(
                 "chat-missing-model-card",
@@ -912,13 +885,13 @@ impl RenderOnce for MissingModelCard {
             if let Some(r) = rec.as_ref() {
                 card = card.children(model_download_details(r, rec_active, online_ok, cx));
             }
-            if self.show_details || !online_ok || rec.as_ref().is_some_and(|r| r.pinned_catalog_id.is_none()) {
+            if self.show_details {
                 card = card.child(render_wrapped_url_row("chat-missing-model-url", label, url, cx));
             }
 
             let rec_installed = rec.as_ref().is_some_and(|r| r.installed);
             if !online_ok && !rec_installed && active_dl.is_none() {
-                if self.sess.locked || self.in_break {
+                if self.sess.locked || self.in_break || (!self.show_details && blocked_label.is_none()) {
                     card = card.child(UiSurface::quiet(blocked_reason.clone(), cx));
                 } else {
                     let target = blocked_label.as_deref().unwrap_or_else(|| {
