@@ -26,6 +26,9 @@ ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 DEV_LABEL="${CLOAK_DEV_LABEL:-}"
 CLI_LABEL_SET=0
+CHANNEL="dev"
+SHORT_VERSION_OVERRIDE="${CLOAK_SHORT_VERSION:-}"
+OUT_BUNDLE=""
 BUILD_PROFILE="release"
 DO_INSTALL=1
 BUNDLE_HELPERS=1
@@ -38,19 +41,22 @@ RUNTIME_PACKS_MANIFEST="${CLOAK_RUNTIME_PACKS_MANIFEST:-}"
 
 usage() {
   cat >&2 <<'EOF'
-usage: desktop/scripts/build_macos_dev.sh [--release|--debug] [--no-install] [--no-helpers] [--no-web-tools] [--with-wallet|--no-wallet] [--runtime-packs-manifest <json>] <A-Z>
+usage: desktop/scripts/build_macos_dev.sh [--release|--debug] [--channel dev|prod] [--version <ver>] [--out-bundle <path>] [--no-install] [--no-helpers] [--no-web-tools] [--with-wallet|--no-wallet] [--runtime-packs-manifest <json>] [<A-Z>]
 
 Options:
-  --release       Build optimized release binaries (default)
-  --debug         Build unoptimized debug binaries for fast iteration
-  --no-install    Stage, sign, and verify in a temp dir without writing to /Applications
-  --no-helpers    Skip building/staging bundled helpers (agent, share-worker, llama-server, handoff, dictate, check-host, cloak-web, cloak-wallet)
-  --no-llama      Skip staging bundled llama.cpp b13595 llama-server (same as CLOAK_SKIP_LLAMA_SERVER=1)
-  --no-web-tools  Skip optional web-tools/build.py (cloak-web + firecrawl-local) build
-  --with-wallet   Require building/staging cloak-wallet into Contents/Helpers/ (fail fast if unavailable)
-  --no-wallet     Skip building/staging cloak-wallet (overrides --release default and CLOAK_WALLET_BIN)
+  --release            Build optimized release binaries (default)
+  --debug              Build unoptimized debug binaries for fast iteration (dev channel only)
+  --channel dev|prod   Bundle channel: dev (default, requires <A-Z>) or prod (Cloak.app, requires --no-install --out-bundle)
+  --version <ver>      Override CFBundleShortVersionString (default: 0.12.0-dev for dev, 0.12.0-beta.1 for prod)
+  --out-bundle <path>  Copy verified signed .app bundle to <path> before cleaning staging dir (with --no-install)
+  --no-install         Stage, sign, and verify without writing to /Applications
+  --no-helpers         Skip building/staging bundled helpers
+  --no-llama           Skip staging bundled llama.cpp b13595 llama-server (same as CLOAK_SKIP_LLAMA_SERVER=1)
+  --no-web-tools       Skip optional web-tools/build.py (cloak-web + firecrawl-local) build
+  --with-wallet        Require building/staging cloak-wallet into Contents/Helpers/ (fail fast if unavailable)
+  --no-wallet          Skip building/staging cloak-wallet (overrides --release default and CLOAK_WALLET_BIN)
   --runtime-packs-manifest <json>  Merge signed runtimePacks + per-file pins into Contents/Resources/manifest.json
-  <A-Z>           Mandatory single uppercase letter label (e.g. S -> Cloak Dev S.app)
+  <A-Z>                Mandatory single uppercase letter label in dev mode (e.g. H -> Cloak Dev H.app)
 EOF
 }
 
@@ -59,6 +65,21 @@ while [ "$#" -gt 0 ]; do
   case "$arg" in
     --release) BUILD_PROFILE="release" ;;
     --debug) BUILD_PROFILE="debug" ;;
+    --channel)
+      shift
+      [ "$#" -gt 0 ] || { echo "error: --channel requires dev or prod" >&2; exit 2; }
+      CHANNEL="$1"
+      ;;
+    --version)
+      shift
+      [ "$#" -gt 0 ] || { echo "error: --version requires a version string" >&2; exit 2; }
+      SHORT_VERSION_OVERRIDE="$1"
+      ;;
+    --out-bundle)
+      shift
+      [ "$#" -gt 0 ] || { echo "error: --out-bundle requires a destination .app path" >&2; exit 2; }
+      OUT_BUNDLE="$1"
+      ;;
     --no-install) DO_INSTALL=0 ;;
     --no-helpers) BUNDLE_HELPERS=0 ;;
     --no-llama) SKIP_LLAMA_SERVER=1 ;;
@@ -92,44 +113,76 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-DEV_LABEL="$(printf '%s' "$DEV_LABEL" | tr '[:lower:]' '[:upper:]')"
-case "$DEV_LABEL" in
-  [A-Z]) ;;
+case "$CHANNEL" in
+  dev|prod) ;;
   *)
-    echo "error: single uppercase letter A-Z is required (unlabeled Cloak Dev.app is refused)." >&2
-    usage
+    echo "error: --channel must be 'dev' or 'prod' (got '$CHANNEL')." >&2
     exit 2
     ;;
 esac
 
-# Protocol Rev 1: T is occupied by 0.11.6 build 1526; W is reserved for Orbit (codex/cloak-orbit);
-# V is reserved for the joint feat/gpui-unified branch (opt-in via CLOAK_ALLOW_JOINT_LABEL=1).
-case "$DEV_LABEL" in
-  T)
-    echo "error: dev label 'T' is off-limits (occupied by 0.11.6 build 1526)." >&2
+if [ "$CHANNEL" = "prod" ]; then
+  if [ "$DO_INSTALL" -ne 0 ] || [ -z "$OUT_BUNDLE" ]; then
+    echo "error: --channel prod requires --no-install and --out-bundle <path> (never installs directly to /Applications/Cloak.app)." >&2
     exit 2
-    ;;
-  W)
-    echo "error: dev label 'W' is reserved for Orbit (codex/cloak-orbit)." >&2
+  fi
+  if [ "$BUILD_PROFILE" != "release" ]; then
+    echo "error: --channel prod requires --release." >&2
     exit 2
-    ;;
-  V)
-    if [ "${CLOAK_ALLOW_JOINT_LABEL:-0}" != "1" ]; then
-      echo "error: dev label 'V' is reserved for feat/gpui-unified (set CLOAK_ALLOW_JOINT_LABEL=1)." >&2
+  fi
+  case "$OUT_BUNDLE" in
+    /Applications|/Applications/*)
+      echo "error: refusing --out-bundle inside /Applications ('$OUT_BUNDLE')." >&2
       exit 2
-    fi
-    ;;
-esac
+      ;;
+  esac
+  DEV_LABEL=""
+  DEV_LABEL_LOWER=""
+  DISPLAY_NAME="Cloak"
+  BUNDLE_ID="sh.regents.cloak"
+  INSTALL_APP=""
+  URL_SCHEME="cloak"
+else
+  DEV_LABEL="$(printf '%s' "$DEV_LABEL" | tr '[:lower:]' '[:upper:]')"
+  case "$DEV_LABEL" in
+    [A-Z]) ;;
+    *)
+      echo "error: single uppercase letter A-Z is required (unlabeled Cloak Dev.app is refused)." >&2
+      usage
+      exit 2
+      ;;
+  esac
 
-DEV_LABEL_LOWER="$(printf '%s' "$DEV_LABEL" | tr '[:upper:]' '[:lower:]')"
-DISPLAY_NAME="Cloak Dev ${DEV_LABEL}"
-BUNDLE_ID="sh.regents.cloak.dev.${DEV_LABEL_LOWER}"
-INSTALL_APP="/Applications/${DISPLAY_NAME}.app"
+  # Protocol Rev 1: T is occupied by 0.11.6 build 1526; W is reserved for Orbit (codex/cloak-orbit);
+  # V is reserved for the joint feat/gpui-unified branch (opt-in via CLOAK_ALLOW_JOINT_LABEL=1).
+  case "$DEV_LABEL" in
+    T)
+      echo "error: dev label 'T' is off-limits (occupied by 0.11.6 build 1526)." >&2
+      exit 2
+      ;;
+    W)
+      echo "error: dev label 'W' is reserved for Orbit (codex/cloak-orbit)." >&2
+      exit 2
+      ;;
+    V)
+      if [ "${CLOAK_ALLOW_JOINT_LABEL:-0}" != "1" ]; then
+        echo "error: dev label 'V' is reserved for feat/gpui-unified (set CLOAK_ALLOW_JOINT_LABEL=1)." >&2
+        exit 2
+      fi
+      ;;
+  esac
 
-# Hard safety guard: never touch production Cloak.app or an unlabeled Cloak Dev.app.
-if [ "$INSTALL_APP" = "/Applications/Cloak.app" ] || [ "$INSTALL_APP" = "/Applications/Cloak Dev.app" ]; then
-  echo "error: refusing unsafe install target '$INSTALL_APP'" >&2
-  exit 2
+  DEV_LABEL_LOWER="$(printf '%s' "$DEV_LABEL" | tr '[:upper:]' '[:lower:]')"
+  DISPLAY_NAME="Cloak Dev ${DEV_LABEL}"
+  BUNDLE_ID="sh.regents.cloak.dev.${DEV_LABEL_LOWER}"
+  INSTALL_APP="/Applications/${DISPLAY_NAME}.app"
+  URL_SCHEME="cloak-dev-${DEV_LABEL_LOWER}"
+
+  # Hard safety guard: never touch production Cloak.app or an unlabeled Cloak Dev.app.
+  if [ "$INSTALL_APP" = "/Applications/Cloak.app" ] || [ "$INSTALL_APP" = "/Applications/Cloak Dev.app" ]; then
+    echo "error: refusing unsafe install target '$INSTALL_APP'" >&2
+    exit 2
+  fi
 fi
 
 if [ -n "${CLOAK_DICTATION_BIN:-}" ] && [ ! -f "$CLOAK_DICTATION_BIN" ]; then
@@ -239,7 +292,13 @@ source_snapshot() {
 }
 SOURCE_BEFORE="$(source_snapshot 2>/dev/null)"
 BUILD_NUMBER="$(git -C "$ROOT" rev-list --count "${SOURCE_BEFORE%% *}" 2>/dev/null || echo 1)"
-SHORT_VERSION="0.12.0-dev"
+if [ -n "$SHORT_VERSION_OVERRIDE" ]; then
+  SHORT_VERSION="$SHORT_VERSION_OVERRIDE"
+elif [ "$CHANNEL" = "prod" ]; then
+  SHORT_VERSION="0.12.0-beta.1"
+else
+  SHORT_VERSION="0.12.0-dev"
+fi
 
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   echo "==> Building cloak-share-worker (${BUILD_PROFILE})"
@@ -775,20 +834,21 @@ if [ -d "$ROOT/agent-worker/THIRD_PARTY_LICENSES/nanocode" ]; then
 fi
 
 SOURCE_AFTER="$(source_snapshot 2>/dev/null)"
-# Dev bundles MUST register only per-letter cloak-dev-<letter>:// so they never hijack
-# production cloak:// or another agent/branch's Cloak Dev bundle links.
-URL_SCHEME="cloak-dev-${DEV_LABEL_LOWER}"
+SPARKLE_PUBKEY="$(plutil -extract update_key raw "$ROOT/app/release.json" 2>/dev/null || echo "Dw2edhocMd1y+8c+Q5Lm0kG15miKI4TX+zj7tYuomjk=")"
 
 python3 - "$PLIST_TEMPLATE" "$STAGE_APP/Contents/Info.plist" \
-  "$DISPLAY_NAME" "$BUNDLE_ID" "$SHORT_VERSION" "$BUILD_NUMBER" "$URL_SCHEME" "$DEV_LABEL_LOWER" \
-  "$SOURCE_BEFORE" "$SOURCE_AFTER" "$BUILD_PROFILE" <<'PY'
+  "$DISPLAY_NAME" "$BUNDLE_ID" "$SHORT_VERSION" "$BUILD_NUMBER" "$URL_SCHEME" "$CHANNEL" "$DEV_LABEL_LOWER" \
+  "$SPARKLE_PUBKEY" "$SOURCE_BEFORE" "$SOURCE_AFTER" "$BUILD_PROFILE" <<'PY'
 import os, plistlib, sys
 from pathlib import Path
 
-tpl_path, out_path, display_name, bundle_id, short_ver, build_num, url_scheme, label_lower = sys.argv[1:9]
-expected_scheme = f"cloak-dev-{label_lower}"
+(
+    tpl_path, out_path, display_name, bundle_id, short_ver, build_num,
+    url_scheme, channel, label_lower, sparkle_pubkey, before, after, profile,
+) = sys.argv[1:14]
+expected_scheme = "cloak" if channel == "prod" else f"cloak-dev-{label_lower}"
 if url_scheme != expected_scheme:
-    raise SystemExit(f"refusing non-dev URL scheme '{url_scheme}' (expected '{expected_scheme}')")
+    raise SystemExit(f"refusing URL scheme '{url_scheme}' for channel={channel} (expected '{expected_scheme}')")
 xml = Path(tpl_path).read_text(encoding="utf-8")
 replacements = {
     "__BUNDLE_DISPLAY_NAME__": display_name,
@@ -805,13 +865,14 @@ for key, val in replacements.items():
 if "__" in xml:
     raise SystemExit("rendered Info.plist still contains unreplaced '__' template placeholder")
 parsed = plistlib.loads(xml.encode())
-before, after, profile = sys.argv[9:]
 commit, tree, state = before.split()
 parsed["CloakBuildIdentity"] = {
     "commit": commit, "tree": tree, "sourceState": state,
     "sourceVerified": state == "clean" and before == after,
     "profile": profile, "version": short_ver, "build": build_num,
 }
+if channel == "prod":
+    parsed["SUPublicEDKey"] = sparkle_pubkey
 Path(out_path).write_bytes(plistlib.dumps(parsed, sort_keys=False))
 if parsed.get("CFBundleDisplayName") != display_name:
     raise SystemExit(f"CFBundleDisplayName mismatch: {parsed.get('CFBundleDisplayName')!r}")
@@ -867,13 +928,14 @@ if [ -z "$RUNTIME_PACKS_MANIFEST" ]; then
     RUNTIME_PACKS_MANIFEST="$ROOT/desktop/packaging/runtime-packs-macos-arm64.json"
   fi
 fi
-python3 - "$STAGE_APP/Contents" "$RUNTIME_PACKS_MANIFEST" "$(uname -m)" <<'PY'
+python3 - "$STAGE_APP/Contents" "$RUNTIME_PACKS_MANIFEST" "$(uname -m)" "$CHANNEL" <<'PY'
 import hashlib, json, os, plistlib, sys
 from pathlib import Path
 
 contents_dir = Path(sys.argv[1])
 packs_manifest_arg = sys.argv[2].strip()
 raw_arch = sys.argv[3].strip().lower()
+bundle_channel = sys.argv[4].strip()
 target_arch = "aarch64" if raw_arch in ("arm64", "aarch64") else "x86_64"
 manifest_out = contents_dir / "Resources" / "manifest.json"
 identity = plistlib.loads((contents_dir / "Info.plist").read_bytes())["CloakBuildIdentity"]
@@ -920,7 +982,7 @@ if packs_manifest_arg:
             runtime_packs.append(pack)
 
 manifest = {
-    "channel": "dev",
+    "channel": bundle_channel,
     "release": identity["version"],
     "build": identity["build"],
     "targetOs": "macos",
@@ -968,11 +1030,16 @@ if [ "$SIGN_MODE" = "developer_id" ]; then
   done < <(find "$STAGE_APP" -type f -perm +111)
 fi
 
+if [ "$CHANNEL" = "prod" ]; then
+  echo "==> Enforcing production exclusion gate on ${STAGE_APP}"
+  python3 "$ROOT/scripts/verify_prod_exclusion.py" "$STAGE_APP"
+fi
+
 echo "==> Probing staged bundle helper discovery & manifest verification"
 PROBE_JSON="$(env -u CLOAK_HANDOFF_BIN -u CLOAK_WEB_HELPER_BIN -u CLOAK_WALLET_BIN -u CLOAK_NEAR_BIN -u CLOAK_SENDER_BIN "$STAGE_APP/Contents/MacOS/cloak-desktop" --bundle-probe-json -)"
 printf '%s\n' "$PROBE_JSON"
 
-python3 - "$DISPLAY_NAME" "$BUNDLE_ID" "$DEV_LABEL" "$BUNDLE_HELPERS" \
+python3 - "$DISPLAY_NAME" "$BUNDLE_ID" "$CHANNEL" "$DEV_LABEL" "$BUNDLE_HELPERS" \
   "$STAGED_LLAMA_SERVER" "$STAGED_HANDOFF" "$STAGED_DICTATE" "$STAGED_CHECK_HOST" "$STAGED_CHECK_GUEST" \
   "$STAGED_WEB_TOOLS" "$STAGED_WALLET" \
   "$STAGE_APP/Contents" "$PROBE_JSON" <<'PY'
@@ -982,6 +1049,7 @@ from pathlib import Path
 (
     display_name,
     bundle_id,
+    bundle_channel,
     dev_label,
     bundle_helpers_flag,
     staged_llama_server,
@@ -993,15 +1061,20 @@ from pathlib import Path
     staged_wallet,
     contents_str,
     raw,
-) = sys.argv[1:14]
+) = sys.argv[1:15]
 contents = Path(contents_str)
 data = json.loads(raw)
-assert data["channel"] == "dev", f"expected dev channel: {data}"
+assert data["channel"] == bundle_channel, f"expected {bundle_channel} channel: {data}"
 assert data["displayName"] == display_name, f"displayName mismatch: {data}"
 assert data["bundleId"] == bundle_id, f"bundleId mismatch: {data}"
-assert data["defaultDataDir"].endswith(f"Regents Cloak GPUI Dev {dev_label}"), (
-    f"unexpected dev defaultDataDir: {data}"
-)
+if bundle_channel == "prod":
+    assert data["defaultDataDir"].endswith("Regents Cloak"), (
+        f"unexpected prod defaultDataDir: {data}"
+    )
+else:
+    assert data["defaultDataDir"].endswith(f"Regents Cloak GPUI Dev {dev_label}"), (
+        f"unexpected dev defaultDataDir: {data}"
+    )
 assert data["appIconExists"] is True, f"AppIcon.icns missing: {data}"
 assert data["manifestPath"], f"manifest.json not discovered: {data}"
 
@@ -1086,6 +1159,15 @@ if [ "$DO_INSTALL" -eq 1 ]; then
   fi
   echo "==> Installed and verified: ${INSTALL_APP} (${ACTUAL_ID}, scheme=${ACTUAL_SCHEMES})"
   du -sh "$INSTALL_APP" "$INSTALL_APP/Contents/MacOS/cloak-desktop"
+elif [ -n "$OUT_BUNDLE" ]; then
+  echo "==> Exporting verified signed bundle to ${OUT_BUNDLE}"
+  mkdir -p "$(dirname "$OUT_BUNDLE")"
+  rm -rf "$OUT_BUNDLE"
+  ditto "$STAGE_APP" "$OUT_BUNDLE"
+  diff -qr "$STAGE_APP/Contents" "$OUT_BUNDLE/Contents"
+  codesign --verify --deep --strict --verbose=2 "$OUT_BUNDLE"
+  echo "==> Exported and verified: ${OUT_BUNDLE} (${BUNDLE_ID}, channel=${CHANNEL}, version=${SHORT_VERSION}-${BUILD_NUMBER})"
+  du -sh "$OUT_BUNDLE" "$OUT_BUNDLE/Contents/MacOS/cloak-desktop"
 else
   echo "==> Verified staged bundle (--no-install); cleaning up ${STAGE_ROOT}"
 fi

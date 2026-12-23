@@ -18,6 +18,7 @@ app/RegentsCloak.provisionprofile
 
 # Guest and host build output
 guest/build/
+desktop/build/
 guest/sender/target/
 agent-worker/target/
 wallet/target/
