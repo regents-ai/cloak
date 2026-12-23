@@ -349,12 +349,8 @@ fn build_colony_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: boo
         p.banner(
             Some("antseed-colony-platform-notice"),
             ViewTone::Neutral,
-            format!("Built-in Colony serving is not available on {os} yet"),
-            Some(format!(
-                "Local Colony serving stays off on {os} until worker sandbox isolation and safe \
-                 drain-stop are ready. You can still prepare a join plan, link a payout address, \
-                 or browse and use offers in Network and Use."
-            )),
+            "Colony hosting requires macOS",
+            Some(format!("On {os}, browse offers or prepare a join plan.")),
             vec![ViewAction::ghost(
                 "antseed-colony-open-network",
                 "Browse Network",

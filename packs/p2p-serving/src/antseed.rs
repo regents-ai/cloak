@@ -371,8 +371,9 @@ pub fn is_verified_malibu_owner_socket() -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AntseedSubTab {
-    #[default]
+    #[cfg_attr(target_os = "macos", default)]
     Colony,
+    #[cfg_attr(not(target_os = "macos"), default)]
     Network,
     Use,
     Serve,

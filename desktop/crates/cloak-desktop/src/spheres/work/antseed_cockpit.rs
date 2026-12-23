@@ -1213,7 +1213,7 @@ mod disabled {
                     EmptyState::new(
                         "antseed-pack-disabled-empty",
                         "P2P Serving & Swarm Pack Not Installed",
-                        "Enable the `pack-p2p-serving` feature to use Antseed Colony and buyer/seller tools.",
+                        "Antseed requires the P2P Serving pack.",
                     )
                     .render(cx),
                 ),
