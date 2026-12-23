@@ -260,7 +260,8 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
         args.push("--jinja".into());
         flag(&mut args, "--chat-template-file", t.file.to_string_lossy().into_owned());
         flag(&mut args, "--chat-template-kwargs", t.kwargs.clone());
-        flag(&mut args, "--reasoning-format", "none".into());
+        // Qwen can prepend empty thought markers even with thinking off. Keep the rewriter's JSON separate.
+        flag(&mut args, "--reasoning-format", "deepseek".into());
     } else if is_glimmer {
         args.push("--jinja".into());
         if let Some(template_path) = ensure_muse_glimmer_coding_template_file() {
@@ -675,7 +676,18 @@ mod tests {
         let mut cfg = ManagedLlamaConfig::new("rewords", "Rewords", "/tmp/weights.gguf");
         cfg.chat_template = Some(ChatTemplate { file: PathBuf::from("/tmp/chat_template.jinja"), kwargs: r#"{"enable_thinking":false}"#.into() });
         let args = build_llama_server_args(&cfg, 18081, GpuBackend::CpuAvx2);
-        assert_eq!(&args[args.len() - 7..], ["--jinja", "--chat-template-file", "/tmp/chat_template.jinja", "--chat-template-kwargs", r#"{"enable_thinking":false}"#, "--reasoning-format", "none"]);
+        assert_eq!(
+            &args[args.len() - 7..],
+            [
+                "--jinja",
+                "--chat-template-file",
+                "/tmp/chat_template.jinja",
+                "--chat-template-kwargs",
+                r#"{"enable_thinking":false}"#,
+                "--reasoning-format",
+                "deepseek",
+            ]
+        );
     }
     #[test]
     fn composes_linux_ld_library_path_without_duplicates() {
