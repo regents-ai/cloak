@@ -70,6 +70,10 @@ pub(crate) fn cross_sphere_targets() -> &'static [CrossSphereSearchEntry] {
                 => GitBranch (0x34C759, 0x30B0C7) true => D::Local { sub: LocalSubRoute::Swarm };
             "cross-local-models|Local · Models|Install, verify, and run on-device GGUF and MLX models privately|Local"
                 => Cpu (0x34C759, 0x248A3D) false => D::Local { sub: LocalSubRoute::Models };
+            "cross-local-engines|Local · Engines|TensorFold, mlx-serve, oMLX, Ollama and LM Studio|Local"
+                => Activity (0x34C759, 0x248A3D) false => D::Local { sub: LocalSubRoute::Engines };
+            "cross-local-studio|Local · Model Studio|Import models, inspect adapters and manage the KV cache|Local"
+                => SlidersHorizontal (0x34C759, 0x30B0C7) false => D::Local { sub: LocalSubRoute::Studio };
             "cross-local-voice|Local · Voice & Dictation|On-device Supertonic 3 read-aloud and private dictation controls|Local"
                 => AudioWaveform (0x007AFF, 0x30B0C7) false => D::Local { sub: LocalSubRoute::Voice };
             "cross-cloud-zkapi|Cloud · Anon Inference|Unlinkable one-time tickets over Tor via Sealed VM|Cloud AI"

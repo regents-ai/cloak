@@ -910,7 +910,8 @@ pub fn parse_deep_link_with_oauth_params(
         "local" | "cloud" | "apps" | "work" | "regents" | "settings" => (host.as_str(), sub),
         "local-work" => ("work", sub),
         "private-funds" | "privatefunds" | "shieldedwallet" | "private" => ("privateFunds", sub),
-        "local-models" | "library" | "profile" | "offline" => ("local", Some(host)),
+        "local-models" | "engines" | "local-engines" | "local-servers" | "studio"
+        | "model-studio" | "library" | "profile" | "offline" => ("local", Some(host)),
         "credits" | "zkapi" | "malibu" => ("cloud", Some(host)),
         "agent-home" | "proposals" | "activity" | "permissions" => ("apps", Some(host)),
         "taskmarket" | "arkhai" | "antseed" | "darkbloom" | "yukon" | "pearl" | "poidh" | "imd"

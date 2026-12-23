@@ -120,7 +120,7 @@ impl WorkspaceWindow {
                     target == LocalPage::SecretsBroker
                         && s.pqc_audit_report.is_none()
                         && !s.pqc_audit_running,
-                    matches!(target, LocalPage::Models | LocalPage::Overview),
+                    needs_model_disk_scan(target),
                 )
             });
         if record_history
@@ -143,7 +143,7 @@ impl WorkspaceWindow {
         if scan_models {
             self.refresh_local_models_disk_status(cx);
         }
-        if target != prev_page {
+        if target != prev_page || self.active_sphere != crate::state::CloakSphere::Local {
             self.refresh_local_tools(target, cx);
         }
         cx.notify();
@@ -232,7 +232,7 @@ impl WorkspaceWindow {
             if let Some(page) = routed_page {
                 st.active_page = page;
                 st.last_synced_sub_tab = coarse_sub_tab_for_page(page);
-                scan_models = matches!(page, LocalPage::Models | LocalPage::Overview);
+                scan_models = needs_model_disk_scan(page);
             } else if first_open_default_models && st.active_page == LocalPage::AiProfile {
                 st.active_page = LocalPage::Models;
                 st.last_synced_sub_tab = host_store.local_sub_tab;
@@ -244,7 +244,7 @@ impl WorkspaceWindow {
                     LocalSubTab::ModelsAndPacks => LocalPage::Models,
                 };
                 st.last_synced_sub_tab = host_store.local_sub_tab;
-                scan_models = matches!(st.active_page, LocalPage::Models | LocalPage::Overview);
+                scan_models = needs_model_disk_scan(st.active_page);
             }
             if prev_page == LocalPage::Engines && st.active_page != LocalPage::Engines {
                 st.engines.cancel_server_scan();
@@ -545,6 +545,13 @@ impl WorkspaceWindow {
             ))
             .into_any_element()
     }
+}
+
+const fn needs_model_disk_scan(page: LocalPage) -> bool {
+    matches!(
+        page,
+        LocalPage::Models | LocalPage::Engines | LocalPage::Studio | LocalPage::Overview
+    )
 }
 
 fn coarse_sub_tab_for_page(target: LocalPage) -> LocalSubTab {
