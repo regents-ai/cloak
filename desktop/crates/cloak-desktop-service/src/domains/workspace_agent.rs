@@ -5031,6 +5031,7 @@ impl DesktopService {
                 tor_available,
                 workspace_root: &workspace_root,
                 readonly_host_dir: readonly_host_dir.as_deref(),
+                live_token_tor: g.live_token_tor(),
                 managed_llama: &managed_llama,
                 managed_mlx: g.workspace_agent.managed_mlx_endpoint.as_ref(),
                 live_local_models: &live_local_models,

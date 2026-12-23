@@ -1,6 +1,5 @@
 mod models;
 
-use super::detail::reset_cloud_transport;
 use super::schema::{CloudProviderKey, CloudTab};
 use super::state::BoundlessMethod;
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
@@ -324,10 +323,7 @@ impl WorkspaceWindow {
         }
         let sess = self.session.read(cx);
         let cloud = self.cloud_state(cx);
-        let tor = cloud.map_or_else(
-            || self.service.door_route_settings().token_tor,
-            |s| s.token_tor,
-        );
+        let tor = self.service.door_route_settings().token_tor;
         let token =
             GuardToken::from_session(sess, cloud.map_or(0, |s| s.refresh_generation), None, tor)?;
         (!token.offline && token.profile.allows_token_inference() && (!tor || token.tor_available))
@@ -521,7 +517,7 @@ impl WorkspaceWindow {
                 sess.locked,
             );
             let blocked = offline || profile == SecurityProfile::LocalOnly;
-            let token_tor = this.cloud_state(cx).is_some_and(|st| st.token_tor);
+            let token_tor = this.service.door_route_settings().token_tor;
             let note = if offline {
                 "Strict Offline Session is active. Copy the link below or end Offline Session in Settings."
             } else if blocked {
@@ -582,17 +578,10 @@ impl WorkspaceWindow {
                     "boundless-plans-toggle-tor",
                     Format::pick(token_tor, "Use Direct HTTPS", "Turn Tor On"),
                     Btn::Ghost,
-                    locked,
+                    locked || this.service.has_external_readonly_host(),
                     move |_, _, cx| {
                         tor_view.update(cx, |this, cx| {
-                            if this.session.read(cx).locked {
-                                return;
-                            }
-                            this.service.door_gateway_set_token_tor(!token_tor);
-                            this.update_cloud_ui(cx, |st| {
-                                reset_cloud_transport(st);
-                                st.token_tor = !token_tor;
-                            });
+                            this.set_token_tor_from_cloud_ui(!token_tor, cx)
                         })
                     },
                 ));

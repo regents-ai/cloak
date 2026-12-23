@@ -707,6 +707,18 @@ impl DesktopService {
         (cfg.spend_policy, None)
     }
 
+    fn boundless_token_tor(
+        &self,
+        root: &std::path::Path,
+        readonly: Option<&std::path::Path>,
+    ) -> bool {
+        self.live_token_tor().unwrap_or_else(|| {
+            load_readonly_config(root, readonly)
+                .firewall_snapshot
+                .token_tor
+        })
+    }
+
     /// Strictly side-effect-free projection of Boundless rail readiness, active 1-hour session,
     /// active caps, and recent receipts.
     pub fn boundless_snapshot(&self) -> BoundlessServiceSnapshot {
@@ -724,7 +736,7 @@ impl DesktopService {
                 g.boundless.recent_receipts.iter().cloned().collect(),
             )
         };
-        let cfg = load_readonly_config(&ws_root, ro.as_deref());
+        let token_tor = self.boundless_token_tor(&ws_root, ro.as_deref());
         let payer_address =
             load_provider_wallet_readonly(WalletKind::Tempo, &ws_root, ro.as_deref())
                 .ok()
@@ -749,7 +761,7 @@ impl DesktopService {
             base_wallet_ready: wallet_ready,
             api_key_ready,
             payer_address,
-            token_tor: cfg.firewall_snapshot.token_tor,
+            token_tor,
             tor_available,
             active_pass_count: passes,
             recent_receipts: receipts,
@@ -827,8 +839,8 @@ impl DesktopService {
             )
         };
 
-        let cfg = load_readonly_config(&ws_root, ro.as_deref());
-        let transport = if cfg.firewall_snapshot.token_tor {
+        let token_tor = self.boundless_token_tor(&ws_root, ro.as_deref());
+        let transport = if token_tor {
             "tor".to_owned()
         } else {
             "direct".to_owned()
@@ -1313,8 +1325,12 @@ impl DesktopService {
         } else {
             false
         };
-        let can_toggle_tor =
-            !locked && !offline && !paranoid && cloud_route_uses_tor_toggle(selected_route);
+        let can_toggle_tor = !locked
+            && !offline
+            && !paranoid
+            && !effective_profile.enforces_tor_and_cover()
+            && !self.has_external_readonly_host()
+            && cloud_route_uses_tor_toggle(selected_route);
         let active_session_label = session.as_ref().map(|s| {
             let rem = s
                 .remaining_micro_usd
@@ -1417,10 +1433,8 @@ impl DesktopService {
                 "Transport mode cannot be toggled for this provider or posture.".into(),
             ));
         }
-        let gw = self.door_gateway_set_token_tor(use_tor);
-        if let Some(err) = gw.last_error.or(gw.policy_error) {
-            return Err(ServiceError::ExecutionBlocked(err));
-        }
+        self.door_gateway_set_token_tor(use_tor)
+            .map_err(ServiceError::ExecutionBlocked)?;
         Ok(self.cloud_routing_snapshot())
     }
 

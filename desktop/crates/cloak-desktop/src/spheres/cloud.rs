@@ -275,9 +275,11 @@ impl WorkspaceWindow {
             session.security_profile
         };
         let pending_sub = self.take_cloud_route(cx);
+        let live_token_tor = (!locked).then(|| self.service.door_route_settings().token_tor);
         let (ui, stamp) = if pending_sub.is_none()
             && let Some(ui) = self.cloud_ui(cx)
             && (locked || ui.hydrated_from_config)
+            && live_token_tor.is_none_or(|t| ui.token_tor == t)
             && !ui.needs_reconcile(epoch, generation, profile, offline, tor)
         {
             (
@@ -299,6 +301,12 @@ impl WorkspaceWindow {
                 && ui.active_tab == CloudTab::Provider(CloudProviderKey::Pearl)
             {
                 ui.hydrate_pearl_from_disk(&self.service.data_dir());
+            }
+            if let Some(t) = live_token_tor
+                && ui.token_tor != t
+            {
+                detail::reset_cloud_transport(ui);
+                ui.token_tor = t;
             }
             let stamp = ui.reconcile_posture_persistent(epoch, generation, profile, offline, tor);
             (ui.clone(), stamp)

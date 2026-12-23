@@ -468,10 +468,11 @@ struct PolicyFieldPatch {
     rewrite_enabled: Option<bool>,
     cloud_backups: Option<(Option<Value>, Option<Value>)>,
     cloud_suspended: Option<bool>,
+    token_tor: Option<bool>,
 }
 
 impl PolicyFieldPatch {
-    fn fields(&self) -> [(&'static str, Option<bool>); 6] {
+    fn fields(&self) -> [(&'static str, Option<bool>); 7] {
         [
             ("block_secrets", self.block_secrets),
             ("mask_entities", self.mask_entities),
@@ -479,6 +480,7 @@ impl PolicyFieldPatch {
             ("cover_traffic", self.cover_traffic),
             ("rewrite_enabled", self.rewrite_enabled),
             ("cloud_suspended", self.cloud_suspended),
+            ("token_tor", self.token_tor),
         ]
     }
 
@@ -722,6 +724,14 @@ pub(crate) fn load_readonly_cloak_config(
         "fireworks_state.json",
     ) {
         cfg.fireworks_residency = fw.residency;
+    }
+    if let Some(policy) = read_bounded_json_opt::<DoorGatewayPolicy>(
+        &policy_path(data_dir),
+        POLICY_MAX_BYTES,
+        DOOR_GATEWAY_POLICY_FILE,
+    ) && let Some(token_tor) = policy.token_tor
+    {
+        cfg.firewall_snapshot.token_tor = token_tor;
     }
     cfg
 }
@@ -1033,6 +1043,9 @@ impl DoorGatewayRuntime {
         cfg.firewall_snapshot.block_secrets = policy.block_secrets;
         cfg.firewall_snapshot.mask_entities = policy.mask_entities;
         cfg.neural_pii = policy.neural_pii_enabled;
+        if let Some(token_tor) = policy.token_tor {
+            cfg.firewall_snapshot.token_tor = token_tor;
+        }
         if sanitize_policy_cloud_backups(&mut policy) {
             append_opt_err(
                 &mut policy_error,
@@ -1697,6 +1710,9 @@ impl DoorGatewayRuntime {
                 c.firewall_snapshot.block_secrets = st.policy.block_secrets;
                 c.firewall_snapshot.mask_entities = st.policy.mask_entities;
                 c.neural_pii = st.policy.neural_pii_enabled;
+                if let Some(token_tor) = st.policy.token_tor {
+                    c.firewall_snapshot.token_tor = token_tor;
+                }
                 if c.paranoid_mode_enabled {
                     c.enforce_paranoid_locks();
                 } else {
@@ -2336,6 +2352,12 @@ fn gateway_data_dir(g: &ServiceInner) -> &Path {
 }
 
 impl ServiceInner {
+    pub(crate) fn live_token_tor(&self) -> Option<bool> {
+        self.door_gateway
+            .get()
+            .map(|rt| rt.door_state.config().firewall_snapshot.token_tor)
+    }
+
     pub(crate) fn has_external_readonly_host(&self) -> bool {
         self.readonly_host_dir
             .as_deref()
@@ -2431,6 +2453,10 @@ impl DesktopService {
             .clear(which)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn live_token_tor(&self) -> Option<bool> {
+        self.lock_inner().live_token_tor()
     }
 
     pub fn door_route_settings(&self) -> cloak_door::CloudRouteSettings {
@@ -2872,7 +2898,15 @@ impl DesktopService {
     /// Applies field-scoped configuration changes to `CloakDoor`, persisting any mutated policy
     /// fields into `<data_dir>/door-gateway-policy.json` (symlink-checked, atomic, `0600` on Unix)
     /// and reconciling the loopback `127.0.0.1` listener and Tor cover-traffic worker.
-    pub fn door_gateway_apply_config(&self, mut cfg: DoorGatewayConfig) -> DoorGatewaySnapshot {
+    pub fn door_gateway_apply_config(&self, cfg: DoorGatewayConfig) -> DoorGatewaySnapshot {
+        self.apply_gateway_config(cfg, None)
+    }
+
+    fn apply_gateway_config(
+        &self,
+        mut cfg: DoorGatewayConfig,
+        token_tor: Option<bool>,
+    ) -> DoorGatewaySnapshot {
         let rt = self.door_rt();
         if rt.closed.load(Ordering::Acquire) {
             return self.door_action_error(&rt, GATEWAY_CLOSED);
@@ -2883,7 +2917,8 @@ impl DesktopService {
             return self.door_action_error(&rt, invalid_port_message());
         }
         let session_locked = self.lock_inner().meta.locked;
-        let only_pause_or_stop = cfg.enabled != Some(true)
+        let only_pause_or_stop = token_tor.is_none()
+            && cfg.enabled != Some(true)
             && cfg.paused != Some(false)
             && !cfg.restart
             && cfg.port.is_none()
@@ -2912,6 +2947,7 @@ impl DesktopService {
             (None, None) => None,
         };
         let policy_patch = PolicyFieldPatch {
+            token_tor,
             block_secrets: cfg.block_secrets,
             mask_entities: cfg.mask_entities,
             neural_pii_enabled: cfg.neural_pii_enabled,
@@ -2923,6 +2959,7 @@ impl DesktopService {
             let _paranoid_guard = lock_unpoison(&rt.paranoid_op_lock);
             let door_cfg = rt.door_state.config();
             let fw_patch = FirewallRulePatch {
+                token_tor,
                 block_secrets: cfg.block_secrets,
                 mask_entities: cfg.mask_entities,
                 neural_pii: cfg.neural_pii_enabled,
@@ -2935,6 +2972,15 @@ impl DesktopService {
                 return self.door_action_error(&rt, msg);
             }
             let eff_profile = door_cfg.effective_security_profile();
+            if token_tor.is_some()
+                && (rt.is_readonly_or_closed() || door_cfg.offline_session_enforced)
+            {
+                return self
+                    .door_action_error(&rt, "Cloud routing is unavailable in this session.");
+            }
+            if eff_profile.enforces_tor_and_cover() && token_tor == Some(false) {
+                return self.door_action_error(&rt, "Anonymous cloud requires Tor.");
+            }
             if eff_profile.enforces_tor_and_cover() && cfg.cover_traffic == Some(false) {
                 return self
                     .door_action_error(&rt, "Cover traffic stays on under Anonymous cloud (Tor).");
@@ -2955,6 +3001,10 @@ impl DesktopService {
             }
         }
 
+        if token_tor.is_some() {
+            rt.door_state.cancel_boundless_review();
+            crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
+        }
         if cfg.neural_pii_enabled == Some(false) {
             rt.neural_pii.invalidate();
         }
@@ -3116,14 +3166,20 @@ impl DesktopService {
         })
     }
 
-    /// Updates the shared `token_tor` routing toggle (Venice / Surplus / Boundless)
-    /// and reconciles managed Tor + invalidates active Boundless sessions on transport change.
-    pub fn door_gateway_set_token_tor(&self, enabled: bool) -> DoorGatewaySnapshot {
-        let rt = self.door_rt();
-        rt.door_state
-            .update_config(|c| c.firewall_snapshot.token_tor = enabled);
-        crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
-        self.finish_route_config_change(&rt)
+    /// Save through the same profile and policy path as other privacy settings.
+    pub fn door_gateway_set_token_tor(&self, enabled: bool) -> Result<(), String> {
+        let snap = self.apply_gateway_config(DoorGatewayConfig::default(), Some(enabled));
+        if let Some(err) = snap.policy_error {
+            return Err(err);
+        }
+        if snap.active_policy.token_tor != Some(enabled)
+            || self.door_route_settings().token_tor != enabled
+        {
+            return Err(snap
+                .last_error
+                .unwrap_or_else(|| "Could not change Cloud transport.".into()));
+        }
+        Ok(())
     }
 
     /// Reopens `credentials.enc` off-lock and swaps it into `CloakDoor`'s shared

@@ -553,6 +553,8 @@ pub struct DoorGatewayPolicy {
     pub cloud_backups: Option<(bool, CloudBackupPlan)>,
     #[serde(default)]
     pub cloud_suspended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_tor: Option<bool>,
 }
 
 impl Default for DoorGatewayPolicy {
@@ -566,6 +568,7 @@ impl Default for DoorGatewayPolicy {
             rewrite_enabled: true,
             cloud_backups: None,
             cloud_suspended: false,
+            token_tor: None,
         }
     }
 }

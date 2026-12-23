@@ -1242,6 +1242,22 @@ impl WorkspaceWindow {
         )
     }
 
+    pub(super) fn set_token_tor_from_cloud_ui(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(live) = self.live_cloud_stamp(cx) else {
+            return;
+        };
+        match self.service.door_gateway_set_token_tor(enabled) {
+            Ok(()) => self.update_cloud_ui(cx, |st| {
+                reset_cloud_transport(st);
+                st.token_tor = enabled;
+                st.status_notice = None;
+            }),
+            Err(err) => self.update_cloud_ui(cx, |st| st.set_notice(err, live)),
+        }
+        self.refresh_all_stores(cx);
+        self.sync_native_tray_state(cx);
+    }
+
     fn cloud_tor_sw(
         &self,
         id: &'static str,
@@ -1312,11 +1328,21 @@ impl WorkspaceWindow {
                 } else {
                     snap.security_profile
                 };
+                let token_tor =
+                    (!snap.locked).then(|| this.service.door_route_settings().token_tor);
                 let st = this.cloud_state_mut(cx);
                 let prev_locked = st.last_observed_locked;
                 let mut changed = false;
                 if st.needs_reconcile(ep, sg, eff, off, tor) {
                     st.reconcile_posture_persistent(ep, sg, eff, off, tor);
+                    changed = true;
+                }
+                if !snap.locked
+                    && let Some(tor) = token_tor
+                    && st.token_tor != tor
+                {
+                    reset_cloud_transport(st);
+                    st.token_tor = tor;
                     changed = true;
                 }
                 if snap.locked {
@@ -3416,12 +3442,18 @@ impl WorkspaceWindow {
                 |st, v| st.venice_all_tiers = v,
                 cx,
             ),
-            self.cloud_tor_sw(
-                "venice-token-tor-switch",
+            Row::view_switch(
                 "Route token rails (Venice / Surplus / Boundless) over Tor",
                 panel.tor_route_sub(ui.token_tor),
-                ui.token_tor,
-                |st, v| st.token_tor = v,
+                (
+                    "venice-token-tor-switch",
+                    ui.token_tor,
+                    self.session.read(cx).locked
+                        || panel.stamp.offline
+                        || panel.stamp.effective_profile == SecurityProfile::AnonCloud
+                        || self.service.has_external_readonly_host(),
+                ),
+                |this, v, cx| this.set_token_tor_from_cloud_ui(v, cx),
                 cx,
             ),
             Row::sub(

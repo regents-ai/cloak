@@ -1767,6 +1767,7 @@ pub(crate) struct AskPrepareInput<'a> {
     pub tor_available: bool,
     pub workspace_root: &'a Path,
     pub readonly_host_dir: Option<&'a Path>,
+    pub live_token_tor: Option<bool>,
     pub managed_llama: &'a ManagedLlamaRuntime,
     pub managed_mlx: Option<&'a ManagedLoopbackEndpoint>,
     pub live_local_models: &'a [ResolvedLocalModel],
@@ -2189,7 +2190,10 @@ fn resolve_cloud_tor_settings(
 pub(crate) fn prepare_ask_dispatch(
     input: AskPrepareInput<'_>,
 ) -> Result<PreparedAskDispatch, String> {
-    let cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
+    let mut cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
+    if let Some(tor) = input.live_token_tor {
+        cfg.firewall_snapshot.token_tor = tor;
+    }
     let raw_route = input.route_id.trim();
     let local_dispatch = |endpoint: LocalEndpointSpec| -> Result<PreparedAskDispatch, String> {
         let effective_kind = match &endpoint.plan {
@@ -5948,8 +5952,10 @@ pub(crate) fn prepare_agent_dispatch(
         input.selected_model_id,
         input.selected_model,
     );
-    let cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
-
+    let mut cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
+    if let Some(tor) = input.service.live_token_tor() {
+        cfg.firewall_snapshot.token_tor = tor;
+    }
     if input.route_id == "local" || input.route_id == "external_local" {
         let endpoint = if input.route_id == "external_local" {
             if !input.allow_approved_external {
