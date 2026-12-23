@@ -72,6 +72,9 @@ pub struct ConnectedAppRecord {
     pub name: String,
     pub added_at: DateTime<Utc>,
     pub key_sha256_hex: String,
+    /// Only registrations created and owned by `cloak agents wire` are removed by the CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_tool: Option<String>,
     #[serde(default)] pub requests: u64,
     pub last_used: Option<DateTime<Utc>>,
     #[serde(default)] pub policy: ConnectedAppPolicy,
@@ -82,6 +85,7 @@ impl ConnectedAppRecord {
         Self {
             id: Uuid::new_v4(), name: name.into(), added_at: Utc::now(),
             key_sha256_hex: hex::encode(hash_api_key(raw_key)),
+            cli_tool: None,
             requests: 0, last_used: None, policy: ConnectedAppPolicy::default(),
         }
     }

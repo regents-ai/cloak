@@ -1512,17 +1512,43 @@ fn run_agents(action: AgentsAction, json: bool) -> CliRes {
                 path: tool_id, wired: false, wsl: false,
             };
             let generated_key = api_key.is_none();
-            let key = api_key.unwrap_or_else(generate_app_api_key);
-            register_wired_app_key(&storage::default_data_dir(), &tool.name, &key).ctx("cloak agents wire")?;
+            let dir = storage::default_data_dir();
             let prime_profile = (tool.id == "prime-agent").then(|| {
                 let path = storage::default_config_dir().join("config.json");
                 if path.exists() { PrimeModelProfile::from_config(&CloakConfig::load_or_default(&path), None, false) }
                 else { PrimeModelProfile::conservative_fallback() }
             });
-            let out = AgentAutoWirer::wire_with_options(
-                &tool, &base, &format!("{base}/v1"), &key,
+            let write = |key: &str| AgentAutoWirer::wire_with_options(
+                &tool, &base, &format!("{base}/v1"), key,
                 &home, None, cloak_core::TargetShell::current(), prime_profile.as_ref(),
-            ).ctx("cloak agents wire")?;
+            ).map_err(io::Error::other);
+            let out = if let Some(key) = api_key {
+                register_wired_app_key(&dir, &tool.name, &key).ctx("cloak agents wire")?;
+                write(&key).ctx("cloak agents wire")?
+            } else {
+                edit_cli_apps(&dir, |apps| {
+                    // Older and manually linked apps have no CLI owner. Keep their existing limits
+                    // without claiming the right to revoke their shared credential.
+                    if let Some(spec) = LocalToolDetector::spec_by_id(&tool.id)
+                        && AgentAutoWirer::is_wired(spec.id, &base, &format!("{base}/v1"), &home)
+                        && let Some(key) = AgentAutoWirer::wired_api_key(spec.id, &home)
+                        && apps.iter().any(|a| a.name == spec.name && a.matches_key(&key))
+                    {
+                        return Ok((false, write(&key)?));
+                    }
+                    let key = generate_app_api_key();
+                    let out = write(&key)?;
+                    let mut next = ConnectedAppRecord::new(&tool.name, &key);
+                    if let Some(app) = apps.iter_mut().find(|a| a.cli_tool.as_ref() == Some(&tool.id)) {
+                        // Reconnecting a reset client must preserve its permissions and spend limits.
+                        app.key_sha256_hex = next.key_sha256_hex;
+                    } else {
+                        next.cli_tool = Some(tool.id.clone());
+                        apps.push(next);
+                    }
+                    Ok((true, out))
+                }).ctx("cloak agents wire")?
+            };
             Ok(emit_json_or(json, &out, |o| {
                 println!("Wired {} ({})\n{}", o.tool_name, o.config_path, o.summary);
                 if let Some(hint) = &o.launch_hint { println!("Next: {hint}"); }
@@ -1539,27 +1565,38 @@ fn run_agents(action: AgentsAction, json: bool) -> CliRes {
             }))
         }
         AgentsAction::Unwire { tool_id } => {
-            let changed = AgentAutoWirer::unwire(&tool_id, &home, None).ctx("cloak agents unwire")?;
-            Ok(emit_json_or(json, &json!({ "toolId": tool_id, "unwired": changed }), |_| {
-                if changed { println!("Unwired {tool_id} and restored previous configuration."); }
+            let revoked = edit_cli_apps(&storage::default_data_dir(), |apps| {
+                let before = apps.len();
+                apps.retain(|a| a.cli_tool.as_ref() != Some(&tool_id));
+                let removed = before != apps.len();
+                Ok((removed, removed))
+            }).ctx("cloak agents unwire")?;
+            let changed = AgentAutoWirer::unwire(&tool_id, &home, None).ctx("cloak agents unwire")? || revoked;
+            let result = json!({ "toolId": tool_id, "unwired": changed, "revokedCliAccess": revoked });
+            Ok(emit_json_or(json, &result, |_| {
+                if revoked { println!("Disconnected {tool_id} and revoked its CLI access."); }
+                else if changed { println!("Removed {tool_id} settings. Manage existing keys in Connected Apps."); }
                 else { println!("No Cloak wiring found for {tool_id}."); }
             }))
         }
     }
 }
 
-fn register_wired_app_key(data_dir: &Path, name: &str, api_key: &str) -> Result<(), String> {
-    let path = data_dir.join("connected-apps.json");
-    storage::with_file_lock(&path, || -> io::Result<()> {
-        let mut apps: Vec<ConnectedAppRecord> =
-            cloak_core::read_bounded_json(&path, cloak_core::DEFAULT_JOURNAL_MAX_BYTES)?.unwrap_or_default();
-        if !apps.iter().any(|a| a.matches_key(api_key)) {
-            apps.push(ConnectedAppRecord::new(name, api_key));
-            let data = serde_json::to_vec_pretty(&apps).map_err(io::Error::other)?;
-            storage::write_owner_only_atomically(&path, &data)?;
-        }
-        Ok(())
-    }).map_err(|e| format!("failed updating {}: {e}", path.display()))
+fn edit_cli_apps<T>(
+    dir: &Path,
+    edit: impl FnOnce(&mut Vec<ConnectedAppRecord>) -> io::Result<(bool, T)>,
+) -> io::Result<T> {
+    let path = dir.join("connected-apps.json");
+    cloak_core::TypedStore::with_max_bytes(path, cloak_core::DEFAULT_JOURNAL_MAX_BYTES)
+        .mutate_typed(edit, |e| e, |e| e).map(|(_, result)| result)
+}
+
+fn register_wired_app_key(dir: &Path, name: &str, key: &str) -> io::Result<()> {
+    edit_cli_apps(dir, |apps| {
+        let add = !apps.iter().any(|a| a.matches_key(key));
+        if add { apps.push(ConnectedAppRecord::new(name, key)); }
+        Ok((add, ()))
+    })
 }
 
 fn run_rag(db: Option<PathBuf>, action: RagAction, json: bool) -> CliRes {
