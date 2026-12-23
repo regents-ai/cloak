@@ -263,7 +263,7 @@ fn build_status_payload(svc: &DesktopService) -> IpcStatusPayload {
         apps_paused: g.meta.apps_paused,
         offline_session_enforced: g.meta.offline_session_enforced,
         tor_available: unlocked && door.cover_traffic.tor_available,
-        token_tor: g.live_token_tor(),
+        token_tor: g.live_token_tor().filter(|_| unlocked),
         paranoid_mode: unlocked.then_some(door.paranoid.enabled),
         save_new_chats: unlocked.then(|| agent.default_saved()),
         cover_traffic: unlocked.then_some(door.cover_traffic.live_state),
@@ -302,8 +302,8 @@ fn handle_request(weak_svc: &WeakDesktopService, raw_line: &str) -> IpcResponse 
 }
 
 fn dispatch_command(svc: &DesktopService, req: IpcRequest) -> IpcResponse {
-    match req.command.as_str() {
-        "status" => json_ok(build_status_payload(svc)),
+    let snapshot = match req.command.as_str() {
+        "status" => return json_ok(build_status_payload(svc)),
         "door_status" => json_ok(svc.door_gateway_snapshot()),
         "spend_snapshot" => json_ok(svc.door_spend_snapshot()),
         "connected_apps" => {
@@ -361,13 +361,23 @@ fn dispatch_command(svc: &DesktopService, req: IpcRequest) -> IpcResponse {
             ) {
                 return resp;
             }
-            match svc.handle_lifecycle_event(LifecycleEvent::SessionLock) {
+            return match svc.handle_lifecycle_event(LifecycleEvent::SessionLock) {
                 Ok(_) => json_ok(build_status_payload(svc)),
                 Err(err) => IpcResponse::err("lock_failed", err.to_string()),
-            }
+            };
         }
-        "set_security_profile" => handle_set_security_profile(svc, &req),
-        _ => IpcResponse::err("unknown_command", "Unknown IPC command."),
+        "set_security_profile" => return handle_set_security_profile(svc, &req),
+        _ => return IpcResponse::err("unknown_command", "Unknown IPC command."),
+    };
+    // Check the lock and the caller’s requested revisions after collecting the snapshot.
+    match check_session_guards(
+        svc,
+        req.expected_generation,
+        req.expected_policy_epoch,
+        true,
+    ) {
+        Ok(()) => snapshot,
+        Err(response) => response,
     }
 }
 
@@ -379,10 +389,7 @@ fn check_session_guards(
 ) -> Result<(), IpcResponse> {
     let g = svc.inner.lock().unwrap_or_else(|e| e.into_inner());
     if require_unlocked && g.meta.locked {
-        return Err(IpcResponse::err(
-            "locked",
-            "Unlock Cloak before changing the security profile.",
-        ));
+        return Err(IpcResponse::err("locked", "Unlock Cloak to continue."));
     }
     if let Some(gen_val) = expected_gen
         && g.meta.service_generation != gen_val
