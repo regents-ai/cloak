@@ -14,7 +14,10 @@ use gpui_kit::*;
 
 pub(super) struct PickerLive {
     pub blackthorn: Vec<String>,
-    pub boundless: Vec<cloak_desktop_service::domains::door_gateway::BoundlessModel>,
+    pub boundless: std::collections::HashMap<
+        &'static str,
+        Vec<cloak_desktop_service::domains::door_gateway::BoundlessModel>,
+    >,
     pub blackthorn_port: u16,
     pub pearl: Option<std::sync::Arc<[PearlModelRecord]>>,
 }
@@ -34,7 +37,19 @@ pub(super) struct CompareSpec {
 pub(super) fn load_live(vc: &ChatViewCtx<'_>, cx: &App) -> PickerLive {
     PickerLive {
         blackthorn: vc.service.blackthorn_live_models(),
-        boundless: vc.parent.read(cx).boundless_ui.catalog().to_vec(),
+        boundless: cloak_desktop_service::domains::boundless_sessions::BoundlessRailKind::ALL
+            .iter()
+            .map(|rail| {
+                (
+                    rail.route_id(),
+                    vc.parent
+                        .read(cx)
+                        .boundless_ui
+                        .catalog(rail.route_id())
+                        .to_vec(),
+                )
+            })
+            .collect(),
         blackthorn_port: vc.service.door_route_settings().blackthorn_port,
         pearl: vc.ui.read(cx).s.picker_pearl.clone(),
     }
@@ -111,8 +126,13 @@ pub(super) fn pick_spec(
     {
         return;
     }
-    if matches!(route_id, "boundless_x402" | "boundless_key") {
-        if !par.boundless_ui.catalog().iter().any(|m| m.id == mid) {
+    if matches!(route_id, "tempo" | "boundless_x402" | "boundless_key") {
+        if !par
+            .boundless_ui
+            .catalog(route_id)
+            .iter()
+            .any(|m| m.id == mid)
+        {
             return;
         }
         let state = ctx.service.workspace_agent_snapshot();
@@ -303,9 +323,11 @@ pub(super) fn route_specs(
                 }
             })
             .collect(),
-        "boundless_x402" | "boundless_key" => live
+        "tempo" | "boundless_x402" | "boundless_key" => live
             .boundless
-            .iter()
+            .get(r.route_id)
+            .into_iter()
+            .flatten()
             .map(|m| {
                 let cost = m
                     .pricing

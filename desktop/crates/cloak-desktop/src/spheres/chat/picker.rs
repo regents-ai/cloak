@@ -192,7 +192,7 @@ fn route_models_el(
                 .child(refresh)
                 .into_any_element()
         }
-        "boundless_x402" | "boundless_key"
+        "tempo" | "boundless_x402" | "boundless_key"
             if specs.is_empty() || !(p.compare_open || p.searching) =>
         {
             let c = ctx.clone();
@@ -204,6 +204,7 @@ fn route_models_el(
                 .id(format!("picker-catalog-{route}"))
                 .child(ctx.parent.read(cx).boundless_model_rows(
                     ctx.parent.clone(),
+                    route,
                     ok && !p.locked_or_break,
                     sel,
                     move |id, w, cx| pick_spec(&c, route, id, id, w, cx),
@@ -237,11 +238,11 @@ pub(crate) fn render_picker_brand_strip(
         .filter(|r| r.provider_group == group)
         .map(|r| {
             let ok = r.is_allowed(vc.sess.security_profile, vc.sess.offline_session_enforced);
-            let target = if matches!(r.route_id, "boundless_x402" | "boundless_key") {
+            let target = if matches!(r.route_id, "tempo" | "boundless_x402" | "boundless_key") {
                 vc.parent
                     .read(cx)
                     .boundless_ui
-                    .catalog()
+                    .catalog(r.route_id)
                     .first()
                     .map(|m| (m.id.clone(), m.id.clone()))
             } else if r.route_id == "local" {

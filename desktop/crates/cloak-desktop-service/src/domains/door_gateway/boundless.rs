@@ -118,13 +118,17 @@ impl DesktopService {
 
     pub fn boundless_models_async(
         &self,
+        rail: crate::domains::boundless_sessions::BoundlessRailKind,
     ) -> smol::channel::Receiver<Result<Vec<BoundlessModel>, String>> {
         #[derive(Deserialize)]
         struct Catalog {
             data: Vec<BoundlessModel>,
         }
-        self.spawn_boundless_door_op(|door| async move {
-            let bytes = door.boundless_models().await.map_err(|e| e.message)?;
+        self.spawn_boundless_door_op(move |door| async move {
+            let bytes = door
+                .boundless_models_for(rail.door_route())
+                .await
+                .map_err(|e| e.message)?;
             serde_json::from_slice::<Catalog>(&bytes)
                 .map(|c| c.data)
                 .map_err(|_| "Models unavailable.".into())

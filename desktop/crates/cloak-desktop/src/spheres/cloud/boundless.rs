@@ -2,13 +2,14 @@ use super::detail::reset_cloud_transport;
 use super::schema::{CloudProviderKey, CloudTab};
 use super::state::BoundlessMethod;
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
-use crate::state::CloakSphere;
+use crate::state::{CloakSphere, GuardToken};
 use crate::workspace::WorkspaceWindow;
 use chrono::Utc;
 use cloak_core::credentials::WalletSigningKey;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::{SpendReceipt, SpendReceiptStatus, format_micro_usd};
 use cloak_core::vault::WalletKind;
+use cloak_desktop_service::domains::boundless_sessions::BoundlessRailKind;
 use cloak_desktop_service::domains::door_gateway::{
     BoundlessModel, BoundlessReview, BoundlessReviewStep,
 };
@@ -28,6 +29,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 pub(crate) const BOUNDLESS_DOCS_URL: &str = "https://regents.sh/docs/cloak/cloud/boundless";
@@ -50,10 +52,17 @@ enum TaskBudgetChoice {
 }
 
 #[derive(Default)]
-pub(crate) struct BoundlessUi {
+struct ModelCatalog {
     models: Vec<BoundlessModel>,
-    catalog_error: Option<String>,
+    error: Option<String>,
     loading: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct BoundlessUi {
+    catalogs: HashMap<&'static str, ModelCatalog>,
+    scope: Option<GuardToken>,
+    generation: u64,
     reconciling: bool,
     reconcile_note: Option<String>,
     manual_tx_receipt: Option<Uuid>,
@@ -74,17 +83,29 @@ pub(crate) struct BoundlessUi {
 }
 
 impl BoundlessUi {
-    pub(crate) fn catalog(&self) -> &[BoundlessModel] {
-        &self.models
+    pub(crate) fn catalog(&self, route: &str) -> &[BoundlessModel] {
+        self.catalogs
+            .get(route)
+            .map_or(&[], |c| c.models.as_slice())
+    }
+
+    fn reset_network(&mut self) {
+        self.scope = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.catalogs.clear();
+        self.reconciling = false;
+        self.reconcile_note = None;
+        self.manual_tx_busy = false;
+        self.manual_tx_note = None;
+        self.manual_tx_input = None;
+        self.manual_tx_receipt = None;
     }
 
     pub(crate) fn clear_sensitive(&mut self) {
+        self.reset_network();
         self.exported_wallet = None;
         self.export_error = None;
         self.export_busy = false;
-        self.manual_tx_receipt = None;
-        self.manual_tx_input = None;
-        self.manual_tx_note = None;
         self.custom_cap_input = None;
         self.task_budget = TaskBudgetChoice::Once;
     }
@@ -292,6 +313,25 @@ impl WorkspaceWindow {
             && !self.service.has_external_readonly_host()
     }
 
+    fn boundless_scope(&self, cx: &App) -> Option<GuardToken> {
+        if self.is_any_break_ui_active(cx)
+            || self.service.is_fixture_mode()
+            || self.service.has_external_readonly_host()
+        {
+            return None;
+        }
+        let sess = self.session.read(cx);
+        let cloud = self.cloud_state(cx);
+        let tor = cloud.map_or_else(
+            || self.service.door_route_settings().token_tor,
+            |s| s.token_tor,
+        );
+        let token =
+            GuardToken::from_session(sess, cloud.map_or(0, |s| s.refresh_generation), None, tor)?;
+        (!token.offline && token.profile.allows_token_inference() && (!tor || token.tor_available))
+            .then_some(token)
+    }
+
     fn start_boundless_chat(
         &mut self,
         method: BoundlessMethod,
@@ -321,10 +361,10 @@ impl WorkspaceWindow {
         &mut self,
         rx: smol::channel::Receiver<Result<T, String>>,
         cancelled_msg: &'static str,
-        apply: impl FnOnce(&mut Self, Option<Result<T, String>>, &mut Context<Self>) + 'static,
+        apply: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let stamp = self.session.read(cx).policy_epoch;
+        let generation = self.boundless_ui.generation;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = rx
@@ -332,10 +372,20 @@ impl WorkspaceWindow {
                 .await
                 .unwrap_or_else(|_| Err(cancelled_msg.into()));
             let _ = this.update(cx, |w, cx| {
-                let sess = w.session.read(cx);
-                let live =
-                    !sess.locked && sess.policy_epoch == stamp && !w.is_any_break_ui_active(cx);
-                apply(w, live.then_some(res), cx);
+                if generation != w.boundless_ui.generation {
+                    return;
+                }
+                let live = w.boundless_scope(cx).is_some_and(|token| {
+                    Some(token) == w.boundless_ui.scope
+                        && w.service
+                            .snapshot()
+                            .is_ok_and(|s| token.matches_snapshot(&s))
+                });
+                if live {
+                    apply(w, res, cx);
+                } else {
+                    w.boundless_ui.reset_network();
+                }
                 cx.notify();
             });
         })
@@ -824,25 +874,47 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(crate) fn load_boundless_models(&mut self, cx: &mut Context<Self>) {
-        if !self.can_run_boundless_op(self.boundless_ui.loading, cx) {
+    fn prepare_boundless_network(&mut self, cx: &App) -> bool {
+        let scope = self.boundless_scope(cx);
+        if self.boundless_ui.scope != scope {
+            self.boundless_ui.reset_network();
+            self.boundless_ui.scope = scope;
+        }
+        scope.is_some_and(|token| {
+            self.service
+                .snapshot()
+                .is_ok_and(|s| token.matches_snapshot(&s))
+        })
+    }
+
+    fn load_boundless_models(&mut self, route: &'static str, cx: &mut Context<Self>) {
+        let Some(rail) = BoundlessRailKind::from_route_id(route) else {
+            return;
+        };
+        if !self.prepare_boundless_network(cx) {
             return;
         }
-        self.boundless_ui.loading = true;
-        self.boundless_ui.catalog_error = None;
-        let rx = self.service.boundless_models_async();
+        let catalog = self.boundless_ui.catalogs.entry(route).or_default();
+        if catalog.loading {
+            return;
+        }
+        catalog.loading = true;
+        catalog.error = None;
+        if rail == BoundlessRailKind::Tempo && self.cloud_state(cx).is_some() {
+            self.trigger_cloud_vault_scan(true, cx);
+        }
+        let rx = self.service.boundless_models_async(rail);
         self.spawn_boundless_rx(
             rx,
             "Models unavailable.",
-            |w, res, _| {
-                w.boundless_ui.loading = false;
+            move |w, res, _| {
+                let catalog = w.boundless_ui.catalogs.entry(route).or_default();
+                catalog.loading = false;
+                catalog.models.clear();
                 match res {
-                    None => w.boundless_ui.models.clear(),
-                    Some(Ok(models)) if !models.is_empty() => w.boundless_ui.models = models,
-                    Some(Ok(_)) => {
-                        w.boundless_ui.catalog_error = Some("No models available.".into())
-                    }
-                    Some(Err(msg)) => w.boundless_ui.catalog_error = Some(msg),
+                    Ok(models) if !models.is_empty() => catalog.models = models,
+                    Ok(_) => catalog.error = Some("No models available.".into()),
+                    Err(message) => catalog.error = Some(message),
                 }
             },
             cx,
@@ -850,7 +922,7 @@ impl WorkspaceWindow {
     }
 
     fn trigger_reconcile_boundless(&mut self, cx: &mut Context<Self>) {
-        if !self.can_run_boundless_op(self.boundless_ui.reconciling, cx) {
+        if !self.prepare_boundless_network(cx) || self.boundless_ui.reconciling {
             return;
         }
         self.boundless_ui.reconciling = true;
@@ -861,13 +933,11 @@ impl WorkspaceWindow {
             "Could not check Base receipts.",
             |w, res, _| {
                 w.boundless_ui.reconciling = false;
-                if let Some(res) = res {
-                    w.boundless_ui.reconcile_note = Some(match res {
-                        Ok(0) => "Checked Base RPC — all receipts are up to date.".into(),
-                        Ok(n) => format!("Updated {n} Base receipt(s) from on-chain confirmation."),
-                        Err(e) => e,
-                    });
-                }
+                w.boundless_ui.reconcile_note = Some(match res {
+                    Ok(0) => "Checked Base RPC — all receipts are up to date.".into(),
+                    Ok(n) => format!("Updated {n} Base receipt(s) from on-chain confirmation."),
+                    Err(e) => e,
+                });
             },
             cx,
         );
@@ -879,7 +949,7 @@ impl WorkspaceWindow {
         tx_hash: String,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_run_boundless_op(self.boundless_ui.manual_tx_busy, cx) {
+        if !self.prepare_boundless_network(cx) || self.boundless_ui.manual_tx_busy {
             return;
         }
         let cleaned = tx_hash.trim().to_owned();
@@ -897,14 +967,13 @@ impl WorkspaceWindow {
             |w, res, _| {
                 w.boundless_ui.manual_tx_busy = false;
                 match res {
-                    Some(Ok(())) => {
+                    Ok(()) => {
                         w.boundless_ui.manual_tx_receipt = None;
                         w.boundless_ui.manual_tx_input = None;
                         w.boundless_ui.manual_tx_note =
                             Some("Verified Base transaction and updated receipt.".into());
                     }
-                    Some(Err(err)) => w.boundless_ui.manual_tx_note = Some(err),
-                    None => {}
+                    Err(err) => w.boundless_ui.manual_tx_note = Some(err),
                 }
             },
             cx,
@@ -914,12 +983,15 @@ impl WorkspaceWindow {
     pub(crate) fn boundless_model_rows(
         &self,
         parent: Entity<Self>,
+        route: &'static str,
         allowed: bool,
         selected: Option<&str>,
         on_select: impl Fn(&str, &mut Window, &mut App) + Clone + 'static,
         cx: &App,
     ) -> AnyElement {
-        let ui = &self.boundless_ui;
+        let empty = ModelCatalog::default();
+        let ui = self.boundless_ui.catalogs.get(route).unwrap_or(&empty);
+        let allowed = allowed && self.boundless_scope(cx).is_some();
         let label = if ui.loading {
             "Loading…"
         } else if ui.models.is_empty() {
@@ -938,14 +1010,16 @@ impl WorkspaceWindow {
                     .flex_wrap()
                     .child(UiSurface::quiet("Input / output per 1M tokens", cx))
                     .child(Btn::of(
-                        "boundless-models",
+                        SharedString::from(format!("boundless-models-{route}")),
                         label,
                         Btn::Ghost,
                         !allowed || ui.loading,
-                        move |_, _, cx| parent.update(cx, |w, cx| w.load_boundless_models(cx)),
+                        move |_, _, cx| {
+                            parent.update(cx, |w, cx| w.load_boundless_models(route, cx))
+                        },
                     )),
             )
-            .when_some(ui.catalog_error.clone(), |el, msg| {
+            .when_some(ui.error.clone(), |el, msg| {
                 el.child(div().text_xs().child(msg))
             })
             .children(ui.models.iter().map(|m| {
@@ -956,26 +1030,27 @@ impl WorkspaceWindow {
                     .as_ref()
                     .map(|p| format!("${} / ${}", p.input, p.output))
                     .unwrap_or_else(|| "—".into());
-                let button = Button::new(SharedString::from(format!("boundless-model-{id}")))
-                    .small()
-                    .w_full()
-                    .disabled(!allowed)
-                    .accessibility_label(id.clone())
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .justify_between()
-                            .child(div().flex_1().min_w_0().truncate().child(id.clone()))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(price),
-                            ),
-                    )
-                    .on_click(move |_, wind, cx| select(&id, wind, cx));
+                let button =
+                    Button::new(SharedString::from(format!("boundless-model-{route}-{id}")))
+                        .small()
+                        .w_full()
+                        .disabled(!allowed)
+                        .accessibility_label(id.clone())
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .justify_between()
+                                .child(div().flex_1().min_w_0().truncate().child(id.clone()))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(price),
+                                ),
+                        )
+                        .on_click(move |_, wind, cx| select(&id, wind, cx));
                 if chosen {
                     button.outline()
                 } else {
@@ -994,6 +1069,7 @@ impl WorkspaceWindow {
         let parent = cx.entity();
         self.boundless_model_rows(
             parent.clone(),
+            method.route_id(),
             allowed,
             None,
             move |id, window, cx| {
@@ -1069,6 +1145,7 @@ impl WorkspaceWindow {
 
     pub(super) fn render_boundless_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let allowed = self.boundless_allowed(cx);
+        let network = allowed && self.boundless_scope(cx).is_some();
         let rows = self.boundless_model_picker(BoundlessMethod::Base, allowed, cx);
         let history = if allowed {
             self.service.boundless_activity()
@@ -1136,7 +1213,7 @@ impl WorkspaceWindow {
                 "boundless-activity-refresh",
                 Format::pick(ui.reconciling, "Checking…", "Refresh"),
                 Btn::Ghost,
-                !allowed || ui.reconciling,
+                !network || ui.reconciling,
                 Self::trigger_reconcile_boundless,
                 cx,
             ),
@@ -1156,7 +1233,7 @@ impl WorkspaceWindow {
                 .items_center()
                 .justify_between()
                 .child(div().flex_1().min_w_0().child(receipt_row(r, cx)))
-                .when(show_paste && allowed, |el| {
+                .when(show_paste && network, |el| {
                     el.child(Btn::v_win(
                         format!("boundless-manual-tx-{rid}"),
                         "Paste tx hash",
@@ -1168,7 +1245,7 @@ impl WorkspaceWindow {
                 });
             activity_rows.push(row_el.into_any_element());
         }
-        if let Some(target_id) = needs_manual_id.filter(|_| allowed) {
+        if let Some(target_id) = needs_manual_id.filter(|_| network) {
             let inp_opt = ui.manual_tx_input.clone();
             let manual_box = v_flex()
                 .px_3()
@@ -1263,19 +1340,9 @@ impl WorkspaceWindow {
         let active_session = allowed
             .then(|| self.service.boundless_snapshot().active_session)
             .flatten();
+        let rows = self.boundless_model_picker(BoundlessMethod::Tempo, allowed, cx);
         let actions = UiSurface::row_wrap()
             .gap_1()
-            .child(Btn::view(
-                "boundless-tempo-refresh",
-                Format::pick(ui.loading, "Refreshing…", "Refresh"),
-                Btn::Ghost,
-                !allowed || ui.loading,
-                |this, cx| {
-                    this.trigger_cloud_vault_scan(true, cx);
-                    this.load_boundless_models(cx);
-                },
-                cx,
-            ))
             .when(has_wallet, |el| {
                 el.child(Btn::v_win(
                     "boundless-tempo-export-key",
@@ -1333,6 +1400,7 @@ impl WorkspaceWindow {
                 f.banner(NoticeTone::ErrorRed, "Wallet export", Some(err.into()), cx)
             })
             .standalone(self.render_boundless_plans_promo(cx), cx)
+            .standalone(rows, cx)
             .finish(cx)
             .into_any_element()
     }
@@ -1353,6 +1421,10 @@ impl WorkspaceWindow {
         let locked = self.session.read(cx).locked;
         if locked {
             self.boundless_ui.clear_sensitive();
+        } else if self.boundless_ui.scope.is_some()
+            && self.boundless_ui.scope != self.boundless_scope(cx)
+        {
+            self.boundless_ui.reset_network();
         }
         let current = if locked || self.is_any_break_ui_active(cx) {
             None
