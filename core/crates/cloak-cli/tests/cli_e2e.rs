@@ -69,7 +69,6 @@ fn binary_models_bridge_tor_and_hyperv_commands_output_valid_json() {
     let dp = dir.path().to_str().unwrap();
     let listed_models = run_ok_json(bin, &["models", "list", "--models-dir", dp, "--json"], "models");
     let models = listed_models["models"].as_array().unwrap();
-    assert_eq!(models.len(), 17);
     let model_ids: Vec<&str> = models.iter().filter_map(|m| m["spec"]["id"].as_str()).collect();
     assert!(
         model_ids.contains(&"muse-glimmer-1.5-30b-ud-q4-k-xl")

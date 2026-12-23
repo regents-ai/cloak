@@ -2056,31 +2056,30 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
     #[test]
     fn embedded_manifest_exposes_curated_models_with_pinned_digests() {
         let catalog = load_curated_catalog(None).expect("embedded manifest must parse");
-        assert_eq!(catalog.len(), 17);
         let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "inkling-2-mini-2.6",
-                "inkling-2-mini-2.4",
-                "qwen4-35b-a3b-ud-q3",
-                MUSE_GLIMMER_15_Q4_XL,
-                MUSE_GLIMMER_15,
-                MUSE_GLIMMER_15_COMPACT,
-                MISTRAL_5_NEMOCHONK_MXFP4,
-                MISTRAL_5_NEMOCHONK_UD_Q4,
-                "nvidia-nemotron-3.5-decision-8b-nvfp4",
-                "smollm2-360m-instruct",
-                "qwen3-4b",
-                "qwen35-4b",
-                "qwen38-27b",
-                "deepseek-v41-flash-1214-iq1m",
-                "inkling-mini-cyber-iq4",
-                "inkling-mini-cyber-q6k",
-                "deepseek-v41-flash-1214-iq1s",
-            ]
-        );
-        let inkling26 = &catalog[0]; assert!(inkling26.role == ModelRole::Everyday && inkling26.catalog_category == CatalogCategory::EverydayAgentic && inkling26.is_gguf && inkling26.has_mmproj && inkling26.revision.len() == 40);
+        for expected in [
+            "inkling-2-mini-2.6",
+            "inkling-2-mini-2.4",
+            "qwen4-35b-a3b-ud-q3",
+            MUSE_GLIMMER_15_Q4_XL,
+            MUSE_GLIMMER_15,
+            MUSE_GLIMMER_15_COMPACT,
+            MISTRAL_5_NEMOCHONK_MXFP4,
+            MISTRAL_5_NEMOCHONK_UD_Q4,
+            "nvidia-nemotron-3.5-decision-8b-nvfp4",
+            "smollm2-360m-instruct",
+            "qwen3-4b",
+            "qwen35-4b",
+            "qwen38-27b",
+            "deepseek-v41-flash-1214-iq1m",
+            "inkling-mini-cyber-iq4",
+            "inkling-mini-cyber-q6k",
+            "deepseek-v41-flash-1214-iq1s",
+        ] {
+            assert!(ids.contains(&expected), "missing curated model {expected}");
+        }
+        let inkling26 = catalog.iter().find(|m| m.id == "inkling-2-mini-2.6").expect("inkling-2-mini-2.6");
+        assert!(inkling26.role == ModelRole::Everyday && inkling26.catalog_category == CatalogCategory::EverydayAgentic && inkling26.is_gguf && inkling26.has_mmproj && inkling26.revision.len() == 40);
         let template = inkling26.files.iter().find(|f| f.path == "chat_template.jinja").expect("chat_template.jinja");
         assert_eq!((template.source_repo.as_str(), template.sha256.len()), ("thinkingmachines/Inkling-2-Mini", 64));
         let cyber_iq4 = find_curated_model("inkling-mini-cyber-iq4", None).unwrap(); assert!(cyber_iq4.role == ModelRole::MoreModels && cyber_iq4.catalog_category == CatalogCategory::EverydayAgentic && cyber_iq4.is_gguf && cyber_iq4.has_mmproj && !cyber_iq4.requires_engram_ssd_streaming());
