@@ -930,6 +930,7 @@ impl ActiveGuestCheck {
 pub(crate) struct ThreadAgentSession {
     pub(crate) grant_id: String,
     pub(crate) grant_generation: u64,
+    pub(crate) preference_revision: u64,
     pub(crate) pinned_model: String,
     pub(crate) service: Arc<AgentService>,
 }
@@ -2808,6 +2809,9 @@ pub(crate) fn stop_thread_run_locked(
         saved_chat::on_run_terminal_locked(g, thread_id, run_gen, streaming, kind);
     } else if streaming.is_some() || review {
         saved_chat::checkpoint_before_stop(g, thread_id, run_gen, streaming);
+    }
+    if let Some(gate) = g.skycloak.pacing_gates.get(thread_id) {
+        gate.stop("user_stop");
     }
     if agent && live {
         g.broadcast_current(ServiceEventKind::AgentHomeUpdated {
@@ -5647,9 +5651,6 @@ impl DesktopService {
     ) -> Result<WorkspaceAgentSnapshot, String> {
         let mut g = self.lock_inner();
         stop_thread_run_locked(&mut g, thread_id, expected_run_gen)?;
-        if let Some(gate) = g.skycloak.pacing_gates.get(thread_id) {
-            gate.stop("user_stop");
-        }
         Ok(g.workspace_agent.snapshot(&g.meta))
     }
 

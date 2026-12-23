@@ -6289,6 +6289,8 @@ async fn execute_agent_inner(
             .and_then(|s| {
                 let same_scope = s.grant_id == task.grant.id
                     && s.grant_generation == task.grant.generation
+                    && s.preference_revision == task.pref_rev
+                    && g.preferences.revision_counter == task.pref_rev
                     && s.pinned_model == pinned_model
                     && s.service.has_peer_tool_handler() == peer_enabled_now;
                 if !same_scope {
@@ -6339,6 +6341,8 @@ async fn execute_agent_inner(
         let registered = target.inner.upgrade().map(|arc| {
             let mut g = arc.lock().expect("service lock");
             let live_ok = !g.meta.locked
+                && !task.cancel.is_cancelled()
+                && g.preferences.revision_counter == task.pref_rev
                 && !g.workspace_agent.gate_store.is_tombstoned(&task.thread_id)
                 && g.workspace_agent
                     .thread_by_id(&task.thread_id)
@@ -6351,6 +6355,7 @@ async fn execute_agent_inner(
                 super::ThreadAgentSession {
                     grant_id: task.grant.id.clone(),
                     grant_generation: task.grant.generation,
+                    preference_revision: task.pref_rev,
                     pinned_model: pinned_model.clone(),
                     service: Arc::clone(&svc),
                 },
@@ -6495,12 +6500,14 @@ async fn execute_agent_inner(
     // Keep the confined worker alive across completed turns for follow-up continuity; tear it down
     // immediately on failure, Stop, or if lock/revoke/delete already evicted it from the map.
     let keep_session = matches!(outcome, AgentExecOutcome::Completed(..))
+        && !task.cancel.is_cancelled()
         && target.inner.upgrade().is_some_and(|arc| {
             let g = arc.lock().expect("service lock");
-            g.workspace_agent
-                .agent_sessions
-                .get(&task.thread_id)
-                .is_some_and(|s| Arc::ptr_eq(&s.service, &agent_service))
+            g.preferences.revision_counter == task.pref_rev
+                && g.workspace_agent
+                    .agent_sessions
+                    .get(&task.thread_id)
+                    .is_some_and(|s| Arc::ptr_eq(&s.service, &agent_service))
         });
     if !keep_session {
         if let Some(arc) = target.inner.upgrade() {
