@@ -1,5 +1,5 @@
 //! Optional Regents Cloak `work-markets` pack covering Yukon, IMD, Arkhai SCM, POIDH,
-//! Taskmarket, Pearl, and Visa CLI Work.
+//! Taskmarket, Visa CLI Work, and Pearl tools in Cloud.
 //!
 //! Binds existing `cloak_core` market engines onto `PackManifestV1` while preserving 100% of
 //! v0.11 storage paths, Tor/Offline posture gating, and owner-presence approval boundaries.
@@ -31,7 +31,7 @@ pub const WORK_MARKETS_MANIFEST: PackManifestV1 = PackManifestV1 {
     id: "work-markets",
     name: "Work Markets & Research Pack",
     version: "0.12.0",
-    summary: "Yukon research markets, IMD, Arkhai SCM, POIDH bounties, Taskmarket 10x, Pearl AI, and Visa CLI Work.",
+    summary: "Yukon research markets, IMD, Arkhai SCM, POIDH bounties, Taskmarket 10x, Visa CLI Work, and Pearl tools in Cloud.",
     capabilities: &[
         PackCapability::LocalFilesystem,
         PackCapability::TorEgress,
@@ -154,9 +154,9 @@ pub const WORK_MARKETS_MANIFEST: PackManifestV1 = PackManifestV1 {
             display_title: "IMD",
         },
         PackWorkbenchBinding {
-            sphere: "work",
+            sphere: "cloud",
             sub_route: "pearl",
-            panel_id: "work-pearl-panel",
+            panel_id: "cloud-pearl-panel",
             display_title: "Pearl",
         },
         PackWorkbenchBinding {

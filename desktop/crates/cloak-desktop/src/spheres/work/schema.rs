@@ -1,4 +1,4 @@
-//! Declarative schema for all 12 Local Work tabs, Action-Graph readiness engine,
+//! Declarative schema for all Local Work tabs, Action-Graph readiness engine,
 //! `ApprovalBindingV3` review model, and dev-only `/break-ui` datasets.
 //! Pure market row builders, isolated Taskmarket drafts, Arkhai classifiers, and Visa fixture
 //! revalidation live in `cloak-pack-work-markets::catalog`.
@@ -11,8 +11,6 @@ use cloak_core::app_platform::MalibuHostProposal;
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::arkhai::{AgentDealProposal, AlkahestDeal};
 use cloak_core::notebooks::{NotebookDocument, NotebookPublishStatus};
-#[cfg(feature = "pack-work-markets")]
-use cloak_core::pearl::PearlUsageReceipt;
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::poidh::{PoidhFeedItem, PoidhLocalDraft, PoidhOpRecord};
 use cloak_core::science::{ScienceOpKind, ScienceOpPhase, ScienceOperation, SciencePrivacyProfile};
@@ -28,8 +26,7 @@ pub use cloak_pack_work_markets::catalog::{
 #[cfg(feature = "pack-work-markets")]
 pub(super) use cloak_pack_work_markets::catalog::{
     LiveVisaPosture, MarketRowData, VisaDraft, revalidate_visa_free_fixture, row_from_arkhai_deal,
-    row_from_arkhai_proposal, row_from_pearl_receipt, row_from_poidh_draft,
-    row_from_poidh_feed_item, row_from_poidh_op,
+    row_from_arkhai_proposal, row_from_poidh_draft, row_from_poidh_feed_item, row_from_poidh_op,
 };
 use cloak_platform::PlatformCapabilities;
 use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format, NoticeTone};
@@ -93,7 +90,6 @@ pub enum WorkTabId {
     Arkhai,
     Yukon,
     Bio,
-    Pearl,
     Imd,
     Visa,
 }
@@ -109,7 +105,6 @@ impl WorkTabId {
         Self::Arkhai,
         Self::Yukon,
         Self::Bio,
-        Self::Pearl,
         Self::Imd,
         Self::Visa,
     ];
@@ -223,7 +218,7 @@ const fn tab(
     }
 }
 
-pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
+pub const WORK_TAB_SPECS: [WorkTabSpec; 11] = [
     tab(
         (WorkTabId::Overview, "overview", "Overview"),
         "Cross-Work activity, earnings, capabilities, and quick launch.",
@@ -317,18 +312,6 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|IP X-Ray|Evidence|Molecule Lab|BioEmu2",
     ),
     tab(
-        (WorkTabId::Pearl, "pearl", "Pearl"),
-        crate::state::PEARL_DESCRIPTION,
-        (Earn, AllOs, 1),
-        concat!(
-            "cloak_pearl_status, cloak_pearl_list_models, cloak_pearl_validate_json, ",
-            "cloak_pearl_check_tool_call, cloak_pearl_propose_run, cloak_pearl_audit_receipts",
-        ),
-        "model, agent, or residency",
-        ("Pearl entry", "Pearl entries"),
-        "All|Coding Agents|EU Residency|Global & Custom",
-    ),
-    tab(
         (WorkTabId::Imd, "imd", "IMD"),
         "Watch wallets and seats, review requests, and track payments on Ethereum.",
         (Mon, AllOs, 1),
@@ -388,7 +371,6 @@ pub struct ActionGraphInput {
     pub caps: PlatformCapabilities,
     pub pending_reconcile_count: usize,
     pub has_tempo_collision: bool,
-    pub pearl_cap_reached: bool,
     pub has_open_proposal: bool,
 }
 
@@ -579,11 +561,6 @@ impl WorkItemRow {
             ],
             ..Self::base(WorkTabId::Bio, op.op_id.to_string())
         }
-    }
-
-    #[cfg(feature = "pack-work-markets")]
-    pub fn from_pearl_receipt(r: &PearlUsageReceipt, custom_base_url: Option<&str>) -> Self {
-        from_market_row(WorkTabId::Pearl, row_from_pearl_receipt(r, custom_base_url))
     }
 
     #[cfg(feature = "pack-work-markets")]
@@ -955,17 +932,6 @@ pub fn evaluate_action_graph(i: ActionGraphInput) -> Vec<ActionBlocker> {
                 .into(),
             Some(("Release Tempo Guard", A::ClearCollision)),
             N::SecurityOrange,
-        );
-    }
-    if i.pearl_cap_reached && i.tab == WorkTabId::Pearl {
-        add(
-            "WORK_PEARL_CAP_REACHED",
-            Blk,
-            "Pearl durable UTC spend cap reached".into(),
-            "Durable UTC daily/session cap reached. Clearing UI receipts never resets this cap."
-                .into(),
-            None,
-            N::ErrorRed,
         );
     }
     if i.pending_reconcile_count > 0 {

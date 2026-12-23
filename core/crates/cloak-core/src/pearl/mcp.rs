@@ -80,35 +80,35 @@ pub fn evaluate_pearl_readiness(
     }
     if !ctx.has_api_key {
         add("api_key_missing", "No Pearl API key is saved in Cloak.".into(),
-            format!("Create a prepaid USD key at {PEARL_DASHBOARD_URL} (no crypto) and save it in Cloak → Work → Pearl."), "work.pearl");
+            format!("Create a prepaid USD key at {PEARL_DASHBOARD_URL} (no crypto) and save it in Cloak → Cloud → Pearl."), "cloud.pearl");
     }
     if let Err(err) = profile.resolved_base_url() {
         add("residency_invalid", err.to_string(),
-            "Set a valid public HTTPS Enterprise URL or switch to Global / EU in Cloak → Work → Pearl.".into(), "work.pearl");
+            "Set a valid public HTTPS Enterprise URL or switch to Global / EU in Cloak → Cloud → Pearl.".into(), "cloud.pearl");
     }
     if profile.via_tor && !ctx.tor_running {
         add("tor_stopped", "Pearl is set to route through Tor, and Tor is stopped.".into(),
-            "Start Tor in Cloak or switch Pearl to Direct HTTPS in Cloak → Work → Pearl.".into(), "work.pearl");
+            "Start Tor in Cloak or switch Pearl to Direct HTTPS in Cloak → Cloud → Pearl.".into(), "cloud.pearl");
     }
     let models = state.cached_catalog.as_ref().map_or(&[][..], |c| c.models.as_slice());
     if models.is_empty() {
         add("catalog_empty", "No live Pearl models are cached yet.".into(),
-            "Open Cloak → Work → Pearl and click Refresh Models (GET /models) to load live models.".into(), "work.pearl");
+            "Open Cloak → Cloud → Pearl and click Refresh Models (GET /models) to load live models.".into(), "cloud.pearl");
     } else {
         let sel = profile.selected_model_id.as_deref().map(str::trim).unwrap_or("");
         if sel.is_empty() {
             add("model_unselected", "No Pearl model is selected yet (explicit selection required; zero fallback).".into(),
-                "Pick a model in Cloak → Work → Pearl or pass an explicit model ID from cloak_pearl_list_models.".into(), "work.pearl");
+                "Pick a model in Cloak → Cloud → Pearl or pass an explicit model ID from cloak_pearl_list_models.".into(), "cloud.pearl");
         } else if !models.iter().any(|m| m.id == sel) {
             add("model_not_in_catalog", format!("Selected model '{sel}' is no longer in Pearl's live catalog."),
-                "Choose a currently available model in Cloak → Work → Pearl (zero silent fallback).".into(), "work.pearl");
+                "Choose a currently available model in Cloak → Cloud → Pearl (zero silent fallback).".into(), "cloud.pearl");
         }
     }
     if profile.daily_spend_cap_micro_usd > 0
         && spend.effective_today_micro_usd >= profile.daily_spend_cap_micro_usd
     {
         add("spend_cap_reached", "Local daily Pearl spend cap has been reached for today (UTC).".into(),
-            "Raise the local Daily Cap in Cloak → Work → Pearl or wait for the UTC midnight reset.".into(), "work.pearl");
+            "Raise the local Daily Cap in Cloak → Cloud → Pearl or wait for the UTC midnight reset.".into(), "cloud.pearl");
     }
 
     let refresh_blk = blockers.iter().find(|b| {
@@ -132,7 +132,7 @@ pub fn evaluate_pearl_readiness(
     }
     if ctx.is_remote_lease {
         blocked_actions.push(Blocker {
-            code: "remote_lease_read_only", summary: String::new(), route: "work.pearl",
+            code: "remote_lease_read_only", summary: String::new(), route: "cloud.pearl",
             next: "Pearl run proposals are local-only; use offline read/validation tools over remote leases.".into(),
         }.as_action("cloak_pearl_propose_run"));
     } else if let Some(b) = propose_blk {
@@ -147,7 +147,7 @@ pub fn evaluate_pearl_readiness(
         "summary": primary.map_or_else(|| "Pearl is ready for live inference.".into(), |b| b.summary.clone()),
         "whoCanUnblock": if primary.is_some() { "human" } else { "none" },
         "nextStep": primary.map_or_else(|| "Select or pass a live Pearl model ID to run inference.".into(), |b| b.next.clone()),
-        "uiRoute": primary.map_or("work.pearl", |b| b.route),
+        "uiRoute": primary.map_or("cloud.pearl", |b| b.route),
         "dashboardUrl": PEARL_DASHBOARD_URL,
         "blockers": blockers.iter().map(Blocker::as_json).collect::<Vec<_>>(),
         "actionGraph": { "callableNow": callable, "blockedActions": blocked_actions },

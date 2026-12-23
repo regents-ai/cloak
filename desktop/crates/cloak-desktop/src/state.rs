@@ -191,8 +191,7 @@ pub(crate) mod gallery {
     }
 }
 
-/// All 10 Work integrations from `MainWorkspaceView.swift:28` (`LocalWorkTab.integrations`)
-/// plus Overview, explicitly distinguishing shared vs. host-only operations.
+/// Work overview and integration availability across desktop platforms.
 #[derive(Debug, Clone, Copy)]
 pub struct LocalWorkIntegration {
     pub id: &'static str,
@@ -244,12 +243,6 @@ pub const LOCAL_WORK_INTEGRATIONS: &[LocalWorkIntegration] = {
             "Bio & marimo",
             "Science & Bio",
             "macOS-first; embedded notebook evaluated separately",
-        ),
-        integration(
-            "pearl",
-            "Pearl",
-            COMPUTE,
-            "Shared route (joined Windows post-0.11.1)",
         ),
         integration("imd", "IMD", "Monitoring & Quotes", SHARED),
     ]

@@ -1,7 +1,7 @@
 //! Local Work sphere renderer (`WP-2H` / `WP-2I` ownership seam).
 //!
-//! Drives ALL 12 Local Work tabs (Overview, Darkbloom, Antseed, Malibu, Taskmarket, POIDH,
-//! Arkhai SCM, Yukon, Bio & Molecule, Pearl, IMD, Visa CLI Work) from ONE schema-driven
+//! Drives the Local Work tabs (Overview, Darkbloom, Antseed, Malibu, Taskmarket, POIDH,
+//! Arkhai SCM, Yukon, Bio & Molecule, IMD, Visa CLI Work) from ONE schema-driven
 //! `WorkWorkbenchShell` with an Action-Graph readiness strip, native `v_virtual_list` scrolling,
 //! `ApprovalBindingV3` clear-sign drawer, and dev-only `/break-ui` toggle.
 
@@ -12,7 +12,6 @@ pub(crate) mod bio_viewer;
 mod darkbloom;
 mod imd;
 mod panels;
-mod pearl;
 mod poidh;
 mod schema;
 mod shell;

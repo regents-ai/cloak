@@ -58,7 +58,6 @@ const WORK_ROUTES: &[(&str, WorkSubRoute)] = &[
     ("imd", WorkSubRoute::Imd),
     ("antseed", WorkSubRoute::Antseed),
     ("darkbloom", WorkSubRoute::Darkbloom),
-    ("pearl", WorkSubRoute::Pearl),
     ("visa", WorkSubRoute::Visa),
 ];
 
@@ -98,6 +97,9 @@ fn cross_domain_dest(it: &PendingProposalItem) -> Option<CloakDestination> {
         ("privateFunds", "privacyPools" | "privacy_pools_v2", _) | (_, _, "private_funds") => {
             pf(PrivateFundsSubRoute::PrivacyPools)
         }
+        ("cloud" | "localWork", "pearl", _) | (_, _, "pearl") => CloakDestination::Cloud {
+            sub: CloudSubRoute::Pearl,
+        },
         ("cloud", "blackthorn", _) | (_, _, "blackthorn") => CloakDestination::Cloud {
             sub: CloudSubRoute::Blackthorn,
         },

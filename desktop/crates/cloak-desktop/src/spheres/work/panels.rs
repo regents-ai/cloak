@@ -1,4 +1,4 @@
-//! Domain-specific detail panels plugged into `WorkWorkbenchShell` for all 12 Local Work tabs,
+//! Domain-specific detail panels plugged into `WorkWorkbenchShell` for all Local Work tabs,
 //! wired directly to `cloak_core` registries, posture checks, and side-effect-free disk reads.
 
 use super::darkbloom::is_apple_silicon_host;
@@ -81,7 +81,6 @@ impl WorkWorkbenchView {
             T::Arkhai => self.render_arkhai_panel(s, cx).into_any_element(),
             T::Yukon => self.render_yukon_panel(cx).into_any_element(),
             T::Bio => self.render_bio_workbench(s, cx).into_any_element(),
-            T::Pearl => self.render_pearl_workbench(s, cx).into_any_element(),
             T::Imd => self.render_imd_panel(s, cx).into_any_element(),
             T::Visa => self.render_visa_panel(s, cx).into_any_element(),
         }
@@ -217,16 +216,6 @@ impl WorkWorkbenchView {
                 "Needs Review",
                 pend,
                 Format::plural(pend, "pending item", "pending items"),
-            ));
-        }
-        if !s.locked
-            && let Some((sp, cap)) = self.read_only_pearl_spend()
-            && sp.effective_today_micro_usd > 0
-        {
-            activity.push((
-                "Pearl Today",
-                Format::usd_micros(sp.effective_today_micro_usd),
-                format!("of {} cap", Format::usd_micros(cap)),
             ));
         }
         let heatmap = self.render_overview_heatmap(s, cx);

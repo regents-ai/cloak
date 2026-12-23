@@ -18,6 +18,7 @@ use cloak_core::provider_registry::{CloudPrivacyTag, RuntimePrivacyContext};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::read_bounded_regular_file_if_present;
 use cloak_desktop_service::{ServiceSnapshot, TurnNearProof};
+use cloak_platform::chrome::CloudSubRoute;
 use cloak_ui_kit::WindowStore;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, Entity, Subscription, Window};
@@ -303,6 +304,7 @@ default_struct! {
     pub malibu_attribution: bool,
     pub malibu_agent_route_note: Option<StampedNote>,
 
+    pub pearl_section: CloudSubRoute = CloudSubRoute::Pearl,
     pub pearl_residency: PearlResidency = PearlResidency::Global,
     pub pearl_saved_custom_url: Option<String>,
     pub pearl_custom_url_draft: String,
@@ -384,7 +386,16 @@ impl CloudUiState {
             Some("activity" | "usage" | "ledger") => CloudTab::Activity,
             Some("near-ai") => Provider(Key::Near),
             Some("og") => Provider(Key::OpenGradient),
-            Some("pearl-enterprise") => Provider(Key::Pearl),
+            Some(
+                "pearl" | "pearl-enterprise" | "pearl-models" | "pearl-playground"
+                | "pearl-spending" | "pearl-agents",
+            ) => {
+                self.pearl_section = route
+                    .as_deref()
+                    .and_then(CloudSubRoute::from_alias)
+                    .unwrap_or(CloudSubRoute::Pearl);
+                Provider(Key::Pearl)
+            }
             Some("boundless") => Provider(Key::Boundless),
             Some("prime" | "prime-inference") => Provider(Key::PrimeInference),
             Some("sn53") => Provider(Key::Engy),
@@ -404,6 +415,9 @@ impl CloudUiState {
                 .find(|k| k.id() == id || k.catalog_ids().contains(&id))
                 .map_or(self.active_tab, Provider),
         };
+        if target != Provider(Key::Pearl) {
+            self.pearl_section = CloudSubRoute::Pearl;
+        }
         let tab_changed = self.active_tab != target;
         self.active_tab = target;
         self.providers_menu_open = false;
@@ -591,6 +605,7 @@ impl CloudUiState {
         self.selected_item_id = None;
         self.vault_panel_open = false;
         self.near_selected_trace_idx = 0;
+        self.pearl_section = CloudSubRoute::Pearl;
         self.pearl_custom_url_draft.clear();
         self.blackthorn_port_input = None;
         self.blackthorn_port_draft.clear();
@@ -722,7 +737,21 @@ impl CloudUiState {
             self.clear_blackthorn_checks();
             self.near_exports = None;
         }
-        if clear || !is_cloud_tab_allowed(self.active_tab, profile, offline) {
+        // Offline Cloud stays on the catalog. Only Pearl's saved data can be opened
+        // there, never the connection editor or the provider's network jobs.
+        let allowed = is_cloud_tab_allowed(self.active_tab, profile, offline);
+        if cfg!(feature = "pack-work-markets")
+            && clear
+            && self.active_tab == CloudTab::Provider(CloudProviderKey::Pearl)
+            && self.pearl_section == CloudSubRoute::Pearl
+        {
+            self.pearl_section = CloudSubRoute::PearlModels;
+        } else if !clear
+            && (self.active_tab != CloudTab::Provider(CloudProviderKey::Pearl) || !allowed)
+        {
+            self.pearl_section = CloudSubRoute::Pearl;
+        }
+        if !allowed {
             self.active_tab = CloudTab::Overview;
             self.providers_menu_open = false;
             self.selected_item_id = None;

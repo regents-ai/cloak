@@ -15,7 +15,6 @@ use super::darkbloom::{
     DarkbloomState, DarkbloomUiSettings, LeaseKind, darkbloom_model_to_work_row,
     is_apple_silicon_host, probe_darkbloom_running_blocking,
 };
-use super::pearl::PearlWorkbenchState;
 use super::pick;
 use super::schema::{
     ActionBlocker, ActionGraphInput, LiveLoadState, WorkItemRow, WorkProposalDrawer, WorkTabId,
@@ -25,7 +24,7 @@ use super::schema::{
 use super::schema::{IsolatedTaskmarketDraft, check_visa_tempo_collision};
 use super::shell::app_shell::{
     WorkAsyncSlot, WorkNotices, WorkPosture, jb, js, obj, session_cloud_allowed,
-    spawn_blocking_guarded, text_or, vs,
+    spawn_blocking_guarded, text_or,
 };
 #[cfg(feature = "pack-work-markets")]
 use super::taskmarket::{TaskmarketAgentHandoff, brief_expects_video, extract_task_lookup};
@@ -52,20 +51,6 @@ use cloak_core::notebooks::{
     MarimoHubConfig, NotebookDocument, NotebookService, NotebookTemplateKind, build_template_cells,
     check_wasm_compatibility, render_marimo_source,
 };
-#[cfg(feature = "pack-work-markets")]
-use cloak_core::pearl::{
-    PearlConnectionProfile, PearlError, PearlResidency, clear_pearl_receipts_preserving_spend,
-    mutate_pearl_state, pearl_reset_session_spend, validate_custom_base_url,
-};
-use cloak_core::pearl::{
-    PearlMcpDispatchContext, PearlPersistedState, PearlSpendSummary, evaluate_pearl_readiness,
-    has_stored_pearl_api_key, pearl_active_spend_summary, pearl_state_path, pearl_utc_day,
-};
-#[cfg(all(
-    feature = "pack-work-markets",
-    any(debug_assertions, feature = "fixture-pilot")
-))]
-use cloak_core::pearl::{PearlReceiptInput, PearlUsageReceipt, record_pearl_receipt_durable};
 use cloak_core::poidh::PoidhFeedResult;
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::poidh::{
@@ -105,7 +90,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "pack-p2p-serving")]
@@ -135,7 +120,6 @@ const fn work_sub_route_for_tab(tab: WorkTabId) -> WorkSubRoute {
         WorkTabId::Arkhai => WorkSubRoute::Arkhai,
         WorkTabId::Yukon => WorkSubRoute::Yukon,
         WorkTabId::Bio => WorkSubRoute::Bio,
-        WorkTabId::Pearl => WorkSubRoute::Pearl,
         WorkTabId::Imd => WorkSubRoute::Imd,
         WorkTabId::Visa => WorkSubRoute::Visa,
     }
@@ -247,20 +231,6 @@ pub(crate) struct BioLocalReadout {
     pub require_tor: bool,
     pub clean_uploads: BTreeMap<String, String>,
     pub runner: Option<RunnerProbe>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PearlLocalReadout {
-    pub persisted: PearlPersistedState,
-    pub spend: PearlSpendSummary,
-    pub has_api_key: bool,
-    pub readiness_state: String,
-    pub readiness_summary: String,
-    pub readiness_next_step: String,
-    pub blocker_count: usize,
-    #[cfg(feature = "pack-work-markets")]
-    pub detected_tools: Vec<DetectedCodingTool>,
-    pub state_file_exists: bool,
 }
 
 #[cfg(feature = "pack-work-markets")]
@@ -425,8 +395,6 @@ default_struct! {
         pub bio_preview: Option<BioTemplatePreview>,
         pub bio_viewer: BioViewerState,
         pub bio_panel: BioPanelState,
-        pub pearl: LiveLoadState<PearlLocalReadout>,
-        pub pearl_wb: PearlWorkbenchState,
         pub poidh: LiveLoadState<PoidhLocalReadout>,
         pub poidh_slot: WorkAsyncSlot,
         pub poidh_slot_read_only: bool,
@@ -754,81 +722,6 @@ impl WorkWorkbenchView {
         }
     }
 
-    #[cfg(feature = "pack-work-markets")]
-    fn sync_pearl_cloud(&self, dir: &Path, cx: &mut Cx) {
-        let _ = self.workspace.update(cx, |ws, cx| {
-            ws.update_cloud_ui(cx, |ui| ui.hydrate_pearl_from_disk(dir));
-        });
-    }
-
-    #[cfg(feature = "pack-work-markets")]
-    pub(super) fn mutate_pearl_and_reload(
-        &mut self,
-        lk: &str,
-        err_pfx: &str,
-        f: impl FnOnce(&Path) -> Result<String, PearlError>,
-        cx: &mut Cx,
-    ) {
-        let Some(dir) = self.unlocked_data_dir(lk, cx) else {
-            return;
-        };
-        match f(&dir) {
-            Ok(m) => {
-                self.sync_pearl_cloud(&dir, cx);
-                self.load_pearl_state(cx);
-                self.succeed(m, cx);
-            }
-            Err(e) => self.fail(format!("{err_pfx}: {e}"), cx),
-        }
-    }
-
-    #[cfg(feature = "pack-work-markets")]
-    pub(super) fn mutate_pearl_profile_and_sync(
-        &mut self,
-        lk: &str,
-        err_pfx: &str,
-        f: impl FnOnce(&mut PearlConnectionProfile) -> String,
-        cx: &mut Cx,
-    ) -> bool {
-        let Some(dir) = self.unlocked_data_dir(lk, cx) else {
-            return false;
-        };
-        let seed = self.service.door_route_settings();
-        match mutate_pearl_state(&dir, |state| {
-            let profile = &mut state.profile;
-            if pearl_state_path(&dir).symlink_metadata().is_err() {
-                profile.residency = seed.pearl_residency;
-                profile.custom_base_url = seed.pearl_custom_base_url;
-                profile.via_tor = seed.pearl_tor;
-            }
-            let msg = f(profile);
-            Ok((
-                msg,
-                profile.residency,
-                profile.custom_base_url.clone(),
-                profile.via_tor,
-            ))
-        }) {
-            Ok((msg, res, custom, tor)) => {
-                if self.local.pearl.loaded().is_some_and(|ro| {
-                    let p = &ro.persisted.profile;
-                    (p.residency, &p.custom_base_url, p.via_tor) != (res, &custom, tor)
-                }) {
-                    self.local.pearl_wb.cancel_in_flight();
-                }
-                self.service.sync_pearl_profile(res, custom, tor);
-                self.sync_pearl_cloud(&dir, cx);
-                self.load_pearl_state(cx);
-                self.succeed(msg, cx);
-                true
-            }
-            Err(e) => {
-                self.fail(format!("{err_pfx}: {e}"), cx);
-                false
-            }
-        }
-    }
-
     /// Reads an actually live managed Tor SOCKS port or Unix socket path — NEVER hardcodes `9050`.
     pub(crate) fn live_managed_tor_endpoint(&self) -> (Option<u16>, Option<String>) {
         let Some(uri) = self.service.discover_managed_tor_endpoint(true) else {
@@ -869,9 +762,6 @@ impl WorkWorkbenchView {
         let target = sub.map(WorkTabId::from_slug).unwrap_or(self.active_tab);
         let previous = self.active_tab;
         let changed = previous != target;
-        if changed && previous == WorkTabId::Pearl {
-            self.local.pearl_wb.cancel_in_flight();
-        }
         if changed && previous == WorkTabId::Bio {
             self.clear_bio_workspace(cx);
             self.local.bio_viewer.clear_and_cancel();
@@ -1042,9 +932,6 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn ensure_mounted(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.active_tab == WorkTabId::Pearl && !self.session.read(cx).locked {
-            self.mount_pearl_inputs(w, cx);
-        }
         if self.active_tab == WorkTabId::Arkhai {
             self.ensure_arkhai_inputs(w, cx);
         }
@@ -1171,19 +1058,13 @@ impl WorkWorkbenchView {
             self.invalidate_in_flight();
             self.darkbloom.clear_pending_confirmations();
             self.local.antseed_cockpit.cancel_in_flight();
-            self.local.pearl_wb.cancel_in_flight();
             self.clear_bio_workspace(cx);
             self.local.bio_viewer.clear_and_cancel();
         } else {
             self.sync_deep_link(cx);
             self.on_session_changed(s, cx);
             self.refresh_live_daemon_dots(s, true, false, cx);
-            if self.active_tab == WorkTabId::Pearl
-                && !s.locked
-                && self.local.pearl.loaded().is_some()
-            {
-                self.load_pearl_state(cx);
-            } else if self.active_tab == WorkTabId::Darkbloom {
+            if self.active_tab == WorkTabId::Darkbloom {
                 self.darkbloom.auto_refresh_done = false;
                 self.maybe_auto_refresh_darkbloom(s, cx);
             } else if self.active_tab == WorkTabId::Overview {
@@ -1232,11 +1113,6 @@ impl WorkWorkbenchView {
                     });
             }
             self.darkbloom.on_posture_change(s, down, drift);
-            if down {
-                self.local.pearl_wb.on_posture_down(s.locked);
-            } else {
-                self.local.pearl_wb.cancel_in_flight();
-            }
             self.clear_bio_workspace(cx);
             self.local.bio_viewer.on_lock();
             if s.service_generation != lp.service_generation {
@@ -1294,31 +1170,6 @@ impl WorkWorkbenchView {
                 );
                 m.egress_allowed = eg.allowed;
                 m.egress_reason = eg.reason;
-            }
-            let now = chrono::Utc::now();
-            let mut pearl_refreshed = false;
-            if let LiveLoadState::Loaded(p) = &mut self.local.pearl
-                && let Some(dir) = self.service.db_path().parent()
-                && let Ok(parsed) = read_bounded_json::<PearlPersistedState>(
-                    &pearl_state_path(dir),
-                    4 * 1024 * 1024,
-                )
-            {
-                let exists = parsed.is_some();
-                let mut persisted = parsed.unwrap_or_default();
-                persisted.sync_daily_spend_for_day(now);
-                p.state_file_exists = exists;
-                p.spend = pearl_spend_for_state(dir, exists, &persisted, now);
-                p.has_api_key = !s.locked && has_stored_pearl_api_key(dir);
-                p.persisted = persisted;
-                self.local
-                    .pearl_wb
-                    .sync_cap_drafts_if_clean(&p.persisted.profile);
-                refresh_pearl_readiness(p, s, dir, now);
-                pearl_refreshed = true;
-            }
-            if pearl_refreshed {
-                self.sync_tab_rows(WorkTabId::Pearl, cx);
             }
         }
         if let Some(d) = self.proposal_drawer.as_mut()
@@ -1390,10 +1241,8 @@ impl WorkWorkbenchView {
         super::imd::suspend_imd_panel(&self.window_id, locked, cx);
         self.clear_bio_workspace(cx);
         if locked {
-            self.local.pearl_wb.on_posture_down(true);
             self.local.bio_viewer.on_lock();
         } else {
-            self.local.pearl_wb.cancel_in_flight();
             self.local.bio_viewer.on_break_ui_change(mode);
         }
         if mode == BreakUiMode::Normal {
@@ -1494,14 +1343,6 @@ impl WorkWorkbenchView {
                 }
             }
             #[cfg(feature = "pack-work-markets")]
-            WorkTabId::Pearl => {
-                if let Some(pearl) = self.local.pearl.loaded() {
-                    let receipts = &pearl.persisted.recent_receipts;
-                    let custom = pearl.persisted.profile.custom_base_url.as_deref();
-                    rows.extend(receipts.iter().map(|r| Row::from_pearl_receipt(r, custom)));
-                }
-            }
-            #[cfg(feature = "pack-work-markets")]
             WorkTabId::Poidh => {
                 if let Some(local) = self.local.poidh.loaded() {
                     let now = chrono::Utc::now();
@@ -1545,7 +1386,6 @@ impl WorkWorkbenchView {
             #[cfg(feature = "pack-work-markets")]
             WorkTabId::Arkhai => st(&self.arkhai.snapshot),
             WorkTabId::Bio => st(&self.local.bio),
-            WorkTabId::Pearl => st(&self.local.pearl),
             WorkTabId::Poidh => st(&self.local.poidh),
             WorkTabId::Malibu => st(&self.local.malibu),
             _ => return None,
@@ -1618,46 +1458,12 @@ impl WorkWorkbenchView {
             caps: self.service.platform_capabilities(),
             pending_reconcile_count: self.pending_reconcile_count(self.active_tab, cx),
             has_tempo_collision: !self.visa_active_tempo_tasks.is_empty(),
-            pearl_cap_reached: self.active_tab == WorkTabId::Pearl && self.is_pearl_cap_reached(),
             has_open_proposal: self.proposal_drawer.is_some(),
         })
     }
 
     pub(crate) fn is_network_allowed(&self, s: &AppSession) -> bool {
         session_cloud_allowed(s)
-    }
-
-    pub(crate) fn read_only_pearl_spend(&self) -> Option<(PearlSpendSummary, u64)> {
-        self.read_only_pearl_spend_caps().map(|(s, d, _)| (s, d))
-    }
-
-    fn read_only_pearl_spend_caps(&self) -> Option<(PearlSpendSummary, u64, u64)> {
-        match &self.local.pearl {
-            LiveLoadState::Loaded(ro) => {
-                return Some((
-                    ro.spend.clone(),
-                    ro.persisted.profile.daily_spend_cap_micro_usd,
-                    ro.persisted.profile.session_spend_cap_micro_usd,
-                ));
-            }
-            LiveLoadState::Error { .. } => return None,
-            LiveLoadState::NotLoaded => {}
-        }
-        let dir = self.data_dir()?;
-        let p = read_bounded_json::<PearlPersistedState>(&pearl_state_path(&dir), 4 * 1024 * 1024)
-            .ok()??;
-        Some((
-            pearl_active_spend_summary(&dir, chrono::Utc::now()),
-            p.profile.daily_spend_cap_micro_usd,
-            p.profile.session_spend_cap_micro_usd,
-        ))
-    }
-
-    pub(crate) fn is_pearl_cap_reached(&self) -> bool {
-        self.read_only_pearl_spend_caps().is_some_and(|(s, d, sc)| {
-            (d > 0 && s.effective_today_micro_usd >= d)
-                || (sc > 0 && s.session_effective_micro_usd >= sc)
-        })
     }
 
     pub(crate) fn proposal_block_reason(
@@ -1698,9 +1504,6 @@ impl WorkWorkbenchView {
             if self.local.poidh_slot.is_active() {
                 return Some("Wait for the current POIDH operation to finish.".into());
             }
-        }
-        if d.tab == WorkTabId::Pearl && self.is_pearl_cap_reached() {
-            return Some("Pearl durable UTC spend cap reached.".into());
         }
         #[cfg(feature = "pack-work-markets")]
         if d.tab == WorkTabId::Taskmarket
@@ -2491,7 +2294,6 @@ impl WorkWorkbenchView {
             WorkTabId::Darkbloom => return self.refresh_darkbloom_state(cx),
             WorkTabId::Arkhai => return self.load_arkhai_snapshot(cx),
             WorkTabId::Bio => return self.load_bio_state(cx),
-            WorkTabId::Pearl => return self.load_pearl_state(cx),
             WorkTabId::Poidh => return self.load_poidh_state(cx),
             WorkTabId::Imd => return super::imd::refresh_imd_panel(&self.window_id, cx),
             WorkTabId::Malibu => return self.load_malibu_state(cx),
@@ -2680,7 +2482,7 @@ impl WorkWorkbenchView {
                 "action": act,
                 "destination": "antseed://base/8453",
                 "summary": ds.summary,
-                "arguments": Value::Object(extra),
+                "arguments": serde_json::Value::Object(extra),
                 "maxCostMicroUsd": 0,
             });
             let ctx = self.antseed_mcp_ctx(&live_sess);
@@ -2691,6 +2493,7 @@ impl WorkWorkbenchView {
                 &ctx,
             ) {
                 Ok(v) => {
+                    use super::shell::app_shell::vs;
                     let pid = vs(&v, &["proposalId"]).unwrap_or_else(|| "staged".into());
                     let sha = vs(&v, &["argsSha256"]).unwrap_or_default();
                     let dm = format!(
@@ -3000,190 +2803,6 @@ impl WorkWorkbenchView {
             },
             cx,
         );
-    }
-
-    pub(super) fn pearl_door_port(&self, cx: &App) -> u16 {
-        match self.host_readonly.read(cx).host.door_port {
-            0 => cloak_core::state::DEFAULT_DOOR_PORT,
-            port => port,
-        }
-    }
-
-    pub(crate) fn load_pearl_state(&mut self, cx: &mut Cx) {
-        let (sess, port) = (self.session.read(cx).clone(), self.pearl_door_port(cx));
-        let build = move |dir: &Path, home: &Path| {
-            let now = chrono::Utc::now();
-            let parsed =
-                read_bounded_json::<PearlPersistedState>(&pearl_state_path(dir), 4 * 1024 * 1024)
-                    .map_err(|e| format!("Could not parse pearl_state.json: {e}"))?;
-            let exists = parsed.is_some();
-            let mut persisted = parsed.unwrap_or_default();
-            persisted.sync_daily_spend_for_day(now);
-            let spend = pearl_spend_for_state(dir, exists, &persisted, now);
-            let has_key = !sess.locked && has_stored_pearl_api_key(dir);
-            let door = format!("http://127.0.0.1:{port}");
-            let tools =
-                LocalToolDetector::detect_installed(home, &door, &format!("{door}/v1"), None, true);
-            let n = Format::plural(persisted.recent_receipts.len(), "receipt", "receipts");
-            let mut ro = PearlLocalReadout {
-                persisted,
-                spend,
-                has_api_key: has_key,
-                readiness_state: String::new(),
-                readiness_summary: String::new(),
-                readiness_next_step: String::new(),
-                blocker_count: 0,
-                #[cfg(feature = "pack-work-markets")]
-                detected_tools: tools,
-                state_file_exists: exists,
-            };
-            #[cfg(not(feature = "pack-work-markets"))]
-            let _ = tools;
-            refresh_pearl_readiness(&mut ro, &sess, dir, now);
-            Ok((
-                ro,
-                format!("Loaded Pearl durable spend & settings ({n} on disk)."),
-            ))
-        };
-        self.run_local_load(
-            WorkTabId::Pearl,
-            "Pearl load failed",
-            build,
-            |t, s| {
-                if let Some(ro) = s.loaded() {
-                    t.local
-                        .pearl_wb
-                        .sync_cap_drafts_if_clean(&ro.persisted.profile);
-                }
-                t.local.pearl = s;
-            },
-            cx,
-        );
-    }
-
-    #[cfg(feature = "pack-work-markets")]
-    pub(crate) fn set_pearl_residency(&mut self, res: PearlResidency, cx: &mut Cx) {
-        let custom =
-            if res == PearlResidency::EnterpriseCustom {
-                let saved = self
-                    .local
-                    .pearl
-                    .loaded()
-                    .and_then(|state| state.persisted.profile.custom_base_url.as_deref());
-                let input = self.filter_query.trim();
-                let looks_url = input
-                    .get(..7)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-                    || input
-                        .get(..8)
-                        .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
-                let raw = if looks_url {
-                    input
-                } else {
-                    saved.unwrap_or_default()
-                };
-                match validate_custom_base_url(raw) {
-                Ok(url) => Some(url),
-                Err(error) => return self.fail(format!(
-                    "Enterprise Custom URL rejected ({error}). Save one in Cloud → Pearl or \
-                     enter a public https:// endpoint above first."
-                ), cx),
-            }
-            } else {
-                None
-            };
-        self.mutate_pearl_profile_and_sync(
-            "Unlock Cloak before changing Pearl residency.",
-            "Could not save Pearl residency",
-            |profile| {
-                profile.residency = res;
-                if custom.is_some() {
-                    profile.custom_base_url = custom;
-                }
-                format!("Persisted Pearl residency: {}.", res.label())
-            },
-            cx,
-        );
-    }
-
-    #[cfg(feature = "pack-work-markets")]
-    pub(crate) fn toggle_pearl_via_tor(&mut self, cx: &mut Cx) {
-        self.mutate_pearl_profile_and_sync(
-            "Unlock Cloak before changing Pearl routing.",
-            "Could not save Pearl Tor setting",
-            |profile| {
-                profile.via_tor = !profile.via_tor;
-                let route = pick(profile.via_tor, "Tor SOCKS5", "Direct HTTPS");
-                format!("Pearl transport saved: {route}.")
-            },
-            cx,
-        );
-    }
-
-    #[cfg(feature = "pack-work-markets")]
-    pub(crate) fn clear_pearl_ui_receipts(&mut self, cx: &mut Cx) {
-        let f = |dir: &Path| {
-            let (count, _) = clear_pearl_receipts_preserving_spend(dir, chrono::Utc::now())?;
-            Ok(format!(
-                "Cleared {count} displayed Pearl receipt(s); durable UTC daily spend preserved."
-            ))
-        };
-        self.mutate_pearl_and_reload(
-            "Unlock Cloak before clearing displayed Pearl receipts.",
-            "Could not clear Pearl receipts",
-            f,
-            cx,
-        );
-    }
-
-    #[cfg(feature = "pack-work-markets")]
-    pub(crate) fn reset_pearl_session_spend(&mut self, cx: &mut Cx) {
-        self.mutate_pearl_and_reload(
-            "Unlock Cloak before resetting Pearl session spend.",
-            "Could not reset Pearl session spend",
-            |dir| {
-                let s = pearl_reset_session_spend(dir, chrono::Utc::now());
-                Ok(format!(
-                    "Reset Pearl session spend (in-flight {}; durable UTC daily spend preserved).",
-                    Format::usd_micros(s.in_flight_reserved_micro_usd)
-                ))
-            },
-            cx,
-        );
-    }
-
-    #[cfg(all(
-        feature = "pack-work-markets",
-        any(debug_assertions, feature = "fixture-pilot")
-    ))]
-    pub(crate) fn record_pearl_preview_usage(&mut self, micro_usd: u64, cx: &mut Cx) {
-        let prof = self
-            .local
-            .pearl
-            .loaded()
-            .map(|p| p.persisted.profile.clone())
-            .unwrap_or_default();
-        let f = |dir: &Path| {
-            let inp = PearlReceiptInput {
-                endpoint_host: "inference.pearlresearch.ai",
-                model_id: "pearl-dev-preview",
-                estimated_micro_usd: Some(micro_usd),
-                status: "preview_recorded",
-                raw_summary: "Dev/fixture durable spend verification receipt",
-                ..Default::default()
-            };
-            let mut rcpt = PearlUsageReceipt::new_redacted(&prof, inp);
-            if let Some(h) = rcpt.expected_residency_host(prof.custom_base_url.as_deref()) {
-                rcpt.endpoint_host = h;
-            }
-            record_pearl_receipt_durable(dir, rcpt, 0, chrono::Utc::now())?;
-            Ok(format!(
-                "Recorded {} into durable Pearl UTC daily spend ledger.",
-                Format::usd_micros(micro_usd)
-            ))
-        };
-        let lk = "Unlock Cloak before recording Pearl preview usage.";
-        self.mutate_pearl_and_reload(lk, "Could not persist Pearl preview usage", f, cx);
     }
 
     pub(crate) fn load_poidh_state(&mut self, cx: &mut Cx) {
@@ -3659,48 +3278,6 @@ impl WorkWorkbenchView {
     }
 }
 
-fn pearl_spend_for_state(
-    dir: &Path,
-    exists: bool,
-    persisted: &PearlPersistedState,
-    now: chrono::DateTime<chrono::Utc>,
-) -> PearlSpendSummary {
-    if exists {
-        pearl_active_spend_summary(dir, now)
-    } else {
-        PearlSpendSummary {
-            utc_day: pearl_utc_day(now),
-            daily_spend: persisted.daily_spend.clone(),
-            ..Default::default()
-        }
-    }
-}
-
-fn refresh_pearl_readiness(
-    ro: &mut PearlLocalReadout,
-    s: &AppSession,
-    dir: &Path,
-    now: chrono::DateTime<chrono::Utc>,
-) {
-    let ctx = PearlMcpDispatchContext {
-        data_dir: dir,
-        security_profile: s.security_profile,
-        has_api_key: ro.has_api_key,
-        is_remote_lease: false,
-        offline_session_enforced: s.offline_session_enforced,
-        tor_running: s.tor_available,
-    };
-    let v = &evaluate_pearl_readiness(&ctx, &ro.persisted, now);
-    ro.readiness_state = vs(v, &["state"]).unwrap_or_else(|| "unknown".into());
-    ro.readiness_summary =
-        vs(v, &["summary"]).unwrap_or_else(|| "Pearl readiness evaluated.".into());
-    ro.readiness_next_step = vs(v, &["nextStep"]).unwrap_or_default();
-    ro.blocker_count = v
-        .get("blockers")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-}
-
 #[cfg(feature = "pack-p2p-serving")]
 enum AntseedSource {
     Market(
@@ -3711,7 +3288,7 @@ enum AntseedSource {
 }
 
 #[cfg(feature = "pack-p2p-serving")]
-async fn antseed_json(source: AntseedSource) -> Result<Value, &'static str> {
+async fn antseed_json(source: AntseedSource) -> Result<serde_json::Value, &'static str> {
     let AntseedSource::Market(via_tor, tor, fixture) = source;
     let start = "Start Tor in Settings.";
     let timeout = Duration::from_secs(20);

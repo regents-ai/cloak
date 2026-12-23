@@ -6,12 +6,16 @@
 use super::super::schema::WorkTabId;
 #[cfg(feature = "pack-work-markets")]
 use super::super::state::WorkWorkbenchView;
+pub(crate) use crate::integration_shell::spawn_cancellable_blocking as spawn_blocking_guarded;
 #[cfg(feature = "pack-work-markets")]
 use crate::state::CloakSphere;
 pub(crate) use crate::state::SessionPosture as WorkPosture;
-use crate::state::{AbortSlot, AppSession, CancelTask, GuardToken, spawn_guarded};
+use crate::state::{AbortSlot, AppSession};
+#[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
+use crate::state::{GuardToken, spawn_guarded};
 #[cfg(feature = "pack-work-markets")]
 use crate::workspace::WorkspaceWindow;
+#[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
 use cloak_desktop_service::DesktopService;
 #[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::InputCap;
@@ -23,8 +27,6 @@ use gpui_kit::*;
 use std::collections::BTreeMap;
 #[cfg(any(feature = "pack-work-markets", feature = "pack-science-notebooks"))]
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) fn session_cloud_allowed(s: &AppSession) -> bool {
     WorkPosture::from_session(s).cloud_allowed()
@@ -194,31 +196,6 @@ pub(crate) fn work_subview_visible(
     sphere_vis && tab_vis
 }
 
-/// Runs a blocking closure on the service Tokio pool under `spawn_guarded` with an atomic cancel flag.
-pub(crate) fn spawn_blocking_guarded<V: 'static, T: Send + 'static>(
-    view: &V,
-    cx: &mut Context<V>,
-    service: &DesktopService,
-    slot: &AbortSlot,
-    current: impl Fn(&V, &App) -> Option<GuardToken> + 'static,
-    work: impl FnOnce(Arc<AtomicBool>) -> T + Send + 'static,
-    apply: impl FnOnce(&mut V, Option<T>, &mut Context<V>) + 'static,
-) -> bool {
-    let cancel = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&cancel);
-    let handle = service.runtime_bridge().handle();
-    let abort: CancelTask = Box::new(move || cancel.store(true, Ordering::Release));
-    spawn_guarded(
-        view,
-        cx,
-        service,
-        (slot, Some(abort)),
-        current,
-        async move { handle.spawn_blocking(move || work(flag)).await.ok() },
-        apply,
-    )
-}
-
 /// Prompts for a single file or directory under `spawn_guarded`.
 #[cfg(any(feature = "pack-work-markets", feature = "pack-science-notebooks"))]
 pub(crate) fn spawn_path_picker<V: 'static>(
@@ -303,11 +280,11 @@ pub(crate) fn capped_field<V: 'static>(
 
 // ── Shared camelCase/snake_case JSON extraction helpers ──────────────────────
 
-#[cfg(feature = "pack-p2p-serving")]
-pub(crate) use cloak_pack_sdk::json_util::jf;
 #[cfg(feature = "pack-work-markets")]
 pub(crate) use cloak_pack_sdk::json_util::ju;
-pub(crate) use cloak_pack_sdk::json_util::{jb, js, obj, text_or, vs};
+pub(crate) use cloak_pack_sdk::json_util::{jb, js, obj, text_or};
+#[cfg(feature = "pack-p2p-serving")]
+pub(crate) use cloak_pack_sdk::json_util::{jf, vs};
 
 // ── Universal Declarative Pack View-Model Renderer ──────────────────────────
 

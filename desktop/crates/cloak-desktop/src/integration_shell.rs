@@ -8,7 +8,8 @@
 //! - Single-source salted-digest 30s auto-scrubbing clipboard helper (`copy_secret_auto_scrub` +
 //!   `ZeroizingClipboardDigest`).
 
-use std::sync::atomic::{Ordering, compiler_fence};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 use std::time::Duration;
 
 use cloak_core::security_profile::SecurityProfile;
@@ -148,6 +149,31 @@ pub fn check_posture(
             }
         }
     }
+}
+
+/// Runs a blocking closure on the service Tokio pool under `spawn_guarded` with an atomic cancel flag.
+pub(crate) fn spawn_cancellable_blocking<V: 'static, T: Send + 'static>(
+    view: &V,
+    cx: &mut Context<V>,
+    service: &DesktopService,
+    slot: &AbortSlot,
+    current: impl Fn(&V, &App) -> Option<GuardToken> + 'static,
+    work: impl FnOnce(Arc<AtomicBool>) -> T + Send + 'static,
+    apply: impl FnOnce(&mut V, Option<T>, &mut Context<V>) + 'static,
+) -> bool {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    let handle = service.runtime_bridge().handle();
+    let abort: CancelTask = Box::new(move || cancel.store(true, Ordering::Release));
+    spawn_guarded(
+        view,
+        cx,
+        service,
+        (slot, Some(abort)),
+        current,
+        async move { handle.spawn_blocking(move || work(flag)).await.ok() },
+        apply,
+    )
 }
 
 /// Runs a blocking closure on the service's Tokio blocking pool under [`spawn_guarded`],

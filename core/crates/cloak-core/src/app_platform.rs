@@ -382,7 +382,7 @@ const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
     dom(("arkhai", "Arkhai SCM", "localWork", "arkhai", "torSupported"),
         (&["cloak_arkhai_"], REMOTE_MCP_ARKHAI_READ_TOOLS, REMOTE_MCP_ARKHAI_PROPOSE_TOOLS,
          &["cloak_arkhai_compare_quotes", "cloak_arkhai_propose_deal"]), (true, true, true)),
-    dom(("pearl", "Pearl Inference", "localWork", "pearl", "privateCloudOnly"),
+    dom(("pearl", "Pearl Inference", "cloud", "pearl", "privateCloudOnly"),
         (&["cloak_pearl_"], PEARL_MCP_READ_TOOLS, &["cloak_pearl_propose_run"], &[]), (true, false, true)),
     dom(("regents", "Regents", "regents", "gallery", "privateCloudOnly"),
         (&["cloak_regents_"], crate::regents_mcp::REGENTS_MCP_READ_TOOLS,

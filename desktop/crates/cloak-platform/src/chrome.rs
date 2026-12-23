@@ -254,7 +254,11 @@ sub_route_enum! {
         Boundless => "boundless" | ["tempo", "mpp", "boundless_x402", "boundless_key", "boundless-x402", "boundless-key"],
         Venice => "venice",
         Surplus => "surplus",
-        Pearl => "pearl" | ["pearl_global", "pearl_eu", "pearl-global", "pearl-eu"],
+        Pearl => "pearl" | ["pearl_global", "pearl_eu", "pearl-global", "pearl-eu", "pearl-enterprise"],
+        PearlModels => "pearl-models",
+        PearlPlayground => "pearl-playground",
+        PearlSpending => "pearl-spending",
+        PearlAgents => "pearl-agents",
         Prime => "prime_inference" | ["prime", "prime-inference", "prime_gateway", "prime-gateway"],
         OpenRouter => "openrouter" | ["open-router"],
         Engy => "engy" | ["sn53"],
@@ -318,7 +322,6 @@ sub_route_enum! {
         Arkhai => "arkhai" | ["arkhai-scm"],
         Yukon => "yukon",
         Bio => "bio" | ["molecule", "bio-molecule"],
-        Pearl => "pearl",
         Imd => "imd",
         Visa => "visa" | ["visa-cli"],
     }
@@ -415,6 +418,9 @@ impl CloakDestination {
         if let Some((prefix, raw_slug)) = trimmed.split_once(':') {
             let slug = raw_slug.trim().to_ascii_lowercase();
             return match compact_action_key(prefix).as_str() {
+                "workapp" if slug == "pearl" => Some(Self::Cloud {
+                    sub: CloudSubRoute::Pearl,
+                }),
                 "workapp" => WorkSubRoute::from_alias(if slug == "arkhai scm" {
                     "arkhai"
                 } else {
@@ -523,6 +529,10 @@ impl CloakDestination {
                         .unwrap_or(PrivateFundsSubRoute::Overview),
                 })
             }
+            // Old Pearl bookmarks open the provider, never an unrelated Work card.
+            "work" | "local-work" | "localwork" if slug == "pearl" => Ok(Self::Cloud {
+                sub: CloudSubRoute::Pearl,
+            }),
             "work" | "local-work" | "localwork" => Ok(Self::Work {
                 sub: WorkSubRoute::from_alias(slug).unwrap_or(WorkSubRoute::Overview),
                 item_id: tail_item(2),
@@ -548,12 +558,10 @@ impl CloakDestination {
                 })
             }
             "taskmarket" | "arkhai" | "arkhai-scm" | "antseed" | "darkbloom" | "yukon"
-            | "pearl" | "poidh" | "imd" | "bio" | "molecule" | "visa" | "visa-cli" => {
-                Ok(Self::Work {
-                    sub: WorkSubRoute::from_alias(&host).unwrap_or(WorkSubRoute::Overview),
-                    item_id: tail_item(1),
-                })
-            }
+            | "poidh" | "imd" | "bio" | "molecule" | "visa" | "visa-cli" => Ok(Self::Work {
+                sub: WorkSubRoute::from_alias(&host).unwrap_or(WorkSubRoute::Overview),
+                item_id: tail_item(1),
+            }),
             other if !matches!(other, "overview" | "summary" | "activity" | "default") => {
                 if let Some(sub) = LocalSubRoute::from_alias(other) {
                     Ok(Self::Local { sub })
@@ -1079,7 +1087,6 @@ const WORK_CATALOG: &[(&str, &str, &str, Option<&str>)] = &[
         "Bio Protocol & BioEmu2-MLX",
         Some("Bio Protocol & notebooks"),
     ),
-    ("pearl", "Pearl", "Prepaid USD & EU inference", None),
     ("poidh", "POIDH", "On-chain proof bounties", None),
     ("arkhai", "Arkhai", "GPU escrow & quotes", None),
     (
@@ -1091,7 +1098,7 @@ const WORK_CATALOG: &[(&str, &str, &str, Option<&str>)] = &[
     ("antseed", "Antseed", "Serve inference with Colony", None),
     ("imd", "IMD", "Swarm workers & jobs", None),
 ];
-const WORK_DESKTOP_ORDER: [usize; 9] = [0, 1, 5, 7, 2, 3, 4, 6, 8];
+const WORK_DESKTOP_ORDER: [usize; 8] = [0, 1, 4, 6, 2, 3, 5, 7];
 
 const REGENTS_CATALOG: &[(&str, &str, &str)] = &[
     ("keyfleet", "Keyfleet", "Rooms & shared notebooks"),
@@ -1421,7 +1428,7 @@ impl RadialCommandWheelSnapshot {
             (state, items)
         };
         let work_sub = if is_mac {
-            "Taskmarket, Yukon, Bio & Pearl"
+            "Taskmarket, Yukon & Bio"
         } else {
             "Taskmarket, Yukon & Arkhai"
         };
