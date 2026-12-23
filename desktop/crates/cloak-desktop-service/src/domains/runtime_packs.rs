@@ -13,6 +13,7 @@ mod offline;
 pub use install::{remove_runtime_pack_files, run_pack_remove, run_pack_verify_or_install};
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
+    all(windows, target_arch = "x86_64"),
     all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")

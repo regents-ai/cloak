@@ -838,11 +838,11 @@ mod imp {
                         .map(IntoElement::into_any_element),
                 )
                 .when(selected == ManagedMlxKind::MlxServe && bin_ready && has_model_path, |f| {
-                    let stream = Btn::view(
+                    let stream = cloak_platform::PlatformCapabilities::current().is_macos().then(|| Btn::view(
                         "mlx-stream-experts", "Stream experts", choice_kind(streaming), sel_dis,
                         move |t, cx| t.update_local_ui(cx, |s| s.engines.mlx.options.stream_experts = !streaming),
                         cx,
-                    ).toggled(streaming).tooltip("Load experts from disk as needed on supported models.");
+                    ).toggled(streaming).tooltip("Load experts from disk as needed on supported models."));
                     let clear = file_name.is_some();
                     let vector = Btn::view(
                         "mlx-glp-vector", Format::pick(clear, "Clear GLP", "Choose GLP…"),
@@ -856,7 +856,8 @@ mod imp {
                         },
                         cx,
                     ).tooltip("Use a GGUF control vector with Qwen4 or DeepSeek V4.1 for this session.");
-                    f.sub("Session options", file_name.unwrap_or_default(), Btn::pair(stream, vector), cx)
+                    let controls = UiSurface::row_wrap().children(stream).child(vector);
+                    f.sub("Session options", file_name.unwrap_or_default(), controls, cx)
                 })
                 .finish(cx)
                 .into_any_element()
