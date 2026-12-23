@@ -4,6 +4,13 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Connect a local app from Apps, allow a single request, or pause and disconnect that app independently.
+- Send local agent tasks to the model selected in Cloak. Check pending requests from the command wheel.
+- Open Engines and Model Studio directly from Local. Install verified TensorFold or mlx-serve builds on supported devices.
+- See when Tor is saved but disconnected. Downloads keep the current privacy settings.
+- Browse Boundless models by payment method. Set up the shared wallet from either Base or Tempo.
+- Opening Private from Mobile or drafting from Keyfleet no longer closes the app.
+- Stage an encrypted Guardian backup in Mobile with owner approval. Check phone pairing separately.
 - Manage Pearl in Cloud. Connection settings, models, the playground, spending limits, receipts and coding apps now share one page. Saved Work links open Cloud → Pearl.
 - Keep folder access and file reviews with the chat you chose, even when another window is open.
 - Refresh expired reviews before saving. Undo now shows which changes were restored, and review messages stay in their chat.
