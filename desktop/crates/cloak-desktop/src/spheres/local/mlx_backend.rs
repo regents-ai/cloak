@@ -17,6 +17,7 @@ pub(super) use imp::MlxBackendState;
 ))]
 mod imp {
     use super::*;
+    use crate::runtime_packs::RuntimePacksGlobal;
     use cloak_desktop_service::domains::local_runtime::mlx::{
         ManagedMlxKind, MlxDetectionReport, detect_mlx_binaries_readonly, spawn_managed_mlx_process,
     };
@@ -25,6 +26,7 @@ mod imp {
         probe_loopback_health,
     };
     use cloak_desktop_service::omlx_supports_v088;
+    use gpui_kit::component::{button::ButtonVariants as _, input::InputEvent};
 
     const MLX_START_TIMEOUT: Duration = Duration::from_secs(90);
     const MLX_POLL_INTERVAL: Duration = Duration::from_millis(350);
@@ -119,6 +121,7 @@ mod imp {
     #[derive(Default)]
     pub(crate) struct MlxBackendState {
         model_path: Option<Entity<InputState>>,
+        _model_path_sub: Option<Subscription>,
         pub probe_gen: u64,
         pub runtime_gen: u64,
         pub probed: bool,
@@ -161,6 +164,7 @@ mod imp {
             self.runtime_gen = self.runtime_gen.saturating_add(1);
             self.handle = None;
             self.phase = ManagedMlxPhase::Stopped;
+            self.error = None;
         }
 
         pub(crate) fn cancel_all(&mut self) {
@@ -477,6 +481,25 @@ mod imp {
             );
         }
 
+        fn ensure_mlx_model_path_sub(&self, cx: &mut Context<Self>) {
+            let ent = local_ui_entity(&self.window_id, cx);
+            let m = &ent.read(cx).engines.mlx;
+            if let Some(input) = m.model_path.clone().filter(|_| m._model_path_sub.is_none()) {
+                let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        this.update_local_ui(cx, |s| {
+                            let m = &mut s.engines.mlx;
+                            if matches!(m.phase, ManagedMlxPhase::Failed(_)) {
+                                m.stop();
+                            }
+                            m.error = None;
+                        });
+                    }
+                });
+                ent.update(cx, |s, _| s.engines.mlx._model_path_sub = Some(sub));
+            }
+        }
+
         pub(in crate::spheres::local::engines) fn render_managed_mlx_section(
             &self,
             locked: bool,
@@ -484,20 +507,25 @@ mod imp {
             break_mode: BreakUiMode,
             cx: &mut Context<Self>,
         ) -> AnyElement {
+            self.ensure_mlx_model_path_sub(cx);
             let ui = local_ui_entity(&self.window_id, cx).read(cx);
             let live = (break_mode == BreakUiMode::Normal).then_some(&ui.engines);
+            let has_live = live.is_some();
+            let probed = ui.engines.mlx.probed;
             let probing = live.is_some_and(|s| s.mlx.probing);
             let det = live.map(|s| s.mlx.detection.clone()).unwrap_or_default();
             let selected = ui.engines.mlx.selected_kind;
             let phase = live.map(|s| s.mlx.phase.clone()).unwrap_or_default();
             let model_inp = ui.engines.mlx.model_path.clone();
+            let has_model_path = !read_input_trimmed(&model_inp, cx).is_empty();
             let picks = Self::collect_mlx_model_picks(ui, break_mode);
             let active_bin = det.binaries.iter().find(|b| b.kind == selected);
+            let bin_ready = active_bin.is_some_and(|b| b.pin_error.is_none());
             let is_running = phase.is_busy();
-            let ctrl_dis = locked || fixture || live.is_none();
-            let sel_dis = locked || is_running || live.is_none();
-            let can_start =
-                !ctrl_dis && !is_running && active_bin.is_some_and(|b| b.pin_error.is_none());
+            let ctrl_dis = locked || fixture || !has_live;
+            let sel_dis = ctrl_dis || is_running;
+            let choose_first = !sel_dis && bin_ready && !has_model_path;
+            let can_start = !sel_dis && bin_ready && has_model_path;
             let (badge, tone, detail) = phase.status_summary();
             let checked_suffix = live
                 .and_then(|s| s.mlx.last_checked.as_deref())
@@ -514,10 +542,12 @@ mod imp {
                         b.path.display()
                     ),
                 }
-            } else if ui.engines.mlx.probed && break_mode == BreakUiMode::Normal {
+            } else if probing {
+                "Checking installed engines…".into()
+            } else if probed && break_mode == BreakUiMode::Normal {
                 format!("{} is not installed.{checked_suffix}", selected.label())
             } else {
-                "Checking installed engines…".into()
+                "Not checked yet (click Detect Runtimes).".into()
             };
             let running_ep = phase.running_endpoint();
             let stop_url = running_ep.as_ref().map(|(_, u)| u.clone());
@@ -526,14 +556,28 @@ mod imp {
                     && ui.engines.config.routing_enabled
             });
             let mlx_notice = live.and_then(|s| s.mlx.notice.clone());
-            let mlx_err = live.and_then(|s| s.mlx.error.clone());
-            let needs_install = active_bin.is_none() && live.is_some() && !fixture;
-            let detect_kind = if needs_install {
+            let mlx_err = live
+                .and_then(|s| s.mlx.error.clone())
+                .filter(|msg| msg != &detail);
+            let pack_notice = has_live
+                .then(|| RuntimePacksGlobal::notice(&self.window_id, cx))
+                .flatten();
+            let pack_notice = pack_notice.map(|msg| {
+                self.render_runtime_pack_notice_banner("mlx-pack-notice-dismiss", msg, cx)
+                    .into_any_element()
+            });
+            let bin_blocked = active_bin.is_some_and(|b| b.pin_error.is_some());
+            let settled_missing = active_bin.is_none() && !probing;
+            let needs_install = has_live && !fixture && settled_missing;
+            let needs_pack_setup = has_live && !fixture && (bin_blocked || settled_missing);
+            let detect_kind = if needs_pack_setup {
                 Btn::Primary
             } else {
                 Btn::Ghost
             };
-            let setup_rows: Vec<AnyElement> = if needs_install && selected != ManagedMlxKind::Omlx {
+            let setup_rows: Vec<AnyElement> = if needs_pack_setup
+                && selected != ManagedMlxKind::Omlx
+            {
                 let pack = if selected == ManagedMlxKind::TensorFold {
                     "tensorfold"
                 } else {
@@ -602,8 +646,12 @@ mod imp {
                             sel_dis,
                             move |this, cx| {
                                 this.update_local_ui(cx, |s| {
-                                    s.engines.mlx.selected_kind = kind;
-                                    s.engines.mlx.error = None;
+                                    let m = &mut s.engines.mlx;
+                                    if m.selected_kind != kind && !m.is_busy() {
+                                        m.stop();
+                                        m.selected_kind = kind;
+                                        m.notice = None;
+                                    }
                                 });
                             },
                             cx,
@@ -614,7 +662,7 @@ mod imp {
             let controls = UiSurface::row_wrap()
                 .child(Self::path_button(
                     "mlx-model-browse-btn",
-                    "Choose Folder…",
+                    "Choose Model Folder…",
                     EnginePath::Model {
                         title: "Choose Local Model Folder",
                         input: |e| e.mlx.model_path.clone(),
@@ -623,7 +671,7 @@ mod imp {
                     },
                     sel_dis,
                     cx,
-                ))
+                ).when(choose_first, |b| b.primary()))
                 .child(Btn::v_primary(
                     "mlx-runtime-start-btn",
                     "Start",
@@ -701,6 +749,7 @@ mod imp {
                     mlx_notice,
                     cx,
                 ))
+                .rows(pack_notice)
                 .rows(setup_rows)
                 .when(!det.skipped_symlinks.is_empty(), |f| {
                     f.row(UiSurface::quiet(
@@ -768,10 +817,10 @@ mod imp {
             UiSurface::group_rows(
                 "studio-mlx-managed-group",
                 [Row::kv_sub(
-                    "Managed Runtime (mlx-serve / oMLX)",
-                    "Managed mlx-serve and oMLX runtimes require Apple Silicon macOS (arm64). \
-                     Use Ollama, llama-server, vLLM, or SGLang above on this host.",
-                    "Apple Silicon macOS only",
+                    "Local engine",
+                    "Use a local server above. Cloak can start TensorFold on Linux or Apple Silicon, \
+                     and mlx-serve or oMLX on Apple Silicon.",
+                    "macOS arm64 / Linux only",
                     cx,
                 )],
                 cx,
