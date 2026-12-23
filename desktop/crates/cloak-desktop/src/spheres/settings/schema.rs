@@ -3,7 +3,6 @@
 
 use super::SettingsAnchor;
 use crate::state::AbortSlot;
-use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::parse_usd_to_micro;
@@ -28,8 +27,8 @@ use cloak_platform::{
 use cloak_ui_kit::{AgentDetailsSpec, BreakUiMode, ElementTier, Format, InputCap};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, BorrowAppContext as _, Entity, FocusHandle, Global, Keystroke,
-    Subscription, WeakEntity, Window, WindowId,
+    App, AppContext as _, BorrowAppContext as _, Entity, EntityId, FocusHandle, Global, Keystroke,
+    Subscription, Window, WindowId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -634,7 +633,7 @@ pub struct SettingsUiState {
     pub migration_dev_namespace: bool,
     pub prefs_path: PathBuf,
     pub bound_window_id: Option<WindowId>,
-    pub parent: Option<WeakEntity<WorkspaceWindow>>,
+    pub parent: Option<EntityId>,
     pub inputs: Option<SettingsInputs>,
     inputs_window_id: Option<WindowId>,
     _subs: Vec<Subscription>,
@@ -1279,7 +1278,7 @@ impl SettingsGlobal {
     pub(super) fn bind_window_close_eviction(
         wid: &str,
         db: &Path,
-        parent: Option<WeakEntity<WorkspaceWindow>>,
+        parent: Option<EntityId>,
         w: &mut Window,
         cx: &mut App,
     ) {
@@ -1338,17 +1337,17 @@ impl SettingsGlobal {
     pub(super) fn ensure_mounted(
         wid: &str,
         db: &Path,
-        parent: WeakEntity<WorkspaceWindow>,
+        parent_id: EntityId,
+        on_commit: impl Fn(SettingsInputField, &mut Window, &mut App) + Clone + 'static,
         window: &mut Window,
         cx: &mut App,
     ) {
         let _ = Self::ensure(wid, db, cx);
         let live_win = window.window_handle().window_id();
-        let parent_id = parent.entity_id();
         let needs_mount = Self::win(cx, wid).is_some_and(|s| {
             s.inputs.is_none()
                 || s.inputs_window_id != Some(live_win)
-                || s.parent.as_ref().map(|p| p.entity_id()) != Some(parent_id)
+                || s.parent != Some(parent_id)
         });
         if needs_mount {
             Self::sync_inputs(wid, None, cx);
@@ -1365,12 +1364,12 @@ impl SettingsGlobal {
                     }
                     s
                 });
-                let (w_id, db_p, weak) = (wid.to_owned(), db.to_path_buf(), parent.clone());
+                let (w_id, db_p, commit) = (wid.to_owned(), db.to_path_buf(), on_commit.clone());
                 subs.push(cx.subscribe(&ent, move |st, ev: &InputEvent, cx| match ev {
                     InputEvent::Change => {
                         let v = st.read(cx).value().to_string();
                         if Self::mutate_ui(&w_id, &db_p, cx, |ui| ui.set_draft(f, v)) {
-                            let _ = weak.update(cx, |_, cx| cx.notify());
+                            cx.notify(parent_id);
                         }
                     }
                     InputEvent::PressEnter { .. }
@@ -1379,23 +1378,21 @@ impl SettingsGlobal {
                             F::DeviceLabel | F::DoorPort | F::DailySpendUsd | F::RemoteHostAddr
                         ) =>
                     {
-                        let _ = cx.update_window(h, |_, w, cx| {
-                            let _ = weak.update(cx, |ws, cx| ws.commit_settings_field(f, w, cx));
-                        });
+                        let _ = cx.update_window(h, |_, w, cx| commit(f, w, cx));
                     }
                     _ => {}
                 }));
                 ent
             });
             Self::with_win(cx, wid, |s| {
-                s.parent = Some(parent);
+                s.parent = Some(parent_id);
                 s.inputs = Some(inputs);
                 s.inputs_window_id = Some(live_win);
                 s.input_subs = subs;
             });
         } else {
             Self::with_win(cx, wid, |s| {
-                s.parent = Some(parent);
+                s.parent = Some(parent_id);
             });
         }
         Self::sync_inputs(wid, Some(window), cx);
@@ -1483,7 +1480,7 @@ impl SettingsGlobal {
         let _ = Self::ensure(wid, db, cx);
         Self::sync_inputs(wid, None, cx);
         let mut app = None;
-        let (out, saved, peers) = cx.update_global::<Self, (R, bool, Vec<WeakEntity<WorkspaceWindow>>)>(|g, _| {
+        let (out, saved, peers) = cx.update_global::<Self, (R, bool, Vec<EntityId>)>(|g, _| {
             let prev = g.prefs_by_path[&pk].clone();
             let mut cand = prev.clone();
             let ui = g.windows.get_mut(wid).expect("ui");
@@ -1545,7 +1542,9 @@ impl SettingsGlobal {
                                 w.l.sync_inputs_mask |= f.bit();
                             }
                         }
-                        if id != wid && let Some(p) = w.parent.clone() {
+                        if id != wid
+                            && let Some(p) = w.parent
+                        {
                             peers.push(p);
                         }
                     }
@@ -1570,8 +1569,8 @@ impl SettingsGlobal {
         }
         if !peers.is_empty() {
             cx.defer(move |cx| {
-                for p in peers {
-                    let _ = p.update(cx, |_, cx| cx.notify());
+                for id in peers {
+                    cx.notify(id);
                 }
             });
         }
@@ -1656,7 +1655,7 @@ pub(crate) fn reload_persisted_settings_if_healthy(db: &Path, cx: &mut App) {
         return;
     }
     let rel = load_persisted_settings(&pk);
-    let peers = cx.update_global::<SettingsGlobal, Vec<WeakEntity<WorkspaceWindow>>>(|g, _| {
+    let peers = cx.update_global::<SettingsGlobal, Vec<EntityId>>(|g, _| {
         if !g.prefs_by_path.contains_key(&pk)
             || g.load_error_by_path.contains_key(&pk)
             || !g.apply_loaded(&pk, rel)
@@ -1666,17 +1665,15 @@ pub(crate) fn reload_persisted_settings_if_healthy(db: &Path, cx: &mut App) {
         g.windows
             .values()
             .filter(|w| w.prefs_path == pk)
-            .filter_map(|w| w.parent.clone())
+            .filter_map(|w| w.parent)
             .collect()
     });
     if let Some(p) = cx.global::<SettingsGlobal>().prefs_by_path.get(&pk) {
         p.appearance().apply(cx);
     }
     // The importing window is already updating. Notify it without borrowing it again.
-    for peer in peers {
-        if let Some(window) = peer.upgrade() {
-            cx.notify(window.entity_id());
-        }
+    for id in peers {
+        cx.notify(id);
     }
 }
 
@@ -1747,7 +1744,7 @@ pub(crate) fn handle_native_hotkey_while_recording(aid: &str, cx: &mut App) -> b
         g.windows.iter().find_map(|(w, u)| {
             u.l.recording_shortcut_id
                 .as_ref()
-                .map(|r| (w.clone(), u.prefs_path.clone(), r.clone(), u.parent.clone()))
+                .map(|r| (w.clone(), u.prefs_path.clone(), r.clone(), u.parent))
         })
     }) else {
         return false;
@@ -1789,14 +1786,12 @@ pub(crate) fn handle_native_hotkey_while_recording(aid: &str, cx: &mut App) -> b
         } else if let Some(u) = g.windows.get_mut(&wid) {
             let lbl = hit.as_ref().map_or(aid, |s| s.display_keys.as_str());
             u.l.shortcut_error = Some(format!("Shortcut '{lbl}' is already used by '{aid}'."));
-            notify = notify.or_else(|| u.parent.clone());
+            notify = notify.or(u.parent);
         }
         notify
     });
-    if let Some(p) = notify {
-        cx.defer(move |cx| {
-            let _ = p.update(cx, |_, cx| cx.notify());
-        });
+    if let Some(id) = notify {
+        cx.defer(move |cx| cx.notify(id));
     }
     true
 }

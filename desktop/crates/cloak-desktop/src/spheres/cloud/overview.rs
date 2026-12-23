@@ -1850,9 +1850,12 @@ impl WorkspaceWindow {
                 let cooldown = analytics::resolve_provider_cooldown(
                     key, disabled, via_tor, ui, stamp, cooldowns, break_mode,
                 );
+                let weak = cx.weak_entity();
                 let (card, actions) = gallery::card(
                     base,
-                    cx.weak_entity(),
+                    move |key, cx| {
+                        let _ = weak.update(cx, |ws, cx| ws.toggle_sphere_pin(key, cx));
+                    },
                     (&pins, pin_key),
                     title,
                     (format!("open-provider-{}", key.id()), "Configure"),

@@ -652,20 +652,16 @@ impl WorkWorkbenchView {
     }
 
     fn nav_to(&mut self, target: CloakDestination, w: &mut Window, cx: &mut Cx) {
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| {
-                ws.navigate_with_return(
-                    "Work → Antseed",
-                    CloakDestination::Work {
-                        sub: WorkSubRoute::Antseed,
-                        item_id: None,
-                    },
-                    target,
-                    w,
-                    cx,
-                )
-            });
-        }
+        self.shell.navigate_with_return(
+            "Work → Antseed",
+            CloakDestination::Work {
+                sub: WorkSubRoute::Antseed,
+                item_id: None,
+            },
+            target,
+            w,
+            cx,
+        );
     }
 
     fn effective_ledger(&self, s: &AppSession, cx: &App) -> AntseedColonyLedgerFile {
@@ -687,9 +683,7 @@ impl WorkWorkbenchView {
         if s.locked {
             0
         } else {
-            self.workspace
-                .read_with(cx, |ws, cx| ws.funds.read(cx).positions.len())
-                .unwrap_or(0)
+            self.funds.read(cx).positions.len()
         }
     }
 

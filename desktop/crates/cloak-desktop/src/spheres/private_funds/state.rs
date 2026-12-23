@@ -38,7 +38,6 @@ use crate::spheres::shared_integration::{
     wipe_clipboard_digest, wipe_opt_secret, wipe_secret_string,
 };
 use crate::state::AppSession;
-use crate::workspace::WorkspaceWindow;
 
 pub const SAFE_ZODIAC_CAP_MICRO_USD: u64 = 500_000_000;
 
@@ -230,8 +229,8 @@ pub enum StagedConfirmEffect {
     AllowanceRevoke { allowance_id: String },
 }
 
-pub fn copy_owned_secret_to_clipboard(
-    cx: &mut Context<WorkspaceWindow>,
+pub fn copy_owned_secret_to_clipboard<V: 'static>(
+    cx: &mut Context<V>,
     window_id: &str,
     service: &cloak_desktop_service::DesktopService,
     secret: &str,
@@ -321,7 +320,7 @@ pub(super) struct InputBinder<'a, 'b> {
     window: &'a mut Window,
     cx: &'b mut App,
     wid: String,
-    weak: WeakEntity<WorkspaceWindow>,
+    owner: EntityId,
     subs: Vec<Subscription>,
 }
 
@@ -330,13 +329,13 @@ impl<'a, 'b> InputBinder<'a, 'b> {
         window: &'a mut Window,
         cx: &'b mut App,
         wid: String,
-        weak: WeakEntity<WorkspaceWindow>,
+        owner: EntityId,
     ) -> Self {
         Self {
             window,
             cx,
             wid,
-            weak,
+            owner,
             subs: Vec::new(),
         }
     }
@@ -357,12 +356,12 @@ impl<'a, 'b> InputBinder<'a, 'b> {
             }
             st
         });
-        let (w, weak) = (self.wid.clone(), self.weak.clone());
+        let (w, owner) = (self.wid.clone(), self.owner);
         let sub = self.cx.subscribe(&ent, move |st, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 let v = st.read(cx).value().to_string();
                 update_window_state(cx, &w, |s| on_change(s, v));
-                let _ = weak.update(cx, |_, cx| cx.notify());
+                cx.notify(owner);
             }
         });
         self.subs.push(sub);
@@ -410,17 +409,17 @@ impl<'a, 'b> InputBinder<'a, 'b> {
     }
 }
 
-pub(super) fn ensure_rail_inputs(
+pub(super) fn ensure_rail_inputs<V: 'static>(
     window: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
+    cx: &mut Context<V>,
     window_id: &str,
     init: impl FnOnce(&mut PrivateFundsUiState, InputBinder<'_, '_>) -> Option<Vec<Subscription>>,
 ) {
     ensure_window_eviction(window_id, window, cx);
-    let weak = cx.weak_entity();
+    let owner = cx.entity_id();
     cx.update_global::<PrivateFundsUiRegistry, ()>(|reg, cx| {
         let st = reg.0.entry_mut(window_id);
-        let binder = InputBinder::new(window, cx, window_id.to_owned(), weak);
+        let binder = InputBinder::new(window, cx, window_id.to_owned(), owner);
         if let Some(subs) = init(st, binder) {
             reg.0.extend_subscriptions(window_id, subs);
         }
@@ -429,7 +428,7 @@ pub(super) fn ensure_rail_inputs(
 
 pub(super) fn sync_input_pairs(
     window: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
+    cx: &mut App,
     pairs: impl IntoIterator<Item = (Entity<InputState>, String)>,
 ) {
     for (inp, val) in pairs {
@@ -449,7 +448,7 @@ pub(super) type IndexedInputsPick<'a, const N: usize> = (
 #[cfg(feature = "pack-private-crypto")]
 pub(super) fn sync_indexed_inputs<const N: usize>(
     window: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
+    cx: &mut App,
     window_id: &str,
     pick: fn(&mut PrivateFundsUiState) -> IndexedInputsPick<'_, N>,
 ) {
@@ -1457,11 +1456,7 @@ pub fn update_window_state(
     with_window_state(cx, window_id, f);
 }
 
-pub fn ensure_window_inputs(
-    window: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
-    window_id: &str,
-) {
+pub fn ensure_window_inputs<V: 'static>(window: &mut Window, cx: &mut Context<V>, window_id: &str) {
     ensure_rail_inputs(window, cx, window_id, |st, b| {
         st.inputs.is_none().then(|| st.create_inputs(b))
     });
@@ -1469,7 +1464,7 @@ pub fn ensure_window_inputs(
 
 pub fn sync_inputs_for_rail(
     window: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
+    cx: &mut App,
     window_id: &str,
     _rail: PrivateFundsRailId,
 ) {

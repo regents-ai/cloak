@@ -8,7 +8,6 @@ use crate::integration_shell::{
     wipe_secret_string,
 };
 use crate::state::AppSession;
-use crate::workspace::WorkspaceWindow;
 use chrono::{DateTime, Utc};
 use cloak_core::agent_home::{
     JobState, ProjectContextPack, StagedHandoffPreview, VerifiedReceiptEntry,
@@ -237,12 +236,12 @@ impl OneTimeLeaseBanner {
         let val = if json { &g.json_snippet } else { &g.token };
         (!val.is_empty()).then(|| val.clone())
     }
-    pub fn copy_secret(
+    pub fn copy_secret<V: 'static>(
         &self,
         json: bool,
         clip: &LeaseClipboard,
         service: &DesktopService,
-        cx: &mut Context<WorkspaceWindow>,
+        cx: &mut Context<V>,
     ) -> bool {
         let Ok(g) = self.secret.lock() else {
             return false;
@@ -280,7 +279,7 @@ impl LeaseClipboard {
     pub fn is_armed(&self) -> bool {
         self.0.borrow().is_some()
     }
-    pub fn arm(&self, secret: &str, service: &DesktopService, cx: &mut Context<WorkspaceWindow>) {
+    pub fn arm<V: 'static>(&self, secret: &str, service: &DesktopService, cx: &mut Context<V>) {
         *self.0.borrow_mut() = Some(copy_secret_auto_scrub(secret, service, cx));
     }
     pub fn scrub(&self, service: &DesktopService, cx: &mut App) {
@@ -1008,15 +1007,16 @@ pub fn door_status_label(
 cloak_ui_kit::impl_window_store_global!(tuple pub AppsSphereGlobal, AppsUiState);
 
 impl AppsSphereGlobal {
-    pub fn bind_window_lifecycle(
+    pub fn bind_window_lifecycle<V: 'static>(
         window_id: &str,
         session_entity: &Entity<AppSession>,
         service: &DesktopService,
         window: &mut Window,
-        cx: &mut Context<WorkspaceWindow>,
+        cx: &mut Context<V>,
+        on_refresh_disk: impl Fn(&mut V, &mut Context<V>) + 'static,
     ) {
         let live_id = window.window_handle().window_id();
-        let svc = service.clone();
+        let (svc_evict, svc_obs) = (service.clone(), service.clone());
         WindowStore::ensure_eviction_with::<AppsUiState, Self>(
             window_id,
             window,
@@ -1025,7 +1025,7 @@ impl AppsSphereGlobal {
                 if let Some(banner) = state.one_time_lease.take() {
                     banner.wipe();
                 }
-                state.lease_clipboard.scrub(&svc, cx);
+                state.lease_clipboard.scrub(&svc_evict, cx);
             },
         );
         if cx
@@ -1047,12 +1047,12 @@ impl AppsSphereGlobal {
                 return;
             }
             if let Some(c) = st.reconcile_posture(stamp) {
-                c.scrub(&this.service, cx);
+                c.scrub(&svc_obs, cx);
             }
             if !stamp.locked
                 && prev.is_some_and(|p| p.locked || p.policy_epoch != stamp.policy_epoch)
             {
-                this.refresh_apps_disk_state(false, cx);
+                on_refresh_disk(this, cx);
             }
             cx.notify();
         });

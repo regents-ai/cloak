@@ -21,11 +21,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
+use crate::shared_shell::ShellHandle;
 use crate::spheres::shared_integration::{
     AsyncSlot, read_opt_input, set_opt_input, spawn_bg_ui, spawn_slot_tokio,
 };
 use crate::state::{AppSession, CloakSphere, HostReadOnlyStore, SessionPosture};
-use crate::workspace::WorkspaceWindow;
 
 use super::companion::{load_siwa, load_siwa_in};
 use super::handoff_bridge::CompanionUiState;
@@ -105,7 +105,7 @@ pub(crate) struct RegentsFlags {
 }
 
 pub struct RegentsWorkbenchView {
-    pub(crate) workspace: WeakEntity<WorkspaceWindow>,
+    pub(crate) shell: ShellHandle,
     pub(crate) workspace_entity_id: EntityId,
     pub(crate) window_id: String,
     pub(crate) service: DesktopService,
@@ -135,8 +135,7 @@ impl Drop for RegentsWorkbenchView {
 
 impl RegentsWorkbenchView {
     pub fn new(
-        workspace: Entity<WorkspaceWindow>,
-        window_id: String,
+        (shell, ws_id, window_id): (ShellHandle, EntityId, String),
         service: DesktopService,
         session: Entity<AppSession>,
         _host: Entity<HostReadOnlyStore>,
@@ -155,20 +154,11 @@ impl RegentsWorkbenchView {
         };
         let selected_siwa_id = siwa_agents.first().map(|a| a.agent_id.clone());
         let companion = CompanionUiState::new(&service);
-        let ws_id = workspace.entity_id();
-        let subs = vec![
-            cx.observe(&session, |t, s, cx| {
-                t.on_session_changed(&s.read(cx).clone(), cx)
-            }),
-            cx.observe(&workspace, |t, w, cx| {
-                let ws = w.read(cx);
-                let vis = ws.active_sphere == CloakSphere::Regents && !ws.help_open;
-                let snap = t.session.read(cx).clone();
-                t.on_visibility_changed(vis, &snap, cx);
-            }),
-        ];
+        let subs = vec![cx.observe(&session, |t, s, cx| {
+            t.on_session_changed(&s.read(cx).clone(), cx)
+        })];
         Self {
-            workspace: workspace.downgrade(),
+            shell,
             workspace_entity_id: ws_id,
             window_id,
             service,
@@ -695,10 +685,8 @@ impl RegentsWorkbenchView {
         let prev = self.current_nav_destination();
         self.apply_sub_route(Some(slug.slug()), None);
         let next = self.current_nav_destination();
-        if prev != next
-            && let Some(ws) = self.workspace.upgrade()
-        {
-            ws.update(cx, |ws, cx| ws.record_sub_navigation(prev, next, cx));
+        if prev != next {
+            self.shell.record_sub_navigation(prev, next, cx);
         }
         self.st.selected_result_id = None;
         self.st.status_notice = None;
@@ -1037,9 +1025,7 @@ impl RegentsWorkbenchView {
     }
 
     pub(crate) fn open_sphere(&mut self, sp: CloakSphere, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| ws.select_sphere(sp, w, cx));
-        }
+        self.shell.select_sphere(sp, w, cx);
     }
 
     pub(crate) fn ask_local_chat_available(
@@ -1053,10 +1039,7 @@ impl RegentsWorkbenchView {
             && mode == BreakUiMode::Normal
             && self.st.active_slug != RegentsSlug::Siwa
             && !prompt.trim().is_empty()
-            && self
-                .workspace
-                .upgrade()
-                .is_some_and(|ws| !ws.read(cx).is_any_break_ui_active(cx))
+            && self.shell.is_break_ui_active(cx) == Some(false)
     }
 
     pub(crate) fn open_ask_in_local_chat(
@@ -1083,9 +1066,6 @@ impl RegentsWorkbenchView {
         if draft.is_empty() {
             return self.fail("Nothing to ask in Local Chat.", cx);
         }
-        let Some(ws) = self.workspace.upgrade() else {
-            return self.fail("Main window is unavailable.", cx);
-        };
         let slug = self.st.active_slug;
         let title = slug.spec().display_title;
         let thread_title = Format::end_truncate(&format!("Regents · {title}"), 64);
@@ -1095,29 +1075,10 @@ impl RegentsWorkbenchView {
             Some(id) if !id.is_empty() => CloakDestination::regents_item(route, id),
             _ => CloakDestination::regents(route),
         };
-        let res = ws.update(cx, |ws, cx| -> Result<(), &'static str> {
-            if ws.is_any_break_ui_active(cx) {
-                return Err("Exit preview mode first.");
-            }
-            ws.saved_work.update(cx, |e, cx| e.sync(w, cx));
-            let new_id = ws
-                .service
-                .workspace_open_local_draft(&thread_title, &draft)
-                .ok_or("Unlock Cloak to start a chat.")?;
-            ws.bind_chat_thread(&new_id, w, cx);
-            if !ws.navigate_destination(
-                CloakDestination::Chat {
-                    item_id: Some(new_id),
-                },
-                w,
-                cx,
-            ) {
-                return Err("Your draft is in Chat.");
-            }
-            ws.return_link = Some((thread_title, return_dest));
-            Ok(())
-        });
-        match res {
+        match self
+            .shell
+            .open_local_chat_draft_with_return(thread_title, draft, return_dest, w, cx)
+        {
             Ok(()) => self.ok_note(format!("Local draft ready for {title}."), cx),
             Err(msg) => self.fail(msg, cx),
         }

@@ -944,9 +944,11 @@ impl WorkspaceWindow {
             page,
             &snap.peers,
             sess.policy_epoch,
-            locked,
-            can_mut,
-            normal,
+            (locked, can_mut, normal),
+            (
+                |op, t: &mut Self, cx| t.dispatch_simple_ah_op(op, cx),
+                |op, t: &mut Self, cx| t.start_verified_ah_op(op, cx),
+            ),
             cx,
         )
         .when_some(store_notice(&snap.packs_error, normal, cx), |b, n| {

@@ -87,7 +87,6 @@ pub(crate) const PEARL_DESCRIPTION: &str = concat!(
 );
 
 pub(crate) mod gallery {
-    use crate::workspace::WorkspaceWindow;
     use cloak_ui_kit::{BrandMark, Btn, LucideIcon, NoticeTone, UiSurface};
     use gpui_kit::component::{
         Sizable as _,
@@ -123,7 +122,7 @@ pub(crate) mod gallery {
 
     pub(crate) fn card<V: 'static>(
         base: Stateful<Div>,
-        workspace: WeakEntity<WorkspaceWindow>,
+        toggle_pin: impl Fn(String, &mut App) + 'static,
         (pins, key): (&BTreeSet<String>, String),
         title: &str,
         (id, verb): (String, &'static str),
@@ -171,14 +170,7 @@ pub(crate) mod gallery {
             .toggled(pinned)
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                let _ = workspace.update(cx, |ws, cx| {
-                    let mut pins = ws.command_wheel_state(cx).pinned_sphere_apps;
-                    if !pins.remove(&key) {
-                        pins.insert(key.clone());
-                    }
-                    let hidden = ws.settings_hidden_spheres(cx);
-                    ws.set_command_wheel_sidebar_visibility(hidden, pins, cx);
-                });
+                toggle_pin(key.clone(), cx);
                 cx.notify(owner);
             });
         (

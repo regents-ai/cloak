@@ -786,6 +786,7 @@ impl WorkspaceWindow {
                         &t.service,
                         w,
                         cx,
+                        |this, cx| this.refresh_apps_disk_state(false, cx),
                     );
                     let p = effective_door_port(t.host_readonly.read(cx).host.door_port);
                     if t.apps_ui(cx)

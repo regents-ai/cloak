@@ -655,22 +655,18 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_open_private_funds_deposit(&mut self, w: &mut Window, cx: &mut Cx) {
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| {
-                ws.navigate_with_return(
-                    "Work → Taskmarket",
-                    CloakDestination::Work {
-                        sub: WorkSubRoute::Taskmarket,
-                        item_id: None,
-                    },
-                    CloakDestination::PrivateFunds {
-                        sub: PrivateFundsSubRoute::Overview,
-                    },
-                    w,
-                    cx,
-                );
-            });
-        }
+        self.shell.navigate_with_return(
+            "Work → Taskmarket",
+            CloakDestination::Work {
+                sub: WorkSubRoute::Taskmarket,
+                item_id: None,
+            },
+            CloakDestination::PrivateFunds {
+                sub: PrivateFundsSubRoute::Overview,
+            },
+            w,
+            cx,
+        );
     }
 
     pub(crate) fn tm_scan_workspace(&mut self, task_id: String, cx: &mut Cx) {

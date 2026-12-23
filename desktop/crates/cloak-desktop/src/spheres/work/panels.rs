@@ -101,10 +101,7 @@ impl WorkWorkbenchView {
             .iter()
             .filter(|x| x.id != WorkTabId::Overview);
         let total = integrations.clone().count();
-        let pins = self
-            .workspace
-            .read_with(cx, |ws, cx| ws.command_wheel_state(cx).pinned_sphere_apps)
-            .unwrap_or_default();
+        let pins = self.shell.pinned_sphere_apps(cx);
         let query = self.filter_query.trim().to_lowercase();
         let mut cards: Vec<_> = integrations
             .filter_map(|sp| {
@@ -143,9 +140,10 @@ impl WorkWorkbenchView {
                         self.pending_reconcile_count(tgt, cx)
                     };
                     let is_live = self.is_work_tab_live_running(tgt, s, cx);
+                    let shell = self.shell.clone();
                     let (card, actions) = gallery::card(
                         UiSurface::card(format!("work-card-{}", sp.slug), cx),
-                        self.workspace.clone(),
+                        move |key, cx| shell.toggle_sphere_pin(key, cx),
                         (&pins, key),
                         sp.label,
                         (format!("work-quick-{}", sp.slug), "Open"),

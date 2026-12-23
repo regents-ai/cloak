@@ -1,6 +1,7 @@
 //! Main GPUI Kit 1.1 workspace shell, sidebar navigation, top status bar, and event-driven
 //! service wakeup loop (zero polling timers, zero AB-BA subscriber/service lock inversions).
 
+mod shell_host;
 mod unlock;
 
 use crate::onboarding::{OnboardingInit, OnboardingState};

@@ -20,7 +20,7 @@ use cloak_desktop_service::domains::wallet_review::locate_and_verify_sidecar_bin
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::SealBackupGate;
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     HEGOTA_DEVNET_CHAIN_ID, PQAI_MAINNET_LOCKED, PrivateFundsPostureDecision,
-    PrivateFundsRailId as Rail, evaluate_safe_zodiac_policy, format_zatoshis_exact,
+    PrivateFundsRailId as Rail, evaluate_safe_zodiac_policy,
 };
 use cloak_desktop_service::{DesktopService, ServiceError, ServiceSnapshot};
 use cloak_ui_kit::{
@@ -787,6 +787,40 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
 
     fn qr(&mut self, k: &'static str, ttl: impl Into<SharedString>, addr: &str) -> AnyElement {
         self.w.render_receive_qr_row(k, ttl, addr, self.p, self.cx)
+    }
+
+    fn panel_zcash(&mut self) -> Stateful<Div> {
+        let (st, mode, live) = (self.p.state, self.mode(), self.live());
+        let in_break = self.w.is_any_break_ui_active(self.cx);
+        let pack_status = self.w.runtime_pack_status("anon_funds_zcash", self.cx);
+        let off = self.p.policy.requires_hard_teardown || self.p.session.locked;
+        let (label, prim, seed_dis) = zcash::seed_cta_spec(st, pack_status.as_ref(), !live, off);
+        let seed_btn = self
+            .modal("zcash-open-seed-recovery", label, prim, Modal::SeedRecovery)
+            .disabled(seed_dis);
+        let status = self.status_row();
+        let pack = self.pack("anon_funds_zcash", "zcash-pack");
+        let qr = zcash::valid_unified_address(st, in_break).map(|ua| {
+            self.qr(
+                "zcash-unified-addr",
+                "Orchard Unified Receive Address QR",
+                ua,
+            )
+        });
+        let slots = zcash::ZcashSlots {
+            status,
+            pack,
+            seed_btn,
+            qr,
+        };
+        zcash::render_panel(
+            (st, self.p.policy.detail.as_str(), pack_status.as_ref()),
+            (mode, live, in_break),
+            (!self.p.policy.network_allowed, off, self.p.session.locked),
+            slots,
+            |t: &mut WorkspaceWindow, cx| t.reconcile_private_rail_pending(Rail::Zcash, None, cx),
+            self.cx,
+        )
     }
 
     fn add_qr(

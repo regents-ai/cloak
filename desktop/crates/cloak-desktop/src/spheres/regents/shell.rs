@@ -281,10 +281,7 @@ impl RegentsWorkbenchView {
         online: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let pins = self
-            .workspace
-            .read_with(cx, |ws, cx| ws.command_wheel_state(cx).pinned_sphere_apps)
-            .unwrap_or_default();
+        let pins = self.shell.pinned_sphere_apps(cx);
         let mut apps: Vec<_> = REGENTS_PRODUCTS
             .iter()
             .filter(|p| p.slug != RegentsSlug::Gallery)
@@ -295,9 +292,10 @@ impl RegentsWorkbenchView {
             .into_iter()
             .map(|(sp, key)| {
                 let (target, web_url) = (sp.slug, sp.web_url);
+                let shell = self.shell.clone();
                 let (card, actions) = gallery::card(
                     UiSurface::card(format!("regents-card-box-{}", sp.slug_str), cx),
-                    self.workspace.clone(),
+                    move |key, cx| shell.toggle_sphere_pin(key, cx),
                     (&pins, key),
                     sp.display_title,
                     (format!("regents-card-{}", sp.slug_str), "Open"),

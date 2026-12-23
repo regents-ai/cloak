@@ -2,7 +2,7 @@
 
 mod import;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::state::{AppsPostureStamp, AppsUiState, Slot};
 use crate::integration_shell::spawn_bg_apply;
@@ -579,7 +579,7 @@ impl WorkspaceWindow {
                 "Import mcp.json",
                 Btn::Ghost,
                 locked,
-                |t, w, cx| import::open_modal(t, w, cx),
+                |t, w, cx| t.open_mcp_import_modal(w, cx),
                 cx,
             ),
         );
@@ -601,7 +601,21 @@ impl WorkspaceWindow {
                     .map(|d| self.render_mcp_setup_modal(d, busy, window, cx)),
             )
             .when(ui.mcp_import_open, |el| {
-                el.child(import::render_review(self, ui, stamp, busy, window, cx))
+                let (posture, tor_ok) = self.service.external_mcp_posture();
+                let writable = !self.is_any_break_ui_active(cx)
+                    && !self.service.is_fixture_mode()
+                    && !self.service.has_external_readonly_host()
+                    && !stamp.locked;
+                el.child(import::render_review(
+                    ui,
+                    (posture, tor_ok, writable, busy),
+                    move |digest, selected, t: &mut Self, w, cx| {
+                        t.submit_mcp_import(&digest, &selected, stamp, w, cx);
+                    },
+                    |t: &mut Self, w, cx| t.clear_mcp_overlays(w, cx),
+                    window,
+                    cx,
+                ))
             })
             .children(cfg.map(|s| self.render_mcp_config_sheet(s, locked, busy, window, cx)))
             .child(self.render_connected_servers(snap, locked, busy, cx))
@@ -1057,6 +1071,47 @@ impl WorkspaceWindow {
         )
         .child(ConfirmSheet::clamped_scroll("mcp-setup-scroll", window).child(form))
         .child(bar)
+    }
+
+    fn open_mcp_import_modal(&self, w: &mut Window, cx: &mut Context<Self>) {
+        self.clear_mcp_overlays(w, cx);
+        let ta = import::new_import_textarea(w, cx);
+        self.update_apps_ui(cx, |st| {
+            st.mcp_import_textarea = Some(ta);
+            st.mcp_import_open = true;
+        });
+    }
+
+    fn submit_mcp_import(
+        &self,
+        expected_digest: &str,
+        selected: &BTreeSet<String>,
+        stamp: AppsPostureStamp,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
+        let Some(ta) = self.apps_ui(cx).and_then(|s| s.mcp_import_textarea.clone()) else {
+            return;
+        };
+        let sess = self.session.read(cx);
+        let stale = sess.locked
+            || sess.service_generation != stamp.service_generation
+            || sess.policy_epoch != stamp.policy_epoch;
+        let raw = ta.read(cx).value().to_string();
+        if stale || import::input_digest(&raw) != expected_digest {
+            let msg = "The import changed. Check the preview.";
+            return self.apps_note(NoticeTone::SecurityOrange, msg, cx);
+        }
+        self.clear_mcp_overlays(w, cx);
+        let selected = selected.clone();
+        self.run_mcp(
+            false,
+            move |svc| import::execute_import(svc, &raw, stamp, &selected),
+            cx,
+        );
     }
 }
 

@@ -11,14 +11,14 @@ use super::shell::app_shell::{
 };
 use super::state::{Cx, WorkWorkbenchView};
 #[cfg(feature = "pack-work-markets")]
+use crate::shared_shell::ShellHandle;
+#[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::{
     copy_ephemeral_secret, default_struct, wipe_opt_secret, wipe_secret_string,
 };
 use crate::state::AppSession;
 #[cfg(feature = "pack-work-markets")]
 use crate::state::{CloakSphere, GuardToken, spawn_guarded};
-#[cfg(feature = "pack-work-markets")]
-use crate::workspace::WorkspaceWindow;
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::poidh::*;
 #[cfg(feature = "pack-work-markets")]
@@ -662,7 +662,7 @@ struct PoidhPanelView {
     window_id: String,
     service: DesktopService,
     session: Entity<AppSession>,
-    workspace: WeakEntity<WorkspaceWindow>,
+    shell: ShellHandle,
     work_view: WeakEntity<WorkWorkbenchView>,
     bound_win: Option<WindowId>,
     _close: Option<Subscription>,
@@ -699,9 +699,6 @@ impl PoidhPanelView {
     ) -> Self {
         cx.observe(&work.session, |v, _, cx| v.sync_posture(cx))
             .detach();
-        if let Some(ws) = work.workspace.upgrade() {
-            cx.observe(&ws, |v, _, cx| v.sync_posture(cx)).detach();
-        }
         if let Some(wb) = work_view.upgrade() {
             cx.observe(&wb, |v, w, cx| {
                 let st = w.read(cx);
@@ -728,7 +725,7 @@ impl PoidhPanelView {
             window_id: work.window_id.clone(),
             service: work.service.clone(),
             session: work.session.clone(),
-            workspace: work.workspace.clone(),
+            shell: work.shell.clone(),
             work_view,
             bound_win: None,
             _close: None,
@@ -944,8 +941,8 @@ impl PoidhPanelView {
     fn visible(&self, cx: &App) -> bool {
         BreakUiHarness::mode_for(&self.window_id, cx) == BreakUiMode::Normal
             && self.work_view.upgrade().is_some()
-            && self.workspace.upgrade().is_some()
-            && work_subview_visible(&self.workspace, &self.work_view, WorkTabId::Poidh, cx)
+            && self.shell.is_alive()
+            && work_subview_visible(&self.shell, &self.work_view, WorkTabId::Poidh, cx)
     }
 
     fn sync_posture(&mut self, cx: &mut PanelCx) {
@@ -1128,9 +1125,7 @@ impl PoidhPanelView {
         };
         self.service
             .workspace_open_isolated_work_thread("poidh", &id, &prompt);
-        let _ = self
-            .workspace
-            .update(cx, |ws, cx| ws.select_sphere(CloakSphere::Chat, w, cx));
+        self.shell.select_sphere(CloakSphere::Chat, w, cx);
     }
 
     fn eth_usd(&self) -> Option<&PoidhEthUsdQuote> {

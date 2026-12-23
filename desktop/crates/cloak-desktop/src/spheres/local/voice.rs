@@ -99,7 +99,7 @@ fn voice_ui_entity(win_id: &str, cx: &mut App) -> Entity<VoiceUiState> {
 fn ensure_voice_ui_mounted(
     win_id: &str,
     service: &DesktopService,
-    workspace: WeakEntity<WorkspaceWindow>,
+    owner: EntityId,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -134,9 +134,17 @@ fn ensure_voice_ui_mounted(
         })
         .detach();
     }
+    let local_ui = local_ui_entity(win_id, cx).downgrade();
     cx.subscribe(&translate, move |_, ev, cx| {
-        if matches!(ev, InputEvent::Change) {
-            let _ = workspace.update(cx, |w, cx| w.update_local_ui(cx, |s| s.reset_translation()));
+        if matches!(ev, InputEvent::Change)
+            && local_ui
+                .update(cx, |s, cx| {
+                    s.reset_translation();
+                    cx.notify();
+                })
+                .is_ok()
+        {
+            cx.notify(owner);
         }
     })
     .detach();
@@ -580,11 +588,7 @@ impl WorkspaceWindow {
             voice_ui.update(cx, |s, _| s.last_policy_epoch = sess.policy_epoch);
         }
         let snap = self.service.voice_snapshot();
-        let (ws, win_id, svc) = (
-            cx.weak_entity(),
-            self.window_id.clone(),
-            self.service.clone(),
-        );
+        let (owner, win_id, svc) = (cx.entity_id(), self.window_id.clone(), self.service.clone());
         let sub = format!(
             "Host OS: {} ({}) — Speech Output, Dictation, Voice Notes, and Translate stay on device.",
             friendly_os_name(caps.os),
@@ -599,7 +603,7 @@ impl WorkspaceWindow {
             .maybe_right(pill)
             .render(cx);
         let mount = WindowStore::mount_hook(move |w, cx| {
-            ensure_voice_ui_mounted(&win_id, &svc, ws, w, cx);
+            ensure_voice_ui_mounted(&win_id, &svc, owner, w, cx);
         });
         FormPageBuilder::new("local-voice-page")
             .standalone(mount, cx)

@@ -7,15 +7,18 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 macro_rules! define_anchors {
-    ($( $var:ident => $pane:ident : [ $($slug:literal),+ ] ),+ $(,)?) => {
+    ($( $var:ident => $pane:ident : [ $primary:literal $(, $alias:literal)* ] ),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub(crate) enum SettingsAnchor { $($var,)+ }
         impl SettingsAnchor {
             pub(crate) fn pane(self) -> SettingsSubRoute {
                 match self { $(Self::$var => SettingsSubRoute::$pane,)+ }
             }
-            pub(super) fn from_slug(slug: &str) -> Option<Self> {
-                match slug { $($($slug)|+ => Some(Self::$var),)+ _ => None }
+            pub(crate) fn slug(self) -> &'static str {
+                match self { $(Self::$var => $primary,)+ }
+            }
+            pub(crate) fn from_slug(slug: &str) -> Option<Self> {
+                match slug { $($primary $(| $alias)* => Some(Self::$var),)+ _ => None }
             }
         }
     };

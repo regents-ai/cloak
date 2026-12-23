@@ -463,3 +463,59 @@ impl RouterGlobal {
         })
     }
 }
+
+/// Window actions shared by views that do not own their parent window.
+pub(crate) trait ShellHost {
+    #[cfg(feature = "pack-work-markets")]
+    fn is_alive(&self) -> bool;
+    #[cfg(feature = "pack-work-markets")]
+    fn sphere_visible(&self, sphere: CloakSphere, cx: &App) -> Option<bool>;
+    #[cfg(any(feature = "pack-work-markets", feature = "pack-regents-network"))]
+    fn is_break_ui_active(&self, cx: &App) -> Option<bool>;
+    fn pinned_sphere_apps(&self, cx: &App) -> BTreeSet<String>;
+    fn toggle_sphere_pin(&self, key: String, cx: &mut App);
+    #[cfg(any(
+        feature = "pack-work-markets",
+        feature = "pack-p2p-serving",
+        feature = "pack-regents-network"
+    ))]
+    fn select_sphere(&self, sphere: CloakSphere, w: &mut Window, cx: &mut App);
+    fn record_sub_navigation(&self, prev: CloakDestination, next: CloakDestination, cx: &mut App);
+    #[cfg(any(
+        feature = "pack-work-markets",
+        feature = "pack-p2p-serving",
+        feature = "pack-science-notebooks"
+    ))]
+    fn navigate_with_return(
+        &self,
+        label: &'static str,
+        return_dest: CloakDestination,
+        target: CloakDestination,
+        w: &mut Window,
+        cx: &mut App,
+    );
+    fn open_settings_slug(&self, slug: &'static str, w: &mut Window, cx: &mut App);
+    #[cfg(feature = "pack-p2p-serving")]
+    fn open_local_models_with_return(
+        &self,
+        label: &'static str,
+        return_url: &'static str,
+        w: &mut Window,
+        cx: &mut App,
+    );
+    #[cfg(feature = "pack-science-notebooks")]
+    fn stage_pending_notebook_target(&self, doc_id: Option<String>, cx: &mut App);
+    #[cfg(feature = "pack-work-markets")]
+    fn activate_work_draft_if_eligible(&self, w: &mut Window, cx: &mut App) -> bool;
+    #[cfg(feature = "pack-regents-network")]
+    fn open_local_chat_draft_with_return(
+        &self,
+        thread_title: String,
+        draft: String,
+        return_dest: CloakDestination,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), &'static str>;
+}
+
+pub(crate) type ShellHandle = std::rc::Rc<dyn ShellHost>;

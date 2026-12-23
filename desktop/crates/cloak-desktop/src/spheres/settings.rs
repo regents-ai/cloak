@@ -58,7 +58,17 @@ impl RenderOnce for SettingsSphereSurface {
             (ws.window_id.clone(), ws.service.db_path())
         };
         SettingsGlobal::consume_latest_destination(&wid, &db, cx);
-        SettingsGlobal::ensure_mounted(&wid, &db, self.parent.downgrade(), w, cx);
+        let weak = self.parent.downgrade();
+        SettingsGlobal::ensure_mounted(
+            &wid,
+            &db,
+            self.parent.entity_id(),
+            move |f, w, cx| {
+                let _ = weak.update(cx, |ws, cx| ws.commit_settings_field(f, w, cx));
+            },
+            w,
+            cx,
+        );
         self.parent
             .update(cx, |this, cx| this.render_settings_body(w, cx))
     }
@@ -112,7 +122,7 @@ impl WorkspaceWindow {
         w: &mut Window,
         cx: &mut App,
     ) {
-        SettingsGlobal::bind_window_close_eviction(wid, db, Some(parent), w, cx);
+        SettingsGlobal::bind_window_close_eviction(wid, db, Some(parent.entity_id()), w, cx);
     }
 
     pub(crate) fn current_settings_destination(&self, cx: &App) -> CloakDestination {

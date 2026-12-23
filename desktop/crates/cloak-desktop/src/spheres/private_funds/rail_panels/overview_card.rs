@@ -166,7 +166,9 @@ impl RailCx<'_, '_, '_> {
         let weak = self.cx.weak_entity();
         let (card, actions) = gallery::card(
             base,
-            weak,
+            move |key, cx| {
+                let _ = weak.update(cx, |ws, cx| ws.toggle_sphere_pin(key, cx));
+            },
             (pins, key),
             spec.short_label,
             open,
