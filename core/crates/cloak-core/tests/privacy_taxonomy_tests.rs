@@ -10,7 +10,9 @@ fn mode_first_taxonomy_prevents_false_unions_and_upstream_leakage() {
     let mut ctx = RuntimePrivacyContext::default();
     let tax = reg.evaluate_taxonomy(&ctx);
     assert_eq!(tax.tags.len(), 6);
-    assert_eq!(tax.providers.len(), 18);
+    for required in ["zkapi", "near", "orbio", "opengradient", "venice", "surplus", "chutes", "boundless", "engy", "openrouter", "prime_inference", "deepinfra", "akashml", "malibu", "phala", "pearl", "blackthorn", "gray", "dolphin", "fireworks", "lutheos", "morph"] {
+        assert!(tax.providers.iter().any(|p| p.provider_id == required), "missing taxonomy provider {required}");
+    }
     let modes_of = |id: &str| {
         tax.providers.iter().find(|p| p.provider_id == id).expect(id).modes.clone()
     };

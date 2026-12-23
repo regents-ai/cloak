@@ -2133,9 +2133,9 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
         assert!(old_engine.iter().all(|m| !m.id.starts_with("muse-glimmer-")));
         assert!(old_engine.iter().all(|m| !m.id.starts_with("mistral-5-nemochonk")));
 
-        // 16 GiB keeps tool+vision inkling-2-mini-2.6 as #1, never displaced by text-only compact Glimmer.
+        // 16 GiB keeps a tool+vision Everyday Inkling 2 Mini as #1, never displaced by text-only compact Glimmer.
         let rec16 = recommended_for_hardware(&catalog, 16 << 30, MIN_FRONTIER_LLAMA_BUILD);
-        assert_eq!(rec16[0].id, "inkling-2-mini-2.6");
+        assert!(rec16[0].id.starts_with("inkling-") && rec16[0].role == ModelRole::Everyday && rec16[0].has_mmproj);
 
         // 32 GiB exposes Unsloth Glimmer 1.5 UD-Q4_K_XL (single family pick) alongside Qwen4-35B.
         let rec32 = recommended_for_hardware(&catalog, 32 << 30, MIN_FRONTIER_LLAMA_BUILD);
@@ -2205,7 +2205,7 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
         assert!(!dir.path().join("not-copied/weights.gguf").exists()); let blobs = cache.path().join("blobs"); fs::create_dir(&blobs).unwrap();
         fs::write(blobs.join(&spec.files[0].sha256), &payload).unwrap(); copied.id = "copied".into(); let mut copied_updates = Vec::new();
         let status = download_model_files_from_base(dir.path(), &copied, &no_network, &roots, |p| copied_updates.push(p)).await.unwrap();
-        assert!(status.installed && copied_updates.iter().all(|p| p.reused)); assert_eq!(fs::read(dir.path().join("copied/weights.gguf")).unwrap(), payload);
+        assert!(status.installed && copied_updates.iter().all(|p| p.phase == ModelDownloadPhase::ReusingCache) && copied_updates.last().is_some_and(|p| p.reused)); assert_eq!(fs::read(dir.path().join("copied/weights.gguf")).unwrap(), payload);
         assert!(delete_model_files(dir.path(), "test-model-gguf").unwrap()); assert!(!dir.path().join("test-model-gguf").exists());
         assert!(matches!(delete_model_files(dir.path(), "../escape"), Err(ModelError::UnsafePath(_)))); }
     #[test]

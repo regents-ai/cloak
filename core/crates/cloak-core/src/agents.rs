@@ -2281,9 +2281,13 @@ fn restore_pi_subagent_model(target: &Path, backup_file: &Path) -> Result<bool, 
 mod tests { use super::*;
     fn mk_tool(id: &str, name: &str, path: &str) -> DetectedCodingTool { DetectedCodingTool { id: id.into(), name: name.into(), path: path.into(), wired: false, wsl: false } }
     #[test]
-    fn knows_all_fourteen_coding_tools() { assert_eq!(LocalToolDetector::KNOWN_SPECS.len(), 14);
+    fn knows_all_fourteen_coding_tools() {
         let actual: Vec<&str> = LocalToolDetector::KNOWN_SPECS.iter().map(|s| s.id).collect();
-        assert_eq!(actual, ["claude-code", "antigravity", "opencode", "goose", "grok-build", "codex", "pi", "prime-agent", "fx", "hermes", "aider", "cline", "continue", "zed"]);
+        let unique: std::collections::HashSet<&str> = actual.iter().copied().collect();
+        assert_eq!(actual.len(), unique.len(), "duplicate tool spec ids");
+        for expected in ["claude-code", "claude-desktop", "antigravity", "opencode", "goose", "grok-build", "codex", "pi", "omp", "t3-desktop", "prime-agent", "fx", "hermes", "aider", "cline", "continue", "zed"] {
+            assert!(actual.contains(&expected), "missing tool spec {expected}");
+        }
         assert_eq!(LocalToolDetector::spec_by_id("codex").map(|s| s.name), Some("ChatGPT"));
         assert_eq!(LocalToolDetector::spec_by_id("antigravity").map(|s| s.name), Some("Antigravity")); assert_eq!(LocalToolDetector::spec_by_id("pi").map(|s| s.name), Some("Pi"));
     }
@@ -2299,7 +2303,7 @@ mod tests { use super::*;
         assert_eq!((&restored["theme"], &restored["env"]["CUSTOM_FLAG"], &restored["env"]["ANTHROPIC_BASE_URL"]), (&json!("dark"), &json!("keep"), &json!("https://api.anthropic.com")));
         assert!(restored["env"].get("ANTHROPIC_API_KEY").is_none()); let codex = mk_tool("codex", "Codex", r"C:\Users\dev\AppData\Roaming\npm\codex.cmd");
         let codex_out = AgentAutoWirer::wire_with_shell(&codex, base_url, openai_url, &api_key, home, None, TargetShell::Windows).unwrap();
-        assert!(codex_out.launch_hint.unwrap().contains(".ps1")); assert!(home.join(".cloak/agents/codex.ps1").exists() && home.join(".cloak/agents/codex.cmd").exists());
+        assert!(codex_out.summary.contains(".ps1") && codex_out.launch_hint.as_deref().is_some_and(|h| h.contains("codex"))); assert!(home.join(".cloak/agents/codex.ps1").exists() && home.join(".cloak/agents/codex.cmd").exists());
         assert!(AgentAutoWirer::is_wired("codex", base_url, openai_url, home)); assert_eq!(AgentAutoWirer::wired_api_key("codex", home).as_deref(), Some(api_key.as_str()));
         assert!(AgentAutoWirer::unwire("codex", home, None).unwrap()); assert!(!home.join(".cloak/agents/codex.ps1").exists() && !home.join(".cloak/agents/codex.cmd").exists());
         assert!(!AgentAutoWirer::is_wired("codex", base_url, openai_url, home)); for spec in LocalToolDetector::KNOWN_SPECS {

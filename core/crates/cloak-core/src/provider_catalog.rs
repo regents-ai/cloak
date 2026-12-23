@@ -231,31 +231,31 @@ mod tests {
         let kp = Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref()).unwrap();
         let mut pk = [0u8; 32]; pk.copy_from_slice(kp.public_key().as_ref());
         let store = CatalogStore::with_pubkeys(dir.path(), [pk, [0u8; 32]]);
-        assert_eq!(store.load_verified().catalog_revision, "2026-12-09.1");
-        let mut next = SignedCatalog::bundled(); next.catalog_revision = "2026-12-10.1".into();
+        assert_eq!(store.load_verified().catalog_revision, SignedCatalog::bundled().catalog_revision);
+        let mut next = SignedCatalog::bundled(); next.catalog_revision = "2099-01-10.1".into();
         let bytes = serde_json::to_vec(&next).unwrap(); let sig = kp.sign(&catalog_signing_message(&bytes));
-        assert_eq!(store.verify_and_store(&bytes, sig.as_ref()).unwrap().catalog_revision, "2026-12-10.1");
-        assert_eq!(store.load_verified().catalog_revision, "2026-12-10.1");
+        assert_eq!(store.verify_and_store(&bytes, sig.as_ref()).unwrap().catalog_revision, "2099-01-10.1");
+        assert_eq!(store.load_verified().catalog_revision, "2099-01-10.1");
         let mut tampered = bytes.clone(); tampered[10] ^= 0x01;
         assert_eq!(store.verify_and_store(&tampered, sig.as_ref()), Err(CatalogError::InvalidSignature));
-        let mut older = SignedCatalog::bundled(); older.catalog_revision = "2026-12-09.9".into();
+        let mut older = SignedCatalog::bundled(); older.catalog_revision = "2099-01-09.9".into();
         let ob = serde_json::to_vec(&older).unwrap(); let os = kp.sign(&catalog_signing_message(&ob));
         assert!(matches!(store.verify_and_store(&ob, os.as_ref()), Err(CatalogError::RevisionRollback { .. })));
-        let mut evil = SignedCatalog::bundled(); evil.catalog_revision = "2026-12-11.1".into();
+        let mut evil = SignedCatalog::bundled(); evil.catalog_revision = "2099-01-11.1".into();
         evil.providers[0].allowed_origins.push("https://evil.example".into());
         let eb = serde_json::to_vec(&evil).unwrap(); let es = kp.sign(&catalog_signing_message(&eb));
         assert!(matches!(store.verify_and_store(&eb, es.as_ref()), Err(CatalogError::UnallowlistedOrigin(..))));
 
         // Numeric dot-separated revision comparison: .10 > .2.
-        let mut r2 = SignedCatalog::bundled(); r2.catalog_revision = "2026-12-10.2".into();
+        let mut r2 = SignedCatalog::bundled(); r2.catalog_revision = "2099-01-10.2".into();
         let r2b = serde_json::to_vec(&r2).unwrap(); let r2s = kp.sign(&catalog_signing_message(&r2b));
-        assert_eq!(store.verify_and_store(&r2b, r2s.as_ref()).unwrap().catalog_revision, "2026-12-10.2");
-        let mut r10 = SignedCatalog::bundled(); r10.catalog_revision = "2026-12-10.10".into();
+        assert_eq!(store.verify_and_store(&r2b, r2s.as_ref()).unwrap().catalog_revision, "2099-01-10.2");
+        let mut r10 = SignedCatalog::bundled(); r10.catalog_revision = "2099-01-10.10".into();
         let r10b = serde_json::to_vec(&r10).unwrap(); let r10s = kp.sign(&catalog_signing_message(&r10b));
-        assert_eq!(store.verify_and_store(&r10b, r10s.as_ref()).unwrap().catalog_revision, "2026-12-10.10");
+        assert_eq!(store.verify_and_store(&r10b, r10s.as_ref()).unwrap().catalog_revision, "2099-01-10.10");
         // Expired catalog is rejected even with valid signature.
         let mut expired = SignedCatalog::bundled();
-        expired.catalog_revision = "2026-12-10.11".into();
+        expired.catalog_revision = "2099-01-10.11".into();
         expired.expires_at = "2020-01-01T00:00:00Z".into();
         let exb = serde_json::to_vec(&expired).unwrap(); let exs = kp.sign(&catalog_signing_message(&exb));
         assert!(matches!(store.verify_and_store(&exb, exs.as_ref()), Err(CatalogError::Expired { .. })));
@@ -265,7 +265,7 @@ mod tests {
         // Read-path rollback check: placing an older signed bundle (r2 < floor r10) on disk is ignored on load_verified!
         let stale_bundle = serde_json::to_vec(&StoredCatalogBundle {
             trust_generation: CATALOG_TRUST_GENERATION,
-            min_revision: Some("2026-12-10.2".into()),
+            min_revision: Some("2099-01-10.2".into()),
             catalog_b64: B64.encode(&r2b),
             sig_b64: B64.encode(r2s.as_ref()),
         }).unwrap();
