@@ -107,7 +107,9 @@ class LinuxStagingSecurityTests(unittest.TestCase):
             self.assertTrue(fname.endswith(".tar.gz"))
             self.assertEqual(len(sha), 64)
             int(sha, 16)
-        for key, (fname, sha) in {**llama_mod.ASSETS, **llama_mod.CUDART_ASSETS}.items():
+        for key, entry in {**llama_mod.ASSETS, **llama_mod.CUDART_ASSETS}.items():
+            tag, fname, sha = entry if len(entry) == 3 else (llama_mod.TAG, entry[0], entry[1])
+            self.assertTrue(tag.startswith("b"), f"bad release tag for {key}")
             self.assertTrue(fname.endswith(".tar.gz"), f"bad filename for {key}")
             self.assertEqual(len(sha), 64, f"bad sha256 len for {key}")
             int(sha, 16)

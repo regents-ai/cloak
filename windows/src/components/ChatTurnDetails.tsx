@@ -48,6 +48,12 @@ const CONTINUE_DETAILS: Record<CloudRoute, string> = {
   orbio_gateway: "Standard Orbio cloud models (streaming, tools, and vision — not privately verified).",
   opengradient_private: "OpenGradient Account/Key — verified proxy with local signature checks (no wallet); upstream providers receive plaintext.",
   opengradient_verified: "OpenGradient ($OPG) — pay per message with Base $OPG and local signature checks (defaults to private settlement).",
+  blackthorn: "Arcium Blackthorn — confidential VM inference (Direct CVM API or local attested bridge).",
+  gray: "Gray — confidential routing with your API key and optional Tor transport.",
+  dolphin: "Dolphin — hosted uncensored OpenAI-compatible inference with your API key.",
+  fireworks: "Fireworks AI — Zero Data Retention serverless inference with your API key.",
+  lutheos: "Lutheos — OpenAI-compatible inference with your API key.",
+  morph: "Morph — fast coding & apply inference with your API key.",
 };
 const formatPaymentScheme = (scheme: string | null | undefined) => humanizeSlug(scheme, { api_key: "API key" }, "API key");
 

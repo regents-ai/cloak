@@ -755,6 +755,12 @@ export const DOOR_ROUTE_META: Record<DoorRoute, { label: string; shortLabel: str
   orbio_gateway: { label: "Orbio Gateway", shortLabel: "Orbio" },
   opengradient_private: { label: "OpenGradient Private", shortLabel: "OG Private" },
   opengradient_verified: { label: "OpenGradient Verified", shortLabel: "OG Verified" },
+  blackthorn: { label: "Arcium Blackthorn", shortLabel: "Blackthorn" },
+  gray: { label: "Gray", shortLabel: "Gray" },
+  dolphin: { label: "Dolphin", shortLabel: "Dolphin" },
+  fireworks: { label: "Fireworks AI", shortLabel: "Fireworks" },
+  lutheos: { label: "Lutheos", shortLabel: "Lutheos" },
+  morph: { label: "Morph", shortLabel: "Morph" },
 };
 export const AI_PROFILE_CATEGORIES: Array<{ id: AiProfileCategory; title: string; hint: string }> = (
   [["about_me", "About Me", "Role, background, and domain expertise."], ["how_i_work", "How I Work", "Communication style, tools, and formatting preferences."], ["my_projects", "My Projects", "Active workstreams, repos, and long-term goals."], ["what_ive_learned", "What I've Learned", "Notes, principles, and reusable references."], ["my_instructions", "My Instructions", "Standing rules for Local AI responses."]] as const

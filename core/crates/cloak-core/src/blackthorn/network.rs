@@ -281,6 +281,7 @@ pub fn managed_blackthorn_cli_path(data_dir: &Path) -> PathBuf {
 }
 
 fn candidate_cli_paths() -> Vec<PathBuf> {
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut paths: Vec<PathBuf> = std::env::var("PATH")
         .ok()
         .map(|p| std::env::split_paths(&p).map(|d| d.join(cli_filename())).collect())

@@ -828,7 +828,7 @@ struct StreamableHttpSession {
     session_id: Option<String>,
 }
 
-enum ClientTransport { Stdio(StdioSession), Http(StreamableHttpSession) }
+enum ClientTransport { Stdio(Box<StdioSession>), Http(Box<StreamableHttpSession>) }
 struct CallCtx<'a> { config: &'a ExternalMcpServerConfig, tool: &'a str, started: Instant }
 
 struct BlockedCallSpec<'a> {
@@ -895,7 +895,7 @@ impl ExternalMcpClient {
                 let job = child.id().and_then(|pid| ProcessJobObject::attach_pid(pid).ok());
                 let stdin = child.stdin.take().ok_or_else(|| transport_err("MCP server stdin unavailable"))?;
                 let stdout = child.stdout.take().ok_or_else(|| transport_err("MCP server stdout unavailable"))?;
-                ClientTransport::Stdio(StdioSession { child, stdin, stdout: BufReader::new(stdout), job })
+                ClientTransport::Stdio(Box::new(StdioSession { child, stdin, stdout: BufReader::new(stdout), job }))
             }
             ExternalMcpTransport::StreamableHttp { url, header_keys } => {
                 let (client, tor_resolver) = if validate_external_mcp_url(url)? {
@@ -922,9 +922,9 @@ impl ExternalMcpClient {
                         headers.insert(name, hv);
                     }
                 }
-                ClientTransport::Http(StreamableHttpSession {
+                ClientTransport::Http(Box::new(StreamableHttpSession {
                     url: url.trim().to_owned(), client, _tor_resolver: tor_resolver, headers, session_id: None,
-                })
+                }))
             }
         };
         let mut client = Self { server_id: config.id.clone(), transport, timeout, next_id: 1, server_info: None };
@@ -1253,6 +1253,7 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
+    #[cfg(unix)]
     fn write_mock_stdio_mcp_script(dir: &Path) -> PathBuf {
         let script = dir.join("mock_mcp_server.py");
         let body = r#"#!/usr/bin/env python3

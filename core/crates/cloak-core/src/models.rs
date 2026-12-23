@@ -1935,7 +1935,7 @@ fn detect_windows_dxgi_vram_bytes() -> Option<u64> {
     if module.is_null() {
         return None;
     }
-    let proc = unsafe { GetProcAddress(module, b"CreateDXGIFactory1\0".as_ptr()) };
+    let proc = unsafe { GetProcAddress(module, c"CreateDXGIFactory1".as_ptr().cast()) };
     let Some(proc) = proc else {
         unsafe { FreeLibrary(module) };
         return None;
