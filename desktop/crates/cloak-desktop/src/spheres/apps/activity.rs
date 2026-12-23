@@ -21,8 +21,8 @@ use cloak_core::state::ActivityEntryDto;
 use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
-    ActionBar, BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader,
-    PostureBanner, Row, SearchInput, SectionTabs, StatusPill, ThemeTokens, UiSurface, VirtualList,
+    BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner,
+    Row, SearchInput, SectionTabs, StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -466,72 +466,6 @@ impl WorkspaceWindow {
             .child(header)
             .child(list)
             .into_any_element()
-    }
-
-    pub(crate) fn render_live_context_prompt_banner(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
-            return None;
-        }
-        let prompt = self.service.active_context_permission_prompt()?;
-        let pid = prompt.prompt_id;
-        let mut mk = |id, lbl, k, ok, dur| {
-            Btn::view(
-                id,
-                lbl,
-                k,
-                false,
-                move |t, cx| {
-                    t.service.respond_context_permission_prompt(pid, ok, dur);
-                    t.trigger_permissions_refresh(cx);
-                    cx.notify();
-                },
-                cx,
-            )
-        };
-        let bar = ActionBar::new("ctx-perm-actions")
-            .primary(mk(
-                "ctx-perm-once",
-                "Allow Once",
-                Btn::Primary,
-                true,
-                Some(PermissionDuration::Once),
-            ))
-            .secondary(mk(
-                "ctx-perm-hour",
-                "Allow 1h",
-                Btn::Ghost,
-                true,
-                Some(PermissionDuration::OneHour),
-            ))
-            .secondary(mk(
-                "ctx-perm-always",
-                "Allow Always",
-                Btn::Ghost,
-                true,
-                Some(PermissionDuration::UntilRevoked),
-            ))
-            .danger(mk("ctx-perm-deny", "Deny", Btn::Danger, false, None))
-            .render(cx);
-        let title = format!(
-            "Permission requested · {} → {}",
-            Format::end_truncate(&prompt.app_name, 28),
-            prompt.scope_title
-        );
-        let note = PostureBanner::new(NoticeTone::SecurityOrange, title)
-            .body(Format::end_truncate(&prompt.detail, 140))
-            .action(bar)
-            .render(cx);
-        Some(
-            div()
-                .id("live-context-permission-prompt")
-                .px_3()
-                .pt_2()
-                .child(note)
-                .into_any_element(),
-        )
     }
 
     pub(super) fn render_permissions_tab(

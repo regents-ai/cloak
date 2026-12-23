@@ -378,17 +378,37 @@ pub async fn dispatch(
     check_context_request(app_id)?;
     let (profile, offline) = live_posture(backend);
     let prepared = prepare_delegation(args, profile, offline)?;
-    let (scope, detail) = match prepared.target {
+    let (scope, destination, disclosure) = match prepared.target {
         DelegateTarget::Local => (
             ContextPermissionScope::DelegateLocal,
-            "Local model · No cloud request",
+            "On device",
+            "No cloud request",
         ),
-        DelegateTarget::Cloud | DelegateTarget::Waterfall => (
-            ContextPermissionScope::DelegateCloud,
-            "The provider receives the prompt. App spending limits apply.",
-        ),
+        DelegateTarget::Cloud | DelegateTarget::Waterfall => {
+            let provider = prepared
+                .route_header
+                .as_deref()
+                .and_then(DoorRoute::from_cli_slug)
+                .map(DoorRoute::display_name)
+                .unwrap_or("Cloud routing");
+            (
+                ContextPermissionScope::DelegateCloud,
+                provider,
+                "The provider receives the prompt. App spending limits apply.",
+            )
+        }
     };
-    authorize_scope(backend, app_id, app_name, scope, detail).await?;
+    let model = &prepared.requested_model;
+    let detail = if model == DEFAULT_CLOUD_MODEL
+        || is_local_model_alias(model)
+        || !model.bytes().all(|c| c.is_ascii_graphic())
+        || !PrivacyShield::detect_secrets(model).is_empty()
+    {
+        format!("{destination} · {disclosure}")
+    } else {
+        format!("{destination} · {model}\n{disclosure}")
+    };
+    authorize_scope(backend, app_id, app_name, scope, &detail).await?;
     check_context_request(app_id)?;
 
     // A prompt can outlive a change to the active privacy profile or app policy.

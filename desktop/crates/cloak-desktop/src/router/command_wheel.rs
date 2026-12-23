@@ -320,9 +320,13 @@ impl WorkspaceWindow {
             return None;
         }
         let id = prompt.prompt_id;
+        let mut action = prompt.scope_title.clone();
+        if let Some(first) = action.get_mut(..1) {
+            first.make_ascii_lowercase();
+        }
         let choices = [
             ("Allow Once", Some(PermissionDuration::Once)),
-            ("Allow 1 Hour", Some(PermissionDuration::OneHour)),
+            ("Allow for 1 Hour", Some(PermissionDuration::OneHour)),
             (
                 "Allow Until Revoked",
                 Some(PermissionDuration::UntilRevoked),
@@ -351,7 +355,7 @@ impl WorkspaceWindow {
             .child(
                 UiSurface::selectable_text(
                     "context-permission-title",
-                    format!("{} requests {}", prompt.app_name, prompt.scope_title),
+                    format!("Allow {} to {action}?", prompt.app_name),
                     cx,
                 )
                 .text_lg()
@@ -364,7 +368,7 @@ impl WorkspaceWindow {
             ))
             .child(UiSurface::quiet(
                 format!(
-                    "Cloak denies unanswered requests after {} seconds.",
+                    "Automatically denied after {} seconds.",
                     prompt.timeout_seconds
                 ),
                 cx,

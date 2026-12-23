@@ -2638,9 +2638,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if locked || self.is_any_break_ui_active(cx) {
-            self.active_context_prompt = None;
-        }
+        self.sync_context_prompt(cx);
         if let Some(prompt) = &self.active_context_prompt {
             if self.context_prompt_restore.as_ref().map(|(id, _)| *id) != Some(prompt.prompt_id) {
                 let prev = self
@@ -3344,11 +3342,6 @@ impl Render for WorkspaceWindow {
             .then(|| self.render_onboarding_modal(&door, window, cx))
             .flatten();
 
-        let context_banner = self
-            .active_context_prompt
-            .is_none()
-            .then(|| self.render_live_context_prompt_banner(cx))
-            .flatten();
         let main_body = self.render_main_body(window, pane_w, cx);
         let top_strip = self.render_top_status_strip(&door, layout, narrow_collapse, cx);
         let main_col = v_flex()
@@ -3359,7 +3352,6 @@ impl Render for WorkspaceWindow {
             .children(popover)
             .children(breadcrumb)
             .children(tour_strip)
-            .children(context_banner)
             .child(
                 div()
                     .flex_1()
