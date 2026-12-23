@@ -44,7 +44,11 @@
 !endif
 
 Name "${CLOAK_DISPLAY_NAME} ${CLOAK_VERSION}"
-OutFile "${CLOAK_OUT_PREFIX}-${CLOAK_VERSION}-x64-setup.exe"
+!ifdef CLOAK_OUT_FILE
+  OutFile "${CLOAK_OUT_FILE}"
+!else
+  OutFile "${CLOAK_OUT_PREFIX}-${CLOAK_VERSION}-x64-setup.exe"
+!endif
 InstallDir "${CLOAK_INSTALL_DIR}"
 InstallDirRegKey HKCU "${CLOAK_REG_KEY}" "InstallDir"
 RequestExecutionLevel user
@@ -61,14 +65,22 @@ SetCompressor /SOLID lzma
 Section "${CLOAK_DISPLAY_NAME}" SecMain
   SetOutPath "$INSTDIR"
   File "${CLOAK_STAGE_DIR}\cloak-desktop.exe"
+  File "${CLOAK_STAGE_DIR}\cloak-desktop.exe.manifest"
   File "${CLOAK_STAGE_DIR}\manifest.json"
   File "${CLOAK_STAGE_DIR}\icon.ico"
 
   SetOutPath "$INSTDIR\binaries"
   File "${CLOAK_STAGE_DIR}\binaries\cloak-agent.exe"
   File "${CLOAK_STAGE_DIR}\binaries\cloak-share-worker.exe"
+  File "${CLOAK_STAGE_DIR}\binaries\cloak-near.exe"
+  File "${CLOAK_STAGE_DIR}\binaries\cloak-sender.exe"
+!if "${CLOAK_CHANNEL}" == "dev"
+  File /nonfatal "${CLOAK_STAGE_DIR}\binaries\cloak-handoff.exe"
+  File /nonfatal "${CLOAK_STAGE_DIR}\binaries\cloak-wallet.exe"
+!else
   File "${CLOAK_STAGE_DIR}\binaries\cloak-handoff.exe"
   File "${CLOAK_STAGE_DIR}\binaries\cloak-wallet.exe"
+!endif
   File /nonfatal "${CLOAK_STAGE_DIR}\binaries\cloak-zcash-wallet.exe"
   File /nonfatal "${CLOAK_STAGE_DIR}\binaries\cloak-dictate.exe"
   File /nonfatal "${CLOAK_STAGE_DIR}\binaries\tor.exe"
@@ -76,6 +88,8 @@ Section "${CLOAK_DISPLAY_NAME}" SecMain
   File /nonfatal "${CLOAK_STAGE_DIR}\binaries\libssl*.dll"
   File /nonfatal "${CLOAK_STAGE_DIR}\binaries\libcrypto*.dll"
   File /nonfatal "${CLOAK_STAGE_DIR}\binaries\zlib1.dll"
+  File /nonfatal "${CLOAK_STAGE_DIR}\binaries\libgcc_s_*.dll"
+  File /nonfatal "${CLOAK_STAGE_DIR}\binaries\libwinpthread-*.dll"
   File /nonfatal "${CLOAK_STAGE_DIR}\binaries\THIRD-PARTY-NOTICES.txt"
 
   ; Built-in local GGUF engine (`llama-server.exe` b13468 + CPU/CRT DLLs + isolated Vulkan plugin).
@@ -134,6 +148,8 @@ Section "Uninstall"
 
   Delete "$INSTDIR\binaries\cloak-agent.exe"
   Delete "$INSTDIR\binaries\cloak-share-worker.exe"
+  Delete "$INSTDIR\binaries\cloak-near.exe"
+  Delete "$INSTDIR\binaries\cloak-sender.exe"
   Delete "$INSTDIR\binaries\cloak-handoff.exe"
   Delete "$INSTDIR\binaries\cloak-wallet.exe"
   Delete "$INSTDIR\binaries\cloak-zcash-wallet.exe"
@@ -143,6 +159,8 @@ Section "Uninstall"
   Delete "$INSTDIR\binaries\libssl*.dll"
   Delete "$INSTDIR\binaries\libcrypto*.dll"
   Delete "$INSTDIR\binaries\zlib1.dll"
+  Delete "$INSTDIR\binaries\libgcc_s_*.dll"
+  Delete "$INSTDIR\binaries\libwinpthread-*.dll"
   Delete "$INSTDIR\binaries\THIRD-PARTY-NOTICES.txt"
   RMDir "$INSTDIR\binaries"
   Delete "$INSTDIR\llama-runtime\vulkan\*.dll"
@@ -159,6 +177,7 @@ Section "Uninstall"
   Delete "$INSTDIR\web-tools\firecrawl-local-*.crate"
   RMDir "$INSTDIR\web-tools"
   Delete "$INSTDIR\cloak-desktop.exe"
+  Delete "$INSTDIR\cloak-desktop.exe.manifest"
   Delete "$INSTDIR\manifest.json"
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\Uninstall.exe"
