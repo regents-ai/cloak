@@ -1352,6 +1352,7 @@ impl DesktopService {
         // the existing account and returns its pending transactions.
         let existing = zcash_wallet_exists(&slot.data_dir);
         let db_key = ZeroizingText::new(load_or_create_zcash_db_key_hex(&slot.data_dir)?);
+        // Open and restore touch only the testnet database. Sync still requires live Tor.
         let (val, instance_id) = self.call_zcash_op_with_id(
             if existing {
                 "OpenWallet"
@@ -1365,7 +1366,7 @@ impl DesktopService {
                 "useQsk": true,
                 "endpoint": DEFAULT_ZCASH_TESTNET_ENDPOINT,
             }),
-            true,
+            false,
             BROADCAST_RPC_TIMEOUT,
         )?;
         drop(clean);

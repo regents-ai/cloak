@@ -72,7 +72,7 @@ impl WorkspaceWindow {
                         "Confirm it is you to export an encrypted 0600 Zcash recovery backup.",
                         "Confirm it is you to export an encrypted 0600 .cloakvault backup.",
                     );
-                    t.run_seed_job(p, false, SeedJob::Export { zcash: zc, pass }, cx);
+                    t.run_seed_job(p, SeedJob::Export { zcash: zc, pass }, cx);
                 },
                 cx,
             )
@@ -104,7 +104,6 @@ impl WorkspaceWindow {
                 }
                 t.run_seed_job(
                     "Confirm it is you to decrypt and restore a .cloakvault backup.",
-                    false,
                     SeedJob::Restore {
                         path: PathBuf::from(raw),
                         pass,

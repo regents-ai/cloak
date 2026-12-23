@@ -158,7 +158,7 @@ fn apply_seed_reply(s: &mut PrivateFundsUiState, reply: SeedReply) -> String {
             ) = (0, 0, 0);
             s.runtime.zcash_unknown_outcome_txs = r.pending_txids;
             format!(
-                "Opened Zcash · {} · From block {}. Waiting for sync.",
+                "Zcash · {} · From block {}. Sync uses Tor.",
                 r.network, r.birthday_height
             )
         }
@@ -1880,13 +1880,7 @@ impl WorkspaceWindow {
         out
     }
 
-    fn run_seed_job(
-        &self,
-        prompt: &'static str,
-        require_tor: bool,
-        job: SeedJob,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_seed_job(&self, prompt: &'static str, job: SeedJob, cx: &mut Context<Self>) {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
@@ -1896,11 +1890,9 @@ impl WorkspaceWindow {
                 cx,
             );
         }
+        let require_tor = matches!(job, SeedJob::Open { zcash: false, .. });
         if require_tor && !live.tor_available {
-            return self.seed_note(
-                "Connect to the Private Funds Tor proxy before opening or restoring a seed.",
-                cx,
-            );
+            return self.seed_note("Connect to Tor to open an EVM wallet.", cx);
         }
         let import_gen = match &job {
             SeedJob::Open { import_gen, .. } => *import_gen,
@@ -2056,7 +2048,7 @@ impl WorkspaceWindow {
             if zc { Btn::Ghost } else { Btn::Primary },
             gated || unavail.is_some() || existing || active,
             move |t: &mut Self, cx| {
-                t.run_seed_job(m.create_prompt, false, SeedJob::Create { zcash: zc }, cx);
+                t.run_seed_job(m.create_prompt, SeedJob::Create { zcash: zc }, cx);
             },
             cx,
         );
@@ -2064,7 +2056,7 @@ impl WorkspaceWindow {
             m.oid,
             if existing { "Open wallet" } else { m.olbl },
             Btn::Ghost,
-            gated || unavail.is_some() || !tor || active,
+            gated || unavail.is_some() || (!zc && !tor) || active,
             move |t: &mut Self, cx| {
                 let phrase = t.take_secret_draft(|s| &mut s.recovery.import_draft, true, cx);
                 if phrase.split_whitespace().count() != m.words {
@@ -2085,15 +2077,15 @@ impl WorkspaceWindow {
                     chain_id,
                     import_gen,
                 };
-                t.run_seed_job(m.open_prompt, true, job, cx);
+                t.run_seed_job(m.open_prompt, job, cx);
             },
             cx,
         );
         if active {
             return Row::sub(m.title, "Wallet open", UiSurface::quiet("Testnet", cx), cx);
         }
-        let detail = unavail.unwrap_or(if zc && !tor {
-            "Connect to Tor to open or restore a wallet."
+        let detail = unavail.unwrap_or(if !zc && !tor {
+            "Connect to Tor to open an EVM wallet."
         } else {
             m.detail
         });
