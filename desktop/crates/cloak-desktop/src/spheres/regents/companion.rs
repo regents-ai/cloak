@@ -712,6 +712,8 @@ impl RegentsWorkbenchView {
                         || t.companion.data.paired_device.is_some())
                 {
                     t.ensure_companion_callback_pump(cx);
+                } else {
+                    t.companion.callback_task = None;
                 }
                 t.ok_note(ok_msg, cx);
             },
@@ -883,23 +885,36 @@ impl RegentsWorkbenchView {
     }
 
     pub(super) fn ensure_companion_callback_pump(&mut self, cx: &mut Context<Self>) {
-        if self.companion.callback_task.is_some() || !self.companion.bridge.has_peer() {
+        if !self.companion.bridge.has_peer() {
+            self.companion.callback_task = None;
             return;
         }
-        let (bridge, svc, op_gen) = (
-            Arc::clone(&self.companion.bridge),
-            self.service.clone(),
-            self.companion.gen_id,
-        );
-        let ep = bridge.current_epoch();
-        self.companion.callback_task = Some(cx.spawn(async move |weak, cx| {
+        // Refresh and Guardian operations advance gen_id. Only a bridge restart replaces this receiver.
+        let ep = self.companion.bridge.current_epoch();
+        if self
+            .companion
+            .callback_task
+            .as_ref()
+            .is_some_and(|(e, _)| *e == ep)
+        {
+            return;
+        }
+        let (bridge, svc) = (Arc::clone(&self.companion.bridge), self.service.clone());
+        let task = cx.spawn(async move |weak, cx| {
             loop {
                 smol::Timer::after(Duration::from_millis(1500)).await;
                 let keep = weak
                     .update(cx, |t, _| {
-                        t.companion.gen_id == op_gen
+                        let ok = t.st.is_visible
+                            && t.companion.bridge.current_epoch() == ep
                             && t.companion.bridge.has_peer()
-                            && t.session_allows_request(true)
+                            && (!t.companion.data.devices.is_empty()
+                                || t.companion.data.paired_device.is_some())
+                            && t.session_allows_request(true);
+                        if !ok {
+                            t.companion.callback_task.take_if(|(epoch, _)| *epoch == ep);
+                        }
+                        ok
                     })
                     .unwrap_or(false);
                 if !keep {
@@ -915,12 +930,8 @@ impl RegentsWorkbenchView {
                     let _ = weak.update(cx, |_, cx| cx.notify());
                 }
             }
-            let _ = weak.update(cx, |t, _| {
-                if t.companion.gen_id == op_gen {
-                    t.companion.callback_task = None;
-                }
-            });
-        }));
+        });
+        self.companion.callback_task = Some((ep, task));
     }
 
     pub(crate) fn cancel_companion_invite(&mut self, cx: &mut Context<Self>) {

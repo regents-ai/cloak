@@ -191,9 +191,23 @@ pub(crate) fn marked_btn(
     if active { b.primary() } else { b.ghost() }
 }
 
-pub(crate) fn chat_activity_label(state: &AgentRunState, applying: &str) -> Option<String> {
-    match state {
-        AgentRunState::Running { activity, .. } => Some(activity.clone()),
+pub(crate) fn chat_activity_label(
+    thread: &ConversationThread,
+    service: &DesktopService,
+    applying: &str,
+) -> Option<String> {
+    match &thread.run_state {
+        AgentRunState::Running { activity, .. } => {
+            let pacing = service.skycloak_thread_pacing(&thread.id, thread.active_run_generation);
+            Some(
+                pacing
+                    .as_ref()
+                    .map_or(activity.as_str(), |g| {
+                        crate::spheres::task_pacing_label(g, activity)
+                    })
+                    .to_owned(),
+            )
+        }
         AgentRunState::Preparing => Some("Preparing model and permissions".into()),
         AgentRunState::Applying => Some(applying.into()),
         AgentRunState::Stopping => Some("Stopping cleanly...".into()),

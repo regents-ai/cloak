@@ -4,6 +4,11 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Keep Skycloak redirects with their task and show when a pause takes effect in Chat and pop-outs.
+- Retain the transaction hash when verifying a Boundless receipt after restart.
+- Keep phone handoffs active through Refresh and Guardian actions. Refresh Tacit bookmarks with the local journal.
+- Count approved AI Profile entries separately from pending suggestions. Clear the selected local route if MLX stops unexpectedly.
+
 ## v0.12.0-beta.1 (Beta candidate) — 2026-12-23
 
 In development for Mac, Windows and Linux. This date marks the candidate snapshot. Public downloads are unchanged.

@@ -1711,6 +1711,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn render_local_overview_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use cloak_preferences::PreferenceStatus::{Approved, Pending};
         const JUMPS: &[(&str, LocalPage)] = &[
             ("Open Models", LocalPage::Models),
             ("Open Benchmarks", LocalPage::Benchmarks),
@@ -1723,7 +1724,7 @@ impl WorkspaceWindow {
         self.sync_private_inbox_from_disk(false, cx);
         self.sync_snapshots_from_disk(false, cx);
         let host = self.host_readonly.read(cx).host.clone();
-        let prefs = self.prefs.read(cx).doc.clone();
+        let prefs = self.service.preferences_snapshot();
         let grants = self
             .service
             .workspace_agent_snapshot()
@@ -1742,6 +1743,7 @@ impl WorkspaceWindow {
             policy,
             cx,
         );
+        let mode = self.break_ui_mode(cx);
         let (cat_len, [inst_m, inst_p, inbox_n, snap_n, pref_n, guide_n]) = {
             let ui = ui_ent.read(cx);
             let catalog = build_local_model_catalog(
@@ -1749,7 +1751,7 @@ impl WorkspaceWindow {
                 &ui.observed_model_statuses,
                 &detect_host_hardware(),
             );
-            let counts = match self.break_ui_mode(cx) {
+            let counts = match mode {
                 BreakUiMode::Empty => [0; 6],
                 BreakUiMode::One => [1; 6],
                 BreakUiMode::Huge => [42, 12, 1_284, 1_024, 1_024, 64],
@@ -1766,27 +1768,33 @@ impl WorkspaceWindow {
                         .filter(|i| i.status == "Inbox")
                         .count(),
                     ui.snapshots.len(),
-                    prefs.items.len(),
-                    prefs
-                        .guides
-                        .iter()
-                        .filter(|g| g.status != cloak_preferences::PreferenceStatus::Dismissed)
-                        .count(),
+                    prefs.items.iter().filter(|i| i.status == Approved).count(),
+                    prefs.guides.iter().filter(|g| g.status == Approved).count(),
                 ],
             };
             (catalog.len(), counts)
         };
+        let mut ai_sub = plural(guide_n, "optional guide", "optional guides");
+        if mode == BreakUiMode::Normal {
+            let pending_n = prefs.items.iter().filter(|i| i.status == Pending).count()
+                + prefs.guides.iter().filter(|g| g.status == Pending).count();
+            if pending_n > 0 {
+                ai_sub = format!("{ai_sub} · {pending_n} pending");
+            }
+            if (pref_n > 0 || guide_n > 0)
+                && !prefs.chat_personalization_enabled
+                && !prefs.agent_personalization_enabled
+            {
+                ai_sub.push_str(" · Off");
+            }
+        }
         let metrics = [
             (
                 "Local Models",
                 inst_m.to_string(),
                 format!("{cat_len} cataloged"),
             ),
-            (
-                "AI Profile",
-                pref_n.to_string(),
-                plural(guide_n, "optional guide", "optional guides"),
-            ),
+            ("AI Profile", pref_n.to_string(), ai_sub),
             (
                 "Project Grants",
                 grants.to_string(),

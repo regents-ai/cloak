@@ -1500,11 +1500,7 @@ before requesting this action again."
             self.service
                 .skycloak_pause_thread(tid, Some(rg), "Paused from Chat")
         };
-        self.message = Some(match res {
-            Ok(_) if paused => "Resumed supervised task.".into(),
-            Ok(_) => "Pausing before the next model step (Skycloak Guide).".into(),
-            Err(e) => e.to_string(),
-        });
+        self.message = res.err().map(|e| e.to_string());
         self.refresh(w, cx);
     }
 }
@@ -1876,13 +1872,7 @@ impl Render for SavedWork {
             .gap_1()
             .items_center();
         if can_stop {
-            if let Some(g) = self
-                .service
-                .skycloak_snapshot()
-                .active_pacing_gates
-                .into_iter()
-                .find(|g| g.thread_id == tid && g.run_gen == rg)
-            {
+            if let Some(g) = self.service.skycloak_thread_pacing(&tid, rg) {
                 let paused = matches!(g.state, cloak_core::skycloak::PacingState::Paused { .. });
                 let (tp, sp) = (tid.clone(), sc.clone());
                 acts = acts.child(

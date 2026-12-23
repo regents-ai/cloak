@@ -60,7 +60,7 @@ pub(crate) struct CompanionUiState {
     pub task: Option<Task<()>>,
     pub task_requires_online: bool,
     pub poll_task: Option<Task<()>>,
-    pub callback_task: Option<Task<()>>,
+    pub callback_task: Option<(u64, Task<()>)>,
 }
 
 impl CompanionUiState {

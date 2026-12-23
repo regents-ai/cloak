@@ -173,6 +173,7 @@ impl WorkspaceWindow {
                     && (!net || (funds_session_open(s) && s.tor_available))
             })
         };
+        let refresh_rails = matches!(job, Job::Import | Job::Reconcile | Job::Remove(_));
         let picker = matches!(job, Job::Import).then(|| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: true,
@@ -240,6 +241,7 @@ impl WorkspaceWindow {
         cx.spawn(async move |weak, cx| {
             let result = cx.background_executor().spawn(work).await;
             let _ = weak.update(cx, |this, cx| {
+                let mut updated = false;
                 this.pf_update(cx, |s| {
                     let t = &mut s.tacit;
                     if slot(t).take_if(|(q, _)| *q == seq).is_none()
@@ -250,15 +252,35 @@ impl WorkspaceWindow {
                     }
                     match result {
                         Ok(Some(Reply::Coverage(r))) => t.pq_report = Some(r),
-                        Ok(Some(Reply::Journal(view, n))) => t.apply_journal_view(view, n),
+                        Ok(Some(Reply::Journal(view, n))) => {
+                            t.apply_journal_view(view, n);
+                            updated = true;
+                        }
                         Ok(None) => return,
                         Err(e) => return s.set_error(e),
                     }
                     s.error_banner = None;
-                })
+                });
+                if updated && refresh_rails && !this.is_any_break_ui_active(cx) {
+                    this.refresh_private_rails_runtime_status(cx);
+                }
             });
         })
         .detach();
+    }
+
+    pub(super) fn tacit_refresh_journal(&self, cx: &mut Context<Self>) {
+        if self.is_any_break_ui_active(cx) || self.session.read(cx).private_locked() {
+            return;
+        }
+        let load = with_window_state(cx, &self.window_id, |s| {
+            s.active_rail == PrivateFundsRailId::Tacit
+                && s.tacit.live_req.is_none()
+                && s.tacit.vault_req.is_none()
+        });
+        if load {
+            self.run_tacit(Job::Load, cx);
+        }
     }
 
     pub(super) fn panel_tacit_view(

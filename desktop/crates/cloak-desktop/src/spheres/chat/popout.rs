@@ -839,7 +839,7 @@ impl PopOutChatWindow {
                     .padded(cx),
             );
         }
-        if let Some(act) = chat_activity_label(&t.run_state, "Applying reviewed changes...") {
+        if let Some(act) = chat_activity_label(t, &self.service, "Applying reviewed changes...") {
             out.push(
                 div()
                     .px_3()

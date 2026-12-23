@@ -304,7 +304,9 @@ mod imp {
             let cancel_bg = Arc::clone(&cancel);
             cx.spawn(async move |weak, cx| {
                 let fail = |msg: String, cx: &mut AsyncApp| {
+                    let mut dead_url = None;
                     if !run.try_update(cx, |e| {
+                        dead_url = e.mlx.phase.running_endpoint().map(|(_, u)| u);
                         e.mlx.handle = None;
                         e.mlx.phase = ManagedMlxPhase::Failed(msg.clone());
                         e.mlx.error = Some(msg);
@@ -314,6 +316,11 @@ mod imp {
                     }
                     let _ = weak.update(cx, |this, cx| {
                         this.service.set_managed_mlx_endpoint(None);
+                        this.clear_approved_route_if_matching(
+                            dead_url,
+                            "Cleared stopped runtime route.",
+                            cx,
+                        );
                         cx.notify();
                     });
                 };
@@ -535,9 +542,8 @@ mod imp {
                             let m = &mut s.engines.mlx;
                             if !m.is_busy() {
                                 m.stop();
+                                m.options = MlxOptions::default();
                             }
-                            m.options = MlxOptions::default();
-                            m.error = None;
                         });
                     }
                 });
@@ -788,6 +794,16 @@ mod imp {
                 .as_deref()
                 .and_then(|p| p.file_name())
                 .map(|p| p.to_string_lossy().into_owned());
+            let model_bar = UiSurface::bar()
+                .when_some(model_inp.as_ref(), |el, inp| {
+                    el.child(UiSurface::flex_input(
+                        "mlx-model-path-input",
+                        120.,
+                        inp,
+                        sel_dis,
+                    ))
+                })
+                .child(div().flex_shrink_0().child(controls));
             FormPageBuilder::new("studio-mlx-managed-root")
                 .bare_section("studio-mlx-managed-group", cx)
                 .view_action(
@@ -828,11 +844,7 @@ mod imp {
                     mlx_err,
                     cx,
                 ))
-                .row(UiSurface::input_bar(
-                    "mlx-model-path-input",
-                    model_inp.as_ref(),
-                    controls,
-                ))
+                .row(model_bar)
                 .rows(
                     Self::model_quick_picks("mlx-quick-pick", 30, picks, &model_inp, sel_dis, cx)
                         .map(IntoElement::into_any_element),

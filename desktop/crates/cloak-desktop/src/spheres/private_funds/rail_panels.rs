@@ -2915,6 +2915,7 @@ impl WorkspaceWindow {
             t.refresh_private_rails_runtime_status(cx);
             #[cfg(feature = "pack-private-crypto")]
             match rail {
+                Rail::Tacit => t.tacit_refresh_journal(cx),
                 Rail::Zama => t.zama_refresh_snapshot(cx),
                 Rail::Aztec => t.aztec_refresh_snapshot(cx),
                 Rail::Monerium => t.monerium_refresh_snapshot(cx),

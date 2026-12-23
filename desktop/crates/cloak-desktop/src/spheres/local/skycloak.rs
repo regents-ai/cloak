@@ -18,17 +18,6 @@ use gpui_kit::component::{Sizable as _, input::Input, v_flex};
 use gpui_kit::*;
 
 #[cfg(feature = "pack-p2p-serving")]
-fn pacing_state_label(state: &PacingState, waiting: bool) -> String {
-    match state {
-        PacingState::Running => "Running".into(),
-        PacingState::Paused { reason } if waiting => format!("Paused before next step ({reason})"),
-        PacingState::Paused { reason } => format!("Pause queued ({reason})"),
-        PacingState::StepOnce => "Single step queued".into(),
-        PacingState::Stopped { reason } => format!("Stopped ({reason})"),
-    }
-}
-
-#[cfg(feature = "pack-p2p-serving")]
 const fn wal_status_label(status: LiteStepStatus) -> &'static str {
     match status {
         LiteStepStatus::Pending => "Pending",
@@ -55,7 +44,7 @@ impl WorkspaceWindow {
             }
             st.skycloak_gen = st.skycloak_gen.saturating_add(1);
             st.skycloak_busy = true;
-            st.skycloak_notice = Some("Running deterministic Lite controller check…".into());
+            st.skycloak_notice = Some("Running simulation…".into());
             cx.notify();
             Some(st.skycloak_gen)
         });
@@ -111,11 +100,7 @@ impl WorkspaceWindow {
         let locked = self.session.read(cx).locked;
         let snap = self.service.skycloak_snapshot();
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let (busy, notice, redirect_input) = (
-            ui.skycloak_busy,
-            ui.skycloak_notice.clone(),
-            ui.skycloak_redirect_input.clone(),
-        );
+        let (busy, notice) = (ui.skycloak_busy, ui.skycloak_notice.clone());
         let header_actions = ActionBar::new("local-skycloak-header-actions")
             .danger(Btn::view(
                 "local-skycloak-emergency-stop",
@@ -185,12 +170,12 @@ impl WorkspaceWindow {
         if !snap.admission_open {
             posture_bar = posture_bar.primary(Btn::view(
                 "local-skycloak-reopen",
-                "Reopen Admission",
+                "Resume Guide",
                 Btn::Primary,
                 locked,
                 |this, cx| {
                     let msg = match this.service.skycloak_reopen_admission() {
-                        Ok(_) => "Skycloak admission reopened in Guide mode.".into(),
+                        Ok(_) => "Guide resumed.".into(),
                         Err(e) => e.to_string(),
                     };
                     this.set_skycloak_notice(msg, cx);
@@ -200,21 +185,17 @@ impl WorkspaceWindow {
         }
         let posture_card = UiSurface::card("local-skycloak-posture-card", cx)
             .child(UiSurface::section_header(
-                "Controller Posture & MIT Driver Substrate",
-                Some(
-                    "Guide mode supervises tasks and highlights targets with zero clicks. \
-                     Act mode requires an owner Target Lease and blocks protected Cloak surfaces."
-                        .into(),
-                ),
+                "Desktop access",
+                Some("Guide mode supervises model steps. It doesn’t click or type.".into()),
                 cx,
             ))
             .child(
                 PostureBanner::new(
                     mode_tone,
                     format!(
-                        "{} Mode · Input Admission {}",
+                        "{} · {}",
                         snap.mode.label(),
-                        Format::pick(snap.admission_open, "Open", "Closed")
+                        Format::pick(snap.admission_open, "Active", "Stopped")
                     ),
                 )
                 .body(snap.driver_probe.status_summary.clone())
@@ -254,11 +235,11 @@ impl WorkspaceWindow {
                 cx,
             ))
             .child(posture_bar.render(cx));
-        let guide_card = self.render_skycloak_guide_card(&snap, locked, &redirect_input, cx);
+        let guide_card = self.render_skycloak_guide_card(&snap, locked, window, cx);
         let lite_card = self.render_skycloak_lite_card(&snap, locked, busy, narrow_320, cx);
         let mut page = FormPageBuilder::new("local-skycloak-wrap").standalone(
             PageHeader::new("Skycloak")
-                .subtitle("Supervise tasks and manage desktop access.")
+                .subtitle("Pause, redirect or stop a Chat agent.")
                 .right(header_actions)
                 .render(cx),
             cx,
@@ -269,10 +250,10 @@ impl WorkspaceWindow {
         if snap.startup_reconciled_lite_steps > 0 {
             page = page.banner(
                 NoticeTone::SecurityOrange,
-                "Startup WAL Recovery",
+                "Interrupted simulation",
                 Some(
                     format!(
-                        "{} interrupted Lite step(s) were marked uncertain instead of replaying.",
+                        "{} steps need review. None were repeated.",
                         snap.startup_reconciled_lite_steps
                     )
                     .into(),
@@ -280,8 +261,8 @@ impl WorkspaceWindow {
                 cx,
             );
         }
-        page.standalone(posture_card, cx)
-            .standalone(guide_card, cx)
+        page.standalone(guide_card, cx)
+            .standalone(posture_card, cx)
             .standalone(lite_card, cx)
             .finish_scroll(cx)
     }
@@ -290,7 +271,7 @@ impl WorkspaceWindow {
         &self,
         snap: &cloak_desktop_service::SkycloakSnapshot,
         locked: bool,
-        redirect_input: &Option<Entity<gpui_kit::component::input::InputState>>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let mut card =
@@ -299,6 +280,9 @@ impl WorkspaceWindow {
                 Some("Pause, step or redirect before the next model call.".into()),
                 cx,
             ));
+        if locked {
+            return card.child(UiSurface::quiet("Unlock Cloak to see tasks.", cx));
+        }
         if snap.active_pacing_gates.is_empty() {
             card = card.child(UiSurface::quiet("No tasks running.", cx));
             if let Some(a) = &snap.last_completion_assessment {
@@ -314,25 +298,32 @@ impl WorkspaceWindow {
                 );
             }
         } else {
-            if let Some(inp) = redirect_input.as_ref() {
-                card = card.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .child(Input::new(inp).small().w_full()),
-                );
-            }
             for (idx, gate) in snap.active_pacing_gates.iter().enumerate() {
                 let (tid, rgen) = (gate.thread_id.clone(), gate.run_gen);
                 let is_paused = matches!(gate.state, PacingState::Paused { .. });
                 let (t_p, t_s, t_r, t_x) = (tid.clone(), tid.clone(), tid.clone(), tid.clone());
-                let redir_slot = redirect_input.clone();
+                let generation = self.session.read(cx).service_generation;
+                let input = window.use_keyed_state(
+                    format!("sky-redirect-{generation}-{tid}-{rgen}"),
+                    cx,
+                    |w, cx| {
+                        cloak_ui_kit::InputCap::capped_input(w, cx, "Redirect this task…", 1_024)
+                    },
+                );
+                let redir_slot = input.clone();
+                let title = self
+                    .service
+                    .workspace_thread_by_id(&tid)
+                    .map(|t| t.title.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("Task {}", idx + 1));
+                let stopped = matches!(gate.state, PacingState::Stopped { .. });
                 let controls = UiSurface::row_wrap()
                     .child(Btn::view(
                         format!("skycloak-pace-toggle-{idx}"),
                         Format::pick(is_paused, "Resume", "Pause"),
                         Btn::Primary,
-                        locked,
+                        stopped,
                         move |this, cx| {
                             let res = if is_paused {
                                 this.service.skycloak_resume_thread(&t_p, Some(rgen))
@@ -343,12 +334,9 @@ impl WorkspaceWindow {
                                     "Owner paused in Skycloak",
                                 )
                             };
-                            let msg = match res {
-                                Ok(_) if is_paused => "Resumed supervised task.".into(),
-                                Ok(_) => "Task will pause before the next model prediction.".into(),
-                                Err(e) => e.to_string(),
-                            };
-                            this.set_skycloak_notice(msg, cx);
+                            this.update_local_ui(cx, |st| {
+                                st.skycloak_notice = res.err().map(|e| e.to_string())
+                            });
                         },
                         cx,
                     ))
@@ -356,37 +344,31 @@ impl WorkspaceWindow {
                         format!("skycloak-pace-step-{idx}"),
                         "Step Once",
                         Btn::Ghost,
-                        locked,
+                        stopped,
                         move |this, cx| {
-                            let msg = match this.service.skycloak_step_thread(&t_s, Some(rgen)) {
-                                Ok(_) => {
-                                    "Admitted one prediction step; will re-pause afterward.".into()
-                                }
-                                Err(e) => e.to_string(),
-                            };
-                            this.set_skycloak_notice(msg, cx);
+                            let res = this.service.skycloak_step_thread(&t_s, Some(rgen));
+                            this.update_local_ui(cx, |st| {
+                                st.skycloak_notice = res.err().map(|e| e.to_string())
+                            });
                         },
                         cx,
                     ))
-                    .child(Btn::view(
+                    .child(Btn::v_win(
                         format!("skycloak-pace-redirect-{idx}"),
                         "Redirect",
                         Btn::Ghost,
-                        locked,
-                        move |this, cx| {
-                            let note = crate::spheres::local::content_tools::read_input_trimmed(
-                                &redir_slot,
-                                cx,
-                            );
-                            let msg =
-                                match this
-                                    .service
-                                    .skycloak_redirect_thread(&t_r, Some(rgen), &note)
-                                {
-                                    Ok(_) => "Queued owner redirect before next model call.".into(),
-                                    Err(e) => e.to_string(),
-                                };
-                            this.set_skycloak_notice(msg, cx);
+                        stopped,
+                        move |this, window, cx| {
+                            let note = redir_slot.read(cx).value().trim().to_owned();
+                            let res =
+                                this.service
+                                    .skycloak_redirect_thread(&t_r, Some(rgen), &note);
+                            if res.is_ok() {
+                                redir_slot.update(cx, |s, cx| s.set_value("", window, cx));
+                            }
+                            this.update_local_ui(cx, |st| {
+                                st.skycloak_notice = res.err().map(|e| e.to_string())
+                            });
                         },
                         cx,
                     ))
@@ -394,27 +376,26 @@ impl WorkspaceWindow {
                         format!("skycloak-pace-stop-{idx}"),
                         "Stop",
                         Btn::Danger,
-                        locked,
+                        stopped,
                         move |this, cx| {
-                            let message =
-                                match this.service.workspace_stop_thread_run(&t_x, Some(rgen)) {
-                                    Ok(_) => "Stop requested.".into(),
-                                    Err(error) => error,
-                                };
-                            this.set_skycloak_notice(message, cx);
+                            let res = this.service.workspace_stop_thread_run(&t_x, Some(rgen));
+                            this.update_local_ui(cx, |st| st.skycloak_notice = res.err());
                         },
                         cx,
                     ));
-                card = card.child(Row::sub(
-                    format!("Task {tid} (gen {rgen})"),
-                    format!(
-                        "{} · {} prediction(s) admitted",
-                        pacing_state_label(&gate.state, gate.waiting_before_prediction),
-                        gate.predictions_admitted
-                    ),
-                    controls,
-                    cx,
-                ));
+                card = card
+                    .child(Input::new(&input).small().w_full())
+                    .child(Row::sub(
+                        title,
+                        format!(
+                            "{} · {} {}",
+                            crate::spheres::task_pacing_label(gate, "Running"),
+                            gate.predictions_admitted,
+                            Format::pick(gate.predictions_admitted == 1, "step", "steps")
+                        ),
+                        controls,
+                        cx,
+                    ));
             }
         }
         let resolutions = [
@@ -479,19 +460,14 @@ impl WorkspaceWindow {
     ) -> Stateful<Div> {
         let mut card = UiSurface::card("local-skycloak-lite-card", cx)
             .child(UiSurface::section_header(
-                "Deterministic Lite Mode & Pre-Call WAL (lite.sqlite3)",
-                Some(
-                    "Runs zero-LLM controller checks through the owner-only SQLite write-ahead log \
-                     to verify HMAC IDs, occlusion rejection, idempotency, no-fallback semantics, \
-                     and held-input unwind."
-                        .into(),
-                ),
+                "Offline simulation",
+                Some("Checks the controller without interacting with other apps.".into()),
                 cx,
             ))
             .child(UiSurface::bar().child(Btn::view(
                 "local-skycloak-run-lite",
-                Format::pick(busy, "Running Lite Check…", "Run Deterministic Lite Check"),
-                Btn::Primary,
+                Format::pick(busy, "Running…", "Run Simulation"),
+                Btn::Ghost,
                 locked || busy,
                 |this, cx| this.run_skycloak_lite_check_async(cx),
                 cx,
@@ -506,13 +482,8 @@ impl WorkspaceWindow {
                 .child(
                     PostureBanner::new(
                         tone,
-                        format!(
-                            "Lite Run {} · {}",
-                            report.run_id,
-                            Format::pick(report.passed, "All Checks Passed", "Check Failed")
-                        ),
+                        Format::pick(report.passed, "Simulation passed", "Simulation failed"),
                     )
-                    .body(format!("WAL: {}", report.wal_path))
                     .render(cx),
                 )
                 .children(report.checks.iter().enumerate().map(
@@ -574,12 +545,7 @@ impl WorkspaceWindow {
     ) -> impl IntoElement {
         ensure_local_inputs(&self.window_id, window, cx);
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let _ = (
-            ui.skycloak_gen,
-            ui.skycloak_busy,
-            &ui.skycloak_notice,
-            &ui.skycloak_redirect_input,
-        );
+        let _ = (ui.skycloak_gen, ui.skycloak_busy, &ui.skycloak_notice);
         FormPageBuilder::new("local-skycloak-wrap")
             .standalone(
                 PageHeader::new("Skycloak")

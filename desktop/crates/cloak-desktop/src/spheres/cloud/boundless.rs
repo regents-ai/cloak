@@ -90,6 +90,12 @@ impl BoundlessUi {
             .map_or(&[], |c| c.models.as_slice())
     }
 
+    fn clear_manual_tx(&mut self) {
+        self.manual_tx_receipt = None;
+        self.manual_tx_input = None;
+        self.manual_tx_note = None;
+    }
+
     fn reset_network(&mut self) {
         self.scope = None;
         self.generation = self.generation.wrapping_add(1);
@@ -97,9 +103,7 @@ impl BoundlessUi {
         self.reconciling = false;
         self.reconcile_note = None;
         self.manual_tx_busy = false;
-        self.manual_tx_note = None;
-        self.manual_tx_input = None;
-        self.manual_tx_receipt = None;
+        self.clear_manual_tx();
     }
 
     pub(crate) fn clear_sensitive(&mut self) {
@@ -910,7 +914,10 @@ impl WorkspaceWindow {
         tx_hash: String,
         cx: &mut Context<Self>,
     ) {
-        if !self.prepare_boundless_network(cx) || self.boundless_ui.manual_tx_busy {
+        if !self.prepare_boundless_network(cx)
+            || self.boundless_ui.manual_tx_receipt != Some(receipt_id)
+            || self.boundless_ui.manual_tx_busy
+        {
             return;
         }
         let cleaned = tx_hash.trim().to_owned();
@@ -929,9 +936,7 @@ impl WorkspaceWindow {
                 w.boundless_ui.manual_tx_busy = false;
                 match res {
                     Ok(()) => {
-                        w.boundless_ui.manual_tx_receipt = None;
-                        w.boundless_ui.manual_tx_input = None;
-                        w.boundless_ui.manual_tx_note = None;
+                        w.boundless_ui.clear_manual_tx();
                         w.boundless_ui.reconcile_note =
                             Some("Verified Base transaction and updated receipt.".into());
                     }
@@ -948,13 +953,12 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.boundless_ui.manual_tx_busy {
+        if self.boundless_ui.manual_tx_busy || !self.prepare_boundless_network(cx) {
             return;
         }
         if self.boundless_ui.manual_tx_receipt != Some(receipt_id) {
+            self.boundless_ui.clear_manual_tx();
             self.boundless_ui.manual_tx_receipt = Some(receipt_id);
-            self.boundless_ui.manual_tx_input = None;
-            self.boundless_ui.manual_tx_note = None;
         }
         let inp = self
             .boundless_ui
@@ -971,9 +975,7 @@ impl WorkspaceWindow {
         if self.boundless_ui.manual_tx_busy {
             return;
         }
-        self.boundless_ui.manual_tx_receipt = None;
-        self.boundless_ui.manual_tx_input = None;
-        self.boundless_ui.manual_tx_note = None;
+        self.boundless_ui.clear_manual_tx();
         cx.notify();
     }
 

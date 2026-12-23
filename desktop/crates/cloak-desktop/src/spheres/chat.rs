@@ -743,7 +743,7 @@ impl RenderOnce for ChatSphereSurface {
             .bg(cx.theme().background)
             .child(sr_live(
                 "chat-run-live-region",
-                build_live_announcement(active_t),
+                build_live_announcement(active_t, &self.service),
             ))
             .child(header)
             .when_some(toast, |el, msg| {
@@ -817,14 +817,14 @@ pub(super) fn chat_route_brand_mark(route_id: &str, size_px: f32, cx: &App) -> A
     }
 }
 
-fn build_live_announcement(t: Option<&ConversationThread>) -> String {
+fn build_live_announcement(t: Option<&ConversationThread>, service: &DesktopService) -> String {
     let Some(t) = t else {
         return "No active conversation.".into();
     };
     match &t.run_state {
         AgentRunState::Ready => String::new(),
         AgentRunState::Preparing => "Preparing request.".into(),
-        AgentRunState::Running { activity, .. } => format!("Working: {activity}"),
+        AgentRunState::Running { .. } => chat_activity_label(t, service, "").unwrap_or_default(),
         AgentRunState::AwaitingApproval { reason } => format!("Approval required: {reason}"),
         AgentRunState::ReviewReady => "Staged changes ready for review. Nothing saved yet.".into(),
         AgentRunState::Applying => "Applying reviewed changes.".into(),
@@ -1555,7 +1555,7 @@ fn collect_guidance_items(
         items.push(el);
     }
     if let Some(tr) = t.filter(|t| t.run_state.is_active()) {
-        let act = chat_activity_label(&tr.run_state, "Saving and verifying reviewed files")
+        let act = chat_activity_label(tr, &ctx.service, "Saving and verifying reviewed files")
             .unwrap_or_else(|| "Working".into());
         items.push(
             render_running_activity_bar("chat-running-activity-bar", act, cx).into_any_element(),
