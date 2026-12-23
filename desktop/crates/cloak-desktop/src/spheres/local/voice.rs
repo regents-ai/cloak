@@ -416,16 +416,12 @@ impl WorkspaceWindow {
     }
 
     fn toggle_sample_playback(&mut self, sample_on: bool, cx: &mut Context<Self>) {
-        let msg = if sample_on {
-            let _ = self.service.voice_stop_playback();
-            "Stopped offline Supertonic playback.".into()
-        } else {
-            match self.service.voice_speak_text(SAMPLE_TURN_ID, SAMPLE_TEXT) {
-                Ok(_) => "Synthesizing offline Supertonic 3 sample...".into(),
-                Err(e) => e,
-            }
-        };
-        self.set_local_status_notice(msg, cx);
+        if sample_on {
+            self.service.voice_stop_playback();
+        } else if let Err(reason) = self.service.voice_speak_text(SAMPLE_TURN_ID, SAMPLE_TEXT) {
+            return self.set_local_status_notice(reason, cx);
+        }
+        self.update_local_ui(cx, |ui| ui.status_notice = None);
     }
 
     fn verify_voice_pack(&mut self, cx: &mut Context<Self>) {
@@ -857,21 +853,19 @@ impl WorkspaceWindow {
         }
         match &snap.playback_state {
             PlaybackState::Idle => {}
-            PlaybackState::Synthesizing { turn_id } => {
-                let m = format!("Synthesizing offline audio ({turn_id})...");
+            PlaybackState::Synthesizing { .. } => {
                 sec = sec.child(PostureBanner::note(
                     NoticeTone::InfoBlue,
-                    "Speech Output Status",
-                    m,
+                    "Preparing audio…",
+                    "On this device",
                     cx,
                 ));
             }
-            PlaybackState::Playing { turn_id } => {
-                let m = format!("Playing offline Supertonic 3 audio ({turn_id}).");
+            PlaybackState::Playing { .. } => {
                 sec = sec.child(PostureBanner::note(
                     NoticeTone::LiveGreen,
-                    "Speech Output Status",
-                    m,
+                    "Playing",
+                    "On this device",
                     cx,
                 ));
             }
