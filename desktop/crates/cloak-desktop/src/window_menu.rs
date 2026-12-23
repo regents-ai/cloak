@@ -41,7 +41,7 @@ fn on_workspace(
         let _ = cx.update_window(handle, |_, w, cx| {
             let _ = owner.update(cx, |ws, cx| {
                 if ws.can_use_workspace_menu(w, cx) {
-                    if Some(handle) != source {
+                    if !matches!(reopen, TrayAction::OpenSettings) && Some(handle) != source {
                         cx.activate(true);
                         w.activate_window();
                     }
@@ -97,6 +97,10 @@ pub fn install_window_actions(service: DesktopService, cx: &mut App) {
     cx.on_action(|_: &ShowSettings, cx| {
         on_workspace(cx, TrayAction::OpenSettings, |ws, w, cx| {
             ws.select_sphere(CloakSphere::Settings, w, cx);
+            if ws.active_sphere() == CloakSphere::Settings {
+                cx.activate(true);
+                w.activate_window();
+            }
         })
     });
     cx.on_action(|_: &NewLocalChat, cx| {

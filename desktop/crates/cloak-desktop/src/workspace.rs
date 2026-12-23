@@ -2675,14 +2675,18 @@ impl WorkspaceWindow {
         true
     }
 
-    pub(crate) fn can_use_workspace_menu(&self, window: &mut Window, cx: &mut App) -> bool {
+    fn can_use_workspace_shortcut(&self, window: &mut Window, cx: &mut App) -> bool {
         !self.session.read(cx).locked
             && self.active_context_prompt.is_none()
             && !self.onboarding.modal_open
             && !window.has_active_dialog(cx)
+            && !self.is_settings_recording_shortcut(cx)
+    }
+
+    pub(crate) fn can_use_workspace_menu(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.can_use_workspace_shortcut(window, cx)
             && !self.is_quick_bar_open(cx)
             && !self.is_command_wheel_open(cx)
-            && !self.is_settings_recording_shortcut(cx)
     }
 
     pub(crate) fn toggle_chat_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -2723,7 +2727,7 @@ impl WorkspaceWindow {
         {
             return;
         }
-        if Self::is_explicit_shell_overlay_chord(&ev.keystroke) {
+        if !window.has_active_dialog(cx) && Self::is_explicit_shell_overlay_chord(&ev.keystroke) {
             if !self.is_command_wheel_open(cx) {
                 self.sync_command_wheel_visibility(cx);
             }
@@ -2856,10 +2860,10 @@ fn init_native_hotkeys(
                     return;
                 };
                 let _ = cx.update_window(handle, |_, window, cx| {
-                    cx.activate(true);
-                    window.activate_window();
                     let _ = ent.update(cx, |this, cx| {
-                        if !this.session.read(cx).locked && !this.onboarding.modal_open {
+                        if this.can_use_workspace_shortcut(window, cx) {
+                            cx.activate(true);
+                            window.activate_window();
                             if action == "command_wheel" {
                                 this.sync_command_wheel_visibility(cx);
                             }
@@ -2976,7 +2980,11 @@ fn bind_workspace_close_sub(
             crate::updater::cancel_active_update(None, cx);
             let _ = svc.handle_lifecycle_event(LifecycleEvent::WindowClosed);
             svc.teardown_custody_sidecars("Last workspace window closed");
-            crate::spheres::settings::SettingsGlobal::on_hard_lock(cx);
+            if svc.snapshot().is_ok_and(|s| !s.locked) {
+                crate::spheres::settings::SettingsGlobal::clear_transient_state(cx);
+            } else {
+                crate::spheres::settings::SettingsGlobal::on_hard_lock(cx);
+            }
         }
         crate::spheres::settings::evict_kv_toggle_state(&key, cx);
         let weak = weak.clone();
@@ -2987,7 +2995,7 @@ fn bind_workspace_close_sub(
                 this.private_unlock.clear_timer();
                 this.cancel_pending_presence_task(None);
                 this.teardown_private_funds_on_leave(cx);
-                this.purge_shell_overlays_on_lock_event(cx);
+                this.purge_shell_overlays_on_window_close(cx);
             });
         });
     })

@@ -1610,7 +1610,7 @@ impl SettingsGlobal {
         });
     }
 
-    pub fn on_hard_lock(cx: &mut App) {
+    pub(crate) fn clear_transient_state(cx: &mut App) {
         if cx.has_global::<Self>() {
             cx.update_global::<Self, _>(|g, _| {
                 for ui in g.windows.values_mut() {
@@ -1633,6 +1633,10 @@ impl SettingsGlobal {
                 }
             });
         }
+    }
+
+    pub fn on_hard_lock(cx: &mut App) {
+        Self::clear_transient_state(cx);
         crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
     }
 }

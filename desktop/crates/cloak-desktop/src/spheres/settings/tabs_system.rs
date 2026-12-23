@@ -310,8 +310,12 @@ impl WorkspaceWindow {
                 let _ = u.tripwire_hud.resolve(g, dec, &mut u.chrome_manager);
                 u.chrome_preview_notice = Some(msg.into());
             }),
-            SysAct::ToggleWheel => { let _ = self.dispatch_shell_command(ShellCommand::ToggleCommandWheel, w, cx); }
-            SysAct::ToggleQuickBar => { let _ = self.dispatch_shell_command(ShellCommand::ToggleQuickBar, w, cx); }
+            SysAct::ToggleWheel => self.in_workspace(w, cx, |ws, w, cx| {
+                let _ = ws.dispatch_shell_command(ShellCommand::ToggleCommandWheel, w, cx);
+            }),
+            SysAct::ToggleQuickBar => self.in_workspace(w, cx, |ws, w, cx| {
+                let _ = ws.dispatch_shell_command(ShellCommand::ToggleQuickBar, w, cx);
+            }),
         }
     }
 
@@ -1599,7 +1603,10 @@ impl WorkspaceWindow {
                                 lbl,
                                 !it.enabled,
                                 move |t, w, cx| {
-                                    let _ = t.dispatch_shell_command(cmd.clone(), w, cx);
+                                    let cmd = cmd.clone();
+                                    t.in_workspace(w, cx, move |ws, w, cx| {
+                                        let _ = ws.dispatch_shell_command(cmd, w, cx);
+                                    });
                                 },
                                 p.cx,
                             )

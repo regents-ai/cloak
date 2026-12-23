@@ -446,8 +446,13 @@ impl WorkspaceWindow {
         ShellOverlayGlobal::bind_window_close(&self.window_id, window, cx);
     }
 
-    pub(crate) fn purge_shell_overlays_on_lock_event(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn purge_shell_overlays_on_window_close(&mut self, cx: &mut Context<Self>) {
         self.purge_shell_overlays(None, cx);
+    }
+
+    pub(crate) fn purge_shell_overlays_on_lock_event(&mut self, cx: &mut Context<Self>) {
+        crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
+        self.purge_shell_overlays_on_window_close(cx);
     }
 
     pub(crate) fn close_shell_overlays_for_lock(
@@ -455,11 +460,11 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
         self.purge_shell_overlays(Some(window), cx);
     }
 
     fn purge_shell_overlays(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
         if !cx.has_global::<ShellOverlayGlobal>() {
             return;
         }
