@@ -765,10 +765,25 @@ impl WorkspaceWindow {
                         cx,
                     )
                 {
-                    let msg = format!(
-                        "Copied {what} to clipboard (auto-cleared in 30s or on dismiss/lock)."
-                    );
-                    t.apps_note(NoticeTone::InfoBlue, msg, cx);
+                    if let Some(KeyTarget::Local { copy_note, .. }) = t
+                        .apps_ui_mut(cx)
+                        .one_time_lease
+                        .as_mut()
+                        .map(|lease| &mut lease.target)
+                    {
+                        *copy_note = if json {
+                            "MCP settings copied. Clipboard clears in 30s or on Done."
+                        } else {
+                            "API key copied. Clipboard clears in 30s or on Done."
+                        };
+                        cx.notify();
+                    } else {
+                        t.apps_note(
+                            NoticeTone::InfoBlue,
+                            format!("Copied {what}. Clipboard clears in 30s or on Done."),
+                            cx,
+                        );
+                    }
                 }
             })
         };
@@ -804,10 +819,9 @@ impl WorkspaceWindow {
             .danger(dismiss)
             .render(cx);
         let (head, body) = match &b.target {
-            KeyTarget::Local { .. } => (
-                format!("{} · Local only", b.label),
-                "Copy the key or MCP settings now. The key is hidden when you finish.".into(),
-            ),
+            KeyTarget::Local { copy_note, .. } => {
+                (format!("{} · Local only", b.label), (*copy_note).to_owned())
+            }
             KeyTarget::Remote {
                 expires_at, tunnel, ..
             } => (

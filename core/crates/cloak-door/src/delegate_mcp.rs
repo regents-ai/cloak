@@ -593,17 +593,13 @@ fn enforce_posture(
     if offline {
         return Err(DoorFailure::forbidden(
             "offline_session_blocked",
-            concat!(
-                "Offline Session blocks cloud delegation. Use target 'local' ",
-                "or turn off Offline Session in Cloak."
-            ),
+            "Offline Session blocks cloud delegation. Use target 'local'.",
         ));
     }
     if eff_profile == SecurityProfile::LocalOnly {
-        return Err(DoorFailure::security_profile_blocked(concat!(
-            "Cloud delegation is blocked under the Local-only security profile. ",
-            "Use target 'local' or enable Cloud in Settings -> General."
-        )));
+        return Err(DoorFailure::security_profile_blocked(
+            "This connection only allows local models. Use target 'local'.",
+        ));
     }
     if let Some(route) = provider_route
         && let Some(refusal) = eff_profile.route_refusal(route)

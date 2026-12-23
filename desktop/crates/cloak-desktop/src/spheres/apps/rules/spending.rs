@@ -161,24 +161,22 @@ pub(super) fn quick_connect_policy_banner(
     cloud: &CloudAgentRoutingSnapshot,
     cx: &App,
 ) -> Option<AnyElement> {
-    if cloud.skipped_local_only_apps.is_empty()
-        && cloud.skipped_paused_apps.is_empty()
-        && cloud.incompatible_apps.is_empty()
+    if !cloud.enabled
+        || (cloud.skipped_local_only_apps.is_empty()
+            && cloud.skipped_paused_apps.is_empty()
+            && cloud.incompatible_apps.is_empty())
     {
         return None;
     }
     let mut parts = Vec::new();
     if !cloud.skipped_local_only_apps.is_empty() {
         parts.push(format!(
-            "Local Only preserved: {}",
+            "Local only · {}",
             cloud.skipped_local_only_apps.join(", ")
         ));
     }
     if !cloud.skipped_paused_apps.is_empty() {
-        parts.push(format!(
-            "Paused preserved: {}",
-            cloud.skipped_paused_apps.join(", ")
-        ));
+        parts.push(format!("Paused · {}", cloud.skipped_paused_apps.join(", ")));
     }
     if !cloud.incompatible_apps.is_empty() {
         let items: Vec<String> = cloud
@@ -197,15 +195,12 @@ pub(super) fn quick_connect_policy_banner(
                 }
             })
             .collect();
-        parts.push(format!("Needs compatible route: {}", items.join(" · ")));
+        parts.push(format!("Incompatible · {}", items.join(" · ")));
     }
     Some(
-        PostureBanner::new(
-            NoticeTone::InfoBlue,
-            "Explicit app posture & route compatibility preserved",
-        )
-        .body(parts.join(" · "))
-        .padded(cx),
+        PostureBanner::new(NoticeTone::InfoBlue, "Excluded from cloud routing")
+            .body(parts.join(" · "))
+            .padded(cx),
     )
 }
 

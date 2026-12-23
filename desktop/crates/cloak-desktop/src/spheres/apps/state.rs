@@ -202,6 +202,7 @@ pub enum KeyTarget {
     Local {
         app: Uuid,
         port: u16,
+        copy_note: &'static str,
     },
     Remote {
         id: String,
@@ -246,7 +247,11 @@ impl OneTimeLeaseBanner {
             port, secret.token
         );
         Ok(Self {
-            target: KeyTarget::Local { app, port },
+            target: KeyTarget::Local {
+                app,
+                port,
+                copy_note: "Copy the key or MCP settings before choosing Done.",
+            },
             label,
             secret: Arc::new(Mutex::new(secret)),
         })
