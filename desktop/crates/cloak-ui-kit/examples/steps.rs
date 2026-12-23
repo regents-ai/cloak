@@ -56,6 +56,7 @@ impl Render for Preview {
         });
         let header = h_flex()
             .w_full()
+            .flex_wrap()
             .flex_shrink_0()
             .gap_3()
             .child(BrandMark::crown(30., theme.fg))

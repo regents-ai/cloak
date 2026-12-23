@@ -98,7 +98,7 @@ impl ValueCard {
             .child(
                 div()
                     .w_full()
-                    .aspect_square()
+                    .when(steps.is_none(), |art| art.aspect_square())
                     .flex_shrink_0()
                     .bg(rgb(if dark { 0x07070b } else { 0xf7f8fc }))
                     .child(panel),

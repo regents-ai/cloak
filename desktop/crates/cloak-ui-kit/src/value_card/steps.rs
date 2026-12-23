@@ -13,113 +13,140 @@ use LucideIcon as I;
 
 /// A short walkthrough that fits an empty state or the reverse of a value card.
 #[derive(Clone, Copy)]
-pub struct StepGuide([(LucideIcon, &'static str, &'static str); 4]);
+pub struct StepGuide {
+    topic: &'static str,
+    steps: [(LucideIcon, &'static str, &'static str); 4],
+}
 
 impl StepGuide {
-    pub const FILES: Self = Self([
-        (I::FolderCheck, "Approve a folder", "In Memory & Projects"),
-        (I::Database, "Index files", "Cloak scans on this device"),
-        (I::Search, "Search for text", "Try a name or date"),
-        (I::BookOpen, "Verify the source", "Check the original lines"),
-    ]);
+    pub const FILES: Self = Self {
+        topic: "Files & Search",
+        steps: [
+            (I::FolderCheck, "Approve a folder", "In Memory & Projects"),
+            (I::Database, "Index files", "Cloak scans on this device"),
+            (I::Search, "Search for text", "Try a name or date"),
+            (I::BookOpen, "Verify the source", "Check the original lines"),
+        ],
+    };
 
-    pub const RECIPES: Self = Self([
-        (I::FolderCheck, "Approve a folder", "In Memory & Projects"),
-        (
-            I::ClipboardList,
-            "Pick a recipe",
-            "Choose the terms to find",
-        ),
-        (I::Play, "Run on this device", "Scan the approved files"),
-        (I::FileCheck, "Review matches", "Check the cited passages"),
-    ]);
+    pub const RECIPES: Self = Self {
+        topic: "Recipes",
+        steps: [
+            (I::FolderCheck, "Approve a folder", "In Memory & Projects"),
+            (
+                I::ClipboardList,
+                "Pick a recipe",
+                "Choose the terms to find",
+            ),
+            (I::Play, "Run on this device", "Scan the approved files"),
+            (I::FileCheck, "Review matches", "Check the cited passages"),
+        ],
+    };
 
-    pub const LORA: Self = Self([
-        (I::Files, "Model and data", "Use a dataset from Recipes"),
-        (
-            I::FileCheck,
-            "Validate examples",
-            "Check the training format",
-        ),
-        (I::Cpu, "Check memory", "Estimate the model’s fit"),
-        (
-            I::SlidersHorizontal,
-            "Save or train",
-            "Training needs a local runner",
-        ),
-    ]);
+    pub const LORA: Self = Self {
+        topic: "LoRA fine-tuning",
+        steps: [
+            (I::Files, "Model and data", "Use a dataset from Recipes"),
+            (
+                I::FileCheck,
+                "Validate examples",
+                "Check the training format",
+            ),
+            (I::Cpu, "Check memory", "Estimate the model’s fit"),
+            (
+                I::SlidersHorizontal,
+                "Save or train",
+                "Training needs a local runner",
+            ),
+        ],
+    };
 
     pub(super) fn example(id: &str) -> Option<Self> {
         Some(match id {
             "local_library" => Self::FILES,
             "local-page-recipes" => Self::RECIPES,
-            "local_models" => Self([
-                (I::Cpu, "Check memory", "Find a model that fits"),
-                (I::Download, "Get the model", "Download or import a file"),
-                (I::Monitor, "Choose Local", "Select the model in Chat"),
-                (I::MessagesSquare, "Chat offline", "Run it on this device"),
-            ]),
-            "near" => Self([
-                (I::FileText, "Write a prompt", "Start with a draft in Cloak"),
-                (
-                    I::ShieldCheck,
-                    "Verify hardware",
-                    "Check the server’s identity",
-                ),
-                (I::Lock, "Encrypt the draft", "Only if the check passes"),
-                (I::Send, "Send to NEAR", "The prompt travels encrypted"),
-            ]),
-            "native-signer-defi" => Self([
-                (
-                    I::Receipt,
-                    "Read the request",
-                    "Identify the requesting app",
-                ),
-                (I::Coins, "Check the asset", "Compare token and amount"),
-                (
-                    I::UserRound,
-                    "Check the recipient",
-                    "Compare the full address",
-                ),
-                (
-                    I::ShieldQuestionMark,
-                    "Decide",
-                    "Decline anything unexpected",
-                ),
-            ]),
-            "imd" => Self([
-                (I::Hash, "Find a seat", "Look in the Workers tab"),
-                (I::Search, "Inspect the seat", "Check the worker details"),
-                (I::Eye, "Add to Watchlist", "Use the seat number"),
-                (I::Activity, "Follow activity", "Look for waiting jobs"),
-            ]),
-            "mobile" => Self([
-                (
-                    I::QrCode,
-                    "Prepare a QR code",
-                    "The invitation lasts 5 minutes",
-                ),
-                (I::ScanLine, "Scan the code", "Use your phone"),
-                (
-                    I::Smartphone,
-                    "Check the name",
-                    "Match the requesting device",
-                ),
-                (I::ShieldCheck, "Allow or deny", "Decide on this computer"),
-            ]),
+            "local_models" => Self {
+                topic: "Local Models",
+                steps: [
+                    (I::Cpu, "Check memory", "Find a model that fits"),
+                    (I::Download, "Get the model", "Download or import a file"),
+                    (I::Monitor, "Choose Local", "Select the model in Chat"),
+                    (I::MessagesSquare, "Chat offline", "Run it on this device"),
+                ],
+            },
+            "near" => Self {
+                topic: "NEAR AI",
+                steps: [
+                    (I::FileText, "Write a prompt", "Start with a draft in Cloak"),
+                    (
+                        I::ShieldCheck,
+                        "Verify hardware",
+                        "Check the server’s identity",
+                    ),
+                    (I::Lock, "Encrypt the draft", "Only if the check passes"),
+                    (I::Send, "Send to NEAR", "The prompt travels encrypted"),
+                ],
+            },
+            "native-signer-defi" => Self {
+                topic: "Signer & DeFi",
+                steps: [
+                    (
+                        I::Receipt,
+                        "Read the request",
+                        "Identify the requesting app",
+                    ),
+                    (I::Coins, "Check the asset", "Compare token and amount"),
+                    (
+                        I::UserRound,
+                        "Check the recipient",
+                        "Compare the full address",
+                    ),
+                    (
+                        I::ShieldQuestionMark,
+                        "Decide",
+                        "Decline anything unexpected",
+                    ),
+                ],
+            },
+            "imd" => Self {
+                topic: "IMD",
+                steps: [
+                    (I::Hash, "Find a seat", "Look in the Workers tab"),
+                    (I::Search, "Inspect the seat", "Check the worker details"),
+                    (I::Eye, "Add to Watchlist", "Use the seat number"),
+                    (I::Activity, "Follow activity", "Look for waiting jobs"),
+                ],
+            },
+            "mobile" => Self {
+                topic: "Phone Companion",
+                steps: [
+                    (
+                        I::QrCode,
+                        "Prepare a QR code",
+                        "The invitation lasts 5 minutes",
+                    ),
+                    (I::ScanLine, "Scan the code", "Use your phone"),
+                    (
+                        I::Smartphone,
+                        "Check the name",
+                        "Match the requesting device",
+                    ),
+                    (I::ShieldCheck, "Allow or deny", "Decide on this computer"),
+                ],
+            },
             _ => return None,
         })
     }
 
     pub(super) fn description(self) -> String {
-        self.0
+        self.steps
             .map(|(_, title, detail)| format!("{title}. {detail}."))
             .join(" ")
     }
 
     pub(super) fn diagram(self, tint: Rgba, vertical: bool, play: usize) -> impl IntoElement {
         Diagram {
-            steps: self,
+            guide: self,
             tint,
             vertical,
             phase: 0.,
@@ -134,10 +161,10 @@ impl StepGuide {
         )
     }
 
-    /// In a narrow window the same path runs down the page.
+    /// Stack the steps when their pane is narrow or the user enlarges the text.
     pub fn inline(self, id: &'static str, tint: u32) -> impl IntoElement {
         InlineGuide {
-            steps: self,
+            guide: self,
             id,
             tint: rgb(tint),
         }
@@ -146,32 +173,48 @@ impl StepGuide {
 
 #[derive(IntoElement)]
 struct InlineGuide {
-    steps: StepGuide,
+    guide: StepGuide,
     id: &'static str,
     tint: Rgba,
 }
 
 impl RenderOnce for InlineGuide {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let vertical = window.viewport_size().width < px(480.);
+        let stacked =
+            window.use_keyed_state((ElementId::from(self.id), "stacked"), cx, |_, _| false);
+        let vertical = *stacked.read(cx);
         let plays = window.use_keyed_state(self.id, cx, |_, _| 0usize);
-        let diagram = self.steps.diagram(self.tint, vertical, *plays.read(cx));
+        let diagram = self.guide.diagram(self.tint, vertical, *plays.read(cx));
         let reduced = cx.reduce_motion();
         let tone = ThemeTokens::of(cx);
+        let topic = self.guide.topic;
         div()
+            // The guide can share a wide window with other panes.
+            .on_children_prepainted(move |bounds, window, cx| {
+                let narrow = bounds[0].size.width < window.rem_size() * 28.;
+                if narrow != vertical {
+                    stacked.update(cx, |value, _| *value = narrow);
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            })
             .id(self.id)
             .accessibility_id(self.id)
             .relative()
             .w_full()
             .flex_shrink_0()
-            .h(px(if vertical { 280. } else { 108. }))
+            .min_w_0()
             .rounded(px(10.))
             .border_1()
             .border_color(self.tint.opacity(0.25))
             .bg(self.tint.opacity(if tone.dark { 0.065 } else { 0.045 }))
             .role(if reduced { Role::Image } else { Role::Button })
-            .aria_label(if reduced { "Steps" } else { "Replay steps" })
-            .aria_description(self.steps.description())
+            .aria_label(if reduced {
+                format!("{topic} steps")
+            } else {
+                format!("Replay {topic} steps")
+            })
+            .aria_description(self.guide.description())
+            .child(diagram)
             .when(!reduced, |el| {
                 el.tab_index(0)
                     .cursor_pointer()
@@ -191,14 +234,13 @@ impl RenderOnce for InlineGuide {
                             .child(BrandMark::icon(I::RotateCcw, 14.).text_color(tone.muted_fg)),
                     )
             })
-            .child(diagram)
             .test_support()
     }
 }
 
 #[derive(IntoElement)]
 struct Diagram {
-    steps: StepGuide,
+    guide: StepGuide,
     tint: Rgba,
     vertical: bool,
     phase: f32,
@@ -220,21 +262,26 @@ impl RenderOnce for Diagram {
         .absolute()
         .size_full();
         div()
-            .size_full()
+            .w_full()
             .flex()
             .items_center()
             .justify_center()
             .when(!vertical, |d| d.px(px(18.)))
-            .when(vertical, |d| d.py(px(14.)).bg(self.tint.opacity(0.045)))
+            .when(vertical, |d| d.py(px(10.)).bg(self.tint.opacity(0.045)))
             .child(
                 div()
                     .relative()
-                    .flex()
-                    .size_full()
-                    .max_w(px(780.))
-                    .when(vertical, |d| d.flex_col())
+                    // Equal tracks keep the links centered when labels wrap.
+                    .grid()
+                    .w_full()
+                    .max_w(rems(48.75))
+                    .when_else(
+                        vertical,
+                        |d| d.grid_cols(1).grid_rows(4),
+                        |d| d.grid_cols(4),
+                    )
                     .child(path)
-                    .children(self.steps.0.into_iter().enumerate().map(
+                    .children(self.guide.steps.into_iter().enumerate().map(
                         |(ix, (icon, title, detail))| {
                             let pulse = (1. - (phase - ix as f32 - 0.5).abs() * 1.8).max(0.);
                             let tile = div()
@@ -254,26 +301,35 @@ impl RenderOnce for Diagram {
                                         .text_color(accent.blend(ink.opacity(0.45 * pulse))),
                                 );
                             let caption = div()
-                                .text_size(px(if vertical { 14. } else { 13. }))
-                                .line_height(px(17.))
+                                .text_size(rems(if vertical { 14. / 16. } else { 13. / 16. }))
+                                .line_height(rems(17. / 16.))
                                 .font_medium()
                                 .text_color(ink)
                                 .child(title);
-                            let step = div().flex().flex_1().min_w_0().items_center();
+                            let step = div().flex().min_w_0().items_center();
                             if vertical {
-                                step.pl(px(19.)).pr(px(8.)).gap_3().child(tile).child(
-                                    v_col(3.).min_w_0().child(caption).child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .line_height(px(15.))
-                                            .text_color(ink.opacity(0.75))
-                                            .child(detail),
-                                    ),
-                                )
+                                step.min_h(px(62.))
+                                    .py(px(7.))
+                                    .pl(px(19.))
+                                    .pr(px(12.))
+                                    .gap(px(12.))
+                                    .child(tile)
+                                    .child(
+                                        v_col(3.).min_w_0().child(caption).child(
+                                            div()
+                                                .text_size(rems(12. / 16.))
+                                                .line_height(rems(15. / 16.))
+                                                .text_color(ink.opacity(0.75))
+                                                .child(detail),
+                                        ),
+                                    )
                             } else {
                                 step.flex_col()
+                                    .min_h(px(106.))
                                     .pt(px(16.))
-                                    .gap_2()
+                                    .pb(px(10.))
+                                    .px(px(4.))
+                                    .gap(px(8.))
                                     .text_center()
                                     .child(tile)
                                     .child(caption)
