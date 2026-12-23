@@ -519,20 +519,17 @@ fn persist_paranoid_state(data_dir: &Path, state: &ParanoidPersistedState) -> Re
     .map_err(|e| format!("Could not write {PARANOID_STATE_FILE}: {e}"))
 }
 
-fn clear_paranoid_state(data_dir: &Path) -> Result<(), String> {
-    let path = paranoid_state_path(data_dir);
-    reject_symlink_path(&path).map_err(|e| format!("Refused {PARANOID_STATE_FILE}: {e}"))?;
-    if fs::symlink_metadata(&path).is_err() {
-        return Ok(());
-    }
-    with_locked_gateway_file(&path, PARANOID_STATE_FILE, || {
-        match fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        }
-    })
-    .map_err(|e| format!("Could not remove {PARANOID_STATE_FILE}: {e}"))
+fn persist_paranoid_off(data_dir: &Path) -> Result<(), String> {
+    // Absence means the owner hasn't made a choice since upgrading from 0.11.
+    persist_paranoid_state(
+        data_dir,
+        &ParanoidPersistedState {
+            version: PARANOID_STATE_VERSION,
+            enabled: false,
+            saved_posture: None,
+            saved_save_history: None,
+        },
+    )
 }
 
 /// Performs a symlink-checked, field-scoped atomic merge into `<data_dir>/door-gateway-policy.json`
@@ -1038,22 +1035,23 @@ impl DoorGatewayRuntime {
             rewrite_mode,
         );
         let mut security_profile = initial_profile;
-        let mut saved_save_history = None;
-        let mut paranoid_enabled = false;
-        if let Some(pstate) = persisted_paranoid
-            && pstate.enabled
-        {
-            cfg.paranoid_mode_enabled = true;
+        // Before 0.12 the switch and restore target lived in config.json.
+        // Keep using them until a newer choice exists, including after a restart.
+        let saved_save_history = persisted_paranoid
+            .as_ref()
+            .and_then(|p| p.saved_save_history);
+        if let Some(pstate) = persisted_paranoid {
+            cfg.paranoid_mode_enabled = pstate.enabled;
             cfg.paranoid_saved_posture = pstate.saved_posture;
+        }
+        let paranoid_enabled = cfg.paranoid_mode_enabled;
+        if paranoid_enabled {
             cfg.enforce_paranoid_locks();
-            paranoid_enabled = true;
             security_profile = SecurityProfile::AnonCloud;
             rewrite_mode = FirewallRewriteMode::Review;
             policy.cover_traffic = true;
             policy.rewrite_enabled = true;
-            saved_save_history = pstate.saved_save_history;
         } else {
-            cfg.paranoid_mode_enabled = false;
             cfg.paranoid_saved_posture = None;
         }
 
@@ -3267,7 +3265,7 @@ impl DesktopService {
                 self.switch_chat_history(&rt, false, Some(cur_save_history));
                 {
                     let _io = lock_unpoison(&rt.policy_io_lock);
-                    if let Err(cleanup_error) = clear_paranoid_state(&rt.data_dir) {
+                    if let Err(cleanup_error) = persist_paranoid_off(&rt.data_dir) {
                         lock_unpoison(&rt.state).policy_error = Some(cleanup_error);
                     }
                 }
@@ -3288,6 +3286,13 @@ impl DesktopService {
                 .paranoid_saved_posture
                 .as_ref()
                 .map_or(SecurityProfile::LocalOnly, |p| p.security_profile);
+            let saved = {
+                let _io = lock_unpoison(&rt.policy_io_lock);
+                persist_paranoid_off(&rt.data_dir)
+            };
+            if let Err(err) = saved {
+                return self.door_action_error(&rt, err);
+            }
             let restored_cfg = rt.door_state.update_config(|c| {
                 c.set_paranoid_mode(false);
             });
@@ -3309,11 +3314,8 @@ impl DesktopService {
             {
                 let _io = lock_unpoison(&rt.policy_io_lock);
                 let patch = PolicyFieldPatch::privacy(restored_cover, restored_rewrite_enabled);
-                let mut next_err = rt.save_policy_patch(patch).err();
-                if let Err(err) = clear_paranoid_state(&rt.data_dir) {
-                    append_opt_err(&mut next_err, err);
-                }
-                lock_unpoison(&rt.state).policy_error = next_err;
+                let error = rt.save_policy_patch(patch).err();
+                lock_unpoison(&rt.state).policy_error = error;
             }
             self.switch_chat_history(&rt, false, restored_history);
             if cur_profile != saved_profile

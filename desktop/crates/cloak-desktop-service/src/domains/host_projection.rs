@@ -28,13 +28,11 @@ impl DesktopService {
             g.workspace_agent.readonly_host_dir = dir;
             g.workspace_agent.local_models_refresh_gen =
                 g.workspace_agent.local_models_refresh_gen.saturating_add(1);
-            if snap.config_found
-                && g.ledger_was_fresh
-                && !g.meta.locked
-                && !g.door_gateway.is_paranoid_enabled()
-            {
+            if snap.config_found && g.ledger_was_fresh && !g.meta.locked {
                 let mut next = g.meta.clone();
-                next.security_profile = profile_to_wire(snap.security_profile).to_owned();
+                if !g.door_gateway.is_paranoid_enabled() {
+                    next.security_profile = profile_to_wire(snap.security_profile).to_owned();
+                }
                 next.apps_paused = snap.door_paused;
                 next.offline_session_enforced = snap.offline_session_enforced;
                 g.ledger.save_meta(&next)?;
