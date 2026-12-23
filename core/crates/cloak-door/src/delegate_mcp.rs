@@ -371,20 +371,28 @@ pub async fn dispatch(
         ));
     }
     check_context_request(app_id)?;
-    authorize_scope(
-        backend,
-        app_id,
-        app_name,
-        ContextPermissionScope::ReadProjects,
-        "MCP tool cloak_delegate",
-    )
-    .await?;
-
-    // Re-read live posture after any interactive Permission Center prompt before preparing.
-    let (eff_profile, offline) = live_posture(backend);
-    let prepared = prepare_delegation(args, eff_profile, offline)?;
-
+    let (profile, offline) = live_posture(backend);
+    let prepared = prepare_delegation(args, profile, offline)?;
+    let (scope, detail) = match prepared.target {
+        DelegateTarget::Local => (
+            ContextPermissionScope::DelegateLocal,
+            "Local model · No cloud request",
+        ),
+        DelegateTarget::Cloud | DelegateTarget::Waterfall => (
+            ContextPermissionScope::DelegateCloud,
+            "The provider receives the prompt. App spending limits apply.",
+        ),
+    };
+    authorize_scope(backend, app_id, app_name, scope, detail).await?;
     check_context_request(app_id)?;
+
+    // A prompt can outlive a change to the active privacy profile or app policy.
+    let (profile, offline) = live_posture(backend);
+    let route = prepared
+        .route_header
+        .as_deref()
+        .and_then(DoorRoute::from_cli_slug);
+    enforce_posture(prepared.target, route, profile, offline)?;
     let (status, body) = invoke_completion(backend, app_id, &prepared).await?;
     check_context_request(app_id)?;
 

@@ -316,6 +316,8 @@ pub fn context_mcp_tools(include_local_only: bool) -> Vec<Value> {
 }
 
 pub fn capabilities_json() -> Value {
+    let (blocked, grantable): (Vec<_>, Vec<_>) =
+        ContextPermissionScope::ALL.into_iter().partition(|s| s.is_hard_blocked());
     let names = |defs: Vec<Value>| defs.into_iter().filter_map(|d| d.get("name")?.as_str().map(str::to_string));
     let mcp_tools: Vec<String> = names(core_mcp_tools())
         .chain(names(all_domain_mcp_tool_definitions())).chain(names(local_only_mcp_tools())).collect();
@@ -325,8 +327,8 @@ pub fn capabilities_json() -> Value {
             "capabilities": "/v1/context/capabilities", "profile": "/v1/context/profile", "memory": "/v1/context/memory",
             "projects": "/v1/context/projects", "search": "/v1/context/search", "drafts": "/v1/context/drafts", "mcp": "/v1/context/mcp"
         },
-        "grantableScopes": ["read_library_files", "read_ai_profile", "read_memory", "read_projects", "write_drafts"],
-        "hardBlockedScopes": ["read_financial_info", "external_publication", "modify_security_posture"],
+        "grantableScopes": grantable,
+        "hardBlockedScopes": blocked,
         "mcpTools": mcp_tools, "uiSettings": cloak_core::ui_settings_spec::ui_setting_specs_json()
     })
 }

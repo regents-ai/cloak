@@ -19,6 +19,8 @@ pub enum ContextPermissionScope {
     ReadAiProfile,
     ReadMemory,
     ReadProjects,
+    DelegateLocal,
+    DelegateCloud,
     WriteDrafts,
     ReadFinancialInfo,
     ExternalPublication,
@@ -26,11 +28,13 @@ pub enum ContextPermissionScope {
 }
 
 impl ContextPermissionScope {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::ReadLibraryFiles,
         Self::ReadAiProfile,
         Self::ReadMemory,
         Self::ReadProjects,
+        Self::DelegateLocal,
+        Self::DelegateCloud,
         Self::WriteDrafts,
         Self::ReadFinancialInfo,
         Self::ExternalPublication,
@@ -43,6 +47,8 @@ impl ContextPermissionScope {
         match self {
             Self::ReadLibraryFiles => "Read approved library files", Self::ReadAiProfile => "Read Portable AI Profile",
             Self::ReadMemory => "Read local memory", Self::ReadProjects => "Read saved projects",
+            Self::DelegateLocal => "Run tasks on this device",
+            Self::DelegateCloud => "Send tasks to cloud models",
             Self::WriteDrafts => "Write drafts to approved output", Self::ReadFinancialInfo => "Read financial & wallet info",
             Self::ExternalPublication => "Publish or post externally",
             Self::ModifySecurityPosture => "Modify security posture or policy",
@@ -51,7 +57,9 @@ impl ContextPermissionScope {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ReadLibraryFiles => "read_library_files", Self::ReadAiProfile => "read_ai_profile", Self::ReadMemory => "read_memory",
-            Self::ReadProjects => "read_projects", Self::WriteDrafts => "write_drafts", Self::ReadFinancialInfo => "read_financial_info", Self::ExternalPublication => "external_publication",
+            Self::ReadProjects => "read_projects", Self::WriteDrafts => "write_drafts",
+            Self::DelegateLocal => "delegate_local", Self::DelegateCloud => "delegate_cloud",
+            Self::ReadFinancialInfo => "read_financial_info", Self::ExternalPublication => "external_publication",
             Self::ModifySecurityPosture => "modify_security_posture",
         }
     }
@@ -59,6 +67,8 @@ impl ContextPermissionScope {
         match raw.trim().to_ascii_lowercase().as_str() {
             "read_library_files" | "library" => Some(Self::ReadLibraryFiles), "read_ai_profile" | "profile" => Some(Self::ReadAiProfile),
             "read_memory" | "memory" => Some(Self::ReadMemory), "read_projects" | "projects" => Some(Self::ReadProjects),
+            "delegate_local" => Some(Self::DelegateLocal),
+            "delegate_cloud" => Some(Self::DelegateCloud),
             "write_drafts" | "drafts" => Some(Self::WriteDrafts), "read_financial_info" | "financial" => Some(Self::ReadFinancialInfo),
             "external_publication" | "publish" => Some(Self::ExternalPublication),
             "modify_security_posture" | "posture" => Some(Self::ModifySecurityPosture),
