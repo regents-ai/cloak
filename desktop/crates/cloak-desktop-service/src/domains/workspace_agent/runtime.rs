@@ -295,16 +295,34 @@ pub struct ManagedLoopbackEndpoint {
 }
 
 impl ManagedLoopbackEndpoint {
+    fn live_identity(&self) -> Option<(&str, &str)> {
+        if self
+            .client
+            .as_ref()
+            .is_some_and(|c| c.0.strong_count() == 0)
+        {
+            return None;
+        }
+        let served = self.served_model_id.trim();
+        (!is_placeholder_local_model(served)).then(|| {
+            let label = self.model_label.trim();
+            (served, if label.is_empty() { served } else { label })
+        })
+    }
+
     pub(crate) fn matches_model(
         &self,
         model_id: &str,
         manifest_name: &str,
         display_name: &str,
     ) -> bool {
-        models_match(display_name, model_id, &self.served_model_id)
+        let Some((served, _)) = self.live_identity() else {
+            return false;
+        };
+        models_match(display_name, model_id, served)
             || models_match(display_name, model_id, &self.model_label)
             || (!manifest_name.is_empty()
-                && (models_match(display_name, manifest_name, &self.served_model_id)
+                && (models_match(display_name, manifest_name, served)
                     || models_match(display_name, manifest_name, &self.model_label)))
     }
 }
@@ -504,21 +522,21 @@ pub(crate) fn collect_live_local_models(
         let idx = entries.len();
         key_to_idx.insert(spec.id.clone(), idx);
         key_to_idx.insert(spec.manifest_name.clone(), idx);
+        let managed = managed_mlx
+            .filter(|mlx| mlx.matches_model(&spec.id, &spec.manifest_name, &spec.display_name));
         let running = running_matches_entry(
             running_id,
             running_name,
             &spec.id,
             &spec.manifest_name,
             &spec.display_name,
-        ) || managed_mlx.is_some_and(|mlx| {
-            mlx.matches_model(&spec.id, &spec.manifest_name, &spec.display_name)
-        });
+        ) || managed.is_some();
         entries.push(ResolvedLocalModel {
             picker: LocalPickerModel {
                 model_id: spec.id.clone(),
                 manifest_name: spec.manifest_name.clone(),
                 display_name: spec.display_name.clone(),
-                engine: spec.engine.clone(),
+                engine: managed.map_or_else(|| spec.engine.clone(), |m| m.kind_label.clone()),
                 total_bytes: spec.total_bytes,
                 context_tokens: spec.context_tokens,
                 runnable_on_host: spec_runnable_on_host(spec),
@@ -569,8 +587,9 @@ pub(crate) fn collect_live_local_models(
         let (manifest_name, display_name) = imported_model_labels(key, path);
         let running =
             running_matches_entry(running_id, running_name, key, &manifest_name, &display_name)
-                || managed_mlx
-                    .is_some_and(|mlx| mlx.matches_model(key, &manifest_name, &display_name));
+                || (insp.weights_path.is_none()
+                    && managed_mlx
+                        .is_some_and(|mlx| mlx.matches_model(key, &manifest_name, &display_name)));
         entries.push(ResolvedLocalModel {
             picker: LocalPickerModel {
                 model_id: key.clone(),
@@ -592,7 +611,9 @@ pub(crate) fn collect_live_local_models(
 
     // If `managed_llama` is running a model not present in catalog/imports, expose it honestly.
     if st.running
-        && !entries.iter().any(|e| e.picker.running)
+        && !entries
+            .iter()
+            .any(|e| e.picker.running && is_gguf_engine(&e.picker.engine))
         && let Some(rid) = running_id.or(running_name)
     {
         entries.push(ResolvedLocalModel {
@@ -601,6 +622,32 @@ pub(crate) fn collect_live_local_models(
                 manifest_name: rid.to_owned(),
                 display_name: running_name.unwrap_or(rid).to_owned(),
                 engine: "llama.cpp".into(),
+                installed: true,
+                runnable_on_host: true,
+                running: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
+
+    if let Some(mlx) = managed_mlx
+        && let Some((served, disp)) = mlx.live_identity()
+        && !entries.iter().any(|e| {
+            !(e.picker.imported && e.weights_path.is_some())
+                && mlx.matches_model(
+                    &e.picker.model_id,
+                    &e.picker.manifest_name,
+                    &e.picker.display_name,
+                )
+        })
+    {
+        entries.push(ResolvedLocalModel {
+            picker: LocalPickerModel {
+                model_id: served.to_owned(),
+                manifest_name: served.to_owned(),
+                display_name: disp.to_owned(),
+                engine: mlx.kind_label.clone(),
                 installed: true,
                 runnable_on_host: true,
                 running: true,
@@ -1175,7 +1222,7 @@ pub(crate) enum LocalEndpointPlan {
 #[derive(Debug, Clone)]
 pub(crate) struct LocalEndpointSpec {
     plan: LocalEndpointPlan,
-    managed: Option<crate::domains::local_runtime::ManagedEngineClient>,
+    managed: Option<Box<ManagedLoopbackEndpoint>>,
     model_id: String,
     model_label: String,
     custom_endpoints: Vec<String>,
@@ -1203,7 +1250,8 @@ impl LocalEndpointSpec {
                 LocalEndpointPlan::ApprovedExternal(target) => target.url == m.base_url,
                 _ => false,
             })
-            .and_then(|m| m.client.clone());
+            .cloned()
+            .map(Box::new);
         Self {
             plan,
             managed,
@@ -1232,7 +1280,7 @@ impl LocalEndpointSpec {
     }
 
     fn upstream(&self, url: &str) -> Result<LoopbackUpstreamAdapter, cloak_door::LocalServerError> {
-        if let Some(client) = &self.managed {
+        if let Some(client) = self.managed.as_ref().and_then(|ep| ep.client.as_ref()) {
             return Ok(LoopbackUpstreamAdapter::for_managed(client.0.clone()));
         }
         LoopbackUpstreamAdapter::new(Some(url.to_owned()))
@@ -1254,24 +1302,22 @@ impl LocalEndpointSpec {
         managed_llama: &ManagedLlamaRuntime,
         cancel: &ActiveRunCancel,
     ) -> Result<(String, String), Result<&'static str, String>> {
-        if let Some(session) = &self.managed {
-            let Some(m) = service
-                .managed_mlx_endpoint()
-                .filter(|m| m.client.as_ref() == Some(session))
-            else {
+        if let Some(m) = self.managed.as_deref() {
+            if service.managed_mlx_endpoint().as_ref() != Some(m) || m.live_identity().is_none() {
                 return Err(Err(
                     "The local engine changed. Select the model again.".into()
                 ));
-            };
+            }
             if let LocalEndpointPlan::ApprovedExternal(target) = &self.plan
                 && let Some(explicit) = &target.explicit_model
                 && !m.matches_model(explicit, "", explicit)
             {
-                return Err(Err(
-                    "This TensorFold session is serving a different model.".into()
-                ));
+                return Err(Err(format!(
+                    "This {} session is serving a different model.",
+                    m.kind_label
+                )));
             }
-            return Ok((m.base_url, m.served_model_id));
+            return Ok((m.base_url.clone(), m.served_model_id.clone()));
         }
         let map_discover_err = |reason| {
             if cancel.is_cancelled() {
@@ -1372,6 +1418,7 @@ pub(crate) fn resolve_builtin_local_endpoint(
     if no_concrete_local
         && approved_external_dir.is_some()
         && !managed_llama.status().running
+        && managed_mlx.is_none()
         && let Some(env_url) = debug_local_server_url()
     {
         return Ok(LocalEndpointPlan::EnvLoopback {
@@ -1388,6 +1435,14 @@ pub(crate) fn resolve_builtin_local_endpoint(
                     explicit_model: None,
                 },
             ));
+        }
+        if let Some(mlx) = managed_mlx
+            && let Some((served, _)) = mlx.live_identity()
+        {
+            return Ok(LocalEndpointPlan::Running {
+                url: mlx.base_url.clone(),
+                observed_model: served.to_owned(),
+            });
         }
         return Err(preserved_dash(
             "No local model is installed or selected yet. \
@@ -1409,7 +1464,34 @@ pub(crate) fn resolve_builtin_local_endpoint(
         let p = &entry.picker;
         matches_model(&p.model_id, &p.manifest_name, &p.display_name)
     };
-    if let Some(entry) = live_models.iter().find(|e| matches_picker(e))
+    let matched_entry = req_id_clean
+        .and_then(|req| {
+            live_models
+                .iter()
+                .find(|e| req.eq_ignore_ascii_case(&e.picker.model_id))
+        })
+        .or_else(|| live_models.iter().find(|e| matches_picker(e)));
+    let file_selected_gguf = matched_entry
+        .is_some_and(|e| e.picker.imported && e.weights_path.is_some())
+        || (matched_entry.is_none() && req_id_clean.is_some_and(|r| r.starts_with("imported:")));
+    if !file_selected_gguf
+        && let Some(mlx) = managed_mlx
+        && let Some((served, disp)) = mlx.live_identity()
+        && (matches_model(served, served, disp)
+            || matched_entry.is_some_and(|e| {
+                mlx.matches_model(
+                    &e.picker.model_id,
+                    &e.picker.manifest_name,
+                    &e.picker.display_name,
+                )
+            }))
+    {
+        return Ok(LocalEndpointPlan::Running {
+            url: mlx.base_url.clone(),
+            observed_model: served.to_owned(),
+        });
+    }
+    if let Some(entry) = matched_entry
         && entry.picker.installed
     {
         if let Some(weights) = entry.weights_path.clone().filter(|w| w.is_file()) {
@@ -1431,18 +1513,6 @@ pub(crate) fn resolve_builtin_local_endpoint(
                 entry.picker.display_name
             )));
         }
-        if let Some(mlx) = managed_mlx
-            && mlx.matches_model(
-                &entry.picker.model_id,
-                &entry.picker.manifest_name,
-                &entry.picker.display_name,
-            )
-        {
-            return Ok(LocalEndpointPlan::Running {
-                url: mlx.base_url.clone(),
-                observed_model: mlx.served_model_id.clone(),
-            });
-        }
         let fallback_gguf_names = live_models
             .iter()
             .filter(|e| {
@@ -1457,7 +1527,9 @@ pub(crate) fn resolve_builtin_local_endpoint(
             LocalLoopbackDiscover {
                 display_name: entry.picker.display_name.clone(),
                 engine: entry.picker.engine.clone(),
-                managed_url: managed_mlx.map(|m| m.base_url.clone()),
+                managed_url: managed_mlx
+                    .filter(|m| m.client.is_none() && m.live_identity().is_some())
+                    .map(|m| m.base_url.clone()),
                 fallback_gguf_names,
             },
         )));
