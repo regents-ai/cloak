@@ -32,6 +32,7 @@ pub(super) struct TacitUiState {
     live_req: Request,
     pq_req: Request,
     vault_req: Request,
+    journal_requested: bool,
     journal_view: Option<Arc<StarfishJournalView>>,
     archive_summary: String,
     contracts_expanded: bool,
@@ -62,6 +63,7 @@ impl TacitUiState {
     pub(super) fn cancel_in_flight(&mut self) {
         self.cancel_network_only();
         self.vault_req = None;
+        self.journal_requested = false;
     }
 
     pub(super) fn teardown(&mut self, hard: bool) {
@@ -107,6 +109,7 @@ enum Reply {
 fn tacit_btn(
     id: impl Into<ElementId>,
     label: &'static str,
+    style: Btn,
     dis: bool,
     job: Job,
     cx: &Context<WorkspaceWindow>,
@@ -114,7 +117,7 @@ fn tacit_btn(
     Btn::of(
         id,
         label,
-        Btn::Ghost,
+        style,
         dis,
         cx.listener(move |t, _, _, cx| t.run_tacit(job.clone(), cx)),
     )
@@ -134,6 +137,9 @@ impl WorkspaceWindow {
             .entry_mut(&self.window_id);
         if net && let Some((_, old)) = slot(&mut s.tacit).take() {
             return cancel_live_request(&old);
+        }
+        if matches!(job, Job::Load) {
+            s.tacit.journal_requested = true;
         }
         let Ok(snap0) = self.service.snapshot() else {
             return s.set_error("Cloak is reconnecting. Try again.");
@@ -263,15 +269,33 @@ impl WorkspaceWindow {
         let (st, sess) = (panel.state, panel.session);
         let (t, locked) = (&st.tacit, sess.private_locked());
         let blocked = !panel.policy.network_allowed || !sess.tor_available;
+        if !locked && !t.journal_requested && !self.is_any_break_ui_active(cx) {
+            super::shell::defer_pf(cx, |w, cx| {
+                let load = with_window_state(cx, &w.window_id, |s| {
+                    s.active_rail == PrivateFundsRailId::Tacit
+                        && s.tacit.live_req.is_none()
+                        && s.tacit.vault_req.is_none()
+                        && !s.tacit.journal_requested
+                });
+                if load {
+                    w.run_tacit(Job::Load, cx);
+                }
+            });
+        }
         let view = t.journal_view.as_deref();
         let snap = view.and_then(|v| v.journal.last_live_snapshot.as_ref());
         let notes = view
             .into_iter()
             .flat_map(|v| v.journal.notes.iter().map(move |note| (note, v)));
         let ops: &[StarfishOpRecord] = view.map_or(&[], |v| v.journal.operations.as_slice());
-        let mut rows = vec![self.rail_runtime_status_row(st, cx)];
+        let mut rows = Vec::new();
         let mut metrics = Vec::new();
-        let mut pools = "Check pool balances and limits over Tor.".to_owned();
+        let mut pools = Format::pick(
+            blocked,
+            "Import a public archive offline, or connect Tor for live balances.",
+            "Check current pool balances and limits.",
+        )
+        .to_owned();
         if let Some(s) = snap {
             let active = active_verifiers_label(s.ziren_active, s.sp1_active);
             metrics = vec![
@@ -306,15 +330,22 @@ impl WorkspaceWindow {
             tacit_btn(
                 "tacit-live",
                 fetch,
+                Btn::active_kind(!blocked && t.live_req.is_none()),
                 t.live_req.is_none() && (blocked || busy),
                 Job::Live,
                 cx,
             ),
             cx,
         ));
-        let count = Format::pick(view.is_some(), &t.archive_summary, "Open saved bookmarks");
+        let count = if view.is_some() {
+            t.archive_summary.as_str()
+        } else if t.vault_req.is_some() {
+            "Reading bookmarks…"
+        } else {
+            "Open bookmarks"
+        };
         let mut detail =
-            format!("{count} · Public totals do not establish ownership. Proofs are unchecked.");
+            format!("{count} · Public totals do not prove ownership. Proofs are unchecked.");
         if t.contracts_expanded {
             for c in starfish::registry_snapshot().contracts {
                 detail += &format!("\n{} · {}", c.label, c.address);
@@ -327,13 +358,33 @@ impl WorkspaceWindow {
             |s| s.tacit.contracts_expanded ^= true,
             cx,
         );
-        let vault_btns = [
-            ("tacit-load", "Bookmarks", Job::Load),
-            ("tacit-reconcile", "Reconcile", Job::Reconcile),
-            ("tacit-import", "Import Archive…", Job::Import),
-        ];
         let actions = UiSurface::bar()
-            .children(vault_btns.map(|(id, l, j)| tacit_btn(id, l, busy, j, cx)))
+            .child(tacit_btn(
+                "tacit-import",
+                "Import Archive…",
+                Btn::active_kind(blocked),
+                busy,
+                Job::Import,
+                cx,
+            ))
+            .child(tacit_btn(
+                "tacit-load",
+                "Refresh",
+                Btn::Ghost,
+                busy,
+                Job::Load,
+                cx,
+            ))
+            .when(!ops.is_empty(), |b| {
+                b.child(tacit_btn(
+                    "tacit-reconcile",
+                    "Reconcile",
+                    Btn::Ghost,
+                    busy,
+                    Job::Reconcile,
+                    cx,
+                ))
+            })
             .child(toggle);
         rows.push(Row::selectable(
             "tacit-pinned-contracts",
@@ -348,6 +399,7 @@ impl WorkspaceWindow {
             let rm = tacit_btn(
                 format!("tacit-remove-{i}"),
                 "Remove",
+                Btn::Ghost,
                 busy,
                 Job::Remove(note.bookmark.clone()),
                 cx,
@@ -401,6 +453,7 @@ impl WorkspaceWindow {
             tacit_btn(
                 "tacit-pq",
                 pq_lbl,
+                Btn::Ghost,
                 t.pq_req.is_none()
                     && (blocked || locked || parse_address_strict(addr, false).is_err()),
                 Job::Pq,
@@ -433,7 +486,7 @@ impl WorkspaceWindow {
         let verify = self.verify_button(
             "tacit-verify-prover",
             ("Binary Verified", "Verify Local Binary"),
-            (t.prover_binary_verified, Btn::Primary, locked),
+            (t.prover_binary_verified, Btn::Ghost, locked),
             |w| w.verify_sidecar("CLOAK_TACIT_PROVER_BIN", "tacit-prover", DIRS),
             |s, ok| s.tacit.prover_binary_verified = ok,
             cx,
@@ -444,6 +497,7 @@ impl WorkspaceWindow {
             verify,
             cx,
         ));
+        rows.push(self.rail_runtime_status_row(st, cx));
         let (tone, title, body) = recovery_advisory(snap);
         FormPageBuilder::new("tacit-panel")
             .gap(12.)
