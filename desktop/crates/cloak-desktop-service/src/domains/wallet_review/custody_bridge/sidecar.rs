@@ -14,6 +14,7 @@ use chrono::Utc;
 #[cfg(unix)]
 use cloak_core::TorSocksResolver;
 use cloak_core::security_profile::SecurityProfile;
+use cloak_core::sidecar_integrity::runtime_pack::private_runtime_pack_roots;
 use cloak_core::sidecar_integrity::{
     env_override_binary, locate_bundled_manifest, resolve_sidecar_path,
     verify_sidecar_against_manifest, verify_sidecar_before_spawn,
@@ -123,30 +124,7 @@ pub(super) fn verify_resolved_sidecar_path(
     Ok(path)
 }
 
-fn find_verified_pack_binary(
-    data_dir: &Path,
-    kind: CustodySidecarKind,
-    manifest: &Path,
-) -> Option<PathBuf> {
-    if kind != CustodySidecarKind::CloakZcashWallet {
-        return None;
-    }
-    [
-        "runtime-packs/anon_funds_zcash",
-        "packs/anon_funds_zcash",
-        "zcash",
-    ]
-    .into_iter()
-    .flat_map(|sub| {
-        kind.binary_names()
-            .iter()
-            .map(move |n| data_dir.join(sub).join(n))
-    })
-    .find(|p| is_safe_executable_file(p) && verify_sidecar_against_manifest(p, manifest).is_ok())
-}
-
-/// Resolves and verifies a custody sidecar binary before spawn.
-/// Release builds resolve ONLY from signed install directories adjacent to `current_exe()`.
+/// Use the same pinned pack locations as Runtime Packs before looking for a bundled helper.
 pub fn resolve_verified_sidecar(
     kind: CustodySidecarKind,
     data_dir: &Path,
@@ -158,6 +136,22 @@ pub fn resolve_verified_sidecar(
     #[cfg(not(debug_assertions))]
     let cwd: Option<PathBuf> = None;
     let manifest = locate_bundled_manifest(exe.as_deref());
+    if kind == CustodySidecarKind::CloakZcashWallet
+        && env_override.is_none()
+        && let Some(pin) = manifest.as_deref()
+    {
+        let mut roots = private_runtime_pack_roots(data_dir, exe.as_deref(), "anon_funds_zcash");
+        roots.push(data_dir.join("zcash"));
+        for root in roots {
+            for name in kind.binary_names() {
+                if let Ok(path) =
+                    verify_resolved_sidecar_path(root.join(name), Some(pin), None, exe.as_deref())
+                {
+                    return Ok(path);
+                }
+            }
+        }
+    }
     let resolved = resolve_sidecar_path(
         exe.as_deref(),
         env_override.as_deref(),
@@ -169,11 +163,6 @@ pub fn resolve_verified_sidecar(
         false,
         !cfg!(debug_assertions),
     )
-    .or_else(|| {
-        manifest
-            .as_deref()
-            .and_then(|m| find_verified_pack_binary(data_dir, kind, m))
-    })
     .ok_or_else(|| CustodyBridgeError::NotStaged {
         sidecar: kind.binary_stem().to_owned(),
         detail: format!(
