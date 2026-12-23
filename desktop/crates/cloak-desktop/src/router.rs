@@ -60,6 +60,8 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
             let name = match sub {
                 LocalSubRoute::Overview => "Overview",
                 LocalSubRoute::Models => "Models",
+                LocalSubRoute::Engines => "Engines",
+                LocalSubRoute::Studio => "Model Studio",
                 LocalSubRoute::Benchmarks => "Benchmarks",
                 LocalSubRoute::Swarm => "Swarm",
                 LocalSubRoute::Files => "Library",

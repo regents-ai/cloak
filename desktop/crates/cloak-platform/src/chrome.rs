@@ -225,7 +225,9 @@ macro_rules! sub_route_enum {
 sub_route_enum! {
     pub enum LocalSubRoute {
         Overview => "overview" | ["summary"],
-        Models => "models" | ["local-models", "studio", "model-studio"],
+        Models => "models" | ["local-models"],
+        Engines => "engines" | ["local-servers", "local-engines"],
+        Studio => "studio" | ["model-studio"],
         Benchmarks => "benchmarks" | ["bench"],
         Swarm => "swarm" | ["openface", "pirateface"],
         Files => "library" | ["files", "rag"],

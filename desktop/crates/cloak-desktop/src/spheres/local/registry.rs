@@ -37,6 +37,8 @@ pub(crate) enum LocalPillar {
 pub(crate) enum LocalPage {
     #[default]
     Models,
+    Engines,
+    Studio,
     Benchmarks,
     Swarm,
     Library,
@@ -138,7 +140,7 @@ pub(crate) const LOCAL_PILLARS: &[PillarSpec] = &[
         "local-pillar-models",
         "Models",
         LucideIcon::Cpu,
-        &[Pg::Models, Pg::Benchmarks],
+        &[Pg::Models, Pg::Engines, Pg::Studio, Pg::Benchmarks],
     ),
     pillar(
         Pl::Swarm,
@@ -196,12 +198,28 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         (Pg::Models, Pl::Models),
         ("local-page-models", "local.models"),
         "Models",
-        "Verified on-device weights, hardware recommendations, Model Studio, KV cache, and local servers.",
+        "Find a model for this device, verify downloads and manage installed models.",
         &["models", "local-models"],
-        "Local weights; online downloads blocked in Local only",
+        "Local only blocks downloads",
+        &["cloak_models_matrix", "cloak_models_adopt_scan"],
+    ),
+    page(
+        (Pg::Engines, Pl::Models),
+        ("local-page-engines", "local.engines"),
+        "Engines",
+        "Start a model or connect a server running on this device.",
+        &["engines", "local-servers", "local-engines"],
+        "External servers can forward requests",
+        &["cloak_models_matrix"],
+    ),
+    page(
+        (Pg::Studio, Pl::Models),
+        ("local-page-studio", "local.studio"),
+        "Model Studio",
+        "Import a model, tune adapters and manage the model cache.",
+        &["studio", "model-studio"],
+        "Local files and optional Hugging Face downloads",
         &[
-            "cloak_models_matrix",
-            "cloak_models_adopt_scan",
             "cloak_kv_cache_inspect",
             "cloak_speculative_check",
             "cloak_lora_plan_or_propose",
@@ -450,7 +468,7 @@ pub(crate) fn page_spec(page: LocalPage) -> &'static PageSpec {
     LOCAL_PAGES
         .iter()
         .find(|p| p.id == page)
-        .unwrap_or(&LOCAL_PAGES[10])
+        .unwrap_or(&LOCAL_PAGES[0])
 }
 
 pub(crate) fn resolve_page_from_route_alias(alias: &str) -> Option<LocalPage> {

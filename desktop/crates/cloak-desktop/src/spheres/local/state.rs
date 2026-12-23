@@ -92,7 +92,6 @@ local_tabs! {
         KvCache => ("studio-tab-kv-cache", "KV Cache"),
         PowerTools => ("studio-tab-power", "Power Tools"),
         StagedDecision => ("studio-tab-decision", "Staged Decision"),
-        LocalServers => ("studio-tab-servers", "Local Servers & MLX"),
     }
 }
 

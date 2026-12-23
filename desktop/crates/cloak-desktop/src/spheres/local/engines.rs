@@ -25,13 +25,12 @@ use cloak_desktop_service::domains::local_runtime::engines::{
     AUTO_SCAN_MIN_INTERVAL, ActiveLoraRunHandle, ActiveScanHandle, DiscoveredLocalServer,
     EvidenceSource, GENERIC_SERVER, LocalEnginesConfig, LoraDatasetPreview, LoraFormValues,
     LoraRunEvent, LoraRunView, LoraRunnerKind, LoraToolchainReport, MAX_CUSTOM_ENDPOINTS,
-    MAX_LOG_TAIL_LINES, ValidatedLoraForm, WELL_KNOWN_LOCAL_SERVERS,
-    discover_local_servers_blocking, evidence_source_label, expand_tilde,
-    format_reproducible_lora_cli, load_engines_config_readonly, load_lora_jobs_readonly,
-    looks_like_local_path, mutate_engines_config_locked, parse_lora_form_values,
-    prepare_and_spawn_lora_run, probe_lora_toolchain_blocking, save_lora_job_config,
-    scan_lora_dataset, schema_incompatibility_reason, server_snapshot, update_lora_job_status,
-    validate_path_token,
+    MAX_LOG_TAIL_LINES, ValidatedLoraForm, discover_local_servers_blocking, evidence_source_label,
+    expand_tilde, format_reproducible_lora_cli, load_engines_config_readonly,
+    load_lora_jobs_readonly, looks_like_local_path, mutate_engines_config_locked,
+    parse_lora_form_values, prepare_and_spawn_lora_run, probe_lora_toolchain_blocking,
+    save_lora_job_config, scan_lora_dataset, schema_incompatibility_reason, server_snapshot,
+    update_lora_job_status, validate_path_token,
 };
 use cloak_desktop_service::domains::local_runtime::{
     ManagedProcessPollRef, canonicalize_loopback_to_numeric, server_base,
@@ -603,11 +602,7 @@ impl WorkspaceWindow {
             && cx
                 .try_global::<LocalWorkspaceGlobal>()
                 .and_then(|g| g.windows.get(&self.window_id))
-                .is_some_and(|e| {
-                    let s = e.read(cx);
-                    s.active_page == LocalPage::Models
-                        && s.studio_tab == StudioToolTab::LocalServers
-                })
+                .is_some_and(|e| e.read(cx).active_page == LocalPage::Engines)
     }
 
     async fn poll_managed_health_loop(
@@ -676,23 +671,10 @@ impl WorkspaceWindow {
 
     pub(crate) fn select_models_studio_tab(&mut self, tab: StudioToolTab, cx: &mut Context<Self>) {
         self.ensure_local_session_policy_observer(cx);
-        let prev = local_ui_entity(&self.window_id, cx).update(cx, |s, cx| {
-            let prev = s.studio_tab;
-            s.studio_tab = tab;
-            if prev == StudioToolTab::LocalServers && tab != StudioToolTab::LocalServers {
-                s.engines.cancel_server_scan();
-            }
-            cx.notify();
-            prev
-        });
-        if prev != tab {
-            match tab {
-                StudioToolTab::LocalServers => self.maybe_auto_refresh_local_engines(cx),
-                StudioToolTab::LoraSpeculative => self.maybe_probe_lora_studio(cx),
-                _ => {}
-            }
+        self.update_local_ui(cx, |s| s.studio_tab = tab);
+        if tab == StudioToolTab::LoraSpeculative {
+            self.maybe_probe_lora_studio(cx);
         }
-        cx.notify();
     }
 
     pub(crate) fn maybe_auto_refresh_local_engines(&self, cx: &mut Context<Self>) {
@@ -1515,7 +1497,7 @@ impl WorkspaceWindow {
                 s.discovered_servers.clone(),
                 s.last_scan_label
                     .as_deref()
-                    .unwrap_or("Click Refresh Servers to probe listening loopback APIs.")
+                    .unwrap_or("Refresh to find a local server.")
                     .to_owned(),
             ),
             None => (
@@ -1528,11 +1510,6 @@ impl WorkspaceWindow {
         let cfg_notice = live.and_then(|s| s.config_notice.clone());
         let custom_inp = ui.engines.inputs.custom_endpoint.clone();
         let profile_note = "Cloak connects on this device. Other apps may forward requests.";
-        let ports_hint = WELL_KNOWN_LOCAL_SERVERS
-            .iter()
-            .map(|(k, p, n)| format!("{k} :{p} ({n})"))
-            .collect::<Vec<_>>()
-            .join(" · ");
         let server_items: Vec<AnyElement> = if servers.is_empty() && !scanning {
             vec![
                 EmptyState::new(
@@ -1611,7 +1588,7 @@ impl WorkspaceWindow {
             .bare_section("studio-local-servers-group", cx)
             .view_action(
                 "Local Inference Servers",
-                format!("{profile_note} {ports_hint}. {last_scan}"),
+                format!("{profile_note} {last_scan}"),
                 (
                     "local-servers-scan-btn",
                     Format::pick(scanning, "Scanning…", "Refresh Servers"),

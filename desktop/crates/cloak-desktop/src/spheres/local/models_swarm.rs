@@ -685,7 +685,6 @@ impl WorkspaceWindow {
         let break_mode = self.break_ui_mode(cx);
         let ui = ui_ent.read(cx);
         let active_cat = ui.model_category;
-        let active_studio = ui.studio_tab;
         let active_dl = ui.active_download.as_ref().map(ActiveModelDownload::view);
         let active_dl_name = ui.active_download.as_ref().map(|a| a.display_name.clone());
         let active_dl_url = ui
@@ -795,17 +794,6 @@ impl WorkspaceWindow {
                     }),
                 )
             }));
-        let studio_tabs = UiSurface::bar()
-            .id("local-models-studio-tabs")
-            .gap_1p5()
-            .children(StudioToolTab::ALL.iter().copied().map(|tab| {
-                Btn::choice(
-                    tab.id(),
-                    tab.label(),
-                    tab == active_studio,
-                    cx.listener(move |t, _, _, cx| t.select_models_studio_tab(tab, cx)),
-                )
-            }));
         let return_bar = ui
             .return_deep_link
             .map(|(lbl, url)| render_models_return_bar(lbl, url, cx));
@@ -870,7 +858,7 @@ impl WorkspaceWindow {
             EmptyState::new(
                 "models-empty-state",
                 format!("No models in {}", active_cat.label()),
-                "Switch categories or import a local GGUF / MLX checkpoint in Model Studio below.",
+                "Switch categories or import a model in Model Studio.",
             )
             .render(cx)
             .into_any_element()
@@ -938,15 +926,25 @@ impl WorkspaceWindow {
             )
             .children(cross_card)
             .child(cat_body)
-            .child(UiSurface::section_header(
-                "Model Studio, KV Cache & Local Engines",
-                Some(
-                    "Inspect local GGUF/HF repos, fine-tune LoRA adapters, shred KV cache, manage \
-                     local runtimes, or scan loopback servers."
-                        .into(),
-                ),
-                cx,
-            ))
+    }
+
+    pub(super) fn render_local_studio(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sess = self.session.read(cx);
+        let online_ok =
+            direct_downloads_allowed(sess.security_profile, sess.offline_session_enforced);
+        let active_studio = local_ui_entity(&self.window_id, cx).read(cx).studio_tab;
+        let studio_tabs = UiSurface::bar()
+            .id("local-models-studio-tabs")
+            .gap_1p5()
+            .children(StudioToolTab::ALL.iter().copied().map(|tab| {
+                Btn::choice(
+                    tab.id(),
+                    tab.label(),
+                    tab == active_studio,
+                    cx.listener(move |t, _, _, cx| t.select_models_studio_tab(tab, cx)),
+                )
+            }));
+        UiSurface::scroll_pane("local-studio-page")
             .child(studio_tabs)
             .child(self.render_models_studio_tab_body(active_studio, online_ok, cx))
     }
@@ -960,9 +958,6 @@ impl WorkspaceWindow {
         let sess = self.session.read(cx).clone();
         if active_studio == StudioToolTab::StudioInspector {
             return self.render_studio_inspector_panel(online_ok, &sess, cx);
-        }
-        if active_studio == StudioToolTab::LocalServers {
-            return self.render_local_engines_panel(cx);
         }
         let ui_ent = local_ui_entity(&self.window_id, cx);
         let ui = ui_ent.read(cx);
@@ -1306,7 +1301,7 @@ impl WorkspaceWindow {
                     )],
                 )
             }
-            StudioToolTab::StudioInspector | StudioToolTab::LocalServers => unreachable!(),
+            StudioToolTab::StudioInspector => unreachable!(),
         };
         let group = UiSurface::group_rows(gid, rows, cx);
         if active_studio == StudioToolTab::LoraSpeculative {
