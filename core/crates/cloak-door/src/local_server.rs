@@ -467,11 +467,37 @@ impl CloakMeshClient {
 #[derive(Debug, Clone)] pub struct LocalLoopbackClient { base_url: String, http: Client, affinity: Option<String>, }
 impl LocalLoopbackClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, LocalServerError> {
-        let trimmed = base_url.into().trim().trim_end_matches('/').to_string();
+        Self::connect(base_url.into(), None)
+    }
+
+    /// The key exists only for this child. Keep it out of arguments, URLs and saved endpoint metadata.
+    #[cfg(unix)]
+    pub fn for_tensorfold(port: u16, key_file: &Path) -> Result<Self, String> {
+        use std::io::Write;
+        use zeroize::Zeroizing;
+        let key = Zeroizing::new(format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()));
+        let mut file = cloak_core::storage::create_new_owner_only_file(key_file)
+            .map_err(|e| format!("Could not create the private TensorFold key file: {e}"))?;
+        writeln!(file, "cloak[inference]: {}", key.as_str())
+            .map_err(|e| format!("Could not write the TensorFold key file: {e}"))?;
+        let bearer = Zeroizing::new(format!("Bearer {}", key.as_str()));
+        let mut value = reqwest::header::HeaderValue::from_bytes(bearer.as_bytes())
+            .map_err(|_| "Could not prepare TensorFold authentication.")?;
+        value.set_sensitive(true);
+        Self::connect(format!("http://127.0.0.1:{port}"), Some(value)).map_err(|e| e.to_string())
+    }
+
+    fn connect(base_url: String, auth: Option<reqwest::header::HeaderValue>) -> Result<Self, LocalServerError> {
+        let trimmed = base_url.trim().trim_end_matches('/').to_string();
         let canonical = canonicalize_loopback_to_numeric(&trimmed)
             .ok_or(LocalServerError::NonLoopbackRejected(trimmed))?;
-        let http = Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy()
-            .connect_timeout(Duration::from_secs(5)).read_timeout(Duration::from_secs(600))
+        let mut client = Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy();
+        if let Some(auth) = auth {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(reqwest::header::AUTHORIZATION, auth);
+            client = client.default_headers(headers);
+        }
+        let http = client.connect_timeout(Duration::from_secs(5)).read_timeout(Duration::from_secs(600))
             .build().map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
         Ok(Self { base_url: canonical, http, affinity: None })
     }

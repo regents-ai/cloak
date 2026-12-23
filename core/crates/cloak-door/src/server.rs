@@ -88,7 +88,10 @@ pub trait UpstreamAdapter: Send + Sync {
     }
 }
 
-pub struct LoopbackUpstreamAdapter { local_server_url: Mutex<Option<String>> }
+pub struct LoopbackUpstreamAdapter {
+    local_server_url: Mutex<Option<String>>,
+    managed: Option<std::sync::Weak<LocalLoopbackClient>>,
+}
 
 impl LoopbackUpstreamAdapter {
     fn validate_loopback(url: &Option<String>) -> Result<(), LocalServerError> {
@@ -97,7 +100,11 @@ impl LoopbackUpstreamAdapter {
     }
     pub fn new(local_server_url: Option<String>) -> Result<Self, LocalServerError> {
         Self::validate_loopback(&local_server_url)?;
-        Ok(Self { local_server_url: Mutex::new(local_server_url) })
+        Ok(Self { local_server_url: Mutex::new(local_server_url), managed: None })
+    }
+
+    pub fn for_managed(client: std::sync::Weak<LocalLoopbackClient>) -> Self {
+        Self { local_server_url: Mutex::new(None), managed: Some(client) }
     }
     pub fn set_local_server_url(&self, url: Option<String>) -> Result<(), LocalServerError> {
         Self::validate_loopback(&url)?;
@@ -120,6 +127,10 @@ impl LoopbackUpstreamAdapter {
         }
     }
     fn local_client(&self) -> Result<LocalLoopbackClient, DoorFailure> {
+        if let Some(bound) = &self.managed {
+            return bound.upgrade().map(|client| (*client).clone())
+                .ok_or_else(|| DoorFailure::unavailable("local_unavailable", "The local engine stopped."));
+        }
         let url = self.local_server_url.lock().ok().and_then(|g| g.clone()).ok_or_else(|| DoorFailure::unavailable(
             "local_unavailable",
             "No local loopback AI server is configured (configure Ollama, LM Studio, or llama-server on 127.0.0.1).",

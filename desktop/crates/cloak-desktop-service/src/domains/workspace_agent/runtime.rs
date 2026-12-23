@@ -284,13 +284,14 @@ fn spec_runnable_on_host(spec: &CatalogModelSpec) -> bool {
             || (is_mlx_engine(&spec.engine) && host_supports_mlx()))
 }
 
-/// Live Seatbelt-confined managed MLX/oMLX loopback endpoint registered by the Local Servers UI.
+/// Live local engine, valid only for the lifetime of the process started in Local Servers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedLoopbackEndpoint {
     pub base_url: String,
     pub kind_label: String,
     pub model_label: String,
     pub served_model_id: String,
+    pub client: Option<crate::domains::local_runtime::ManagedEngineClient>,
 }
 
 impl ManagedLoopbackEndpoint {
@@ -1174,6 +1175,7 @@ pub(crate) enum LocalEndpointPlan {
 #[derive(Debug, Clone)]
 pub(crate) struct LocalEndpointSpec {
     plan: LocalEndpointPlan,
+    managed: Option<crate::domains::local_runtime::ManagedEngineClient>,
     model_id: String,
     model_label: String,
     custom_endpoints: Vec<String>,
@@ -1182,6 +1184,7 @@ pub(crate) struct LocalEndpointSpec {
 impl LocalEndpointSpec {
     fn from_plan(
         plan: LocalEndpointPlan,
+        running: Option<&ManagedLoopbackEndpoint>,
         model_id: String,
         model_label: String,
         data_dir: Option<&Path>,
@@ -1194,8 +1197,16 @@ impl LocalEndpointSpec {
             }
             _ => Vec::new(),
         };
+        let managed = running
+            .filter(|m| match &plan {
+                LocalEndpointPlan::Running { url, .. } => url == &m.base_url,
+                LocalEndpointPlan::ApprovedExternal(target) => target.url == m.base_url,
+                _ => false,
+            })
+            .and_then(|m| m.client.clone());
         Self {
             plan,
+            managed,
             model_id,
             model_label,
             custom_endpoints,
@@ -1204,6 +1215,7 @@ impl LocalEndpointSpec {
 
     fn external(
         target: Option<(String, Option<String>)>,
+        running: Option<&ManagedLoopbackEndpoint>,
         data_dir: &Path,
         model_id: String,
         model_label: String,
@@ -1216,7 +1228,14 @@ impl LocalEndpointSpec {
             }),
             None => LocalEndpointPlan::DiscoverExternal,
         };
-        Self::from_plan(plan, model_id, model_label, Some(data_dir))
+        Self::from_plan(plan, running, model_id, model_label, Some(data_dir))
+    }
+
+    fn upstream(&self, url: &str) -> Result<LoopbackUpstreamAdapter, cloak_door::LocalServerError> {
+        if let Some(client) = &self.managed {
+            return Ok(LoopbackUpstreamAdapter::for_managed(client.0.clone()));
+        }
+        LoopbackUpstreamAdapter::new(Some(url.to_owned()))
     }
 
     fn is_external(&self) -> bool {
@@ -1235,6 +1254,25 @@ impl LocalEndpointSpec {
         managed_llama: &ManagedLlamaRuntime,
         cancel: &ActiveRunCancel,
     ) -> Result<(String, String), Result<&'static str, String>> {
+        if let Some(session) = &self.managed {
+            let Some(m) = service
+                .managed_mlx_endpoint()
+                .filter(|m| m.client.as_ref() == Some(session))
+            else {
+                return Err(Err(
+                    "The local engine changed. Select the model again.".into()
+                ));
+            };
+            if let LocalEndpointPlan::ApprovedExternal(target) = &self.plan
+                && let Some(explicit) = &target.explicit_model
+                && !m.matches_model(explicit, "", explicit)
+            {
+                return Err(Err(
+                    "This TensorFold session is serving a different model.".into()
+                ));
+            }
+            return Ok((m.base_url, m.served_model_id));
+        }
         let map_discover_err = |reason| {
             if cancel.is_cancelled() {
                 Ok("Stopped during local server discovery.")
@@ -1250,6 +1288,13 @@ impl LocalEndpointSpec {
             #[cfg(any(debug_assertions, test))]
             LocalEndpointPlan::EnvLoopback { url, model_id } => Ok((url.clone(), model_id.clone())),
             LocalEndpointPlan::ApprovedExternal(approved) => {
+                if approved.kind.as_deref()
+                    == Some(crate::domains::local_runtime::MANAGED_TENSORFOLD_KIND)
+                {
+                    return Err(Err(
+                        "Start TensorFold in Local or select another local model.".into(),
+                    ));
+                }
                 set_thread_activity(
                     target,
                     format!("Checking approved server at {}…", approved.url),
@@ -2177,6 +2222,7 @@ pub(crate) fn prepare_ask_dispatch(
         );
         return local_dispatch(LocalEndpointSpec::external(
             external_loopback_target(input.workspace_root, cfg),
+            input.managed_mlx,
             input.workspace_root,
             model_id,
             input.selected_model.to_owned(),
@@ -2206,6 +2252,7 @@ pub(crate) fn prepare_ask_dispatch(
         )?;
         return local_dispatch(LocalEndpointSpec::from_plan(
             plan,
+            input.managed_mlx,
             model_id,
             input.selected_model.to_owned(),
             allow_ext.then_some(input.workspace_root),
@@ -3549,7 +3596,8 @@ async fn execute_ask_async(
                     Ok(stop_msg) => AskFailure::StoppedBeforeSend(stop_msg),
                     Err(msg) => AskFailure::NotSent(msg),
                 })?;
-            let upstream = LoopbackUpstreamAdapter::new(Some(resolved_url.clone()))
+            let upstream = endpoint
+                .upstream(&resolved_url)
                 .map_err(AskFailure::preserved)?;
             if has_video_media
                 && !approved_server_kind
@@ -5911,6 +5959,7 @@ pub(crate) fn prepare_agent_dispatch(
             }
             LocalEndpointSpec::external(
                 external_loopback_target(input.workspace_root, cfg),
+                input.managed_mlx,
                 input.workspace_root,
                 wire_model,
                 input.selected_model.to_owned(),
@@ -5928,6 +5977,7 @@ pub(crate) fn prepare_agent_dispatch(
             )?;
             LocalEndpointSpec::from_plan(
                 plan,
+                input.managed_mlx,
                 wire_model,
                 input.selected_model.to_owned(),
                 input
@@ -6159,7 +6209,7 @@ async fn execute_agent_inner(
                     "Confined agent turn stopped before launch.",
                 );
             }
-            let loopback = match LoopbackUpstreamAdapter::new(Some(url.clone())) {
+            let loopback = match endpoint.upstream(&url) {
                 Ok(u) => u,
                 Err(e) => {
                     return AgentExecOutcome::Failed(preserved(format!(

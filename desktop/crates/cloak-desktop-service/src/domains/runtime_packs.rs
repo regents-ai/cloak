@@ -11,6 +11,14 @@ mod manifest;
 mod offline;
 
 pub use install::{remove_runtime_pack_files, run_pack_remove, run_pack_verify_or_install};
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+pub(crate) use manifest::published_archive;
 pub(crate) use manifest::select_private_runtime_pack_root;
 pub use manifest::{is_safe_rel_path, pack_supported_on_host};
 pub use offline::{DATASETS, Dataset, DatasetDisk, DatasetFile};

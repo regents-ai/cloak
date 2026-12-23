@@ -510,7 +510,7 @@ pub(super) fn validate_pack_https_url(raw: &str, title: &str) -> Result<(), Stri
     Ok(())
 }
 
-pub(super) fn published_archive(
+pub(crate) fn published_archive(
     pack: RuntimePackSpec,
     manifest: Option<&RuntimeManifestDoc>,
 ) -> Result<(&RuntimeManifestPack, Vec<RuntimeManifestPin>), String> {
