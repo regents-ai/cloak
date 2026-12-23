@@ -50,6 +50,17 @@ use uuid::Uuid;
 const LEASE_TTL: &[(u32, &str)] = &[(15, "15m"), (60, "1h"), (240, "4h"), (480, "8h")];
 const CAP_PRESETS: &[&str] = &["1", "5", "10", "25"];
 
+fn transport_label(cloud: &CloudAgentRoutingSnapshot) -> &'static str {
+    match (cloud.token_tor, cloud.enabled, cloud.tor_available) {
+        (true, false, _) if cloud.selected_route == DoorRoute::Zkapi => "Tor required",
+        (true, false, _) => "Tor saved",
+        (true, true, false) => "Tor unavailable",
+        (true, true, true) => "Tor",
+        (false, false, _) => "Direct HTTPS selected",
+        (false, true, _) => "Direct HTTPS",
+    }
+}
+
 pub fn ledger_backup_row(
     service: DesktopService,
     enabled: bool,
@@ -509,13 +520,9 @@ impl WorkspaceWindow {
             .cloud_routing_set_enabled(on, Some(route))
             .map(|n| {
                 if n.enabled {
-                    format!(
-                        "Cloud routing ON ({} · {}).",
-                        n.route_label,
-                        Format::pick(n.token_tor, "Tor", "Cloud Direct")
-                    )
+                    format!("{} · {}", n.route_label, transport_label(&n))
                 } else {
-                    "Cloud routing OFF — coding agents routed to Local.".into()
+                    "Cloud routing off.".into()
                 }
             });
         self.finish_cloud_op(NoticeTone::LiveGreen, res, true, cx);
@@ -1073,23 +1080,19 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> FormPageBuilder {
         let (route, r_lbl) = (cloud.selected_route, cloud.route_label.clone());
+        let transport = transport_label(cloud);
         let status = if stamp.offline {
-            "Off · Offline session".to_owned()
+            "Offline Session".to_owned()
+        } else if cloud.security_profile == SecurityProfile::LocalOnly {
+            format!("Local only · {transport}")
+        } else if cloud.security_profile.route_refusal(route).is_some() {
+            format!("{r_lbl} · Unavailable in this mode")
         } else if cloud.blocked {
-            if cloud.security_profile.route_refusal(route).is_some() {
-                format!("{r_lbl} · Unavailable in this mode")
-            } else {
-                format!("Apps paused · {r_lbl}")
-            }
+            format!("Apps paused · {transport}")
         } else if cloud.enabled {
-            let tr = Format::pick(
-                cloud.token_tor,
-                Format::pick(cloud.tor_available, "Tor", "Tor unavailable"),
-                "Cloud Direct",
-            );
-            format!("{r_lbl} · {tr}")
+            format!("{r_lbl} · {transport}")
         } else {
-            format!("Off · {r_lbl} selected")
+            format!("Off · {r_lbl} · {transport}")
         };
         let master_sw = ui_sw(
             "qc-master-cloud-switch",
@@ -1105,13 +1108,15 @@ impl WorkspaceWindow {
             .when(show_sw, |el| {
                 el.child(Btn::view(
                     "qc-switch-cloud-mode-btn",
-                    "Switch to Cloud Mode",
+                    "Switch to Normal Web",
                     Btn::Ghost,
-                    !can_mut,
+                    !can_mut || self.service.has_external_readonly_host(),
                     |t, cx| {
-                        let _ = t.service.handle_lifecycle_event(
+                        if let Err(e) = t.service.handle_lifecycle_event(
                             LifecycleEvent::SecurityProfileChanged(SecurityProfile::PrivateCloud),
-                        );
+                        ) {
+                            t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
+                        }
                         t.refresh_all_stores(cx);
                         t.sync_native_tray_state(cx);
                     },
@@ -1172,11 +1177,12 @@ impl WorkspaceWindow {
             });
         let allow_ctrl = UiSurface::row_wrap()
             .gap_1()
-            .child(
-                Btn::v_toggle(
+            .when(cloud.can_toggle_tor, |row| {
+                row.child(Btn::view(
                     "qc-transport-toggle-btn",
-                    Format::pick(cloud.token_tor, "Mode: Tor", "Mode: Cloud Direct"),
-                    cloud.token_tor,
+                    Format::pick(next_tor, "Use Tor", "Use Direct HTTPS"),
+                    Btn::Ghost,
+                    !can_mut,
                     move |t, cx| {
                         if let Err(e) = t.service.cloud_routing_set_tor(next_tor) {
                             t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
@@ -1185,9 +1191,8 @@ impl WorkspaceWindow {
                         t.sync_native_tray_state(cx);
                     },
                     cx,
-                )
-                .disabled(!can_mut || !cloud.can_toggle_tor),
-            )
+                ))
+            })
             .children(CAP_PRESETS.iter().copied().map(|amount| {
                 let field = inp.clone();
                 Btn::v_win(
@@ -1236,7 +1241,7 @@ impl WorkspaceWindow {
                 b.row(n)
             })
             .row(prov_row)
-            .sub("Transport & Daily Caps", allow_sub, allow_ctrl, cx);
+            .sub("Transport & Limits", allow_sub, allow_ctrl, cx);
         if ui.quick_connect_custom_cap_open {
             let cap_in = inp.clone();
             let btn = Btn::v_primary(

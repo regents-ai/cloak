@@ -3226,6 +3226,7 @@ fn build_tray_menu_state(
             })
             .collect(),
         cloud_tor_enabled: cloud.is_none_or(|c| c.token_tor),
+        cloud_tor_available: cloud.is_some_and(|c| c.tor_available),
         cloud_can_toggle_tor: cloud.is_some_and(|c| c.can_toggle_tor),
         cloud_allowance_label: cloud
             .map_or_else(|| "Standard limits".into(), |c| c.allowance_label.clone()),

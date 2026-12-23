@@ -1245,7 +1245,7 @@ impl DesktopService {
     /// posture/compatibility disclosures read directly from Door's gateway.
     pub fn cloud_routing_snapshot(&self) -> CloudAgentRoutingSnapshot {
         let door = self.door_gateway_snapshot();
-        let (app_states, _apps_err) = self.connected_app_rules();
+        let (app_states, _) = self.connected_app_snapshot();
         let rt = self.lock_inner().door_gateway.get();
         let (default, suspended) = rt
             .as_ref()
