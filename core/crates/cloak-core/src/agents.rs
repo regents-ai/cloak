@@ -1496,6 +1496,13 @@ fn remove_managed_block_with_markers(target: &Path, start: &str, end: &str, back
 struct YamlMcpBackup { config_existed: bool, created_section: bool, previous_entry: Option<String> }
 
 fn cloak_bridge_executable() -> String {
+    // A connected tool starts outside Cloak and does not inherit the bundle's PATH.
+    if let Ok(exe) = std::env::current_exe()
+        && exe.file_stem().is_some_and(|name| name == "cloak-desktop")
+    {
+        let bridge = exe.with_file_name(if cfg!(windows) { "binaries/cloak.exe" } else { "cloak" });
+        return if bridge.is_file() { bridge.to_string_lossy().into_owned() } else { "cloak".to_owned() };
+    }
     #[cfg(target_os = "macos")]
     {
         let bundled = Path::new("/Applications/Cloak.app/Contents/MacOS/cloak");

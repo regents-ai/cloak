@@ -227,9 +227,10 @@ fi
 
 STAGED_LLAMA_SERVER=0
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
-  echo "==> Building cloak-share-worker, cloak-agent, cloak-near & cloak-sender (${BUILD_PROFILE})"
+  echo "==> Building cloak, cloak-share-worker, cloak-agent, cloak-near & cloak-sender (${BUILD_PROFILE})"
   (cd "$ROOT/core" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
-    "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} -p cloak-model-share --bin cloak-share-worker)
+    "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
+      -p cloak-cli --bin cloak -p cloak-model-share --bin cloak-share-worker)
   (cd "$ROOT/agent-worker" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
     "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-agent)
   if [ -n "${CLOAK_NEAR_BIN:-}" ] && [ -f "$CLOAK_NEAR_BIN" ]; then
@@ -246,6 +247,7 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
       "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-sender)
     SENDER_BIN="${BIN_DIR}/cloak-sender"
   fi
+  install -m 0755 "${BIN_DIR}/cloak" "$APPDIR/usr/bin/cloak"
   install -m 0755 "${BIN_DIR}/cloak-share-worker" "$APPDIR/usr/bin/cloak-share-worker"
   install -m 0755 "${BIN_DIR}/cloak-agent" "$APPDIR/usr/lib/regents-cloak/cloak-agent"
   install -m 0755 "$NEAR_BIN" "$APPDIR/usr/lib/regents-cloak/cloak-near"
@@ -383,6 +385,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 candidates = [
+    appdir / "usr/bin/cloak",
     appdir / "usr/bin/cloak-share-worker",
     appdir / "usr/bin/tor",
     manifest_dir / "cloak-agent",

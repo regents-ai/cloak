@@ -9,7 +9,7 @@
 #   so desktop/target/, core/target/, and agent-worker/target/ are never created.
 # - Stages bundled helpers into exact discovery paths:
 #     Contents/Helpers/{cloak-agent,cloak-share-worker,cloak-near,cloak-sender,cloak-dictate,cloak-check-host,cloak-wallet,llama-server}
-#     Contents/MacOS/cloak-handoff
+#     Contents/MacOS/{cloak,cloak-handoff}
 #     Contents/Resources/cloak-check-linux-arm64
 #     Contents/Resources/web-tools/{cloak-web,firecrawl-local}
 # - Signs inside-out (Helpers/sidecars first -> manifest.json SHA-256 pins -> outer .app)
@@ -301,8 +301,9 @@ else
 fi
 
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
-  echo "==> Building cloak-share-worker (${BUILD_PROFILE})"
-  run_cargo "$ROOT/core" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} -p cloak-model-share --bin cloak-share-worker
+  echo "==> Building cloak and cloak-share-worker (${BUILD_PROFILE})"
+  run_cargo "$ROOT/core" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
+    -p cloak-cli --bin cloak -p cloak-model-share --bin cloak-share-worker
   echo "==> Building cloak-agent (${BUILD_PROFILE})"
   run_cargo "$ROOT/agent-worker" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-agent
   if [ -z "${CLOAK_NEAR_BIN:-}" ]; then
@@ -497,11 +498,13 @@ sign_target() {
 
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   install -m 0755 "$AGENT_BIN" "$STAGE_APP/Contents/Helpers/cloak-agent"
+  install -m 0755 "$BIN_DIR/cloak" "$STAGE_APP/Contents/MacOS/cloak"
   install -m 0755 "$SHARE_BIN" "$STAGE_APP/Contents/Helpers/cloak-share-worker"
   install -m 0755 "$NEAR_BIN" "$STAGE_APP/Contents/Helpers/cloak-near"
   install -m 0755 "$SENDER_BIN" "$STAGE_APP/Contents/Helpers/cloak-sender"
   if [ "$BUILD_PROFILE" = "release" ]; then
     strip -x \
+      "$STAGE_APP/Contents/MacOS/cloak" \
       "$STAGE_APP/Contents/Helpers/cloak-agent" \
       "$STAGE_APP/Contents/Helpers/cloak-share-worker" \
       "$STAGE_APP/Contents/Helpers/cloak-near" \
@@ -892,6 +895,9 @@ PY
 plutil -lint "$STAGE_APP/Contents/Info.plist" >/dev/null
 
 echo "==> Signing bundle inside-out (identity=${SIGN_IDENTITY}, mode=${SIGN_MODE})"
+if [ "$BUNDLE_HELPERS" -eq 1 ]; then
+  sign_target "$STAGE_APP/Contents/MacOS/cloak"
+fi
 for helper in ${STAGED_HELPERS[@]+"${STAGED_HELPERS[@]}"}; do
   sign_target "$STAGE_APP/Contents/Helpers/$helper"
 done
@@ -949,6 +955,7 @@ def sha256_file(path: Path) -> str:
 
 targets = sorted(contents_dir.glob("Helpers/*"))
 targets.extend(contents_dir / rel for rel in (
+    "MacOS/cloak",
     "MacOS/cloak-handoff",
     "Resources/cloak-check-linux-arm64",
     "Resources/web-tools/cloak-web",

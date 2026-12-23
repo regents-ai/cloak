@@ -120,10 +120,10 @@ try {
     $StagedLlamaServer = $false
     $BundleLlama = (-not $SkipLlama) -and ($env:CLOAK_SKIP_LLAMA_SERVER -ne "1")
     if (-not $NoHelpers) {
-        Write-Host "==> Building cloak-share-worker.exe, cloak-agent.exe, cloak-near.exe & cloak-sender.exe ($Profile)"
+        Write-Host "==> Building cloak.exe, cloak-share-worker.exe, cloak-agent.exe, cloak-near.exe & cloak-sender.exe ($Profile)"
         Push-Location (Join-Path $Root "core")
         try {
-            & cargo build --locked @ProfileArgs -p cloak-model-share --bin cloak-share-worker
+            & cargo build --locked @ProfileArgs -p cloak-cli --bin cloak -p cloak-model-share --bin cloak-share-worker
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
         } finally { Pop-Location }
 
@@ -155,6 +155,7 @@ try {
             Copy-Item -LiteralPath (Join-Path $BinDir "cloak-sender.exe") -Destination (Join-Path $StageBins "cloak-sender.exe")
         }
 
+        Copy-Item -LiteralPath (Join-Path $BinDir "cloak.exe") -Destination (Join-Path $StageBins "cloak.exe")
         Copy-Item -LiteralPath (Join-Path $BinDir "cloak-share-worker.exe") -Destination (Join-Path $StageBins "cloak-share-worker.exe")
         Copy-Item -LiteralPath (Join-Path $BinDir "cloak-agent.exe") -Destination (Join-Path $StageBins "cloak-agent.exe")
 
@@ -287,6 +288,7 @@ try {
 
     # Pin every staged helper binary by SHA-256 in manifest.json.
     $PinCandidates = @(
+        "binaries\cloak.exe",
         "binaries\cloak-agent.exe",
         "binaries\cloak-share-worker.exe",
         "binaries\tor.exe",

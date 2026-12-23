@@ -8,6 +8,12 @@ All canonical icons and OS packaging fragments live under `desktop/packaging/ass
 - `desktop/packaging/assets/linux/` — `apparmor-regents-cloak`, `sh.regents.cloak.policy`, `deb-postinst.sh`
 - `desktop/packaging/assets/windows/` — `path.wxs`, `path.nsh`, `media-appcontainer.ps1`
 
+## Connecting local agents
+
+Standard packages include the `cloak` CLI and MCP bridge. Connected Apps uses the bundled executable for stdio clients.
+It lives at `Contents/MacOS/cloak` on macOS, `usr/bin/cloak` inside the Linux AppDir and `binaries\cloak.exe` on Windows.
+Use `cloak status --json` with the default profile. Installation leaves the system PATH untouched.
+
 ## Optional bundled Tor
 
 The dev scripts look for Tor in `CLOAK_TOR_DIR` first. Linux and Windows then search `desktop/packaging/assets/tor` followed by `host/.build/tor`. When staged, the Tor executable is pinned by SHA-256 in `manifest.json` at the following bundle paths.

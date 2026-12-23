@@ -78,6 +78,7 @@ Section "${CLOAK_DISPLAY_NAME}" SecMain
   File "${CLOAK_STAGE_DIR}\icon.ico"
 
   SetOutPath "$INSTDIR\binaries"
+  File "${CLOAK_STAGE_DIR}\binaries\cloak.exe"
   File "${CLOAK_STAGE_DIR}\binaries\cloak-agent.exe"
   File "${CLOAK_STAGE_DIR}\binaries\cloak-share-worker.exe"
   File "${CLOAK_STAGE_DIR}\binaries\cloak-near.exe"
@@ -154,6 +155,7 @@ Section "Uninstall"
   Delete "${CLOAK_START_MENU_DIR}\${CLOAK_SHORTCUT_NAME}"
   RMDir "${CLOAK_START_MENU_DIR}"
 
+  Delete "$INSTDIR\binaries\cloak.exe"
   Delete "$INSTDIR\binaries\cloak-agent.exe"
   Delete "$INSTDIR\binaries\cloak-share-worker.exe"
   Delete "$INSTDIR\binaries\cloak-near.exe"
