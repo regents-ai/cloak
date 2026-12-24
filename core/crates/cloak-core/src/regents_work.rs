@@ -66,13 +66,33 @@ fn catalog() -> Vec<Item> {
 // Neither operation has a handle to desktop state, the network or the file system.
 const DRAFT_PRODUCTS: [&str; 5] = ["patchbay", "techtree", "keyfleet", "autolaunch", "chainagent"];
 
-pub(crate) fn tools() -> [Value; 2] {
+pub(crate) fn tools() -> [Value; 3] {
     [
         json!({"name": "cloak_regents_describe", "description": "List Regents products, public destinations and desktop controls. No current selection or account data.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}}),
         json!({"name": "cloak_regents_prepare", "description": "Prepare text to present for review using only the fields you supply. Does not save, send, or post it.",
             "inputSchema": {"type": "object", "additionalProperties": false, "required": ["product","title"],
                 "properties": {"product": {"type":"string","enum": DRAFT_PRODUCTS}, "title": {"type":"string","minLength":1,"maxLength":160}, "body": {"type":"string","maxLength":16384}}}}),
+        json!({
+            "name": "cloak_regents_skill_check",
+            "description": concat!(
+                "Check a proposed SKILL.md edit against your current SKILL.md locally at $0. ",
+                "Scans for secrets, computes diff and case balance, and prepares the 1-call Techtree check."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["currentSkillMd", "proposedSkillMd"],
+                "properties": {
+                    "currentSkillMd": {"type": "string", "minLength": 1, "maxLength": 65536},
+                    "proposedSkillMd": {"type": "string", "minLength": 1, "maxLength": 65536},
+                    "targetModel": {"type": "string", "maxLength": 120},
+                    "targetHarness": {"type": "string", "maxLength": 64},
+                    "depth": {"type": "string", "enum": ["quick", "standard", "deep"]},
+                    "cases": {"type": "array", "items": {"type": "object"}}
+                }
+            }
+        }),
     ]
 }
 
@@ -80,6 +100,9 @@ pub(crate) fn preview(name: &str, args: &Value) -> Result<Value, String> {
     if name == "cloak_regents_describe" {
         if !args.is_null() && args != &json!({}) { return Err("This tool takes no arguments.".into()); }
         return Ok(json!({"products": catalog(), "tab": "cloak.rail.regents", "productControl": "cloak.regents.product.<kind>", "actionControl": "cloak.regents.action.<op>"}));
+    }
+    if name == "cloak_regents_skill_check" {
+        return preview_skill_check(args);
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -90,6 +113,118 @@ pub(crate) fn preview(name: &str, args: &Value) -> Result<Value, String> {
         return Err("Choose a supported product and check the title and body lengths.".into());
     }
     Ok(json!({"product": product, "title": title, "body": body, "state": "preview", "saved": false, "submitted": false}))
+}
+
+fn preview_skill_check(args: &Value) -> Result<Value, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct SkillCheckArgs {
+        current_skill_md: String,
+        proposed_skill_md: String,
+        target_model: Option<String>,
+        target_harness: Option<String>,
+        depth: Option<String>,
+        cases: Option<Vec<Value>>,
+    }
+
+    let req: SkillCheckArgs = serde_json::from_value(args.clone()).map_err(|_| {
+        "Supply currentSkillMd and proposedSkillMd (plus optional targetModel, targetHarness, depth, cases)."
+    })?;
+    if req.current_skill_md.trim().is_empty()
+        || req.proposed_skill_md.trim().is_empty()
+        || req.current_skill_md.len() > 65_536
+        || req.proposed_skill_md.len() > 65_536
+    {
+        return Err("Both currentSkillMd and proposedSkillMd must be non-empty and <= 64 KiB.".into());
+    }
+
+    let mut secret_kinds: Vec<String> = PrivacyShield::detect_secrets(&req.current_skill_md)
+        .into_iter()
+        .chain(PrivacyShield::detect_secrets(&req.proposed_skill_md))
+        .map(|f| f.kind)
+        .collect();
+    secret_kinds.sort();
+    secret_kinds.dedup();
+    let blocked_by_secrets = !secret_kinds.is_empty();
+
+    let curr_lines: Vec<&str> = req.current_skill_md.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let prop_lines: Vec<&str> = req.proposed_skill_md.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let added_lines = prop_lines.iter().filter(|l| !curr_lines.contains(l)).count();
+    let removed_lines = curr_lines.iter().filter(|l| !prop_lines.contains(l)).count();
+    let identical = req.current_skill_md.trim() == req.proposed_skill_md.trim();
+    let curr_words = req.current_skill_md.split_whitespace().count();
+    let prop_words = req.proposed_skill_md.split_whitespace().count();
+    let cases = req.cases.unwrap_or_default();
+    let intervene_count = cases.iter().filter(|c| c.get("kind").and_then(Value::as_str) == Some("intervene")).count();
+    let back_off_count = cases.iter().filter(|c| c.get("kind").and_then(Value::as_str) == Some("back_off")).count();
+
+    let depth = match req.depth.as_deref().unwrap_or("quick") {
+        "standard" => ("standard", "3.00"),
+        "deep" => ("deep", "5.00"),
+        _ => ("quick", "1.00"),
+    };
+    let target_model = req.target_model.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("gemini-4-neon");
+    let target_harness = req.target_harness.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("cloak");
+    let ready = !blocked_by_secrets && !identical;
+
+    let (headline, next_step) = if blocked_by_secrets {
+        (
+            format!("Blocked locally at $0: detected {} before anything left this machine.", secret_kinds.join(", ")),
+            "Remove the detected secret(s) from your Skill files and run cloak_regents_skill_check again.".to_string(),
+        )
+    } else if identical {
+        (
+            "Current and proposed Skill are identical — no edit to verify yet.".to_string(),
+            "Edit proposedSkillMd first, then re-run cloak_regents_skill_check.".to_string(),
+        )
+    } else {
+        (
+            format!(
+                "Ready for ${} {} Skill check on {} ({}): +{} / -{} lines, {} custom case(s).",
+                depth.1, depth.0, target_model, target_harness, added_lines, removed_lines, cases.len()
+            ),
+            format!(
+                "Call techtree_check_skill (dry_run: false) or run `regents techtree skills check` (${} USDC/card).",
+                depth.1
+            ),
+        )
+    };
+
+    Ok(json!({
+        "state": "preview",
+        "saved": false,
+        "submitted": false,
+        "costUsd": 0.0,
+        "ready": ready,
+        "blockedBySecrets": blocked_by_secrets,
+        "secretKinds": secret_kinds,
+        "headline": headline,
+        "nextStep": next_step,
+        "targetModel": target_model,
+        "targetHarness": target_harness,
+        "depth": depth.0,
+        "priceUsdc": depth.1,
+        "diff": {
+            "identical": identical,
+            "currentWords": curr_words,
+            "proposedWords": prop_words,
+            "wordDelta": prop_words as isize - curr_words as isize,
+            "addedLines": added_lines,
+            "removedLines": removed_lines
+        },
+        "cases": {
+            "total": cases.len(),
+            "intervene": intervene_count,
+            "backOff": back_off_count
+        },
+        "forAgents": {
+            "readyToRun": ready,
+            "blockedBySecrets": blocked_by_secrets,
+            "mcpTool": "techtree_check_skill",
+            "cliCommand": "regents techtree skills check --stdin",
+            "httpEndpoint": "https://regents.sh/api/v1/techtree/skills/check"
+        }
+    }))
 }
 
 fn slug(s: &str) -> bool { (1..=160).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) }
