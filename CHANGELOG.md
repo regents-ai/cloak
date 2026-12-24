@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- See a short animation on each integration card, Local guide and Local AI walkthrough page in either theme. Reduce Motion keeps the artwork still.
 - Open ⓘ on a Local, Cloud, Private, Work or Regents card for a short introduction and an example in either theme. The same guide is available on the integration page, including Lutheos, Morph and Signer & DeFi.
 - Choose a provider by logo in Connected Apps. Search by name and pick a payment method before changing routes.
 - Open an agent’s details for configuration paths. Hover or tab to reveal Connect or Disconnect. Pauses and errors stay visible.

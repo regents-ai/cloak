@@ -1757,8 +1757,11 @@ name = "cloak-ui-kit"
 version = "0.12.0"
 dependencies = [
  "gpui-kit",
+ "image",
  "qrcode",
+ "smol",
  "unicode-segmentation",
+ "wgpu",
 ]
 
 [[package]]

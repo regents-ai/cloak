@@ -15,3 +15,6 @@ fixture-pilot = []
 gpui-kit.workspace = true
 qrcode.workspace = true
 unicode-segmentation = "1.14.0"
+image = { version = "0.25", default-features = false }
+smol.workspace = true
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "metal", "dx12", "vulkan"] }

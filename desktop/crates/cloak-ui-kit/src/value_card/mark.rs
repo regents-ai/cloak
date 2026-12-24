@@ -1,13 +1,11 @@
 //! Sample Cloak's bundled artwork once per visible mark and theme.
-//! The matrix uses ink coverage, so both themes keep the same silhouette.
+//! Extract the ink independently of the brand tile and the current background.
 
-use std::rc::Rc;
+use image::{GrayImage, Luma};
 use std::sync::Arc;
 
 use crate::{BrandLogo, BrandMark, CloakAssets, LucideIcon, ThemeTokens};
 use gpui_kit::*;
-
-pub(super) const SIDE: i32 = 53;
 
 #[derive(Clone, Copy)]
 pub(super) enum Mark {
@@ -93,65 +91,42 @@ impl Mark {
         }
     }
 
-    pub(super) fn mask(self, dark: bool, cx: &App) -> Rc<[f32]> {
-        let mut grid = vec![0.; (SIDE * SIDE) as usize];
-        if let Some(image) = self.image(dark, cx) {
-            let Some(pixels) = image.as_bytes(0) else {
-                return grid.into();
-            };
+    pub(super) fn mask(self, dark: bool, cx: &App) -> GrayImage {
+        if let Some(image) = self.image(dark, cx)
+            && let Some(bytes) = image.as_bytes(0)
+        {
             let size = image.size(0);
-            let width = size.width.0 as usize;
-            let height = size.height.0 as usize;
-            let weights: Vec<_> = pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|p| self.coverage(*p))
-                .collect();
-            // Ignore transparent margins and baked-in tile padding.
+            let width = size.width.0 as u32;
+            let height = size.height.0 as u32;
+            let mut ink = GrayImage::new(width, height);
             let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
-            for (i, &weight) in weights.iter().enumerate() {
+            for ((x, y, pixel), rgba) in ink.enumerate_pixels_mut().zip(bytes.as_chunks::<4>().0) {
+                let weight = self.coverage(*rgba);
+                *pixel = Luma([(255. * weight) as u8]);
                 if weight > 0.14 {
-                    left = left.min(i % width);
-                    top = top.min(i / width);
-                    right = right.max(i % width + 1);
-                    bottom = bottom.max(i / width + 1);
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x + 1);
+                    bottom = bottom.max(y + 1);
                 }
             }
             if right > left && bottom > top {
-                let scale = ((right - left) as f32 / 39.).max((bottom - top) as f32 / 33.);
-                let (mx, my) = ((left + right) as f32 / 2., (top + bottom) as f32 / 2.);
-                for (i, ink) in grid.iter_mut().enumerate() {
-                    let x = i as i32 % SIDE - SIDE / 2;
-                    let y = i as i32 / SIDE - SIDE / 2;
-                    for sy in 0..4 {
-                        for sx in 0..4 {
-                            let u = mx + (x as f32 + (sx as f32 - 1.5) / 4.) * scale;
-                            let v = my + (y as f32 + (sy as f32 - 1.5) / 4.) * scale;
-                            if u >= 0. && v >= 0. && u < width as f32 && v < height as f32 {
-                                *ink += weights[v as usize * width + u as usize] / 16.;
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            let cells = match self {
-                Self::Product(cells) => cells,
-                Self::Crown => std::array::from_fn(|i| {
-                    let (x, y) = BrandMark::CROWN_13_BLOCKS[i];
-                    x + (y + 1) * 5
-                }),
-                _ => return grid.into(),
-            };
-            for cell in cells {
-                for row in 0..6 {
-                    let start = (10 + cell / 5 * 7 + row) * SIDE as usize + 10 + cell % 5 * 7;
-                    grid[start..start + 6].fill(1.);
-                }
+                return image::imageops::crop_imm(&ink, left, top, right - left, bottom - top)
+                    .to_image();
             }
         }
-        grid.into()
+        let cells = match self {
+            Self::Product(cells) => cells,
+            Self::Crown => std::array::from_fn(|i| {
+                let (x, y) = BrandMark::CROWN_13_BLOCKS[i];
+                x + (y + 1) * 5
+            }),
+            _ => return GrayImage::new(1, 1),
+        };
+        GrayImage::from_fn(34, 34, |x, y| {
+            let lit = x % 7 < 6 && y % 7 < 6 && cells.contains(&((x / 7 + 5 * (y / 7)) as usize));
+            Luma([if lit { 255 } else { 0 }])
+        })
     }
 
     // Some brands ship on a solid tile. Isolate the foreground channel from

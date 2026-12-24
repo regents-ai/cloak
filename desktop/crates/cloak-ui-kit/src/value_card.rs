@@ -1,12 +1,13 @@
 //! Single-action cards with a square illustration, as on regents.sh.
 
 mod catalog;
+mod gpu;
 mod mark;
+mod motion;
 
 pub use catalog::INTEGRATION_CARDS;
 use mark::Mark;
-use std::rc::Rc;
-use std::time::Duration;
+use motion::{Finish, Scene};
 
 use gpui_kit::base::{StyledExt as _, TestSupportExt as _, box_shadow};
 use gpui_kit::component::{
@@ -138,6 +139,7 @@ pub struct IntegrationCard {
     pub example: &'static str,
     mark: Mark,
     accent: u32,
+    motion: (Scene, Finish),
 }
 
 impl IntegrationCard {
@@ -158,9 +160,8 @@ impl IntegrationCard {
                 cx.stop_propagation();
                 let name = name.clone();
                 let example = cx.new(|_| false);
-                window.open_dialog(cx, move |dialog, window, cx| {
-                    let body =
-                        self.face(format!("example-{}", self.id), example.clone(), window, cx);
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let body = self.face(format!("example-{}", self.id), example.clone(), cx);
                     dialog
                         .entrance(DialogEntrance::None)
                         .centered()
@@ -202,35 +203,15 @@ impl IntegrationCard {
             .child(BrandMark::icon(LucideIcon::Info, 15.))
     }
 
-    fn face(
-        self,
-        id: impl Into<ElementId>,
-        state: Entity<bool>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
+    fn face(self, id: impl Into<ElementId>, state: Entity<bool>, cx: &mut App) -> impl IntoElement {
         let showing = *state.read(cx);
         let dark = ThemeTokens::of(cx).dark;
         let accent = rgb(self.accent);
         let panel = if showing {
             self.mark.original(dark, accent, cx)
         } else {
-            let mask = window.use_keyed_state((self.id, usize::from(dark)), cx, |_, cx| {
-                self.mark.mask(dark, cx)
-            });
-            Matrix {
-                drawing: Drawing::Logo(mask.read(cx).clone(), accent),
-                phase: 0.,
-            }
-            .with_animation(
-                "illuminate",
-                Animation::new(Duration::from_millis(4400)).with_max_fps(30.),
-                |mut panel, phase| {
-                    panel.phase = phase;
-                    panel
-                },
-            )
-            .into_any_element()
+            motion::panel(self.motion, self.accent, move |cx| self.mark.mask(dark, cx))
+                .into_any_element()
         };
         ValueCard {
             name: self.name.into(),
@@ -261,13 +242,8 @@ impl IntegrationCard {
 impl RenderOnce for IntegrationCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id, cx, |_, _| false);
-        self.face(self.id, state, window, cx)
+        self.face(self.id, state, cx)
     }
-}
-
-enum Drawing {
-    Local(Page),
-    Logo(Rc<[f32]>, Rgba),
 }
 
 /// A three-step illustration of local inference. Uses only example copy, no model or network.
@@ -325,20 +301,18 @@ impl RenderOnce for LocalAiCard {
                 Intro,
             ),
         };
-        // A brief sweep on each page, then no scheduled frames. GPUI jumps to
-        // the settled frame when the app requests reduced motion.
-        let panel = Matrix {
-            drawing: Drawing::Local(page),
-            phase: 0.,
-        }
-        .with_animation(
-            ("local-ai-panel", page as usize),
-            Animation::new(Duration::from_millis(4800)).with_max_fps(30.),
-            |mut panel, progress| {
-                panel.phase = progress;
-                panel
-            },
-        );
+        let motion = match page {
+            Intro => (Scene::Horizon, Finish::Prism),
+            Prompt => (Scene::Terminal, Finish::Silk),
+            Model => (Scene::Lattice, Finish::Gold),
+            Reply => (Scene::Fireballs, Finish::Pulse),
+        };
+        let panel = motion::panel(motion, 0x8757ff, move |_| {
+            image::GrayImage::from_fn(35, 35, |x, y| {
+                let lit = page.dot(x as i32 - 17, y as i32 - 17);
+                image::Luma([if lit { 255 } else { 0 }])
+            })
+        });
         ValueCard {
             name: name.into(),
             headline: headline.into(),
@@ -360,42 +334,9 @@ impl RenderOnce for LocalAiCard {
     }
 }
 
-#[derive(IntoElement)]
-struct Matrix {
-    drawing: Drawing,
-    phase: f32,
-}
-
-impl RenderOnce for Matrix {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let view = window.current_view();
-        div()
-            .size_full()
-            .when(!cx.reduce_motion(), |el| {
-                el.on_mouse_move(move |_, _, cx| cx.notify(view))
-            })
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx| self.paint(bounds, window, cx),
-                )
-                .size_full(),
-            )
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Dot {
-    Field,
-    Outline,
-    Light,
-    Brand(f32),
-}
-
 impl Page {
-    // Logical coordinates are relative to the middle of a 45 × 45 LED matrix.
-    fn dot(self, x: i32, y: i32) -> Dot {
-        use Dot::*;
+    // Logical coordinates are relative to the middle of the artwork.
+    fn dot(self, x: i32, y: i32) -> bool {
         let (u, v) = (x.abs(), y.abs());
         let spark = |x: i32, y: i32| (x.abs() + 2) * (y.abs() + 2) <= 17;
         let (edge, lit) = match self {
@@ -433,92 +374,6 @@ impl Page {
                 ((bubble && rim) || tail, check)
             }
         };
-        if lit {
-            Light
-        } else if edge {
-            Outline
-        } else {
-            Field
-        }
-    }
-}
-
-impl Matrix {
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
-        if !bounds.intersects(&window.content_mask().bounds) {
-            return;
-        }
-        let dark = ThemeTokens::of(cx).dark;
-        let (side, accent) = match self.drawing {
-            Drawing::Local(_) => (45, rgb(0x8757ff)),
-            Drawing::Logo(_, color) => (mark::SIDE, color),
-        };
-        let pitch = bounds.size.width / side as f32;
-        let half = side / 2;
-        let ink = rgb(if dark { 0xffffff } else { 0x151525 });
-        let tint = accent.blend(ink.alpha(if dark { 0. } else { 0.22 }));
-        let center = bounds.center();
-        let violet = tint;
-        let lilac = if dark { rgb(0xd8cdff) } else { rgb(0x5440b6) };
-        let mint = rgb(if dark { 0x81ffda } else { 0x008669 });
-        let sweep = 2. * self.phase;
-        let mouse = window.mouse_position();
-        let cursor = (!cx.reduce_motion() && bounds.contains(&mouse)).then(|| {
-            let p = mouse - center;
-            (p.x / pitch, p.y / pitch)
-        });
-        for y in -half..=half {
-            for x in -half..=half {
-                let (dx, dy) = (x as f32, y as f32);
-                let distance = dx.hypot(dy);
-                let wave = ((dx + dy * 0.55) / 52. - sweep + 0.45).rem_euclid(1.);
-                let spot = cursor.map_or(0., |(x, y)| {
-                    (1. - ((dx - x).powi(2) + (dy - y).powi(2)) / 55.)
-                        .max(0.)
-                        .powi(2)
-                });
-                let beam = (1. - (wave - 0.5).abs() * 8.).max(spot);
-                let echo = (distance * 0.8 - sweep * std::f32::consts::TAU).cos() * 0.5 + 0.5;
-                let dot = match &self.drawing {
-                    Drawing::Local(page) => page.dot(x, y),
-                    Drawing::Logo(samples, _) => {
-                        let weight = samples[((y + half) * side + x + half) as usize];
-                        if weight > 0.055 {
-                            Dot::Brand(weight)
-                        } else {
-                            Dot::Field
-                        }
-                    }
-                };
-                let (radius, color) = match dot {
-                    Dot::Brand(weight) => {
-                        let strength = weight.sqrt();
-                        let highlight =
-                            (0.09 + 0.22 * echo + 0.52 * beam) * if dark { 1. } else { 0.65 };
-                        (
-                            0.15 + strength * 0.27 + 0.04 * beam,
-                            tint.blend(ink.alpha(highlight))
-                                .opacity(0.30 + strength * 0.70),
-                        )
-                    }
-                    Dot::Field => {
-                        let falloff = (1. - distance / 27.).max(0.);
-                        let glow = ((0.12 + 0.48 * echo + 0.32 * beam) * falloff).max(spot);
-                        (0.10 + 0.24 * glow, violet.opacity(0.12 + glow * 0.70))
-                    }
-                    Dot::Outline => (
-                        0.345 + 0.075 * beam,
-                        violet.blend(lilac.alpha(0.15 + 0.42 * echo + 0.4 * beam)),
-                    ),
-                    Dot::Light => (0.39 + 0.055 * beam, mint.blend(ink.alpha(0.65 * beam))),
-                };
-                let pos = center + point(pitch * dx, pitch * dy);
-                // The drawing lights outward from the center on entry.
-                let reveal = (self.phase * 90. - distance * 0.23).clamp(0., 1.);
-                let r = pitch * (0.09 + (radius - 0.09) * reveal);
-                let dot = Bounds::new(pos - point(r, r), size(r * 2., r * 2.));
-                window.paint_quad(fill(dot, color).corner_radii(r));
-            }
-        }
+        edge || lit
     }
 }
