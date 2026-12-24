@@ -319,8 +319,13 @@ impl WorkspaceWindow {
                     .unwrap_or_else(|| format!("Task {}", idx + 1));
                 let stopped = matches!(gate.state, PacingState::Stopped { .. });
                 let controls = UiSurface::row_wrap()
+                    .id(format!("sky-controls-{generation}-{tid}-{rgen}"))
                     .child(Btn::view(
-                        format!("skycloak-pace-toggle-{idx}"),
+                        if is_paused {
+                            "skycloak-resume"
+                        } else {
+                            "skycloak-pause"
+                        },
                         Format::pick(is_paused, "Resume", "Pause"),
                         Btn::Primary,
                         stopped,
@@ -341,7 +346,7 @@ impl WorkspaceWindow {
                         cx,
                     ))
                     .child(Btn::view(
-                        format!("skycloak-pace-step-{idx}"),
+                        "skycloak-pace-step",
                         "Step Once",
                         Btn::Ghost,
                         stopped,
@@ -354,7 +359,7 @@ impl WorkspaceWindow {
                         cx,
                     ))
                     .child(Btn::v_win(
-                        format!("skycloak-pace-redirect-{idx}"),
+                        "skycloak-pace-redirect",
                         "Redirect",
                         Btn::Ghost,
                         stopped,
@@ -373,7 +378,7 @@ impl WorkspaceWindow {
                         cx,
                     ))
                     .child(Btn::view(
-                        format!("skycloak-pace-stop-{idx}"),
+                        "skycloak-pace-stop",
                         "Stop",
                         Btn::Danger,
                         stopped,
@@ -418,17 +423,12 @@ impl WorkspaceWindow {
                 UncertainCallResolution::DismissedAfterManualCheck,
             ),
         ];
-        for (idx, uc) in snap
-            .uncertain_calls
-            .iter()
-            .filter(|u| u.is_unresolved())
-            .enumerate()
-        {
+        for uc in snap.uncertain_calls.iter().filter(|u| u.is_unresolved()) {
             let btns = UiSurface::row_wrap().children(resolutions.into_iter().map(
                 |(slug, lbl, kind, res)| {
                     let ucid = uc.uncertain_call_id.clone();
                     Btn::view(
-                        format!("skycloak-uc-{slug}-{idx}"),
+                        format!("skycloak-uc-{slug}-{ucid}"),
                         lbl,
                         kind,
                         locked,

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -16,8 +16,8 @@ use gpui_kit::*;
 
 use crate::assets::{BrandLogo, BrandMark, LucideIcon};
 use crate::controls::{
-    Btn, CraftLayoutExt as _, StatusPill, UiSurface, a11y_btn, h_between, h_row, shrink0,
-    tab_trunc, trunc, v_col,
+    Btn, CraftLayoutExt as _, StatusPill, UiSurface, h_between, h_row, shrink0, tab_trunc, trunc,
+    v_col,
 };
 use crate::tokens::{Format, NoticeTone, PrivacyBadgeTone, ThemeTokens, safe_nonneg_px, safe_px};
 
@@ -71,14 +71,14 @@ fn nav_btn(
     tokens: ThemeTokens,
 ) -> Button {
     let (selected, a11y) = meta;
-    let btn = a11y_btn(id)
+    let btn = Btn::interactive(id, move |ev, w, cx| cb(ev, w, cx))
         .ghost()
         .h(px(dims.0))
         .px(px(dims.1))
         .rounded(px(dims.2))
+        .selected(selected)
         .aria_selected(selected)
         .accessibility_label(a11y)
-        .on_click(move |ev, w, cx| cb(ev, w, cx))
         .child(inner);
     if selected {
         btn.bg(tokens.nav_active_bg)
@@ -126,13 +126,12 @@ impl SidebarShell {
             .child(BrandMark::icon(LucideIcon::ChevronLeft, 13.0))
             .child(trunc(label.clone()).text_xs().font_medium());
         self.back_link = Some(
-            a11y_btn(id)
+            Btn::interactive(id, on_click)
                 .ghost()
                 .xsmall()
                 .w_full()
                 .justify_start()
                 .accessibility_label(format!("Back to {label}"))
-                .on_click(on_click)
                 .child(row)
                 .into_any_element(),
         );

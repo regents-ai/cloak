@@ -36,7 +36,7 @@ use cloak_ui_kit::{
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState, TextareaState},
@@ -282,7 +282,6 @@ fn rail_item_button(
         .when(spec.layout.is_compact(), |r| {
             r.px_2().gap_2().py(px(if spec.compact { 4. } else { 6. }))
         })
-        .when(spec.selected, |r| r.bg(tokens.nav_active_bg))
         .child(icon_box)
         .children((!icon_only).then(|| {
             div()
@@ -293,9 +292,11 @@ fn rail_item_button(
                 .truncate()
                 .child(spec.label)
         }));
-    Button::new(spec.id)
+    Btn::interactive(spec.id, on_click)
         .ghost()
+        .selected(spec.selected)
         .aria_selected(spec.selected)
+        .when(spec.selected, |b| b.bg(tokens.nav_active_bg))
         .w_full()
         .h_auto()
         .p_0()
@@ -304,7 +305,6 @@ fn rail_item_button(
         .accessibility_id(spec.id)
         .accessibility_label(spec.label)
         .when(icon_only, |b| b.tooltip(spec.label))
-        .on_click(on_click)
         .child(content)
 }
 
@@ -1894,12 +1894,7 @@ impl WorkspaceWindow {
             .rounded(px(999.))
             .accessibility_id("rail-security-profile-pill")
             .accessibility_label(format!("Security Profile: {profile_lbl}"))
-            .when(show_tips, |b| {
-                b.tooltip(
-                    SECURITY_PROFILE_AGENT_SPEC
-                        .tooltip_text(Some("cloak capabilities --json"), Some(&paranoid_ep)),
-                )
-            })
+            .tooltip("Connection settings")
             .custom(neutral_pill_variant(muted_fg, cx))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_workspace_setting(SettingsAnchor::Connections, window, cx);
@@ -2052,6 +2047,7 @@ impl WorkspaceWindow {
             .disabled(self.session.read(cx).locked)
             .rounded(px(999.))
             .accessibility_id("topbar-network-traffic-sigil")
+            .tooltip("Network activity")
             .accessibility_label(format!("Network posture: {label}, {port_text}"))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.session.read(cx).locked {
@@ -2429,19 +2425,19 @@ impl WorkspaceWindow {
             )
         };
         let quick_btn = cmd_btn(
-            ("topbar-quick-bar", "Toggle Quick Bar", "Quick"),
+            ("topbar-quick-bar", "Quick Bar", ""),
             LucideIcon::Search,
             self.is_quick_bar_open(cx),
             ShellCommand::ToggleQuickBar,
         );
         let wheel_btn = cmd_btn(
-            ("topbar-command-wheel", "Toggle Command Wheel", "Wheel"),
+            ("topbar-command-wheel", "Command Wheel", ""),
             LucideIcon::Compass,
             self.is_command_wheel_open(cx),
             ShellCommand::ToggleCommandWheel,
         );
         let agents_btn = topbar_toggle_btn(
-            ("topbar-regents-agents", "Regents Agents", "Agents"),
+            ("topbar-regents-agents", "Regents Agents", ""),
             BrandMark::crown(13., crown_col).into_any_element(),
             (self.agents_popover_open, sess.locked, compact),
             cx.listener(|this, _, _, cx| {
@@ -2466,14 +2462,7 @@ impl WorkspaceWindow {
             show_tips,
             cx,
         );
-        let sigil = self
-            .render_network_traffic_sigil(&sess, door, compact, cx)
-            .when(show_tips, |b| {
-                b.tooltip(
-                    CLOAKDOOR_AGENT_SPEC
-                        .tooltip_text(Some("cloak home status --json"), Some(&door_ep)),
-                )
-            });
+        let sigil = self.render_network_traffic_sigil(&sess, door, compact, cx);
         let right = h_flex()
             .min_w_0()
             .gap_1p5()
@@ -3079,19 +3068,17 @@ fn topbar_toggle_btn(
     (active, locked, compact): (bool, bool, bool),
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
-    let b = Button::new(id)
+    let symbol = compact || text.is_empty();
+    let b = Btn::interactive(id, on_click)
         .xsmall()
         .disabled(locked)
-        .accessibility_id(id)
         .accessibility_label(a11y_label)
-        .on_click(on_click)
-        .child(
-            h_flex()
-                .items_center()
-                .gap_1()
-                .child(icon)
-                .when(!compact, |el| el.child(div().text_xs().child(text))),
-        );
+        .aria_expanded(active)
+        .when(symbol, |b| {
+            b.size(px(28.)).p_0().rounded(px(7.)).tooltip(a11y_label)
+        })
+        .child(icon)
+        .when(!symbol, |b| b.child(div().text_xs().child(text)));
     if active { b.primary() } else { b.ghost() }
 }
 

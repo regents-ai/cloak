@@ -13,6 +13,7 @@ mod review;
 pub mod saved_work;
 mod sidebar;
 mod state;
+mod welcome;
 
 use self::break_ui::{ChatRenderData, build_worst_case_data, synth_huge_message};
 use self::details::render_details_drawer;
@@ -60,9 +61,9 @@ use cloak_platform::chrome::{
     SettingsSubRoute, WorkSubRoute,
 };
 use cloak_ui_kit::{
-    AgentDetailsSpec, BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier,
-    EmptyState, Format, InputCap, LucideIcon, MeterCard, NoticeTone, PrivacyBadgeTone,
-    SHOW_BREAK_UI, StatusPill, StreamWorkbench, ThemeTokens, UiSurface,
+    AgentDetailsSpec, BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, Format,
+    InputCap, LucideIcon, MeterCard, NoticeTone, PrivacyBadgeTone, SHOW_BREAK_UI, StatusPill,
+    StreamWorkbench, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -900,15 +901,14 @@ fn render_top_workspace_bar(
         false,
         move |_, w, cx| ctx_p.toggle_picker(picker_group, w, cx),
     )
-    .when(tips, |b| {
-        b.tooltip(PICKER_SPEC.tooltip_text(Some("cloak mcp-bridge"), Some(&models_ep)))
-    });
-    let sb_btn = ctx.act(
+    .tooltip("Choose a model");
+    let sidebar = ctx.clone();
+    let sb_btn = Btn::symbol(
         "chat-toggle-sidebar",
-        Format::pick(sb_open, "Hide chats", "Chats"),
-        Btn::Ghost,
-        move |c, w, cx| {
-            let next = c.ui.update(cx, |u, cx| {
+        Format::pick(sb_open, "Hide chats", "Show chats"),
+        LucideIcon::PanelLeft,
+        move |_, w, cx| {
+            let next = sidebar.ui.update(cx, |u, cx| {
                 u.sidebar_open = !u.sidebar_open;
                 cx.notify();
                 u.sidebar_open
@@ -917,7 +917,8 @@ fn render_top_workspace_bar(
                 set_pane_open(&wid_sb, false, next, w, cx);
             }
         },
-    );
+    )
+    .aria_expanded(sb_open);
     let left = UiSurface::row_wrap()
         .child(sb_btn)
         .when(grant.is_some() || tools, |el| {
@@ -1612,60 +1613,32 @@ fn collect_guidance_items(
         items.push(render_missing_model_card(vc, cx).into_any_element());
     }
     if f.welcome {
-        items.push(render_empty_welcome_state(vc, f.tight, cx).into_any_element());
+        items.push(render_empty_welcome_state(vc, t, f, cx).into_any_element());
     }
     items
 }
 
-fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> Stateful<Div> {
-    let (ctx, missing) = (vc.ctx(), vc.ws.missing_local_model);
-    let juniper_ready = !missing || vc.service.is_fixture_mode();
-    let on_local = vc
-        .ws
-        .active_thread
-        .as_deref()
-        .is_none_or(|t| t.selected_route_id == "local");
-    let sample = ctx
-        .btn(
-            "chat-try-sample-juniper",
-            Format::pick(tight, "Try Juniper", "Try a sample (Juniper Pottery)"),
-            Btn::Primary,
-            !juniper_ready,
-            move |c, w, cx| {
-                if !juniper_ready {
-                    return;
-                }
-                if let Ok(snap) = c.service.workspace_try_juniper_sample() {
-                    c.saved_work.update(cx, |e, cx| {
-                        e.bind(&snap.active_thread_id, w, cx);
-                        e.set_draft(
-                            "Update the workshop page from my event notes. Keep my writing style."
-                                .into(),
-                            w,
-                            cx,
-                        );
-                    });
-                }
-                c.notify(cx);
-            },
-        )
-        .when(!tight, |b| b.small())
-        .when(tight, |b| {
-            b.accessibility_label("Try a sample (Juniper Pottery)")
-        });
-    let folder = ctx
-        .ui_act(
-            "chat-empty-choose-folder",
-            "Choose a folder",
-            Btn::Ghost,
-            |u| u.s.folder_picker_open = true,
-        )
-        .when(!tight, |b| b.small());
-    let acts = UiSurface::row_wrap()
+fn render_empty_welcome_state(
+    vc: &ChatViewCtx<'_>,
+    t: Option<&ConversationThread>,
+    flags: GuidanceFlags,
+    cx: &App,
+) -> Stateful<Div> {
+    let ctx = vc.ctx();
+    let starter = t
+        .filter(|_| !flags.in_break)
+        .and_then(|t| welcome::Starter::for_thread(vc, t, cx));
+    let folder = ctx.ui_act(
+        "chat-empty-choose-folder",
+        "Choose a folder",
+        Btn::Ghost,
+        |u| u.s.folder_picker_open = true,
+    );
+    let actions = UiSurface::row_wrap()
         .justify_center()
-        .when(juniper_ready, |el| el.child(sample))
         .child(folder)
         .when(SHOW_BREAK_UI, |el| {
+            let missing = vc.ws.missing_local_model;
             el.child(ctx.svc_act(
                 "chat-toggle-missing-model-preview",
                 Format::pick(missing, "Restore local model", "Preview missing model"),
@@ -1673,19 +1646,25 @@ fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> St
                 move |s| s.workspace_set_missing_local_model(!missing),
             ))
         });
-    let desc = if !juniper_ready && on_local {
-        "Choose a local model or a project folder."
-    } else {
-        "Ask a question or choose a folder to work with an agent."
-    };
-    EmptyState::new("chat-empty-state", "What would you like to work on?", desc)
-        .centered()
-        .action(acts)
-        .render(cx)
+    v_flex()
+        .id("chat-empty-state")
+        .w_full()
         .flex_grow(1.)
-        .border_0()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .p_4()
+        .when(flags.tight, |el| el.p_2().gap_2())
         .bg(ThemeTokens::of(cx).canvas)
-        .when(tight, |el| el.p_2())
+        .child(
+            div()
+                .text_xl()
+                .font_semibold()
+                .text_center()
+                .child("What would you like to work on?"),
+        )
+        .children(starter)
+        .child(actions)
 }
 
 fn tts_spec(

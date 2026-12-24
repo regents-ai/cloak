@@ -20,7 +20,8 @@ mod schema;
 mod state;
 mod traces;
 
-use self::schema::{CloudProviderKey, CloudTab, build_provider_schemas, visible_cloud_tabs};
+pub(super) use self::schema::CloudProviderKey;
+use self::schema::{CloudTab, build_provider_schemas, visible_cloud_tabs};
 use self::state::{CloudSphereGlobal, CloudUiState};
 use crate::spheres::settings::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
@@ -91,7 +92,7 @@ pub(super) fn gray_brand_mark(size_px: f32, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElement {
+pub(super) fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElement {
     let is_dark = cx.theme().is_dark();
     let logo = match key {
         CloudProviderKey::Zkapi => return BrandMark::zk_api_circle(size_px, cx),

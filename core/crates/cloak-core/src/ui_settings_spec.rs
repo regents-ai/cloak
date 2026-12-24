@@ -7,7 +7,7 @@
 //! - **Agent context** (`agent_context`, `preconditions`, `authority`, `security_boundary`,
 //!   `mcp_tools`): structured piloting metadata kept hidden from the default UI and surfaced
 //!   strictly to piloting agents via `/v1/context/capabilities` and the opt-in
-//!   `Settings -> Advanced -> Show Agent Tooltips` inspector.
+//!   `Settings -> Advanced -> Show agent controls` preference.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -45,7 +45,7 @@ impl SettingSpec {
         }
     }
 
-    /// Formats structured Markdown for opt-in Agent Tooltips and `Copy for Agent`.
+    /// Formats structured Markdown for `Copy for agent`.
     pub fn agent_markdown(&self, current_state: &str) -> String {
         let tools = if self.mcp_tools.is_empty() {
             "none".to_owned()
@@ -204,15 +204,9 @@ pub const SETTING_SHOW_AGENT_TOOLTIPS: SettingSpec = SettingSpec {
     id: "settings-agent-inspection",
     element_id: "settings-show-agent-tooltips",
     surface: "settings.advanced",
-    title: "Show Agent Tooltips",
-    human_on: concat!(
-        "Currently showing extra technical tooltips (IDs, boundaries, and commands) ",
-        "for AI coding agents.",
-    ),
-    human_off: concat!(
-        "Currently hidden. Turn on to inspect hidden agent descriptions, element IDs, ",
-        "and MCP commands on settings.",
-    ),
+    title: "Show agent controls",
+    human_on: "Use the robot icon to copy details for an agent.",
+    human_off: "Show buttons to copy details for an agent.",
     human_locked: Some("Unlock Cloak to change inspection preferences."),
     agent_context: concat!(
         "Visual developer/operator toggle (`PersistedSettings.show_agent_tooltips`). Mounts ",

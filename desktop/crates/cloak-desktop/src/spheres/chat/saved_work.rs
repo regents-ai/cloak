@@ -207,7 +207,7 @@ fn b_close(id: &'static str, lbl: &'static str, ghost: bool) -> Button {
     }
 }
 fn comp_btn(
-    id: &'static str,
+    id: impl Into<ElementId>,
     lbl: &'static str,
     kind: Btn,
     tight: bool,
@@ -794,6 +794,54 @@ impl SavedWork {
             self.capture(w, cx);
         }
     }
+    pub(super) fn has_open_edits(&self, tid: &str, owner: EntityId, cx: &App) -> bool {
+        live_editors(cx).iter().any(|ed| {
+            let e = if ed.entity_id() == owner {
+                self
+            } else {
+                ed.read(cx)
+            };
+            let inp = e.input.read(cx);
+            e.edits.contains_key(tid)
+                || e.submits.contains_key(tid)
+                || e.editing.get(tid).is_some_and(|q| q.changed(cx))
+                || (e.thread_id == tid && (inp.is_composing() || inp.value() != e.displayed))
+        })
+    }
+
+    pub(super) fn insert_starter(
+        &mut self,
+        target: &(SaveAckScope, u64),
+        text: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.input.read(cx);
+        if self.locked || !input.is_editable() || !input.value().is_empty() {
+            return;
+        }
+        let Some(live) = self.service.chat_get_thread(&self.thread_id) else {
+            return;
+        };
+        if live.scope != target.0
+            || live.draft_rev != target.1
+            || live.draft_unavailable
+            || !live.draft.is_empty()
+            || !live.thread.messages.is_empty()
+            || live.thread.has_pending_work()
+            || self.has_open_edits(&live.thread.id, cx.entity_id(), cx)
+            || self.attachment_target(&live.thread, cx).as_ref() != Some(target)
+        {
+            return;
+        }
+        // An insertion leaves the caret at the end and can be undone as one edit.
+        self.input.update(cx, |input, cx| {
+            input.insert(text, w, cx);
+            input.focus(w, cx);
+        });
+        self.capture(w, cx);
+    }
+
     fn showing(&self, sc: &SaveAckScope, cx: &App) -> bool {
         !self.locked
             && !is_quitting(cx)
@@ -1404,19 +1452,7 @@ before requesting this action again."
         {
             return Err("This chat changed. Close this dialog and review it again.");
         }
-        let unsent = live_editors(cx).iter().any(|ed| {
-            let e = if ed.entity_id() == cx.entity_id() {
-                &*self
-            } else {
-                ed.read(cx)
-            };
-            let inp = e.input.read(cx);
-            e.edits.contains_key(tid)
-                || e.submits.contains_key(tid)
-                || e.editing.get(tid).is_some_and(|q| q.changed(cx))
-                || (&e.thread_id == tid && (inp.is_composing() || inp.value() != e.displayed))
-        });
-        if unsent {
+        if self.has_open_edits(tid, cx.entity_id(), cx) {
             return Err("Finish the open edits in both windows, then try again.");
         }
         if !delete {
@@ -1877,7 +1913,7 @@ impl Render for SavedWork {
                 let (tp, sp) = (tid.clone(), sc.clone());
                 acts = acts.child(
                     comp_btn(
-                        "chat-skycloak-pace",
+                        format!("chat-skycloak-pace-{}-{tid}-{rg}-{paused}", sc.service_gen),
                         Format::pick(paused, "Resume", "Pause"),
                         Btn::Ghost,
                         tight,
@@ -1889,7 +1925,7 @@ impl Render for SavedWork {
                 );
             }
             acts = acts.child(comp_btn(
-                "chat-stop-run",
+                format!("chat-stop-run-{}-{tid}-{rg}", sc.service_gen),
                 "Stop",
                 Btn::Danger,
                 tight,

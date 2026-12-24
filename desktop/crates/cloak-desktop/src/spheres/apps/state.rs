@@ -357,7 +357,7 @@ pub struct CodingToolUiRow {
 }
 
 impl CodingToolUiRow {
-    pub fn subtitle(&self, worst_first: bool) -> String {
+    pub fn detail_parts(&self, worst_first: bool, expanded: bool) -> Vec<String> {
         const WORST_PATH: &str = concat!(
             "/Users/alex.mercer/Engineering/monorepo-workspace-with-very-long-unbreakable-path/",
             ".local/share/claude-code-canary/bin/claude",
@@ -369,7 +369,10 @@ impl CodingToolUiRow {
         } else {
             self.path.clone()
         };
-        let mut parts = vec![head];
+        let mut parts = Vec::new();
+        if expanded || !self.detected || worst_first {
+            parts.push(head);
+        }
         for (on, tag) in [
             (self.wsl, "WSL2 (wire inside Linux)"),
             (
@@ -385,10 +388,10 @@ impl CodingToolUiRow {
                 parts.push(tag.into());
             }
         }
-        if !self.primary_config_path.is_empty() {
+        if expanded && !self.primary_config_path.is_empty() {
             parts.push(Format::middle_truncate(&self.primary_config_path, 30));
         }
-        parts.join(" · ")
+        parts
     }
 }
 
@@ -539,6 +542,7 @@ pub struct AppsUiState {
     pub dismissed_preview_ids: BTreeSet<String>,
     pub selected_item_id: Option<String>,
     pub quick_connect_show_all_providers: bool,
+    pub quick_connect_methods: Option<crate::spheres::cloud::CloudProviderKey>,
     pub quick_connect_custom_cap_open: bool,
     pub add_local_app_open: bool,
     pub notice: Option<(NoticeTone, String)>,

@@ -681,8 +681,12 @@ impl WorkspaceWindow {
     }
 
     fn show_new_chat(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.bind_chat_thread(&id, window, cx);
-        self.navigate_destination(CloakDestination::Chat { item_id: Some(id) }, window, cx)
+        let opened =
+            self.navigate_destination(CloakDestination::Chat { item_id: Some(id) }, window, cx);
+        if opened {
+            window.focus(&self.chat_input.focus_handle(cx), cx);
+        }
+        opened
     }
 
     fn resolve_cloud_model_name(&self, route_id: &str) -> String {

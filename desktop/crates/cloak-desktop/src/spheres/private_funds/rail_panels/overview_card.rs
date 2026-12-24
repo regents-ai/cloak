@@ -8,7 +8,7 @@ use super::{
 use crate::state::gallery;
 use cloak_ui_kit::{BreakUiMode, LucideIcon, NoticeTone, StatusPill, UiSurface};
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, h_flex, tooltip::Tooltip, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 use std::collections::BTreeSet;
 
@@ -213,7 +213,8 @@ pub(super) fn render_card<V: 'static>(
         .child(head)
         .child(UiSurface::quiet(spec.summary, cx))
         .child(actions.mt_auto().justify_end().children(site))
-        .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx));
+        .aria_description(detail)
+        .tooltip(UiSurface::hint(format!("Open {}", spec.short_label)));
     let preview = pick(spec.mainnet_compile_locked, "preview", "");
     let hay = format!(
         "{} {} {} {} {net_tag} {badge} {preview}",

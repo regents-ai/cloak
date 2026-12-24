@@ -352,19 +352,19 @@ impl WorkspaceWindow {
                 )
             })
             .when(show_spec, |el| {
-                let spec_md = active_spec.agent_details.markdown_summary();
+                let spec_md = format!(
+                    "{}\n{}",
+                    active_spec.subtitle,
+                    active_spec.agent_details.markdown_summary()
+                );
                 el.child(
                     v_flex()
                         .px_3()
                         .pt_2()
                         .gap_1()
-                        .child(active_spec.agent_details.strip(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(spec_md.clone()))
-                            },
-                            cx,
-                        ))
-                        .child(UiSurface::quiet(active_spec.subtitle, cx)),
+                        .child(active_spec.agent_details.strip(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(spec_md.clone()))
+                        })),
                 )
             })
             .when_some(notice, |el, msg| {

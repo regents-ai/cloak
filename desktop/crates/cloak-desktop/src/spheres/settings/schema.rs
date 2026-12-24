@@ -170,7 +170,7 @@ const TAB_ROWS: &[&str] = &[
      alert delivery tests.|settings.notifications|Strictly redacted OS notifications (zero secrets or prompt text)",
     "settings-tab-status-proofs|Status & Proofs|Live posture, canonical Trust & Proofs verification, \
      and formal verification catalog.|settings.status_proofs|Dynamic FormalVerificationCatalog + canonical ReceiptBundle SHA-256",
-    "settings-tab-advanced|Advanced|CloakDoor port, spend caps, Agent Tooltips, runtime packs, \
+    "settings-tab-advanced|Advanced|CloakDoor port, spend caps, agent controls, runtime packs, \
      and diagnostics.|settings.advanced|CloakDoor port, exact micro-USD SpendGuard, categorized runtime packs",
     "settings-tab-developer|Developer|BreakUI stress fixtures, lossless migration inspector, and \
      shell chrome controls.|settings.developer|Dev-only BreakUiMode toggle, read-only migrator, cached Chrome handles",
@@ -248,8 +248,7 @@ const SEARCH_ROWS: &[&str] = &[
     "search.rewriter|Prompt Rewriter|Local grammar-constrained prompt rewording before cloud dispatch|prompt-rewriter|reword stylometry",
     "search.spend|Spend Guard Daily & Per-Call Caps|Exact integer micro-USD daily, monthly, and per-call limits|spend|cap budget usd limit",
     "search.models|Models|Free memory, NEAR hardware check, Venice Anonymous and encrypted KV cache|models|memory timeout venice kv shred",
-    "search.tooltips|Show Agent Tooltips|Opt-in hover popovers, Element IDs, CLI commands, \
-     endpoints, and MCP tools|agent-tooltips|mcp cli",
+    "search.tooltips|Show agent controls|Copy details for an agent|agent-tooltips|mcp cli tooltips",
     "search.onboarding|Replay Onboarding & Tour|Reopen the Welcome to Cloak walkthrough and inline \
      Route Tour|onboarding|welcome walkthrough",
     "search.packs|Categorized Optional Runtime Packs|Local AI, Private Cloud & Sealed Sandbox, \

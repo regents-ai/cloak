@@ -34,6 +34,7 @@ fn finish_switch(ctx: &ChatCtx, next_id: String, fw: bool, w: &mut Window, cx: &
         ctx.ui.update(cx, |u, _| u.sidebar_open = false);
     }
     ctx.switch_thread(next_id, w, cx);
+    w.focus(&ctx.parent.read(cx).chat_input.focus_handle(cx), cx);
 }
 
 pub(crate) fn render_thread_sidebar(

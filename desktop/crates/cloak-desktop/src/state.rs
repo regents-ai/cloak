@@ -87,7 +87,7 @@ pub(crate) const PEARL_DESCRIPTION: &str = concat!(
 );
 
 pub(crate) mod gallery {
-    use cloak_ui_kit::{BrandMark, Btn, LucideIcon, NoticeTone, UiSurface};
+    use cloak_ui_kit::{BrandMark, Btn, LucideIcon, NoticeTone, ThemeTokens, UiSurface};
     use gpui_kit::component::{
         Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -103,7 +103,7 @@ pub(crate) mod gallery {
         button
             .opacity(0.)
             .group_hover(GROUP, |s| s.opacity(1.))
-            .focus_visible(|s| s.opacity(1.))
+            .focus(|s| s.opacity(1.))
     }
 
     pub(crate) fn icon(id: String, label: String, icon: LucideIcon) -> Button {
@@ -136,6 +136,9 @@ pub(crate) mod gallery {
         };
         let launch = Btn::act(id, verb, Btn::Ghost, cx.listener(open))
             .accessibility_label(format!("{verb} {title}"));
+        let tok = ThemeTokens::of(cx);
+        let hover = tok.fg.opacity(if tok.dark { 0.055 } else { 0.045 });
+        let press = tok.fg.opacity(if tok.dark { 0.115 } else { 0.095 });
         let card = base
             .relative()
             .group(GROUP)
@@ -143,6 +146,15 @@ pub(crate) mod gallery {
             .overflow_hidden()
             .cursor_pointer()
             .on_click(cx.listener(open))
+            .child(
+                div()
+                    .id(format!("gallery-card-tint-{key}"))
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(9.))
+                    .group_hover(GROUP, |s| s.bg(hover))
+                    .group_active(GROUP, |s| s.bg(press)),
+            )
             .when(pinned, |card| {
                 let blue: Hsla = NoticeTone::InfoBlue.border_color(cx).into();
                 card.child(

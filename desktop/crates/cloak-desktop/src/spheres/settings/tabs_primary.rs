@@ -35,9 +35,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
-    h_flex,
-    tooltip::Tooltip,
-    v_flex,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -1328,7 +1326,7 @@ impl WorkspaceWindow {
                                 right,
                                 cx,
                             )
-                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                            .tooltip(UiSurface::hint(tip))
                         })
                         .collect()
                 }),
@@ -1360,7 +1358,7 @@ impl WorkspaceWindow {
                     .min_w_0()
                     .w_full()
                     .flex_shrink_0()
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(UiSurface::hint(tip))
                     .child(
                         Row::new(info.title)
                             .subtitle(info.subtitle)

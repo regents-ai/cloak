@@ -167,20 +167,20 @@ impl WorkspaceWindow {
         } else {
             ("Not detected", NoticeTone::Neutral)
         };
-        let mut detail = tool.subtitle(worst_first);
+        let mut parts = tool.detail_parts(worst_first, exp);
         if let Some(count) = reg.and_then(|(id, _)| door.app_requests.get(&id)) {
-            detail.push_str(" · ");
-            detail.push_str(&Format::plural(*count as usize, "request", "requests"));
+            parts.push(Format::plural(*count as usize, "request", "requests"));
         }
         if cloud_ready
             && !compat.compatible
             && let Some(reason) = compat.reason.as_deref()
         {
-            detail.push_str(&format!(" · {reason}"));
+            parts.push(reason.to_owned());
         }
         if let Some(cap) = tool.daily_limit_micro_usd {
-            detail.push_str(&format!(" · {}/day cap", format_micro_usd(cap)));
+            parts.push(format!("{}/day cap", format_micro_usd(cap)));
         }
+        let detail = parts.join(" · ");
         let busy_this = ui.wire_tool == Some(tid);
         let (primary_kind, p_id, p_lbl, p_kind, p_dis, p_ch) = if !tool.wired && cloud_ready {
             let lbl = if busy_this {
@@ -244,6 +244,8 @@ impl WorkspaceWindow {
         let p_tip = matches!(primary_kind, ToolPrimary::Wire | ToolPrimary::CloudConnect)
             .then_some(cfg_tip)
             .flatten();
+        let reveal_on_focus = primary_kind == ToolPrimary::Wire && !tool.unsaved && !sym_blocked;
+        let primary_label = format!("{p_lbl} {}", tool.name);
         let primary_btn = Btn::view(
             p_id,
             p_lbl,
@@ -252,10 +254,28 @@ impl WorkspaceWindow {
             move |t, cx| t.dispatch_tool_change(tid, p_ch.clone(), reg, cx),
             cx,
         )
-        .when_some(p_tip, |b, msg| b.tooltip(msg));
+        .accessibility_label(primary_label)
+        .when_some(p_tip, |b, msg| b.tooltip(msg))
+        .when(reveal_on_focus && !exp && !busy_this, |b| {
+            b.opacity(0.)
+                .group_hover("coding-agent", |s| s.opacity(1.))
+                .focus(|s| s.opacity(1.))
+        });
         let ctrl = UiSurface::row_wrap()
             .gap_1p5()
-            .child(StatusPill::label(pill_lbl, pill_tone, cx))
+            .when(pill_lbl == "Configured", |row| {
+                row.child(
+                    div()
+                        .id(format!("configured-{tid}"))
+                        .role(Role::Image)
+                        .aria_label("Configured")
+                        .tooltip(UiSurface::hint("Configured"))
+                        .child(cloak_ui_kit::BrandMark::icon(LucideIcon::Check, 15.)),
+                )
+            })
+            .when(pill_lbl != "Configured" && pill_lbl != "Detected", |row| {
+                row.child(StatusPill::label(pill_lbl, pill_tone, cx))
+            })
             .child(primary_btn)
             .when(tool.unsaved, |r| {
                 r.child(Btn::v_primary(
@@ -269,21 +289,36 @@ impl WorkspaceWindow {
                 ))
             })
             .child(
-                Btn::v_ghost(
+                Btn::symbol(
                     format!("tool-preflight-btn-{tid}"),
-                    Format::pick(exp, "Less", "More"),
-                    move |t, cx| {
+                    format!("{} details", tool.name),
+                    if exp {
+                        LucideIcon::ChevronUp
+                    } else {
+                        LucideIcon::Ellipsis
+                    },
+                    cx.listener(move |t, _, _, cx| {
                         t.update_apps_ui(cx, |st| {
                             st.expanded_tool_preflight =
                                 (st.expanded_tool_preflight != Some(tid)).then_some(tid)
                         })
-                    },
-                    cx,
+                    }),
                 )
                 .aria_expanded(exp),
             );
         v_flex()
-            .child(Row::sub(tool.name, detail, ctrl, cx))
+            .child(
+                Row::custom(
+                    tool.name,
+                    (!detail.is_empty()).then(|| detail.into()),
+                    ctrl,
+                    cx,
+                )
+                .id(format!("coding-agent-{tid}"))
+                .group("coding-agent")
+                .role(Role::Group)
+                .aria_label(format!("{} · {pill_lbl}", tool.name)),
+            )
             .when(exp, |el| {
                 let needs_reg = reg.is_none() || tool.removed;
                 let secondary = [

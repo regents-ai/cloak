@@ -18,7 +18,7 @@ pub(super) fn provider_card_copy(
     ui: &CloudUiState,
     mode: Option<&EvaluatedProviderMode>,
     multi_mode_filtered: bool,
-) -> (SharedString, Option<&'static str>, String) {
+) -> (SharedString, Option<&'static str>) {
     let (desc, warn): (&'static str, Option<&'static str>) = match schema.key {
         CloudProviderKey::Zkapi => (
             "Unlinkable ZK ETH tickets over Tor",
@@ -98,16 +98,7 @@ pub(super) fn provider_card_copy(
         }
         _ => desc.into(),
     };
-    let mut tip = schema.subtitle.to_owned();
-    if let Some(note) = &schema.platform_note {
-        tip.push('\n');
-        tip.push_str(note);
-    }
-    if let Some(caveat) = mode.and_then(|m| m.caveat.as_deref()) {
-        tip.push('\n');
-        tip.push_str(caveat);
-    }
-    (line, warn, tip)
+    (line, warn)
 }
 
 pub(super) fn render_card_type_dots<V: 'static>(
@@ -147,9 +138,9 @@ pub(super) fn render_card_type_dots<V: 'static>(
             color.a = if dimmed { 0.28 } else { 0.95 };
             let a11y = format!("{}{mode_note}", meta.label);
             let tip = if key == CloudProviderKey::Boundless && tag == CloudPrivacyTag::Zdr {
-                "Boundless discards prompts. Upstream retention varies by model.".to_owned()
+                "ZDR at Boundless · Hosts vary".to_owned()
             } else {
-                format!("{a11y}: {}", meta.tooltip)
+                meta.label.clone()
             };
             let on_tag = on_tag.clone();
             Some(
@@ -181,7 +172,6 @@ pub(super) fn render_card_type_dots<V: 'static>(
             let dimmed = !selected_styles.is_empty() && !selected_styles.contains(&style);
             let mut color = Hsla::from(rgb(style.accent_hex(dark)));
             color.a = if dimmed { 0.28 } else { 0.95 };
-            let tip = format!("{}: {}", style.label(), style.tooltip());
             row.child(
                 Button::new(format!("provider-style-{}-Abliterated", key.id()))
                     .ghost()
@@ -191,7 +181,7 @@ pub(super) fn render_card_type_dots<V: 'static>(
                     .h(px(14.))
                     .rounded(px(4.))
                     .accessibility_label("Abliterated models available")
-                    .tooltip(tip)
+                    .tooltip("Abliterated models")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         on_style(style, this, cx);
@@ -211,7 +201,7 @@ pub(super) fn render_card_type_dots<V: 'static>(
 fn filter_pill(
     id: String,
     label: impl Into<SharedString>,
-    tip: String,
+    tip: &'static str,
     a11y: String,
     (accent, active): (Hsla, bool),
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -278,7 +268,14 @@ pub(super) fn render_gallery_filter_bar<V: 'static>(
             let (tag, active) = (meta.id, ui.selected_tags.contains(&meta.id));
             let accent = Hsla::from(rgb(tag_accent_hex(meta, dark)));
             let label = meta.label.clone();
-            let tip = format!("{label}: {}", meta.tooltip);
+            let tip = match tag {
+                CloudPrivacyTag::Unlinkable => "Unlinkable requests",
+                CloudPrivacyTag::AnonNet => "Anonymous network",
+                CloudPrivacyTag::E2ee => "End-to-end encryption",
+                CloudPrivacyTag::Attested => "Verified hardware",
+                CloudPrivacyTag::Zdr => "Zero data retention",
+                CloudPrivacyTag::Standard => "Standard privacy terms",
+            };
             let on_tag = on_tag.clone();
             filter_pill(
                 format!("taxonomy-tag-{tag:?}"),
@@ -301,7 +298,10 @@ pub(super) fn render_gallery_filter_bar<V: 'static>(
             let active = ui.selected_model_styles.contains(&style);
             let accent = Hsla::from(rgb(style.accent_hex(dark)));
             let label = style.label();
-            let tip = format!("{label}: {}", style.tooltip());
+            let tip = match style {
+                ModelStyleTag::Normal => "Original models",
+                ModelStyleTag::Abliterated => "Models with fewer refusals",
+            };
             let on_style = on_style.clone();
             filter_pill(
                 format!("model-style-tag-{style:?}"),

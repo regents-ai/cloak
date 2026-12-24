@@ -6,6 +6,7 @@ mod coding_agents;
 mod delegation;
 mod firewall;
 mod local_apps;
+mod providers;
 mod spending;
 
 use super::break_ui::preview_remote_leases;
@@ -40,7 +41,7 @@ use cloak_desktop_service::{
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, InputCap,
-    NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, StatusPill, UiSurface,
+    LucideIcon, NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::component::{Disableable as _, switch::Switch, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -622,22 +623,41 @@ impl WorkspaceWindow {
             && on
             && registrations.1.is_none()
             && !self.service.has_external_readonly_host();
-        let add = Btn::v_toggle(
+        let add = Btn::symbol(
             "apps-local-add",
-            "Add Local App…",
-            ui.add_local_app_open,
-            |t, cx| t.update_apps_ui(cx, |s| s.add_local_app_open = !s.add_local_app_open),
-            cx,
+            Format::pick(
+                ui.add_local_app_open,
+                "Close local app setup",
+                "Add local app",
+            ),
+            if ui.add_local_app_open {
+                LucideIcon::X
+            } else {
+                LucideIcon::Plus
+            },
+            cx.listener(|t, _, _, cx| {
+                t.update_apps_ui(cx, |s| s.add_local_app_open = !s.add_local_app_open)
+            }),
         )
+        .aria_expanded(ui.add_local_app_open)
         .disabled(!can_add || ui.slot(Slot::Lease).busy || ui.one_time_lease.is_some());
-        let scan_btn = Btn::view(
-            "apps-scan-tools-btn",
-            scan_lbl,
-            Btn::Ghost,
-            scan_busy,
-            |t, cx| t.trigger_tool_scan_async(true, cx),
-            cx,
-        );
+        let scan_btn = if !ui.tools_scanned || scan_busy {
+            Btn::view(
+                "apps-scan-tools-btn",
+                scan_lbl,
+                Btn::Ghost,
+                scan_busy,
+                |t, cx| t.trigger_tool_scan_async(true, cx),
+                cx,
+            )
+        } else {
+            Btn::symbol(
+                "apps-scan-tools-btn",
+                "Rescan coding agents",
+                LucideIcon::RefreshCw,
+                cx.listener(|t, _, _, cx| t.trigger_tool_scan_async(true, cx)),
+            )
+        };
         let wirer_hdr = PageHeader::new("Coding Agents")
             .compact()
             .right(scan_btn)
@@ -1099,16 +1119,16 @@ impl WorkspaceWindow {
             let status = Format::pick(cloud.offline, "Off · Offline Session", "Off · Local only");
             return b.sub("Cloud Routing", status, connection_settings, cx);
         }
-        let (route, r_lbl) = (cloud.selected_route, cloud.route_label.clone());
+        let route = cloud.selected_route;
         let transport = transport_label(cloud);
         let status = if cloud.security_profile.route_refusal(route).is_some() {
-            format!("{r_lbl} · Unavailable in this mode")
+            "Unavailable in this mode"
         } else if cloud.blocked {
-            format!("Apps paused · {transport}")
+            "Apps paused"
         } else if cloud.enabled {
-            format!("{r_lbl} · {transport}")
+            "On"
         } else {
-            format!("Off · {r_lbl} · {transport}")
+            "Off"
         };
         let master_sw = ui_sw(
             "qc-master-cloud-switch",
@@ -1123,50 +1143,7 @@ impl WorkspaceWindow {
                 |el| el.child(connection_settings),
             )
             .child(master_sw);
-        let routes = if ui.quick_connect_show_all_providers {
-            ALL_CLOUD_ROUTES
-        } else {
-            TRAY_CYCLE_CLOUD_ROUTES
-        };
-        let pills = UiSurface::row_wrap()
-            .gap_1()
-            .children(routes.iter().copied().map(|r| {
-                Btn::view(
-                    format!("qc-provider-{}", r.as_str()),
-                    cloud_route_short_label(r),
-                    Btn::active_kind(r == route),
-                    !can_mut || stamp.offline,
-                    move |t, cx| {
-                        let res = t
-                            .service
-                            .cloud_routing_select_route(r)
-                            .map(|n| format!("Selected {} for coding agents.", n.route_label));
-                        t.finish_cloud_op(NoticeTone::InfoBlue, res, true, cx);
-                    },
-                    cx,
-                )
-                .aria_selected(r == route)
-            }))
-            .child(Btn::v_ghost(
-                "qc-toggle-all-providers-btn",
-                Format::pick(
-                    ui.quick_connect_show_all_providers,
-                    "Fewer",
-                    "All Providers…",
-                ),
-                |t, cx| {
-                    t.update_apps_ui(cx, |st| {
-                        st.quick_connect_show_all_providers = !st.quick_connect_show_all_providers
-                    })
-                },
-                cx,
-            ));
-        let sub = CloudSubRoute::from_alias(route.as_str()).unwrap_or(CloudSubRoute::Boundless);
-        let prov_lbl = Format::pick(
-            route == DoorRoute::BoundlessKey,
-            "API Key…",
-            "Provider Settings…",
-        );
+        let prov_row = self.quick_provider_gallery(ui, route, stamp, can_mut, window, cx);
         let allow_dis =
             !can_mut || ui.slot(Slot::Wire).busy || self.service.has_external_readonly_host();
         let next_tor = !cloud.token_tor;
@@ -1174,24 +1151,31 @@ impl WorkspaceWindow {
             window.use_keyed_state(("qc-custom-cap", stamp.service_generation), cx, |w, cx| {
                 InputCap::capped_input(w, cx, "e.g. 50.00", 32)
             });
-        let allow_ctrl = UiSurface::row_wrap()
+        let transport_ctrl = UiSurface::row_wrap()
             .gap_1()
             .when(cloud.can_toggle_tor, |row| {
-                row.child(Btn::view(
-                    "qc-transport-toggle-btn",
-                    Format::pick(next_tor, "Use Tor", "Use Direct HTTPS"),
-                    Btn::Ghost,
-                    !can_mut,
-                    move |t, cx| {
-                        if let Err(e) = t.service.cloud_routing_set_tor(next_tor) {
-                            t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
-                        }
-                        t.refresh_all_stores(cx);
-                        t.sync_native_tray_state(cx);
-                    },
-                    cx,
-                ))
-            })
+                row.child(
+                    Btn::view(
+                        "qc-transport-toggle-btn",
+                        Format::pick(next_tor, "Use Tor", "Use Direct HTTPS"),
+                        Btn::Ghost,
+                        !can_mut,
+                        move |t, cx| {
+                            if let Err(e) = t.service.cloud_routing_set_tor(next_tor) {
+                                t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
+                            }
+                            t.refresh_all_stores(cx);
+                            t.sync_native_tray_state(cx);
+                        },
+                        cx,
+                    )
+                    .when(!next_tor, |b| {
+                        b.tooltip("Shares your network address with the provider")
+                    }),
+                )
+            });
+        let allow_ctrl = UiSurface::row_wrap()
+            .gap_1()
             .children(CAP_PRESETS.iter().copied().map(|amount| {
                 let field = inp.clone();
                 Btn::v_win(
@@ -1219,28 +1203,20 @@ impl WorkspaceWindow {
                     cx,
                 )
                 .disabled(allow_dis),
-            )
-            .child(Btn::v_win_act(
-                "qc-open-provider-settings-btn",
-                prov_lbl,
-                Btn::Ghost,
-                move |t, w, cx| {
-                    t.navigate_destination(CloakDestination::Cloud { sub }, w, cx);
-                },
-                cx,
-            ));
-        let prov_row = Row::new("Provider")
-            .stacked(true)
-            .trailing(pills)
-            .render(cx);
-        let allow_sub = cloud.allowance_label.clone();
+            );
+        let link = format!("{transport} · {}", cloud.allowance_label);
         b = b
             .sub("Cloud Routing", status, hdr_ctrl, cx)
             .when_some(spending::quick_connect_policy_banner(cloud, cx), |b, n| {
                 b.row(n)
             })
             .row(prov_row)
-            .sub("Transport & Limits", allow_sub, allow_ctrl, cx);
+            .sub("Connection & spending", link, transport_ctrl, cx)
+            .row(
+                Row::new("Daily cap per app")
+                    .trailing(allow_ctrl)
+                    .render(cx),
+            );
         if ui.quick_connect_custom_cap_open {
             let cap_in = inp.clone();
             let btn = Btn::v_primary(

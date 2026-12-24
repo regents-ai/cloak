@@ -11,14 +11,11 @@ use gpui_kit::component::{
     button::Button,
     h_flex,
     input::{InputEvent, InputState, TextareaState},
-    tooltip::Tooltip,
 };
 use gpui_kit::*;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::controls::{
-    Btn, CraftLayoutExt as _, PostureBanner, UiSurface, a11y_btn, h_between, h_row,
-};
+use crate::controls::{Btn, CraftLayoutExt as _, PostureBanner, UiSurface, a11y_btn, h_row};
 
 /// Single-source compile-time flag enabling dev-only `/break-ui` tooling and preview datasets.
 pub const SHOW_BREAK_UI: bool = cfg!(any(debug_assertions, feature = "fixture-pilot"));
@@ -218,7 +215,7 @@ impl ElementTier {
     }
 }
 
-/// Metadata surfaced when `Settings -> Advanced -> Show Agent Tooltips` is enabled.
+/// Metadata copied on demand via `Settings -> Advanced -> Show agent controls`.
 #[derive(Debug, Clone)]
 pub struct AgentDetailsSpec {
     pub element_id: &'static str,
@@ -244,7 +241,7 @@ impl AgentDetailsSpec {
         )
     }
 
-    pub fn tooltip_text(&self, cli: Option<&str>, endpoint: Option<&str>) -> String {
+    fn copy_text(&self, cli: Option<&str>, endpoint: Option<&str>) -> String {
         let mut out = self.markdown_summary();
         for (label, opt) in [("CLI", cli), ("Endpoint", endpoint)] {
             if let Some(val) = opt.map(str::trim).filter(|s| !s.is_empty()) {
@@ -263,11 +260,7 @@ impl AgentDetailsSpec {
         cx: &App,
     ) -> Option<Button> {
         let border = NoticeTone::InfoBlue.border_color(cx);
-        let (kind, suffix) = if is_context {
-            ("Context", "agent context")
-        } else {
-            ("Details", "for agent")
-        };
+        let kind = if is_context { "Context" } else { "Details" };
         enabled.then(|| {
             a11y_btn(id)
                 .xsmall()
@@ -278,7 +271,7 @@ impl AgentDetailsSpec {
                 .rounded(px(ThemeTokens::RADIUS_INPUT))
                 .border_color(border)
                 .accessibility_label(format!("Agent {kind}: {element_id} — click to copy"))
-                .tooltip(format!("{payload}\nClick to copy {suffix}"))
+                .tooltip("Copy for agent")
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     cx.write_to_clipboard(ClipboardItem::new_string(payload.clone()));
@@ -295,7 +288,7 @@ impl AgentDetailsSpec {
         enabled: bool,
         cx: &App,
     ) -> Option<Button> {
-        let md = self.tooltip_text(cli, endpoint);
+        let md = self.copy_text(cli, endpoint);
         Self::copy_badge(id, self.element_id, md, false, enabled, cx)
     }
 
@@ -309,36 +302,14 @@ impl AgentDetailsSpec {
         Self::copy_badge(id, element_id, agent_markdown, true, enabled, cx)
     }
 
-    pub fn strip(
-        &self,
-        on_copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-        cx: &App,
-    ) -> Div {
-        let tip: SharedString = self.markdown_summary().into();
-        let header = format!("{} · {}", self.element_id, self.tier.label());
-        let detail = format!("{} · MCP: {}", self.boundary, self.tools_csv());
-        let info = h_row(8.)
-            .id(format!("agent-details-info-{}", self.element_id))
-            .flex_1()
-            .flex_wrap()
-            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-            .child(Icon::new(IconName::Bot).xsmall())
-            .child(UiSurface::heading_xs(header).min_w_0())
-            .child(UiSurface::quiet(detail, cx).min_w_0());
+    pub fn strip(&self, on_copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
         let copy = Btn::ghost(
             format!("agent-copy-{}", self.element_id),
-            "Copy for Agent",
+            "Copy for agent",
             on_copy,
         )
-        .accessibility_label(format!("Copy Agent Details for {}", self.element_id))
-        .tooltip("Copy Agent Details as Markdown");
-        h_between(8.)
-            .px_2p5()
-            .py_1p5()
-            .flex_wrap()
-            .toned_card(ThemeTokens::RADIUS_ROW, NoticeTone::InfoBlue, cx)
-            .child(info)
-            .child(copy)
+        .accessibility_label(format!("Copy agent details for {}", self.element_id));
+        h_row(8.).justify_end().child(copy)
     }
 }
 

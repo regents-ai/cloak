@@ -62,7 +62,6 @@ use gpui_kit::base::StyledExt as _;
 #[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::component::input::{Input, InputState};
 #[cfg(feature = "pack-p2p-serving")]
-use gpui_kit::component::tooltip::Tooltip;
 #[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 #[cfg(feature = "pack-p2p-serving")]
@@ -895,7 +894,7 @@ impl WorkWorkbenchView {
                         .border_color(cx.theme().border)
                         .role(Role::Status)
                         .aria_label(tip.clone())
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .tooltip(UiSurface::hint(tip))
                         .test_support()
                 });
                 h_flex()

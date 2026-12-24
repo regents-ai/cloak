@@ -647,16 +647,10 @@ impl WorkspaceWindow {
             })
             .when(show_tooltips, |el| {
                 let s = meta.agent.markdown_summary();
-                el.child(meta.agent.strip(
-                    cx.listener(move |t, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(s.clone()));
-                        let c = s.clone();
-                        t.update_settings_ui(cx, |u| {
-                            u.status_banner = Some(format!("Copied Agent Details:\n{c}"))
-                        });
-                    }),
-                    cx,
-                ))
+                el.child(meta.agent.strip(cx.listener(move |t, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(s.clone()));
+                    t.update_settings_ui(cx, |u| u.status_banner = Some("Copied for agent".into()));
+                })))
             })
             .child(detail_body);
 

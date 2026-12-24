@@ -55,7 +55,6 @@ use gpui_kit::component::{
     chart::BarChart,
     h_flex,
     input::{Input, InputState},
-    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1769,7 +1768,7 @@ impl WorkspaceWindow {
                     .or(schema.modes.first());
                 let multi_mode = schema.modes.iter().filter(|m| m.runnable).count() > 1;
                 let title = super::cloud_provider_display_label(key);
-                let (desc_line, warn_line, card_tip) =
+                let (desc_line, warn_line) =
                     provider_card_copy(schema, ui, mode, multi_mode && !selected_vec.is_empty());
                 let mut text = format!(
                     "{title} {} {} {} {desc_line}",
@@ -1857,12 +1856,7 @@ impl WorkspaceWindow {
                             ))
                         },
                     );
-                    let tip = card_tip.clone();
-                    return (
-                        text,
-                        base.child(body)
-                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
-                    );
+                    return (text, base.child(body));
                 };
                 let cooldown =
                     analytics::resolve_provider_cooldown(schema, ui, stamp, cooldowns, break_mode);
@@ -1897,7 +1891,7 @@ impl WorkspaceWindow {
                             .child(status)
                             .child(actions.ml_auto().justify_end()),
                     )
-                    .tooltip(move |w, cx| Tooltip::new(card_tip.clone()).build(w, cx));
+                    .tooltip(UiSurface::hint(format!("Configure {title}")));
                 (text, tile)
             })
             .collect();
