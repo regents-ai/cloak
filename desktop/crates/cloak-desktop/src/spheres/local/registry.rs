@@ -1,9 +1,9 @@
 //! Declarative 7-Pillar / 17-Page Local Workspace registry and shared `cloak-ui-kit` bridges.
 
 use crate::spheres::local::state::{LocalUiState, local_ui_entity};
+use crate::spheres::settings::SettingsAnchor;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_desktop_service::LifecycleEvent;
 use cloak_ui_kit::{
     AgentDetailsSpec, Btn, ConfirmSheet, CopySecretButton, ElementTier, EmptyState, LucideIcon,
     NoticeTone, PostureBanner, Row, SectionTabs, UiSurface, VirtualList,
@@ -37,6 +37,8 @@ pub(crate) enum LocalPillar {
 pub(crate) enum LocalPage {
     #[default]
     Models,
+    Engines,
+    Studio,
     Benchmarks,
     Swarm,
     Library,
@@ -155,7 +157,7 @@ pub(crate) const LOCAL_PILLARS: &[PillarSpec] = &[
         "local-pillar-models",
         "Models",
         LucideIcon::Cpu,
-        &[Pg::Models, Pg::Benchmarks],
+        &[Pg::Models, Pg::Engines, Pg::Studio, Pg::Benchmarks],
     ),
     pillar(
         Pl::Swarm,
@@ -213,10 +215,32 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         (Pg::Models, Pl::Models),
         ("local-page-models", "local.models"),
         "Models",
-        "Verified on-device weights, hardware recommendations, Model Studio, KV cache, and local servers.",
+        "Find a model for this device, verify downloads and manage installed models.",
         &["models", "local-models"],
-        "Local weights; online downloads blocked in Local only",
-        &["cloak_local_models_status", "cloak_local_servers_scan"],
+        "Local only blocks downloads",
+        &["cloak_models_matrix", "cloak_models_adopt_scan"],
+    ),
+    page(
+        (Pg::Engines, Pl::Models),
+        ("local-page-engines", "local.engines"),
+        "Engines",
+        "Start a model or connect a server running on this device.",
+        &["engines", "local-servers", "local-engines"],
+        "External servers can forward requests",
+        &["cloak_models_matrix"],
+    ),
+    page(
+        (Pg::Studio, Pl::Models),
+        ("local-page-studio", "local.studio"),
+        "Model Studio",
+        "Import a model, tune adapters and manage the model cache.",
+        &["studio", "model-studio"],
+        "Local files and optional Hugging Face downloads",
+        &[
+            "cloak_kv_cache_inspect",
+            "cloak_speculative_check",
+            "cloak_lora_plan_or_propose",
+        ],
     ),
     page(
         (Pg::Benchmarks, Pl::Models),
@@ -225,7 +249,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Offline loopback speed and tool-calling suites with signed Ed25519 JCS receipts.",
         &["benchmarks", "bench"],
         "Strict loopback execution (0 bytes out); opt-in submit",
-        &["cloak_bench_list_receipts"],
+        &[],
     ),
     page(
         (Pg::Swarm, Pl::Swarm),
@@ -243,7 +267,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Approved local RAG folders, exact citations, renewal checks, and encrypted .cloaklibrary backups.",
         &["library", "files", "rag"],
         "Approved local folders only; secret files automatically excluded",
-        &["cloak_rag_search", "cloak_rag_list_folders"],
+        &["cloak_search_library"],
     ),
     page(
         (Pg::Websites, Pl::Files),
@@ -297,7 +321,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Capture local notes and transcripts with automatic .env and key-file refusal, then promote to Library.",
         &["inbox", "private-inbox"],
         "Refuses .env, .pem, .key, .p12, .kdbx, and .cloakvault files",
-        &[],
+        &["cloak_write_draft"],
     ),
     page(
         (Pg::AiProfile, Pl::InboxProfile),
@@ -306,7 +330,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "How I work, Onefold v0.2.3 read-only import, lossless 500/1,200-char storage, and immediate revocation.",
         &["profile", "ai-profile", "aiprofile", "default"],
         "Host-owned preferences; never auto-writes external coding apps",
-        &[],
+        &["cloak_get_profile"],
     ),
     page(
         (Pg::MemoryProjects, Pl::InboxProfile),
@@ -315,7 +339,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Granted project folders, saved project profiles, and versioned Knowledge Snapshots with rollback.",
         &["projects", "memory", "memory-projects"],
         "Scoped folder grants and owner-only 0600 snapshot rollback",
-        &[],
+        &["cloak_get_memory", "cloak_get_projects"],
     ),
     page(
         (Pg::SecretsBroker, Pl::SecretsBroker),
@@ -461,7 +485,7 @@ pub(crate) fn page_spec(page: LocalPage) -> &'static PageSpec {
     LOCAL_PAGES
         .iter()
         .find(|p| p.id == page)
-        .unwrap_or(&LOCAL_PAGES[10])
+        .unwrap_or(&LOCAL_PAGES[0])
 }
 
 pub(crate) fn resolve_page_from_route_alias(alias: &str) -> Option<LocalPage> {
@@ -482,19 +506,15 @@ pub(crate) fn direct_downloads_allowed(profile: SecurityProfile, offline_enforce
 
 pub(crate) fn blocked_download_reason(profile: SecurityProfile, offline_enforced: bool) -> String {
     if offline_enforced {
-        return "Offline Session is turned on. All external downloads and remote lookups are blocked.".into();
+        return "Offline Session blocks downloads.".into();
     }
     match profile {
-        SecurityProfile::LocalOnly => concat!(
-            "Local only blocks all external network connections. Switch to Private cloud ",
-            "to download verified files, or import from disk."
-        )
-        .into(),
-        SecurityProfile::AnonCloud => concat!(
-            "Anonymous cloud pauses direct HTTPS downloads so your IP is not exposed. ",
-            "Switch to Private cloud for direct model downloads, or import from disk."
-        )
-        .into(),
+        SecurityProfile::LocalOnly => {
+            "Local only blocks downloads. Use Normal Web or import from disk.".into()
+        }
+        SecurityProfile::AnonCloud => {
+            "Direct downloads expose your IP address. Use Normal Web or import from disk.".into()
+        }
         SecurityProfile::PrivateCloud => String::new(),
     }
 }
@@ -602,46 +622,35 @@ pub(crate) fn render_inline_mode_switch_bar(
 ) -> Stateful<Div> {
     let elem_id: ElementId = id.into();
     let btn_id = format!("{elem_id}-switch-btn");
-    let switch_label = match (offline_enforced, profile != SecurityProfile::PrivateCloud) {
-        (true, true) => "Turn off Offline & Switch to Private cloud",
-        (true, false) => "Turn off Offline Session",
-        (false, _) => "Switch to Private cloud",
+    let anchor = if offline_enforced {
+        SettingsAnchor::OfflineSession
+    } else {
+        SettingsAnchor::Connections
     };
-    let switch_btn =
-        Btn::v_primary(
-            btn_id,
-            switch_label,
-            false,
-            move |this, cx| {
-                if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
-                    return;
-                }
-                if offline_enforced {
-                    let _ = this
-                        .service
-                        .handle_lifecycle_event(LifecycleEvent::OfflineEnforced(false));
-                }
-                if profile != SecurityProfile::PrivateCloud {
-                    let _ = this.service.handle_lifecycle_event(
-                        LifecycleEvent::SecurityProfileChanged(SecurityProfile::PrivateCloud),
-                    );
-                }
-                this.update_local_ui(cx, |s| s.blocked_download_label = None);
-                this.refresh_all_stores(cx);
-            },
-            cx,
-        );
-    PostureBanner::new(
-        NoticeTone::SecurityOrange,
-        format!("Blocked by privacy mode · {action_label}"),
-    )
-    .body(blocked_download_reason(profile, offline_enforced))
-    .action(Btn::pair(
-        switch_btn,
-        UiSurface::quiet("Nothing downloads until you click Download again.", cx),
-    ))
-    .render(cx)
-    .id(elem_id)
+    let switch_btn = Btn::v_win_act(
+        btn_id,
+        "Connection Settings",
+        Btn::Primary,
+        move |this, w, cx| {
+            if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
+                return;
+            }
+            this.open_settings_at(anchor, w, cx);
+        },
+        cx,
+    );
+    let mode = if offline_enforced {
+        "Offline session"
+    } else if profile == SecurityProfile::LocalOnly {
+        "Local only"
+    } else {
+        "Anonymous Cloud"
+    };
+    PostureBanner::new(NoticeTone::Neutral, format!("{action_label} · Paused"))
+        .body(format!("{mode} blocks this connection."))
+        .action(switch_btn)
+        .render(cx)
+        .id(elem_id)
 }
 
 fn wrappable_display_url(url: &str) -> String {

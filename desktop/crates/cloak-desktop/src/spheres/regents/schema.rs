@@ -1,7 +1,6 @@
 //! Re-exports `cloak_pack_regents_network::directory` + GPUI `/break-ui` preview adapters.
 
 pub use cloak_pack_regents_network::directory::{
-    CLOAK_HANDOFF_BONJOUR_SERVICE, CLOAK_HANDOFF_CAPABILITIES, CLOAK_HANDOFF_DEFAULT_PORT,
     MeshPeerItem, PkceDeviceLinkState, REGENTS_PRODUCTS, RegentsLocalDraft, RegentsProductSpec,
     RegentsResultItem, RegentsSlug, SiwaAgentIdentity, TechtreeOrderItem, connected_account,
     format_account_label, map_siwa_records, nonblank, preview_mesh_peer_stress,

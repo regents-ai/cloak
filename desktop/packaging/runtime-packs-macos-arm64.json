@@ -35,6 +35,45 @@
         "orbio_node",
         "orbio_worker"
       ]
+    },
+    {
+      "id": "tensorfold",
+      "title": "TensorFold 1.4.9",
+      "target_os": "macos",
+      "target_arch": "aarch64",
+      "archive_url": "https://github.com/ashhart/TensorFold/releases/download/v1.4.9/tensorfold-1.4.9-macos-arm64.tar.gz",
+      "archive_size": 25544264,
+      "archive_sha256": "8e6415adcaae16c5705897c2cd1783838a34f53e1498bf3a548d5ea835a54449",
+      "archive_signature": "cffb56451821ae147899c0899069a5bbe7eef7c4ce68d22d5cc08fa43428bf4531e7fd65ef0eb50c977a445f61a0712eb6786038cc82cdef1ee380822cc53902",
+      "parts": [
+        "tensorfold_dsv41",
+        "tensorfold_native",
+        "tensorfold_libtfgrammar_dylib",
+        "tensorfold_chat_template_jinja",
+        "tensorfold_provenance_json",
+        "tensorfold_tokenizer_json"
+      ]
+    },
+    {
+      "id": "mlx_serve",
+      "title": "mlx-serve 26.12.6",
+      "target_os": "macos",
+      "target_arch": "aarch64",
+      "archive_url": "https://github.com/ddalcu/mlx-serve/releases/download/v26.12.6/mlx-serve-bin-macos-arm64.tar.gz",
+      "archive_size": 135698319,
+      "archive_sha256": "0fc4cddd1fdb2ec8735685be384a15e49909de6186fb05c8b172ffdd93635fdf",
+      "parts": [
+        "mlx_serve_libjaccl_dylib",
+        "mlx_serve_libllama_dylib",
+        "mlx_serve_libmlx_dylib",
+        "mlx_serve_libmlxc_dylib",
+        "mlx_serve_libsharpyuv_dylib",
+        "mlx_serve_libsushi_engine_dylib",
+        "mlx_serve_libwebp_dylib",
+        "mlx_serve_metallib",
+        "mlx_serve_sushi_metallib",
+        "mlx_serve_bin"
+      ]
     }
   ],
   "pins": [
@@ -67,6 +106,86 @@
       "part": "orbio_worker",
       "path": "orbio_incognito/worker/src/worker.mjs",
       "sha256": "4ffa49c8c64ee18079a8c23a30b71ea4289dc7411b0c3618899defc79f16db44"
+    },
+    {
+      "part": "tensorfold_dsv41",
+      "path": "tensorfold/bin/tensorfold-dsv41",
+      "sha256": "95a1040a762dae3e1db48f6bf3a6598bec030cb1376b615d6cd3a0c9a4dc48fe"
+    },
+    {
+      "part": "tensorfold_native",
+      "path": "tensorfold/bin/tensorfold-native",
+      "sha256": "2d9d8458548accf019e23aad4ddee9982bbc9f957a876d847ad37acfee3bcd58"
+    },
+    {
+      "part": "tensorfold_libtfgrammar_dylib",
+      "path": "tensorfold/lib/libtfgrammar.dylib",
+      "sha256": "3982aa2a0d27c108e08bc37301b2958884a7c846573e1bff60a07b6ebfa39809"
+    },
+    {
+      "part": "tensorfold_chat_template_jinja",
+      "path": "tensorfold/share/tensorfold/tokenizers/qwen4-ultra/chat_template.jinja",
+      "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+    },
+    {
+      "part": "tensorfold_provenance_json",
+      "path": "tensorfold/share/tensorfold/tokenizers/qwen4-ultra/provenance.json",
+      "sha256": "4dd2585c73d0ee8b1640dd6c6524cb9265ca2b0f8a30d3726173df7f5dc861a1"
+    },
+    {
+      "part": "tensorfold_tokenizer_json",
+      "path": "tensorfold/share/tensorfold/tokenizers/qwen4-ultra/tokenizer.json",
+      "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+    },
+    {
+      "part": "mlx_serve_libjaccl_dylib",
+      "path": "mlx_serve/lib/libjaccl.dylib",
+      "sha256": "7796f7afa8db2df26bf4eedcae7438a3baf6138e9f3c5120df0e5b8186882ddf"
+    },
+    {
+      "part": "mlx_serve_libllama_dylib",
+      "path": "mlx_serve/lib/libllama.dylib",
+      "sha256": "412dbb44fcb19601f36ef1c523f1698808ba33c7f7bcd4bdbb69676708f84ec4"
+    },
+    {
+      "part": "mlx_serve_libmlx_dylib",
+      "path": "mlx_serve/lib/libmlx.dylib",
+      "sha256": "e2b539e40c321e7fa272b4bf27ac09df49f6a0d440334df0f4b142caa58dfa2b"
+    },
+    {
+      "part": "mlx_serve_libmlxc_dylib",
+      "path": "mlx_serve/lib/libmlxc.dylib",
+      "sha256": "ae131dd0367ccc525d594bdf584c351025eedc82e723a7c3d07490cc2523370a"
+    },
+    {
+      "part": "mlx_serve_libsharpyuv_dylib",
+      "path": "mlx_serve/lib/libsharpyuv.dylib",
+      "sha256": "5b85912b23d4b8c455f2d9cd24b43234a54e0b395a91b97f5ed5828b0a33509c"
+    },
+    {
+      "part": "mlx_serve_libsushi_engine_dylib",
+      "path": "mlx_serve/lib/libsushi_engine.dylib",
+      "sha256": "cb7fb47740f7ae96812f401ff74cf7a01a87549a8d734648bd8cace4685b08e3"
+    },
+    {
+      "part": "mlx_serve_libwebp_dylib",
+      "path": "mlx_serve/lib/libwebp.dylib",
+      "sha256": "5d95ed8585255e6659820712231de278135db093b6ade0cff097786f3f8498dd"
+    },
+    {
+      "part": "mlx_serve_metallib",
+      "path": "mlx_serve/lib/mlx.metallib",
+      "sha256": "1cd2a6f64312e70021496a3d62ab22fa50ac4b5aba1565ebe3f86725a2769d23"
+    },
+    {
+      "part": "mlx_serve_sushi_metallib",
+      "path": "mlx_serve/lib/sushi.metallib",
+      "sha256": "bb294b42476fa74e779a27fb0dee4ec69cec52393f73846876e71be60ea2600a"
+    },
+    {
+      "part": "mlx_serve_bin",
+      "path": "mlx_serve/mlx-serve",
+      "sha256": "17fa2be2cf9b6db1e38ecad1a74828cbc1cb81ae3a138b52a5a65f4ab30ae922"
     }
   ]
 }

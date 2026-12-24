@@ -810,8 +810,15 @@ impl DesktopService {
         g.apply_revocation([run.pinned_revision.clone()], false)?;
         revoke_juniper_run(&mut run);
         g.last_juniper_run = Some(run.clone());
-        broadcast_workspace_update(&mut g, None);
+        self.finish_preference_revocation(g);
         Ok(run)
+    }
+
+    fn finish_preference_revocation(&self, mut g: MutexGuard<'_, ServiceInner>) {
+        let sessions = g.workspace_agent.take_all_agent_sessions();
+        broadcast_workspace_update(&mut g, None);
+        drop(g);
+        self.dispose_agent_sessions(sessions, false);
     }
 
     pub fn revoke_all_active_preferences(
@@ -838,8 +845,7 @@ impl DesktopService {
         if let Some(run) = &mut g.last_juniper_run {
             revoke_juniper_run(run);
         }
-        broadcast_workspace_update(&mut g, None);
-        drop(g);
+        self.finish_preference_revocation(g);
         let why = match reason.trim() {
             "" => "Revoked active preferences.",
             text => text,

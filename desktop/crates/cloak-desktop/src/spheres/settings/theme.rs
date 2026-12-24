@@ -1,5 +1,6 @@
 //! Cloak 0.11.6–0.11.7 appearance. The sample tiles and the live theme share the same swatches.
 use super::schema::{ColorSchemePref, InterfaceStylePref, PersistedSettings, SurfaceTheme};
+use crate::shared_shell::tray::apply_app_icons;
 use gpui_kit::base::{TextViewDefaults, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{App, HighlightStyle, Hsla, StyleRefinement, Styled as _, WindowAppearance, rgb};
@@ -58,7 +59,7 @@ impl PersistedSettings {
 
 impl Appearance {
     pub(super) fn apply(self, cx: &mut App) {
-        crate::workspace::apply_app_icons(self.icons, cx);
+        apply_app_icons(self.icons, cx);
         let forced = match self.scheme {
             ColorSchemePref::Auto => None,
             ColorSchemePref::Light => Some(WindowAppearance::Light),

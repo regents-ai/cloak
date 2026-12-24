@@ -1,19 +1,19 @@
 //! Interactive Agent Home controls for optional Peer Bridge without exposing raw message bodies.
-use super::{s_btn, v_btn};
-use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::domains::peer_bridge::{PeerBridgeSummary, PeerHandoffStatus as S};
 use cloak_desktop_service::{AgentHomeOp, VerifiedAgentHomeOp};
 use cloak_ui_kit::{Btn, FormPageBuilder, Format, NoticeTone as Tone, Row, StatusPill, UiSurface};
 use gpui_kit::*;
 
-pub(super) fn render_section(
+pub(super) fn render_section<V: 'static>(
     page: FormPageBuilder,
     summary: &PeerBridgeSummary,
     live_epoch: u64,
-    locked: bool,
-    can_mut: bool,
-    normal: bool,
-    cx: &mut Context<WorkspaceWindow>,
+    (locked, can_mut, normal): (bool, bool, bool),
+    (on_simple, on_verified): (
+        impl Fn(AgentHomeOp, &mut V, &mut Context<V>) + Clone + 'static,
+        impl Fn(VerifiedAgentHomeOp, &mut V, &mut Context<V>) + Clone + 'static,
+    ),
+    cx: &mut Context<V>,
 ) -> FormPageBuilder {
     if !cfg!(feature = "pack-peer-bridge") || locked || !normal {
         return page;
@@ -56,15 +56,16 @@ pub(super) fn render_section(
                 project_root: proj.project_root.clone(),
                 enabled: !proj.enabled,
             };
+            let on_s = on_simple.clone();
             let right = UiSurface::row_wrap()
                 .gap_1()
                 .child(StatusPill::label(badge, tone, cx))
-                .child(s_btn(
+                .child(Btn::view(
                     format!("ah-peer-optin-{ix}"),
                     lbl,
                     btn_kind,
-                    op,
-                    can_mut,
+                    !can_mut,
+                    move |t, cx| on_s(op.clone(), t, cx),
                     cx,
                 ));
             Row::sub(
@@ -120,23 +121,26 @@ pub(super) fn render_section(
                 expected_policy_epoch: item.policy_epoch,
                 route: item.peer_route.clone(),
             };
-            right = right.child(v_btn(
+            let on_v = on_verified.clone();
+            right = right.child(Btn::v_primary(
                 format!("ah-peer-approve-{short}"),
                 "Approve",
-                op,
-                can_mut,
+                !can_mut,
+                move |t, cx| on_v(op.clone(), t, cx),
                 cx,
             ));
         }
         if matches!(status, S::Pending | S::Stale) {
-            right = right.child(s_btn(
+            let op = AgentHomeOp::RejectPeerHandoff {
+                proposal_id: item.proposal_id,
+            };
+            let on_s = on_simple.clone();
+            right = right.child(Btn::view(
                 format!("ah-peer-decline-{short}"),
                 "Decline",
                 Btn::Danger,
-                AgentHomeOp::RejectPeerHandoff {
-                    proposal_id: item.proposal_id,
-                },
-                can_mut,
+                !can_mut,
+                move |t, cx| on_s(op.clone(), t, cx),
                 cx,
             ));
         }

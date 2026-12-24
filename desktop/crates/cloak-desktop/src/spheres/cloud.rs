@@ -20,11 +20,12 @@ mod schema;
 mod state;
 mod traces;
 
-use self::schema::{CloudProviderKey, CloudTab, build_provider_schemas, visible_cloud_tabs};
+pub(super) use self::schema::CloudProviderKey;
+use self::schema::{CloudTab, build_provider_schemas, visible_cloud_tabs};
 use self::state::{CloudSphereGlobal, CloudUiState};
-use crate::router::cloud_settings_anchor;
+use crate::spheres::settings::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
-use cloak_core::provider_registry::ProviderRegistry;
+use cloak_core::provider_registry::{CloudPrivacyTag, ProviderRegistry};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
 use cloak_ui_kit::{
@@ -91,7 +92,7 @@ pub(super) fn gray_brand_mark(size_px: f32, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElement {
+pub(super) fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElement {
     let is_dark = cx.theme().is_dark();
     let logo = match key {
         CloudProviderKey::Zkapi => return BrandMark::zk_api_circle(size_px, cx),
@@ -198,7 +199,7 @@ impl WorkspaceWindow {
     }
 
     fn take_cloud_route(&self, cx: &mut App) -> Option<&'static str> {
-        match crate::router::consume_destination_for_window(&self.window_id, cx, |dest| {
+        match crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |dest| {
             matches!(dest, CloakDestination::Cloud { .. })
         })? {
             CloakDestination::Cloud { sub } => Some(sub.canonical_slug()),
@@ -258,8 +259,13 @@ impl WorkspaceWindow {
         open
     }
 
-    pub(crate) fn render_cloud_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_cloud_sphere(
+        &self,
+        tor_ready: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let session = self.session.read(cx);
+        let shown = crate::state::SessionPosture::from_session(session);
         let epoch = session.policy_epoch;
         let generation = session.service_generation;
         let tor = session.tor_available;
@@ -271,9 +277,11 @@ impl WorkspaceWindow {
             session.security_profile
         };
         let pending_sub = self.take_cloud_route(cx);
+        let live_token_tor = (!locked).then(|| self.service.door_route_settings().token_tor);
         let (ui, stamp) = if pending_sub.is_none()
             && let Some(ui) = self.cloud_ui(cx)
             && (locked || ui.hydrated_from_config)
+            && live_token_tor.is_none_or(|t| ui.token_tor == t)
             && !ui.needs_reconcile(epoch, generation, profile, offline, tor)
         {
             (
@@ -296,13 +304,22 @@ impl WorkspaceWindow {
             {
                 ui.hydrate_pearl_from_disk(&self.service.data_dir());
             }
+            if let Some(t) = live_token_tor
+                && ui.token_tor != t
+            {
+                detail::reset_cloud_transport(ui);
+                ui.token_tor = t;
+            }
             let stamp = ui.reconcile_posture_persistent(epoch, generation, profile, offline, tor);
             (ui.clone(), stamp)
         };
 
         let tabs = visible_cloud_tabs(profile, offline);
-        let privacy_ctx = ui.privacy_context(tor);
-        let taxonomy = ProviderRegistry::bundled().evaluate_taxonomy(&privacy_ctx);
+        let privacy_ctx = ui.privacy_context(tor && tor_ready);
+        let mut taxonomy = ProviderRegistry::bundled().evaluate_taxonomy(&privacy_ctx);
+        taxonomy
+            .tags
+            .retain(|tag| tag.id != CloudPrivacyTag::Unlinkable);
         let schemas = build_provider_schemas(&privacy_ctx, &taxonomy, &ui);
         let active_notice = ui
             .status_notice
@@ -365,11 +382,12 @@ impl WorkspaceWindow {
                                         .when(!offline, |row| {
                                             row.child(Btn::act(
                                                 "cloud-switch-private-cloud",
-                                                "Switch to Cloud Mode",
+                                                "Switch to Normal Web",
                                                 Btn::Primary,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.set_security_profile_from_ui(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    let _ = this.set_security_profile_from_ui_checked(
                                                         SecurityProfile::PrivateCloud,
+                                                        shown,
                                                         cx,
                                                     );
                                                 }),
@@ -400,7 +418,7 @@ impl WorkspaceWindow {
                 } else if let CloudTab::Provider(key) = ui.active_tab
                     && let Some(schema) = schemas.iter().find(|schema| schema.key == key)
                 {
-                    pane.child(self.render_provider_detail(schema, &ui, &taxonomy, stamp, cx))
+                    pane.child(self.render_provider_detail(schema, &taxonomy, stamp, cx))
                 } else {
                     pane.child(self.render_cloud_overview(&ui, &schemas, &taxonomy, stamp, cx))
                 })

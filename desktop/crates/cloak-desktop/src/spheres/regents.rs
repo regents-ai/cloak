@@ -35,6 +35,7 @@ pub(crate) fn browser_session_allowed(service: &DesktopService) -> bool {
 mod enabled {
     use super::state::RegentsWorkbenchView;
     use super::*;
+    use crate::state::CloakSphere;
     use cloak_platform::chrome::{CloakDestination, RegentsSubRoute};
     use cloak_ui_kit::SphereViewRegistry;
 
@@ -104,7 +105,11 @@ mod enabled {
         }
 
         pub(crate) fn regents_view(&self, cx: &mut Context<Self>) -> Entity<RegentsWorkbenchView> {
-            let (ws_id, ws, svc) = (cx.entity_id(), cx.entity(), self.service.clone());
+            let ws_id = cx.entity_id();
+            if let Some(existing) = SphereViewRegistry::<RegentsWorkbenchView>::get(ws_id, cx) {
+                return existing;
+            }
+            let (ws, shell, svc) = (cx.entity(), self.shell_handle(cx), self.service.clone());
             let (sess, host, init, wid) = (
                 self.session.clone(),
                 self.host_readonly.clone(),
@@ -112,7 +117,15 @@ mod enabled {
                 self.window_id.clone(),
             );
             SphereViewRegistry::get_or_insert(ws_id, cx, |cx| {
-                RegentsWorkbenchView::new(ws, wid, svc, sess, host, &init, cx)
+                let mut view =
+                    RegentsWorkbenchView::new((shell, ws_id, wid), svc, sess, host, &init, cx);
+                view._subscriptions.push(cx.observe(&ws, |t, w, cx| {
+                    let ws = w.read(cx);
+                    let vis = ws.active_sphere == CloakSphere::Regents && !ws.help_open;
+                    let snap = t.session.read(cx).clone();
+                    t.on_visibility_changed(vis, &snap, cx);
+                }));
+                view
             })
         }
 
@@ -136,7 +149,7 @@ mod enabled {
 
         pub(crate) fn sync_regents_from_router(&self, cx: &mut Context<Self>) -> bool {
             let Some(CloakDestination::Regents { sub, item_id }) =
-                crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+                crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
                     matches!(d, CloakDestination::Regents { .. })
                 })
             else {
@@ -218,7 +231,7 @@ mod disabled {
         }
 
         pub(crate) fn sync_regents_from_router(&self, cx: &mut Context<Self>) -> bool {
-            crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+            crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
                 matches!(d, cloak_platform::chrome::CloakDestination::Regents { .. })
             })
             .is_some()

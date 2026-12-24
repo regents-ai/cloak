@@ -231,7 +231,6 @@ pub fn scan_installed_tools_blocking(
                 per_app_paused: pol.is_some_and(|p| p.is_paused),
                 configured_route: pol.and_then(|p| p.route),
                 daily_limit_micro_usd: pol.and_then(|p| p.daily_limit_micro_usd),
-                request_count: matched.map_or(0, |a| a.saved.requests),
                 registration: matched.map(|a| (a.saved.id, a.revision)),
                 unsaved: matched.is_some_and(|a| pol != Some(&a.saved.policy)),
                 removed: matched.is_some_and(|a| a.effective.is_none()),

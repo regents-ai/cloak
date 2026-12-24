@@ -73,18 +73,15 @@ impl DesktopService {
         let encode = |plan: &Backups| {
             serde_json::to_value(plan).map_err(|_| "Could not encode App backups.")
         };
-        let prior = lock_unpoison(&rt.state)
-            .policy
-            .cloud_backups
-            .as_ref()
-            .map(encode)
-            .transpose()?;
+        let base = lock_unpoison(&rt.state).policy.clone();
+        let prior = base.cloud_backups.as_ref().map(encode).transpose()?;
         let encoded = Some(encode(&next)?);
         let patch = |from, to| PolicyFieldPatch {
             cloud_backups: Some((from, to)),
             ..PolicyFieldPatch::default()
         };
-        let saved = persist_policy_fields(&rt.data_dir, patch(prior.clone(), encoded.clone()))?;
+        let saved =
+            persist_policy_fields(&rt.data_dir, &base, patch(prior.clone(), encoded.clone()))?;
         // The session may have changed during disk I/O. Publish only the revision
         // this window edited. Never overwrite another policy field on rollback.
         let result = {
@@ -100,7 +97,7 @@ impl DesktopService {
                 })
         };
         if let Err(reason) = result {
-            persist_policy_fields(&rt.data_dir, patch(encoded, prior)).map_err(
+            persist_policy_fields(&rt.data_dir, &base, patch(encoded, prior)).map_err(
                 |_| "App backups changed on disk. Check the saved order before restarting.",
             )?;
             return Err(reason);

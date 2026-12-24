@@ -2593,7 +2593,18 @@ fn flatten_style_component(c: VoiceStyleComponentJson) -> Result<(Vec<usize>, Ve
 fn shared_ort_env() -> Result<&'static ort::environment::Environment, String> {
     static ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
     ENV.get_or_init(|| {
-        ort::init()
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let builder = {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let manifest = cloak_core::sidecar_integrity::locate_bundled_manifest(Some(&exe))
+                .ok_or("The installed voice runtime is missing.")?;
+            let library = manifest.with_file_name("libonnxruntime.so.1");
+            verify_voice_helper_binary(&library, "Voice runtime")?;
+            ort::init_from(&library).map_err(|e| format!("Voice runtime unavailable: {e}"))?
+        };
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        let builder = ort::init();
+        builder
             .with_name("cloak-supertonic3")
             .with_telemetry(false)
             .build()

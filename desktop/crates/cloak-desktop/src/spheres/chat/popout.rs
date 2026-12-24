@@ -9,13 +9,11 @@ use super::state::{
     render_message_card, render_message_scroller, render_running_activity_bar,
     render_work_trace_section, sent_files,
 };
-use crate::state::CloakSphere;
-use crate::window_frame::{
+use crate::shared_shell::window_frame::{
     POPOUT_WINDOW_FRAME, PersistedWindowFrame, attach_window_frame_debounced_quit,
     default_window_bounds, load_clamped_window_bounds, save_window_frame_atomic,
 };
-use crate::window_menu::{CloseWindow, FocusMainWindow, TogglePopOutChat};
-use crate::workspace::WorkspaceWindow;
+use crate::shared_shell::{CloseWindow, FocusMainWindow, TogglePopOutChat};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{AgentRunState, ConversationThread, DesktopService, EventSubscriber};
 use cloak_ui_kit::{
@@ -27,7 +25,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+
+/// Narrow L5 -> L6 shell host for secondary Pop-Out Chat windows.
+pub(crate) trait PopOutHost {
+    fn notify_parent(&self, deferred: bool, cx: &mut App);
+    fn ensure_main_for_dock(&self, svc: &DesktopService, tid: &str, cx: &mut App) -> bool;
+    fn focus_in_main(&self, svc: &DesktopService, tid: String, cx: &mut App);
+}
 
 /// Shared command enum wired from both toolbar/sidebar buttons and the `pop_out_chat` shortcut.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,8 +47,7 @@ struct PopOutEntry {
     handle: AnyWindowHandle,
     window_id: WindowId,
     view: WeakEntity<PopOutChatWindow>,
-    parent_window: WeakEntity<WorkspaceWindow>,
-    parent_handle: AnyWindowHandle,
+    host: Rc<dyn PopOutHost>,
     pending_dock: bool,
     last_frame: Option<PersistedWindowFrame>,
     frame_data_dir: Option<PathBuf>,
@@ -63,8 +68,7 @@ struct LaunchSpec {
     service: DesktopService,
     thread_id: String,
     parent_window_id: String,
-    parent_entity: WeakEntity<WorkspaceWindow>,
-    parent_handle: AnyWindowHandle,
+    host: Rc<dyn PopOutHost>,
     initial_scroll: Option<TranscriptPosition>,
     frame_data_dir: Option<PathBuf>,
 }
@@ -109,44 +113,15 @@ impl PopOutGlobal {
 fn is_unlocked(s: &DesktopService) -> bool {
     s.snapshot().is_ok_and(|s| !s.locked)
 }
+pub(crate) fn is_popout_quitting(cx: &App) -> bool {
+    PopOutGlobal::is_quitting(cx)
+}
 pub(super) fn set_pending_dock(tid: &str, pending: bool, cx: &mut App) {
     PopOutGlobal::with_mut(cx, |g, _| {
         if let Some(e) = g.entries.get_mut(tid) {
             e.pending_dock = pending;
         }
     });
-}
-fn ensure_main_for_dock(svc: &DesktopService, tid: &str, cx: &mut App) -> bool {
-    let reopen = !PopOutGlobal::is_quitting(cx)
-        && crate::workspace::pick_live_workspace_target(cx).is_none()
-        && is_unlocked(svc)
-        && svc.workspace_thread_by_id(tid).is_some();
-    if reopen {
-        let _ = svc.workspace_select_thread(tid);
-        crate::workspace::dispatch_tray_action_on_app(cloak_platform::TrayAction::OpenChat, cx);
-    }
-    reopen
-}
-fn notify_parent(parent: WeakEntity<WorkspaceWindow>, cx: &mut App) {
-    cx.defer(move |cx| {
-        if parent.update(cx, |_, cx| cx.notify()).is_err()
-            && let Some(live) = crate::workspace::any_workspace_entity(cx)
-        {
-            live.update(cx, |_, cx| cx.notify());
-        }
-    });
-}
-fn restore_thread(
-    ws: &mut WorkspaceWindow,
-    tid: &str,
-    w: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
-) {
-    if ws.service.workspace_agent_snapshot().active_thread_id != tid {
-        ws.saved_work.update(cx, |e, cx| e.sync(w, cx));
-        let _ = ws.service.workspace_select_thread(tid);
-        ws.bind_chat_thread(tid, w, cx);
-    }
 }
 
 pub fn has_pending_dock_for_window(closed_id: WindowId, cx: &App) -> bool {
@@ -181,40 +156,6 @@ pub(super) fn record_main_scroll_top(tid: &str, off: TranscriptPosition, cx: &mu
 pub(super) fn take_returned_scroll(tid: &str, cx: &mut App) -> Option<TranscriptPosition> {
     cx.try_global::<PopOutGlobal>()?.ret_scrolls.get(tid)?;
     cx.global_mut::<PopOutGlobal>().ret_scrolls.remove(tid)
-}
-
-fn focus_in_main(
-    svc: DesktopService,
-    fb_h: AnyWindowHandle,
-    fb_e: WeakEntity<WorkspaceWindow>,
-    tid: String,
-    cx: &mut App,
-) {
-    cx.defer(move |cx| {
-        if PopOutGlobal::is_quitting(cx) {
-            return;
-        }
-        cx.activate(true);
-        let target = crate::workspace::pick_live_workspace_target(cx)
-            .or_else(|| fb_e.upgrade().map(|_| (fb_h, fb_e)));
-        let Some((h, ent)) = target else {
-            _ = ensure_main_for_dock(&svc, &tid, cx);
-            return;
-        };
-        let _ = cx.update_window(h, |_, w, cx| {
-            let _ = ent.update(cx, |ws, cx| {
-                if ws.session.read(cx).locked || ws.service.workspace_thread_by_id(&tid).is_none() {
-                    return;
-                }
-                w.activate_window();
-                restore_thread(ws, &tid, w, cx);
-                ws.dismiss_command_wheel(w, cx);
-                ws.dismiss_quick_bar(w, cx);
-                ws.select_sphere(CloakSphere::Chat, w, cx);
-                cx.notify();
-            });
-        });
-    });
 }
 
 pub(crate) fn dock_focused_popout_if_active(cx: &mut App) -> bool {
@@ -253,7 +194,7 @@ pub(crate) fn close_popout_for_thread(tid: &str, cx: &mut App) {
         e.save_frame();
         cx.defer(move |cx| {
             let _ = cx.update_window(e.handle, |_, w, _| w.remove_window());
-            let _ = e.parent_window.update(cx, |_, cx| cx.notify());
+            e.host.notify_parent(false, cx);
         });
     }
 }
@@ -348,45 +289,12 @@ pub fn close_all_popouts_for_lock(cx: &mut App) {
             e.save_frame();
             let _ = e.view.update(cx, |v, _| v.closed_cleanly = true);
             let _ = cx.update_window(e.handle, |_, w, _| w.remove_window());
-            let _ = e.parent_window.update(cx, |_, cx| cx.notify());
+            e.host.notify_parent(false, cx);
         }
     });
 }
 
-pub(crate) fn execute_popout_command(
-    ws: &mut WorkspaceWindow,
-    cmd: PopOutCommand,
-    w: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
-) -> bool {
-    if ws.session.read(cx).locked || ws.is_any_break_ui_active(cx) {
-        return false;
-    }
-    let (tid, dock) = match cmd {
-        PopOutCommand::Dock(t) => (t, true),
-        PopOutCommand::PopOutOrFocus(t) => (t, false),
-        PopOutCommand::ToggleActive => {
-            let t = ws.service.workspace_agent_snapshot().active_thread_id;
-            if t.is_empty() {
-                return false;
-            }
-            let d = is_thread_popped_out(&t, cx);
-            (t, d)
-        }
-    };
-    if dock {
-        dock_from_main(ws, &tid, w, cx)
-    } else {
-        popout_or_focus(ws, &tid, w, cx)
-    }
-}
-
-fn dock_from_main(
-    ws: &mut WorkspaceWindow,
-    tid: &str,
-    main_w: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
-) -> bool {
+pub(crate) fn close_popout_for_main_dock(tid: &str, main_w: &mut Window, cx: &mut App) -> bool {
     if PopOutGlobal::is_quitting(cx) || super::saved_work::has_quit_review(main_w, cx) {
         return false;
     }
@@ -425,10 +333,6 @@ fn dock_from_main(
     {
         e.save_frame();
     }
-    restore_thread(ws, tid, main_w, cx);
-    ws.select_sphere(CloakSphere::Chat, main_w, cx);
-    main_w.activate_window();
-    cx.notify();
     true
 }
 
@@ -445,11 +349,7 @@ fn register_opened(
     seqs: (u64, u64),
     svc: DesktopService,
     tid: String,
-    par: (
-        WeakEntity<WorkspaceWindow>,
-        AnyWindowHandle,
-        Option<PathBuf>,
-    ),
+    (host, frame_data_dir): (Rc<dyn PopOutHost>, Option<PathBuf>),
     cx: &mut App,
 ) {
     PopOutGlobal::ensure(cx);
@@ -492,15 +392,9 @@ fn register_opened(
         let Some((e, quitting)) = rem else { return };
         e.save_frame();
         if !e.pending_dock || quitting || saved_quitting || !is_unlocked(&svc) {
-            notify_parent(e.parent_window, cx);
-        } else if !ensure_main_for_dock(&svc, &tid_c, cx) {
-            focus_in_main(
-                svc.clone(),
-                e.parent_handle,
-                e.parent_window,
-                tid_c.clone(),
-                cx,
-            );
+            e.host.notify_parent(true, cx);
+        } else if !e.host.ensure_main_for_dock(&svc, &tid_c, cx) {
+            e.host.focus_in_main(&svc, tid_c.clone(), cx);
         }
     });
     cx.update_global::<PopOutGlobal, _>(|g, _| {
@@ -510,25 +404,24 @@ fn register_opened(
                 handle: win_h,
                 window_id: live_id,
                 view: view.downgrade(),
-                parent_window: par.0.clone(),
-                parent_handle: par.1,
+                host: host.clone(),
                 pending_dock: false,
                 last_frame: init_frame,
-                frame_data_dir: par.2,
+                frame_data_dir,
                 _close_sub: close_sub,
             },
         );
     });
-    let _ = par.0.update(cx, |_, cx| cx.notify());
+    host.notify_parent(false, cx);
 }
 
-fn popout_or_focus(
-    ws: &mut WorkspaceWindow,
-    tid: &str,
+pub(crate) fn open_or_focus_popout(
+    (svc, tid, parent_window_id): (&DesktopService, &str, String),
+    host: Rc<dyn PopOutHost>,
     main_w: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
+    sync_active_draft: impl FnOnce(&mut Window, &mut App),
+    cx: &mut App,
 ) -> bool {
-    let svc = &ws.service;
     if tid.is_empty()
         || PopOutGlobal::is_quitting(cx)
         || super::saved_work::has_quit_review(main_w, cx)
@@ -563,7 +456,7 @@ fn popout_or_focus(
         return true;
     };
     if svc.workspace_agent_snapshot().active_thread_id == tid {
-        ws.saved_work.update(cx, |e, cx| e.sync(main_w, cx));
+        sync_active_draft(main_w, cx);
     }
     let title = initial_title(svc.workspace_thread_by_id(tid).as_deref());
     let frame_dir = (!cfg!(test) && !svc.is_fixture_mode()).then(|| svc.data_dir());
@@ -571,18 +464,12 @@ fn popout_or_focus(
         .as_deref()
         .map(|d| load_clamped_window_bounds(d, POPOUT_WINDOW_FRAME, cx))
         .unwrap_or_else(|| default_window_bounds(POPOUT_WINDOW_FRAME, cx));
-    let (svc_c, tid_s, par_e, par_h) = (
-        svc.clone(),
-        tid.to_owned(),
-        cx.weak_entity(),
-        main_w.window_handle(),
-    );
+    let (svc_c, tid_s) = (svc.clone(), tid.to_owned());
     let spec = LaunchSpec {
         service: svc_c.clone(),
         thread_id: tid_s.clone(),
-        parent_window_id: ws.window_id.clone(),
-        parent_entity: par_e.clone(),
-        parent_handle: par_h,
+        parent_window_id,
+        host: host.clone(),
         initial_scroll,
         frame_data_dir: frame_dir.clone(),
     };
@@ -601,7 +488,7 @@ fn popout_or_focus(
     let open_task = gpui_kit::open_window(opts, cx, move |w, cx| {
         cx.new(|cx| PopOutChatWindow::new(spec, w, cx))
     });
-    cx.spawn(async move |_, cx| {
+    cx.spawn(async move |cx| {
         let opened = open_task.await;
         cx.update(|cx| {
             register_opened(
@@ -609,7 +496,7 @@ fn popout_or_focus(
                 (open_seq, lock_gen),
                 svc_c,
                 tid_s,
-                (par_e, par_h, frame_dir),
+                (host, frame_dir),
                 cx,
             )
         });
@@ -622,8 +509,7 @@ struct PopOutChatWindow {
     service: DesktopService,
     thread_id: String,
     parent_window_id: String,
-    parent_entity: WeakEntity<WorkspaceWindow>,
-    parent_handle: AnyWindowHandle,
+    host: Rc<dyn PopOutHost>,
     frame_data_dir: Option<PathBuf>,
     closed_cleanly: bool,
     focus_handle: FocusHandle,
@@ -731,8 +617,7 @@ impl PopOutChatWindow {
             service: spec.service,
             thread_id: spec.thread_id,
             parent_window_id: spec.parent_window_id,
-            parent_entity: spec.parent_entity,
-            parent_handle: spec.parent_handle,
+            host: spec.host,
             frame_data_dir: spec.frame_data_dir,
             closed_cleanly: false,
             focus_handle: cx.focus_handle(),
@@ -797,7 +682,7 @@ impl PopOutChatWindow {
             return false;
         }
         self.finish_close(w, cx);
-        notify_parent(self.parent_entity.clone(), cx);
+        self.host.notify_parent(true, cx);
         true
     }
     fn close_for_dock(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -816,16 +701,13 @@ impl PopOutChatWindow {
             return;
         }
         // Reopen before removing the last window so Windows and Linux stay running.
-        let reopened = ensure_main_for_dock(&self.service, &self.thread_id, cx);
+        let reopened = self
+            .host
+            .ensure_main_for_dock(&self.service, &self.thread_id, cx);
         w.remove_window();
         if !reopened {
-            focus_in_main(
-                self.service.clone(),
-                self.parent_handle,
-                self.parent_entity.clone(),
-                self.thread_id.clone(),
-                cx,
-            );
+            self.host
+                .focus_in_main(&self.service, self.thread_id.clone(), cx);
         }
     }
     fn remember_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -837,12 +719,12 @@ impl PopOutChatWindow {
             });
         }
     }
-    fn posture_badge(&self, t: &ConversationThread) -> (String, PrivacyBadgeTone) {
+    fn posture_badge(&self, route: &str) -> (String, PrivacyBadgeTone) {
         let snap = self.service.snapshot().ok();
         let off = snap.as_ref().is_some_and(|s| s.offline_session_enforced);
         let prof = snap.map_or(SecurityProfile::LocalOnly, |s| s.security_profile);
         super::build_posture_summary_for(
-            Some(t),
+            route,
             None,
             prof,
             off,
@@ -957,7 +839,7 @@ impl PopOutChatWindow {
                     .padded(cx),
             );
         }
-        if let Some(act) = chat_activity_label(&t.run_state, "Applying reviewed changes...") {
+        if let Some(act) = chat_activity_label(t, &self.service, "Applying reviewed changes...") {
             out.push(
                 div()
                     .px_3()
@@ -1121,11 +1003,12 @@ impl Render for PopOutChatWindow {
             w.set_window_title(&desired);
         }
         self.scroller.sync(&t.messages, t.messages.len(), None, cx);
-        let (plbl, ptone) = self.posture_badge(&t);
-        let (paranoid, saving) = (
-            self.service.workspace_agent_snapshot().paranoid_mode,
-            t.saved,
-        );
+        let ws = self.service.workspace_agent_snapshot();
+        let (route, _) = self
+            .service
+            .workspace_chat_destination(Some(&t), &ws.local_models);
+        let (plbl, ptone) = self.posture_badge(route);
+        let (paranoid, saving) = (ws.paranoid_mode, t.saved);
         let hk = crate::spheres::settings::shortcut_display_for(
             &self.parent_window_id,
             &self.service.db_path(),

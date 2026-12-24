@@ -141,7 +141,7 @@ impl RowCtx<'_> {
             return Some(TierCooldown::Degraded("Tor off".into()).pill(cx));
         }
         match analytics::cooldown_for_routes(&[route], self.cooldowns, true) {
-            TierCooldown::Ready | TierCooldown::Healthy | TierCooldown::Idle => None,
+            TierCooldown::Ready | TierCooldown::Configured | TierCooldown::Idle => None,
             cd => Some(cd.pill(cx)),
         }
     }

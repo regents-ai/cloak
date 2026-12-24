@@ -8,11 +8,13 @@ use super::schema::{
     SettingsGlobal, SettingsInputField as F, default_shortcuts, effective_remote_hosts,
     profile_wire_str, split_pipe,
 };
+use crate::shared_shell::is_headless_cli_probe;
+use crate::shared_shell::tray::native_tray_status;
 use crate::updater::{
     RELEASES_PAGE_URL, UpdateChannel, UpdaterState, cancel_active_update, current_bundle_identity,
     set_updater_channel, updater_snapshot,
 };
-use crate::workspace::{WorkspaceWindow, is_headless_cli_probe, native_tray_status};
+use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile as SP;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::domains::voice::VoicePackState;
@@ -33,9 +35,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
-    h_flex,
-    tooltip::Tooltip,
-    v_flex,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -68,6 +68,10 @@ pub(crate) fn cross_sphere_targets() -> &'static [CrossSphereSearchEntry] {
                 => GitBranch (0x34C759, 0x30B0C7) true => D::Local { sub: LocalSubRoute::Swarm };
             "cross-local-models|Local · Models|Install, verify, and run on-device GGUF and MLX models privately|Local"
                 => Cpu (0x34C759, 0x248A3D) false => D::Local { sub: LocalSubRoute::Models };
+            "cross-local-engines|Local · Engines|TensorFold, mlx-serve, oMLX, Ollama and LM Studio|Local"
+                => Activity (0x34C759, 0x248A3D) false => D::Local { sub: LocalSubRoute::Engines };
+            "cross-local-studio|Local · Model Studio|Import models, inspect adapters and manage the KV cache|Local"
+                => SlidersHorizontal (0x34C759, 0x30B0C7) false => D::Local { sub: LocalSubRoute::Studio };
             "cross-local-voice|Local · Voice & Dictation|On-device Supertonic 3 read-aloud and private dictation controls|Local"
                 => AudioWaveform (0x007AFF, 0x30B0C7) false => D::Local { sub: LocalSubRoute::Voice };
             "cross-cloud-zkapi|Cloud · Anon Inference|Unlinkable one-time tickets over Tor via Sealed VM|Cloud AI"
@@ -794,20 +798,6 @@ impl WorkspaceWindow {
             .trailing(locale_btns)
             .render(p.cx);
         p.at(A::Locale, loc_row);
-        let off_lbl = Format::pick(
-            sess.offline_session_enforced,
-            "Disable Offline Session",
-            "Enforce Offline Session",
-        );
-        p.act_row(
-            Some(A::OfflineSession),
-            (
-                "Offline Session",
-                "Pauses all cloud routes, signed updates, CloakDoor, and remote hosts immediately.",
-            ),
-            ("settings-toggle-offline", off_lbl, dis),
-            PriAct::ToggleOffline,
-        );
         p.srow("Connected Apps Server", door_sub, door_bar);
         p.door_extras(&door, dis, false);
     }
@@ -831,7 +821,10 @@ impl WorkspaceWindow {
         let in_break = break_mode != BM::Normal;
         let dis = sess.locked || in_break;
         let (prof_name, prof_note) = match eff {
-            SP::LocalOnly => ("Local only", "Everything stays on this computer."),
+            SP::LocalOnly if sess.offline_session_enforced => {
+                ("Offline Session", "Connected apps and cloud AI are paused.")
+            }
+            SP::LocalOnly => ("Local only", crate::state::LOCAL_ONLY_SUMMARY),
             SP::AnonCloud => ("Anon only", "Cloud AI routed through Tor."),
             SP::PrivateCloud => ("Normal Web", "Local AI and private cloud providers."),
         };
@@ -855,6 +848,7 @@ impl WorkspaceWindow {
         p.free_at(A::RuntimePacks, packs_col);
 
         let tok = ThemeTokens::of(p.cx);
+        let shown = crate::state::SessionPosture::from_session(&sess);
         let prof_locked = door.paranoid.enabled || sess.offline_session_enforced || dis;
         let prof_btns = h_flex()
             .w_full()
@@ -876,7 +870,9 @@ impl WorkspaceWindow {
                         id,
                         lbl,
                         sess.security_profile == prof,
-                        move |t, cx| t.set_security_profile_from_ui(prof, cx),
+                        move |t, cx| {
+                            let _ = t.set_security_profile_from_ui_checked(prof, shown, cx);
+                        },
                         p.cx,
                     )
                     .min_w(px(78.))
@@ -925,12 +921,32 @@ impl WorkspaceWindow {
             Some(A::Connections),
         );
         p.el(prof_card);
-        if door.paranoid.enabled {
-            p.note("settings-paranoid-lock-note", Format::pick(
-                sess.offline_session_enforced,
-                "Strict Offline Session is active — network connections stay off while Paranoid Mode is armed.",
-                "Locked to Anon only (Tor) while Paranoid Mode is on.",
-            ), true);
+        let offline = sess.offline_session_enforced;
+        let offline_note = if offline {
+            match sess.security_profile {
+                SP::LocalOnly => "Connections paused. Your saved mode is Local only.",
+                SP::AnonCloud => "Connections paused. Resume with Tor in Anon only.",
+                SP::PrivateCloud => "Connections paused. Resume on Normal Web.",
+            }
+        } else {
+            "Pause cloud routes, updates, connected apps and remote hosts."
+        };
+        p.act_row(
+            Some(A::OfflineSession),
+            ("Offline Session", offline_note),
+            (
+                "settings-toggle-offline",
+                Format::pick(offline, "End Offline Session", "Go Offline"),
+                dis,
+            ),
+            PriAct::ToggleOffline,
+        );
+        if door.paranoid.enabled && !offline {
+            p.note(
+                "settings-paranoid-lock-note",
+                "Paranoid Mode keeps Anon only selected.",
+                true,
+            );
         }
         let p_row = p.mk_spec(
             &cloak_core::ui_settings_spec::SETTING_PARANOID_MODE,
@@ -987,15 +1003,14 @@ impl WorkspaceWindow {
             "Connected means Cloak can reach the Tor proxy.",
             tor_ctrl,
         );
-        p.note(
-            "settings-tor-hint",
-            Format::pick(
-                can_cloud,
-                "Tor is managed together with the Connected Apps server.",
-                "Turn on Anon only or Normal Web above to use Tor.",
-            ),
-            true,
-        );
+        let tor_hint = if offline {
+            "Tor is paused during an offline session."
+        } else if can_cloud {
+            "Tor is managed with the Connected Apps server."
+        } else {
+            "Choose Anon only or Normal Web to use Tor."
+        };
+        p.note("settings-tor-hint", tor_hint, true);
 
         let level = self.service.settings_firewall();
         let notes = cloak_core::FirewallLevel::custom_highlights(&level).join(" · ");
@@ -1073,11 +1088,13 @@ impl WorkspaceWindow {
             D::regents(RegentsSubRoute::Gallery),
             dis || !all_modes,
         );
-        let acc_help = Format::pick(
-            all_modes,
-            "Link this device to your Regents account or view linked devices. You can use Cloak without an account.",
-            "To link an account, switch Connections to Normal Web.",
-        );
+        let acc_help = if all_modes {
+            "Link this device or view linked devices. No account required to use Cloak."
+        } else if offline {
+            "Account linking is paused during an offline session."
+        } else {
+            "Choose Normal Web to link an account."
+        };
         p.sec(
             "settings-regents-account",
             "Regents Account (Optional)",
@@ -1309,7 +1326,7 @@ impl WorkspaceWindow {
                                 right,
                                 cx,
                             )
-                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                            .tooltip(UiSurface::hint(tip))
                         })
                         .collect()
                 }),
@@ -1341,7 +1358,7 @@ impl WorkspaceWindow {
                     .min_w_0()
                     .w_full()
                     .flex_shrink_0()
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(UiSurface::hint(tip))
                     .child(
                         Row::new(info.title)
                             .subtitle(info.subtitle)

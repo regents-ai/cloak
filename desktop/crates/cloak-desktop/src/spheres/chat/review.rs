@@ -2,7 +2,8 @@
 //! Plain-language summary, per-file checkboxes, before/after & `Diff` viewer, isolated Linux checks
 //! (zero host-shell fallback, NEVER green unless real Linux guest exited 0), and stale-edit recovery.
 
-use super::state::{ChatCtx, ChatUiState, ChatViewCtx, banner, inset_box};
+use super::state::{ChatUiState, banner, inset_box};
+use super::{ChatCtx, ChatViewCtx};
 use crate::runtime_packs::pack_supported_on_host;
 use crate::spheres::local::local_ui_entity;
 use cloak_desktop_service::domains::workspace_agent::execution_guest::{
@@ -21,7 +22,7 @@ use cloak_ui_kit::{
 };
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
+    ActiveTheme as _,
     checkbox::Checkbox,
     diff::{Diff, DiffMode},
     h_flex,
@@ -59,9 +60,11 @@ fn review_status_banner(
 ) -> Div {
     let fl = |n| Format::plural(n, "file", "files");
     let (tone, title, detail) = match (&t.run_state, &t.review_state) {
-        (AgentRunState::Verified { summary }, Some(ReviewState::Undone)) => {
-            (NoticeTone::LiveGreen, "Changes undone", summary.clone())
-        }
+        (_, Some(ReviewState::Undone)) if !pend && !conflict => (
+            NoticeTone::LiveGreen,
+            "Changes undone",
+            "Original files restored and verified.".into(),
+        ),
         (AgentRunState::Verified { summary }, Some(ReviewState::Saved)) => (
             NoticeTone::LiveGreen,
             "Saved & verified on disk",
@@ -126,11 +129,18 @@ pub(crate) fn render_review_card(
         has(StagedFileStatus::Pending),
         !p.undo_records.is_empty(),
     );
-    let again = conflict
-        || matches!(t.run_state, AgentRunState::NeedsReview { .. })
-        || matches!(t.review_state, Some(ReviewState::Conflict(_)))
-        || (pend && p.approval_binding.is_none());
-    let can_apply = sel > 0 && !again && !t.run_state.is_active();
+    let again = !p.preferences_revoked()
+        && (conflict
+            || matches!(t.run_state, AgentRunState::NeedsReview { .. })
+            || matches!(t.review_state, Some(ReviewState::Conflict(_)))
+            || (pend && p.approval_binding.is_none()));
+    let finished = !pend
+        && !conflict
+        && !again
+        && matches!(
+            t.review_state,
+            Some(ReviewState::Saved | ReviewState::Undone)
+        );
     let sim = SHOW_BREAK_UI && g.is_some_and(|g| g.disposable_sample) && pend && !conflict;
     let sources = if p.citations.is_empty() {
         "Sources: Granted project files".into()
@@ -157,7 +167,11 @@ pub(crate) fn render_review_card(
     });
     UiSurface::titled_card(
         "chat-review-card",
-        p.headline.clone(),
+        if finished {
+            "File changes".into()
+        } else {
+            p.headline.clone()
+        },
         Some(sources.into()),
         Some(toggle.into_any_element()),
         cx,
@@ -167,13 +181,17 @@ pub(crate) fn render_review_card(
         el.child(exact_diff_panel(ui, &p.candidate_digest, cx))
     })
     .child(UiSurface::col().gap_1().children(rows))
-    .child(guest_check_section(t, p, g, vc, cx))
-    .child(review_action_bar(
-        &ctx,
-        t,
-        (sel, can_apply, undo, again, sim),
-        cx,
-    ))
+    .when(!finished, |el| {
+        el.child(guest_check_section(t, p, g, vc, cx))
+    })
+    .when(!finished || undo, |el| {
+        el.child(review_action_bar(
+            &ctx,
+            t,
+            (sel, finished, undo, again, sim),
+            cx,
+        ))
+    })
 }
 
 fn staged_file_row(
@@ -188,7 +206,6 @@ fn staged_file_row(
     let shown = Arc::clone(t);
     let chk = Checkbox::new(format!("chat-staged-chk-{ix}"))
         .checked(e.selected)
-        .disabled(e.status != StagedFileStatus::Pending)
         .on_change(move |_, _, cx| {
             ctx.toast_result(
                 ctx.service.workspace_toggle_staged_file(&shown, &path),
@@ -216,7 +233,7 @@ fn staged_file_row(
         .min_w_0()
         .gap_2()
         .items_center()
-        .child(chk)
+        .when(e.status == StagedFileStatus::Pending, |el| el.child(chk))
         .child(
             v_flex()
                 .flex_1()
@@ -323,7 +340,7 @@ fn run_review_act(act: ReviewAct, shown: &Arc<ConversationThread>, ctx: &ChatCtx
 fn review_action_bar(
     ctx: &ChatCtx,
     t: &Arc<ConversationThread>,
-    (sel, can_apply, undo, again, sim): (usize, bool, bool, bool, bool),
+    (sel, finished, undo, again, sim): (usize, bool, bool, bool, bool),
     cx: &App,
 ) -> Stateful<Div> {
     let mk = |id: &'static str, lbl: &'static str, kind: Btn, dis: bool, act: ReviewAct| {
@@ -339,21 +356,21 @@ fn review_action_bar(
             Btn::Ghost,
             sel == 0 || t.has_pending_work(),
             ReviewAct::RunChecks,
-            true,
+            !finished,
         ),
         (
             "chat-review-discard",
             "Discard",
             Btn::Ghost,
-            false,
+            t.run_state.is_active(),
             ReviewAct::Discard,
-            true,
+            !finished,
         ),
         (
             "chat-review-undo",
             "Undo",
             Btn::Ghost,
-            false,
+            t.run_state.is_active(),
             ReviewAct::Undo,
             undo,
         ),
@@ -376,13 +393,15 @@ fn review_action_bar(
     ];
     let mut bar = ActionBar::new("chat-review-actions")
         .bordered_top(true)
-        .primary(mk(
-            "chat-review-apply",
-            "Apply changes",
-            Btn::Primary,
-            !can_apply,
-            ReviewAct::Apply,
-        ));
+        .when(!finished, |bar| {
+            bar.primary(mk(
+                "chat-review-apply",
+                "Apply changes",
+                Btn::Primary,
+                sel == 0 || again || t.run_state.is_active(),
+                ReviewAct::Apply,
+            ))
+        });
     for (id, lbl, kind, dis, act, show) in extras {
         if show {
             bar = bar.secondary(mk(id, lbl, kind, dis, act));
@@ -451,7 +470,7 @@ fn is_report_stale(t: &ConversationThread, p: &StagedPatch, g: Option<&ProjectGr
 }
 
 fn guest_check_section(
-    t: &ConversationThread,
+    t: &Arc<ConversationThread>,
     p: &StagedPatch,
     g: Option<&ProjectGrant>,
     vc: &ChatViewCtx<'_>,
@@ -487,12 +506,12 @@ Click Run checks to inspect command scope."
             candidate_digest,
             host_backend,
         } => {
-            let id_a = id.clone();
+            let shown = Arc::clone(t);
             let app = ctx.svc_act(
                 "chat-guest-approve-run",
                 "Approve & Run checks",
                 Btn::Primary,
-                move |s| s.workspace_approve_and_run_guest_check_for(&id_a, rg),
+                move |s| s.workspace_approve_and_run_guest_check_for(&shown),
             );
             footer = Some(
                 Btn::pair(app, stop_btn("chat-guest-cancel-run", "Cancel", Btn::Ghost))
@@ -657,6 +676,64 @@ fn before_after_panel(e: &StagedFileEdit, cx: &App) -> Stateful<Div> {
         .items_start()
         .child(pane("chat-ba-before", "Before", &e.original_text))
         .child(pane("chat-ba-after", "After", &e.proposed_text))
+}
+
+// A saved trace records what was proposed, not whether the owner later applied it.
+pub(super) fn past_proposal(
+    grant: Option<&ProjectGrant>,
+    vc: &ChatViewCtx<'_>,
+    cx: &App,
+) -> Option<Div> {
+    use cloak_desktop_service::domains::workspace_agent::WorkTraceVerdict;
+    let t = vc.ws.active_thread.as_ref()?;
+    let last = t.messages.last()?;
+    if vc.sess.locked
+        || t.mode != super::ChatMode::Agent
+        || t.review_state.is_some()
+        || t.run_state != AgentRunState::Ready
+        || last.streaming
+        || last.completion_status.is_some()
+        || !t
+            .work_traces
+            .get(&last.id)?
+            .steps
+            .iter()
+            .any(|s| s.tool_name == "propose_patch" && s.verdict == WorkTraceVerdict::Staged)
+    {
+        return None;
+    }
+    let ctx = vc.ctx();
+    let action = if grant.is_none_or(|g| g.revoked) {
+        Some(
+            ctx.ui_act("chat-proposal-folder", "Choose folder", Btn::Ghost, |u| {
+                u.s.folder_picker_open = true
+            }),
+        )
+    } else {
+        let input = vc.chat_input.clone();
+        let shown = t.clone();
+        (t.draft.is_empty() && input.read(cx).value().is_empty()).then(|| {
+            ctx.act("chat-proposal-recheck", "Draft a recheck", Btn::Ghost, move |c, w, cx| {
+                let current = c.service.chat_get_thread(&shown.id);
+                if c.is_live_unlocked_normal(cx)
+                    && current.is_some_and(|v| Arc::ptr_eq(&v.thread, &shown))
+                    && c.saved_work.read(cx).attachment_target(&shown, cx).is_some()
+                    && input.read(cx).value().is_empty()
+                {
+                    let ask = "Check the previous proposal against the current file. Suggest a fresh edit only if needed.";
+                    c.saved_work.update(cx, |ed, cx| ed.set_draft(ask.into(), w, cx));
+                    w.focus(&input.focus_handle(cx), cx);
+                }
+            })
+        })
+    };
+    Some(banner(
+        NoticeTone::Neutral,
+        "No pending edit",
+        Some("Check the file before requesting another change.".into()),
+        action.map(IntoElement::into_any_element),
+        cx,
+    ))
 }
 
 pub(crate) fn render_uncertain_recovery_banner(

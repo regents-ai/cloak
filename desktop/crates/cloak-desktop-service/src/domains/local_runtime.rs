@@ -9,6 +9,9 @@ pub mod mlx;
 pub mod model_download;
 pub mod websites;
 
+pub const MANAGED_TENSORFOLD_KIND: &str = "TensorFold (managed)";
+pub const MANAGED_MLX_KIND: &str = "mlx-serve (managed)";
+
 use cloak_core::darkbloom_mcp::{
     LoopbackHttpLimits, LoopbackHttpResponse, loopback_http_request_raw,
 };
@@ -269,6 +272,17 @@ pub(crate) fn terminate_child_async(
     }
 }
 
+/// Only the owning process handle keeps this connection alive. Task snapshots do not prolong it.
+#[derive(Clone, Debug)]
+pub struct ManagedEngineClient(pub(crate) std::sync::Weak<cloak_door::LocalLoopbackClient>);
+
+impl PartialEq for ManagedEngineClient {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+impl Eq for ManagedEngineClient {}
+
 /// Newly spawned local runtime process not yet attached to a `ManagedLocalProcessHandle`.
 /// Dropping without attaching automatically kills the child and cleans its isolated temp dir.
 pub struct SpawnedLocalProcess {
@@ -276,6 +290,7 @@ pub struct SpawnedLocalProcess {
     child: Option<Child>,
     job: Option<ProcessJobObject>,
     tmp_dir: Option<PathBuf>,
+    client: Option<Arc<cloak_door::LocalLoopbackClient>>,
 }
 
 impl SpawnedLocalProcess {
@@ -287,7 +302,14 @@ impl SpawnedLocalProcess {
             child: Some(child),
             job,
             tmp_dir,
+            client: None,
         }
+    }
+
+    pub fn managed_client(&self) -> Option<ManagedEngineClient> {
+        self.client
+            .as_ref()
+            .map(|c| ManagedEngineClient(Arc::downgrade(c)))
     }
 
     pub fn pid(&self) -> u32 {
@@ -341,6 +363,7 @@ pub struct ManagedLocalProcessHandle {
     child: Arc<Mutex<Option<Child>>>,
     _job: Option<ProcessJobObject>,
     tmp_dir: Option<PathBuf>,
+    client: Option<Arc<cloak_door::LocalLoopbackClient>>,
 }
 
 impl ManagedLocalProcessHandle {
@@ -356,6 +379,7 @@ impl ManagedLocalProcessHandle {
             child,
             _job: None,
             tmp_dir: None,
+            client: None,
         };
         (handle, poll)
     }
@@ -369,12 +393,14 @@ impl ManagedLocalProcessHandle {
         *self.child.lock().unwrap_or_else(|e| e.into_inner()) = spawned.child.take();
         self._job = spawned.job.take();
         self.tmp_dir = spawned.tmp_dir.take();
+        self.client = spawned.client.take();
     }
 }
 
 impl Drop for ManagedLocalProcessHandle {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        self.client = None;
         terminate_child_async(&self.child, self.tmp_dir.take());
     }
 }

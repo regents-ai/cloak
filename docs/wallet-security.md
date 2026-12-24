@@ -1,5 +1,11 @@
 # Cloak Wallet Security, Recovery & 30-Day zkAPI Limit
 
+## Moving to 0.12.0-beta.1
+
+The chat import covers conversations. It does not move your wallet keys. Keep the original installation and backups.
+Check the address and network before funding a wallet. Boundless can use the same address on Base and Tempo.
+Each network has a separate balance. For an interrupted Base request, check the receipt before sending again.
+
 Before you replace a computer, check the backup for **each wallet you use**. Cloak stores keys locally. Regents cannot recover them for you. Cloak has not completed an independent security audit.
 
 | What you need to recover | What to keep |

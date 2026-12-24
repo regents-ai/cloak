@@ -318,39 +318,98 @@ pub fn is_https_url(raw: &str) -> bool {
         .ok()
         .is_some_and(|u| u.scheme() == "https" && u.host_str().is_some())
 }
-pub async fn forward_mcp_jsonrpc_http(url: &str, bearer_token: &str, line: &[u8], task_id: Option<&str>, grant_id: Option<&str>, allow_remote_url: bool) -> Result<Option<Vec<u8>>, String> {
+pub async fn forward_mcp_jsonrpc_http(
+    url: &str,
+    bearer_token: &str,
+    line: &[u8],
+    task_id: Option<&str>,
+    grant_id: Option<&str>,
+    allow_remote_url: bool,
+) -> Result<Option<Vec<u8>>, String> {
     let trimmed = url.trim();
     if !is_loopback_http_url(trimmed) {
         if !allow_remote_url {
-            return Err(format!("Refusing non-loopback MCP bridge URL '{trimmed}' without --allow-remote-url."));
+            return Err("Refusing non-loopback MCP bridge URL without --allow-remote-url.".into());
         }
         if !is_https_url(trimmed) {
-            return Err(format!("Refusing non-HTTPS remote MCP bridge URL '{trimmed}'; non-loopback targets require https://."));
+            return Err("Non-loopback MCP bridge targets require https://.".into());
         }
     }
-    let is_notif = serde_json::from_slice::<serde_json::Value>(line).ok().is_some_and(|v| v.get("id").is_none());
-    let client = crate::integration_kit::IntegrationHttp::loopback(
-        None,
-        std::time::Duration::from_secs(60),
-        None,
-    )
-    .map_err(|e| format!("http client: {e}"))?;
-    let mut req = client.post(trimmed).header(reqwest::header::CONTENT_TYPE, "application/json").header(reqwest::header::AUTHORIZATION, format!("Bearer {}", bearer_token.trim()));
-    if let Some(tid) = task_id.map(str::trim).filter(|s| !s.is_empty()) { req = req.header(CLOAK_TASK_ID_HEADER, tid); }
-    if let Some(gid) = grant_id.map(str::trim).filter(|s| !s.is_empty()) { req = req.header("X-Cloak-Grant-Id", gid); }
-    let mut resp = req.body(line.to_vec()).send().await.map_err(|e| format!("bridge POST failed: {e}"))?;
+    let request = serde_json::from_slice::<serde_json::Value>(line).unwrap_or_default();
+    // Delegation includes time for the owner to review the request and for local inference.
+    let delegate =
+        request["method"] == "tools/call" && request["params"]["name"] == "cloak_delegate";
+    let timeout = std::time::Duration::from_secs(if delegate { 660 } else { 60 });
+    let client = crate::integration_kit::IntegrationHttp::loopback(None, timeout, None)
+        .map_err(|e| format!("http client: {e}"))?;
+    let mut req = client
+        .post(trimmed)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .bearer_auth(bearer_token.trim());
+    if let Some(tid) = task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header(CLOAK_TASK_ID_HEADER, tid);
+    }
+    if let Some(gid) = grant_id.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("X-Cloak-Grant-Id", gid);
+    }
+    let response = read_mcp_response(req.body(line.to_vec())).await;
+    if request["method"].is_string() && request.get("id").is_none() {
+        return Ok(None);
+    }
+    let (status, body) = response?;
+    let reply = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+    let id = &request["id"];
+    let rpc = if reply["jsonrpc"] == "2.0"
+        && reply.get("id") == Some(id)
+        && (reply["error"]["code"].is_i64()
+            || (status.is_success() && reply.get("result").is_some()))
+    {
+        reply
+    } else {
+        // Door may refuse the HTTP request before it reaches the MCP handler.
+        let err = &reply["error"];
+        let message = err["message"]
+            .as_str()
+            .unwrap_or("Cloak did not return a matching MCP reply.");
+        json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": {
+                "code": -32000, "message": message,
+                "data": { "status": status.as_u16(), "code": err["code"].as_str() }
+            }
+        })
+    };
+    serde_json::to_vec(&rpc)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+async fn read_mcp_response(
+    req: reqwest::RequestBuilder,
+) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
+    let mut resp = req
+        .send()
+        .await
+        .map_err(|e| format!("bridge POST failed: {}", e.without_url()))?;
     let status = resp.status();
-    if status.is_redirection() { return Err(format!("Refusing HTTP redirect ({}) from MCP bridge endpoint.", status.as_u16())); }
+    if status.is_redirection() {
+        return Err(format!(
+            "Refusing HTTP redirect ({}) from MCP bridge endpoint.",
+            status.as_u16()
+        ));
+    }
     let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("bridge read failed: {e}"))? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("bridge read failed: {}", e.without_url()))?
+    {
         if body.len().saturating_add(chunk.len()) > MAX_MCP_BRIDGE_RESPONSE_BYTES {
             return Err("MCP bridge response exceeded 4 MiB limit.".into());
         }
         body.extend_from_slice(&chunk);
     }
-    if is_notif && (status == reqwest::StatusCode::ACCEPTED || body.is_empty()) { return Ok(None); }
-    if !status.is_success() && body.is_empty() { return Err(format!("Cloak Incognito MCP endpoint returned HTTP {}", status.as_u16())); }
-    Ok(Some(body))
+    Ok((status, body))
 }
 #[cfg(test)]
 mod tests {

@@ -11,6 +11,15 @@ mod manifest;
 mod offline;
 
 pub use install::{remove_runtime_pack_files, run_pack_remove, run_pack_verify_or_install};
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(windows, target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+pub(crate) use manifest::published_archive;
 pub(crate) use manifest::select_private_runtime_pack_root;
 pub use manifest::{is_safe_rel_path, pack_supported_on_host};
 pub use offline::{DATASETS, Dataset, DatasetDisk, DatasetFile};
@@ -106,6 +115,53 @@ const RUNTIME_PACK_CATALOG: &[RuntimePackSpec] = &[
         184,
         false,
         "High-throughput local Metal inference on Apple Silicon.",
+    ),
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+    ))]
+    pack(
+        "tensorfold",
+        "TensorFold 1.4.9",
+        RuntimePackGroup::LocalAi,
+        if cfg!(target_os = "macos") { 25 } else { 161 },
+        false,
+        if cfg!(target_os = "macos") {
+            "Run local models on Apple Silicon."
+        } else {
+            "Run local models on supported NVIDIA GPUs with CUDA."
+        },
+    ),
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(windows, target_arch = "x86_64")
+    ))]
+    pack(
+        "mlx_serve",
+        "mlx-serve 26.12.6",
+        RuntimePackGroup::LocalAi,
+        if cfg!(target_os = "macos") {
+            129
+        } else if cfg!(windows) {
+            296
+        } else if cfg!(target_arch = "aarch64") {
+            303
+        } else {
+            312
+        },
+        false,
+        if cfg!(target_os = "macos") {
+            "Serve local models on Apple Silicon."
+        } else {
+            "Serve local models with an NVIDIA GPU and CUDA 13."
+        },
     ),
     pack(
         "linux_vm",

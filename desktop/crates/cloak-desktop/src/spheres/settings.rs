@@ -7,7 +7,7 @@ mod panel;
 pub(crate) use panel::Presentation;
 mod schema;
 mod sections;
-pub(crate) use sections::SettingsAnchor;
+pub(crate) use sections::{SettingsAnchor, cloud_settings_anchor};
 mod tabs_primary;
 mod tabs_system;
 mod theme;
@@ -58,7 +58,17 @@ impl RenderOnce for SettingsSphereSurface {
             (ws.window_id.clone(), ws.service.db_path())
         };
         SettingsGlobal::consume_latest_destination(&wid, &db, cx);
-        SettingsGlobal::ensure_mounted(&wid, &db, self.parent.downgrade(), w, cx);
+        let weak = self.parent.downgrade();
+        SettingsGlobal::ensure_mounted(
+            &wid,
+            &db,
+            self.parent.entity_id(),
+            move |f, w, cx| {
+                let _ = weak.update(cx, |ws, cx| ws.commit_settings_field(f, w, cx));
+            },
+            w,
+            cx,
+        );
         self.parent
             .update(cx, |this, cx| this.render_settings_body(w, cx))
     }
@@ -112,7 +122,7 @@ impl WorkspaceWindow {
         w: &mut Window,
         cx: &mut App,
     ) {
-        SettingsGlobal::bind_window_close_eviction(wid, db, Some(parent), w, cx);
+        SettingsGlobal::bind_window_close_eviction(wid, db, Some(parent.entity_id()), w, cx);
     }
 
     pub(crate) fn current_settings_destination(&self, cx: &App) -> CloakDestination {
@@ -637,16 +647,10 @@ impl WorkspaceWindow {
             })
             .when(show_tooltips, |el| {
                 let s = meta.agent.markdown_summary();
-                el.child(meta.agent.strip(
-                    cx.listener(move |t, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(s.clone()));
-                        let c = s.clone();
-                        t.update_settings_ui(cx, |u| {
-                            u.status_banner = Some(format!("Copied Agent Details:\n{c}"))
-                        });
-                    }),
-                    cx,
-                ))
+                el.child(meta.agent.strip(cx.listener(move |t, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(s.clone()));
+                    t.update_settings_ui(cx, |u| u.status_banner = Some("Copied for agent".into()));
+                })))
             })
             .child(detail_body);
 
@@ -803,7 +807,7 @@ impl WorkspaceWindow {
         let root = div()
             .id("settings-sphere-surface")
             .on_action(
-                cx.listener(|this, _: &crate::window_menu::FindInPage, w, cx| {
+                cx.listener(|this, _: &crate::shared_shell::FindInPage, w, cx| {
                     if !w.has_active_dialog(cx)
                         && let Some(a) = this.settings_entry(cx).0.inputs.clone()
                     {

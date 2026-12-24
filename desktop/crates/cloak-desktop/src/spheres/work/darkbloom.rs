@@ -11,7 +11,7 @@ use super::shell::app_shell::{
 };
 use super::state::{Cx, WorkWorkbenchView};
 #[cfg(feature = "pack-p2p-serving")]
-use crate::router::cloud_settings_anchor;
+use crate::spheres::settings::cloud_settings_anchor;
 use crate::state::AppSession;
 #[cfg(feature = "pack-p2p-serving")]
 use crate::state::CloakSphere;
@@ -522,23 +522,15 @@ impl WorkWorkbenchView {
                 self.open_global_settings(cloud_settings_anchor(offline), w, cx);
             }
             DbCmd::LocalModels(_) => {
-                if let Some(ws) = self.workspace.upgrade() {
-                    ws.update(cx, |ws, cx| {
-                        ws.open_local_models_with_return(
-                            "Work → Darkbloom",
-                            "cloak://work/darkbloom",
-                            w,
-                            cx,
-                        )
-                    });
-                }
+                self.shell.open_local_models_with_return(
+                    "Work → Darkbloom",
+                    "cloak://work/darkbloom",
+                    w,
+                    cx,
+                );
             }
             DbCmd::Funds => {
-                if let Some(ws) = self.workspace.upgrade() {
-                    ws.update(cx, |ws, cx| {
-                        ws.select_sphere(CloakSphere::PrivateFunds, w, cx)
-                    });
-                }
+                self.shell.select_sphere(CloakSphere::PrivateFunds, w, cx);
             }
             DbCmd::OpenAntseed => self.select_tab(WorkTabId::Antseed, w, cx),
             DbCmd::OpenTaskmarket => self.select_tab(WorkTabId::Taskmarket, w, cx),

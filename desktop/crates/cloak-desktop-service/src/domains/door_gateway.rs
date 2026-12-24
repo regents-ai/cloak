@@ -53,8 +53,8 @@ use cloak_door::{
     BoxFuture, ChatTemplate, CloudRouteSettings, CompositeUpstreamAdapter, ContextBackend,
     CoverLog, DoorFailure, DoorServer, DoorState, LiveParanoidReadiness, LoopbackUpstreamAdapter,
     ManagedLlamaConfig, ManagedLlamaRuntime, Reworder, RewriteStop, StreamEvent, UpstreamAdapter,
-    cover_fetch_wait, cover_idle_wait, fetch_cover_page, is_loopback_url, locate_llama_server,
-    pick_cover_page, pick_cover_pages, rewrite,
+    cover_fetch_wait, cover_idle_wait, fetch_cover_page, locate_llama_server, pick_cover_page,
+    pick_cover_pages, rewrite,
 };
 pub use cloak_door::{CoverEntry, CoverLogClear};
 use cloak_model_share::runtime::ShareRuntimeManager;
@@ -202,7 +202,6 @@ pub(crate) struct DoorGatewayRuntime {
     fixture_mode: bool,
     runtime_handle: Handle,
     inner_weak: Weak<Mutex<ServiceInner>>,
-    local_adapter: Arc<LoopbackUpstreamAdapter>,
     fallback_local_url: Arc<Mutex<Option<String>>>,
     credentials: Arc<Mutex<EncryptedCredentialStore>>,
     cred_reload_lock: Mutex<()>,
@@ -294,39 +293,17 @@ impl Drop for DoorGatewaySlot {
 
 struct CountingDoorUpstream {
     inner: Arc<CompositeUpstreamAdapter>,
-    local: Arc<LoopbackUpstreamAdapter>,
-    managed_llama: Arc<ManagedLlamaRuntime>,
-    fallback_local_url: Arc<Mutex<Option<String>>>,
     requests_handled: Arc<AtomicU64>,
 }
 
 impl CountingDoorUpstream {
-    fn count_request(&self, route: DoorRoute) {
-        if route == DoorRoute::Local {
-            self.sync_local_url();
-        }
+    fn count_request(&self) {
         self.requests_handled.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn sync_local_url(&self) {
-        let live = self
-            .managed_llama
-            .base_url()
-            .or_else(|| lock_unpoison(&self.fallback_local_url).clone())
-            .or_else(|| {
-                std::env::var("CLOAK_LOCAL_SERVER_URL")
-                    .ok()
-                    .filter(|u| is_loopback_url(u))
-            });
-        let _ = self.local.set_local_server_url(live);
     }
 }
 
 impl UpstreamAdapter for CountingDoorUpstream {
     fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
-        if route == DoorRoute::Local {
-            self.sync_local_url();
-        }
         // Do not increment here: `DoorState` calls `list_models(Local)` internally before every
         // chat completion, while external `GET /v1/models` already increments `app.requests`.
         self.inner.list_models(route)
@@ -338,7 +315,7 @@ impl UpstreamAdapter for CountingDoorUpstream {
         openai_body: Vec<u8>,
         identity: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
-        self.count_request(route);
+        self.count_request();
         self.inner.complete(route, openai_body, identity)
     }
 
@@ -349,7 +326,7 @@ impl UpstreamAdapter for CountingDoorUpstream {
         identity: &'a str,
         redaction_map: Option<cloak_core::RedactionMap>,
     ) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
-        self.count_request(route);
+        self.count_request();
         self.inner
             .complete_stream(route, openai_body, identity, redaction_map)
     }
@@ -361,7 +338,7 @@ impl UpstreamAdapter for CountingDoorUpstream {
         identity: &'a str,
         amount: u64,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
-        self.count_request(route);
+        self.count_request();
         self.inner.complete_reserved(route, body, identity, amount)
     }
 
@@ -373,7 +350,7 @@ impl UpstreamAdapter for CountingDoorUpstream {
         map: Option<cloak_core::RedactionMap>,
         amount: u64,
     ) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
-        self.count_request(route);
+        self.count_request();
         self.inner
             .complete_stream_reserved(route, body, identity, map, amount)
     }
@@ -383,7 +360,7 @@ impl UpstreamAdapter for CountingDoorUpstream {
         route: DoorRoute,
         openai_body: Vec<u8>,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
-        self.count_request(route);
+        self.count_request();
         self.inner.embeddings(route, openai_body)
     }
 }
@@ -417,13 +394,32 @@ fn load_gateway_json<T: serde::de::DeserializeOwned>(
     (None, Some(format!("{problem}; {recovery}.")))
 }
 
-fn load_policy_readonly(data_dir: &Path) -> (DoorGatewayPolicy, Option<String>) {
+fn policy_from_config(cfg: &CloakConfig) -> DoorGatewayPolicy {
+    let fw = &cfg.firewall_snapshot;
+    DoorGatewayPolicy {
+        block_secrets: fw.block_secrets,
+        mask_entities: fw.mask_entities,
+        neural_pii_enabled: cfg.neural_pii,
+        cover_traffic: fw.cover,
+        rewrite_enabled: fw.rewrite_mode != FirewallRewriteMode::Off,
+        ..DoorGatewayPolicy::default()
+    }
+}
+
+fn load_policy_readonly(
+    data_dir: &Path,
+    fallback: &CloakConfig,
+) -> (DoorGatewayPolicy, Option<String>) {
     let (policy, error) = load_gateway_json::<DoorGatewayPolicy>(
         &policy_path(data_dir),
         DOOR_GATEWAY_POLICY_FILE,
         "using safe defaults without overwriting",
     );
-    let mut policy = policy.unwrap_or_default();
+    let mut policy = match (policy, &error) {
+        (Some(saved), _) => saved,
+        (None, None) => policy_from_config(fallback),
+        (None, Some(_)) => DoorGatewayPolicy::default(),
+    };
     if policy.version == 0 {
         policy.version = DOOR_GATEWAY_POLICY_VERSION;
     }
@@ -449,10 +445,11 @@ struct PolicyFieldPatch {
     rewrite_enabled: Option<bool>,
     cloud_backups: Option<(Option<Value>, Option<Value>)>,
     cloud_suspended: Option<bool>,
+    token_tor: Option<bool>,
 }
 
 impl PolicyFieldPatch {
-    fn fields(&self) -> [(&'static str, Option<bool>); 6] {
+    fn fields(&self) -> [(&'static str, Option<bool>); 7] {
         [
             ("block_secrets", self.block_secrets),
             ("mask_entities", self.mask_entities),
@@ -460,6 +457,7 @@ impl PolicyFieldPatch {
             ("cover_traffic", self.cover_traffic),
             ("rewrite_enabled", self.rewrite_enabled),
             ("cloud_suspended", self.cloud_suspended),
+            ("token_tor", self.token_tor),
         ]
     }
 
@@ -519,26 +517,24 @@ fn persist_paranoid_state(data_dir: &Path, state: &ParanoidPersistedState) -> Re
     .map_err(|e| format!("Could not write {PARANOID_STATE_FILE}: {e}"))
 }
 
-fn clear_paranoid_state(data_dir: &Path) -> Result<(), String> {
-    let path = paranoid_state_path(data_dir);
-    reject_symlink_path(&path).map_err(|e| format!("Refused {PARANOID_STATE_FILE}: {e}"))?;
-    if fs::symlink_metadata(&path).is_err() {
-        return Ok(());
-    }
-    with_locked_gateway_file(&path, PARANOID_STATE_FILE, || {
-        match fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        }
-    })
-    .map_err(|e| format!("Could not remove {PARANOID_STATE_FILE}: {e}"))
+fn persist_paranoid_off(data_dir: &Path) -> Result<(), String> {
+    // Absence means the owner hasn't made a choice since upgrading from 0.11.
+    persist_paranoid_state(
+        data_dir,
+        &ParanoidPersistedState {
+            version: PARANOID_STATE_VERSION,
+            enabled: false,
+            saved_posture: None,
+            saved_save_history: None,
+        },
+    )
 }
 
 /// Performs a symlink-checked, field-scoped atomic merge into `<data_dir>/door-gateway-policy.json`
 /// (`0600` on Unix, owner-only DACL on Windows). Preserves any unknown keys owned by sibling lanes.
 fn persist_policy_fields(
     data_dir: &Path,
+    base: &DoorGatewayPolicy,
     patch: PolicyFieldPatch,
 ) -> Result<DoorGatewayPolicy, String> {
     let path = policy_path(data_dir);
@@ -548,7 +544,7 @@ fn persist_policy_fields(
             POLICY_MAX_BYTES,
             DOOR_GATEWAY_POLICY_FILE,
         ) {
-            Ok(None) => serde_json::to_value(DoorGatewayPolicy::default())
+            Ok(None) => serde_json::to_value(base)
                 .ok()
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default(),
@@ -657,9 +653,7 @@ pub(crate) fn load_readonly_cloak_config(
     readonly_host_dir: Option<&Path>,
 ) -> CloakConfig {
     let mut cfg = config_dirs(data_dir, readonly_host_dir)
-        .find_map(|dir| {
-            read_bounded_json_opt::<CloakConfig>(&dir.join("config.json"), 2 << 20, "config.json")
-        })
+        .find_map(crate::host_readonly::read_legacy_config)
         .unwrap_or_default();
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -689,6 +683,7 @@ pub(crate) fn load_readonly_cloak_config(
         4 << 20,
         "blackthorn.json",
     ) {
+        cfg.blackthorn_connection_mode = state.config.connection_mode;
         if let Ok(port) = cloak_core::validate_blackthorn_port(state.config.bridge_port) {
             cfg.blackthorn_port = port;
         }
@@ -706,6 +701,14 @@ pub(crate) fn load_readonly_cloak_config(
         "fireworks_state.json",
     ) {
         cfg.fireworks_residency = fw.residency;
+    }
+    if let Some(policy) = read_bounded_json_opt::<DoorGatewayPolicy>(
+        &policy_path(data_dir),
+        POLICY_MAX_BYTES,
+        DOOR_GATEWAY_POLICY_FILE,
+    ) && let Some(token_tor) = policy.token_tor
+    {
+        cfg.firewall_snapshot.token_tor = token_tor;
     }
     cfg
 }
@@ -966,7 +969,6 @@ struct DoorGatewayInit {
     fixture_mode: bool,
     runtime_handle: Handle,
     inner_weak: Weak<Mutex<ServiceInner>>,
-    managed_llama: Arc<ManagedLlamaRuntime>,
     share_manager: Arc<ShareRuntimeManager>,
     swarm_proposals_epoch: Arc<AtomicU64>,
     initial_profile: SecurityProfile,
@@ -976,6 +978,11 @@ struct DoorGatewayInit {
 }
 
 impl DoorGatewayRuntime {
+    pub(super) fn client_port(&self) -> u16 {
+        let state = lock_unpoison(&self.state);
+        state.bound_port.unwrap_or(state.configured_port)
+    }
+
     pub(crate) fn is_readonly_or_closed(&self) -> bool {
         self.fixture_mode || self.has_external_readonly_host || self.closed.load(Ordering::Acquire)
     }
@@ -992,7 +999,6 @@ impl DoorGatewayRuntime {
             fixture_mode,
             runtime_handle,
             inner_weak,
-            managed_llama,
             share_manager,
             swarm_proposals_epoch,
             initial_profile,
@@ -1003,12 +1009,12 @@ impl DoorGatewayRuntime {
         let has_external_readonly_host = readonly_host_dir
             .as_deref()
             .is_some_and(|ro| ro != data_dir);
-        let (mut policy, mut policy_error) = load_policy_readonly(&data_dir);
+        let mut cfg = load_readonly_cloak_config(&data_dir, readonly_host_dir.as_deref());
+        let (mut policy, mut policy_error) = load_policy_readonly(&data_dir, &cfg);
         let (persisted_paranoid, paranoid_err) = load_paranoid_state(&data_dir);
         if let Some(err) = paranoid_err {
             append_opt_err(&mut policy_error, err);
         }
-        let mut cfg = load_readonly_cloak_config(&data_dir, readonly_host_dir.as_deref());
         let configured_port = cfg.door_port.clamp(MIN_DOOR_PORT, MAX_DOOR_PORT);
         let configured_local_url = cfg.local_server_url.clone();
         cfg.door_port = configured_port;
@@ -1017,6 +1023,9 @@ impl DoorGatewayRuntime {
         cfg.firewall_snapshot.block_secrets = policy.block_secrets;
         cfg.firewall_snapshot.mask_entities = policy.mask_entities;
         cfg.neural_pii = policy.neural_pii_enabled;
+        if let Some(token_tor) = policy.token_tor {
+            cfg.firewall_snapshot.token_tor = token_tor;
+        }
         if sanitize_policy_cloud_backups(&mut policy) {
             append_opt_err(
                 &mut policy_error,
@@ -1037,30 +1046,55 @@ impl DoorGatewayRuntime {
             rewrite_mode,
         );
         let mut security_profile = initial_profile;
-        let mut saved_save_history = None;
-        let mut paranoid_enabled = false;
-        if let Some(pstate) = persisted_paranoid
-            && pstate.enabled
-        {
-            cfg.paranoid_mode_enabled = true;
+        // Before 0.12 the switch and restore target lived in config.json.
+        // Keep using them until a newer choice exists, including after a restart.
+        let saved_save_history = persisted_paranoid
+            .as_ref()
+            .and_then(|p| p.saved_save_history);
+        if let Some(pstate) = persisted_paranoid {
+            cfg.paranoid_mode_enabled = pstate.enabled;
             cfg.paranoid_saved_posture = pstate.saved_posture;
+        }
+        let paranoid_enabled = cfg.paranoid_mode_enabled;
+        if paranoid_enabled {
             cfg.enforce_paranoid_locks();
-            paranoid_enabled = true;
             security_profile = SecurityProfile::AnonCloud;
             rewrite_mode = FirewallRewriteMode::Review;
             policy.cover_traffic = true;
             policy.rewrite_enabled = true;
-            saved_save_history = pstate.saved_save_history;
         } else {
-            cfg.paranoid_mode_enabled = false;
             cfg.paranoid_saved_posture = None;
         }
 
-        let local_adapter = Arc::new(
-            LoopbackUpstreamAdapter::new(configured_local_url.clone())
-                .unwrap_or_else(|_| LoopbackUpstreamAdapter::new(None).expect("empty loopback")),
-        );
         let fallback_local_url = Arc::new(Mutex::new(configured_local_url));
+        let fallback = Arc::clone(&fallback_local_url);
+        let owner = inner_weak.clone();
+        let local_adapter = LoopbackUpstreamAdapter::from_resolver(move || {
+            use cloak_door::{LocalLoopbackClient, LocalServerError::NotConnected};
+
+            let service = owner.upgrade().ok_or(NotConnected)?;
+            let (managed, llama) = {
+                let g = lock_unpoison(&service);
+                let agent = &g.workspace_agent;
+                (
+                    agent.managed_mlx_endpoint.clone(),
+                    Arc::clone(&agent.managed_llama),
+                )
+            };
+            // A stopped authenticated engine must not fall through to a different server.
+            if let Some(ep) = managed {
+                return match ep.client {
+                    Some(c) => c.0.upgrade().as_deref().cloned().ok_or(NotConnected),
+                    None => LocalLoopbackClient::new(ep.base_url),
+                };
+            }
+            let url = llama
+                .base_url()
+                .or_else(|| lock_unpoison(&fallback).clone())
+                .or_else(|| std::env::var("CLOAK_LOCAL_SERVER_URL").ok())
+                .ok_or(NotConnected)?;
+            LocalLoopbackClient::new(url)
+        });
         let creds = Arc::new(Mutex::new(open_credentials_non_mutating(
             &data_dir,
             fixture_mode,
@@ -1071,7 +1105,7 @@ impl DoorGatewayRuntime {
         let surplus_gate = Arc::new(tokio::sync::Mutex::new(()));
         let tempo_gate = Arc::new(tokio::sync::Mutex::new(()));
         let mut composite_builder = CompositeUpstreamAdapter::new(
-            Arc::clone(&local_adapter),
+            Arc::new(local_adapter),
             Arc::clone(&creds),
             route_settings,
         )
@@ -1089,9 +1123,6 @@ impl DoorGatewayRuntime {
         let requests_handled = Arc::new(AtomicU64::new(0));
         let upstream = Arc::new(CountingDoorUpstream {
             inner: Arc::clone(&composite),
-            local: Arc::clone(&local_adapter),
-            managed_llama: Arc::clone(&managed_llama),
-            fallback_local_url: Arc::clone(&fallback_local_url),
             requests_handled: Arc::clone(&requests_handled),
         });
         let apps_path = data_dir.join("connected-apps.json");
@@ -1136,7 +1167,6 @@ impl DoorGatewayRuntime {
             fixture_mode,
             runtime_handle,
             inner_weak,
-            local_adapter,
             fallback_local_url,
             credentials: creds,
             cred_reload_lock: Mutex::new(()),
@@ -1660,7 +1690,8 @@ impl DoorGatewayRuntime {
 
     // The caller holds policy_io_lock through error reporting.
     fn save_policy_patch(&self, patch: PolicyFieldPatch) -> Result<(), String> {
-        let mut saved = persist_policy_fields(&self.data_dir, patch)?;
+        let base = lock_unpoison(&self.state).policy.clone();
+        let mut saved = persist_policy_fields(&self.data_dir, &base, patch)?;
         let _ = sanitize_policy_cloud_backups(&mut saved);
         let mut st = lock_unpoison(&self.state);
         st.policy = saved;
@@ -1679,6 +1710,9 @@ impl DoorGatewayRuntime {
                 c.firewall_snapshot.block_secrets = st.policy.block_secrets;
                 c.firewall_snapshot.mask_entities = st.policy.mask_entities;
                 c.neural_pii = st.policy.neural_pii_enabled;
+                if let Some(token_tor) = st.policy.token_tor {
+                    c.firewall_snapshot.token_tor = token_tor;
+                }
                 if c.paranoid_mode_enabled {
                     c.enforce_paranoid_locks();
                 } else {
@@ -2140,8 +2174,8 @@ impl DoorGatewayRuntime {
             }
         };
 
-        let app_reqs: u64 = self.door_state.list_apps().iter().map(|a| a.requests).sum();
-        let act_reqs = self.door_state.list_recent_activity().len() as u64;
+        let (app_requests, act_reqs) = self.door_state.request_counts();
+        let app_reqs = app_requests.values().copied().fold(0, u64::saturating_add);
         let requests_handled = self
             .requests_handled
             .load(Ordering::Relaxed)
@@ -2163,6 +2197,7 @@ impl DoorGatewayRuntime {
             last_error,
             policy_error,
             requests_handled,
+            app_requests,
             generation: self.generation.load(Ordering::Acquire),
             security_profile,
             offline_session_enforced: offline,
@@ -2317,6 +2352,12 @@ fn gateway_data_dir(g: &ServiceInner) -> &Path {
 }
 
 impl ServiceInner {
+    pub(crate) fn live_token_tor(&self) -> Option<bool> {
+        self.door_gateway
+            .get()
+            .map(|rt| rt.door_state.config().firewall_snapshot.token_tor)
+    }
+
     pub(crate) fn has_external_readonly_host(&self) -> bool {
         self.readonly_host_dir
             .as_deref()
@@ -2414,6 +2455,10 @@ impl DesktopService {
             .map_err(|e| e.to_string())
     }
 
+    pub(crate) fn live_token_tor(&self) -> Option<bool> {
+        self.lock_inner().live_token_tor()
+    }
+
     pub fn door_route_settings(&self) -> cloak_door::CloudRouteSettings {
         self.lock_inner()
             .door_gateway
@@ -2470,7 +2515,6 @@ impl DesktopService {
                 fixture_mode: g.fixture_mode,
                 runtime_handle: self.runtime_bridge().handle(),
                 inner_weak: Arc::downgrade(&self.inner),
-                managed_llama: Arc::clone(&g.workspace_agent.managed_llama),
                 share_manager,
                 swarm_proposals_epoch,
                 initial_profile: wire_to_profile(&g.meta.security_profile),
@@ -2546,13 +2590,12 @@ impl DesktopService {
             .find(|m| m.installed && m.runnable_on_host)
             .map(|m| m.display_name.clone())
             .or_else(|| llama_st.running.then_some(llama_st.model_name).flatten());
-        let ready = llama_st.running
-            || !g.workspace_agent.effective_missing_local_model()
-            || label.is_some();
+        let ready =
+            llama_st.running || !g.workspace_agent.missing_builtin_model() || label.is_some();
         (ready, label)
     }
 
-    /// Returns an `O(1)` live snapshot of `CloakDoor`, Paranoid Mode, Tor cover traffic, and the prompt rewriter.
+    /// Returns a live snapshot of `CloakDoor`, Paranoid Mode, Tor cover traffic, and the prompt rewriter.
     pub fn door_gateway_snapshot(&self) -> DoorGatewaySnapshot {
         let rt = self.door_rt();
         let (local_ready, label) = self.local_model_readiness();
@@ -2809,8 +2852,12 @@ impl DesktopService {
             c.apply_spend_policy_patch(SpendPolicyPatch {
                 enabled: Some(spend_guard_enabled),
                 daily_limit_micro_usd: Some(daily_cap_micro_usd),
+                // Settings uses zero for an unset monthly limit. Preserve a literal
+                // zero in an upgraded policy, where it means no spending.
                 monthly_limit_micro_usd: Some(
-                    (monthly_cap_micro_usd > 0).then_some(monthly_cap_micro_usd),
+                    (monthly_cap_micro_usd > 0
+                        || c.spend_policy.monthly_limit_micro_usd == Some(0))
+                    .then_some(monthly_cap_micro_usd),
                 ),
                 per_call_limit_micro_usd: Some(per_call_cap_micro_usd),
                 ..Default::default()
@@ -2850,7 +2897,15 @@ impl DesktopService {
     /// Applies field-scoped configuration changes to `CloakDoor`, persisting any mutated policy
     /// fields into `<data_dir>/door-gateway-policy.json` (symlink-checked, atomic, `0600` on Unix)
     /// and reconciling the loopback `127.0.0.1` listener and Tor cover-traffic worker.
-    pub fn door_gateway_apply_config(&self, mut cfg: DoorGatewayConfig) -> DoorGatewaySnapshot {
+    pub fn door_gateway_apply_config(&self, cfg: DoorGatewayConfig) -> DoorGatewaySnapshot {
+        self.apply_gateway_config(cfg, None)
+    }
+
+    fn apply_gateway_config(
+        &self,
+        mut cfg: DoorGatewayConfig,
+        token_tor: Option<bool>,
+    ) -> DoorGatewaySnapshot {
         let rt = self.door_rt();
         if rt.closed.load(Ordering::Acquire) {
             return self.door_action_error(&rt, GATEWAY_CLOSED);
@@ -2861,7 +2916,8 @@ impl DesktopService {
             return self.door_action_error(&rt, invalid_port_message());
         }
         let session_locked = self.lock_inner().meta.locked;
-        let only_pause_or_stop = cfg.enabled != Some(true)
+        let only_pause_or_stop = token_tor.is_none()
+            && cfg.enabled != Some(true)
             && cfg.paused != Some(false)
             && !cfg.restart
             && cfg.port.is_none()
@@ -2890,6 +2946,7 @@ impl DesktopService {
             (None, None) => None,
         };
         let policy_patch = PolicyFieldPatch {
+            token_tor,
             block_secrets: cfg.block_secrets,
             mask_entities: cfg.mask_entities,
             neural_pii_enabled: cfg.neural_pii_enabled,
@@ -2901,6 +2958,7 @@ impl DesktopService {
             let _paranoid_guard = lock_unpoison(&rt.paranoid_op_lock);
             let door_cfg = rt.door_state.config();
             let fw_patch = FirewallRulePatch {
+                token_tor,
                 block_secrets: cfg.block_secrets,
                 mask_entities: cfg.mask_entities,
                 neural_pii: cfg.neural_pii_enabled,
@@ -2913,6 +2971,15 @@ impl DesktopService {
                 return self.door_action_error(&rt, msg);
             }
             let eff_profile = door_cfg.effective_security_profile();
+            if token_tor.is_some()
+                && (rt.is_readonly_or_closed() || door_cfg.offline_session_enforced)
+            {
+                return self
+                    .door_action_error(&rt, "Cloud routing is unavailable in this session.");
+            }
+            if eff_profile.enforces_tor_and_cover() && token_tor == Some(false) {
+                return self.door_action_error(&rt, "Anonymous cloud requires Tor.");
+            }
             if eff_profile.enforces_tor_and_cover() && cfg.cover_traffic == Some(false) {
                 return self
                     .door_action_error(&rt, "Cover traffic stays on under Anonymous cloud (Tor).");
@@ -2933,6 +3000,10 @@ impl DesktopService {
             }
         }
 
+        if token_tor.is_some() {
+            rt.door_state.cancel_boundless_review();
+            crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
+        }
         if cfg.neural_pii_enabled == Some(false) {
             rt.neural_pii.invalidate();
         }
@@ -3094,14 +3165,20 @@ impl DesktopService {
         })
     }
 
-    /// Updates the shared `token_tor` routing toggle (Venice / Surplus / Boundless)
-    /// and reconciles managed Tor + invalidates active Boundless sessions on transport change.
-    pub fn door_gateway_set_token_tor(&self, enabled: bool) -> DoorGatewaySnapshot {
-        let rt = self.door_rt();
-        rt.door_state
-            .update_config(|c| c.firewall_snapshot.token_tor = enabled);
-        crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
-        self.finish_route_config_change(&rt)
+    /// Save through the same profile and policy path as other privacy settings.
+    pub fn door_gateway_set_token_tor(&self, enabled: bool) -> Result<(), String> {
+        let snap = self.apply_gateway_config(DoorGatewayConfig::default(), Some(enabled));
+        if let Some(err) = snap.policy_error {
+            return Err(err);
+        }
+        if snap.active_policy.token_tor != Some(enabled)
+            || self.door_route_settings().token_tor != enabled
+        {
+            return Err(snap
+                .last_error
+                .unwrap_or_else(|| "Could not change Cloud transport.".into()));
+        }
+        Ok(())
     }
 
     /// Reopens `credentials.enc` off-lock and swaps it into `CloakDoor`'s shared
@@ -3267,7 +3344,7 @@ impl DesktopService {
                 self.switch_chat_history(&rt, false, Some(cur_save_history));
                 {
                     let _io = lock_unpoison(&rt.policy_io_lock);
-                    if let Err(cleanup_error) = clear_paranoid_state(&rt.data_dir) {
+                    if let Err(cleanup_error) = persist_paranoid_off(&rt.data_dir) {
                         lock_unpoison(&rt.state).policy_error = Some(cleanup_error);
                     }
                 }
@@ -3288,6 +3365,13 @@ impl DesktopService {
                 .paranoid_saved_posture
                 .as_ref()
                 .map_or(SecurityProfile::LocalOnly, |p| p.security_profile);
+            let saved = {
+                let _io = lock_unpoison(&rt.policy_io_lock);
+                persist_paranoid_off(&rt.data_dir)
+            };
+            if let Err(err) = saved {
+                return self.door_action_error(&rt, err);
+            }
             let restored_cfg = rt.door_state.update_config(|c| {
                 c.set_paranoid_mode(false);
             });
@@ -3309,11 +3393,8 @@ impl DesktopService {
             {
                 let _io = lock_unpoison(&rt.policy_io_lock);
                 let patch = PolicyFieldPatch::privacy(restored_cover, restored_rewrite_enabled);
-                let mut next_err = rt.save_policy_patch(patch).err();
-                if let Err(err) = clear_paranoid_state(&rt.data_dir) {
-                    append_opt_err(&mut next_err, err);
-                }
-                lock_unpoison(&rt.state).policy_error = next_err;
+                let error = rt.save_policy_patch(patch).err();
+                lock_unpoison(&rt.state).policy_error = error;
             }
             self.switch_chat_history(&rt, false, restored_history);
             if cur_profile != saved_profile
@@ -3483,10 +3564,7 @@ impl DesktopService {
                 if host_cfg.door_port >= MIN_DOOR_PORT {
                     st.configured_port = host_cfg.door_port;
                 }
-                *lock_unpoison(&rt.fallback_local_url) = host_cfg.local_server_url.clone();
-                let _ = rt
-                    .local_adapter
-                    .set_local_server_url(host_cfg.local_server_url);
+                *lock_unpoison(&rt.fallback_local_url) = host_cfg.local_server_url;
             }
         }
         rt.sync_door_config_and_readiness();

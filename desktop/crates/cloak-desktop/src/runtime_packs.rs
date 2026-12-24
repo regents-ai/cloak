@@ -1053,6 +1053,7 @@ impl WorkspaceWindow {
             let _ = weak.update(cx, |this, cx| {
                 let current = live(this, cx);
                 let mut refresh_guest = false;
+                let mut refresh_engine = false;
                 RuntimePacksGlobal::update_existing(cx, &this.window_id, |st| {
                     if st
                         .active_jobs
@@ -1087,6 +1088,8 @@ impl WorkspaceWindow {
                     if current && st.policy_gen == policy_gen {
                         st.last_notice = Some(notice);
                         refresh_guest = pack.id == "linux_vm";
+                        refresh_engine =
+                            writes_disk && matches!(pack.id, "tensorfold" | "mlx_serve");
                         if let Some(outcome) = result {
                             let keep = match &outcome {
                                 RuntimePackStatus::InstalledVerified { .. }
@@ -1106,6 +1109,9 @@ impl WorkspaceWindow {
                 });
                 if refresh_guest {
                     let _ = this.service.workspace_refresh_execution_guest();
+                }
+                if refresh_engine {
+                    this.trigger_mlx_detection(cx);
                 }
                 cx.notify();
             });

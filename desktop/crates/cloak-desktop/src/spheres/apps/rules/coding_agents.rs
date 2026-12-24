@@ -1,6 +1,7 @@
 //! Coding agent connection rows, details and the per-tool actions they expose.
 
 use super::*;
+use cloak_desktop_service::domains::types::DoorGatewaySnapshot;
 
 const PRIORITY_TOOL_IDS: &[&str] = &[
     "claude-code",
@@ -40,7 +41,7 @@ impl WorkspaceWindow {
         ui: &AppsUiState,
         tools: &[CodingToolUiRow],
         cloud: &CloudAgentRoutingSnapshot,
-        (can_mut, paused, live): (bool, bool, bool),
+        (can_mut, paused, door): (bool, bool, &DoorGatewaySnapshot),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Vec<&'static str>, Vec<AnyElement>) {
@@ -80,7 +81,7 @@ impl WorkspaceWindow {
                     ui,
                     tool,
                     cloud,
-                    (can_mut, paused, live, worst && i == 0),
+                    (can_mut, paused, door, worst && i == 0),
                     window,
                     cx,
                 )
@@ -94,18 +95,28 @@ impl WorkspaceWindow {
         ui: &AppsUiState,
         tool: &CodingToolUiRow,
         cloud: &CloudAgentRoutingSnapshot,
-        (can_mut, paused, live, worst_first): (bool, bool, bool, bool),
+        (can_mut, paused, door, worst_first): (bool, bool, &DoorGatewaySnapshot, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (tid, reg, route) = (tool.id, tool.registration, cloud.selected_route);
         let sym_blocked = tool.primary_symlink_blocked || tool.mcp_symlink_blocked;
         let sym_tip = sym_blocked.then_some("Linked configuration files are read-only.");
+        let scan_busy = ui.slot(Slot::Scan).busy;
+        let needs_scan =
+            !tool.wsl && (!ui.tools_scanned || scan_busy || tool.config_revision.is_none());
+        let cfg_tip = sym_tip.or_else(|| {
+            needs_scan.then_some(Format::pick(
+                scan_busy,
+                "Scanning installed tools…",
+                "Scan installed apps before connecting.",
+            ))
+        });
         let (dis_w, exp) = (
             !can_mut || ui.slot(Slot::Wire).busy || tool.wsl,
             ui.expanded_tool_preflight == Some(tid),
         );
-        let dis_cfg = dis_w || sym_blocked;
+        let dis_cfg = dis_w || sym_blocked || needs_scan;
         let compat = cloud_route_compatibility_for_app(tid, route);
         let alt = compat.suggested_alternatives.first().copied();
         let target = if compat.compatible {
@@ -127,36 +138,49 @@ impl WorkspaceWindow {
             && tool.configured_route == Some(target);
         let (pill_lbl, pill_tone) = if tool.removed {
             ("Removed", NoticeTone::SecurityOrange)
-        } else if tool.wired && (paused || tool.per_app_paused) {
+        } else if (tool.wired || tool.context_mcp_wired) && (paused || tool.per_app_paused) {
             ("Paused", NoticeTone::SecurityOrange)
-        } else if tool.wired && !live {
+        } else if tool.wired && (!door.running || door.offline_session_enforced || door.suspended) {
             ("Configured", NoticeTone::Neutral)
-        } else if tool.wired && tool.per_app_local_only {
+        } else if tool.wired
+            && (tool.per_app_local_only || cloud.security_profile == SecurityProfile::LocalOnly)
+        {
             ("Local only", NoticeTone::InfoBlue)
         } else if tool.wired && cloud_ready && !compat.compatible {
             ("Incompatible", NoticeTone::SecurityOrange)
         } else if tool.wired && cloud_ready && cloud_matched {
-            (t_lbl, NoticeTone::LiveGreen)
+            (t_lbl, NoticeTone::InfoBlue)
         } else if tool.wired {
             match tool.configured_route.filter(|r| *r != DoorRoute::Local) {
                 Some(r) => (cloud_route_short_label(r), NoticeTone::InfoBlue),
-                None => ("Connected", NoticeTone::LiveGreen),
+                None => ("Configured", NoticeTone::Neutral),
             }
+        } else if tool.context_mcp_wired {
+            ("MCP configured", NoticeTone::Neutral)
+        } else if !ui.tools_scanned {
+            (
+                Format::pick(scan_busy, "Scanning…", "Not scanned"),
+                NoticeTone::Neutral,
+            )
         } else if tool.detected {
             ("Detected", NoticeTone::Neutral)
         } else {
             ("Not detected", NoticeTone::Neutral)
         };
-        let mut detail = tool.subtitle(worst_first);
+        let mut parts = tool.detail_parts(worst_first, exp);
+        if let Some(count) = reg.and_then(|(id, _)| door.app_requests.get(&id)) {
+            parts.push(Format::plural(*count as usize, "request", "requests"));
+        }
         if cloud_ready
             && !compat.compatible
             && let Some(reason) = compat.reason.as_deref()
         {
-            detail.push_str(&format!(" · {reason}"));
+            parts.push(reason.to_owned());
         }
         if let Some(cap) = tool.daily_limit_micro_usd {
-            detail.push_str(&format!(" · {}/day cap", format_micro_usd(cap)));
+            parts.push(format!("{}/day cap", format_micro_usd(cap)));
         }
+        let detail = parts.join(" · ");
         let busy_this = ui.wire_tool == Some(tid);
         let (primary_kind, p_id, p_lbl, p_kind, p_dis, p_ch) = if !tool.wired && cloud_ready {
             let lbl = if busy_this {
@@ -218,8 +242,10 @@ impl WorkspaceWindow {
             )
         };
         let p_tip = matches!(primary_kind, ToolPrimary::Wire | ToolPrimary::CloudConnect)
-            .then_some(sym_tip)
+            .then_some(cfg_tip)
             .flatten();
+        let reveal_on_focus = primary_kind == ToolPrimary::Wire && !tool.unsaved && !sym_blocked;
+        let primary_label = format!("{p_lbl} {}", tool.name);
         let primary_btn = Btn::view(
             p_id,
             p_lbl,
@@ -228,10 +254,28 @@ impl WorkspaceWindow {
             move |t, cx| t.dispatch_tool_change(tid, p_ch.clone(), reg, cx),
             cx,
         )
-        .when_some(p_tip, |b, msg| b.tooltip(msg));
+        .accessibility_label(primary_label)
+        .when_some(p_tip, |b, msg| b.tooltip(msg))
+        .when(reveal_on_focus && !exp && !busy_this, |b| {
+            b.opacity(0.)
+                .group_hover("coding-agent", |s| s.opacity(1.))
+                .focus(|s| s.opacity(1.))
+        });
         let ctrl = UiSurface::row_wrap()
             .gap_1p5()
-            .child(StatusPill::label(pill_lbl, pill_tone, cx))
+            .when(pill_lbl == "Configured", |row| {
+                row.child(
+                    div()
+                        .id(format!("configured-{tid}"))
+                        .role(Role::Image)
+                        .aria_label("Configured")
+                        .tooltip(UiSurface::hint("Configured"))
+                        .child(cloak_ui_kit::BrandMark::icon(LucideIcon::Check, 15.)),
+                )
+            })
+            .when(pill_lbl != "Configured" && pill_lbl != "Detected", |row| {
+                row.child(StatusPill::label(pill_lbl, pill_tone, cx))
+            })
             .child(primary_btn)
             .when(tool.unsaved, |r| {
                 r.child(Btn::v_primary(
@@ -245,21 +289,36 @@ impl WorkspaceWindow {
                 ))
             })
             .child(
-                Btn::v_ghost(
+                Btn::symbol(
                     format!("tool-preflight-btn-{tid}"),
-                    Format::pick(exp, "Less", "More"),
-                    move |t, cx| {
+                    format!("{} details", tool.name),
+                    if exp {
+                        LucideIcon::ChevronUp
+                    } else {
+                        LucideIcon::Ellipsis
+                    },
+                    cx.listener(move |t, _, _, cx| {
                         t.update_apps_ui(cx, |st| {
                             st.expanded_tool_preflight =
                                 (st.expanded_tool_preflight != Some(tid)).then_some(tid)
                         })
-                    },
-                    cx,
+                    }),
                 )
                 .aria_expanded(exp),
             );
         v_flex()
-            .child(Row::sub(tool.name, detail, ctrl, cx))
+            .child(
+                Row::custom(
+                    tool.name,
+                    (!detail.is_empty()).then(|| detail.into()),
+                    ctrl,
+                    cx,
+                )
+                .id(format!("coding-agent-{tid}"))
+                .group("coding-agent")
+                .role(Role::Group)
+                .aria_label(format!("{} · {pill_lbl}", tool.name)),
+            )
             .when(exp, |el| {
                 let needs_reg = reg.is_none() || tool.removed;
                 let secondary = [
@@ -272,17 +331,17 @@ impl WorkspaceWindow {
                         (
                             "wire",
                             lbl,
-                            sym_blocked,
+                            sym_blocked || needs_scan,
                             ToolChange::Wire(!tool.wired, None),
-                            sym_tip,
+                            cfg_tip,
                         )
                     }),
                     Some((
                         "mcp-wire",
                         Format::pick(tool.context_mcp_wired, "MCP On", "MCP Off"),
-                        sym_blocked,
+                        sym_blocked || needs_scan,
                         ToolChange::ContextMcp(!tool.context_mcp_wired),
-                        sym_tip,
+                        cfg_tip,
                     )),
                     Some((
                         "rule-local",
@@ -339,7 +398,7 @@ impl WorkspaceWindow {
                         .children(super::delegation::subagent_delegation_panel(
                             tid,
                             tool.delegation.as_deref(),
-                            (ui.slot(Slot::Scan).seq, dis_cfg || ui.slot(Slot::Scan).busy),
+                            (ui.slot(Slot::Scan).seq, dis_cfg),
                             move |config, t, cx| {
                                 t.dispatch_tool_change(tid, ToolChange::Subagents(config), reg, cx)
                             },

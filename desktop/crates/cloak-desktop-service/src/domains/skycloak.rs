@@ -15,6 +15,7 @@ use cloak_core::skycloak::{
 use serde::{Deserialize, Serialize};
 
 use crate::domains::types::ServiceError;
+use crate::domains::workspace_agent::stop_thread_run_locked;
 use crate::service::{DesktopService, ServiceInner, broadcast_workspace_update};
 
 const MAX_RETAINED_UNCERTAIN_CALLS: usize = 64;
@@ -28,6 +29,7 @@ pub(crate) struct SkycloakDomainState {
     pub(crate) last_completion_assessment: Option<CompletionAssessment>,
     pub(crate) last_emergency_stop: Option<EmergencyStopReport>,
     pub(crate) last_lite_report: Option<LiteRunReport>,
+    recent_lite_wal: Vec<LiteWalRecord>,
     pub(crate) startup_reconciled_lite_steps: usize,
     pub(crate) driver_probe: CuaDriverProbe,
 }
@@ -41,6 +43,7 @@ impl Default for SkycloakDomainState {
             last_completion_assessment: None,
             last_emergency_stop: None,
             last_lite_report: None,
+            recent_lite_wal: Vec::new(),
             startup_reconciled_lite_steps: 0,
             driver_probe: probe_mit_cua_driver(),
         }
@@ -58,7 +61,7 @@ impl SkycloakDomainState {
         report
     }
 
-    pub(crate) fn snapshot(&self, recent_lite_wal: Vec<LiteWalRecord>) -> SkycloakSnapshot {
+    pub(crate) fn snapshot(&self) -> SkycloakSnapshot {
         let c = &self.controller;
         SkycloakSnapshot {
             mode: c.mode(),
@@ -82,7 +85,7 @@ impl SkycloakDomainState {
             last_completion_assessment: self.last_completion_assessment.clone(),
             last_emergency_stop: self.last_emergency_stop.clone(),
             last_lite_report: self.last_lite_report.clone(),
-            recent_lite_wal,
+            recent_lite_wal: self.recent_lite_wal.clone(),
             startup_reconciled_lite_steps: self.startup_reconciled_lite_steps,
         }
     }
@@ -129,9 +132,13 @@ impl DesktopService {
         if wal_path.exists()
             && let Ok(wal) = LiteWalStore::open(&wal_path)
             && let Ok(count) = wal.reconcile_interrupted_steps()
-            && count > 0
         {
+            let recent = wal.list_recent(MAX_RECENT_LITE_ROWS).unwrap_or_default();
             let mut g = self.inner.lock().expect("service lock");
+            g.skycloak.recent_lite_wal = recent;
+            if count == 0 {
+                return;
+            }
             g.skycloak.startup_reconciled_lite_steps = count;
             audit_skycloak(
                 &mut g,
@@ -158,7 +165,6 @@ impl DesktopService {
         unlock_action: Option<&str>,
         action: impl FnOnce(&mut ServiceInner) -> Result<(), ServiceError>,
     ) -> Result<SkycloakSnapshot, ServiceError> {
-        let recent_wal = self.read_recent_lite_wal();
         let mut g = self.inner.lock().expect("service lock");
         if let Some(label) = unlock_action
             && g.meta.locked
@@ -166,17 +172,24 @@ impl DesktopService {
             return Err(blocked(format!("Unlock Cloak before {label}.")));
         }
         action(&mut g)?;
-        Ok(g.skycloak.snapshot(recent_wal))
+        Ok(g.skycloak.snapshot())
     }
 
     /// Side-effect-free snapshot of Skycloak Guide + Computer Controller state.
     pub fn skycloak_snapshot(&self) -> SkycloakSnapshot {
-        let recent_wal = self.read_recent_lite_wal();
+        self.inner.lock().expect("service lock").skycloak.snapshot()
+    }
+
+    /// Only return supervision state for the run currently displayed in Chat.
+    pub fn skycloak_thread_pacing(&self, thread_id: &str, run_gen: u64) -> Option<PacingSnapshot> {
         self.inner
             .lock()
             .expect("service lock")
             .skycloak
-            .snapshot(recent_wal)
+            .pacing_gates
+            .get(thread_id)
+            .filter(|gate| gate.run_gen() == run_gen)
+            .map(PredictionPacingGate::snapshot)
     }
 
     /// Registers a fresh `before_prediction` pacing gate scoped to `(thread_id, run_gen)`.
@@ -187,6 +200,7 @@ impl DesktopService {
     ) -> PredictionPacingGate {
         let gate = PredictionPacingGate::new(thread_id, run_gen);
         let mut g = self.inner.lock().expect("service lock");
+        g.skycloak.last_completion_assessment = None;
         if let Some(prev) = g
             .skycloak
             .pacing_gates
@@ -208,10 +222,9 @@ impl DesktopService {
         }
     }
 
-    pub(crate) fn skycloak_record_turn_outcome(
+    pub(crate) fn skycloak_record_uncertain_calls(
         &self,
         uncertain_calls: Vec<UncertainCallRecord>,
-        assessment: Option<CompletionAssessment>,
     ) {
         let mut g = self.inner.lock().expect("service lock");
         let calls = &mut g.skycloak.uncertain_calls;
@@ -225,9 +238,6 @@ impl DesktopService {
                 removed += usize::from(drop_row);
                 !drop_row
             });
-        }
-        if let Some(a) = assessment {
-            g.skycloak.last_completion_assessment = Some(a);
         }
     }
 
@@ -369,9 +379,11 @@ impl DesktopService {
     /// Executes a zero-LLM deterministic verification pass through `LiteControllerRunner` and
     /// `lite.sqlite3` WAL without holding the service mutex during SQLite I/O.
     pub fn skycloak_run_lite_verification(&self) -> Result<SkycloakSnapshot, ServiceError> {
-        let report = run_deterministic_verification_suite(&self.data_dir())
-            .map_err(|e| blocked(e.to_string()))?;
+        let report = run_deterministic_verification_suite(&self.data_dir());
+        let recent = self.read_recent_lite_wal();
         self.with_skycloak_mut(None, |g| {
+            g.skycloak.recent_lite_wal = recent;
+            let report = report.map_err(|e| blocked(e.to_string()))?;
             let msg = format!(
                 "Lite check {} ({} step(s), passed={}).",
                 report.run_id, report.steps_executed, report.passed
@@ -387,9 +399,15 @@ impl DesktopService {
     pub fn skycloak_emergency_stop(&self, reason: &str) -> SkycloakSnapshot {
         self.with_skycloak_mut(None, |g| {
             let report = g.skycloak.emergency_stop_locked(reason);
-            let active: Vec<String> = g.workspace_agent.active_cancels.keys().cloned().collect();
+            let active: Vec<_> = g
+                .workspace_agent
+                .threads
+                .iter()
+                .filter(|thread| thread.can_stop())
+                .map(|thread| thread.id.clone())
+                .collect();
             for tid in active {
-                let _ = g.workspace_agent.halt_thread_run(&tid, reason);
+                let _ = stop_thread_run_locked(g, &tid, None);
             }
             let msg = format!(
                 "Skycloak emergency stop ({reason}): epoch={}, released={} held input(s), uncertain={}.",

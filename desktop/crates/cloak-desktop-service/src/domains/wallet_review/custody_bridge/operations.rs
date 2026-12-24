@@ -1352,6 +1352,7 @@ impl DesktopService {
         // the existing account and returns its pending transactions.
         let existing = zcash_wallet_exists(&slot.data_dir);
         let db_key = ZeroizingText::new(load_or_create_zcash_db_key_hex(&slot.data_dir)?);
+        // Open and restore touch only the testnet database. Sync still requires live Tor.
         let (val, instance_id) = self.call_zcash_op_with_id(
             if existing {
                 "OpenWallet"
@@ -1365,7 +1366,7 @@ impl DesktopService {
                 "useQsk": true,
                 "endpoint": DEFAULT_ZCASH_TESTNET_ENDPOINT,
             }),
-            true,
+            false,
             BROADCAST_RPC_TIMEOUT,
         )?;
         drop(clean);
@@ -1404,6 +1405,85 @@ impl DesktopService {
             )));
         }
         Ok(())
+    }
+
+    /// Build the phone-compatible subset in memory. Only the encrypted envelope
+    /// and the public routing metadata can leave the custody service.
+    pub fn prepare_guardian_backup(
+        &self,
+        passphrase: &str,
+        presence: &PresenceEvidence,
+    ) -> Result<Value, ServiceError> {
+        use cloak_core::security_profile::SecurityProfile;
+        use cloak_core::vault::{VaultEntry, VaultEnvelope, WalletKind};
+
+        Self::require_backup_passphrase(passphrase)?;
+        let snap = self.snapshot()?;
+        if snap.security_profile != SecurityProfile::PrivateCloud || snap.offline_session_enforced {
+            return Err(blocked(
+                "Phone Companion is paused by your privacy settings.",
+            ));
+        }
+        self.authorize_recovery(presence, "Guardian Vault backup")?;
+        let store = self.open_verified_credential_store()?;
+        if store.is_locked() {
+            return Err(blocked(
+                "Unlock your wallet store before creating a backup.",
+            ));
+        }
+        let mut addresses = Map::new();
+        let mut entries = Vec::new();
+        for wallet in store.list_wallets() {
+            // These are the four kinds accepted by the companion's v1 envelope.
+            let name = match wallet.kind {
+                WalletKind::Venice => "venice",
+                WalletKind::Surplus => "surplus",
+                WalletKind::Tempo => "tempo",
+                WalletKind::Arc => "arc",
+                _ => continue,
+            };
+            if addresses.contains_key(name) {
+                return Err(blocked(
+                    "Multiple wallets of the same kind. Export a full backup in Private.",
+                ));
+            }
+            let (address, key) = store
+                .wallet_private_key_by_id(wallet.id)
+                .ok_or_else(|| blocked("Wallet unavailable. No backup was created."))?;
+            addresses.insert(name.into(), Value::String(address.into()));
+            entries.push(VaultEntry::new(wallet.kind, address, key));
+        }
+        drop(store);
+        if entries.is_empty() {
+            return Err(blocked(
+                "Set up a Venice, Surplus, Boundless or Arc wallet first.",
+            ));
+        }
+        let now = Utc::now();
+        let sealed = WalletRecoveryVault::seal(
+            &entries,
+            passphrase,
+            WalletRecoveryVault::DEFAULT_ROUNDS,
+            now,
+        )
+        .map_err(|_| blocked("Couldn’t encrypt your wallets. No backup was created."))?;
+        drop(entries);
+        let env: VaultEnvelope = serde_json::from_slice(&sealed)
+            .map_err(|_| worker_err("Couldn’t read the encrypted backup."))?;
+        let digest = Sha256::digest(format!(
+            "{}|{}|{}|{}|{}|{}",
+            env.format, env.version, env.kdf, env.rounds, env.salt_base64, env.ciphertext_base64
+        ));
+        Ok(json!({
+            "schemaVersion": 1,
+            "bundleID": Uuid::new_v4(),
+            "deviceName": "Cloak Desktop",
+            "createdAt": now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            "walletKinds": addresses.keys().collect::<Vec<_>>(),
+            "walletAddresses": addresses,
+            "envelopeSHA256": hex::encode(digest),
+            "envelope": env,
+        }))
     }
 
     fn prepare_backup_dest(
@@ -1733,7 +1813,7 @@ impl DesktopService {
         let tacit_base = if tacit_ok {
             "tacit-prover binary staged on disk"
         } else {
-            "Sidecar / daemon not connected (tacit-prover not staged)"
+            "Public reads and bookmarks available without a local prover"
         };
         let tacit_det = match tacit_view.as_ref().filter(|v| {
             !v.journal.notes.is_empty() || v.active_op_count > 0 || v.needs_reconcile_count > 0

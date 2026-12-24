@@ -3,14 +3,13 @@
 use std::collections::BTreeSet;
 
 use super::super::state::{AppsPostureStamp, AppsUiState};
-use crate::workspace::WorkspaceWindow;
 use cloak_core::external_mcp::{
-    EXTERNAL_MCP_MAX_PAYLOAD_BYTES, EXTERNAL_MCP_MAX_SERVERS, ExternalMcpError,
+    EXTERNAL_MCP_MAX_PAYLOAD_BYTES, EXTERNAL_MCP_MAX_SERVERS, ExternalMcpError, ExternalMcpPosture,
     ExternalMcpPostureDecision, ExternalMcpServerConfig, ExternalMcpTransport,
     evaluate_external_mcp_posture, parse_mcp_json_import,
 };
 use cloak_core::trust_bundle::sha256_hex;
-use cloak_desktop_service::ServiceError;
+use cloak_desktop_service::{DesktopService, ExternalMcpSnapshot, ServiceError};
 use cloak_ui_kit::{ActionBar, Btn, ConfirmSheet, Format, NoticeTone, PostureBanner, UiSurface};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::v_flex;
@@ -41,7 +40,7 @@ fn safe_parse_error(err: &ExternalMcpError) -> &'static str {
     }
 }
 
-fn input_digest(raw: &str) -> String {
+pub(super) fn input_digest(raw: &str) -> String {
     match raw.len() {
         n if n > EXTERNAL_MCP_MAX_PAYLOAD_BYTES => format!("oversize:{n}"),
         _ => sha256_hex(raw.as_bytes()),
@@ -69,8 +68,10 @@ fn transport_label(cfg: &ExternalMcpServerConfig) -> &'static str {
     }
 }
 
-pub(super) fn open_modal(ws: &WorkspaceWindow, w: &mut Window, cx: &mut Context<WorkspaceWindow>) {
-    ws.clear_mcp_overlays(w, cx);
+pub(super) fn new_import_textarea<V: 'static>(
+    w: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<TextareaState> {
     let ta = cx.new(|cx| {
         TextareaState::new(w, cx)
             .soft_wrap(true)
@@ -84,74 +85,41 @@ pub(super) fn open_modal(ws: &WorkspaceWindow, w: &mut Window, cx: &mut Context<
     })
     .detach();
     ta.update(cx, |state, cx| state.focus(w, cx));
-    ws.update_apps_ui(cx, |st| {
-        st.mcp_import_textarea = Some(ta);
-        st.mcp_import_open = true;
-    });
+    ta
 }
 
-fn submit_import(
-    ws: &WorkspaceWindow,
-    expected_digest: &str,
+pub(super) fn execute_import(
+    svc: &DesktopService,
+    raw: &str,
+    stamp: AppsPostureStamp,
     selected: &BTreeSet<String>,
-    stamp: AppsPostureStamp,
-    w: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
-) {
-    if ws.is_any_break_ui_active(cx) {
-        return;
-    }
-    let Some(ta) = ws.apps_ui(cx).and_then(|s| s.mcp_import_textarea.clone()) else {
-        return;
-    };
-    let sess = ws.session.read(cx);
-    let stale = sess.locked
-        || sess.service_generation != stamp.service_generation
-        || sess.policy_epoch != stamp.policy_epoch;
-    let raw = ta.read(cx).value().to_string();
-    if stale || input_digest(&raw) != expected_digest {
-        let msg = "The import changed. Check the preview.";
-        return ws.apps_note(NoticeTone::SecurityOrange, msg, cx);
-    }
-    ws.clear_mcp_overlays(w, cx);
-    let selected = selected.clone();
-    ws.run_mcp(
-        false,
-        move |svc| {
-            let (n, s) = svc
-                .external_mcp_import_for_session(
-                    &raw,
-                    stamp.service_generation,
-                    stamp.policy_epoch,
-                    Some(&selected),
-                )
-                .map_err(|e| safe_service_error(&e).to_owned())?;
-            let lbl = Format::plural(n, "MCP server", "MCP servers");
-            let msg = format!("Imported {lbl} with read-only tools.");
-            Ok((s, Some((NoticeTone::LiveGreen, msg))))
-        },
-        cx,
-    );
+) -> Result<(ExternalMcpSnapshot, Option<(NoticeTone, String)>), String> {
+    let (n, s) = svc
+        .external_mcp_import_for_session(
+            raw,
+            stamp.service_generation,
+            stamp.policy_epoch,
+            Some(selected),
+        )
+        .map_err(|e| safe_service_error(&e).to_owned())?;
+    let lbl = Format::plural(n, "MCP server", "MCP servers");
+    let msg = format!("Imported {lbl} with read-only tools.");
+    Ok((s, Some((NoticeTone::LiveGreen, msg))))
 }
 
-pub(super) fn render_review(
-    ws: &WorkspaceWindow,
+pub(super) fn render_review<V: 'static>(
     ui: &AppsUiState,
-    stamp: AppsPostureStamp,
-    busy: bool,
+    (posture, tor_ok, writable, busy): (ExternalMcpPosture, bool, bool, bool),
+    on_submit: impl Fn(String, BTreeSet<String>, &mut V, &mut Window, &mut Context<V>) + 'static,
+    on_close: impl Fn(&mut V, &mut Window, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
+    cx: &mut Context<V>,
 ) -> Stateful<Div> {
     let ta_opt = ui.mcp_import_textarea.as_ref();
     let raw = ta_opt.map(|ta| ta.read(cx).value()).unwrap_or_default();
     let digest = input_digest(raw.as_ref());
     let existing = &ui.external_mcp.servers;
     let mut selected = BTreeSet::new();
-    let (posture, tor_ok) = ws.service.external_mcp_posture();
-    let writable = !ws.is_any_break_ui_active(cx)
-        && !ws.service.is_fixture_mode()
-        && !ws.service.has_external_readonly_host()
-        && !stamp.locked;
     let parsed = (!raw.trim().is_empty()).then(|| parse_mcp_json_import(raw.as_ref()));
     let (mut can_import, mut review) = (false, Vec::<AnyElement>::new());
     match parsed {
@@ -257,6 +225,7 @@ pub(super) fn render_review(
             .h(px(150.));
         div().id("mcp-import-textarea").w_full().child(input)
     });
+    let close_cancel = on_close.clone();
     let bar = ActionBar::new("mcp-import-actions")
         .bordered_top(true)
         .primary(Btn::v_win(
@@ -267,14 +236,14 @@ pub(super) fn render_review(
             ),
             Btn::Primary,
             busy || !can_import,
-            move |t, w, cx| submit_import(t, &digest, &selected, stamp, w, cx),
+            move |t, w, cx| on_submit(digest.clone(), selected.clone(), t, w, cx),
             cx,
         ))
         .secondary(Btn::v_win_act(
             "mcp-import-cancel",
             "Cancel",
             Btn::Ghost,
-            |t, w, cx| t.clear_mcp_overlays(w, cx),
+            move |t, w, cx| close_cancel(t, w, cx),
             cx,
         ))
         .render(cx);
@@ -283,7 +252,7 @@ pub(super) fn render_review(
         "Import mcp.json",
         Some("Existing servers stay unchanged. Tools start read-only.".into()),
         "mcp-import-close",
-        cx.listener(|t, _, w, cx| t.clear_mcp_overlays(w, cx)),
+        cx.listener(move |t, _, w, cx| on_close(t, w, cx)),
         cx,
     )
     .child(

@@ -91,6 +91,7 @@ pub struct AntseedViewInput<'a> {
     pub refresh_busy: bool,
     pub market_allowed: bool,
     pub action_busy: bool,
+    pub runtime_busy: bool,
     pub try_ask_busy: bool,
     pub wallet_busy: bool,
     pub installed_models: usize,
@@ -248,6 +249,12 @@ pub fn build_antseed_cockpit_blocks(i: &AntseedViewInput<'_>) -> Vec<ViewBlock<A
             .collect(),
     );
 
+    if i.action_busy {
+        p.banner(None, ViewTone::InfoBlue, "Working…", None, Vec::new());
+    } else if i.action_note.is_some() {
+        p.rows("antseed-action-result", |r| note_row(r, i.action_note));
+    }
+
     match i.nav.active_sub_tab {
         AntseedSubTab::Colony => build_colony_tab(&mut p, i, dis),
         AntseedSubTab::Network => build_network_tab(&mut p, i),
@@ -342,12 +349,8 @@ fn build_colony_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: boo
         p.banner(
             Some("antseed-colony-platform-notice"),
             ViewTone::Neutral,
-            format!("Built-in Colony serving is not available on {os} yet"),
-            Some(format!(
-                "Local Colony serving stays off on {os} until worker sandbox isolation and safe \
-                 drain-stop are ready. You can still prepare a join plan, link a payout address, \
-                 or browse and use offers in Network and Use."
-            )),
+            "Colony hosting requires macOS",
+            Some(format!("On {os}, browse offers or prepare a join plan.")),
             vec![ViewAction::ghost(
                 "antseed-colony-open-network",
                 "Browse Network",
@@ -362,7 +365,6 @@ fn build_colony_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: boo
         if is_mac && let Some(step) = step.filter(|s| !s.is_empty()) {
             r.kv("Colony Status", step, phase.replace('_', " "));
         }
-        note_row(r, i.action_note);
         if let Some(m) = rt.and_then(|x| x.colony_last_message) {
             r.kv("Live Worker Status", m, phase);
         }
@@ -655,7 +657,7 @@ fn build_network_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
                             "Use offer"
                         },
                         active,
-                        false,
+                        i.try_ask_busy,
                         AntCmd::UseOffer(o.clone()),
                     ),
                 );
@@ -701,7 +703,13 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
             res,
             ViewAction::ghost("antseed-check-buyer", "Check Buyer", disabled, AntCmd::CheckBuyer),
         );
-        if let Some(x) = rt && !x.cli_ok {
+        if let Some(x) = rt && x.cli_ok {
+            r.kv(
+                "Antseed CLI",
+                format!("Node.js {} · @antseed/cli {}", x.cli_node_version.unwrap_or(""), x.cli_version.unwrap_or("")),
+                "Ready",
+            );
+        } else if let Some(x) = rt {
             let install_cmd = if x.cli_version.is_some() {
                 "npm install -g @antseed/cli@latest"
             } else {
@@ -726,18 +734,17 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
                     ),
                     ViewAction::primary(
                         "antseed-recheck-cli",
-                        if i.refresh_busy {
+                        if i.runtime_busy {
                             "Checking…"
                         } else {
                             "Check Installation"
                         },
-                        i.locked || i.refresh_busy,
+                        i.locked || i.runtime_busy || busy,
                         AntCmd::RefreshRuntime,
                     ),
                 ],
             );
         }
-        note_row(r, i.action_note);
         if let Some(AntseedBuyerProbeOutcome::VerificationFailed { detail }) = i.buyer_probe {
             r.banner(
                 None,

@@ -10,9 +10,7 @@ use crate::spheres::local::{
     state::{BenchStoreStamp, LocalUiState, local_ui_entity},
 };
 use crate::workspace::WorkspaceWindow;
-use cloak_core::{
-    diagnostics::redact_diagnostic_text, security_profile::SecurityProfile, storage::file_stamp,
-};
+use cloak_core::{diagnostics::redact_diagnostic_text, storage::file_stamp};
 use cloak_desktop_service::domains::benchmarks::{
     BenchProgress, BenchStore, BenchSuiteKind, BenchmarkRunEvent, BenchmarkRunRequest,
     BenchmarkSubmitPreview, StoredBenchReceipt, is_strict_loopback_bench_url, verify_envelope,
@@ -718,14 +716,9 @@ impl WorkspaceWindow {
             let b = "Unlock Cloak to export, delete, or submit Ed25519-signed receipts.";
             page = page.banner(NoticeTone::SecurityOrange, t, Some(b.into()), cx);
         } else if !submit_ok {
-            let lbl = Format::pick(
-                sess.security_profile == SecurityProfile::AnonCloud,
-                "Opt-in submission (requires Private cloud; paused under Anonymous cloud)",
-                "Opt-in benchmark receipt submission",
-            );
             let bar = render_inline_mode_switch_bar(
                 "bench-submit-mode-switch",
-                lbl,
+                "Sharing benchmark results",
                 sess.security_profile,
                 sess.offline_session_enforced,
                 cx,

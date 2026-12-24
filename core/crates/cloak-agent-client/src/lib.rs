@@ -8,7 +8,7 @@ pub mod patch;
 pub mod session;
 pub mod transport;
 
-pub use agent_protocol::NumberedPassage;
+pub use agent_protocol::{NumberedPassage, ProgressStage};
 pub use confinement::{
     ConfinedWorkerProcess, locate_agent_worker_binary, macos_seatbelt_profile,
     spawn_confined_worker,

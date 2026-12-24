@@ -2555,18 +2555,16 @@ pub mod private_funds_policy {
         (
             Tacit,
             "tacit",
-            "Tacit (STARFISH V2)",
             "Tacit",
-            "STARFISH V2 · ERC-8810",
+            "Tacit",
+            "Starfish Beta · Ethereum",
             MandatoryTor,
             false,
-            "Private Tor-only bookmarks, recovery advisories, and post-quantum backup checks.",
-            "All network reads stay on Tor; never uses direct internet connections.",
-            "0600 journal, Tor-verified STARFISH V2 bookmarks, exodus advisories, 4-chain \
-             ERC-8810 PQ backup checks, CreateX vanity miner, hash-based Ziren proofs & \
-             hybrid ML-KEM-768 memos.",
-            Some("Tor-Verified Bookmarks & ERC-8810 PQ"),
-            "No STARFISH V2 bookmarks recovered"
+            "Check Starfish via Tor or inspect public archives offline.",
+            "Network checks use Tor.",
+            "Saved bookmarks, recovery notices and ERC-8810 checks. Public totals do not show a wallet balance.",
+            Some("Starfish Beta & ERC-8810"),
+            "No bookmarks saved"
         ),
         (
             Seal,

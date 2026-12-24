@@ -471,18 +471,22 @@ impl HostGateStore {
         self.load_errors.insert(0, message);
     }
 
-    pub(super) fn preserve_unreadable_draft(&mut self, safe_id: String) {
+    pub(super) fn preserve_unreadable_draft(&mut self, safe_id: String, has_thread: bool) {
         let error = format!(
             "Could not read the draft for chat '{safe_id}'. The original file was left untouched."
         );
-        self.load_errors.push(error.clone());
+        // A draft without a readable chat has no row where we can flag it.
+        if !has_thread {
+            self.load_errors.push(error.clone());
+        }
         self.draft_errors.insert(safe_id, error);
     }
 
-    pub(super) fn draft_error(&self, id: &str) -> Option<String> {
-        self.draft_errors
-            .get(&Self::sanitize_session_id(id))
-            .cloned()
+    pub(super) fn draft_error(&self, id: &str) -> Option<&String> {
+        if self.draft_errors.is_empty() {
+            return None;
+        }
+        self.draft_errors.get(&Self::sanitize_session_id(id))
     }
 
     pub(super) fn clear_draft_error(&mut self, id: &str) {

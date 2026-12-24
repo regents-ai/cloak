@@ -73,19 +73,7 @@ const OFFLINE_PY_ENVS: &[(&str, &str)] = &[
     ("HF_DATASETS_OFFLINE", "1"),
 ];
 
-pub const WELL_KNOWN_LOCAL_SERVERS: &[(&str, u16, &str)] = &[
-    ("Ollama", 11434, "Ollama OpenAI + /api/show"),
-    ("LM Studio", 1234, "LM Studio OpenAI + /api/v0/models"),
-    ("mlx-serve", 11234, "mlx-serve OpenAI + /health"),
-    ("Splash", 8000, "Splash / vLLM / oMLX / muse-inference"),
-    (
-        GENERIC_SERVER,
-        8080,
-        "llama-server / Gufo / OpenVINO / Loom / TensorFold / Basalt / Strata / Kinetic",
-    ),
-    ("Jan", 1337, "Jan local API"),
-    ("SGLang", 30000, "SGLang local API"),
-];
+pub use cloak_door::local_server::WELL_KNOWN_LOCAL_SERVERS;
 
 pub fn evidence_source_label(source: EvidenceSource) -> &'static str {
     match source {
@@ -121,6 +109,18 @@ pub struct LocalEnginesConfig {
     pub approved_server_kind: Option<String>,
     #[serde(default)]
     pub routing_enabled: bool,
+}
+
+impl LocalEnginesConfig {
+    pub fn forget_approval(&mut self, url: &str) -> bool {
+        if self.approved_server_url.as_deref() != Some(url) {
+            return false;
+        }
+        self.approved_server_url = None;
+        self.approved_server_kind = None;
+        self.routing_enabled = false;
+        true
+    }
 }
 
 fn enrich_provider_evidence(
@@ -267,9 +267,7 @@ fn probe_single_server(
     };
 
     let (mut kind, props) = probe.identify(hint, &root);
-    let mut health = if kind == GENERIC_SERVER
-        || matches!(kind, "mlx-serve" | "oMLX" | "mlx-exl3" | "muse-inference")
-    {
+    let mut health = if cloak_door::local_server::probes_health(kind) {
         probe.health()
     } else {
         HealthProbeInfo {
@@ -402,13 +400,16 @@ fn sanitize_engines_config(mut cfg: LocalEnginesConfig) -> LocalEnginesConfig {
     cfg
 }
 
-pub fn load_engines_config_readonly(data_dir: &Path) -> Result<LocalEnginesConfig, String> {
+pub(crate) fn read_engines_config(data_dir: &Path) -> Result<LocalEnginesConfig, String> {
     read_checked_json(
         &data_dir.join(ENGINES_CONFIG_FILE),
         ENGINES_CONFIG_FILE,
         MAX_CONFIG_BYTES,
     )
-    .map(sanitize_engines_config)
+}
+
+pub fn load_engines_config_readonly(data_dir: &Path) -> Result<LocalEnginesConfig, String> {
+    read_engines_config(data_dir).map(sanitize_engines_config)
 }
 
 pub fn mutate_engines_config_locked(

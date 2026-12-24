@@ -92,22 +92,21 @@ def load_release_version(platform: str, explicit: str | None) -> str:
     return _load_desktop_cargo_version()
 
 
-def check_mac_release_notes(version: str) -> list[str]:
-    desktop_notes = ROOT / "desktop/release-notes.md"
-    legacy_notes = ROOT / "app/release-notes.md"
-    path = desktop_notes if desktop_notes.is_file() else legacy_notes
+def check_mac_release_notes(version: str, platform: str) -> list[str]:
+    path = ROOT / ("desktop" if platform == "desktop" else "app") / "release-notes.md"
+    label = path.relative_to(ROOT)
     if not path.is_file():
-        return ["Missing release notes file (expected desktop/release-notes.md or app/release-notes.md)."]
+        return [f"Missing release notes file {label}."]
     raw = path.read_text("utf-8")
     rows = [line for line in raw.splitlines() if line.strip()]
     if not rows:
-        return [f"{path.relative_to(ROOT)} is empty."]
+        return [f"{label} is empty."]
 
     errors: list[str] = []
     title = rows[0].strip()
     if version not in title.split():
         errors.append(
-            f"{path.relative_to(ROOT)}: line 1 ({title!r}) must include release version {version!r} "
+            f"{label}: line 1 ({title!r}) must include release version {version!r} "
             "so Cloak displays it in-app."
         )
 
@@ -118,19 +117,19 @@ def check_mac_release_notes(version: str) -> list[str]:
         elif bullets:
             bullets[-1] += " " + row.strip()
         else:
-            errors.append(f"app/release-notes.md: expected '- ' bullet lines after title, got {row!r}.")
+            errors.append(f"{label}: expected '- ' bullet lines after title, got {row!r}.")
 
     if not (1 <= len(bullets) <= 3):
         errors.append(
-            f"app/release-notes.md: found {len(bullets)} bullets; keep 1-3 bullets "
+            f"{label}: found {len(bullets)} bullets; keep 1-3 bullets "
             "(in-app What's New only renders the first 3)."
         )
     for idx, bullet in enumerate(bullets, 1):
         if len(bullet) > 120:
-            errors.append(f"app/release-notes.md: bullet {idx} is {len(bullet)} chars (max 120): {bullet[:60]}...")
+            errors.append(f"{label}: bullet {idx} is {len(bullet)} chars (max 120): {bullet[:60]}...")
     total_chars = sum(len(b) for b in bullets)
     if total_chars > 360:
-        errors.append(f"app/release-notes.md: combined bullet text is {total_chars} chars (max 360).")
+        errors.append(f"{label}: combined bullet text is {total_chars} chars (max 360).")
     return errors
 
 
@@ -327,7 +326,7 @@ def main() -> int:
     errors: list[str] = []
 
     if platform in ("macos", "desktop", "ci"):
-        errors.extend(check_mac_release_notes(version))
+        errors.extend(check_mac_release_notes(version, platform))
 
     if platform == "desktop":
         errors.extend(check_gpui_desktop_readiness())

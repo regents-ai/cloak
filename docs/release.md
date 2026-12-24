@@ -1,5 +1,32 @@
 # Release plan & historical release log
 
+## GPUI desktop · 0.12.0-beta.1 on Mac
+
+This release goes to Mac users who choose Beta. Stable remains on 0.11.12 (1772).
+The Windows and Linux rows below describe packaging, independent of the Mac release.
+
+Run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.1`. Check the [desktop notes](../desktop/release-notes.md)
+against the installed build. Keep the existing feeds unchanged during rehearsal.
+
+| Desktop | Beta feed on main | Stable asset | What the updater opens |
+|---|---|---|---|
+| Mac | `app/beta-appcast.xml` | `appcast.xml` | A verified disk image |
+| Windows | `windows/beta-update.json` | `latest.json` | The verified installer |
+| Linux AppImage | `windows/beta-update.json` | `latest.json` | A separate AppImage |
+
+For Mac, ship the signed DMG, `SHA256SUMS.txt` and `SHA256SUMS.txt.mldsa65.sig` together.
+Also publish `checksums.json` and `checksums.json.mldsa65.sig` for the 0.11.12 updater.
+It verifies the disk image and checks the staged binary at `Contents/MacOS/RegentsCloak`,
+a relative link to the signed `cloak-desktop` executable. Keep both names in the Mac bundle.
+The GPUI updater verifies the appcast signature and requires both checksum files.
+Windows and AppImage verify the installer’s Minisign signature. Include the signed checksums there too.
+Linux distribution packages update manually. Check each channel on the installed system before promotion.
+
+See [update downloads](../desktop/crates/cloak-desktop-service/src/domains/updater/download.rs)
+and [installer handoff](../desktop/crates/cloak-desktop-service/src/domains/updater.rs).
+
+## Earlier releases
+
 **[Mac, Windows & Linux 0.11.5 Stable + Beta](https://github.com/regents-ai/cloak/releases) · Synchronized Stable + Beta feed (2026-12-16).** Synchronized `origin/main` == `origin/beta` release bumping all 3 OS manifests to `0.11.5` atop `0.11.4 (1496)` (Cloak Agent v1 with native `llama-worker` structured tool calling across all 10/10 `.llama` models + live `PolicyEpoch` sync + monotonic `(generation, revision)` snapshots, Taskmarket 10x Workbench with Action-Graph readiness + native virtualized scrolling + P0–P2 state-machine fixes, Privacy Shield / `mcp-proxy` / `mcp-bridge` / coding agent wirers P0–P1 hardening, split legacy + desktop GPUI LOC budgets, and `50` Everystate TLA+ models / `233` configs). Published Windows and Linux prereleases remain on their live tags until `windows-0.11.5` / `linux-0.11.5` publish, and Aztec, PQAI, SEAL, Tacit, and Zama mainnet locks remain active.
 
 **[Mac, Windows & Linux 0.11.4 Stable + Beta](https://github.com/regents-ai/cloak/releases) · Synchronized Stable + Beta feed (2026-12-16).** Synchronized `origin/main` == `origin/beta` release bumping all 3 OS manifests to `0.11.4` atop `0.11.3 (1474)` (6-sector Apps Radial Command Wheel with strict Offline guards & cleaner native icon, Wave C virtualized POIDH/Pearl/Yukon lists with inline filters and concurrency/residency/sync fixes, `0.0px` `320px` flagship responsive layouts across 56 snapshots, Antseed/pack `WriteDrafts` & principal binding, `SandboxedLinePipe` child reaping & Zcash Tor teardown fixes, `-4,407` lines of cross-repo deduplication, zero Rust `1.100.1` wallet warnings, tightened diff-mode guards, and `50` Everystate TLA+ models / `233` configs). Published Windows and Linux prereleases remain on their live tags until `windows-0.11.4` / `linux-0.11.4` publish, and Aztec, PQAI, SEAL, Tacit, and Zama mainnet locks remain active.

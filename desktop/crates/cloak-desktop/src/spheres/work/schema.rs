@@ -4,9 +4,8 @@
 //! revalidation live in `cloak-pack-work-markets::catalog`.
 
 use super::shell::app_shell::WorkPosture;
-use crate::router::cloud_settings_anchor;
 use crate::spheres::local::{notebook_trust_label, runtime_kind_label};
-use crate::spheres::settings::SettingsAnchor;
+use crate::spheres::settings::{SettingsAnchor, cloud_settings_anchor};
 use cloak_core::app_platform::MalibuHostProposal;
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::arkhai::{AgentDealProposal, AlkahestDeal};
@@ -229,7 +228,7 @@ const fn tab(
 pub const WORK_TAB_SPECS: [WorkTabSpec; 11] = [
     tab(
         (WorkTabId::Overview, "overview", "Overview"),
-        "Cross-Work activity, earnings, capabilities, and quick launch.",
+        "Choose a workspace or check recent activity.",
         (Sum, AllOs, 0),
         "",
         "activity or integration",
@@ -238,7 +237,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 11] = [
     ),
     tab(
         (WorkTabId::Darkbloom, "darkbloom", "Darkbloom"),
-        "Apple Silicon host console, MemoryGovernor lease, loopback MCP.",
+        "Choose a model to host on your Mac and track earnings.",
         (Earn, MacHost, 1),
         concat!(
             "cloak_darkbloom_status, cloak_darkbloom_models, cloak_darkbloom_hardware, ",
@@ -259,16 +258,19 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 11] = [
     ),
     tab(
         (WorkTabId::Malibu, "malibu", "Malibu"),
-        "Live pool status, HF-repo alias bridge, Incognito route, MLX host.",
+        "Find a model in the pool or share one from your Mac.",
         (Earn, ClientMac, 1),
-        "cloak_malibu_pool_status, cloak_malibu_models, cloak_malibu_route_plan",
+        concat!(
+            "cloak_malibu_describe, cloak_malibu_host_status, ",
+            "cloak_malibu_pool_status, cloak_malibu_agent_route_plan",
+        ),
         "pool model or HF alias",
         ("pool model", "pool models"),
         "All|Online|HF Aliased|MLX Host",
     ),
     tab(
         (WorkTabId::Taskmarket, "taskmarket", "Taskmarket"),
-        "Unlisted task lookup, isolated Local Chat drafts, holdout staging.",
+        "Find a task by link or ID, then draft a response locally.",
         (Mkt, AllOs, 1),
         "cloak_tm_list_tasks, cloak_tm_stage_and_check, cloak_tm_propose_action, cloak_tm_reconcile_op",
         "TSK- ID, link, or keyword",
@@ -277,7 +279,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 11] = [
     ),
     tab(
         (WorkTabId::Poidh, "poidh", "POIDH"),
-        "Multi-chain proof bounties, EXIF preflight, IPFS pin, Tor Step-1.",
+        "Choose a bounty and check your proof before uploading it.",
         (Mkt, AllOs, 3),
         concat!(
             "cloak_poidh_status, cloak_poidh_list_bounties, cloak_poidh_verify_bounty, ",
@@ -303,16 +305,19 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 11] = [
     ),
     tab(
         (WorkTabId::Yukon, "yukon", "Yukon"),
-        "Research Workbench, frontier/Pareto, safe checkout inspector.",
+        "Choose a track and inspect a local project before submitting.",
         (Mkt, AllOs, 1),
-        "cloak_yukon_challenges, cloak_yukon_inspect_checkout, cloak_yukon_preflight_scan, cloak_yukon_ops",
+        concat!(
+            "cloak_yukon_describe, cloak_yukon_preflight_scan, cloak_yukon_inspect_checkout, ",
+            "cloak_yukon_ledger, cloak_yukon_stage_candidate, cloak_yukon_propose_submission",
+        ),
         "track, receipt, or run",
         ("research run", "research runs"),
         "All|Frontier|Pareto|Staged Op",
     ),
     tab(
         (WorkTabId::Bio, "bio", "Bio & Molecule"),
-        "Explore 3D structures and BioEmu2-MLX, open notebooks, review evidence, scan lab files, and manage funding and IP proposals.",
+        "Open a structure, check a file or start a notebook.",
         (Sci, AllOs, 0),
         "cloak_bio_search_research, cloak_mol_list_files, cloak_mol_stage_upload, cloak_notebook_create",
         "notebook, operation, or lab ID",
@@ -352,9 +357,8 @@ pub enum BlockerSeverity {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ReadinessActionKind {
     OpenSettings(SettingsAnchor),
-    ReviewProposal,
     ReconcileAll,
-    ClearCollision,
+    OpenVisa,
     None,
 }
 
@@ -376,10 +380,8 @@ pub struct ActionGraphInput {
     pub offline: bool,
     pub tor_available: bool,
     pub locked: bool,
-    pub caps: PlatformCapabilities,
     pub pending_reconcile_count: usize,
     pub has_tempo_collision: bool,
-    pub has_open_proposal: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -880,7 +882,7 @@ pub fn evaluate_action_graph(i: ActionGraphInput) -> Vec<ActionBlocker> {
             "WORK_SURFACE_LOCKED",
             Blk,
             "Session locked".into(),
-            "Unlock Cloak with fresh owner presence before authorizing Work actions.".into(),
+            "Unlock Cloak to review work.".into(),
             None,
             N::SecurityOrange,
         );
@@ -888,22 +890,21 @@ pub fn evaluate_action_graph(i: ActionGraphInput) -> Vec<ActionBlocker> {
     if spec.requires_private_cloud_online
         && (i.offline || i.profile != SecurityProfile::PrivateCloud)
     {
-        let d = if i.offline {
-            format!(
-                "Strict Offline Session active — {} network reads/writes paused.",
-                spec.label
-            )
+        let mode = if i.offline {
+            "Offline session"
+        } else if i.profile == SecurityProfile::LocalOnly {
+            "Local only"
         } else {
-            format!(
-                "{} needs Cloud allowed in Settings. Local data stays readable.",
-                spec.label
-            )
+            "Anon only"
         };
         add(
             "WORK_NETWORK_PAUSED",
             Blk,
-            "Network actions paused by global privacy mode".into(),
-            d,
+            format!("{mode} · Network paused"),
+            format!(
+                "{} needs Normal Web for online actions. Saved data stays available.",
+                spec.label
+            ),
             Some((
                 "Open Settings",
                 A::OpenSettings(cloud_settings_anchor(i.offline)),
@@ -915,30 +916,19 @@ pub fn evaluate_action_graph(i: ActionGraphInput) -> Vec<ActionBlocker> {
         add(
             "WORK_TOR_REQUIRED_STEP1",
             Adv,
-            "Tor required for Step-1 shield transfer".into(),
-            "POIDH Step-1 shield routes strictly over Tor with zero clearnet fallback.".into(),
+            "Shielding needs Tor".into(),
+            "Connect to Tor before shielding a POIDH withdrawal.".into(),
             Some(("Open Settings", A::OpenSettings(SettingsAnchor::Tor))),
             N::SecurityOrange,
-        );
-    }
-    if let Some((t, d)) = platform_honesty_notice(i.tab, &i.caps) {
-        add(
-            "WORK_OS_CAPABILITY_BOUNDARY",
-            Adv,
-            t.into(),
-            d,
-            None,
-            N::Neutral,
         );
     }
     if i.has_tempo_collision && matches!(i.tab, WorkTabId::Taskmarket | WorkTabId::Visa) {
         add(
             "WORK_TEMPO_COLLISION",
             Blk,
-            "Active Tempo (4217) submission guard".into(),
-            "Visa CLI Work owns an active Tempo (4217) op. Taskmarket Tempo writes stay blocked."
-                .into(),
-            Some(("Release Tempo Guard", A::ClearCollision)),
+            "Visa submission on Tempo".into(),
+            "Check Visa activity before submitting the same task in Taskmarket.".into(),
+            (i.tab == WorkTabId::Taskmarket).then_some(("Open Visa", A::OpenVisa)),
             N::SecurityOrange,
         );
     }
@@ -950,18 +940,8 @@ pub fn evaluate_action_graph(i: ActionGraphInput) -> Vec<ActionBlocker> {
                 "{} pending reconciliation",
                 Format::plural(i.pending_reconcile_count, "operation", "operations")
             ),
-            "Inspect pending outcomes before preparing duplicate writes.".into(),
-            Some(("Inspect Reconcile", A::ReconcileAll)),
-            N::InfoBlue,
-        );
-    }
-    if i.has_open_proposal {
-        add(
-            "WORK_PROPOSAL_OPEN",
-            Adv,
-            "ApprovalBindingV3 proposal open".into(),
-            "Review the bound digest, posture, and risk acknowledgment before staging.".into(),
-            Some(("Focus Review", A::ReviewProposal)),
+            "Check the result before trying again.".into(),
+            Some(("Check Status", A::ReconcileAll)),
             N::InfoBlue,
         );
     }

@@ -3,7 +3,7 @@
 //! inherit-global toggles via Door's revision-aware `set_connected_app_spend_limits`.
 
 use super::super::break_ui::preview_spend_caps;
-use super::super::state::{AppsPostureStamp, AppsUiState, CodingToolUiRow, Slot};
+use super::super::state::{AppsPostureStamp, AppsUiState, Slot};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::DoorRoute;
 use cloak_core::spend_guard::{AppSpendSummary, SpendPolicy, format_micro_usd};
@@ -161,24 +161,22 @@ pub(super) fn quick_connect_policy_banner(
     cloud: &CloudAgentRoutingSnapshot,
     cx: &App,
 ) -> Option<AnyElement> {
-    if cloud.skipped_local_only_apps.is_empty()
-        && cloud.skipped_paused_apps.is_empty()
-        && cloud.incompatible_apps.is_empty()
+    if !cloud.enabled
+        || (cloud.skipped_local_only_apps.is_empty()
+            && cloud.skipped_paused_apps.is_empty()
+            && cloud.incompatible_apps.is_empty())
     {
         return None;
     }
     let mut parts = Vec::new();
     if !cloud.skipped_local_only_apps.is_empty() {
         parts.push(format!(
-            "Local Only preserved: {}",
+            "Local only · {}",
             cloud.skipped_local_only_apps.join(", ")
         ));
     }
     if !cloud.skipped_paused_apps.is_empty() {
-        parts.push(format!(
-            "Paused preserved: {}",
-            cloud.skipped_paused_apps.join(", ")
-        ));
+        parts.push(format!("Paused · {}", cloud.skipped_paused_apps.join(", ")));
     }
     if !cloud.incompatible_apps.is_empty() {
         let items: Vec<String> = cloud
@@ -197,29 +195,40 @@ pub(super) fn quick_connect_policy_banner(
                 }
             })
             .collect();
-        parts.push(format!("Needs compatible route: {}", items.join(" · ")));
+        parts.push(format!("Incompatible · {}", items.join(" · ")));
     }
     Some(
-        PostureBanner::new(
-            NoticeTone::InfoBlue,
-            "Explicit app posture & route compatibility preserved",
-        )
-        .body(parts.join(" · "))
-        .padded(cx),
+        PostureBanner::new(NoticeTone::InfoBlue, "Excluded from cloud routing")
+            .body(parts.join(" · "))
+            .padded(cx),
     )
 }
 
 impl WorkspaceWindow {
     pub(crate) fn clear_stale_spend_cap_error(&self, cx: &mut Context<Self>) {
-        let (err_entry, exp_id) = match self.apps_ui(cx) {
-            Some(st) => (st.spend_cap_error.clone(), st.expanded_spend_app),
+        let (err_entry, exp_id, key_id) = match self.apps_ui(cx) {
+            Some(st) => {
+                let key = st.one_time_lease.as_ref().and_then(|k| match k.target {
+                    super::KeyTarget::Local { app, .. } => Some(app),
+                    _ => None,
+                });
+                (st.spend_cap_error.clone(), st.expanded_spend_app, key)
+            }
             None => return,
         };
-        if err_entry.is_none() && exp_id.is_none() {
+        if err_entry.is_none() && exp_id.is_none() && key_id.is_none() {
             return;
         }
         let live_gen = self.session.read(cx).service_generation;
-        let (apps, apps_err) = self.service.connected_app_rules();
+        let (apps, apps_err) = self.service.connected_app_snapshot();
+        if key_id.is_some_and(|id| {
+            apps_err.is_some()
+                || !apps
+                    .iter()
+                    .any(|a| a.saved.id == id && a.effective.is_some())
+        }) {
+            self.dismiss_one_time_lease(cx);
+        }
         let clear_err = err_entry.is_some_and(|(app_id, rev, err_gen, _)| {
             err_gen != live_gen
                 || apps_err.is_some()
@@ -299,7 +308,7 @@ impl WorkspaceWindow {
         &self,
         mut b: FormPageBuilder,
         ui: &AppsUiState,
-        tools: &[CodingToolUiRow],
+        registrations: (Vec<super::FileAppState>, Option<String>),
         (stamp, can_mut): (AppsPostureStamp, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -412,14 +421,16 @@ impl WorkspaceWindow {
                     .collect();
                 (items, None)
             } else {
-                let (live_apps, live_err) = self.service.connected_app_rules();
+                let (live_apps, live_err) = registrations;
                 let items = live_apps
                     .into_iter()
                     .map(|app| {
                         let pending_removal = app.effective.is_none();
                         let unsaved = app.effective.as_ref() != Some(&app.saved.policy);
                         let pol = app.effective.as_ref().unwrap_or(&app.saved.policy);
-                        let tool_id = tools
+                        let tool_id = ui
+                            .scan_snap
+                            .tools
                             .iter()
                             .find(|t| {
                                 t.registration.is_some_and(|(id, _)| id == app.saved.id)

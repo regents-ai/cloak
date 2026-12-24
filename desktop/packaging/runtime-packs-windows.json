@@ -1,0 +1,155 @@
+{
+  "runtimePacks": [
+    {
+      "id": "mlx_serve",
+      "title": "mlx-serve 26.12.6",
+      "target_os": "windows",
+      "target_arch": "x86_64",
+      "archive_url": "https://github.com/ddalcu/mlx-serve/releases/download/v26.12.6/mlx-serve-windows-x64.zip",
+      "archive_size": 310348255,
+      "archive_sha256": "f642c69f219d75e2023fe9aab4d2a631cbfe746e5d8e0885c27c5d55d76fc5ff",
+      "parts": [
+        "mlx_serve_ggml_base_dll",
+        "mlx_serve_ggml_cpu_alderlake_dll",
+        "mlx_serve_ggml_cpu_cannonlake_dll",
+        "mlx_serve_ggml_cpu_cascadelake_dll",
+        "mlx_serve_ggml_cpu_cooperlake_dll",
+        "mlx_serve_ggml_cpu_haswell_dll",
+        "mlx_serve_ggml_cpu_icelake_dll",
+        "mlx_serve_ggml_cpu_ivybridge_dll",
+        "mlx_serve_ggml_cpu_piledriver_dll",
+        "mlx_serve_ggml_cpu_sandybridge_dll",
+        "mlx_serve_ggml_cpu_sapphirerapids_dll",
+        "mlx_serve_ggml_cpu_skylakex_dll",
+        "mlx_serve_ggml_cpu_sse42_dll",
+        "mlx_serve_ggml_cpu_x64_dll",
+        "mlx_serve_ggml_cpu_zen4_dll",
+        "mlx_serve_ggml_cuda_dll",
+        "mlx_serve_ggml_dll",
+        "mlx_serve_libomp_dll",
+        "mlx_serve_libopenblas_dll",
+        "mlx_serve_llama_dll",
+        "mlx_serve_bin",
+        "mlx_serve_libmlx",
+        "mlx_serve_mlxc_dll"
+      ]
+    }
+  ],
+  "pins": [
+    {
+      "part": "mlx_serve_ggml_base_dll",
+      "path": "mlx_serve/ggml-base.dll",
+      "sha256": "c325edccd1a080f5a78f1ad99ff530568d89bc8026d73e9d6af151cedbe7a7e4"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_alderlake_dll",
+      "path": "mlx_serve/ggml-cpu-alderlake.dll",
+      "sha256": "e35ae4f3793534f8dacc214484af869753da91d34500ae086d70f315f2b13828"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_cannonlake_dll",
+      "path": "mlx_serve/ggml-cpu-cannonlake.dll",
+      "sha256": "f964d240834ff96a2b08efc91311486dd5e16c5176c03d94116c490f78b6bc8d"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_cascadelake_dll",
+      "path": "mlx_serve/ggml-cpu-cascadelake.dll",
+      "sha256": "696f915e09bcf116754181a99af7e693cf8661eb3767bc1183eabd63e7b2c094"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_cooperlake_dll",
+      "path": "mlx_serve/ggml-cpu-cooperlake.dll",
+      "sha256": "d77e46ad44aadea3b5bbd63586e205a64cf4a9c81fb160ac13f9207d2a1ba9b6"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_haswell_dll",
+      "path": "mlx_serve/ggml-cpu-haswell.dll",
+      "sha256": "0580cba04d7579107a950b59c92571c68d397af7a9e477be5eb5f49544a9d93e"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_icelake_dll",
+      "path": "mlx_serve/ggml-cpu-icelake.dll",
+      "sha256": "d5486d8171e9ccd64d951e2e35418950eb98efbccb014059a5f166b08e9e6137"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_ivybridge_dll",
+      "path": "mlx_serve/ggml-cpu-ivybridge.dll",
+      "sha256": "d120b074fdb09ab162ca59ef632f1709564d48ed1970ca498538f35a1629f5e2"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_piledriver_dll",
+      "path": "mlx_serve/ggml-cpu-piledriver.dll",
+      "sha256": "64b96620a479bc99a4b2739d3752697b73a62901a39c1211c0c87eef66b262e2"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_sandybridge_dll",
+      "path": "mlx_serve/ggml-cpu-sandybridge.dll",
+      "sha256": "8fa761677d7ed5eaf02b335df68fd2e9795d4b1575d61d97421bbd49aaf1ae60"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_sapphirerapids_dll",
+      "path": "mlx_serve/ggml-cpu-sapphirerapids.dll",
+      "sha256": "2b6c55042a077d6e39506afff75412e13ee0292c6781fd2a57ad0f540cfd2b36"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_skylakex_dll",
+      "path": "mlx_serve/ggml-cpu-skylakex.dll",
+      "sha256": "9e7abdf82c6fc348071f5ab714ebff391849a5a716965154eb9d2c88c3b6ddee"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_sse42_dll",
+      "path": "mlx_serve/ggml-cpu-sse42.dll",
+      "sha256": "e198e9a98b4c5f579b98e4d63dbb51d2ea24fcc76b2b1c1005fb159e742868ec"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_x64_dll",
+      "path": "mlx_serve/ggml-cpu-x64.dll",
+      "sha256": "357246b20c38561063286f6023273e879cb59a441ac28932dafa2c423461365c"
+    },
+    {
+      "part": "mlx_serve_ggml_cpu_zen4_dll",
+      "path": "mlx_serve/ggml-cpu-zen4.dll",
+      "sha256": "5a5e8dec4a27b1affae106b2bf3621cf654c5e970069b7aab2144f1600f7c271"
+    },
+    {
+      "part": "mlx_serve_ggml_cuda_dll",
+      "path": "mlx_serve/ggml-cuda.dll",
+      "sha256": "33a631b8d05277c0bca458594de5971227712c0aca0b6cb8a8de609235a85cfd"
+    },
+    {
+      "part": "mlx_serve_ggml_dll",
+      "path": "mlx_serve/ggml.dll",
+      "sha256": "8e339e3fce9144d645b58fd0afc4d04439cc573af678a881aa6be60163224707"
+    },
+    {
+      "part": "mlx_serve_libomp_dll",
+      "path": "mlx_serve/libomp.dll",
+      "sha256": "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"
+    },
+    {
+      "part": "mlx_serve_libopenblas_dll",
+      "path": "mlx_serve/libopenblas.dll",
+      "sha256": "c8b6f93012b81eb5775955006a1a363d720ba2013b5262052944763e0a736346"
+    },
+    {
+      "part": "mlx_serve_llama_dll",
+      "path": "mlx_serve/llama.dll",
+      "sha256": "a184bd1d5ff7ad45c1061b9f9ec979f73168415f3dbe02d80973ee6a93d9108a"
+    },
+    {
+      "part": "mlx_serve_bin",
+      "path": "mlx_serve/mlx-serve.exe",
+      "sha256": "84c23abd8afc8fa74f69450ac9e0502cc4bd21468804b313295a4b6bde97b1ff"
+    },
+    {
+      "part": "mlx_serve_libmlx",
+      "path": "mlx_serve/mlx.dll",
+      "sha256": "1b091d5018441bdb9df6389836f77279f015012e488b6ac64a61365f8980d5ca"
+    },
+    {
+      "part": "mlx_serve_mlxc_dll",
+      "path": "mlx_serve/mlxc.dll",
+      "sha256": "dcde34c3f646d2f3c665aa307268b004fa5b2b2226c7c87be8b5a9c32434bfb8"
+    }
+  ]
+}

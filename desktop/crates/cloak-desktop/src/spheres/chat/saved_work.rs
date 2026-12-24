@@ -207,7 +207,7 @@ fn b_close(id: &'static str, lbl: &'static str, ghost: bool) -> Button {
     }
 }
 fn comp_btn(
-    id: &'static str,
+    id: impl Into<ElementId>,
     lbl: &'static str,
     kind: Btn,
     tight: bool,
@@ -748,6 +748,19 @@ impl SavedWork {
         self.view.as_ref().map(|view| &view.scope)
     }
 
+    pub(super) fn protected_draft(&self, id: &str, cx: &App) -> Option<&SaveAckScope> {
+        let v = self.view.as_ref()?;
+        (v.draft_unavailable
+            && v.scope.thread_id == id
+            && !v.has_pending_save
+            && !v.thread.run_state.is_active()
+            && !self.edits.contains_key(id)
+            && !self.submits.contains_key(id)
+            && !self.input.read(cx).is_composing()
+            && self.input.read(cx).value() == self.displayed)
+            .then_some(&v.scope)
+    }
+
     pub(super) fn attachment_target(
         &self,
         t: &cloak_desktop_service::ConversationThread,
@@ -781,6 +794,54 @@ impl SavedWork {
             self.capture(w, cx);
         }
     }
+    pub(super) fn has_open_edits(&self, tid: &str, owner: EntityId, cx: &App) -> bool {
+        live_editors(cx).iter().any(|ed| {
+            let e = if ed.entity_id() == owner {
+                self
+            } else {
+                ed.read(cx)
+            };
+            let inp = e.input.read(cx);
+            e.edits.contains_key(tid)
+                || e.submits.contains_key(tid)
+                || e.editing.get(tid).is_some_and(|q| q.changed(cx))
+                || (e.thread_id == tid && (inp.is_composing() || inp.value() != e.displayed))
+        })
+    }
+
+    pub(super) fn insert_starter(
+        &mut self,
+        target: &(SaveAckScope, u64),
+        text: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.input.read(cx);
+        if self.locked || !input.is_editable() || !input.value().is_empty() {
+            return;
+        }
+        let Some(live) = self.service.chat_get_thread(&self.thread_id) else {
+            return;
+        };
+        if live.scope != target.0
+            || live.draft_rev != target.1
+            || live.draft_unavailable
+            || !live.draft.is_empty()
+            || !live.thread.messages.is_empty()
+            || live.thread.has_pending_work()
+            || self.has_open_edits(&live.thread.id, cx.entity_id(), cx)
+            || self.attachment_target(&live.thread, cx).as_ref() != Some(target)
+        {
+            return;
+        }
+        // An insertion leaves the caret at the end and can be undone as one edit.
+        self.input.update(cx, |input, cx| {
+            input.insert(text, w, cx);
+            input.focus(w, cx);
+        });
+        self.capture(w, cx);
+    }
+
     fn showing(&self, sc: &SaveAckScope, cx: &App) -> bool {
         !self.locked
             && !is_quitting(cx)
@@ -1150,10 +1211,10 @@ before requesting this action again."
         cx: &mut Context<Self>,
     ) -> bool {
         self.capture(w, cx);
-        let prev = self.closing.take();
-        if is_quitting(cx) || has_quit_review(w, cx) {
+        if w.has_active_dialog(cx) || is_quitting(cx) || has_quit_review(w, cx) {
             return false;
         }
+        let prev = self.closing.take();
         if intent == CloseIntent::Dock && prev == Some(CloseIntent::Close) {
             self.closing = prev;
             return false;
@@ -1391,19 +1452,7 @@ before requesting this action again."
         {
             return Err("This chat changed. Close this dialog and review it again.");
         }
-        let unsent = live_editors(cx).iter().any(|ed| {
-            let e = if ed.entity_id() == cx.entity_id() {
-                &*self
-            } else {
-                ed.read(cx)
-            };
-            let inp = e.input.read(cx);
-            e.edits.contains_key(tid)
-                || e.submits.contains_key(tid)
-                || e.editing.get(tid).is_some_and(|q| q.changed(cx))
-                || (&e.thread_id == tid && (inp.is_composing() || inp.value() != e.displayed))
-        });
-        if unsent {
+        if self.has_open_edits(tid, cx.entity_id(), cx) {
             return Err("Finish the open edits in both windows, then try again.");
         }
         if !delete {
@@ -1455,8 +1504,11 @@ before requesting this action again."
                 match &cmd {
                     BarCmd::Compare => t.compare(w, cx),
                     BarCmd::Retry => {
-                        let _ = t.service.chat_retry_save_scoped(&sc);
-                        t.refresh(w, cx);
+                        let (svc, scope) = (t.service.clone(), sc.clone());
+                        cx.background_spawn(async move {
+                            svc.chat_retry_save_scoped(&scope);
+                        })
+                        .detach();
                     }
                     BarCmd::Tools(rg) => t.review_tools(sc.clone(), *rg, w, cx),
                     BarCmd::Waiting => t.waiting(w, cx),
@@ -1484,11 +1536,7 @@ before requesting this action again."
             self.service
                 .skycloak_pause_thread(tid, Some(rg), "Paused from Chat")
         };
-        self.message = Some(match res {
-            Ok(_) if paused => "Resumed supervised task.".into(),
-            Ok(_) => "Pausing before the next model step (Skycloak Guide).".into(),
-            Err(e) => e.to_string(),
-        });
+        self.message = res.err().map(|e| e.to_string());
         self.refresh(w, cx);
     }
 }
@@ -1715,6 +1763,13 @@ impl Render for SavedWork {
         let Some(v) = &self.view else {
             return v_flex().w_full().into_any_element();
         };
+        if self.secondary && self.protected_draft(&self.thread_id, cx).is_some() {
+            return UiSurface::quiet(
+                "Draft unavailable. Return to Chat to continue in a copy.",
+                cx,
+            )
+            .into_any_element();
+        }
         let running = v.thread.run_state.is_active();
         let tight = w.viewport_size().width < cx.theme().font_size * 28.;
         if self.compact_input != tight {
@@ -1853,18 +1908,12 @@ impl Render for SavedWork {
             .gap_1()
             .items_center();
         if can_stop {
-            if let Some(g) = self
-                .service
-                .skycloak_snapshot()
-                .active_pacing_gates
-                .into_iter()
-                .find(|g| g.thread_id == tid && g.run_gen == rg)
-            {
+            if let Some(g) = self.service.skycloak_thread_pacing(&tid, rg) {
                 let paused = matches!(g.state, cloak_core::skycloak::PacingState::Paused { .. });
                 let (tp, sp) = (tid.clone(), sc.clone());
                 acts = acts.child(
                     comp_btn(
-                        "chat-skycloak-pace",
+                        format!("chat-skycloak-pace-{}-{tid}-{rg}-{paused}", sc.service_gen),
                         Format::pick(paused, "Resume", "Pause"),
                         Btn::Ghost,
                         tight,
@@ -1876,7 +1925,7 @@ impl Render for SavedWork {
                 );
             }
             acts = acts.child(comp_btn(
-                "chat-stop-run",
+                format!("chat-stop-run-{}-{tid}-{rg}", sc.service_gen),
                 "Stop",
                 Btn::Danger,
                 tight,
@@ -2154,7 +2203,10 @@ fn settle(svc: DesktopService, discard: Option<Rc<Unwritten>>, cx: &mut App) {
                         return true;
                     }
                 }
-                crate::workspace::dispatch_tray_action_on_app(cloak_platform::TrayAction::Quit, cx);
+                crate::shared_shell::tray::dispatch_app_tray_action(
+                    cloak_platform::TrayAction::Quit,
+                    cx,
+                );
                 true
             });
             if done {

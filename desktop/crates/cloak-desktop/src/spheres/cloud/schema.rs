@@ -287,6 +287,7 @@ pub struct CloudProviderSchema {
     pub modes: Vec<EvaluatedProviderMode>,
     pub model_styles: Vec<ModelStyleTag>,
     pub models: Vec<CatalogModelEntry>,
+    pub tor_ready: bool,
     pub platform_supported: bool,
     pub platform_note: Option<String>,
 }
@@ -378,6 +379,17 @@ pub fn build_provider_schemas(
                 };
                 modes.retain(|m| m.id == mode);
             }
+            if key == CloudProviderKey::Boundless {
+                for mode in &mut modes {
+                    let caveat = match mode.id.as_str() {
+                        "x402" => "Quotes share messages. Payments are public on Base.",
+                        "mpp" => "Your Tempo wallet can link requests.",
+                        "key" => "Requests are linked to your account.",
+                        _ => continue,
+                    };
+                    mode.caveat = Some(format!("{caveat} Upstream retention varies by model."));
+                }
+            }
             let models = catalog
                 .models
                 .iter()
@@ -419,6 +431,7 @@ pub fn build_provider_schemas(
                     .unwrap_or_else(|| key.short_label().to_owned()),
             };
             CloudProviderSchema {
+                tor_ready: ctx.tor_running,
                 key,
                 display_name,
                 subtitle: key.subtitle(),

@@ -2,7 +2,8 @@
 //! (`0.11.5` parity with `CommandWheelModel.swift`, `CommandWheel.swift`, `commandWheel.ts`,
 //! and `CommandWheelWindow.tsx`).
 
-use crate::router::{cloud_settings_anchor, from_core_profile};
+use crate::shared_shell::from_core_profile;
+use crate::spheres::settings::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::PermissionDuration;
 use cloak_core::private_inbox::{PrivateInboxSource, PrivateInboxStore};
@@ -319,9 +320,13 @@ impl WorkspaceWindow {
             return None;
         }
         let id = prompt.prompt_id;
+        let mut action = prompt.scope_title.clone();
+        if let Some(first) = action.get_mut(..1) {
+            first.make_ascii_lowercase();
+        }
         let choices = [
             ("Allow Once", Some(PermissionDuration::Once)),
-            ("Allow 1 Hour", Some(PermissionDuration::OneHour)),
+            ("Allow for 1 Hour", Some(PermissionDuration::OneHour)),
             (
                 "Allow Until Revoked",
                 Some(PermissionDuration::UntilRevoked),
@@ -350,7 +355,7 @@ impl WorkspaceWindow {
             .child(
                 UiSurface::selectable_text(
                     "context-permission-title",
-                    format!("{} requests {}", prompt.app_name, prompt.scope_title),
+                    format!("Allow {} to {action}?", prompt.app_name),
                     cx,
                 )
                 .text_lg()
@@ -363,7 +368,7 @@ impl WorkspaceWindow {
             ))
             .child(UiSurface::quiet(
                 format!(
-                    "Cloak denies unanswered requests after {} seconds.",
+                    "Automatically denied after {} seconds.",
                     prompt.timeout_seconds
                 ),
                 cx,
@@ -445,8 +450,13 @@ impl WorkspaceWindow {
         ShellOverlayGlobal::bind_window_close(&self.window_id, window, cx);
     }
 
-    pub(crate) fn purge_shell_overlays_on_lock_event(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn purge_shell_overlays_on_window_close(&mut self, cx: &mut Context<Self>) {
         self.purge_shell_overlays(None, cx);
+    }
+
+    pub(crate) fn purge_shell_overlays_on_lock_event(&mut self, cx: &mut Context<Self>) {
+        crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
+        self.purge_shell_overlays_on_window_close(cx);
     }
 
     pub(crate) fn close_shell_overlays_for_lock(
@@ -454,11 +464,11 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
         self.purge_shell_overlays(Some(window), cx);
     }
 
     fn purge_shell_overlays(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
         if !cx.has_global::<ShellOverlayGlobal>() {
             return;
         }
@@ -494,8 +504,7 @@ impl WorkspaceWindow {
             }
             "quick_bar" => self.dispatch_shell_command(ShellCommand::ToggleQuickBar, window, cx),
             "pop_out_chat" => {
-                let _ = crate::spheres::chat::popout::execute_popout_command(
-                    self,
+                let _ = self.execute_popout_command(
                     crate::spheres::chat::popout::PopOutCommand::ToggleActive,
                     window,
                     cx,
@@ -672,8 +681,12 @@ impl WorkspaceWindow {
     }
 
     fn show_new_chat(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.bind_chat_thread(&id, window, cx);
-        self.navigate_destination(CloakDestination::Chat { item_id: Some(id) }, window, cx)
+        let opened =
+            self.navigate_destination(CloakDestination::Chat { item_id: Some(id) }, window, cx);
+        if opened {
+            window.focus(&self.chat_input.focus_handle(cx), cx);
+        }
+        opened
     }
 
     fn resolve_cloud_model_name(&self, route_id: &str) -> String {

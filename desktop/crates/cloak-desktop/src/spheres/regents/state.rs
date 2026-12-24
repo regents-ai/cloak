@@ -21,11 +21,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
+use crate::shared_shell::ShellHandle;
 use crate::spheres::shared_integration::{
     AsyncSlot, read_opt_input, set_opt_input, spawn_bg_ui, spawn_slot_tokio,
 };
 use crate::state::{AppSession, CloakSphere, HostReadOnlyStore, SessionPosture};
-use crate::workspace::WorkspaceWindow;
 
 use super::companion::{load_siwa, load_siwa_in};
 use super::handoff_bridge::CompanionUiState;
@@ -87,6 +87,7 @@ pub(crate) struct RegentsFlags {
     pub siwa_slot: AsyncSlot,
     pub siwa_read_only: bool,
     pub lookup_slot: AsyncSlot,
+    pub mesh_slot: AsyncSlot,
     pub pending_device_link: Option<PendingDeviceLink>,
     pub active_lookup_request_id: Option<String>,
     pub account_poll_task: Option<Task<()>>,
@@ -105,7 +106,7 @@ pub(crate) struct RegentsFlags {
 }
 
 pub struct RegentsWorkbenchView {
-    pub(crate) workspace: WeakEntity<WorkspaceWindow>,
+    pub(crate) shell: ShellHandle,
     pub(crate) workspace_entity_id: EntityId,
     pub(crate) window_id: String,
     pub(crate) service: DesktopService,
@@ -118,7 +119,7 @@ pub struct RegentsWorkbenchView {
     pub(crate) siwa_agents: Vec<SiwaAgentIdentity>,
     pub(crate) selected_siwa_id: Option<String>,
     pub(crate) companion: CompanionUiState,
-    pub(crate) mesh_peers: Vec<MeshPeerItem>,
+    pub(crate) mesh_peers: Option<Result<Vec<MeshPeerItem>, ()>>,
     pub(crate) st: RegentsFlags,
     last_posture: SessionPosture,
     pub(crate) scroll_handle: VirtualListScrollHandle,
@@ -135,8 +136,7 @@ impl Drop for RegentsWorkbenchView {
 
 impl RegentsWorkbenchView {
     pub fn new(
-        workspace: Entity<WorkspaceWindow>,
-        window_id: String,
+        (shell, ws_id, window_id): (ShellHandle, EntityId, String),
         service: DesktopService,
         session: Entity<AppSession>,
         _host: Entity<HostReadOnlyStore>,
@@ -155,20 +155,11 @@ impl RegentsWorkbenchView {
         };
         let selected_siwa_id = siwa_agents.first().map(|a| a.agent_id.clone());
         let companion = CompanionUiState::new(&service);
-        let ws_id = workspace.entity_id();
-        let subs = vec![
-            cx.observe(&session, |t, s, cx| {
-                t.on_session_changed(&s.read(cx).clone(), cx)
-            }),
-            cx.observe(&workspace, |t, w, cx| {
-                let ws = w.read(cx);
-                let vis = ws.active_sphere == CloakSphere::Regents && !ws.help_open;
-                let snap = t.session.read(cx).clone();
-                t.on_visibility_changed(vis, &snap, cx);
-            }),
-        ];
+        let subs = vec![cx.observe(&session, |t, s, cx| {
+            t.on_session_changed(&s.read(cx).clone(), cx)
+        })];
         Self {
-            workspace: workspace.downgrade(),
+            shell,
             workspace_entity_id: ws_id,
             window_id,
             service,
@@ -181,7 +172,7 @@ impl RegentsWorkbenchView {
             siwa_agents,
             selected_siwa_id,
             companion,
-            mesh_peers: preview_mesh_peers(mode),
+            mesh_peers: (mode != BreakUiMode::Normal).then(|| Ok(preview_mesh_peers(mode))),
             st: RegentsFlags {
                 is_visible: true,
                 ask_include_source: true,
@@ -301,7 +292,7 @@ impl RegentsWorkbenchView {
     pub(crate) fn ensure_mounted(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.st.inputs.search.is_none() {
             let specs = [
-                ("Filter Regents results...", 256, false),
+                ("Search or filter…", 256, false),
                 ("Session draft title...", 256, false),
                 (
                     "Local draft notes (never sent automatically)...",
@@ -316,7 +307,19 @@ impl RegentsWorkbenchView {
             });
             type InputCb = fn(&mut RegentsWorkbenchView, String, &App);
             let cbs: [(&Entity<InputState>, InputCb); 4] = [
-                (&search, |v, q, _| {
+                (&search, |v, q, cx| {
+                    if v.st.active_slug == RegentsSlug::Patchbay
+                        && v.st.filter_query.trim() != q.trim()
+                        && v.break_ui_mode(cx) == BreakUiMode::Normal
+                    {
+                        v.invalidate_in_flight();
+                        v.results_by_slug.remove(&RegentsSlug::Patchbay);
+                        v.st.selected_result_id = None;
+                        v.st.status_notice = None;
+                        v.st.error_notice = None;
+                    } else if v.st.active_slug == RegentsSlug::Keyfleet {
+                        v.st.selected_result_id = None;
+                    }
                     v.st.filter_query = q;
                     v.reset_scroll();
                 }),
@@ -358,6 +361,9 @@ impl RegentsWorkbenchView {
             }));
         }
         self.trigger_account_state_hydration(false, cx);
+        if self.st.active_slug == RegentsSlug::Mobile && self.mesh_peers.is_none() {
+            self.refresh_mesh_peers(cx);
+        }
     }
 
     pub(crate) fn clear_secret_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -465,7 +471,7 @@ impl RegentsWorkbenchView {
     }
 
     pub(crate) fn invalidate_in_flight(&mut self) {
-        self.companion.cancel_guardian_clear();
+        self.companion.dismiss_guardian();
         self.st.defend_picker_gen = self.st.defend_picker_gen.saturating_add(1);
         if let Some(id) = self.st.active_lookup_request_id.take() {
             regents_work::cancel_request(&id);
@@ -479,6 +485,7 @@ impl RegentsWorkbenchView {
         self.abort_account_and_orders();
         self.st.siwa_slot.cancel();
         self.st.siwa_read_only = false;
+        self.st.mesh_slot.cancel();
     }
 
     fn abort_account_and_orders(&mut self) {
@@ -629,6 +636,10 @@ impl RegentsWorkbenchView {
 
     pub(crate) fn sync_session_posture(&mut self, sess: &AppSession, cx: &App) -> bool {
         let online = regents_online_allowed(sess.security_profile, sess.offline_session_enforced);
+        #[cfg(feature = "pack-private-crypto")]
+        if !sess.private_unlocked {
+            self.companion.guardian_input = None;
+        }
         let cur = SessionPosture::from_session(sess);
         let unlocked = self.last_posture.locked && !sess.locked;
         let active = self.st.pending_external_url.is_some()
@@ -659,6 +670,7 @@ impl RegentsWorkbenchView {
                 self.account_state = PkceDeviceLinkState::Disconnected;
                 if self.break_ui_mode(cx) == BreakUiMode::Normal {
                     self.techtree_orders.clear();
+                    self.mesh_peers = None;
                     self.siwa_agents.clear();
                     self.selected_siwa_id = None;
                 }
@@ -695,10 +707,8 @@ impl RegentsWorkbenchView {
         let prev = self.current_nav_destination();
         self.apply_sub_route(Some(slug.slug()), None);
         let next = self.current_nav_destination();
-        if prev != next
-            && let Some(ws) = self.workspace.upgrade()
-        {
-            ws.update(cx, |ws, cx| ws.record_sub_navigation(prev, next, cx));
+        if prev != next {
+            self.shell.record_sub_navigation(prev, next, cx);
         }
         self.st.selected_result_id = None;
         self.st.status_notice = None;
@@ -725,7 +735,7 @@ impl RegentsWorkbenchView {
             _ => preview_siwa_agents(),
         };
         self.selected_siwa_id = self.siwa_agents.first().map(|a| a.agent_id.clone());
-        self.mesh_peers = preview_mesh_peers(mode);
+        self.mesh_peers = (mode != BreakUiMode::Normal).then(|| Ok(preview_mesh_peers(mode)));
         self.st.selected_result_id = None;
         self.reset_scroll();
         self.ok_note(
@@ -740,7 +750,12 @@ impl RegentsWorkbenchView {
     pub(crate) fn filtered_results(&self, mode: BreakUiMode) -> Vec<RegentsResultItem> {
         let by_lane =
             self.st.active_slug == RegentsSlug::Techtree && self.techtree_lane != "All lanes";
-        let q = self.st.filter_query.to_ascii_lowercase();
+        // Patchbay already ranked these matches. Its query need not appear in a title.
+        let q = if self.st.active_slug == RegentsSlug::Patchbay && mode == BreakUiMode::Normal {
+            String::new()
+        } else {
+            self.st.filter_query.to_ascii_lowercase()
+        };
         let toks: Vec<_> = q.split_whitespace().collect();
         self.results_by_slug
             .get(&self.st.active_slug)
@@ -774,6 +789,12 @@ impl RegentsWorkbenchView {
             .iter()
             .find(|r| r.id == id)
             .cloned()
+    }
+
+    pub(super) fn selected_fleet(&self) -> Option<String> {
+        self.selected_result()
+            .filter(|r| r.drill_op.as_deref() == Some("pulse"))
+            .and_then(|r| r.drill_input)
     }
 
     pub(crate) fn run_lookup(&mut self, op_label: &'static str, cx: &mut Context<Self>) {
@@ -838,34 +859,15 @@ impl RegentsWorkbenchView {
                 }
                 .into(),
                 (RegentsSlug::Keyfleet, "pulse") => {
-                    let is_f = |r: &RegentsResultItem| r.drill_op.as_deref() == Some("pulse");
-                    let id = self
-                        .selected_result()
-                        .filter(is_f)
-                        .and_then(|r| r.drill_input)
-                        .or_else(|| {
-                            self.results_by_slug
-                                .get(&slug)?
-                                .iter()
-                                .find(|r| is_f(r))?
-                                .drill_input
-                                .clone()
-                        });
-                    let Some(id) = id else {
-                        return self.fail(
-                            "Browse fleets first, then select a live fleet to read workspace activity.",
-                            cx,
-                        );
+                    let Some(id) = self.selected_fleet() else {
+                        return self.fail("Select a fleet to read its activity.", cx);
                     };
                     id
                 }
                 (RegentsSlug::Patchbay, _) => {
                     let q = self.st.filter_query.trim();
-                    if q.is_empty() {
-                        return self.fail(
-                            "Type a search query (1–120 chars) in the filter input below before searching Patchbay.",
-                            cx,
-                        );
+                    if !(1..=120).contains(&q.chars().count()) {
+                        return self.fail("Enter 1 to 120 characters.", cx);
                     }
                     q.to_owned()
                 }
@@ -1028,18 +1030,43 @@ impl RegentsWorkbenchView {
         );
     }
 
-    pub(crate) fn unpair_mesh_peer(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.session.read(cx).locked {
-            return self.fail("Unlock Cloak before modifying Cloak Mesh peers.", cx);
+    pub(super) fn refresh_mesh_peers(&mut self, cx: &mut Context<Self>) {
+        if self.st.mesh_slot.busy
+            || self.session.read(cx).locked
+            || self.break_ui_mode(cx) != BreakUiMode::Normal
+        {
+            return;
         }
-        self.mesh_peers.retain(|p| p.id != id);
-        self.ok_note(format!("Removed Cloak Mesh peer '{id}'."), cx);
+        let generation = self.st.mesh_slot.begin();
+        let service = self.service.clone();
+        spawn_bg_ui(
+            cx,
+            move || service.mesh_peer_summaries(),
+            move |t, result, cx| {
+                if t.st.mesh_slot.gen_id != generation {
+                    return;
+                }
+                t.st.mesh_slot.busy = false;
+                t.mesh_peers = Some(result.map_err(|_| ()).map(|hosts| {
+                    hosts
+                        .into_iter()
+                        .map(|p| MeshPeerItem {
+                            id: p.id,
+                            name: p.name,
+                            base_url: p.base_url,
+                            spki_sha256_pin: p.spki_sha256_pin,
+                            ed25519_pubkey_hex: p.ed25519_pubkey_hex,
+                            enabled: p.enabled,
+                        })
+                        .collect()
+                }));
+                cx.notify();
+            },
+        );
     }
 
     pub(crate) fn open_sphere(&mut self, sp: CloakSphere, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| ws.select_sphere(sp, w, cx));
-        }
+        self.shell.select_sphere(sp, w, cx);
     }
 
     pub(crate) fn ask_local_chat_available(
@@ -1053,10 +1080,7 @@ impl RegentsWorkbenchView {
             && mode == BreakUiMode::Normal
             && self.st.active_slug != RegentsSlug::Siwa
             && !prompt.trim().is_empty()
-            && self
-                .workspace
-                .upgrade()
-                .is_some_and(|ws| !ws.read(cx).is_any_break_ui_active(cx))
+            && self.shell.is_break_ui_active(cx) == Some(false)
     }
 
     pub(crate) fn open_ask_in_local_chat(
@@ -1083,9 +1107,6 @@ impl RegentsWorkbenchView {
         if draft.is_empty() {
             return self.fail("Nothing to ask in Local Chat.", cx);
         }
-        let Some(ws) = self.workspace.upgrade() else {
-            return self.fail("Main window is unavailable.", cx);
-        };
         let slug = self.st.active_slug;
         let title = slug.spec().display_title;
         let thread_title = Format::end_truncate(&format!("Regents · {title}"), 64);
@@ -1095,31 +1116,14 @@ impl RegentsWorkbenchView {
             Some(id) if !id.is_empty() => CloakDestination::regents_item(route, id),
             _ => CloakDestination::regents(route),
         };
-        let res = ws.update(cx, |ws, cx| -> Result<(), &'static str> {
-            if ws.is_any_break_ui_active(cx) {
-                return Err("Exit preview mode first.");
-            }
-            ws.saved_work.update(cx, |e, cx| e.sync(w, cx));
-            let new_id = ws
-                .service
-                .workspace_open_local_draft(&thread_title, &draft)
-                .ok_or("Unlock Cloak to start a chat.")?;
-            ws.bind_chat_thread(&new_id, w, cx);
-            if !ws.navigate_destination(
-                CloakDestination::Chat {
-                    item_id: Some(new_id),
-                },
-                w,
-                cx,
-            ) {
-                return Err("Your draft is in Chat.");
-            }
-            ws.return_link = Some((thread_title, return_dest));
-            Ok(())
+        let (shell, view) = (self.shell.clone(), cx.weak_entity());
+        w.defer(cx, move |w, cx| {
+            let result =
+                shell.open_local_chat_draft_with_return(thread_title, draft, return_dest, w, cx);
+            let _ = view.update(cx, |t, cx| match result {
+                Ok(()) => t.ok_note(format!("Local draft ready for {title}."), cx),
+                Err(msg) => t.fail(msg, cx),
+            });
         });
-        match res {
-            Ok(()) => self.ok_note(format!("Local draft ready for {title}."), cx),
-            Err(msg) => self.fail(msg, cx),
-        }
     }
 }

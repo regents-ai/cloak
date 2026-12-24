@@ -15,8 +15,8 @@ use self::agent_home::agent_home_snapshot;
 pub use self::rules::ledger_backup_row;
 use self::state::{
     AppsPostureStamp, AppsSphereGlobal, AppsSubTab, AppsUiState, Slot, effective_door_port,
-    inspect_neural_pii_readonly, load_firewall_policy_readonly, load_permission_grants_readonly,
-    load_remote_leases_readonly, scan_installed_tools_blocking, stamp_from_session,
+    inspect_neural_pii_readonly, load_permission_grants_readonly, load_remote_leases_readonly,
+    scan_installed_tools_blocking, stamp_from_session,
 };
 use crate::integration_shell::{
     PostureRequirement, check_posture, spawn_bg_apply, spawn_bg_guarded,
@@ -163,7 +163,7 @@ impl WorkspaceWindow {
             return None;
         }
         let profile = self.apps_ui_mut(cx).hermes_profile().to_owned();
-        let port = effective_door_port(self.host_readonly.read(cx).host.door_port);
+        let port = self.service.readonly_host_snapshot().door_port;
         Some((stamp, profile, port))
     }
 
@@ -555,7 +555,7 @@ impl WorkspaceWindow {
     }
 
     fn take_apps_sub_route(&self, cx: &mut App) -> Option<&'static str> {
-        match crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+        match crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
             matches!(d, CloakDestination::Apps { .. })
         })? {
             CloakDestination::Apps { sub } => Some(sub.canonical_slug()),
@@ -612,7 +612,10 @@ impl WorkspaceWindow {
                             scan_installed_tools_blocking(&svc, &h, &dir, port, Some(&prof))
                         })
                     }),
-                    seqs[2].map(|_| load_firewall_policy_readonly(&dir)),
+                    seqs[2].map(|_| {
+                        let live = svc.door_gateway_snapshot();
+                        (live.active_policy, live.policy_error)
+                    }),
                     seqs[3].map(|_| inspect_neural_pii_readonly(&dir)),
                     seqs[1].map(|_| load_remote_leases_readonly(&dir)),
                     seqs[4].map(|_| load_permission_grants_readonly(&dir)),
@@ -786,6 +789,7 @@ impl WorkspaceWindow {
                         &t.service,
                         w,
                         cx,
+                        |this, cx| this.refresh_apps_disk_state(false, cx),
                     );
                     let p = effective_door_port(t.host_readonly.read(cx).host.door_port);
                     if t.apps_ui(cx)

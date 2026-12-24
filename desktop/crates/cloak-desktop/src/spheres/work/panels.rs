@@ -101,10 +101,7 @@ impl WorkWorkbenchView {
             .iter()
             .filter(|x| x.id != WorkTabId::Overview);
         let total = integrations.clone().count();
-        let pins = self
-            .workspace
-            .read_with(cx, |ws, cx| ws.command_wheel_state(cx).pinned_sphere_apps)
-            .unwrap_or_default();
+        let pins = self.shell.pinned_sphere_apps(cx);
         let query = self.filter_query.trim().to_lowercase();
         let mut cards: Vec<_> = integrations
             .filter_map(|sp| {
@@ -143,9 +140,10 @@ impl WorkWorkbenchView {
                         self.pending_reconcile_count(tgt, cx)
                     };
                     let is_live = self.is_work_tab_live_running(tgt, s, cx);
+                    let shell = self.shell.clone();
                     let (card, actions) = gallery::card(
                         UiSurface::card(format!("work-card-{}", sp.slug), cx),
-                        self.workspace.clone(),
+                        move |key, cx| shell.toggle_sphere_pin(key, cx),
                         (&pins, key),
                         sp.label,
                         (format!("work-quick-{}", sp.slug), "Open"),
@@ -325,8 +323,8 @@ impl WorkWorkbenchView {
 
     fn render_taskmarket_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
         panel_header(
-            "Taskmarket 10x · Highlighted Listings & Isolated Local Chat",
-            "Paste taskmarket.dev/tasks/<id> or search above; isolated drafts exclude personal context.",
+            "Find a task",
+            "Search or paste a task link. Local drafts exclude personal context.",
             cx,
         )
         .child(self.render_taskmarket_panel_body(s, cx))

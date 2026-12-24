@@ -1,5 +1,9 @@
 //! Native application menus and standard shortcuts. Workspace actions run in the focused window.
 use crate::request_quit;
+use crate::shared_shell::{
+    CloseWindow, FindInPage, FocusMainWindow, HideApp, HideOtherApps, MinimizeWindow, NewLocalChat,
+    QuitCloak, ShowAllApps, ShowSettings, ToggleChatSidebar, TogglePopOutChat, ZoomWindow,
+};
 use crate::state::CloakSphere;
 use crate::workspace::{WorkspaceWindow, dispatch_tray_action_on_app, pick_live_workspace_target};
 use cloak_desktop_service::DesktopService;
@@ -7,25 +11,6 @@ use cloak_platform::TrayAction;
 use cloak_platform::chrome::ShellCommand;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
-
-gpui_kit::actions!(
-    cloak,
-    [
-        CloseWindow,
-        QuitCloak,
-        ShowSettings,
-        FindInPage,
-        HideApp,
-        HideOtherApps,
-        ShowAllApps,
-        NewLocalChat,
-        ToggleChatSidebar,
-        TogglePopOutChat,
-        MinimizeWindow,
-        ZoomWindow,
-        FocusMainWindow,
-    ]
-);
 
 fn on_active_window(cx: &mut App, f: impl FnOnce(&mut Window)) {
     if let Some(active) = cx.active_window() {
@@ -56,7 +41,7 @@ fn on_workspace(
         let _ = cx.update_window(handle, |_, w, cx| {
             let _ = owner.update(cx, |ws, cx| {
                 if ws.can_use_workspace_menu(w, cx) {
-                    if Some(handle) != source {
+                    if !matches!(reopen, TrayAction::OpenSettings) && Some(handle) != source {
                         cx.activate(true);
                         w.activate_window();
                     }
@@ -112,6 +97,10 @@ pub fn install_window_actions(service: DesktopService, cx: &mut App) {
     cx.on_action(|_: &ShowSettings, cx| {
         on_workspace(cx, TrayAction::OpenSettings, |ws, w, cx| {
             ws.select_sphere(CloakSphere::Settings, w, cx);
+            if ws.active_sphere() == CloakSphere::Settings {
+                cx.activate(true);
+                w.activate_window();
+            }
         })
     });
     cx.on_action(|_: &NewLocalChat, cx| {

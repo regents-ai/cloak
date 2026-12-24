@@ -3,7 +3,6 @@
 
 use super::SettingsAnchor;
 use crate::state::AbortSlot;
-use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::parse_usd_to_micro;
@@ -28,8 +27,8 @@ use cloak_platform::{
 use cloak_ui_kit::{AgentDetailsSpec, BreakUiMode, ElementTier, Format, InputCap};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, BorrowAppContext as _, Entity, FocusHandle, Global, Keystroke,
-    Subscription, WeakEntity, Window, WindowId,
+    App, AppContext as _, BorrowAppContext as _, Entity, EntityId, FocusHandle, Global, Keystroke,
+    Subscription, Window, WindowId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -113,7 +112,19 @@ macro_rules! pref_enum {
 pref_enum!(RemoteHostProtocol { Https => "HTTPS", Http => "HTTP", Ssh => "SSH" });
 pref_enum!(ColorSchemePref { Auto => "Auto", Light => "Light", Dark => "Dark" });
 pref_enum!(InterfaceStylePref { Classic => "Classic", Glass => "Glass" });
-pref_enum!(AppIconVisibility { DockAndMenuBar => "Dock and menu bar", MenuBarOnly => "Menu bar only", DockOnly => "Dock only" });
+pub(crate) use crate::shared_shell::tray::AppIconVisibility;
+
+impl AppIconVisibility {
+    pub const ALL: &'static [Self] = &[Self::DockAndMenuBar, Self::MenuBarOnly, Self::DockOnly];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DockAndMenuBar => "Dock and menu bar",
+            Self::MenuBarOnly => "Menu bar only",
+            Self::DockOnly => "Dock only",
+        }
+    }
+}
 pref_enum!(PaneDensityPref { Comfortable => "Comfortable", Compact => "Compact" });
 pref_enum!(no_all SurfaceTheme {
     Neutral => "Default", WarmPaper => "Warm Paper", CoastalLinen => "Coastal Linen",
@@ -159,7 +170,7 @@ const TAB_ROWS: &[&str] = &[
      alert delivery tests.|settings.notifications|Strictly redacted OS notifications (zero secrets or prompt text)",
     "settings-tab-status-proofs|Status & Proofs|Live posture, canonical Trust & Proofs verification, \
      and formal verification catalog.|settings.status_proofs|Dynamic FormalVerificationCatalog + canonical ReceiptBundle SHA-256",
-    "settings-tab-advanced|Advanced|CloakDoor port, spend caps, Agent Tooltips, runtime packs, \
+    "settings-tab-advanced|Advanced|CloakDoor port, spend caps, agent controls, runtime packs, \
      and diagnostics.|settings.advanced|CloakDoor port, exact micro-USD SpendGuard, categorized runtime packs",
     "settings-tab-developer|Developer|BreakUI stress fixtures, lossless migration inspector, and \
      shell chrome controls.|settings.developer|Dev-only BreakUiMode toggle, read-only migrator, cached Chrome handles",
@@ -186,16 +197,11 @@ pub(super) fn tab_meta(tab: SettingsTab) -> &'static TabMeta {
             .iter()
             .map(|row| {
                 let p = split_pipe::<5>(row);
-                let mcp: &[&str] = if p[0] == "settings-tab-general" {
-                    &["cloak_status"]
-                } else {
-                    &[]
-                };
                 let agent = AgentDetailsSpec {
                     element_id: p[3],
                     tier: ElementTier::Surface,
                     boundary: p[4],
-                    mcp_tools: mcp,
+                    mcp_tools: &[],
                 };
                 TabMeta {
                     id: p[0],
@@ -242,8 +248,7 @@ const SEARCH_ROWS: &[&str] = &[
     "search.rewriter|Prompt Rewriter|Local grammar-constrained prompt rewording before cloud dispatch|prompt-rewriter|reword stylometry",
     "search.spend|Spend Guard Daily & Per-Call Caps|Exact integer micro-USD daily, monthly, and per-call limits|spend|cap budget usd limit",
     "search.models|Models|Free memory, NEAR hardware check, Venice Anonymous and encrypted KV cache|models|memory timeout venice kv shred",
-    "search.tooltips|Show Agent Tooltips|Opt-in hover popovers, Element IDs, CLI commands, \
-     endpoints, and MCP tools|agent-tooltips|mcp cli",
+    "search.tooltips|Show agent controls|Copy details for an agent|agent-tooltips|mcp cli tooltips",
     "search.onboarding|Replay Onboarding & Tour|Reopen the Welcome to Cloak walkthrough and inline \
      Route Tour|onboarding|welcome walkthrough",
     "search.packs|Categorized Optional Runtime Packs|Local AI, Private Cloud & Sealed Sandbox, \
@@ -467,6 +472,13 @@ pub struct PersistedSettings {
 
 impl Default for PersistedSettings {
     fn default() -> Self {
+        Self::from(cloak_core::state::CloakConfig::default())
+    }
+}
+
+impl From<cloak_core::state::CloakConfig> for PersistedSettings {
+    fn from(cfg: cloak_core::state::CloakConfig) -> Self {
+        let spend = cfg.spend_policy;
         Self {
             schema_version: 1,
             device_label: "Cloak Desktop".into(),
@@ -489,14 +501,16 @@ impl Default for PersistedSettings {
             notify_downloads: true,
             notify_chat_replies: true,
             notify_work: true,
-            door_port: 8742,
-            spend_guard_enabled: true,
-            daily_cap_micro_usd: 10_000_000,
-            monthly_cap_micro_usd: 100_000_000,
-            per_call_cap_micro_usd: 2_000_000,
+            door_port: cfg
+                .door_port
+                .max(cloak_desktop_service::domains::door_gateway::MIN_DOOR_PORT),
+            spend_guard_enabled: spend.enabled,
+            daily_cap_micro_usd: spend.daily_limit_micro_usd,
+            monthly_cap_micro_usd: spend.monthly_limit_micro_usd.unwrap_or(0),
+            per_call_cap_micro_usd: spend.per_call_limit_micro_usd,
             show_agent_tooltips: false,
-            cover_traffic: true,
-            rewrite_mode: FirewallRewriteMode::Review,
+            cover_traffic: cfg.firewall_snapshot.cover,
+            rewrite_mode: cfg.firewall_snapshot.rewrite_mode,
             persist_kv_cache: false,
             model_preferences: None,
             remote_hosts: Vec::new(),
@@ -634,7 +648,7 @@ pub struct SettingsUiState {
     pub migration_dev_namespace: bool,
     pub prefs_path: PathBuf,
     pub bound_window_id: Option<WindowId>,
-    pub parent: Option<WeakEntity<WorkspaceWindow>>,
+    pub parent: Option<EntityId>,
     pub inputs: Option<SettingsInputs>,
     inputs_window_id: Option<WindowId>,
     _subs: Vec<Subscription>,
@@ -1279,7 +1293,7 @@ impl SettingsGlobal {
     pub(super) fn bind_window_close_eviction(
         wid: &str,
         db: &Path,
-        parent: Option<WeakEntity<WorkspaceWindow>>,
+        parent: Option<EntityId>,
         w: &mut Window,
         cx: &mut App,
     ) {
@@ -1317,7 +1331,7 @@ impl SettingsGlobal {
     }
 
     pub(super) fn consume_latest_destination(wid: &str, db: &Path, cx: &mut App) -> bool {
-        let Some((seq, dest)) = crate::router::latest_destination_for_window(wid, cx) else {
+        let Some((seq, dest)) = crate::shared_shell::latest_destination_for_window(wid, cx) else {
             return false;
         };
         Self::mutate_ui(wid, db, cx, |ui| {
@@ -1338,17 +1352,17 @@ impl SettingsGlobal {
     pub(super) fn ensure_mounted(
         wid: &str,
         db: &Path,
-        parent: WeakEntity<WorkspaceWindow>,
+        parent_id: EntityId,
+        on_commit: impl Fn(SettingsInputField, &mut Window, &mut App) + Clone + 'static,
         window: &mut Window,
         cx: &mut App,
     ) {
         let _ = Self::ensure(wid, db, cx);
         let live_win = window.window_handle().window_id();
-        let parent_id = parent.entity_id();
         let needs_mount = Self::win(cx, wid).is_some_and(|s| {
             s.inputs.is_none()
                 || s.inputs_window_id != Some(live_win)
-                || s.parent.as_ref().map(|p| p.entity_id()) != Some(parent_id)
+                || s.parent != Some(parent_id)
         });
         if needs_mount {
             Self::sync_inputs(wid, None, cx);
@@ -1365,12 +1379,12 @@ impl SettingsGlobal {
                     }
                     s
                 });
-                let (w_id, db_p, weak) = (wid.to_owned(), db.to_path_buf(), parent.clone());
+                let (w_id, db_p, commit) = (wid.to_owned(), db.to_path_buf(), on_commit.clone());
                 subs.push(cx.subscribe(&ent, move |st, ev: &InputEvent, cx| match ev {
                     InputEvent::Change => {
                         let v = st.read(cx).value().to_string();
                         if Self::mutate_ui(&w_id, &db_p, cx, |ui| ui.set_draft(f, v)) {
-                            let _ = weak.update(cx, |_, cx| cx.notify());
+                            cx.notify(parent_id);
                         }
                     }
                     InputEvent::PressEnter { .. }
@@ -1379,23 +1393,21 @@ impl SettingsGlobal {
                             F::DeviceLabel | F::DoorPort | F::DailySpendUsd | F::RemoteHostAddr
                         ) =>
                     {
-                        let _ = cx.update_window(h, |_, w, cx| {
-                            let _ = weak.update(cx, |ws, cx| ws.commit_settings_field(f, w, cx));
-                        });
+                        let _ = cx.update_window(h, |_, w, cx| commit(f, w, cx));
                     }
                     _ => {}
                 }));
                 ent
             });
             Self::with_win(cx, wid, |s| {
-                s.parent = Some(parent);
+                s.parent = Some(parent_id);
                 s.inputs = Some(inputs);
                 s.inputs_window_id = Some(live_win);
                 s.input_subs = subs;
             });
         } else {
             Self::with_win(cx, wid, |s| {
-                s.parent = Some(parent);
+                s.parent = Some(parent_id);
             });
         }
         Self::sync_inputs(wid, Some(window), cx);
@@ -1483,7 +1495,7 @@ impl SettingsGlobal {
         let _ = Self::ensure(wid, db, cx);
         Self::sync_inputs(wid, None, cx);
         let mut app = None;
-        let (out, saved, peers) = cx.update_global::<Self, (R, bool, Vec<WeakEntity<WorkspaceWindow>>)>(|g, _| {
+        let (out, saved, peers) = cx.update_global::<Self, (R, bool, Vec<EntityId>)>(|g, _| {
             let prev = g.prefs_by_path[&pk].clone();
             let mut cand = prev.clone();
             let ui = g.windows.get_mut(wid).expect("ui");
@@ -1545,7 +1557,9 @@ impl SettingsGlobal {
                                 w.l.sync_inputs_mask |= f.bit();
                             }
                         }
-                        if id != wid && let Some(p) = w.parent.clone() {
+                        if id != wid
+                            && let Some(p) = w.parent
+                        {
                             peers.push(p);
                         }
                     }
@@ -1570,8 +1584,8 @@ impl SettingsGlobal {
         }
         if !peers.is_empty() {
             cx.defer(move |cx| {
-                for p in peers {
-                    let _ = p.update(cx, |_, cx| cx.notify());
+                for id in peers {
+                    cx.notify(id);
                 }
             });
         }
@@ -1599,7 +1613,7 @@ impl SettingsGlobal {
         });
     }
 
-    pub fn on_hard_lock(cx: &mut App) {
+    pub(crate) fn clear_transient_state(cx: &mut App) {
         if cx.has_global::<Self>() {
             cx.update_global::<Self, _>(|g, _| {
                 for ui in g.windows.values_mut() {
@@ -1622,6 +1636,10 @@ impl SettingsGlobal {
                 }
             });
         }
+    }
+
+    pub fn on_hard_lock(cx: &mut App) {
+        Self::clear_transient_state(cx);
         crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
     }
 }
@@ -1656,7 +1674,7 @@ pub(crate) fn reload_persisted_settings_if_healthy(db: &Path, cx: &mut App) {
         return;
     }
     let rel = load_persisted_settings(&pk);
-    let peers = cx.update_global::<SettingsGlobal, Vec<WeakEntity<WorkspaceWindow>>>(|g, _| {
+    let peers = cx.update_global::<SettingsGlobal, Vec<EntityId>>(|g, _| {
         if !g.prefs_by_path.contains_key(&pk)
             || g.load_error_by_path.contains_key(&pk)
             || !g.apply_loaded(&pk, rel)
@@ -1666,17 +1684,15 @@ pub(crate) fn reload_persisted_settings_if_healthy(db: &Path, cx: &mut App) {
         g.windows
             .values()
             .filter(|w| w.prefs_path == pk)
-            .filter_map(|w| w.parent.clone())
+            .filter_map(|w| w.parent)
             .collect()
     });
     if let Some(p) = cx.global::<SettingsGlobal>().prefs_by_path.get(&pk) {
         p.appearance().apply(cx);
     }
     // The importing window is already updating. Notify it without borrowing it again.
-    for peer in peers {
-        if let Some(window) = peer.upgrade() {
-            cx.notify(window.entity_id());
-        }
+    for id in peers {
+        cx.notify(id);
     }
 }
 
@@ -1747,7 +1763,7 @@ pub(crate) fn handle_native_hotkey_while_recording(aid: &str, cx: &mut App) -> b
         g.windows.iter().find_map(|(w, u)| {
             u.l.recording_shortcut_id
                 .as_ref()
-                .map(|r| (w.clone(), u.prefs_path.clone(), r.clone(), u.parent.clone()))
+                .map(|r| (w.clone(), u.prefs_path.clone(), r.clone(), u.parent))
         })
     }) else {
         return false;
@@ -1789,14 +1805,12 @@ pub(crate) fn handle_native_hotkey_while_recording(aid: &str, cx: &mut App) -> b
         } else if let Some(u) = g.windows.get_mut(&wid) {
             let lbl = hit.as_ref().map_or(aid, |s| s.display_keys.as_str());
             u.l.shortcut_error = Some(format!("Shortcut '{lbl}' is already used by '{aid}'."));
-            notify = notify.or_else(|| u.parent.clone());
+            notify = notify.or(u.parent);
         }
         notify
     });
-    if let Some(p) = notify {
-        cx.defer(move |cx| {
-            let _ = p.update(cx, |_, cx| cx.notify());
-        });
+    if let Some(id) = notify {
+        cx.defer(move |cx| cx.notify(id));
     }
     true
 }
@@ -1934,6 +1948,12 @@ pub fn profile_wire_str(p: SecurityProfile) -> &'static str {
 }
 
 fn load_persisted_settings(path: &Path) -> Result<PersistedSettings, String> {
+    let initial = || {
+        path.parent()
+            .and_then(cloak_desktop_service::host_readonly::read_legacy_config)
+            .map(PersistedSettings::from)
+            .unwrap_or_default()
+    };
     match cloak_core::storage::read_bounded_regular_file_if_present(
         path,
         4 * 1024 * 1024,
@@ -1948,14 +1968,14 @@ fn load_persisted_settings(path: &Path) -> Result<PersistedSettings, String> {
             {
                 return Ok(PersistedSettings {
                     save_chat_history: Some(*s),
-                    ..Default::default()
+                    ..initial()
                 });
             }
             Err(format!(
                 "Saved settings file could not be parsed ({err}); showing safe defaults."
             ))
         }),
-        Ok(None) => Ok(PersistedSettings::default()),
+        Ok(None) => Ok(initial()),
         Err(err) => Err(format!(
             "Saved settings file could not be read ({err}); showing safe defaults."
         )),

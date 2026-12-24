@@ -1,5 +1,4 @@
-//! Managed Apple Silicon MLX (`mlx-serve` / `oMLX`) binary verification, Seatbelt
-//! confinement, and unified `SpawnedLocalProcess` launchers for both MLX and Muse.
+//! Managed native engines. Verify each pack, isolate the process and clean up its session on Stop.
 
 use super::SpawnedLocalProcess;
 use crate::domains::muse_inference::{
@@ -45,31 +44,48 @@ pub fn spawn_managed_muse_process(
     Ok((proc, meta))
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use macos_mlx::{
-    DetectedMlxBinary, ManagedMlxKind, MlxDetectionReport, detect_mlx_binaries_readonly,
-    spawn_managed_mlx_process,
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(windows, target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+pub use managed::{
+    DetectedMlxBinary, ManagedMlxKind, MlxDetectionReport, MlxOptions,
+    detect_mlx_binaries_readonly, spawn_managed_mlx_process,
 };
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod macos_mlx {
-    use super::SpawnedLocalProcess;
-    use crate::domains::runtime_packs::is_safe_rel_path;
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(windows, target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+mod managed {
+    use crate::LocalSpeculativeStrategy;
+    use crate::domains::local_runtime::{ManagedEngineClient, SpawnedLocalProcess, model_id};
+    use crate::domains::runtime_packs::{find_spec, is_safe_rel_path, published_archive};
     use cloak_core::app_platform::read_bounded_json;
+    #[cfg(target_os = "macos")]
     use cloak_core::models::detect_system_memory_gib;
     use cloak_core::sidecar_integrity::locate_bundled_manifest;
+    use cloak_core::sidecar_integrity::runtime_pack::RuntimeManifestDoc;
     use cloak_core::state::constant_time_eq;
     use cloak_core::storage::{
         make_owner_only_dir, reject_symlink_path, spawn_managed_child, user_home_dir,
     };
     use cloak_core::trust_bundle::sha256_file_hex;
-    use serde::Deserialize;
     use std::collections::BTreeSet;
     use std::fs;
     use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -77,16 +93,27 @@ mod macos_mlx {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     pub enum ManagedMlxKind {
-        #[default]
+        #[cfg_attr(not(target_os = "linux"), default)]
         MlxServe,
         Omlx,
+        #[cfg_attr(target_os = "linux", default)]
+        TensorFold,
     }
 
     impl ManagedMlxKind {
+        pub const fn supported_here(self) -> bool {
+            match self {
+                Self::MlxServe => true,
+                Self::TensorFold => !cfg!(windows),
+                Self::Omlx => cfg!(target_os = "macos"),
+            }
+        }
+
         pub const fn label(self) -> &'static str {
             match self {
                 Self::MlxServe => "mlx-serve",
                 Self::Omlx => "oMLX",
+                Self::TensorFold => "TensorFold",
             }
         }
     }
@@ -97,27 +124,14 @@ mod macos_mlx {
         pub path: PathBuf,
         pub source_label: String,
         pub pin_error: Option<String>,
-        /// Verified `(bin_sha256, metallib_path, metallib_sha256)` when manifest-pinned.
-        pub pinned: Option<(String, PathBuf, String)>,
+        /// Only the service can bind a managed engine to files from the bundled manifest.
+        pins: Vec<(PathBuf, String)>,
     }
 
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct MlxDetectionReport {
         pub binaries: Vec<DetectedMlxBinary>,
         pub skipped_symlinks: Vec<String>,
-    }
-
-    #[derive(Debug, Deserialize)]
-    struct MiniManifest {
-        #[serde(default)]
-        pins: Vec<MiniPin>,
-    }
-
-    #[derive(Debug, Deserialize)]
-    struct MiniPin {
-        part: String,
-        path: String,
-        sha256: String,
     }
 
     fn resolve_exec(path: &Path, allow_cellar: bool) -> Result<Option<(PathBuf, bool)>, bool> {
@@ -143,8 +157,16 @@ mod macos_mlx {
         if tmeta.file_type().is_symlink() || reject_symlink_path(&target).is_err() {
             return Err(true);
         }
-        let mode = tmeta.permissions().mode();
-        let ok = tmeta.file_type().is_file() && (mode & 0o111) != 0 && (mode & 0o002) == 0;
+        #[cfg(unix)]
+        let ok = {
+            let mode = tmeta.permissions().mode();
+            tmeta.is_file() && (mode & 0o111) != 0 && (mode & 0o002) == 0
+        };
+        #[cfg(windows)]
+        let ok = tmeta.is_file()
+            && target
+                .extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("exe"));
         Ok(ok.then_some((target, via_cellar)))
     }
 
@@ -168,17 +190,6 @@ mod macos_mlx {
         Ok(())
     }
 
-    fn check_pin_digest(raw: &str, part: &str) -> Result<String, String> {
-        let clean = raw.trim().to_ascii_lowercase();
-        if clean.len() == 64 && clean.bytes().all(|b| b.is_ascii_hexdigit()) {
-            Ok(clean)
-        } else {
-            Err(format!(
-                "Bundled manifest {part} pin has an invalid SHA-256."
-            ))
-        }
-    }
-
     impl DetectedMlxBinary {
         fn candidate(kind: ManagedMlxKind, path: PathBuf, source: &str) -> Self {
             Self {
@@ -186,24 +197,65 @@ mod macos_mlx {
                 path,
                 source_label: source.into(),
                 pin_error: None,
-                pinned: None,
+                pins: Vec::new(),
             }
         }
 
-        fn verify_pinned_pair(
-            &mut self,
-            bin: &MiniPin,
-            lib: Option<&MiniPin>,
-            root: &Path,
-        ) -> Result<(), String> {
-            let bin_sha = check_pin_digest(&bin.sha256, "mlx_serve_bin")?;
-            verify_pin(&self.path, &bin_sha, "mlx-serve")?;
-            let lib = lib.ok_or("Bundled manifest is missing a valid mlx_serve_metallib pin.")?;
-            let lib_sha = check_pin_digest(&lib.sha256, "mlx_serve_metallib")?;
-            let lib_path = root.join(&lib.path);
-            verify_pin(&lib_path, &lib_sha, "mlx.metallib")?;
-            self.pinned = Some((bin_sha, lib_path, lib_sha));
-            self.source_label.push_str(" (SHA-256 verified)");
+        fn check_pins(&self) -> Result<(), String> {
+            for (path, digest) in &self.pins {
+                verify_pin(path, digest, self.kind.label())?;
+            }
+            Ok(())
+        }
+
+        fn bind_pack(&mut self, doc: &RuntimeManifestDoc, root: &Path) -> Result<(), String> {
+            let (pack, exe, companion) = match self.kind {
+                ManagedMlxKind::MlxServe => (
+                    "mlx_serve",
+                    "mlx_serve_bin",
+                    if cfg!(target_os = "macos") {
+                        "mlx_serve_metallib"
+                    } else {
+                        "mlx_serve_libmlx"
+                    },
+                ),
+                ManagedMlxKind::TensorFold => {
+                    ("tensorfold", "tensorfold_native", "tensorfold_libtfgrammar")
+                }
+                ManagedMlxKind::Omlx => return Err("oMLX is installed separately.".into()),
+            };
+            let spec = find_spec(pack).ok_or("This runtime is unavailable on this platform.")?;
+            // Older bundles shipped mlx-serve and its Metal library as two individual pins.
+            let pins = if cfg!(target_os = "macos")
+                && self.kind == ManagedMlxKind::MlxServe
+                && !doc.runtime_packs.iter().any(|p| p.id == pack)
+            {
+                doc.pins
+                    .iter()
+                    .filter(|p| p.part == exe || p.part == companion)
+                    .cloned()
+                    .collect()
+            } else {
+                published_archive(spec, Some(doc))?.1
+            };
+            if !pins
+                .iter()
+                .any(|p| p.part == exe && root.join(&p.path) == self.path)
+                || !pins.iter().any(|p| p.part.starts_with(companion))
+            {
+                return Err(format!(
+                    "Incomplete {} runtime manifest.",
+                    self.kind.label()
+                ));
+            }
+            for pin in pins {
+                if !is_safe_rel_path(&pin.path) || pin.sha256.len() != 64 {
+                    return Err("Invalid runtime file in the bundled manifest.".into());
+                }
+                self.pins.push((root.join(pin.path), pin.sha256));
+            }
+            self.check_pins()?;
+            self.source_label.push_str(" (verified)");
             Ok(())
         }
     }
@@ -218,28 +270,33 @@ mod macos_mlx {
         let doc = if reject_symlink_path(mp).is_err() {
             Err("Bundled manifest.json is a symlink and was refused.")
         } else {
-            match read_bounded_json::<MiniManifest>(mp, MAX_MANIFEST_BYTES) {
+            match read_bounded_json::<RuntimeManifestDoc>(mp, MAX_MANIFEST_BYTES) {
                 Ok(Some(doc)) => Ok(doc),
-                _ => {
-                    Err("Bundled manifest.json could not be parsed; refusing unverified mlx-serve.")
-                }
+                _ => Err("Cloak couldn’t read its runtime manifest."),
             }
         };
         let doc = match doc {
             Ok(d) => d,
             Err(err) => {
-                seen.insert(ManagedMlxKind::MlxServe);
-                let found = bundle_dir
-                    .map(|d| d.join("mlx_serve/mlx-serve"))
-                    .filter(|p| p.exists())
-                    .unwrap_or_else(|| data_dir.join("runtime-packs/mlx_serve/mlx-serve"));
-                let mut bin = DetectedMlxBinary::candidate(
-                    ManagedMlxKind::MlxServe,
-                    found,
-                    "Cloak runtime pack",
-                );
-                bin.pin_error = Some(err.into());
-                report.binaries.push(bin);
+                for (kind, rel) in [
+                    (ManagedMlxKind::MlxServe, "mlx_serve/mlx-serve"),
+                    (
+                        ManagedMlxKind::TensorFold,
+                        "tensorfold/bin/tensorfold-native",
+                    ),
+                ] {
+                    if !kind.supported_here() {
+                        continue;
+                    }
+                    seen.insert(kind);
+                    let found = bundle_dir
+                        .map(|d| d.join(rel))
+                        .filter(|p| p.exists())
+                        .unwrap_or_else(|| data_dir.join("runtime-packs").join(rel));
+                    let mut bin = DetectedMlxBinary::candidate(kind, found, "Cloak runtime pack");
+                    bin.pin_error = Some(err.into());
+                    report.binaries.push(bin);
+                }
                 return true;
             }
         };
@@ -248,31 +305,35 @@ mod macos_mlx {
                 .iter()
                 .find(|p| p.part == part && is_safe_rel_path(&p.path))
         };
-        let Some(bin_pin) = pin("mlx_serve_bin") else {
-            return false;
-        };
-        let lib_pin = pin("mlx_serve_metallib");
         let installed = data_dir.join("runtime-packs");
-        let roots = bundle_dir
-            .map(|r| (r, "Bundled Cloak runtime"))
-            .into_iter()
-            .chain([(installed.as_path(), "Cloak runtime pack")]);
-        for (root, source) in roots {
-            let p = root.join(&bin_pin.path);
-            let mut bin = DetectedMlxBinary::candidate(ManagedMlxKind::MlxServe, p, source);
-            bin.pin_error = match resolve_exec(&bin.path, false) {
-                Ok(Some(_)) => bin.verify_pinned_pair(bin_pin, lib_pin, root).err(),
-                Err(true) => {
-                    report.skipped_symlinks.push(bin.path.display().to_string());
-                    Some("Pinned mlx-serve binary is a symlink and was refused.".into())
-                }
-                Ok(None) | Err(false) => continue,
-            };
-            seen.insert(ManagedMlxKind::MlxServe);
-            report.binaries.push(bin);
-            break;
+        for (kind, exe) in [
+            (ManagedMlxKind::TensorFold, "tensorfold_native"),
+            (ManagedMlxKind::MlxServe, "mlx_serve_bin"),
+        ] {
+            if !kind.supported_here() {
+                continue;
+            }
+            let Some(bin_pin) = pin(exe) else { continue };
+            let roots = bundle_dir
+                .map(|r| (r, "Bundled Cloak runtime"))
+                .into_iter()
+                .chain([(installed.as_path(), "Cloak runtime pack")]);
+            for (root, source) in roots {
+                let mut bin = DetectedMlxBinary::candidate(kind, root.join(&bin_pin.path), source);
+                bin.pin_error = match resolve_exec(&bin.path, false) {
+                    Ok(Some(_)) => bin.bind_pack(&doc, root).err(),
+                    Err(true) => {
+                        report.skipped_symlinks.push(bin.path.display().to_string());
+                        Some(format!("{} must not be a symbolic link.", kind.label()))
+                    }
+                    Ok(None) | Err(false) => continue,
+                };
+                seen.insert(kind);
+                report.binaries.push(bin);
+                break;
+            }
         }
-        true
+        pin("mlx_serve_bin").is_some()
     }
 
     pub fn detect_mlx_binaries_readonly(data_dir: &Path) -> MlxDetectionReport {
@@ -280,6 +341,9 @@ mod macos_mlx {
         let mut seen = BTreeSet::new();
         let blocked_unpinned = locate_bundled_manifest(std::env::current_exe().ok().as_deref())
             .is_some_and(|mp| inspect_manifest_mlx(data_dir, &mp, &mut seen, &mut report));
+        if !cfg!(target_os = "macos") {
+            return report;
+        }
         let runtimes = [
             (ManagedMlxKind::MlxServe, "mlx_serve", "mlx-serve"),
             (ManagedMlxKind::Omlx, "omlx", "omlx"),
@@ -351,19 +415,30 @@ mod macos_mlx {
         report
     }
 
-    fn safe_seatbelt_path(path: &Path) -> Result<String, String> {
+    fn runtime_path(path: &Path) -> Result<String, String> {
         let resolved = fs::canonicalize(path)
             .map_err(|e| format!("Could not resolve path {}: {e}", path.display()))?;
         let s = resolved.to_str().ok_or("Path contains invalid UTF-8.")?;
+        #[cfg(windows)]
+        let s = s.strip_prefix(r"\\?\").unwrap_or(s);
+        #[cfg(windows)]
+        let valid = matches!(Path::new(s).components().next(), Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+            && Path::new(s).is_absolute()
+            && !s.chars().any(char::is_control);
+        #[cfg(unix)]
         let bad = s
             .bytes()
             .any(|b| b < 0x20 || matches!(b, b'"' | b'\\' | b'(' | b')'));
-        if !s.starts_with('/') || s.starts_with('-') || bad {
+        #[cfg(unix)]
+        let valid = s.starts_with('/') && !bad;
+        if !valid {
             return Err(format!("Refusing unsafe path: {s}"));
         }
         Ok(s.to_owned())
     }
 
+    #[cfg(target_os = "macos")]
     fn build_seatbelt_policy(
         pack: &str,
         model: &str,
@@ -400,9 +475,166 @@ mod macos_mlx {
         )
     }
 
+    #[cfg(unix)]
+    fn tensorfold_args(model: &str, port: u16, key: &Path) -> Vec<String> {
+        vec![
+            "serve".into(),
+            model.into(),
+            "--host".into(),
+            "127.0.0.1".into(),
+            "--port".into(),
+            port.to_string(),
+            "--api-key-file".into(),
+            key.display().to_string(),
+            "--require-api-key".into(),
+            "--confidential".into(),
+        ]
+    }
+
+    #[derive(Clone, Debug, Default)]
+    pub struct MlxOptions {
+        pub stream_experts: bool,
+        pub glp: Option<PathBuf>,
+    }
+
+    impl ManagedEngineClient {
+        pub async fn served_model(
+            &self,
+            kind: ManagedMlxKind,
+            options: &MlxOptions,
+        ) -> Result<String, String> {
+            let client = self.0.upgrade().ok_or("The local engine stopped.")?;
+            let bytes =
+                tokio::time::timeout(std::time::Duration::from_secs(5), client.fetch_models())
+                    .await
+                    .map_err(|_| "The local engine took too long to return its models.")?
+                    .map_err(|_| "Could not confirm access to the local engine.")?;
+            let models: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|_| "Could not read local models.")?;
+            let rows = models["data"].as_array().ok_or("Missing local models.")?;
+            let owner = match kind {
+                ManagedMlxKind::MlxServe => "mlx-serve",
+                ManagedMlxKind::TensorFold => "tensorfold",
+                ManagedMlxKind::Omlx => return Err("Use the oMLX server connection.".into()),
+            };
+            let loaded = |r: &serde_json::Value| r["owned_by"] == owner && r["loaded"] != false;
+            let base = rows
+                .iter()
+                .find(|r| loaded(r) && model_id(r).is_some_and(|id| !id.ends_with("+glp")))
+                .ok_or("The engine did not report a loaded model.")?;
+            if options.stream_experts && !base["stream_experts"].is_object() {
+                return Err(
+                    "This model does not offer expert streaming. Turn it off to load normally."
+                        .into(),
+                );
+            }
+            let id = model_id(base).ok_or("Missing local model name.")?;
+            if options.glp.is_none() {
+                return Ok(id.into());
+            }
+            let variant = format!("{id}+glp");
+            if rows
+                .iter()
+                .any(|r| loaded(r) && model_id(r) == Some(&variant))
+            {
+                Ok(variant)
+            } else {
+                Err(
+                    "This model did not load the GLP vector. Choose a compatible file or clear it."
+                        .into(),
+                )
+            }
+        }
+    }
+
+    impl MlxOptions {
+        fn args(
+            &self,
+            model: &str,
+            port: u16,
+            tmp: &Path,
+            strategy: LocalSpeculativeStrategy,
+        ) -> Result<Vec<String>, String> {
+            let mut args: Vec<_> = [
+                "--serve",
+                "--model",
+                model,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--strict-model-ids",
+                "--max-resident-models",
+                "1",
+                "--log-file",
+                "off",
+                "--shutdown-persist-secs",
+                "0",
+                "--api-key-strict",
+                "--no-plugins",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            #[cfg(unix)]
+            args.extend([
+                "--api-key-file".into(),
+                tmp.join("inference.key").display().to_string(),
+            ]);
+            #[cfg(windows)]
+            args.extend(["--api-key-env".into(), "CLOAK_MLX_SESSION".into()]);
+            #[cfg(target_os = "macos")]
+            {
+                let ram = detect_system_memory_gib().unwrap_or(16);
+                let ceiling = ((ram as f64) * 0.75).round().clamp(4.0, 4096.0) as u32;
+                args.extend(["--gpu-ceiling-gib".into(), ceiling.to_string()]);
+            }
+
+            let config = Path::new(model).join("config.json");
+            if reject_symlink_path(&config).is_ok()
+                && let Ok(Some(meta)) =
+                    read_bounded_json::<serde_json::Value>(&config, MAX_MANIFEST_BYTES)
+                && matches!(
+                    meta["model_type"].as_str(),
+                    Some("deepseek_v4" | "deepseek_v41")
+                )
+            {
+                match strategy {
+                    LocalSpeculativeStrategy::DflashMtp => args.push("--dspark".into()),
+                    LocalSpeculativeStrategy::Off => args.push("--no-mtp".into()),
+                    LocalSpeculativeStrategy::ExternalDraft => {}
+                }
+            }
+            if self.stream_experts {
+                let settings = tmp.join(".mlx-serve");
+                let body = serde_json::json!({(model): {"stream_experts": true}});
+                make_owner_only_dir(&settings)
+                    .and_then(|_| fs::write(settings.join("model-settings.json"), body.to_string()))
+                    .map_err(|e| format!("Could not set up expert streaming: {e}"))?;
+            }
+            if let Some(path) = &self.glp {
+                // The other engines never see the vector or its source folder. The
+                // upstream GLP reader accepts at most 256 MiB and validates the model hook.
+                reject_symlink_path(path).map_err(|_| "Choose the original GLP file.")?;
+                if !fs::metadata(path)
+                    .is_ok_and(|m| m.is_file() && (1..=256 << 20).contains(&m.len()))
+                {
+                    return Err("Choose a GLP vector up to 256 MB.".into());
+                }
+                let staged = tmp.join("vector.gguf");
+                fs::copy(path, &staged)
+                    .map_err(|e| format!("Could not read the GLP vector: {e}"))?;
+                args.extend(["--glp".into(), staged.display().to_string()]);
+            }
+            Ok(args)
+        }
+    }
+
     pub fn spawn_managed_mlx_process(
         bin: &DetectedMlxBinary,
         model_path: &Path,
+        strategy: LocalSpeculativeStrategy,
+        options: &MlxOptions,
         data_dir: &Path,
         cancel: &AtomicBool,
     ) -> Result<(SpawnedLocalProcess, u16), String> {
@@ -413,20 +645,13 @@ mod macos_mlx {
         if let Some(err) = &bin.pin_error {
             return Err(format!("Refusing to launch {lbl}: {err}"));
         }
-        let sandbox = Path::new("/usr/bin/sandbox-exec");
-        if reject_symlink_path(sandbox).is_err() || !sandbox.is_file() {
-            return Err("/usr/bin/sandbox-exec is required for Seatbelt confinement.".into());
-        }
         if !matches!(resolve_exec(&bin.path, false), Ok(Some(_))) {
             return Err(format!(
                 "{lbl} binary is missing, not executable, world-writable, or a symlink."
             ));
         }
-        if let Some((bin_sha, lib_path, lib_sha)) = &bin.pinned {
-            verify_pin(&bin.path, bin_sha, lbl)
-                .and_then(|()| verify_pin(lib_path, lib_sha, "mlx.metallib"))
-                .map_err(|e| format!("Refusing to launch {lbl}: {e}"))?;
-        }
+        bin.check_pins()
+            .map_err(|e| format!("Refusing to launch {lbl}: {e}"))?;
         if cancel.load(Ordering::Acquire) {
             return Err("Cancelled before launch.".into());
         }
@@ -434,11 +659,12 @@ mod macos_mlx {
         let sub = match bin.kind {
             ManagedMlxKind::MlxServe => "mlx_serve",
             ManagedMlxKind::Omlx => "omlx",
+            ManagedMlxKind::TensorFold => "tensorfold",
         };
-        let run_root = packs.join(sub);
-        let run_lbl = format!("runtime-packs/{sub} directory");
+        let run_root = data_dir.join("runtime-sessions").join(sub);
+        let run_lbl = format!("{sub} session folder");
         for (p, name) in [
-            (model_path, "MLX model folder"),
+            (model_path, "model folder"),
             (data_dir, "Cloak data directory"),
             (packs.as_path(), "runtime-packs directory"),
             (run_root.as_path(), run_lbl.as_str()),
@@ -446,7 +672,7 @@ mod macos_mlx {
             reject_symlink_path(p).map_err(|_| format!("Refusing symlink {name}."))?;
         }
         if !model_path.is_dir() {
-            return Err("Select an existing local MLX model directory before starting.".into());
+            return Err("Choose a local model folder first.".into());
         }
         let tmp_dir = run_root.join(format!(".run-{}", &uuid::Uuid::new_v4().to_string()[..8]));
         make_owner_only_dir(&tmp_dir)
@@ -462,50 +688,101 @@ mod macos_mlx {
             .map(|a| a.port())
             .filter(|&p| p > 0)
             .ok_or_else(|| cleanup("Could not reserve an ephemeral 127.0.0.1 port.".into()))?;
-        let canon = |p: &Path| safe_seatbelt_path(p).map_err(cleanup);
+        let canon = |p: &Path| runtime_path(p).map_err(cleanup);
         let bin_c = canon(&bin.path)?;
-        let pack_c = canon(bin.path.parent().unwrap_or(data_dir))?;
+        let tf = bin.kind == ManagedMlxKind::TensorFold;
+        // The verified executable may live in the app bundle or in a downloaded pack.
+        let parent = bin.path.parent();
+        let root = if cfg!(target_os = "linux") && !tf {
+            // The CUDA binary lives in zig-out/bin, with libraries at the pack root.
+            parent.and_then(Path::parent).and_then(Path::parent)
+        } else if tf {
+            parent.and_then(Path::parent)
+        } else {
+            parent
+        }
+        .ok_or_else(|| cleanup(format!("Missing {lbl} runtime directory.")))?;
+        let pack_c = canon(root)?;
         let model_c = canon(model_path)?;
         let tmp_c = canon(&tmp_dir)?;
-        let data_c = canon(data_dir)?;
-        let home_dir = user_home_dir()
-            .ok_or_else(|| cleanup("Could not resolve user home for Seatbelt.".into()))?;
-        let home_c = canon(&home_dir)?;
-        let ram = detect_system_memory_gib().unwrap_or(16);
-        let ceiling = ((ram as f64) * 0.75).round().clamp(4.0, 4096.0) as u32;
-        let model_args = match bin.kind {
-            ManagedMlxKind::MlxServe => ["--serve", "--model"],
-            ManagedMlxKind::Omlx => ["serve", "--model-dir"],
+        let mlx = bin.kind == ManagedMlxKind::MlxServe;
+        let tmp = Path::new(&tmp_c);
+        #[cfg(unix)]
+        let key_path = tmp.join("inference.key");
+        let engine_args = match bin.kind {
+            ManagedMlxKind::MlxServe => options
+                .args(&model_c, port, tmp, strategy)
+                .map_err(cleanup)?,
+            #[cfg(unix)]
+            ManagedMlxKind::TensorFold => tensorfold_args(&model_c, port, &key_path),
+            #[cfg(target_os = "macos")]
+            ManagedMlxKind::Omlx => vec![
+                "serve".into(),
+                "--model-dir".into(),
+                model_c.clone(),
+                "--host".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                port.to_string(),
+                "--no-cache".into(),
+            ],
+            #[cfg(not(target_os = "macos"))]
+            _ => return Err(cleanup(format!("{lbl} is unavailable on this device."))),
         };
-        let policy = build_seatbelt_policy(&pack_c, &model_c, &tmp_c, &home_c, &data_c, port);
-        let port_s = port.to_string();
-        let ceil_s = ceiling.to_string();
-        let mut cmd = Command::new(sandbox);
-        cmd.args(["-p", &policy, &bin_c]).args(model_args).args([
-            model_c.as_str(),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port_s,
-        ]);
-        if bin.kind == ManagedMlxKind::MlxServe {
-            cmd.args([
-                "--strict-model-ids",
-                "--gpu-ceiling-gib",
-                &ceil_s,
-                "--max-resident-models",
-                "1",
-                "--log-file",
-                "off",
-                "--shutdown-persist-secs",
-                "0",
+
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let sandbox = Path::new("/usr/bin/sandbox-exec");
+            if reject_symlink_path(sandbox).is_err() || !sandbox.is_file() {
+                return Err(cleanup("The macOS app sandbox is unavailable.".into()));
+            }
+            let data_c = canon(data_dir)?;
+            let home_dir = user_home_dir()
+                .ok_or_else(|| cleanup("Could not resolve user home for Seatbelt.".into()))?;
+            let home_c = canon(&home_dir)?;
+            let policy = build_seatbelt_policy(&pack_c, &model_c, &tmp_c, &home_c, &data_c, port);
+            let mut cmd = std::process::Command::new(sandbox);
+            cmd.args(["-p", &policy, &bin_c]).args(engine_args);
+            cmd
+        };
+        #[cfg(target_os = "linux")]
+        let mut cmd = {
+            use cloak_core::linux_sandbox::{LinuxSandboxPolicy, wrap_command_with_bwrap};
+            let policy = LinuxSandboxPolicy::local_inference_worker(
+                &pack_c,
+                &model_c,
+                Some(PathBuf::from(&tmp_c)),
+            );
+            let mut args = if tf {
+                // Confidential TensorFold rejects even the loader path inherited from AppRun.
+                vec!["-u".into(), "LD_LIBRARY_PATH".into()]
+            } else {
+                vec![format!(
+                    "LD_LIBRARY_PATH={pack_c}/lib/mlx/lib:{pack_c}/lib/llama/lib:/usr/local/cuda/lib64"
+                )]
+            };
+            args.extend([
+                "HF_HUB_OFFLINE=1".into(),
+                "TRANSFORMERS_OFFLINE=1".into(),
+                format!("HOME={tmp_c}"),
+                bin_c,
             ]);
-        }
-        cmd.env_clear()
+            args.extend(engine_args);
+            wrap_command_with_bwrap(&policy, Path::new("/usr/bin/env"), &args)
+                .map_err(|e| cleanup(format!("Could not start the isolated model: {e}")))?
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = std::process::Command::new(bin_c);
+            cmd.creation_flags(0x0800_0000).args(engine_args);
+            cmd
+        };
+        cmd.current_dir(&tmp_dir)
+            .env_clear()
             .envs([
                 ("HOME", tmp_c.as_str()),
                 ("TMPDIR", tmp_c.as_str()),
-                ("PATH", "/usr/bin:/bin"),
                 ("HF_HUB_OFFLINE", "1"),
                 ("TRANSFORMERS_OFFLINE", "1"),
                 ("NO_PROXY", "127.0.0.1,::1"),
@@ -514,9 +791,54 @@ mod macos_mlx {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(unix)]
+        cmd.env("PATH", "/usr/bin:/bin");
+        #[cfg(windows)]
+        {
+            let system = std::env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .ok_or_else(|| cleanup("Windows system directory unavailable.".into()))?;
+            let mut paths = vec![PathBuf::from(pack_c), system.join("System32")];
+            if let Some(cuda) = std::env::var_os("CUDA_PATH")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+            {
+                paths.extend([cuda.join("bin").join("x64"), cuda.join("bin")]);
+            }
+            cmd.env("SystemRoot", system)
+                .env(
+                    "PATH",
+                    std::env::join_paths(paths).map_err(|e| cleanup(e.to_string()))?,
+                )
+                .env("USERPROFILE", tmp)
+                .env("TEMP", tmp)
+                .env("TMP", tmp);
+        }
+        let client = if tf || mlx {
+            let client = cloak_door::LocalLoopbackClient::for_managed_engine(port, |key| {
+                #[cfg(unix)]
+                {
+                    use std::io::Write;
+                    let prefix = if tf { "cloak[inference]: " } else { "" };
+                    cloak_core::storage::create_new_owner_only_file(&key_path)
+                        .and_then(|mut file| writeln!(file, "{prefix}{key}"))
+                        .map_err(|e| format!("Cannot create the private inference key: {e}"))?;
+                }
+                // The publisher's key-file mode requires POSIX ownership checks.
+                #[cfg(windows)]
+                cmd.env("CLOAK_MLX_SESSION", key);
+                Ok(())
+            })
+            .map_err(cleanup)?;
+            Some(std::sync::Arc::new(client))
+        } else {
+            None
+        };
         let child =
             spawn_managed_child(cmd).map_err(|e| cleanup(format!("Failed to spawn {lbl}: {e}")))?;
-        let proc = SpawnedLocalProcess::new(child, Some(tmp_dir));
+        let mut proc = SpawnedLocalProcess::new(child, Some(tmp_dir));
+        proc.client = client;
         if cancel.load(Ordering::Acquire) {
             drop(proc);
             return Err("Cancelled before launch.".into());

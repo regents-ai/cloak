@@ -16,6 +16,21 @@ Check the folder name and the files in scope. Where file suggestions are availab
 
 Choosing a folder lets Cloak read eligible files locally. Before sending anything to a provider, check the destination and content in the review. Stay in local mode if you want the material to remain on this device.
 
+## Delegate one task from a local agent {#delegate-a-task}
+
+1. Open [Connected Apps](cloak://apps/apps) and start the listener. Under **Coding Agents**, connect the tool you use. For another client, choose **Add Local App** and copy its MCP settings before choosing **Done**.
+2. With a local model ready, call `cloak_delegate` over MCP or pipe a prompt to the bundled CLI. For example, with Codex connected, run this in a terminal.
+
+```sh
+echo "Summarize the differences between a draft and a queued question." | cloak agents delegate --app codex --json
+```
+
+3. Review the request in Cloak. Match `activityId` to [Live Activity](cloak://apps/activity) and check `selectedRoute` and `selectedModel` before using the reply. Treat the answer as a suggestion.
+
+The default is local. For a cloud-enabled connection, add `--target cloud --provider openrouter` and choose a model with `--model`. Boundless Base payments use the pinned app’s chat endpoint with owner approval. Never repeat a request with an uncertain charge.
+
+Use `--data-dir` to choose a running profile. Check it with `cloak capabilities --data-dir PATH --json`. A supported provider still needs permission. To stop new requests, pause the app. Disconnect it to revoke its key.
+
 ## Keep a draft or a question {#saved-chats}
 
 Open [Chat](cloak://chat) and check whether the conversation is saved or temporary. A draft stays in the message field. A waiting question has its own row. Review both before you send. If you see **Swap**, it exchanges the two texts and leaves the attachments in place.

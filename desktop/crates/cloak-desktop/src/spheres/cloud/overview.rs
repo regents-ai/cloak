@@ -32,7 +32,8 @@ use cloak_core::credentials::{
 };
 use cloak_core::diagnostics::redact_diagnostic_text;
 use cloak_core::provider_registry::{
-    EvaluatedPrivacyTaxonomy, PrivacyTagMeta, provider_matches_gallery_filters,
+    CloudPrivacyTag, EvaluatedPrivacyTaxonomy, ModelStyleTag, PrivacyTagMeta,
+    provider_matches_gallery_filters,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::SpendPolicy;
@@ -54,7 +55,6 @@ use gpui_kit::component::{
     chart::BarChart,
     h_flex,
     input::{Input, InputState},
-    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1547,6 +1547,31 @@ impl WorkspaceWindow {
             .finish(cx)
     }
 
+    pub(super) fn cloud_wallet_terms(&self, accepted: bool, cx: &mut Context<Self>) -> AnyElement {
+        let unavailable = self.session.read(cx).locked
+            || self.is_any_break_ui_active(cx)
+            || self.service.has_external_readonly_host();
+        Row::check(
+            format!("Self-custody terms · v{CURRENT_WALLET_TERMS_VERSION}"),
+            "You hold the keys. Regents cannot recover funds. Contracts and bridges are unaudited by Regents.",
+            (
+                "cloud-terms-accept-checkbox",
+                Format::pick(accepted, "Accepted", "Accept terms"),
+                accepted,
+                unavailable,
+            ),
+            cx.listener(|this, checked, _, cx| {
+                this.update_cloud_ui(cx, |st| {
+                    st.terms_accepted = *checked;
+                    if !*checked {
+                        st.invalidate_bridge_quote();
+                    }
+                });
+            }),
+            cx,
+        )
+    }
+
     fn render_terms_and_vault_card(
         &self,
         ui: &CloudUiState,
@@ -1560,25 +1585,7 @@ impl WorkspaceWindow {
                 "Portable PBKDF2-HMAC-SHA512 (600k) + ChaCha20-Poly1305 encrypted wallet backup.",
                 cx,
             )
-            .row(Row::check(
-                format!("Self-Custodial Terms Gate (v{CURRENT_WALLET_TERMS_VERSION})"),
-                "Required before funding wallets, opening Tempo channels, or bridging.",
-                (
-                    "cloud-terms-accept-checkbox",
-                    Format::pick(ui.terms_accepted, "Accepted", "Accept terms"),
-                    ui.terms_accepted,
-                    unavailable,
-                ),
-                cx.listener(|this, checked, _, cx| {
-                    this.update_cloud_ui(cx, |st| {
-                        st.terms_accepted = *checked;
-                        if !*checked {
-                            st.invalidate_bridge_quote();
-                        }
-                    });
-                }),
-                cx,
-            ))
+            .row(self.cloud_wallet_terms(ui.terms_accepted, cx))
             .sub(
                 ".cloakvault Encrypted Backup & Recovery",
                 "Inspect disk archives, verify/decrypt backups, or export/import 0600 encrypted archives.",
@@ -1725,7 +1732,21 @@ impl WorkspaceWindow {
             )
         });
 
-        let tags = render_gallery_filter_bar(ui, taxonomy, dark, cx);
+        let toggle_tag = |tag: CloudPrivacyTag, this: &mut Self, cx: &mut Context<Self>| {
+            this.update_cloud_ui(cx, |st| {
+                if !st.selected_tags.remove(&tag) {
+                    st.selected_tags.insert(tag);
+                }
+            });
+        };
+        let toggle_style = |style: ModelStyleTag, this: &mut Self, cx: &mut Context<Self>| {
+            this.update_cloud_ui(cx, |st| {
+                if !st.selected_model_styles.remove(&style) {
+                    st.selected_model_styles.insert(style);
+                }
+            });
+        };
+        let tags = render_gallery_filter_bar(ui, taxonomy, dark, (toggle_tag, toggle_style), cx);
         let owner = cx.weak_entity();
         let pins = self.command_wheel_state(cx).pinned_sphere_apps;
         filtered.sort_by_key(|s| !pins.contains(&format!("cloud.{}", s.key.id())));
@@ -1747,7 +1768,7 @@ impl WorkspaceWindow {
                     .or(schema.modes.first());
                 let multi_mode = schema.modes.iter().filter(|m| m.runnable).count() > 1;
                 let title = super::cloud_provider_display_label(key);
-                let (desc_line, warn_line, card_tip) =
+                let (desc_line, warn_line) =
                     provider_card_copy(schema, ui, mode, multi_mode && !selected_vec.is_empty());
                 let mut text = format!(
                     "{title} {} {} {} {desc_line}",
@@ -1780,12 +1801,10 @@ impl WorkspaceWindow {
                         })
                     });
                 let dots = render_card_type_dots(
-                    key,
-                    mode,
-                    &schema.model_styles,
-                    taxonomy,
-                    ui,
+                    (key, mode, &schema.model_styles),
+                    (taxonomy, ui),
                     (dark, pinned),
+                    (toggle_tag, toggle_style),
                     cx,
                 );
                 let identity = h_flex()
@@ -1838,23 +1857,20 @@ impl WorkspaceWindow {
                             ))
                         },
                     );
-                    let tip = card_tip.clone();
                     return (
                         text,
                         base.child(body)
-                            .child(UiSurface::row_wrap().mt_auto().justify_end().children(info))
-                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
+                            .child(UiSurface::row_wrap().mt_auto().justify_end().children(info)),
                     );
                 };
-                let disabled = !schema.platform_supported
-                    || (key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled);
-                let via_tor = ui.provider_uses_tor(key, stamp.effective_profile);
-                let cooldown = analytics::resolve_provider_cooldown(
-                    key, disabled, via_tor, ui, stamp, cooldowns, break_mode,
-                );
+                let cooldown =
+                    analytics::resolve_provider_cooldown(schema, ui, stamp, cooldowns, break_mode);
+                let weak = cx.weak_entity();
                 let (card, actions) = gallery::card(
                     base,
-                    cx.weak_entity(),
+                    move |key, cx| {
+                        let _ = weak.update(cx, |ws, cx| ws.toggle_sphere_pin(key, cx));
+                    },
                     (&pins, pin_key),
                     title,
                     (format!("open-provider-{}", key.id()), "Configure"),
@@ -1880,7 +1896,7 @@ impl WorkspaceWindow {
                             .child(status)
                             .child(actions.ml_auto().justify_end().children(info)),
                     )
-                    .tooltip(move |w, cx| Tooltip::new(card_tip.clone()).build(w, cx));
+                    .tooltip(UiSurface::hint(format!("Configure {title}")));
                 (text, tile)
             })
             .collect();

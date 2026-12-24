@@ -88,7 +88,10 @@ pub trait UpstreamAdapter: Send + Sync {
     }
 }
 
-pub struct LoopbackUpstreamAdapter { local_server_url: Mutex<Option<String>> }
+pub struct LoopbackUpstreamAdapter {
+    local_server_url: Mutex<Option<String>>,
+    resolve: Option<Box<dyn Fn() -> Result<LocalLoopbackClient, LocalServerError> + Send + Sync>>,
+}
 
 impl LoopbackUpstreamAdapter {
     fn validate_loopback(url: &Option<String>) -> Result<(), LocalServerError> {
@@ -97,7 +100,15 @@ impl LoopbackUpstreamAdapter {
     }
     pub fn new(local_server_url: Option<String>) -> Result<Self, LocalServerError> {
         Self::validate_loopback(&local_server_url)?;
-        Ok(Self { local_server_url: Mutex::new(local_server_url) })
+        Ok(Self { local_server_url: Mutex::new(local_server_url), resolve: None })
+    }
+
+    pub fn for_managed(client: std::sync::Weak<LocalLoopbackClient>) -> Self {
+        Self::from_resolver(move || client.upgrade().as_deref().cloned().ok_or(LocalServerError::NotConnected))
+    }
+    /// Resolve one client per call without publishing a temporary port or credential to other requests.
+    pub fn from_resolver(f: impl Fn() -> Result<LocalLoopbackClient, LocalServerError> + Send + Sync + 'static) -> Self {
+        Self { local_server_url: Mutex::new(None), resolve: Some(Box::new(f)) }
     }
     pub fn set_local_server_url(&self, url: Option<String>) -> Result<(), LocalServerError> {
         Self::validate_loopback(&url)?;
@@ -120,6 +131,9 @@ impl LoopbackUpstreamAdapter {
         }
     }
     fn local_client(&self) -> Result<LocalLoopbackClient, DoorFailure> {
+        if let Some(resolve) = &self.resolve {
+            return resolve().map_err(|_| DoorFailure::unavailable("local_unavailable", "Start a local model in Local Models."));
+        }
         let url = self.local_server_url.lock().ok().and_then(|g| g.clone()).ok_or_else(|| DoorFailure::unavailable(
             "local_unavailable",
             "No local loopback AI server is configured (configure Ollama, LM Studio, or llama-server on 127.0.0.1).",
@@ -265,7 +279,7 @@ fn extract_session_id(headers: &HeaderMap) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-fn is_local_model_alias(requested_model: &str) -> bool {
+pub(crate) fn is_local_model_alias(requested_model: &str) -> bool {
     let model = requested_model.trim();
     model.eq_ignore_ascii_case("cloak-local")
         || model.eq_ignore_ascii_case("cloak/cloak-local")
@@ -463,7 +477,12 @@ impl DoorInner {
     fn touch_memory(&mut self, key: &SessionKey) -> Arc<tokio::sync::Mutex<Memory>> { Arc::clone(self.memories.touch(key)) }
 }
 
-struct AgentBox { pass: String, fingerprint: [u8; 32], route: DoorRoute }
+struct AgentBox {
+    pass: String,
+    fingerprint: [u8; 32],
+    route: DoorRoute,
+    replies: watch::Sender<Uuid>,
+}
 
 mod boundless;
 pub use boundless::{
@@ -595,9 +614,17 @@ impl DoorState {
     }
     pub fn update_config(&self, f: impl FnOnce(&mut CloakConfig)) -> CloakConfig {
         let mut g = self.lock_inner();
-        let paused = g.config.door_paused;
+        let policy = |c: &CloakConfig| (c.effective_security_profile(), c.offline_session_enforced, c.firewall_snapshot.token_tor);
+        let (paused, before) = (g.config.door_paused, policy(&g.config));
         f(&mut g.config);
-        if paused != g.config.door_paused {
+        let changed = before != policy(&g.config);
+        // A quick switch back must not revive replies already admitted under the old policy.
+        if changed {
+            for guest in g.boxes.values().filter(|guest| guest.route.is_cloud()) {
+                guest.replies.send_replace(Uuid::new_v4());
+            }
+        }
+        if changed || paused != g.config.door_paused {
             g.app_revisions.clear();
         }
         g.models_cache.clear();
@@ -668,6 +695,12 @@ impl DoorState {
         g.apps.retain(|a| a.id != app_id);
         g.invalidate_app(app_id);
         g.apps.len() != before
+    }
+    /// Read counters for the UI without loading credentials, policies or the activity log.
+    pub fn request_counts(&self) -> (HashMap<Uuid, u64>, u64) {
+        let g = self.lock_inner();
+        let counts = g.apps.iter().filter(|a| a.requests > 0).map(|a| (a.id, a.requests)).collect();
+        (counts, g.activity.len() as u64)
     }
     pub fn list_recent_activity(&self) -> Vec<ActivityEntryDto> { self.lock_inner().activity.iter().cloned().collect() }
     pub fn list_routing_events(&self) -> Vec<DoorRoutingEvent> {
@@ -969,10 +1002,21 @@ fn effective_model(
 ) -> Result<String, DoorFailure> {
     let listed = |m: &&str| ordered.iter().any(|id| id == m);
     if strict_exact_model {
-        return listed(&asked).then(|| asked.into()).ok_or_else(|| DoorFailure::not_found(
-            "local_model_not_found",
-            format!("Selected local model '{asked}' is unavailable. Choose an installed model in Local Models."),
-        ));
+        if forced.is_some_and(|pin| pin != asked) {
+            return Err(DoorFailure::forbidden(
+                "model_override_forbidden", "This app has a different model pinned. Omit model to use that choice.",
+            ));
+        }
+        if listed(&asked) { return Ok(asked.into()); }
+        return Err(match route {
+            DoorRoute::Local => DoorFailure::not_found(
+                "local_model_not_found",
+                format!("Selected local model '{asked}' is unavailable. Choose an installed model in Local Models."),
+            ),
+            _ => DoorFailure::not_found(
+                "model_not_found", format!("{} does not list model '{asked}'.", route.provider_name()),
+            ),
+        });
     }
     let is_economy_alias = cloak_core::is_economy_auto_model(asked);
     let is_virtual_alias = is_economy_alias || matches!(asked, "cloak-local" | "cloak-auto");
@@ -1083,7 +1127,7 @@ impl GuestDoor {
     pub fn pass(&self, conversation: Uuid, route: DoorRoute) -> String {
         self.state.lock_inner().boxes.entry(conversation).or_insert_with(|| {
             let pass = generate_app_api_key();
-            AgentBox { fingerprint: hash_api_key(&pass), pass, route }
+            AgentBox { fingerprint: hash_api_key(&pass), pass, route, replies: watch::channel(Uuid::new_v4()).0 }
         }).pass.clone()
     }
     pub fn reworded(&self, conversation: Uuid) -> Option<String> {
@@ -1265,6 +1309,7 @@ fn check_json_content_type(headers: &HeaderMap) -> Result<(), DoorFailure> {
 }
 
 struct AdmittedApp {
+    guest_replies: Option<watch::Receiver<Uuid>>,
     id: Uuid, revision: Option<Uuid>, name: String, agent: bool, primary: DoorRoute, candidates: Vec<DoorRoute>,
     model_override: Option<String>, local_only: bool, pinned_route: Option<DoorRoute>, project_id: Option<Uuid>,
     app_daily_limit: Option<u64>, app_monthly_limit: Option<u64>, app_per_call_limit: Option<u64>,
@@ -1274,7 +1319,7 @@ struct AdmittedApp {
 impl AdmittedApp {
     fn agent(id: Uuid, name: &str, route: DoorRoute) -> Self {
         Self {
-            id, revision: None, name: name.into(), agent: true, primary: route, candidates: vec![route],
+            guest_replies: None, id, revision: None, name: name.into(), agent: true, primary: route, candidates: vec![route],
             model_override: None, local_only: route == DoorRoute::Local, pinned_route: Some(route),
             project_id: None, app_daily_limit: None, app_monthly_limit: None,
             app_per_call_limit: None, lean_local_mode: false, thinking_budget_tokens: None,
@@ -1283,15 +1328,18 @@ impl AdmittedApp {
     }
     fn app_id(&self) -> Option<Uuid> { (!self.agent).then_some(self.id) }
     fn check(&self, state: &DoorState) -> Result<(), DoorFailure> {
-        if let Some(revision) = self.revision { state.check_registration(self.id, revision)?; }
-        Ok(())
+        let mut inner = state.try_lock_inner()?;
+        self.check_locked(&mut inner)
     }
     fn check_locked(&self, inner: &mut DoorInner) -> Result<(), DoorFailure> {
-        if !self.agent { inner.current_app(self.id, self.revision)?; }
+        if !self.agent { return inner.current_app(self.id, self.revision); }
+        if self.guest_replies.as_ref().is_some_and(|rx| rx.has_changed().unwrap_or(true)) {
+            return Err(DoorFailure::security_profile_blocked("The guest session or its privacy settings changed."));
+        }
         Ok(())
     }
     fn observe(&self, state: &DoorState) -> Result<Option<watch::Receiver<Uuid>>, DoorFailure> {
-        if self.agent { return Ok(None); }
+        if self.agent { return self.check(state).map(|()| None); }
         let mut g = state.try_lock_inner()?;
         self.check_locked(&mut g)?;
         Ok(g.app_revisions.get(&self.id).map(watch::Sender::subscribe))
@@ -1336,10 +1384,12 @@ fn admit_request_scoped(
     if side == Side::Guest {
         let fp = hash_api_key(&presented);
         let found = g.boxes.iter().fold(None, |acc, (&conv, b)| {
-            if constant_time_eq(&b.fingerprint, &fp) { Some((conv, b.route)) } else { acc }
+            if constant_time_eq(&b.fingerprint, &fp) { Some((conv, b)) } else { acc }
         });
-        let (id, route) = found.ok_or_else(DoorFailure::unauthorized)?;
-        return Ok(AdmittedApp::agent(id, "Cloak agent", route));
+        let (id, guest) = found.ok_or_else(DoorFailure::unauthorized)?;
+        let mut app = AdmittedApp::agent(id, "Cloak agent", guest.route);
+        app.guest_replies = Some(guest.replies.subscribe());
+        return Ok(app);
     }
     if g.config.door_paused { return Err(DoorFailure::connected_apps_paused()); }
     let _ = g.refresh_apps();
@@ -1406,14 +1456,17 @@ fn admit_app_by_index(
         0
     };
     let (primary, candidates) = g.provider_health.connected_app_candidates(&g.config, &policy, model_override.is_some(), slot, now);
-    Ok(AdmittedApp {
-        id, revision: Some(g.revision(id)), name, agent: false, primary, candidates, model_override,
+    let admitted = AdmittedApp {
+        guest_replies: None, id, revision: Some(g.revision(id)), name, agent: false, primary, candidates, model_override,
         local_only: policy.local_only, pinned_route: policy.route,
         project_id: policy.project_id, app_daily_limit: policy.daily_limit_micro_usd,
         app_monthly_limit: policy.monthly_limit_micro_usd, app_per_call_limit: policy.per_request_limit_micro_usd,
         lean_local_mode: policy.lean_local_mode, thinking_budget_tokens: policy.thinking_budget_tokens,
         repetition_guard_enabled: policy.repetition_guard_enabled,
-    })
+    };
+    drop(g);
+    if count_usage { state.changes.send_replace(()); }
+    Ok(admitted)
 }
 
 fn apply_explicit_route_header(
@@ -2044,7 +2097,7 @@ impl ReqTrace {
     }
     fn err(&self, err: DoorFailure) -> DoorFailure { self.fail("error", err, None) }
     fn block(&self, err: DoorFailure, summary: Option<String>) -> DoorFailure { self.fail("blocked", err, summary) }
-    fn log_answered(&self, restored_count: usize, summary: String, usage: Option<&cloak_core::NormalizedTokenUsage>) {
+    fn log_answered(&self, restored_count: usize, summary: String, usage: Option<&cloak_core::NormalizedTokenUsage>) -> Uuid {
         let (id, timestamp) = (Uuid::new_v4(), Utc::now());
         let routing = self.build_routing_event(RoutingRecordInput {
             id,
@@ -2081,6 +2134,7 @@ impl ReqTrace {
             },
             routing,
         );
+        id
     }
 }
 
@@ -2242,6 +2296,14 @@ fn billing_meta(route: DoorRoute, venice_pays: VenicePays) -> (SpendFundingKind,
     }
 }
 
+/// Recorded by Cloak for this response, independent of the upstream model label.
+#[derive(Clone)]
+pub(crate) struct AppSelection {
+    pub activity_id: Uuid,
+    pub route: DoorRoute,
+    pub model: String,
+}
+
 impl DoorState {
     /// Invokes the shared CloakDoor non-streaming Chat Completions pipeline on behalf of an
     /// already-registered Connected App (`app_id`), preserving full admission, routing,
@@ -2253,6 +2315,17 @@ impl DoorState {
         session_id: Option<&str>,
         body: Vec<u8>,
     ) -> Result<(StatusCode, Vec<u8>), DoorFailure> {
+        let (status, bytes, _) = self.routed_app_completion(app_id, route_header, session_id, body).await?;
+        Ok((status, bytes))
+    }
+
+    pub(crate) async fn routed_app_completion(
+        &self,
+        app_id: Uuid,
+        route_header: Option<&str>,
+        session_id: Option<&str>,
+        body: Vec<u8>,
+    ) -> Result<(StatusCode, Vec<u8>, Option<AppSelection>), DoorFailure> {
         let started = Instant::now();
         if body.len() > MAX_REQUEST_BODY_BYTES {
             return Err(DoorFailure::request_too_large());
@@ -2279,7 +2352,7 @@ impl DoorState {
             }
             _ => body,
         };
-        let resp = tokio::select! {
+        let mut resp = tokio::select! {
             biased;
             () = wait_for_shutdown(self.shutdown.clone()) => {
                 return Err(DoorFailure::unavailable(
@@ -2294,13 +2367,15 @@ impl DoorState {
                 Body::from(normalized_body),
                 WireFormat::ChatCompletions,
                 started,
+                true,
             ) => res?,
         };
         let status = resp.status();
+        let selection = resp.extensions_mut().remove::<AppSelection>();
         let bytes = to_bytes(resp.into_body(), MAX_REQUEST_BODY_BYTES * 2)
             .await
             .map_err(|_| DoorFailure::invalid_upstream())?;
-        Ok((status, bytes.to_vec()))
+        Ok((status, bytes.to_vec(), selection))
     }
 }
 
@@ -2309,11 +2384,12 @@ async fn run_completion_inner(
 ) -> Result<Response, DoorFailure> {
     let started = Instant::now();
     let admitted = admit_request_scoped(&state, &headers, side, true, Some(wire))?;
-    run_completion_admitted(state, admitted, headers, body, wire, started).await
+    run_completion_admitted(state, admitted, headers, body, wire, started, false).await
 }
 
 async fn run_completion_admitted(
     state: DoorState, mut admitted: AdmittedApp, headers: HeaderMap, body: Body, wire: WireFormat, started: Instant,
+    delegated: bool,
 ) -> Result<Response, DoorFailure> {
     let (anthropic, endpoint) = (wire.is_anthropic(), wire.endpoint());
     let route_header = parse_route_header(&headers)?;
@@ -2344,6 +2420,16 @@ async fn run_completion_admitted(
         && let Err(err) = apply_explicit_route_header(&cfg, &mut admitted, target_route, Some(&mut trace))
     {
         return Err(trace.block(err, None));
+    }
+    // Local delegation always names its route. An unqualified cloud task may only
+    // use the owner's existing cloud choices, never fall back to the local model.
+    if delegated && route_header == RouteHeader::None {
+        if admitted.local_only || !admitted.primary.is_cloud() {
+            return Err(trace.block(DoorFailure::forbidden(
+                "local_only_blocked", "This app uses a local model. Choose a cloud provider in Connected Apps.",
+            ), None));
+        }
+        admitted.candidates.retain(|r| r.is_cloud());
     }
     let strict_project_agent = header_str(&headers, "x-cloak-agent-policy").is_some_and(|v| v.eq_ignore_ascii_case("project_agent"));
     let may_reroute_local = !boundless_base && !admitted.agent && {
@@ -2418,6 +2504,12 @@ async fn run_completion_admitted(
     } else { None };
     let exec_req = serde_json::from_slice::<Value>(&openai_bytes)
         .map(|v| extract_execution_requirements(&v, endpoint, false)).unwrap_or_default();
+    // A named route and concrete model are one selection, including for HTTP clients.
+    // Anthropic clients send their own model names for translation.
+    let explicit_model = (delegated || (!anthropic && matches!(route_header, RouteHeader::Route(_))))
+        && !is_local_model_alias(&requested_model)
+        && !cloak_core::is_economy_auto_model(&requested_model)
+        && !matches!(requested_model.as_str(), "cloak" | "cloak/cloak" | "cloak-auto" | "cloak/cloak-auto");
     let (route, list, model) = match state.resolve_route_and_model(
         RouteResolveArgs {
             app: &admitted,
@@ -2425,7 +2517,7 @@ async fn run_completion_admitted(
             requested_model: &requested_model,
             req: &exec_req,
             anthropic,
-            strict_exact_model: strict_project_agent,
+            strict_exact_model: strict_project_agent || explicit_model,
         },
         &mut trace.skipped,
     ).await {
@@ -2579,7 +2671,7 @@ async fn run_completion_admitted(
         return Err(holds.reject_before_send(&trace, e, None));
     }
     let revision = match admitted.observe(&state) {
-        Ok(rx) => rx,
+        Ok(rx) => rx.or_else(|| admitted.guest_replies.clone()),
         Err(err) => return Err(holds.reject_before_send(&trace, err, None)),
     };
     let paid = if let Some(review) = boundless_checkout {
@@ -2664,8 +2756,11 @@ async fn run_completion_admitted(
                 "Answered via {} ({reworded} reworded, {masked_count} masked, {restored_count} restored){cache_note}{deg}.",
                 route.provider_name(),
             );
-            trace.log_answered(restored_count, summary, parsed_usage.as_ref());
+            let activity_id = trace.log_answered(restored_count, summary, parsed_usage.as_ref());
             let mut resp = ok_response(content_type, response_body);
+            if delegated {
+                resp.extensions_mut().insert(AppSelection { activity_id, route, model });
+            }
             if let Some(pct) = parsed_usage.as_ref().and_then(cloak_core::NormalizedTokenUsage::cache_hit_percent)
                 && let Ok(hv) = HeaderValue::from_str(&pct.to_string())
             {

@@ -7,11 +7,13 @@
 
 mod paint;
 
-use std::time::Duration;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::base::motion::{Spring, spring};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::base::motion::{Easing, Spring, spring};
+use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -19,6 +21,82 @@ use crate::assets::{BrandMark, LucideIcon};
 use crate::controls::{CraftLayoutExt as _, UiSurface, h_between, shrink0};
 use crate::tokens::{NoticeTone, ThemeTokens, clamp_unit, safe_px};
 use paint::{LuminousRingCanvas, RingPaintSpec};
+
+#[derive(Default)]
+struct TintState {
+    view: Cell<Option<EntityId>>,
+    pulse: Cell<Option<Instant>>,
+}
+
+// Button owns hit testing, press, focus and disabled states. Only the tint fades.
+#[derive(IntoElement, Default, Clone)]
+pub(crate) struct ButtonTint(Rc<TintState>);
+
+impl ButtonTint {
+    fn start(&self, cx: &mut App) {
+        if !cx.reduce_motion()
+            && let Some(view) = self.0.view.get()
+        {
+            self.0.pulse.set(Some(cx.background_executor().now()));
+            cx.notify(view);
+        }
+    }
+
+    pub(crate) fn attach(
+        button: Button,
+        click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        // GPUI owns hover, including its tooltip listener. A second listener panics.
+        let release = Self::default();
+        button
+            .child(release.clone())
+            .active(|s| s.opacity(0.88))
+            .on_click(move |ev, w, cx| {
+                if matches!(ev, ClickEvent::Mouse(_)) {
+                    release.start(cx);
+                }
+                click(ev, w, cx);
+            })
+    }
+}
+
+impl RenderOnce for ButtonTint {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let layer = div().absolute().inset_0().rounded(px(5.));
+        if cx.reduce_motion() {
+            return layer;
+        }
+        // Carry only the current pulse between frames. No subscription per button.
+        let pulse = w.with_global_id("button-tint".into(), |id, w| {
+            w.with_element_state(id, |previous: Option<Self>, w| {
+                let pulse = previous.and_then(|prev| prev.0.pulse.take());
+                self.0.view.set(Some(w.current_view()));
+                self.0.pulse.set(pulse);
+                (pulse, self)
+            })
+        });
+        let duration = Duration::from_millis(160);
+        let Some(start) = pulse else {
+            return layer;
+        };
+        let elapsed = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(start);
+        if elapsed >= duration {
+            return layer;
+        }
+        let ease = Easing::CubicBezier {
+            x1: 0.23,
+            y1: 1.,
+            x2: 0.32,
+            y2: 1.,
+        };
+        w.request_animation_frame();
+        let strength = 0.14 * (1. - ease.sample(elapsed.div_duration_f32(duration)));
+        layer.bg(w.text_style().color.opacity(strength))
+    }
+}
 
 /// Default luminous electric-cobalt accent (`#3E6BFF`).
 const DEFAULT_COBALT_HEX: u32 = 0x3E6BFF;

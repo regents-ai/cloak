@@ -6,8 +6,8 @@
 mod peer;
 
 use super::break_ui::{
-    ALL_MCP_DOMAINS, ContextPackRow, JobRow, UnifiedProposalRow, build_context_packs,
-    build_job_journal_rows, build_unified_proposals, canonical_domain_filter_id,
+    ContextPackRow, JobRow, UnifiedProposalRow, build_context_packs, build_job_journal_rows,
+    build_unified_proposals, canonical_domain_filter_id,
 };
 use super::state::{
     AgentHomeDiskSnapshot, AgentHomeProposalEntry, AppsPostureStamp, AppsUiState,
@@ -94,6 +94,9 @@ fn cross_domain_dest(it: &PendingProposalItem) -> Option<CloakDestination> {
             pf(PrivateFundsSubRoute::Aztec)
         }
         ("privateFunds", "monerium", _) | (_, _, "monerium") => pf(PrivateFundsSubRoute::Monerium),
+        ("privateFunds", "gnosisVpn", _) | (_, _, "gnosis_vpn") => {
+            pf(PrivateFundsSubRoute::GnosisVpn)
+        }
         ("privateFunds", "privacyPools" | "privacy_pools_v2", _) | (_, _, "private_funds") => {
             pf(PrivateFundsSubRoute::PrivacyPools)
         }
@@ -776,23 +779,26 @@ impl WorkspaceWindow {
                 Vec::new(),
             ),
         };
+        let filters = props
+            .iter()
+            .map(|p| (p.row.domain_id.clone(), p.row.domain_title.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let show_filters = filters.len() > 1;
         if let Some(dom) = ui.selected_domain_filter.as_deref() {
             props.retain(|e| e.row.domain_id == dom);
         }
         let (len, locked, normal) = (props.len(), sess.locked, mode == BreakUiMode::Normal);
         let can_mut = !locked && !auth_busy && normal && !ui.slot(Slot::AhAction).busy;
         let grp = |t: &str, n, s: &str, p: &str| format!("{t} ({})", Format::plural(n, s, p));
-        let ep_note = snap
+        let saved_policy_differs = snap
             .persisted_policy_epoch
-            .filter(|&e| e != sess.policy_epoch)
-            .map(|e| format!(" · Store Epoch {e}"))
-            .unwrap_or_default();
+            .is_some_and(|e| e != sess.policy_epoch);
         let (drawer, now) = (ui.approval_binding_drawer_open, Utc::now());
         let chips = UiSurface::bar()
             .id("agent-home-domain-filter-chips")
             .gap_1()
-            .children(ALL_MCP_DOMAINS.iter().map(|&(id, lbl)| {
-                let on = ui.selected_domain_filter.as_deref() == Some(id);
+            .children(filters.into_iter().map(|(id, lbl)| {
+                let on = ui.selected_domain_filter.as_deref() == Some(id.as_str());
                 Btn::v_toggle(
                     format!("dom-chip-{id}"),
                     lbl,
@@ -800,7 +806,7 @@ impl WorkspaceWindow {
                     move |t, cx| {
                         t.update_apps_ui(cx, |st| {
                             st.selected_domain_filter = (st.selected_domain_filter.as_deref()
-                                != Some(id))
+                                != Some(id.as_str()))
                             .then(|| id.to_owned())
                         });
                     },
@@ -810,11 +816,11 @@ impl WorkspaceWindow {
         let empty = EmptyState::new(
             "agent-home-proposals-empty",
             if ui.selected_domain_filter.is_some() {
-                "No proposals in this domain"
+                "Nothing to review here"
             } else {
                 "No pending proposals"
             },
-            "Staged agent proposals appear here for your review.",
+            "Agent requests for approval will appear here.",
         );
         let prop_list = VirtualList::uniform_or_empty(
             "agent-home-proposals-virtual",
@@ -828,19 +834,19 @@ impl WorkspaceWindow {
         let clear_btn = ui.selected_domain_filter.is_some().then(|| {
             Btn::v_ghost(
                 "agent-home-clear-domain-filter",
-                "All Domains",
+                "Show all",
                 |t, cx| t.update_apps_ui(cx, |st| st.selected_domain_filter = None),
                 cx,
             )
             .into_any_element()
         });
         let p_title = format!(
-            "Proposals Inbox ({})",
+            "To review ({})",
             Format::plural(len, "proposal", "proposals")
         );
         let prop_hdr = PageHeader::new(p_title)
             .compact()
-            .subtitle("Staged agent actions wait here for your review. Wallet requests open in a dedicated review screen.")
+            .subtitle("Wallet requests open separately.")
             .maybe_right(clear_btn)
             .render(cx);
         let pack_rows: Vec<_> = packs
@@ -893,11 +899,11 @@ impl WorkspaceWindow {
             .clone()
             .map(|p| render_draft_preview(p, cx));
         let posture_lbl = security_posture_summary(stamp, sess.apps_paused);
-        let ep_title = format!(
-            "Policy Epoch #{}{ep_note} · {posture_lbl}",
-            sess.policy_epoch
-        );
-        let ep_sub = "Review what an agent can do before you approve.";
+        let ep_sub = if saved_policy_differs {
+            "Saved permissions differ from the current session. Review them before approving."
+        } else {
+            "Review requests and track agent work."
+        };
         let ep_ctrl = UiSurface::row_wrap()
             .gap_1()
             .child(Btn::v_ghost(
@@ -924,7 +930,7 @@ impl WorkspaceWindow {
         let page = FormPageBuilder::new("agent-home-tab-scroll")
             .gap(12.)
             .bare_section("agent-home-policy-epoch-group", cx)
-            .sub(ep_title, ep_sub, ep_ctrl, cx)
+            .sub(posture_lbl, ep_sub, ep_ctrl, cx)
             .when(drawer, |b| b.row(render_v3_drawer(&sess, &hash, cx)))
             .when_some(
                 store_notice(&snap.policy_epoch_error, normal, cx),
@@ -934,16 +940,18 @@ impl WorkspaceWindow {
                 b.standalone(n, cx)
             })
             .standalone(prop_hdr, cx)
-            .standalone(chips, cx)
+            .when(show_filters, |b| b.standalone(chips, cx))
             .when_some(draft_el, |b, el| b.standalone(el, cx))
             .standalone(prop_list, cx);
         peer::render_section(
             page,
             &snap.peers,
             sess.policy_epoch,
-            locked,
-            can_mut,
-            normal,
+            (locked, can_mut, normal),
+            (
+                |op, t: &mut Self, cx| t.dispatch_simple_ah_op(op, cx),
+                |op, t: &mut Self, cx| t.start_verified_ah_op(op, cx),
+            ),
             cx,
         )
         .when_some(store_notice(&snap.packs_error, normal, cx), |b, n| {
@@ -952,10 +960,10 @@ impl WorkspaceWindow {
         .section_sub(
             "agent-home-context-packs",
             grp("Project Context Packs", packs.len(), "pack", "packs"),
-            "Scoped project packs with non-overwriting 0600 handoff artifacts.",
+            "Project details prepared for another agent.",
             cx,
         )
-        .empty_fallback("No Project Context Packs saved on disk yet.")
+        .empty_fallback("No saved packs.")
         .rows(pack_rows)
         .when_some(store_notice(&snap.jobs_error, normal, cx), |b, n| {
             b.standalone(n, cx)
@@ -965,11 +973,11 @@ impl WorkspaceWindow {
         })
         .section_sub(
             "agent-home-job-journal",
-            grp("Job Journal & Handoff Recovery", jobs.len(), "job", "jobs"),
+            grp("Tasks and recovery", jobs.len(), "job", "jobs"),
             "Cloak checks for interrupted jobs at startup.",
             cx,
         )
-        .empty_fallback("Job journal is empty (read-only inspection).")
+        .empty_fallback("No tasks yet.")
         .rows(job_rows)
         .when_some(store_notice(&snap.receipts_error, normal, cx), |b, n| {
             b.standalone(n, cx)
@@ -982,7 +990,7 @@ impl WorkspaceWindow {
                 "receipt",
                 "receipts",
             ),
-            "Ed25519-signed execution receipts verified read-only from disk.",
+            "Inspect the record of a completed action.",
             cx,
         )
         .empty_fallback("No execution receipts recorded yet.")

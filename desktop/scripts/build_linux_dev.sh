@@ -80,7 +80,7 @@ while [ "$#" -gt 0 ]; do
       exit 0
       ;;
     [A-Za-z])
-      DEV_LABEL="$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+      DEV_LABEL="$1"
       ;;
     *)
       echo "error: unrecognized argument '$1'" >&2
@@ -110,15 +110,19 @@ if [ "$CHANNEL" = "dev" ]; then
   ICON_BASENAME="sh.regents.cloak-dev.png"
   SHORT_VERSION="0.12.0-dev"
   DEFAULT_INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/regents-cloak-gpui-dev"
-  if [ -n "$DEV_LABEL" ]; then
+  if [[ "$DEV_LABEL" == [A-Za-z] ]]; then
+    DEV_LABEL="$(printf '%s' "$DEV_LABEL" | tr '[:lower:]' '[:upper:]')"
     DEV_LOWER="$(printf '%s' "$DEV_LABEL" | tr '[:upper:]' '[:lower:]')"
     DEFAULT_INSTALL_DIR="${DEFAULT_INSTALL_DIR}-${DEV_LOWER}"
+    DESKTOP_NAME="sh.regents.cloak-dev-$DEV_LOWER.desktop"
+  else
+    DEV_LABEL=""
   fi
 else
   DESKTOP_SRC="$ROOT/desktop/packaging/linux/sh.regents.cloak.desktop"
   DESKTOP_NAME="sh.regents.cloak.desktop"
   ICON_BASENAME="sh.regents.cloak.png"
-  SHORT_VERSION="0.12.0"
+  SHORT_VERSION="0.12.0-beta.1"
   DEFAULT_INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/regents-cloak-gpui"
 fi
 
@@ -162,7 +166,7 @@ SOURCE_BEFORE="$(source_snapshot)"
 BUILD_NUMBER="$(git -C "$ROOT" rev-list --count "${SOURCE_BEFORE%% *}" 2>/dev/null || echo 1)"
 
 echo "==> Building cloak-desktop (${BUILD_PROFILE}, channel=${CHANNEL})"
-(cd "$ROOT/desktop" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
+(cd "$ROOT/desktop" && CLOAK_APP_VERSION="$SHORT_VERSION" CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
   "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} -p cloak-desktop --bin cloak-desktop)
 
 BIN_DIR="${CARGO_TARGET_DIR}/${BUILD_PROFILE}"
@@ -188,12 +192,27 @@ mkdir -p \
 install -m 0755 "$APPRUN_SRC" "$APPDIR/AppRun"
 install -m 0755 "$DESKTOP_BIN" "$APPDIR/usr/bin/cloak-desktop"
 install -m 0644 "$DESKTOP_SRC" "$APPDIR/usr/share/applications/$DESKTOP_NAME"
-install -m 0644 "$DESKTOP_SRC" "$APPDIR/$DESKTOP_NAME"
 install -m 0644 "$ICON_SRC" "$APPDIR/usr/share/icons/hicolor/128x128/apps/$ICON_BASENAME"
 install -m 0644 "$ICON_SRC" "$APPDIR/$ICON_BASENAME"
 install -m 0644 "$APPARMOR_SRC" "$APPDIR/etc/apparmor.d/regents-cloak"
 install -m 0644 "$POLKIT_SRC" "$APPDIR/usr/share/polkit-1/actions/sh.regents.cloak.policy"
 install -m 0755 "$POSTINST_SRC" "$APPDIR/usr/lib/regents-cloak/deb-postinst.sh"
+
+# The default static x64 build of ONNX Runtime requires AVX even before main.
+# Ship Microsoft's CPU build with its notices. Only the voice engine loads it.
+if [ "$(uname -m)" = x86_64 ]; then
+  ort=onnxruntime-linux-x64-1.31.0
+  ort_sha=cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57
+  archive="$CARGO_TARGET_DIR/$ort.tgz"
+  if ! echo "$ort_sha  $archive" | sha256sum --check --status 2>/dev/null; then
+    curl -fsSL --retry 3 "https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/$ort.tgz" -o "$STAGE_ROOT/$ort.tgz"
+    echo "$ort_sha  $STAGE_ROOT/$ort.tgz" | sha256sum --check --status
+    mv "$STAGE_ROOT/$ort.tgz" "$archive"
+  fi
+  tar -xzf "$archive" -C "$STAGE_ROOT" "$ort/lib/libonnxruntime.so.1.31.0" "$ort/LICENSE" "$ort/ThirdPartyNotices.txt"
+  install -m 0755 "$STAGE_ROOT/$ort/lib/libonnxruntime.so.1.31.0" "$APPDIR/usr/lib/regents-cloak/libonnxruntime.so.1"
+  install -Dm 0644 -t "$APPDIR/usr/share/doc/regents-cloak/onnxruntime" "$STAGE_ROOT/$ort/"{LICENSE,ThirdPartyNotices.txt}
+fi
 
 TOR_STATUS="skipped (--no-helpers)"
 if [ -d "$ROOT/agent-worker/THIRD_PARTY_LICENSES/nanocode" ]; then
@@ -208,9 +227,10 @@ fi
 
 STAGED_LLAMA_SERVER=0
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
-  echo "==> Building cloak-share-worker, cloak-agent, cloak-near & cloak-sender (${BUILD_PROFILE})"
+  echo "==> Building cloak, cloak-share-worker, cloak-agent, cloak-near & cloak-sender (${BUILD_PROFILE})"
   (cd "$ROOT/core" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
-    "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} -p cloak-model-share --bin cloak-share-worker)
+    "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
+      -p cloak-cli --bin cloak -p cloak-model-share --bin cloak-share-worker)
   (cd "$ROOT/agent-worker" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
     "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-agent)
   if [ -n "${CLOAK_NEAR_BIN:-}" ] && [ -f "$CLOAK_NEAR_BIN" ]; then
@@ -227,6 +247,7 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
       "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-sender)
     SENDER_BIN="${BIN_DIR}/cloak-sender"
   fi
+  install -m 0755 "${BIN_DIR}/cloak" "$APPDIR/usr/bin/cloak"
   install -m 0755 "${BIN_DIR}/cloak-share-worker" "$APPDIR/usr/bin/cloak-share-worker"
   install -m 0755 "${BIN_DIR}/cloak-agent" "$APPDIR/usr/lib/regents-cloak/cloak-agent"
   install -m 0755 "$NEAR_BIN" "$APPDIR/usr/lib/regents-cloak/cloak-near"
@@ -334,13 +355,18 @@ fi
 echo "    tor : ${TOR_STATUS}"
 SOURCE_AFTER="$(source_snapshot)"
 
-if [ -z "$RUNTIME_PACKS_MANIFEST" ] && [ -f "$ROOT/desktop/packaging/runtime-packs-linux.json" ]; then
-  RUNTIME_PACKS_MANIFEST="$ROOT/desktop/packaging/runtime-packs-linux.json"
+if [ -z "$RUNTIME_PACKS_MANIFEST" ]; then
+  for manifest in "$ROOT/desktop/packaging/runtime-packs-linux-$(uname -m).json" "$ROOT/desktop/packaging/runtime-packs-linux.json"; do
+    if [ -f "$manifest" ]; then
+      RUNTIME_PACKS_MANIFEST="$manifest"
+      break
+    fi
+  done
 fi
 
 # Generate SHA-256 manifest.json pinning every staged helper relative to usr/lib/regents-cloak/.
 python3 - "$APPDIR" "$CHANNEL" "$SHORT_VERSION" "$BUILD_NUMBER" "$BUILD_PROFILE" \
-  "$SOURCE_BEFORE" "$SOURCE_AFTER" "$RUNTIME_PACKS_MANIFEST" "$(uname -m)" <<'PY'
+  "$SOURCE_BEFORE" "$SOURCE_AFTER" "$RUNTIME_PACKS_MANIFEST" "$(uname -m)" "$DEV_LABEL" "$DESKTOP_NAME" <<'PY'
 import hashlib, json, os, sys
 from pathlib import Path
 
@@ -359,6 +385,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 candidates = [
+    appdir / "usr/bin/cloak",
     appdir / "usr/bin/cloak-share-worker",
     appdir / "usr/bin/tor",
     manifest_dir / "cloak-agent",
@@ -367,6 +394,7 @@ candidates = [
     manifest_dir / "cloak-handoff",
     manifest_dir / "cloak-dictate",
     manifest_dir / "cloak-wallet",
+    manifest_dir / "libonnxruntime.so.1",
     manifest_dir / "web-tools/cloak-web",
     manifest_dir / "web-tools/firecrawl-local",
     manifest_dir / "llama-runtime/llama-server",
@@ -452,8 +480,17 @@ manifest = {
     "pins": pins,
     "runtimePacks": runtime_packs,
 }
+label, desktop_name = sys.argv[10:12]
+if label:
+    manifest["devLabel"] = label
+    desktop = appdir / "usr/share/applications" / desktop_name
+    entry = desktop.read_text().replace("Name=Regents Cloak Dev", f"Name=Regents Cloak Dev {label}")
+    entry = entry.replace("x-scheme-handler/cloak-dev;", f"x-scheme-handler/cloak-dev-{label.lower()};")
+    entry = entry.replace("StartupWMClass=sh.regents.cloak-dev", f"StartupWMClass=sh.regents.cloak.dev.{label.lower()}")
+    desktop.write_text(entry)
 manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 PY
+install -m 0644 "$APPDIR/usr/share/applications/$DESKTOP_NAME" "$APPDIR/$DESKTOP_NAME"
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
   desktop-file-validate "$APPDIR/usr/share/applications/$DESKTOP_NAME"
@@ -461,7 +498,8 @@ fi
 
 if [ "$(uname -s)" = "Linux" ]; then
   echo "==> Probing staged Linux AppDir bundle"
-  PROBE_JSON="$(env -u CLOAK_HANDOFF_BIN -u CLOAK_WEB_HELPER_BIN -u CLOAK_NEAR_BIN -u CLOAK_SENDER_BIN CLOAK_CHANNEL="$CHANNEL" \
+  PROBE_JSON="$(env -u CLOAK_HANDOFF_BIN -u CLOAK_WEB_HELPER_BIN -u CLOAK_NEAR_BIN -u CLOAK_SENDER_BIN \
+    -u CLOAK_CHANNEL -u CLOAK_DEV_LABEL \
     "$APPDIR/usr/bin/cloak-desktop" --bundle-probe-json -)"
   printf '%s\n' "$PROBE_JSON"
   PROBE_ARGS=(--platform linux --channel "$CHANNEL")

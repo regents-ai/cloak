@@ -225,7 +225,9 @@ macro_rules! sub_route_enum {
 sub_route_enum! {
     pub enum LocalSubRoute {
         Overview => "overview" | ["summary"],
-        Models => "models" | ["local-models", "studio", "model-studio"],
+        Models => "models" | ["local-models"],
+        Engines => "engines" | ["local-servers", "local-engines"],
+        Studio => "studio" | ["model-studio"],
         Benchmarks => "benchmarks" | ["bench"],
         Swarm => "swarm" | ["openface", "pirateface"],
         Files => "library" | ["files", "rag"],
@@ -440,6 +442,8 @@ impl CloakDestination {
             "openchat" | "chat" => Some(Self::Chat { item_id: None }),
             "voicenote" | "localvoicenotes" | "localtranslate" => local(LocalSubRoute::Voice),
             "localmodels" => local(LocalSubRoute::Models),
+            "localengines" | "localservers" | "engines" => local(LocalSubRoute::Engines),
+            "localstudio" | "modelstudio" | "studio" => local(LocalSubRoute::Studio),
             "localfiles" | "locallibrary" => local(LocalSubRoute::Files),
             "localnotebooks" => local(LocalSubRoute::Notebooks),
             "localmemory" => local(LocalSubRoute::MemoryProjects),
@@ -1368,13 +1372,10 @@ impl RadialCommandWheelSnapshot {
                 "Live Activity",
                 "Requests, masks & receipts",
             ),
-            Cloud
-                .item(
-                    "trustProofs",
-                    "Trust & Proofs",
-                    pending.as_deref().unwrap_or("Enclave & Tor checks"),
-                )
-                .active(pending.is_some()),
+            match pending.as_deref() {
+                Some(detail) => Cloud.item("agentHome", "Agent Home", detail).active(true),
+                None => Cloud.item("trustProofs", "Trust & Proofs", "Enclave & Tor checks"),
+            },
         ];
 
         let loc_d = if offline {

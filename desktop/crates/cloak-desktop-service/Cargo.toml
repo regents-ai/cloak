@@ -37,7 +37,6 @@ cloak-preferences.workspace = true
 cpio.workspace = true
 flate2.workspace = true
 hex.workspace = true
-ort.workspace = true
 rand.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -51,6 +50,13 @@ tokio = { workspace = true, features = ["fs"] }
 unicode-normalization.workspace = true
 uuid.workspace = true
 wallet-clear-sign-core.workspace = true
+
+# The static Linux x64 runtime uses AVX in a pre-main constructor.
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+ort = { workspace = true, features = ["load-dynamic"] }
+
+[target.'cfg(not(all(target_os = "linux", target_arch = "x86_64")))'.dependencies]
+ort = { workspace = true, features = ["download-binaries", "tls-native", "copy-dylibs"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 rustix.workspace = true

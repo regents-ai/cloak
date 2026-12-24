@@ -10,9 +10,9 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, input::Inp
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::shared_shell::LayoutTier;
 use crate::spheres::shared_integration::{REGENTS_ONLINE_BADGE, integration_posture_banner};
 use crate::state::{AppSession, gallery};
-use crate::workspace::LayoutTier;
 
 use super::schema::{
     REGENTS_PRODUCTS, RegentsProductSpec, RegentsResultItem, RegentsSlug, regents_online_allowed,
@@ -49,17 +49,28 @@ impl Render for RegentsWorkbenchView {
         }
         wb = match self.st.active_slug {
             RegentsSlug::Gallery => wb.child(self.render_all_apps_gallery(&sess, online, cx)),
+            RegentsSlug::Mobile if mode == BreakUiMode::Normal => {
+                wb.child(self.render_phone_companion_card(&sess, cx))
+            }
             RegentsSlug::Mobile => wb
                 .child(self.render_phone_companion_card(&sess, cx))
                 .child(self.render_product_results_section(mode, online, compact, rem_scale, cx)),
             _ => {
-                let mut w = wb.child(self.render_product_controls(online, cx));
+                let mut w = wb.child(self.render_product_controls(online, sess.locked, cx));
                 if self.st.draft_editor_slug == Some(self.st.active_slug) {
                     w = w.child(self.render_local_draft_editor(cx));
                 }
-                w = w.child(
-                    self.render_product_results_section(mode, online, compact, rem_scale, cx),
-                );
+                // Patchbay's text is a remote query. An edited or blank query has no result set.
+                let searching = self.st.active_slug == RegentsSlug::Patchbay
+                    && mode == BreakUiMode::Normal
+                    && online
+                    && (self.st.filter_query.trim().is_empty()
+                        || !self.results_by_slug.contains_key(&RegentsSlug::Patchbay));
+                if !searching {
+                    w = w.child(
+                        self.render_product_results_section(mode, online, compact, rem_scale, cx),
+                    );
+                }
                 if self.st.active_slug == RegentsSlug::Techtree {
                     w = w.child(self.render_regents_account_card(&sess, cx));
                 }
@@ -87,12 +98,12 @@ impl RegentsWorkbenchView {
             out.push(BreakUiHarness::preview_banner(mode, msg, cx).into_any_element());
         }
         if !online {
-            let det = "Local SIWA identities, Defend records, drafts, and offline Phone Companion stay available.";
+            let det = "Identity checks, repair records and local drafts are still available.";
             out.push(
                 integration_posture_banner(
                     REGENTS_ONLINE_BADGE,
                     NoticeTone::SecurityOrange,
-                    "Offline or Local only active — public Regents lookups are paused",
+                    "Public Regents lookups are paused",
                     det,
                     None,
                     cx,
@@ -180,7 +191,9 @@ impl RegentsWorkbenchView {
     }
 
     fn gallery_heading(sp: &RegentsProductSpec, cx: &App) -> Div {
-        let mode = if sp.local_only_capable {
+        let mode = if sp.slug == RegentsSlug::Mobile {
+            "Phone pairing"
+        } else if sp.local_only_capable {
             "Available offline"
         } else {
             "Public lookup"
@@ -291,10 +304,7 @@ impl RegentsWorkbenchView {
         online: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let pins = self
-            .workspace
-            .read_with(cx, |ws, cx| ws.command_wheel_state(cx).pinned_sphere_apps)
-            .unwrap_or_default();
+        let pins = self.shell.pinned_sphere_apps(cx);
         let mut apps: Vec<_> = REGENTS_PRODUCTS
             .iter()
             .filter(|p| p.slug != RegentsSlug::Gallery)
@@ -305,9 +315,10 @@ impl RegentsWorkbenchView {
             .into_iter()
             .map(|(sp, key)| {
                 let (target, web_url) = (sp.slug, sp.web_url);
+                let shell = self.shell.clone();
                 let (card, actions) = gallery::card(
                     UiSurface::card(format!("regents-card-box-{}", sp.slug_str), cx),
-                    self.workspace.clone(),
+                    move |key, cx| shell.toggle_sphere_pin(key, cx),
                     (&pins, key),
                     sp.display_title,
                     (format!("regents-card-{}", sp.slug_str), "Open"),
@@ -393,15 +404,48 @@ impl RegentsWorkbenchView {
             .child(self.render_phone_companion_card(sess, cx))
     }
 
-    fn render_product_controls(&self, online: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn search_field(&self, cx: &App) -> Option<Div> {
+        let input = self.st.inputs.search.as_ref()?;
+        Some(
+            SearchInput::field("regents-inline-search", input, None, cx)
+                .flex_1()
+                .min_w(px(140.))
+                .max_w(px(280.)),
+        )
+    }
+
+    fn render_product_controls(
+        &self,
+        online: bool,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let sp = self.st.active_slug.spec();
-        let dis = self.st.busy_label.is_some() || !(sp.local_only_capable || online);
+        let patchbay = sp.slug == RegentsSlug::Patchbay;
+        let length = self.st.filter_query.trim().chars().count();
+        let dis = locked
+            || self.st.busy_label.is_some()
+            || !(sp.local_only_capable || online)
+            || (patchbay && !(1..=120).contains(&length));
         let lookup = |id: ElementId, lbl: &'static str, k, cx: &mut Context<Self>| {
-            Btn::view(id, lbl, k, dis, move |t, cx| t.run_lookup(lbl, cx), cx)
+            let missing_fleet =
+                sp.alt_op == Some(("pulse", lbl)) && self.selected_fleet().is_none();
+            Btn::view(
+                id,
+                lbl,
+                k,
+                dis || missing_fleet,
+                move |t, cx| t.run_lookup(lbl, cx),
+                cx,
+            )
         };
         let lanes = ["All lanes", "Skills", "Models", "Environments", "Evals"].map(|l| (l, l));
         UiSurface::bar()
             .id("regents-product-controls")
+            .when(patchbay, |el| el.children(self.search_field(cx)))
+            .when(patchbay && length > 120, |el| {
+                el.child(UiSurface::quiet("120 characters max", cx))
+            })
             .child(lookup(
                 format!("regents-op-{}", sp.primary_op).into(),
                 sp.primary_action_label,
@@ -516,19 +560,26 @@ impl RegentsWorkbenchView {
         } else {
             format!("{shown} of {count}")
         };
-        let has_f = !self.st.filter_query.trim().is_empty()
-            || (self.st.active_slug == RegentsSlug::Techtree && self.techtree_lane != "All lanes");
         let empty = EmptyState::new(
             "regents-empty-results",
-            if has_f {
+            if total > 0 {
                 "No matching results"
             } else {
-                "No live results loaded yet"
+                "No results yet"
             },
-            if has_f {
-                "Clear your search filter or lane filter to see all loaded records."
-            } else {
-                "Run a read-only lookup when Cloud is allowed, or create local session drafts offline."
+            match self.st.active_slug {
+                _ if total > 0 => "Clear your filters to see all results.",
+                RegentsSlug::Siwa => "Check local identities or open Agents to add one.",
+                RegentsSlug::Defend => "Choose a repair record to check on this device.",
+                RegentsSlug::Patchbay if online => "No matches. Try another topic.",
+                RegentsSlug::Keyfleet if online => {
+                    "Browse fleets, then select one to read its activity."
+                }
+                slug if !online && slug.spec().draft_label.is_some() => {
+                    "Draft locally while lookups are paused."
+                }
+                _ if !online => "Public lookups are paused.",
+                _ => "Use the lookup above to load results.",
             },
         );
         let (row_h, selected) = (84.0 * rem_scale, self.st.selected_result_id.clone());
@@ -583,13 +634,8 @@ impl RegentsWorkbenchView {
             })
             .child(
                 UiSurface::bar()
-                    .when_some(self.st.inputs.search.as_ref(), |el, i| {
-                        el.child(
-                            SearchInput::field("regents-inline-search", i, None, cx)
-                                .flex_1()
-                                .min_w(px(140.))
-                                .max_w(px(280.)),
-                        )
+                    .when(self.st.active_slug != RegentsSlug::Patchbay, |el| {
+                        el.children(self.search_field(cx))
                     })
                     .child(
                         div()

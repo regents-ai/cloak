@@ -296,7 +296,9 @@ impl WorkspaceWindow {
         };
         let op_gen = self.openrouter_credits_ui.op_gen;
         self.openrouter_credits_ui.wallet_busy = true;
-        let rx = self.service.openrouter_ensure_tempo_wallet_async();
+        let rx = self
+            .service
+            .ensure_tempo_wallet_async(stamp.service_generation);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = rx

@@ -11,14 +11,14 @@ use super::shell::app_shell::{
 };
 use super::state::WorkWorkbenchView;
 #[cfg(feature = "pack-work-markets")]
+use crate::shared_shell::ShellHandle;
+#[cfg(feature = "pack-work-markets")]
 use crate::spheres::settings::SettingsAnchor;
 #[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::{default_struct, open_external_url_confirm_dialog};
 use crate::state::AppSession;
 #[cfg(feature = "pack-work-markets")]
 use crate::state::{CancelTask, CloakSphere, GuardToken, spawn_guarded};
-#[cfg(feature = "pack-work-markets")]
-use crate::workspace::WorkspaceWindow;
 #[cfg(feature = "pack-work-markets")]
 use chrono::{DateTime, Utc};
 #[cfg(feature = "pack-work-markets")]
@@ -368,7 +368,7 @@ impl ImdUi {
 
 #[cfg(feature = "pack-work-markets")]
 struct ImdPanelView {
-    workspace: WeakEntity<WorkspaceWindow>,
+    shell: ShellHandle,
     work_view: WeakEntity<WorkWorkbenchView>,
     session: Entity<AppSession>,
     service: DesktopService,
@@ -458,11 +458,8 @@ impl ImdPanelView {
         if let Some(wb) = owner.upgrade() {
             cx.observe(&wb, |v, _, cx| v.sync(cx)).detach();
         }
-        if let Some(ws) = work.workspace.upgrade() {
-            cx.observe(&ws, |v, _, cx| v.sync(cx)).detach();
-        }
         Self {
-            workspace: work.workspace.clone(),
+            shell: work.shell.clone(),
             work_view: owner,
             session: work.session.clone(),
             service: work.service.clone(),
@@ -587,9 +584,9 @@ impl ImdPanelView {
     }
 
     fn is_vis(&self, cx: &App) -> bool {
-        self.workspace.upgrade().is_some()
+        self.shell.is_alive()
             && self.work_view.upgrade().is_some()
-            && work_subview_visible(&self.workspace, &self.work_view, WorkTabId::Imd, cx)
+            && work_subview_visible(&self.shell, &self.work_view, WorkTabId::Imd, cx)
     }
 
     fn sync(&mut self, cx: &mut Cx) {
@@ -983,9 +980,7 @@ impl ImdPanelView {
         };
         self.service
             .workspace_open_isolated_work_thread("imd", &r.cache_key(), &draft);
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |win, cx| win.select_sphere(CloakSphere::Chat, w, cx));
-        }
+        self.shell.select_sphere(CloakSphere::Chat, w, cx);
     }
 
     fn watch(&mut self, raw: String, lbl: Option<String>, rm: Option<ImdWatchEntry>, cx: &mut Cx) {

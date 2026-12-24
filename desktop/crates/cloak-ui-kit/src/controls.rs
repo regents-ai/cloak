@@ -158,15 +158,24 @@ macro_rules! btn_shorthands {
     };
 }
 
-/// Unified button hierarchy & factory constructors (Primary / Ghost / Danger / Choice / Toggle).
+/// Unified button hierarchy & factory constructors (Primary / Secondary / Ghost / Danger / Choice / Toggle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Btn {
     Primary,
+    Secondary,
     Ghost,
     Danger,
 }
 
 impl Btn {
+    /// Shared pointer feedback for labelled buttons and custom navigation content.
+    pub fn interactive(
+        id: impl Into<ElementId>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        crate::motion::ButtonTint::attach(a11y_btn(id), on_click)
+    }
+
     pub const fn active_kind(active: bool) -> Self {
         if active { Self::Primary } else { Self::Ghost }
     }
@@ -176,9 +185,10 @@ impl Btn {
         kind: Self,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Button {
-        let b = a11y_btn(id).xsmall().wrap_safe().on_click(on_click);
+        let b = Self::interactive(id, on_click).xsmall().wrap_safe();
         match kind {
             Self::Primary => b.primary(),
+            Self::Secondary => b.small().outline(),
             Self::Ghost => b.ghost(),
             Self::Danger => b.danger(),
         }
@@ -240,17 +250,35 @@ impl Btn {
         view_w v_win_act(kind: Self) => of(kind, false);
     }
 
+    /// An icon with a persistent accessible name and a short hover label.
+    pub fn symbol(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        icon: LucideIcon,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        let label = label.into();
+        Self::interactive(id, on_click)
+            .ghost()
+            .xsmall()
+            .size(px(28.))
+            .p_0()
+            .rounded(px(7.))
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .child(BrandMark::icon(icon, 15.))
+    }
+
     pub fn close_icon(
         id: impl Into<ElementId>,
         a11y_label: impl Into<SharedString>,
         size: f32,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Button {
-        a11y_btn(id)
+        Self::interactive(id, on_click)
             .xsmall()
             .ghost()
             .accessibility_label(a11y_label)
-            .on_click(on_click)
             .child(BrandMark::icon(LucideIcon::X, size))
     }
 
@@ -282,6 +310,22 @@ impl Btn {
 pub struct UiSurface;
 
 impl UiSurface {
+    /// A short, theme-aware hover label. Keep technical detail in the inspector.
+    pub fn hint(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        let text = text.into();
+        move |window, cx| {
+            Tooltip::new(text.clone())
+                .max_w(rems(15.))
+                .text_xs()
+                .line_height(relative(1.3))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .shadow_sm()
+                .build(window, cx)
+        }
+    }
+
     fn bordered(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         v_col(0.)
             .id(id)
@@ -1155,10 +1199,7 @@ impl VirtualList {
         cx: &App,
     ) -> Stateful<Div> {
         let a11y = title.clone();
-        let tip: SharedString = match lines[0].as_deref() {
-            Some(s) if !s.is_empty() => format!("{title}\n{s}").into(),
-            _ => title.clone(),
-        };
+        let tip = UiSurface::hint(title.clone());
         let title_el =
             trunc(title)
                 .font_medium()
@@ -1183,7 +1224,7 @@ impl VirtualList {
             .overflow_hidden()
             .border_b_1()
             .border_color(border)
-            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .tooltip(tip)
             .child(text_col)
             .child(right)
     }
@@ -1802,14 +1843,13 @@ impl CopySecretButton {
         tip: SharedString,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Button {
-        a11y_btn(id)
+        Btn::interactive(id, on_click)
             .ghost()
             .xsmall()
             .wrap_safe()
             .disabled(disabled)
             .accessibility_label(a11y)
             .tooltip(tip)
-            .on_click(on_click)
     }
 
     fn icon_label(icon: LucideIcon, sz: f32, text: SharedString) -> Div {
@@ -1972,7 +2012,7 @@ impl TierStrategy {
 pub enum TierCooldown {
     #[default]
     Ready,
-    Healthy,
+    Configured,
     Idle,
     Busy {
         remaining: SharedString,
@@ -2000,7 +2040,7 @@ impl TierCooldown {
         };
         let (text, tone): (SharedString, NoticeTone) = match self {
             Self::Ready => ("Ready".into(), NoticeTone::LiveGreen),
-            Self::Healthy => ("Healthy".into(), NoticeTone::LiveGreen),
+            Self::Configured => ("Configured".into(), NoticeTone::Neutral),
             Self::Idle => ("Idle".into(), NoticeTone::Neutral),
             Self::Busy { remaining, detail } => (
                 match detail {

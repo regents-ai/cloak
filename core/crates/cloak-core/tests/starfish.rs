@@ -194,11 +194,7 @@ fn decode_starfish_live_batch_computes_exact_yield_caps_and_legs() {
         pair_u64(2_500_000_000_000, 2_500_000_000_000),        // TAC pool (25000 / 25000)
         pair_u64(1_000_000_000_000, 1_000_000_000_000),        // DAI uncapped
         pair_u64(0, 0),                                        // wstETH empty
-        word_u64(99),                                          // seats epoch
-        word_u64(14),                                          // staked seats
-        word_u64(18),                                          // total draw
         word_addr("0000000000000000000000000000000000000000"), // open leader
-        word_u64(0),                                           // houseGoneFrom
     ];
 
     let snap = decode_starfish_live_batch(&results, "ethereum-rpc.publicnode.com", 1_770_000_100)
@@ -212,7 +208,7 @@ fn decode_starfish_live_batch_computes_exact_yield_caps_and_legs() {
     assert!(!snap.frozen);
     assert!(snap.backlogged);
     assert_eq!(snap.current_leader, "Open (anyone may land)");
-    assert!(!snap.house_retired);
+    assert_eq!(snap.lander, cloak_core::starfish::STARFISH_MAINNET_LANDER);
     assert_eq!(snap.pools.len(), 4);
 
     assert_eq!(snap.pools[0].symbol, "ETH");
@@ -731,7 +727,7 @@ fn starfish_journal_enforces_approval_v3_policy_epoch_drift_and_recovery() {
         "op_not_executable"
     );
 
-    // 7. Archive ingestion + live snapshot computes exact share valuations and exodus advisory.
+    // 7. Preserve public migration amounts across price changes. A stall is not a freeze.
     let genesis = "0x".to_string() + &"11".repeat(32);
     let state1 = "0x".to_string() + &"22".repeat(32);
     let rel = "0x".to_string() + &"33".repeat(32);
@@ -786,10 +782,7 @@ fn starfish_journal_enforces_approval_v3_policy_epoch_drift_and_recovery() {
         frozen: false,
         stuck: true,
         backlogged: false,
-        seats_epoch: 1,
-        staked_seats: 5,
-        total_draw_seats: 5,
-        house_retired: false,
+        lander: cloak_core::starfish::STARFISH_MAINNET_LANDER.into(),
         current_leader: "Open".into(),
         pools: vec![StarfishLivePool {
             symbol: "ETH".into(),
@@ -805,9 +798,9 @@ fn starfish_journal_enforces_approval_v3_policy_epoch_drift_and_recovery() {
         }],
     };
     let view = record_live_snapshot(dir, live_snap, t0).unwrap();
-    let vals = view.valuations_by_bookmark.values().next().unwrap();
-    assert_eq!(vals[0].estimated_asset_formatted, "1.05 ETH");
-    assert!(view.recovery_advisory.as_ref().unwrap().ready_for_exodus);
+    let total = view.destination_totals_by_bookmark.values().next().unwrap();
+    assert_eq!(total, "1 ETH");
+    assert!(!view.recovery_advisory.as_ref().unwrap().ready_for_exodus);
 
     // 8. Capacity limits refuse silent eviction of active ops and verified bookmarks.
     let cap_tmp = tempfile::tempdir().unwrap();

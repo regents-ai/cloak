@@ -413,6 +413,7 @@ pub fn resolve_thread_context_window(
                 || (!model_name.is_empty() && model_name.eq_ignore_ascii_case(m.display_name))
         })
         .or_else(|| def.models.first())
+        .filter(|m| m.context_k > 0)
         .map_or(32_000, |m| u64::from(m.context_k).saturating_mul(1_000))
 }
 
@@ -667,6 +668,7 @@ pub enum StagedFileStatus {
     Pending,
     Applied,
     ConflictStale,
+    Revoked,
     Skipped,
     Reverted,
 }
@@ -677,6 +679,7 @@ impl StagedFileStatus {
             Self::Pending => "Pending review",
             Self::Applied => "Saved & verified",
             Self::ConflictStale => "Changed externally",
+            Self::Revoked => "Preferences revoked",
             Self::Skipped => "Excluded",
             Self::Reverted => "Undone",
         }
@@ -770,6 +773,8 @@ pub(super) fn selected_pending(edits: &[StagedFileEdit]) -> impl Iterator<Item =
 }
 
 impl StagedPatch {
+    pub(super) const REVOKED: &str = "Preferences revoked. Ask for a new proposal.";
+
     pub(crate) fn new(
         patch_id: String,
         grant: &ProjectGrant,
@@ -832,6 +837,11 @@ impl StagedPatch {
         policy_epoch: u64,
         outcomes: &BTreeMap<String, String>,
     ) -> Option<AgentRunState> {
+        if self.preferences_revoked() {
+            return Some(AgentRunState::NeedsReview {
+                reason: Self::REVOKED.into(),
+            });
+        }
         let has_pending = selected_pending(&self.edits).next().is_some();
         if !has_pending
             && let Some(prior_summary) = self
@@ -887,10 +897,10 @@ impl StagedPatch {
         )
     }
 
-    pub(super) fn has_pending_edits(&self) -> bool {
+    pub fn preferences_revoked(&self) -> bool {
         self.edits
             .iter()
-            .any(|edit| edit.status == StagedFileStatus::Pending)
+            .any(|edit| edit.status == StagedFileStatus::Revoked)
     }
 
     pub(crate) fn invalidate_guest_check(&mut self, prior_digest: String) {
@@ -1110,6 +1120,42 @@ impl WorkspaceMessage {
     }
 }
 
+impl ConversationThread {
+    pub fn to_sidebar_summary(&self, draft_unavailable: bool) -> ThreadSidebarSummary {
+        let mut preview = String::new();
+        for m in self.messages.iter().rev().take(6) {
+            if preview.len() >= 320 {
+                break;
+            }
+            if !preview.is_empty() {
+                preview.push(' ');
+            }
+            preview.extend(m.content.chars().take(120));
+        }
+        ThreadSidebarSummary {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            mode: self.mode,
+            saved: self.saved,
+            pinned: self.pinned,
+            selected_model: self.selected_model.clone(),
+            run_state_label: if self.run_state == AgentRunState::Stopped
+                && self.messages.last().and_then(|m| m.completion_status)
+                    == Some(MessageCompletionStatus::Interrupted)
+            {
+                "Interrupted".to_owned()
+            } else {
+                self.run_state.label().to_owned()
+            },
+            draft_unavailable,
+            persistence_error: self.persistence_error.clone(),
+            updated_at: self.updated_at.clone(),
+            message_count: self.messages.len(),
+            search_preview: preview,
+        }
+    }
+}
+
 /// Lightweight sidebar projection avoiding `O(N)` cloning of full message histories per frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadSidebarSummary {
@@ -1120,6 +1166,7 @@ pub struct ThreadSidebarSummary {
     pub pinned: bool,
     pub selected_model: String,
     pub run_state_label: String,
+    pub draft_unavailable: bool,
     pub persistence_error: Option<String>,
     pub updated_at: String,
     pub message_count: usize,

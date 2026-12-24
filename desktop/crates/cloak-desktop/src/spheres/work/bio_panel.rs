@@ -508,19 +508,16 @@ mod enabled {
             w: &mut Window,
             cx: &mut App,
         ) {
-            if let Some(ws) = self.workspace.upgrade() {
-                ws.update(cx, |ws, cx| {
-                    if doc.is_some() {
-                        ws.stage_pending_notebook_target(doc, cx);
-                    }
-                    let back = CloakDestination::Work {
-                        sub: WorkSubRoute::Bio,
-                        item_id: None,
-                    };
-                    let to = CloakDestination::Local { sub };
-                    ws.navigate_with_return("Work → Bio & Molecule", back, to, w, cx);
-                });
+            if doc.is_some() {
+                self.shell.stage_pending_notebook_target(doc, cx);
             }
+            let back = CloakDestination::Work {
+                sub: WorkSubRoute::Bio,
+                item_id: None,
+            };
+            let to = CloakDestination::Local { sub };
+            self.shell
+                .navigate_with_return("Work → Bio & Molecule", back, to, w, cx);
         }
 
         fn select_bio_tab(&mut self, tab: BioTab, cx: &mut Cx) {

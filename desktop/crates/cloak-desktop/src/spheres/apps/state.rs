@@ -8,7 +8,6 @@ use crate::integration_shell::{
     wipe_secret_string,
 };
 use crate::state::AppSession;
-use crate::workspace::WorkspaceWindow;
 use chrono::{DateTime, Utc};
 use cloak_core::agent_home::{
     JobState, ProjectContextPack, StagedHandoffPreview, VerifiedReceiptEntry,
@@ -32,8 +31,8 @@ use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_core::state::{CloakConfig, DEFAULT_DOOR_PORT, generate_app_api_key};
 use cloak_core::storage;
 use cloak_desktop_service::domains::host_fs_ops;
+use cloak_desktop_service::domains::types::DoorGatewayConfig;
 pub use cloak_desktop_service::domains::types::{DOOR_GATEWAY_POLICY_FILE, DoorGatewayPolicy};
-use cloak_desktop_service::domains::types::{DoorGatewayConfig, DoorGatewaySnapshot};
 pub use cloak_desktop_service::reject_store_and_lock_symlink;
 use cloak_desktop_service::{
     DesktopService, ExternalMcpSnapshot, cloud_route_effective_for_tool, cloud_route_short_label,
@@ -59,7 +58,6 @@ pub use wiring::{
     scan_installed_tools_blocking,
 };
 
-const MAX_DOOR_POLICY_BYTES: u64 = 64 * 1024;
 const REMOTE_MCP_FILES: [&str; 2] = ["remote_mcp_leases.json", "hermes_remote_mcp_leases.json"];
 const AGENT_ENV_EXTS: &[&str] = &["env", "fish", "ps1", "cmd"];
 
@@ -200,18 +198,29 @@ impl Drop for LeaseSecretInner {
 }
 
 #[derive(Clone)]
+pub enum KeyTarget {
+    Local {
+        app: Uuid,
+        port: u16,
+        copy_note: &'static str,
+    },
+    Remote {
+        id: String,
+        expires_at: String,
+        tunnel: String,
+    },
+}
+
+#[derive(Clone)]
 pub struct OneTimeLeaseBanner {
-    pub lease_id: String,
+    pub target: KeyTarget,
     pub label: String,
-    pub expires_at: String,
-    pub ssh_tunnel_command: String,
     secret: Arc<Mutex<LeaseSecretInner>>,
 }
 
 impl fmt::Debug for OneTimeLeaseBanner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OneTimeLeaseBanner")
-            .field("lease_id", &self.lease_id)
             .field("label", &self.label)
             .field("secret", &"<redacted>")
             .finish()
@@ -219,13 +228,44 @@ impl fmt::Debug for OneTimeLeaseBanner {
 }
 
 impl OneTimeLeaseBanner {
+    pub fn create_local(
+        service: &DesktopService,
+        generation: u64,
+        label: String,
+        port: u16,
+    ) -> Result<Self, String> {
+        let mut secret = LeaseSecretInner {
+            token: generate_app_api_key(),
+            json_snippet: String::new(),
+        };
+        let app = service.add_local_connected_app(generation, &label, &secret.token)?;
+        secret.json_snippet = format!(
+            concat!(
+                r#"{{"mcpServers":{{"cloak":{{"type":"http","url":"http://127.0.0.1:{}/v1/context/mcp","#,
+                r#""headers":{{"Authorization":"Bearer {}"}}}}}}}}"#
+            ),
+            port, secret.token
+        );
+        Ok(Self {
+            target: KeyTarget::Local {
+                app,
+                port,
+                copy_note: "Copy the key or MCP settings before choosing Done.",
+            },
+            label,
+            secret: Arc::new(Mutex::new(secret)),
+        })
+    }
+
     pub fn from_outcome(mut out: RemoteMcpCreateOutcome) -> Self {
         wipe_secret_string(&mut out.remote_hermes_yaml_snippet);
         Self {
-            lease_id: out.lease.id,
             label: out.lease.label,
-            expires_at: out.lease.expires_at,
-            ssh_tunnel_command: out.ssh_tunnel_command,
+            target: KeyTarget::Remote {
+                id: out.lease.id,
+                expires_at: out.lease.expires_at,
+                tunnel: out.ssh_tunnel_command,
+            },
             secret: Arc::new(Mutex::new(LeaseSecretInner {
                 token: std::mem::take(&mut out.one_time_token),
                 json_snippet: std::mem::take(&mut out.remote_mcp_json_snippet),
@@ -237,12 +277,12 @@ impl OneTimeLeaseBanner {
         let val = if json { &g.json_snippet } else { &g.token };
         (!val.is_empty()).then(|| val.clone())
     }
-    pub fn copy_secret(
+    pub fn copy_secret<V: 'static>(
         &self,
         json: bool,
         clip: &LeaseClipboard,
         service: &DesktopService,
-        cx: &mut Context<WorkspaceWindow>,
+        cx: &mut Context<V>,
     ) -> bool {
         let Ok(g) = self.secret.lock() else {
             return false;
@@ -280,7 +320,7 @@ impl LeaseClipboard {
     pub fn is_armed(&self) -> bool {
         self.0.borrow().is_some()
     }
-    pub fn arm(&self, secret: &str, service: &DesktopService, cx: &mut Context<WorkspaceWindow>) {
+    pub fn arm<V: 'static>(&self, secret: &str, service: &DesktopService, cx: &mut Context<V>) {
         *self.0.borrow_mut() = Some(copy_secret_auto_scrub(secret, service, cx));
     }
     pub fn scrub(&self, service: &DesktopService, cx: &mut App) {
@@ -305,7 +345,6 @@ pub struct CodingToolUiRow {
     pub per_app_paused: bool,
     pub configured_route: Option<DoorRoute>,
     pub daily_limit_micro_usd: Option<u64>,
-    pub request_count: u64,
     pub registration: Option<(Uuid, Uuid)>,
     pub unsaved: bool,
     pub removed: bool,
@@ -318,7 +357,7 @@ pub struct CodingToolUiRow {
 }
 
 impl CodingToolUiRow {
-    pub fn subtitle(&self, worst_first: bool) -> String {
+    pub fn detail_parts(&self, worst_first: bool, expanded: bool) -> Vec<String> {
         const WORST_PATH: &str = concat!(
             "/Users/alex.mercer/Engineering/monorepo-workspace-with-very-long-unbreakable-path/",
             ".local/share/claude-code-canary/bin/claude",
@@ -330,7 +369,10 @@ impl CodingToolUiRow {
         } else {
             self.path.clone()
         };
-        let mut parts = vec![head];
+        let mut parts = Vec::new();
+        if expanded || !self.detected || worst_first {
+            parts.push(head);
+        }
         for (on, tag) in [
             (self.wsl, "WSL2 (wire inside Linux)"),
             (
@@ -346,15 +388,10 @@ impl CodingToolUiRow {
                 parts.push(tag.into());
             }
         }
-        if !self.primary_config_path.is_empty() {
+        if expanded && !self.primary_config_path.is_empty() {
             parts.push(Format::middle_truncate(&self.primary_config_path, 30));
         }
-        parts.push(Format::plural(
-            self.request_count as usize,
-            "request",
-            "requests",
-        ));
-        parts.join(" · ")
+        parts
     }
 }
 
@@ -446,7 +483,7 @@ pub fn unscanned_tools() -> Vec<CodingToolUiRow> {
 
 pub type DiskRefreshBatch = (
     Option<ToolScanSnapshot>,
-    Option<Result<Option<DoorGatewayPolicy>, String>>,
+    Option<(DoorGatewayPolicy, Option<String>)>,
     Option<Result<NeuralPiiDiskSnapshot, String>>,
     Option<(Vec<RemoteMcpLeaseSummary>, Option<String>)>,
     Option<(Vec<PermissionGrant>, Option<String>)>,
@@ -505,7 +542,9 @@ pub struct AppsUiState {
     pub dismissed_preview_ids: BTreeSet<String>,
     pub selected_item_id: Option<String>,
     pub quick_connect_show_all_providers: bool,
+    pub quick_connect_methods: Option<crate::spheres::cloud::CloudProviderKey>,
     pub quick_connect_custom_cap_open: bool,
+    pub add_local_app_open: bool,
     pub notice: Option<(NoticeTone, String)>,
 }
 
@@ -580,6 +619,7 @@ impl AppsUiState {
         self.mcp_import_open = false;
         self.mcp_import_textarea = None;
         self.quick_connect_custom_cap_open = false;
+        self.add_local_app_open = false;
         let _ = self.cancel_neural_pii_download();
         self.slots.iter_mut().for_each(|s| {
             s.reset();
@@ -757,17 +797,16 @@ impl AppsUiState {
             }
             None => None,
         };
-        match policy.filter(|_| self.slot(Slot::Firewall).is_ready(seqs[2])) {
-            Some(Ok(p)) => {
-                self.firewall_policy_error = n_err;
-                self.apply_firewall_policy(Some(p.unwrap_or_default()), None);
-            }
-            Some(Err(e)) => {
-                self.firewall_policy_error =
-                    Some(n_err.map_or(e.clone(), |ne| format!("{e} | {ne}")))
-            }
-            None if n_err.is_some() => self.firewall_policy_error = n_err,
-            None => {}
+        if let Some((active, error)) =
+            policy.filter(|_| self.slot(Slot::Firewall).is_ready(seqs[2]))
+        {
+            self.apply_firewall_policy(Some(active), None);
+            self.firewall_policy_error = match (error, n_err) {
+                (Some(p), Some(n)) => Some(format!("{p} | {n}")),
+                (p, n) => p.or(n),
+            };
+        } else if n_err.is_some() {
+            self.firewall_policy_error = n_err;
         }
         if let Some((rows, err)) = leases
             && self.slot(Slot::Lease).is_ready(seqs[1])
@@ -828,7 +867,7 @@ impl AppsUiState {
                 let scrub = self
                     .one_time_lease
                     .as_ref()
-                    .is_some_and(|b| b.lease_id == id)
+                    .is_some_and(|b| matches!(&b.target, KeyTarget::Remote { id: selected, .. } if selected == &id))
                     .then(|| {
                         if let Some(b) = self.one_time_lease.take() {
                             b.wipe();
@@ -987,36 +1026,19 @@ impl AppsUiState {
     }
 }
 
-pub fn door_status_label(
-    stamp: AppsPostureStamp,
-    paused: bool,
-    door: &DoorGatewaySnapshot,
-) -> &'static str {
-    if stamp.locked || door.suspended {
-        "Locked"
-    } else if stamp.offline {
-        "Offline"
-    } else if paused {
-        "Paused"
-    } else if door.running {
-        "Listening"
-    } else {
-        "Stopped"
-    }
-}
-
 cloak_ui_kit::impl_window_store_global!(tuple pub AppsSphereGlobal, AppsUiState);
 
 impl AppsSphereGlobal {
-    pub fn bind_window_lifecycle(
+    pub fn bind_window_lifecycle<V: 'static>(
         window_id: &str,
         session_entity: &Entity<AppSession>,
         service: &DesktopService,
         window: &mut Window,
-        cx: &mut Context<WorkspaceWindow>,
+        cx: &mut Context<V>,
+        on_refresh_disk: impl Fn(&mut V, &mut Context<V>) + 'static,
     ) {
         let live_id = window.window_handle().window_id();
-        let svc = service.clone();
+        let (svc_evict, svc_obs) = (service.clone(), service.clone());
         WindowStore::ensure_eviction_with::<AppsUiState, Self>(
             window_id,
             window,
@@ -1025,7 +1047,7 @@ impl AppsSphereGlobal {
                 if let Some(banner) = state.one_time_lease.take() {
                     banner.wipe();
                 }
-                state.lease_clipboard.scrub(&svc, cx);
+                state.lease_clipboard.scrub(&svc_evict, cx);
             },
         );
         if cx
@@ -1047,12 +1069,12 @@ impl AppsSphereGlobal {
                 return;
             }
             if let Some(c) = st.reconcile_posture(stamp) {
-                c.scrub(&this.service, cx);
+                c.scrub(&svc_obs, cx);
             }
             if !stamp.locked
                 && prev.is_some_and(|p| p.locked || p.policy_epoch != stamp.policy_epoch)
             {
-                this.refresh_apps_disk_state(false, cx);
+                on_refresh_disk(this, cx);
             }
             cx.notify();
         });
@@ -1068,14 +1090,6 @@ impl AppsSphereGlobal {
 
 pub fn neural_pii_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("models").join("newmean-pii")
-}
-
-pub fn load_firewall_policy_readonly(data_dir: &Path) -> Result<Option<DoorGatewayPolicy>, String> {
-    read_bounded_json(
-        &data_dir.join(DOOR_GATEWAY_POLICY_FILE),
-        MAX_DOOR_POLICY_BYTES,
-    )
-    .map_err(|e| format!("Could not read {DOOR_GATEWAY_POLICY_FILE} safely (no changes made): {e}"))
 }
 
 pub fn reject_neural_pii_symlinks(dir: &Path, mgr: &NeuralPiiManager) -> Result<(), String> {

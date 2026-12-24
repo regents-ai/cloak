@@ -8,14 +8,14 @@ use super::super::schema::WorkTabId;
 use super::super::state::WorkWorkbenchView;
 pub(crate) use crate::integration_shell::spawn_cancellable_blocking as spawn_blocking_guarded;
 #[cfg(feature = "pack-work-markets")]
+use crate::shared_shell::ShellHandle;
+#[cfg(feature = "pack-work-markets")]
 use crate::state::CloakSphere;
 pub(crate) use crate::state::SessionPosture as WorkPosture;
 use crate::state::{AbortSlot, AppSession};
-#[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
+#[cfg(any(feature = "pack-work-markets", feature = "pack-science-notebooks"))]
 use crate::state::{GuardToken, spawn_guarded};
-#[cfg(feature = "pack-work-markets")]
-use crate::workspace::WorkspaceWindow;
-#[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
+#[cfg(any(feature = "pack-work-markets", feature = "pack-science-notebooks"))]
 use cloak_desktop_service::DesktopService;
 #[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::InputCap;
@@ -32,7 +32,7 @@ pub(crate) fn session_cloud_allowed(s: &AppSession) -> bool {
     WorkPosture::from_session(s).cloud_allowed()
 }
 
-#[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
+#[cfg(feature = "pack-p2p-serving")]
 pub(crate) fn session_links_allowed(s: &AppSession) -> bool {
     WorkPosture::from_session(s).links_allowed()
 }
@@ -180,15 +180,12 @@ impl<V: 'static> WindowPanelRegistry<V> {
 
 #[cfg(feature = "pack-work-markets")]
 pub(crate) fn work_subview_visible(
-    workspace: &WeakEntity<WorkspaceWindow>,
+    shell: &ShellHandle,
     work_view: &WeakEntity<WorkWorkbenchView>,
     tab: WorkTabId,
     cx: &App,
 ) -> bool {
-    let sphere_vis = workspace.upgrade().is_none_or(|ws| {
-        let w = ws.read(cx);
-        w.active_sphere == CloakSphere::Work && !w.help_open
-    });
+    let sphere_vis = shell.sphere_visible(CloakSphere::Work, cx).unwrap_or(true);
     let tab_vis = work_view.upgrade().is_none_or(|wb| {
         let w = wb.read(cx);
         w.active_tab == tab && w.is_visible
@@ -241,7 +238,7 @@ pub(crate) fn action_banner(
         .id(id)
 }
 
-#[cfg(any(feature = "pack-work-markets", feature = "pack-science-notebooks"))]
+#[cfg(feature = "pack-science-notebooks")]
 pub(crate) fn choice_set<V: 'static, T: Copy + PartialEq + 'static>(
     id: &'static str,
     items: &[(T, &'static str)],

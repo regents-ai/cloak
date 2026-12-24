@@ -1,4 +1,4 @@
-//! Durable owner-only (`0600`) STARFISH V2 note recovery vault, live yield/exodus advisory,
+//! Durable owner-only (`0600`) STARFISH V2 bookmarks, network status,
 //! and pre-broadcast `ApprovalBindingV3` operation journal with live `PolicyEpochStore`
 //! posture revalidation and interruption recovery.
 
@@ -21,8 +21,8 @@ use crate::integration_kit::{
 use crate::jcs::sha256_prefixed_jcs;
 use crate::security_profile::SecurityProfile;
 use crate::spend_guard::OperationLifecycleStage;
-use crate::starfish::{StarfishArchiveReport, has_forbidden_control_or_bidi, verify_archive};
-use crate::starfish_live::{StarfishLiveSnapshot, eip55_checksum, parse_address_strict};
+use crate::starfish::{STARFISH_MAINNET_LANDER, StarfishArchiveReport, has_forbidden_control_or_bidi, verify_archive};
+use crate::starfish_live::{StarfishLiveSnapshot, eip55_checksum, format_value_units, parse_address_strict};
 
 pub const STARFISH_JOURNAL_SCHEMA_VERSION: u32 = 1;
 pub const STARFISH_MAX_NOTES: usize = 200;
@@ -139,6 +139,8 @@ impl StarfishOpPhase {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StarfishRecoveredNote {
+    #[serde(default)]
+    pub lander: String,
     pub bookmark: String,
     pub item: String,
     pub block: usize,
@@ -148,16 +150,6 @@ pub struct StarfishRecoveredNote {
     pub chain_id: u64,
     pub totals: BTreeMap<String, String>,
     pub discovered_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StarfishNoteValuation {
-    pub asset: String,
-    pub shares_units: String,
-    pub live_share_price_formatted: String,
-    pub live_yield_formatted: String,
-    pub estimated_asset_formatted: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,13 +226,26 @@ impl Default for StarfishJournal {
 #[serde(rename_all = "camelCase")]
 pub struct StarfishJournalView {
     pub journal: StarfishJournal,
-    pub valuations_by_bookmark: BTreeMap<String, Vec<StarfishNoteValuation>>,
+    pub destination_totals_by_bookmark: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_advisory: Option<StarfishRecoveryAdvisory>,
     pub needs_reconcile_count: usize,
     pub active_op_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_policy_epoch: Option<u64>,
+}
+
+impl StarfishJournalView {
+    /// Project readers can check for outstanding work without seeing private entries.
+    pub fn agent_status(&self) -> Value {
+        json!({
+            "activeOpCount": self.active_op_count,
+            "needsReconcileCount": self.needs_reconcile_count,
+            "bookmarkCount": self.journal.notes.len(),
+            "lastCheckedAtUnix": self.journal.last_live_snapshot.as_ref().map(|s| s.fetched_at_unix),
+            "recoveryStatus": self.recovery_advisory.as_ref().map(|a| &a.severity),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -288,78 +293,113 @@ pub fn load_starfish_journal_read_only(data_dir: &Path) -> Result<StarfishJourna
     journal_store(data_dir).load_read_only().map_err(io_err)
 }
 
-fn format_units_8(units: u128) -> String {
-    let (whole, frac) = (units / 100_000_000, units % 100_000_000);
-    if frac == 0 { whole.to_string() } else { format!("{whole}.{}", format!("{frac:08}").trim_end_matches('0')) }
+// TacitBlocksV2._migrate pays asset units for a whole (block, destination) pair.
+// Several moves can share the same total. It is neither a note balance nor shares.
+fn destination_totals(note: &StarfishRecoveredNote) -> String {
+    note.totals
+        .iter()
+        .filter_map(|(symbol, raw)| {
+            let units = raw.parse::<u128>().ok()?;
+            Some(format!("{} {symbol}", format_value_units(units)))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
-fn compute_valuations(
-    notes: &[StarfishRecoveredNote],
-    live: Option<&StarfishLiveSnapshot>,
-) -> BTreeMap<String, Vec<StarfishNoteValuation>> {
-    let mut out = BTreeMap::new();
-    let Some(snap) = live else { return out };
-    for note in notes {
-        let rows: Vec<_> = note.totals.iter().filter_map(|(asset, raw_units)| {
-            let shares = raw_units.trim().parse::<u128>().ok()?;
-            let pool = snap.pools.iter().find(|p| p.symbol.eq_ignore_ascii_case(asset))?;
-            let est = shares.saturating_mul(u128::from(pool.share_price_e6)) / 1_000_000;
-            Some(StarfishNoteValuation {
-                asset: pool.symbol.clone(), shares_units: raw_units.clone(),
-                live_share_price_formatted: pool.share_price_formatted.clone(),
-                live_yield_formatted: pool.yield_formatted.clone(),
-                estimated_asset_formatted: format!("{} {}", format_units_8(est), pool.symbol),
-            })
-        }).collect();
-        if !rows.is_empty() { out.insert(note.bookmark.clone(), rows); }
-    }
-    out
-}
-
-pub fn build_recovery_advisory(live: Option<&StarfishLiveSnapshot>, note_count: usize) -> Option<StarfishRecoveryAdvisory> {
-    let snap = live?;
-    let (severity, headline, next_step, migration_avail) = if snap.stuck {
-        ("critical", "STARFISH escape hatch is open (blocks stalled)",
-         "Export your verified bookmarks now and prepare an on-chain exodus exit.".into(), false)
+pub fn build_recovery_advisory(snap: &StarfishLiveSnapshot) -> StarfishRecoveryAdvisory {
+    let (severity, headline, next_step) = if snap.frozen {
+        (
+            "critical",
+            "Pool frozen",
+            "Blocks and deposits have stopped. Review recovery on Tacit.",
+        )
+    } else if snap.stuck {
+        (
+            "critical",
+            "Queue stalled",
+            "Check recovery status on Tacit. A stall alone does not confirm an exit.",
+        )
     } else if snap.retired {
-        let step = snap.successor.as_deref().map_or_else(
-            || "Review the retired pool status and prepare an exit from your bookmarks.".into(),
-            |succ| format!("Stage a successor pool migration to {succ} when ready."),
-        );
-        ("warn", "STARFISH pool retired — permissionless migration available", step, snap.successor.is_some())
-    } else if snap.frozen {
-        ("warn", "STARFISH pool is paused on-chain",
-         "Wait for unfreeze or prepare a verified bookmark exit if required.".into(), false)
+        (
+            "warn",
+            "Pool retired",
+            "Check the successor on Tacit before considering a move.",
+        )
+    } else if !snap.ziren_active || !snap.sp1_active {
+        (
+            "warn",
+            "Verifier offline",
+            "Check the active verifiers on Tacit.",
+        )
     } else if snap.dropping_verifier.is_some() {
-        ("warn", "7-day verifier drop countdown is active",
-         "Review active proof legs (Ziren WHIR + SP1) before staging new deposits.".into(), false)
+        (
+            "warn",
+            "Verifier change pending",
+            "Check the scheduled change on Tacit.",
+        )
+    } else if snap.backlogged {
+        (
+            "warn",
+            "Queue delayed",
+            "Check again before retrying a pending request.",
+        )
     } else {
-        let step = if note_count > 0 {
-            "Bookmarks are synced with live Tor share prices; re-fetch live state anytime."
-        } else {
-            "Import a public STARFISH archive to track your bookmarks and live pool yield."
-        };
-        ("ok", "STARFISH V2 dual-verifier pool operating normally", step.into(), false)
+        (
+            "ok",
+            "Both verifiers active",
+            "Ziren and SP1 were enabled at the last check.",
+        )
     };
-    Some(StarfishRecoveryAdvisory {
-        severity: severity.into(), headline: headline.into(), next_step,
-        ready_for_exodus: snap.stuck, successor_migration_available: migration_avail,
-        successor_address: snap.successor.clone(), pool_frozen: snap.frozen, dropping_verifier: snap.dropping_verifier,
-    })
-}
-
-fn assemble_view(journal: StarfishJournal, live_policy_epoch: Option<u64>) -> StarfishJournalView {
-    let valuations_by_bookmark = compute_valuations(&journal.notes, journal.last_live_snapshot.as_ref());
-    let recovery_advisory = build_recovery_advisory(journal.last_live_snapshot.as_ref(), journal.notes.len());
-    let needs_reconcile_count = journal.operations.iter().filter(|op| op.needs_reconcile_on_reopen).count();
-    let active_op_count = journal.operations.iter().filter(|op| op.phase.is_in_flight()).count();
-    StarfishJournalView {
-        journal, valuations_by_bookmark, recovery_advisory,
-        needs_reconcile_count, active_op_count, live_policy_epoch,
+    StarfishRecoveryAdvisory {
+        severity: severity.into(),
+        headline: headline.into(),
+        next_step: next_step.into(),
+        ready_for_exodus: snap.frozen,
+        successor_migration_available: snap.retired && !snap.frozen && !snap.stuck && snap.successor.is_some(),
+        successor_address: snap.successor.clone(),
+        pool_frozen: snap.frozen,
+        dropping_verifier: snap.dropping_verifier,
     }
 }
 
-/// Strictly side-effect free view combining stored notes, live valuations, and live PolicyEpoch.
+fn assemble_view(
+    mut journal: StarfishJournal,
+    live_policy_epoch: Option<u64>,
+) -> StarfishJournalView {
+    // A pre-Beta snapshot belongs to a different lander. Keep it on disk until refresh.
+    journal.last_live_snapshot = journal
+        .last_live_snapshot
+        .filter(|s| s.lander == STARFISH_MAINNET_LANDER);
+    let destination_totals_by_bookmark = journal
+        .notes
+        .iter()
+        .map(|note| (note.bookmark.clone(), destination_totals(note)))
+        .collect();
+    let recovery_advisory = journal
+        .last_live_snapshot
+        .as_ref()
+        .map(build_recovery_advisory);
+    let needs_reconcile_count = journal
+        .operations
+        .iter()
+        .filter(|op| op.needs_reconcile_on_reopen)
+        .count();
+    let active_op_count = journal
+        .operations
+        .iter()
+        .filter(|op| op.phase.is_in_flight())
+        .count();
+    StarfishJournalView {
+        journal,
+        destination_totals_by_bookmark,
+        recovery_advisory,
+        needs_reconcile_count,
+        active_op_count,
+        live_policy_epoch,
+    }
+}
+
+/// Strictly side-effect free view combining stored bookmarks, network status, and live PolicyEpoch.
 pub fn build_journal_view(data_dir: &Path, now: DateTime<Utc>) -> Result<StarfishJournalView, StarfishJournalError> {
     Ok(assemble_view(load_starfish_journal_read_only(data_dir)?, live_epoch(data_dir, now)))
 }
@@ -440,7 +480,6 @@ pub fn reconcile_interrupted_operations(
         let mut dirty = false;
         for op in &mut j.operations {
             let mut op_dirty = false;
-            let mut became_stale = false;
             if matches!(op.phase, StarfishOpPhase::Staged | StarfishOpPhase::AwaitingExecution) {
                 let expired = DateTime::parse_from_rfc3339(&op.approval_binding.expires_at_rfc3339)
                     .map(|exp| exp.with_timezone(&Utc) <= now).unwrap_or(true);
@@ -457,14 +496,11 @@ pub fn reconcile_interrupted_operations(
                     }.into());
                     op.updated_at = now_str.clone();
                     op_dirty = true;
-                    became_stale = true;
                 }
             }
-            if !became_stale
-                && matches!(op.phase, StarfishOpPhase::AwaitingExecution | StarfishOpPhase::Submitted)
-                && !op.needs_reconcile_on_reopen
-            {
-                op.needs_reconcile_on_reopen = true;
+            let interrupted = matches!(op.phase, StarfishOpPhase::AwaitingExecution | StarfishOpPhase::Submitted);
+            if op.needs_reconcile_on_reopen != interrupted {
+                op.needs_reconcile_on_reopen = interrupted;
                 op.updated_at = now_str.clone();
                 op_dirty = true;
             }
@@ -504,6 +540,7 @@ pub fn ingest_verified_archive(
         for mv in &new_moves {
             j.notes.insert(0, StarfishRecoveredNote {
                 bookmark: mv.bookmark.clone(), item: mv.item.clone(), block: mv.block, position: mv.position,
+                lander: report.lander.clone(),
                 destination: mv.destination.clone(), example: report.example, chain_id: report.chain_id,
                 totals: mv.totals.clone(), discovered_at: now_str.clone(),
             });
@@ -734,7 +771,7 @@ pub fn resolve_operation(
             ))?;
             Some(validate_tx_hash(raw)?)
         }
-        _ => tx_hash.map(validate_tx_hash).transpose()?,
+        _ => tx_hash.filter(|s| !s.trim().is_empty()).map(validate_tx_hash).transpose()?,
     };
     let clean_note = note.map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
     ensure(!clean_note.as_deref().is_some_and(has_forbidden_control_or_bidi),

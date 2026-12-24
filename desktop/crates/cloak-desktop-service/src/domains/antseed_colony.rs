@@ -248,7 +248,8 @@ mod enabled {
                 let mut g = self.lock();
                 g.proto.connection_gen = g.proto.connection_gen.saturating_add(1);
                 g.proto.user_paused = false;
-                g.proto.snap.last_message = Some(reason.to_owned());
+                g.proto.snap.last_message =
+                    (g.worker_done.is_some() || g.proto.is_busy()).then(|| reason.to_owned());
                 let Some(done) = g.worker_done.clone() else {
                     g.proto.snap.phase = "idle".into();
                     return true;

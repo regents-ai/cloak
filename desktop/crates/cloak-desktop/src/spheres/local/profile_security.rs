@@ -1362,7 +1362,16 @@ impl WorkspaceWindow {
                 levels.insert(id.to_owned(), lvl);
             }
         }
-        let tor_ready = policy.tor_available && !policy.offline;
+        let tor_ready = policy.downloads_allowed() && policy.tor_available;
+        let connection = if policy.offline {
+            "Offline session"
+        } else if policy.profile == SecurityProfile::LocalOnly {
+            "Local only"
+        } else if tor_ready {
+            "Tor available for private packs"
+        } else {
+            "Tor unavailable"
+        };
         let packs = apply_packs_break_ui(
             build_categorized_offline_packs(
                 &levels,
@@ -1375,7 +1384,7 @@ impl WorkspaceWindow {
         let hdr = PageHeader::new("Offline Data")
             .subtitle("Datasets download directly from their publishers. Runtime packs are verified before use.")
             .posture(
-                Fmt::pick(tor_ready, "Tor available for Private Money", "Tor offline"),
+                connection,
                 if tor_ready { Badge::AnonymousTor } else { Badge::Neutral },
             )
             .right(Btn::v_ghost("local-pack-rescan-disk", "Rescan Disk", Self::rescan_runtime_packs_on_disk, cx))
@@ -1488,7 +1497,7 @@ impl WorkspaceWindow {
                 s.legacy_import_running = true;
                 s.legacy_import_error = None;
                 s.legacy_import_report = None;
-                s.status_notice = Some("Reading chat history…".into());
+                s.status_notice = None;
             },
             move || {
                 let dir = dir.or_else(|| dev.then(|| svc.data_dir()));
@@ -1637,28 +1646,32 @@ impl WorkspaceWindow {
 
     pub(crate) fn render_local_access_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let sess = self.session.read(cx).clone();
-        let port = self.host_readonly.read(cx).host.door_port;
+        let door = self.service.door_gateway_snapshot();
+        let port = door.bound_port.unwrap_or(door.configured_port);
+        let status = sess.door_status_label(door.paused, &door);
         page_form(
             "local-access-page",
             "Local Access",
-            "Control loopback API binding, Strict Offline enforcement, and local folder permissions.",
+            "Manage connections to this device.",
             None,
             None,
             cx,
         )
         .bare_section("local-access-group", cx)
         .sub(
-            "CloakDoor Loopback Listener",
-            format!(
-                "Always bound to 127.0.0.1:{port} (never 0.0.0.0) · Apps paused: {}. \
-                 Use Settings -> Remote Hosts for encrypted tunnels.",
-                Fmt::pick(sess.apps_paused, "Yes", "No")
-            ),
+            "Connected Apps",
+            format!("{status} · 127.0.0.1:{port}"),
             Btn::pair(
-                priv_pill("127.0.0.1 loopback-only", true, cx),
+                Btn::v_win_act(
+                    "local-access-open-apps",
+                    "Manage Apps",
+                    Btn::Ghost,
+                    |this, w, cx| this.select_sphere(crate::state::CloakSphere::Apps, w, cx),
+                    cx,
+                ),
                 Btn::v_win_act(
                     "local-access-open-remote-hosts",
-                    "Open Settings",
+                    "Remote Hosts",
                     Btn::Ghost,
                     |this, w, cx| {
                         let _ = this.open_settings_at(SettingsAnchor::RemoteHosts, w, cx);
@@ -1698,6 +1711,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn render_local_overview_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use cloak_preferences::PreferenceStatus::{Approved, Pending};
         const JUMPS: &[(&str, LocalPage)] = &[
             ("Open Models", LocalPage::Models),
             ("Open Benchmarks", LocalPage::Benchmarks),
@@ -1710,7 +1724,7 @@ impl WorkspaceWindow {
         self.sync_private_inbox_from_disk(false, cx);
         self.sync_snapshots_from_disk(false, cx);
         let host = self.host_readonly.read(cx).host.clone();
-        let prefs = self.prefs.read(cx).doc.clone();
+        let prefs = self.service.preferences_snapshot();
         let grants = self
             .service
             .workspace_agent_snapshot()
@@ -1729,6 +1743,7 @@ impl WorkspaceWindow {
             policy,
             cx,
         );
+        let mode = self.break_ui_mode(cx);
         let (cat_len, [inst_m, inst_p, inbox_n, snap_n, pref_n, guide_n]) = {
             let ui = ui_ent.read(cx);
             let catalog = build_local_model_catalog(
@@ -1736,7 +1751,7 @@ impl WorkspaceWindow {
                 &ui.observed_model_statuses,
                 &detect_host_hardware(),
             );
-            let counts = match self.break_ui_mode(cx) {
+            let counts = match mode {
                 BreakUiMode::Empty => [0; 6],
                 BreakUiMode::One => [1; 6],
                 BreakUiMode::Huge => [42, 12, 1_284, 1_024, 1_024, 64],
@@ -1753,27 +1768,33 @@ impl WorkspaceWindow {
                         .filter(|i| i.status == "Inbox")
                         .count(),
                     ui.snapshots.len(),
-                    prefs.items.len(),
-                    prefs
-                        .guides
-                        .iter()
-                        .filter(|g| g.status != cloak_preferences::PreferenceStatus::Dismissed)
-                        .count(),
+                    prefs.items.iter().filter(|i| i.status == Approved).count(),
+                    prefs.guides.iter().filter(|g| g.status == Approved).count(),
                 ],
             };
             (catalog.len(), counts)
         };
+        let mut ai_sub = plural(guide_n, "optional guide", "optional guides");
+        if mode == BreakUiMode::Normal {
+            let pending_n = prefs.items.iter().filter(|i| i.status == Pending).count()
+                + prefs.guides.iter().filter(|g| g.status == Pending).count();
+            if pending_n > 0 {
+                ai_sub = format!("{ai_sub} · {pending_n} pending");
+            }
+            if (pref_n > 0 || guide_n > 0)
+                && !prefs.chat_personalization_enabled
+                && !prefs.agent_personalization_enabled
+            {
+                ai_sub.push_str(" · Off");
+            }
+        }
         let metrics = [
             (
                 "Local Models",
                 inst_m.to_string(),
                 format!("{cat_len} cataloged"),
             ),
-            (
-                "AI Profile",
-                pref_n.to_string(),
-                plural(guide_n, "optional guide", "optional guides"),
-            ),
+            ("AI Profile", pref_n.to_string(), ai_sub),
             (
                 "Project Grants",
                 grants.to_string(),

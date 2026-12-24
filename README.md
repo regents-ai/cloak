@@ -11,7 +11,9 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 
 [Download Cloak](https://regents.sh/cloak/download) · [Getting started](https://regents.sh/docs/cloak) · [Connect Claude Code](https://regents.sh/docs/cloak/claude-code) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
-> **GPUI development branch.** See the [desktop guide](desktop/README.md) for the Rust app, its data directory and the isolated demo. The installers below are public releases and can differ from this branch.
+> **Mac Beta · 0.12.0-beta.1** In Cloak, open Updates, select Beta and check for updates.
+> Use **Local → Archive** to import chats. Keep your 0.11.x data until you have checked the import.
+> [Desktop guide](desktop/README.md) · [Mac beta notes](desktop/release-notes.md)
 
 ## Try it with one document
 

@@ -1,6 +1,7 @@
 //! Collapsible `Chat -> Details` drawer (`PRD §4.1, §7, §9, §10, §11`). Never shows hidden reasoning.
 
-use super::state::{ChatViewCtx, DetailsTab, inset_box};
+use super::ChatViewCtx;
+use super::state::{DetailsTab, inset_box};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::workspace_agent::compute_context_usage_estimate;
 use cloak_desktop_service::{ConversationThread, ProjectGrant, TurnReceipt, UsageKind};
@@ -77,7 +78,12 @@ fn route_guarantees(eff: &str, vc: &ChatViewCtx<'_>) -> ((String, bool), String,
                 "antseed" => false,
                 _ => rs.token_tor,
             });
-    let net = if local {
+    let net = if eff == "external_local" {
+        (
+            "Network: Loopback server · May forward requests".into(),
+            true,
+        )
+    } else if local {
         ("Network: On this device (no network)".into(), false)
     } else if tor {
         (
@@ -108,7 +114,9 @@ fn route_guarantees(eff: &str, vc: &ChatViewCtx<'_>) -> ((String, bool), String,
         "opengradient_verified" => "Payment: OpenGradient Base $OPG wallet".into(),
         o => format!("Account: {o} API key"),
     };
-    let rw = if local {
+    let rw = if eff == "external_local" {
+        "Prompt rewrite: Off".into()
+    } else if local {
         "Prompt rewrite: Not needed on device".into()
     } else if eff == "boundless_x402" {
         "Prompt rewrite: Not applied on direct Boundless Base".into()
@@ -131,13 +139,11 @@ fn summary_tab(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
-    let (st, m, r) = match &t.locked_route {
-        Some(l) => ("Locked to", &l.model_name, &l.privacy_label),
-        None => ("Unlocked ·", &t.selected_model, &t.selected_route_id),
-    };
+    let st = Format::pick(t.locked_route.is_some(), "Locked to", "Selected");
+    let route = super::route_by_id(vc.route).privacy_label;
     let lock = format!(
-        "{st} {} ({r})",
-        Format::pick(m.trim().is_empty(), "No local model selected", m)
+        "{st} {} ({route})",
+        Format::pick(vc.model.is_empty(), "No model selected", &vc.model)
     );
     let meta = format!(
         "Mode: {} · Effort: {} · Policy epoch: {} · Run gen: {}\nHidden model reasoning is never stored or displayed.",
@@ -148,11 +154,12 @@ fn summary_tab(
     );
     let est =
         compute_context_usage_estimate(t, &vc.ws.local_models, &vc.chat_input.read(cx).value(), 0);
-    let eff = t
-        .locked_route
-        .as_ref()
-        .map_or(t.selected_route_id.as_str(), |l| l.route_id.as_str());
-    let ((net, warn), acct, rw) = route_guarantees(eff, vc);
+    let ((net, warn), acct, rw) = route_guarantees(vc.route, vc);
+    let status = match vc.route {
+        "external_local" => "Server",
+        _ if warn => "Direct/Warn",
+        _ => "Protected",
+    };
     let bind = t
         .staged_patch
         .as_ref()
@@ -177,7 +184,7 @@ fn summary_tab(
             Row::new(net)
                 .subtitle(format!("{acct}\n{rw}"))
                 .status(
-                    Format::pick(warn, "Direct/Warn", "Protected"),
+                    status,
                     if warn {
                         NoticeTone::SecurityOrange
                     } else {

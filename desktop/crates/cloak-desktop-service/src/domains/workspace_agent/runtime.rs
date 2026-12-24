@@ -17,9 +17,10 @@ use crate::domains::door_gateway::{
     load_readonly_cloak_config as load_readonly_config, resolve_tor_socket_addr,
 };
 use crate::domains::external_mcp::{ExternalMcpAgentTool, LocalAskMcp};
+use crate::domains::local_runtime::engines::{MAX_CUSTOM_ENDPOINTS, read_engines_config};
 use cloak_agent_client::{
     AgentService, AgentServiceConfig, AgentSessionSnapshot, DoorHttpTransport, HostModelTransport,
-    SessionPhase, SourceExcerpt, StagedProposal, locate_agent_worker_binary,
+    SessionPhase, StagedProposal, locate_agent_worker_binary,
 };
 use cloak_core::agent_home::{JobState, PolicySnapshot};
 use cloak_core::approval_contract::{
@@ -49,8 +50,7 @@ use cloak_core::provider_registry::{
 use cloak_core::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
 use cloak_core::state::CloakConfig;
 use cloak_core::storage::{
-    SecretStore, read_bounded_regular_file_if_present, reject_symlink_path, with_file_lock,
-    write_owner_only_atomically,
+    SecretStore, read_bounded_regular_file_if_present, with_file_lock, write_owner_only_atomically,
 };
 use cloak_core::task_grant::GrantCaller;
 use cloak_core::vault::WalletKind;
@@ -89,6 +89,8 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use super::catalog::{LocalPickerModel, RouteCatalogDef, curated_catalog, route_by_id};
+use super::execution_guest::CheckRecipe;
+use super::project_commit::ReviewState;
 use super::saved_chat::{self, RunTerminalKind};
 use super::{
     AgentRunState, ConversationThread, MessageCompletionStatus, ProjectGrant, ReasoningEffort,
@@ -216,17 +218,19 @@ fn wire_model_id(route_id: &str, selected_model_id: Option<&str>, selected_model
     {
         return id.to_owned();
     }
-    let entry = route_by_id(route_id).models.iter().find(|m| {
-        trimmed_id.is_some_and(|id| m.id == id) || m.display_name == trimmed || m.id == trimmed
+    let clean = trimmed_id.unwrap_or_else(|| {
+        route_by_id(route_id)
+            .models
+            .iter()
+            .find(|m| m.display_name == trimmed || m.id == trimmed)
+            .map_or(
+                trimmed
+                    .trim_end_matches("(Local import)")
+                    .trim_end_matches("(Local)")
+                    .trim(),
+                |m| m.id,
+            )
     });
-    let clean = match entry {
-        Some(model) => model.id,
-        None => trimmed_id
-            .unwrap_or(trimmed)
-            .trim_end_matches("(Local import)")
-            .trim_end_matches("(Local)")
-            .trim(),
-    };
     let pfx = format!("{route_id}:");
     clean
         .strip_prefix(&pfx)
@@ -280,26 +284,58 @@ fn spec_runnable_on_host(spec: &CatalogModelSpec) -> bool {
             || (is_mlx_engine(&spec.engine) && host_supports_mlx()))
 }
 
-/// Live Seatbelt-confined managed MLX/oMLX loopback endpoint registered by the Local Servers UI.
+/// Live local engine, valid only for the lifetime of the process started in Local Servers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedLoopbackEndpoint {
     pub base_url: String,
     pub kind_label: String,
     pub model_label: String,
     pub served_model_id: String,
+    pub client: Option<crate::domains::local_runtime::ManagedEngineClient>,
 }
 
 impl ManagedLoopbackEndpoint {
+    /// A saved loopback port outlives the process that owned it.
+    pub fn route_stopped(kind: Option<&str>, url: &str, active: Option<&Self>) -> bool {
+        use crate::domains::local_runtime::{MANAGED_MLX_KIND, MANAGED_TENSORFOLD_KIND};
+        let expected = match kind {
+            Some(MANAGED_TENSORFOLD_KIND) => "TensorFold",
+            Some(MANAGED_MLX_KIND) => "mlx-serve",
+            _ => return false,
+        };
+        active.is_none_or(|ep| {
+            ep.base_url != url || ep.kind_label != expected || ep.live_identity().is_none()
+        })
+    }
+
+    pub(crate) fn live_identity(&self) -> Option<(&str, &str)> {
+        if self
+            .client
+            .as_ref()
+            .is_some_and(|c| c.0.strong_count() == 0)
+        {
+            return None;
+        }
+        let served = self.served_model_id.trim();
+        (!is_placeholder_local_model(served)).then(|| {
+            let label = self.model_label.trim();
+            (served, if label.is_empty() { served } else { label })
+        })
+    }
+
     pub(crate) fn matches_model(
         &self,
         model_id: &str,
         manifest_name: &str,
         display_name: &str,
     ) -> bool {
-        models_match(display_name, model_id, &self.served_model_id)
+        let Some((served, _)) = self.live_identity() else {
+            return false;
+        };
+        models_match(display_name, model_id, served)
             || models_match(display_name, model_id, &self.model_label)
             || (!manifest_name.is_empty()
-                && (models_match(display_name, manifest_name, &self.served_model_id)
+                && (models_match(display_name, manifest_name, served)
                     || models_match(display_name, manifest_name, &self.model_label)))
     }
 }
@@ -499,21 +535,21 @@ pub(crate) fn collect_live_local_models(
         let idx = entries.len();
         key_to_idx.insert(spec.id.clone(), idx);
         key_to_idx.insert(spec.manifest_name.clone(), idx);
+        let managed = managed_mlx
+            .filter(|mlx| mlx.matches_model(&spec.id, &spec.manifest_name, &spec.display_name));
         let running = running_matches_entry(
             running_id,
             running_name,
             &spec.id,
             &spec.manifest_name,
             &spec.display_name,
-        ) || managed_mlx.is_some_and(|mlx| {
-            mlx.matches_model(&spec.id, &spec.manifest_name, &spec.display_name)
-        });
+        ) || managed.is_some();
         entries.push(ResolvedLocalModel {
             picker: LocalPickerModel {
                 model_id: spec.id.clone(),
                 manifest_name: spec.manifest_name.clone(),
                 display_name: spec.display_name.clone(),
-                engine: spec.engine.clone(),
+                engine: managed.map_or_else(|| spec.engine.clone(), |m| m.kind_label.clone()),
                 total_bytes: spec.total_bytes,
                 context_tokens: spec.context_tokens,
                 runnable_on_host: spec_runnable_on_host(spec),
@@ -564,8 +600,9 @@ pub(crate) fn collect_live_local_models(
         let (manifest_name, display_name) = imported_model_labels(key, path);
         let running =
             running_matches_entry(running_id, running_name, key, &manifest_name, &display_name)
-                || managed_mlx
-                    .is_some_and(|mlx| mlx.matches_model(key, &manifest_name, &display_name));
+                || (insp.weights_path.is_none()
+                    && managed_mlx
+                        .is_some_and(|mlx| mlx.matches_model(key, &manifest_name, &display_name)));
         entries.push(ResolvedLocalModel {
             picker: LocalPickerModel {
                 model_id: key.clone(),
@@ -587,7 +624,9 @@ pub(crate) fn collect_live_local_models(
 
     // If `managed_llama` is running a model not present in catalog/imports, expose it honestly.
     if st.running
-        && !entries.iter().any(|e| e.picker.running)
+        && !entries
+            .iter()
+            .any(|e| e.picker.running && is_gguf_engine(&e.picker.engine))
         && let Some(rid) = running_id.or(running_name)
     {
         entries.push(ResolvedLocalModel {
@@ -596,6 +635,32 @@ pub(crate) fn collect_live_local_models(
                 manifest_name: rid.to_owned(),
                 display_name: running_name.unwrap_or(rid).to_owned(),
                 engine: "llama.cpp".into(),
+                installed: true,
+                runnable_on_host: true,
+                running: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
+
+    if let Some(mlx) = managed_mlx
+        && let Some((served, disp)) = mlx.live_identity()
+        && !entries.iter().any(|e| {
+            !(e.picker.imported && e.weights_path.is_some())
+                && mlx.matches_model(
+                    &e.picker.model_id,
+                    &e.picker.manifest_name,
+                    &e.picker.display_name,
+                )
+        })
+    {
+        entries.push(ResolvedLocalModel {
+            picker: LocalPickerModel {
+                model_id: served.to_owned(),
+                manifest_name: served.to_owned(),
+                display_name: disp.to_owned(),
+                engine: mlx.kind_label.clone(),
                 installed: true,
                 runnable_on_host: true,
                 running: true,
@@ -683,7 +748,7 @@ pub(crate) fn local_model_matches(
         .any(|candidate| models_match(requested_display, requested_wire, candidate))
 }
 
-fn is_placeholder_local_model(raw: &str) -> bool {
+pub(super) fn is_placeholder_local_model(raw: &str) -> bool {
     let trimmed = raw.trim();
     trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("local")
@@ -696,37 +761,28 @@ fn external_loopback_target(
 ) -> Option<(String, Option<String>)> {
     load_approved_local_engine(workspace_root).or_else(|| {
         cfg.local_server_url
-            .or_else(|| std::env::var("CLOAK_LOCAL_SERVER_URL").ok())
+            .or_else(debug_local_server_url)
             .and_then(|url| normalize_strict_loopback_origin(&url))
             .map(|url| (url, None))
     })
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApprovedLocalEnginePref {
-    #[serde(default)]
-    custom_endpoints: Vec<String>,
-    #[serde(default)]
-    approved_server_url: Option<String>,
-    #[serde(default)]
-    approved_server_kind: Option<String>,
-    #[serde(default)]
-    routing_enabled: bool,
+pub(super) fn debug_local_server_url() -> Option<String> {
+    #[cfg(any(debug_assertions, test))]
+    {
+        std::env::var("CLOAK_LOCAL_SERVER_URL")
+            .ok()
+            .and_then(|url| normalize_strict_loopback_origin(&url))
+    }
+    #[cfg(not(any(debug_assertions, test)))]
+    {
+        None
+    }
 }
 
 /// Normalizes a plain-HTTP loopback server origin (`http://127.0.0.1:<port>`,
 /// `http://localhost:<port>`, or `http://[::1]:<port>`), stripping trailing `/` and an optional
 /// single trailing `/v1` suffix while rejecting any other path, credentials, query, or fragment.
-/// Returns a concise host:port label when `CLOAK_LOCAL_SERVER_URL` points to a valid loopback origin.
-pub fn configured_env_local_server_label() -> Option<String> {
-    let origin = std::env::var("CLOAK_LOCAL_SERVER_URL")
-        .ok()
-        .and_then(|u| normalize_strict_loopback_origin(&u))?;
-    let host = origin.strip_prefix("http://").unwrap_or(&origin);
-    Some(format!("Local server ({host})"))
-}
-
 pub(super) fn normalize_strict_loopback_origin(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.chars().any(char::is_control) || trimmed.contains('\\') {
@@ -761,18 +817,8 @@ pub(super) fn normalize_strict_loopback_origin(raw: &str) -> Option<String> {
         .map(|_| canon)
 }
 
-fn load_local_engines_pref(data_dir: &Path) -> Option<ApprovedLocalEnginePref> {
-    let path = data_dir.join("local-engines.json");
-    if reject_symlink_path(&path).is_err() {
-        return None;
-    }
-    let bytes =
-        read_bounded_regular_file_if_present(&path, 64 * 1024, "local-engines.json").ok()??;
-    serde_json::from_slice(&bytes).ok()
-}
-
-fn load_approved_local_engine(data_dir: &Path) -> Option<(String, Option<String>)> {
-    let pref = load_local_engines_pref(data_dir)?;
+pub(super) fn load_approved_local_engine(data_dir: &Path) -> Option<(String, Option<String>)> {
+    let pref = read_engines_config(data_dir).ok()?;
     if !pref.routing_enabled {
         return None;
     }
@@ -781,7 +827,7 @@ fn load_approved_local_engine(data_dir: &Path) -> Option<(String, Option<String>
 }
 
 fn load_custom_local_engine_urls(data_dir: &Path) -> Vec<String> {
-    let Some(pref) = load_local_engines_pref(data_dir) else {
+    let Ok(pref) = read_engines_config(data_dir) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -789,7 +835,7 @@ fn load_custom_local_engine_urls(data_dir: &Path) -> Vec<String> {
         .approved_server_url
         .iter()
         .filter(|_| pref.routing_enabled);
-    for raw in approved.chain(pref.custom_endpoints.iter().take(8)) {
+    for raw in approved.chain(pref.custom_endpoints.iter().take(MAX_CUSTOM_ENDPOINTS)) {
         if let Some(url) = normalize_strict_loopback_origin(raw)
             && !out.contains(&url)
         {
@@ -1166,6 +1212,7 @@ pub(crate) enum LocalEndpointPlan {
 #[derive(Debug, Clone)]
 pub(crate) struct LocalEndpointSpec {
     plan: LocalEndpointPlan,
+    managed: Option<Box<ManagedLoopbackEndpoint>>,
     model_id: String,
     model_label: String,
     custom_endpoints: Vec<String>,
@@ -1174,6 +1221,7 @@ pub(crate) struct LocalEndpointSpec {
 impl LocalEndpointSpec {
     fn from_plan(
         plan: LocalEndpointPlan,
+        running: Option<&ManagedLoopbackEndpoint>,
         model_id: String,
         model_label: String,
         data_dir: Option<&Path>,
@@ -1186,8 +1234,17 @@ impl LocalEndpointSpec {
             }
             _ => Vec::new(),
         };
+        let managed = running
+            .filter(|m| match &plan {
+                LocalEndpointPlan::Running { url, .. } => url == &m.base_url,
+                LocalEndpointPlan::ApprovedExternal(target) => target.url == m.base_url,
+                _ => false,
+            })
+            .cloned()
+            .map(Box::new);
         Self {
             plan,
+            managed,
             model_id,
             model_label,
             custom_endpoints,
@@ -1196,6 +1253,7 @@ impl LocalEndpointSpec {
 
     fn external(
         target: Option<(String, Option<String>)>,
+        running: Option<&ManagedLoopbackEndpoint>,
         data_dir: &Path,
         model_id: String,
         model_label: String,
@@ -1208,7 +1266,14 @@ impl LocalEndpointSpec {
             }),
             None => LocalEndpointPlan::DiscoverExternal,
         };
-        Self::from_plan(plan, model_id, model_label, Some(data_dir))
+        Self::from_plan(plan, running, model_id, model_label, Some(data_dir))
+    }
+
+    fn upstream(&self, url: &str) -> Result<LoopbackUpstreamAdapter, cloak_door::LocalServerError> {
+        if let Some(client) = self.managed.as_ref().and_then(|ep| ep.client.as_ref()) {
+            return Ok(LoopbackUpstreamAdapter::for_managed(client.0.clone()));
+        }
+        LoopbackUpstreamAdapter::new(Some(url.to_owned()))
     }
 
     fn is_external(&self) -> bool {
@@ -1227,6 +1292,23 @@ impl LocalEndpointSpec {
         managed_llama: &ManagedLlamaRuntime,
         cancel: &ActiveRunCancel,
     ) -> Result<(String, String), Result<&'static str, String>> {
+        if let Some(m) = self.managed.as_deref() {
+            if service.managed_mlx_endpoint().as_ref() != Some(m) || m.live_identity().is_none() {
+                return Err(Err(
+                    "The local engine changed. Select the model again.".into()
+                ));
+            }
+            if let LocalEndpointPlan::ApprovedExternal(target) = &self.plan
+                && let Some(explicit) = &target.explicit_model
+                && !m.matches_model(explicit, "", explicit)
+            {
+                return Err(Err(format!(
+                    "This {} session is serving a different model.",
+                    m.kind_label
+                )));
+            }
+            return Ok((m.base_url.clone(), m.served_model_id.clone()));
+        }
         let map_discover_err = |reason| {
             if cancel.is_cancelled() {
                 Ok("Stopped during local server discovery.")
@@ -1242,6 +1324,15 @@ impl LocalEndpointSpec {
             #[cfg(any(debug_assertions, test))]
             LocalEndpointPlan::EnvLoopback { url, model_id } => Ok((url.clone(), model_id.clone())),
             LocalEndpointPlan::ApprovedExternal(approved) => {
+                if ManagedLoopbackEndpoint::route_stopped(
+                    approved.kind.as_deref(),
+                    &approved.url,
+                    None,
+                ) {
+                    return Err(Err(
+                        "Start the engine in Local or select another local model.".into(),
+                    ));
+                }
                 set_thread_activity(
                     target,
                     format!("Checking approved server at {}…", approved.url),
@@ -1319,9 +1410,8 @@ pub(crate) fn resolve_builtin_local_endpoint(
     if no_concrete_local
         && approved_external_dir.is_some()
         && !managed_llama.status().running
-        && let Some(env_url) = std::env::var("CLOAK_LOCAL_SERVER_URL")
-            .ok()
-            .and_then(|u| normalize_strict_loopback_origin(&u))
+        && managed_mlx.is_none()
+        && let Some(env_url) = debug_local_server_url()
     {
         return Ok(LocalEndpointPlan::EnvLoopback {
             url: env_url,
@@ -1337,6 +1427,14 @@ pub(crate) fn resolve_builtin_local_endpoint(
                     explicit_model: None,
                 },
             ));
+        }
+        if let Some(mlx) = managed_mlx
+            && let Some((served, _)) = mlx.live_identity()
+        {
+            return Ok(LocalEndpointPlan::Running {
+                url: mlx.base_url.clone(),
+                observed_model: served.to_owned(),
+            });
         }
         return Err(preserved_dash(
             "No local model is installed or selected yet. \
@@ -1358,7 +1456,34 @@ pub(crate) fn resolve_builtin_local_endpoint(
         let p = &entry.picker;
         matches_model(&p.model_id, &p.manifest_name, &p.display_name)
     };
-    if let Some(entry) = live_models.iter().find(|e| matches_picker(e))
+    let matched_entry = req_id_clean
+        .and_then(|req| {
+            live_models
+                .iter()
+                .find(|e| req.eq_ignore_ascii_case(&e.picker.model_id))
+        })
+        .or_else(|| live_models.iter().find(|e| matches_picker(e)));
+    let file_selected_gguf = matched_entry
+        .is_some_and(|e| e.picker.imported && e.weights_path.is_some())
+        || (matched_entry.is_none() && req_id_clean.is_some_and(|r| r.starts_with("imported:")));
+    if !file_selected_gguf
+        && let Some(mlx) = managed_mlx
+        && let Some((served, disp)) = mlx.live_identity()
+        && (matches_model(served, served, disp)
+            || matched_entry.is_some_and(|e| {
+                mlx.matches_model(
+                    &e.picker.model_id,
+                    &e.picker.manifest_name,
+                    &e.picker.display_name,
+                )
+            }))
+    {
+        return Ok(LocalEndpointPlan::Running {
+            url: mlx.base_url.clone(),
+            observed_model: served.to_owned(),
+        });
+    }
+    if let Some(entry) = matched_entry
         && entry.picker.installed
     {
         if let Some(weights) = entry.weights_path.clone().filter(|w| w.is_file()) {
@@ -1380,18 +1505,6 @@ pub(crate) fn resolve_builtin_local_endpoint(
                 entry.picker.display_name
             )));
         }
-        if let Some(mlx) = managed_mlx
-            && mlx.matches_model(
-                &entry.picker.model_id,
-                &entry.picker.manifest_name,
-                &entry.picker.display_name,
-            )
-        {
-            return Ok(LocalEndpointPlan::Running {
-                url: mlx.base_url.clone(),
-                observed_model: mlx.served_model_id.clone(),
-            });
-        }
         let fallback_gguf_names = live_models
             .iter()
             .filter(|e| {
@@ -1406,7 +1519,9 @@ pub(crate) fn resolve_builtin_local_endpoint(
             LocalLoopbackDiscover {
                 display_name: entry.picker.display_name.clone(),
                 engine: entry.picker.engine.clone(),
-                managed_url: managed_mlx.map(|m| m.base_url.clone()),
+                managed_url: managed_mlx
+                    .filter(|m| m.client.is_none() && m.live_identity().is_some())
+                    .map(|m| m.base_url.clone()),
                 fallback_gguf_names,
             },
         )));
@@ -1716,6 +1831,7 @@ pub(crate) struct AskPrepareInput<'a> {
     pub tor_available: bool,
     pub workspace_root: &'a Path,
     pub readonly_host_dir: Option<&'a Path>,
+    pub live_token_tor: Option<bool>,
     pub managed_llama: &'a ManagedLlamaRuntime,
     pub managed_mlx: Option<&'a ManagedLoopbackEndpoint>,
     pub live_local_models: &'a [ResolvedLocalModel],
@@ -2138,7 +2254,10 @@ fn resolve_cloud_tor_settings(
 pub(crate) fn prepare_ask_dispatch(
     input: AskPrepareInput<'_>,
 ) -> Result<PreparedAskDispatch, String> {
-    let cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
+    let mut cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
+    if let Some(tor) = input.live_token_tor {
+        cfg.firewall_snapshot.token_tor = tor;
+    }
     let raw_route = input.route_id.trim();
     let local_dispatch = |endpoint: LocalEndpointSpec| -> Result<PreparedAskDispatch, String> {
         let effective_kind = match &endpoint.plan {
@@ -2171,6 +2290,7 @@ pub(crate) fn prepare_ask_dispatch(
         );
         return local_dispatch(LocalEndpointSpec::external(
             external_loopback_target(input.workspace_root, cfg),
+            input.managed_mlx,
             input.workspace_root,
             model_id,
             input.selected_model.to_owned(),
@@ -2200,6 +2320,7 @@ pub(crate) fn prepare_ask_dispatch(
         )?;
         return local_dispatch(LocalEndpointSpec::from_plan(
             plan,
+            input.managed_mlx,
             model_id,
             input.selected_model.to_owned(),
             allow_ext.then_some(input.workspace_root),
@@ -3061,7 +3182,7 @@ async fn discover_matching_external_loopback(
         )
         .into());
     }
-    if is_placeholder_local_model(wire_model) && is_placeholder_local_model(requested_display) {
+    if is_placeholder_local_model(wire_model) {
         let listing = found
             .iter()
             .map(|s| format!("{} [{}]", s.base_url, s.models.join(", ")))
@@ -3543,7 +3664,8 @@ async fn execute_ask_async(
                     Ok(stop_msg) => AskFailure::StoppedBeforeSend(stop_msg),
                     Err(msg) => AskFailure::NotSent(msg),
                 })?;
-            let upstream = LoopbackUpstreamAdapter::new(Some(resolved_url.clone()))
+            let upstream = endpoint
+                .upstream(&resolved_url)
                 .map_err(AskFailure::preserved)?;
             if has_video_media
                 && !approved_server_kind
@@ -5894,8 +6016,10 @@ pub(crate) fn prepare_agent_dispatch(
         input.selected_model_id,
         input.selected_model,
     );
-    let cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
-
+    let mut cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
+    if let Some(tor) = input.service.live_token_tor() {
+        cfg.firewall_snapshot.token_tor = tor;
+    }
     if input.route_id == "local" || input.route_id == "external_local" {
         let endpoint = if input.route_id == "external_local" {
             if !input.allow_approved_external {
@@ -5905,6 +6029,7 @@ pub(crate) fn prepare_agent_dispatch(
             }
             LocalEndpointSpec::external(
                 external_loopback_target(input.workspace_root, cfg),
+                input.managed_mlx,
                 input.workspace_root,
                 wire_model,
                 input.selected_model.to_owned(),
@@ -5922,6 +6047,7 @@ pub(crate) fn prepare_agent_dispatch(
             )?;
             LocalEndpointSpec::from_plan(
                 plan,
+                input.managed_mlx,
                 wire_model,
                 input.selected_model.to_owned(),
                 input
@@ -6153,7 +6279,7 @@ async fn execute_agent_inner(
                     "Confined agent turn stopped before launch.",
                 );
             }
-            let loopback = match LoopbackUpstreamAdapter::new(Some(url.clone())) {
+            let loopback = match endpoint.upstream(&url) {
                 Ok(u) => u,
                 Err(e) => {
                     return AgentExecOutcome::Failed(preserved(format!(
@@ -6287,6 +6413,8 @@ async fn execute_agent_inner(
             .and_then(|s| {
                 let same_scope = s.grant_id == task.grant.id
                     && s.grant_generation == task.grant.generation
+                    && s.preference_revision == task.pref_rev
+                    && g.preferences.revision_counter == task.pref_rev
                     && s.pinned_model == pinned_model
                     && s.service.has_peer_tool_handler() == peer_enabled_now;
                 if !same_scope {
@@ -6337,6 +6465,8 @@ async fn execute_agent_inner(
         let registered = target.inner.upgrade().map(|arc| {
             let mut g = arc.lock().expect("service lock");
             let live_ok = !g.meta.locked
+                && !task.cancel.is_cancelled()
+                && g.preferences.revision_counter == task.pref_rev
                 && !g.workspace_agent.gate_store.is_tombstoned(&task.thread_id)
                 && g.workspace_agent
                     .thread_by_id(&task.thread_id)
@@ -6349,6 +6479,7 @@ async fn execute_agent_inner(
                 super::ThreadAgentSession {
                     grant_id: task.grant.id.clone(),
                     grant_generation: task.grant.generation,
+                    preference_revision: task.pref_rev,
                     pinned_model: pinned_model.clone(),
                     service: Arc::clone(&svc),
                 },
@@ -6403,7 +6534,19 @@ async fn execute_agent_inner(
             if snap.revision != last_rev {
                 last_rev = snap.revision;
                 if let Some(stage) = snap.progress_stage {
-                    let detail = snap.progress_detail.unwrap_or_else(|| format!("{stage:?}"));
+                    use cloak_agent_client::ProgressStage;
+                    let detail = snap.progress_detail.unwrap_or_else(|| {
+                        match stage {
+                            ProgressStage::StartingModel => "Starting model…",
+                            ProgressStage::WaitingForModel => "Thinking…",
+                            ProgressStage::ReadingFile => "Reading file…",
+                            ProgressStage::ProposingPatch => "Preparing changes…",
+                            ProgressStage::BridgingPeer => "Connecting to peer…",
+                            ProgressStage::SelectingPassages => "Finding relevant passages…",
+                            ProgressStage::Answering => "Writing reply…",
+                        }
+                        .into()
+                    });
                     step = step.saturating_add(1).min(99);
                     set_thread_activity(&t_obs, detail, step);
                 }
@@ -6469,24 +6612,23 @@ async fn execute_agent_inner(
     service
         .get()
         .skycloak_unregister_pacing_gate(&task.thread_id, task.run_gen);
-    let final_agent_snap = agent_service.observe();
-    if !final_agent_snap.uncertain_calls.is_empty()
-        || final_agent_snap.completion_assessment.is_some()
-    {
-        service.get().skycloak_record_turn_outcome(
-            final_agent_snap.uncertain_calls,
-            final_agent_snap.completion_assessment,
-        );
+    let uncertain_calls = agent_service.observe().uncertain_calls;
+    if !uncertain_calls.is_empty() {
+        service
+            .get()
+            .skycloak_record_uncertain_calls(uncertain_calls);
     }
     // Keep the confined worker alive across completed turns for follow-up continuity; tear it down
     // immediately on failure, Stop, or if lock/revoke/delete already evicted it from the map.
     let keep_session = matches!(outcome, AgentExecOutcome::Completed(..))
+        && !task.cancel.is_cancelled()
         && target.inner.upgrade().is_some_and(|arc| {
             let g = arc.lock().expect("service lock");
-            g.workspace_agent
-                .agent_sessions
-                .get(&task.thread_id)
-                .is_some_and(|s| Arc::ptr_eq(&s.service, &agent_service))
+            g.preferences.revision_counter == task.pref_rev
+                && g.workspace_agent
+                    .agent_sessions
+                    .get(&task.thread_id)
+                    .is_some_and(|s| Arc::ptr_eq(&s.service, &agent_service))
         });
     if !keep_session {
         if let Some(arc) = target.inner.upgrade() {
@@ -6637,15 +6779,9 @@ fn proposal_to_staged_patch(
     grant: &ProjectGrant,
     pref_rev: u64,
     citations: Vec<String>,
-    excerpts: &[SourceExcerpt],
     policy_snap: &PolicySnapshot,
 ) -> StagedPatch {
-    let original_text = excerpts
-        .iter()
-        .find(|e| e.relative_path == prop.relative_path)
-        .map(|e| e.content.clone())
-        .or_else(|| fs::read_to_string(grant.root_path.join(&prop.relative_path)).ok())
-        .unwrap_or_default();
+    let original_text = prop.original_text.clone();
     let proposed_text = String::from_utf8_lossy(&prop.result_bytes).into_owned();
     let unified_diff = if prop.preview_diff.trim().is_empty() {
         build_unified_diff(&prop.relative_path, &original_text, &proposed_text)
@@ -6697,11 +6833,10 @@ fn commit_agent_success(
         .map(|m| m.text.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
-            if snap.staged_proposal.is_some() {
-                "Prepared a staged diff for your review. Original files remain untouched until you click Apply changes."
-                    .into()
+            if let Some(prop) = &snap.staged_proposal {
+                format!("Review the change to {}.", prop.relative_path)
             } else {
-                format!("Inspected {}. No file changes were proposed.", task.grant.name)
+                format!("Inspected {}. No changes proposed.", task.grant.name)
             }
         });
     let turn_sources_read = turn_assistant
@@ -6801,12 +6936,14 @@ fn commit_agent_success(
             ),
             WorkTraceVerdict::Staged,
         ));
+        t.clear_staged_review();
+        t.check_recipe = CheckRecipe::default_for_paths(std::slice::from_ref(&prop.relative_path));
+        t.review_state = Some(ReviewState::Proposed);
         t.staged_patch = Some(proposal_to_staged_patch(
             prop,
             &task.grant,
             task.pref_rev,
             citations.clone(),
-            &snap.source_excerpts,
             &policy_snap,
         ));
         t.log_event(
@@ -6883,7 +7020,10 @@ fn commit_agent_success(
             AgentRunState::NeedsReview { reason },
             JobState::StopUnconfirmed,
         ),
-        None => (next_state, JobState::Completed),
+        None => {
+            g.skycloak.last_completion_assessment = snap.completion_assessment;
+            (next_state, JobState::Completed)
+        }
     };
     target.complete_turn(
         &mut g,

@@ -9,9 +9,7 @@ use super::state::{Cx, WorkWorkbenchView};
 #[cfg(feature = "pack-work-markets")]
 use super::taskmarket_ops::prep_req;
 #[cfg(feature = "pack-work-markets")]
-use crate::router::cloud_settings_anchor;
-#[cfg(feature = "pack-work-markets")]
-use crate::spheres::settings::SettingsAnchor;
+use crate::spheres::settings::{SettingsAnchor, cloud_settings_anchor};
 #[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 #[cfg(feature = "pack-work-markets")]
@@ -611,7 +609,7 @@ impl super::state::WorkWorkbenchView {
                 EmptyState::new(
                     "taskmarket-pack-disabled-empty",
                     "Work Markets Pack Not Installed",
-                    "Enable the `pack-work-markets` feature to use Taskmarket 10x.",
+                    "Taskmarket requires the Work Markets pack.",
                 )
                 .render(cx),
             ),

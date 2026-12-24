@@ -92,7 +92,6 @@ local_tabs! {
         KvCache => ("studio-tab-kv-cache", "KV Cache"),
         PowerTools => ("studio-tab-power", "Power Tools"),
         StagedDecision => ("studio-tab-decision", "Staged Decision"),
-        LocalServers => ("studio-tab-servers", "Local Servers & MLX"),
     }
 }
 
@@ -461,7 +460,6 @@ local_ui_state! {
 
     // Lazy GPUI InputState entities initialized via `ensure_local_inputs(window, cx)`
     pub capture_input: Option<Entity<InputState>>,
-    pub skycloak_redirect_input: Option<Entity<InputState>>,
     pub pending_guide_edit_input: Option<Entity<InputState>>,
     pub onefold_path_input: Option<Entity<InputState>>,
     pub swarm_filter_input: Option<Entity<InputState>>,
@@ -943,7 +941,6 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
         }};
     }
     let attach_inputs = local_inputs! {
-        skycloak_redirect_input => ("Redirect instruction injected before the next model step...", 1_024),
         pending_guide_edit_input => ("Review or edit full-length proposal before saving...", 16_384),
         onefold_path_input => ("Choose or paste a Onefold folder path (imported read-only)...", 4_096),
         swarm_filter_input => ("Search OpenFace & NostrFace catalogs (Nemotron, Qwen, DeepSeek)...", 256),

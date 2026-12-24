@@ -520,7 +520,7 @@ impl AgentAutoWirer {
                 merge_claude_code_settings(&target, base_url, api_key, &backups.join("claude-code.json"))?;
                 Ok(native(&target,
                     "Set ~/.claude/settings.json to send Claude Code through Cloak, with nonessential telemetry off.".into(),
-                    "Run `claude` in any terminal. Requests now go through Cloak.".into()))
+                    "Run `claude` in any terminal.".into()))
             }
             "opencode" => {
                 let target = home.join(".config/opencode/opencode.json");
@@ -542,7 +542,7 @@ impl AgentAutoWirer {
                 let bk = backups.join("goose.json");
                 merge_managed_block_with_markers(&target, Self::MANAGED_START, Self::MANAGED_END, &block, &bk)?;
                 Ok(native(&target, format!("Added Cloak's OpenAI settings to {}.", target.display()),
-                    "Run `goose session`. Requests now go through Cloak.".into()))
+                    "Run `goose session`.".into()))
             }
             "codex" => {
                 let target = home.join(".codex/config.toml");
@@ -563,11 +563,9 @@ impl AgentAutoWirer {
                 );
                 let bk = backups.join("codex.json");
                 merge_managed_block_with_markers(&target, Self::MANAGED_START, Self::MANAGED_END, &block, &bk)?;
-                let hint = "Works in ChatGPT Desktop and CLI with no shell setup: \
-                            run `codex -c model_provider=cloak` or `codex exec -p cloak_local`.";
+                let hint = "Run `codex -c model_provider=cloak -m cloak` to use Cloak.";
                 let summary = format!(
-                    "Added `[model_providers.cloak]` to {} (0600, direct bearer auth) \
-                     and saved a CLI profile to {}.",
+                    "Saved the Cloak provider in {} and the CLI profile in {}.",
                     target.display(),
                     env_path.display(),
                 );
@@ -578,8 +576,8 @@ impl AgentAutoWirer {
                 let v = json!({"name":"Regents Cloak","baseUrl":openai_base_url,"api":"openai-completions","apiKey":api_key,
                     "models":[connected_app_model_json(model_spec)]});
                 merge_named_entry(&target, "providers", "cloak", v, &backups.join("pi.json"))?;
-                Ok(native(&target, "Added the `cloak` provider to ~/.pi/agent/models.json (owner-only).".into(),
-                    "Run `pi --provider cloak --model cloak` (or select Cloak in `/model`). Requests now go through Cloak.".into()))
+                Ok(native(&target, "Cloak provider saved for Pi.".into(),
+                    "Run `pi --provider cloak --model cloak` (or select Cloak in `/model`).".into()))
             }
             "omp" => {
                 let target = home.join(".omp/agent/models.yml");
@@ -597,7 +595,7 @@ impl AgentAutoWirer {
                     &target, "providers", "cloak", Self::MANAGED_START, Self::MANAGED_END, &block, &backups.join("omp.json"),
                 )?;
                 Ok(native(&target, "Added the `cloak` provider to ~/.omp/agent/models.yml (owner-only).".into(),
-                    "Run `omp --provider cloak --model cloak` (or select Cloak in `/model`). Requests now go through Cloak.".into()))
+                    "Run `omp --provider cloak --model cloak` (or select Cloak in `/model`).".into()))
             }
             "claude-desktop" => {
                 let env_path = write_env_profiles("claude-desktop", &openai_anthropic, home, shell)?;
@@ -614,7 +612,7 @@ impl AgentAutoWirer {
                     mcp_out.config_path, env_path.display()
                 );
                 Ok(native(Path::new(&mcp_out.config_path), summary,
-                    "Restart Claude Desktop. Its Code tab and Cloak MCP tools now route through Cloak.".into()))
+                    "Restart Claude Desktop to load the new settings.".into()))
             }
             "prime-agent" => {
                 let target = home.join(".prime/agent/models.json");
@@ -628,7 +626,7 @@ impl AgentAutoWirer {
                 };
                 merge_named_entry(&target, "providers", "cloak", provider, &backups.join("prime-agent.json"))?;
                 Ok(native(&target, "Added the `cloak` provider to ~/.prime/agent/models.json (owner-only).".into(),
-                    "Run `prime-agent --provider cloak --model cloak`. Requests now go through Cloak.".into()))
+                    "Run `prime-agent --provider cloak --model cloak`.".into()))
             }
             "fx" => {
                 let target = home.join(".fx/settings.json");
@@ -1498,6 +1496,13 @@ fn remove_managed_block_with_markers(target: &Path, start: &str, end: &str, back
 struct YamlMcpBackup { config_existed: bool, created_section: bool, previous_entry: Option<String> }
 
 fn cloak_bridge_executable() -> String {
+    // A connected tool starts outside Cloak and does not inherit the bundle's PATH.
+    if let Ok(exe) = std::env::current_exe()
+        && exe.file_stem().is_some_and(|name| name == "cloak-desktop")
+    {
+        let bridge = exe.with_file_name(if cfg!(windows) { "binaries/cloak.exe" } else { "cloak" });
+        return if bridge.is_file() { bridge.to_string_lossy().into_owned() } else { "cloak".to_owned() };
+    }
     #[cfg(target_os = "macos")]
     {
         let bundled = Path::new("/Applications/Cloak.app/Contents/MacOS/cloak");

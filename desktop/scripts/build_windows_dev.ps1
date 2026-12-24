@@ -53,7 +53,7 @@ foreach ($req in @($IconSrc, $ManifestTemplate, $NsisTemplate)) {
     }
 }
 
-$ShortVersion = if ($Channel -eq "dev") { "0.12.0-dev" } else { "0.12.0" }
+$ShortVersion = if ($Channel -eq "dev") { "0.12.0-dev" } else { "0.12.0-beta.1" }
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "desktop\target" }
 $ProfileArgs = if ($Profile -eq "release") { @("--release") } else { @() }
 $DesktopToolchain = "1.100.1"
@@ -79,12 +79,15 @@ $SourceBefore = Get-SourceSnapshot
 $BuildNumber = try { (git -C $Root rev-list --count $SourceBefore.Commit).Trim() } catch { "1" }
 
 Write-Host "==> Building cloak-desktop.exe ($Profile, channel=$Channel)"
+$PreviousAppVersion = $env:CLOAK_APP_VERSION
 Push-Location (Join-Path $Root "desktop")
 try {
+    $env:CLOAK_APP_VERSION = $ShortVersion
     $env:CARGO_TARGET_DIR = $TargetDir
     & cargo build --locked @ProfileArgs -p cloak-desktop --bin cloak-desktop
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 } finally {
+    $env:CLOAK_APP_VERSION = $PreviousAppVersion
     Pop-Location
 }
 
@@ -102,7 +105,7 @@ New-Item -ItemType Directory -Force -Path $StageBins | Out-Null
 try {
     Copy-Item -LiteralPath $DesktopExe -Destination (Join-Path $StageDir "cloak-desktop.exe")
     Copy-Item -LiteralPath $IconSrc -Destination (Join-Path $StageDir "icon.ico")
-    Copy-Item -LiteralPath $ManifestTemplate -Destination (Join-Path $StageDir "cloak-desktop.manifest")
+    Copy-Item -LiteralPath $ManifestTemplate -Destination (Join-Path $StageDir "cloak-desktop.exe.manifest")
 
     $TorStatus = "skipped (-NoHelpers)"
     $NanocodeLicDir = Join-Path $Root "agent-worker\THIRD_PARTY_LICENSES\nanocode"
@@ -120,10 +123,10 @@ try {
     $StagedLlamaServer = $false
     $BundleLlama = (-not $SkipLlama) -and ($env:CLOAK_SKIP_LLAMA_SERVER -ne "1")
     if (-not $NoHelpers) {
-        Write-Host "==> Building cloak-share-worker.exe, cloak-agent.exe, cloak-near.exe & cloak-sender.exe ($Profile)"
+        Write-Host "==> Building cloak.exe, cloak-share-worker.exe, cloak-agent.exe, cloak-near.exe & cloak-sender.exe ($Profile)"
         Push-Location (Join-Path $Root "core")
         try {
-            & cargo build --locked @ProfileArgs -p cloak-model-share --bin cloak-share-worker
+            & cargo build --locked @ProfileArgs -p cloak-cli --bin cloak -p cloak-model-share --bin cloak-share-worker
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
         } finally { Pop-Location }
 
@@ -155,6 +158,7 @@ try {
             Copy-Item -LiteralPath (Join-Path $BinDir "cloak-sender.exe") -Destination (Join-Path $StageBins "cloak-sender.exe")
         }
 
+        Copy-Item -LiteralPath (Join-Path $BinDir "cloak.exe") -Destination (Join-Path $StageBins "cloak.exe")
         Copy-Item -LiteralPath (Join-Path $BinDir "cloak-share-worker.exe") -Destination (Join-Path $StageBins "cloak-share-worker.exe")
         Copy-Item -LiteralPath (Join-Path $BinDir "cloak-agent.exe") -Destination (Join-Path $StageBins "cloak-agent.exe")
 
@@ -287,6 +291,7 @@ try {
 
     # Pin every staged helper binary by SHA-256 in manifest.json.
     $PinCandidates = @(
+        "binaries\cloak.exe",
         "binaries\cloak-agent.exe",
         "binaries\cloak-share-worker.exe",
         "binaries\tor.exe",
@@ -367,16 +372,20 @@ try {
         pins = $Pins
         runtimePacks = $RuntimePacks
     }
+    if ($DevLabel) { $ManifestObj["devLabel"] = $DevLabel }
     $ManifestPath = Join-Path $StageDir "manifest.json"
-    ($ManifestObj | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $ManifestPath -Encoding utf8
+    # Windows PowerShell 5.1 adds a BOM with Set-Content -Encoding utf8.
+    $ManifestJson = ($ManifestObj | ConvertTo-Json -Depth 6) + "`n"
+    [System.IO.File]::WriteAllText($ManifestPath, $ManifestJson, [System.Text.UTF8Encoding]::new($false))
 
     Write-Host "==> Probing staged Windows bundle"
     Remove-Item Env:CLOAK_HANDOFF_BIN -ErrorAction SilentlyContinue
     Remove-Item Env:CLOAK_WEB_HELPER_BIN -ErrorAction SilentlyContinue
     Remove-Item Env:CLOAK_NEAR_BIN -ErrorAction SilentlyContinue
     Remove-Item Env:CLOAK_SENDER_BIN -ErrorAction SilentlyContinue
-    $env:CLOAK_CHANNEL = $Channel
-    if ($DevLabel -ne "") { $env:CLOAK_DEV_LABEL = $DevLabel }
+    Remove-Item Env:CLOAK_WALLET_BIN -ErrorAction SilentlyContinue
+    Remove-Item Env:CLOAK_CHANNEL -ErrorAction SilentlyContinue
+    Remove-Item Env:CLOAK_DEV_LABEL -ErrorAction SilentlyContinue
     $ProbeJson = & (Join-Path $StageDir "cloak-desktop.exe") --bundle-probe-json -
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     Write-Output $ProbeJson
@@ -408,7 +417,17 @@ try {
             throw "-PackageNsis requested, but 'makensis' was not found on PATH."
         }
         Write-Host "==> Packaging NSIS installer ($Channel, $ShortVersion)"
-        & $Makensis.Source "/DCLOAK_CHANNEL=$Channel" "/DCLOAK_VERSION=$ShortVersion" "/DCLOAK_STAGE_DIR=$StageDir" $NsisTemplate
+        $NsisArgs = @("/DCLOAK_CHANNEL=$Channel", "/DCLOAK_VERSION=$ShortVersion", "/DCLOAK_STAGE_DIR=$StageDir")
+        if ($Channel -eq "dev") {
+            $Suffix = ""
+            if ($DevLabel) {
+                $Suffix = "-$DevLabel"
+                $NsisArgs += @("/DCLOAK_DEV_LABEL=$DevLabel", "/DCLOAK_DEV_LOWER=$($DevLabel.ToLowerInvariant())")
+            }
+            $Setup = Join-Path $TargetDir "RegentsCloak-GPUI-Dev$Suffix-$ShortVersion-x64-setup.exe"
+            $NsisArgs += "/DCLOAK_OUT_FILE=$Setup"
+        }
+        & $Makensis.Source @NsisArgs $NsisTemplate
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
     }
 

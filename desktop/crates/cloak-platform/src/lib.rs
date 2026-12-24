@@ -485,6 +485,8 @@ pub struct TrayMenuState {
     #[serde(default)]
     pub cloud_tor_enabled: bool,
     #[serde(default)]
+    pub cloud_tor_available: bool,
+    #[serde(default)]
     pub cloud_can_toggle_tor: bool,
     #[serde(default)]
     pub cloud_allowance_label: String,
@@ -511,6 +513,7 @@ impl Default for TrayMenuState {
             cloud_next_route_label: "Boundless · Base".into(),
             cloud_choices: Vec::new(),
             cloud_tor_enabled: true,
+            cloud_tor_available: false,
             cloud_can_toggle_tor: true,
             cloud_allowance_label: "Standard limits".into(),
             cloud_has_active_session: false,
@@ -607,10 +610,10 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
     } else {
         state.cloud_next_route_label.as_str()
     };
-    let transport_tag = if state.cloud_tor_enabled {
-        "Tor"
-    } else {
-        "Cloud Direct"
+    let transport_tag = match (state.cloud_tor_enabled, state.cloud_tor_available) {
+        (true, false) => "Tor unavailable",
+        (true, true) => "Tor",
+        (false, _) => "Direct HTTPS",
     };
     let cloud_toggle_label = if !unlk {
         "Cloud Routing".into()

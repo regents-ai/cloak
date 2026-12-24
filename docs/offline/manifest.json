@@ -3220,7 +3220,7 @@
       "language": "en",
       "applicableVersion": "GPUI",
       "supplement": true,
-      "sha256": "88466ea8f42ea8dddb1842a741b6e7d83b9eb7ca5c0282dfb0f3f0b076ba242b",
+      "sha256": "24243c60c5688ddc219a53dbd10cf865848319b96fdaa4a861c235490512a6e0",
       "aliases": [
         "/docs/cloak/desktop-workflow",
         "cloak/desktop-workflow",
@@ -3253,6 +3253,10 @@
         {
           "anchor": "ask-vs-agent",
           "title": "Ask or Agent"
+        },
+        {
+          "anchor": "delegate-a-task",
+          "title": "Delegate one task from a local agent"
         },
         {
           "anchor": "saved-chats",

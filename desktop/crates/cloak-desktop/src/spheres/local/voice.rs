@@ -99,7 +99,7 @@ fn voice_ui_entity(win_id: &str, cx: &mut App) -> Entity<VoiceUiState> {
 fn ensure_voice_ui_mounted(
     win_id: &str,
     service: &DesktopService,
-    workspace: WeakEntity<WorkspaceWindow>,
+    owner: EntityId,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -134,9 +134,17 @@ fn ensure_voice_ui_mounted(
         })
         .detach();
     }
+    let local_ui = local_ui_entity(win_id, cx).downgrade();
     cx.subscribe(&translate, move |_, ev, cx| {
-        if matches!(ev, InputEvent::Change) {
-            let _ = workspace.update(cx, |w, cx| w.update_local_ui(cx, |s| s.reset_translation()));
+        if matches!(ev, InputEvent::Change)
+            && local_ui
+                .update(cx, |s, cx| {
+                    s.reset_translation();
+                    cx.notify();
+                })
+                .is_ok()
+        {
+            cx.notify(owner);
         }
     })
     .detach();
@@ -416,16 +424,12 @@ impl WorkspaceWindow {
     }
 
     fn toggle_sample_playback(&mut self, sample_on: bool, cx: &mut Context<Self>) {
-        let msg = if sample_on {
-            let _ = self.service.voice_stop_playback();
-            "Stopped offline Supertonic playback.".into()
-        } else {
-            match self.service.voice_speak_text(SAMPLE_TURN_ID, SAMPLE_TEXT) {
-                Ok(_) => "Synthesizing offline Supertonic 3 sample...".into(),
-                Err(e) => e,
-            }
-        };
-        self.set_local_status_notice(msg, cx);
+        if sample_on {
+            self.service.voice_stop_playback();
+        } else if let Err(reason) = self.service.voice_speak_text(SAMPLE_TURN_ID, SAMPLE_TEXT) {
+            return self.set_local_status_notice(reason, cx);
+        }
+        self.update_local_ui(cx, |ui| ui.status_notice = None);
     }
 
     fn verify_voice_pack(&mut self, cx: &mut Context<Self>) {
@@ -584,11 +588,7 @@ impl WorkspaceWindow {
             voice_ui.update(cx, |s, _| s.last_policy_epoch = sess.policy_epoch);
         }
         let snap = self.service.voice_snapshot();
-        let (ws, win_id, svc) = (
-            cx.weak_entity(),
-            self.window_id.clone(),
-            self.service.clone(),
-        );
+        let (owner, win_id, svc) = (cx.entity_id(), self.window_id.clone(), self.service.clone());
         let sub = format!(
             "Host OS: {} ({}) — Speech Output, Dictation, Voice Notes, and Translate stay on device.",
             friendly_os_name(caps.os),
@@ -603,7 +603,7 @@ impl WorkspaceWindow {
             .maybe_right(pill)
             .render(cx);
         let mount = WindowStore::mount_hook(move |w, cx| {
-            ensure_voice_ui_mounted(&win_id, &svc, ws, w, cx);
+            ensure_voice_ui_mounted(&win_id, &svc, owner, w, cx);
         });
         FormPageBuilder::new("local-voice-page")
             .standalone(mount, cx)
@@ -857,21 +857,19 @@ impl WorkspaceWindow {
         }
         match &snap.playback_state {
             PlaybackState::Idle => {}
-            PlaybackState::Synthesizing { turn_id } => {
-                let m = format!("Synthesizing offline audio ({turn_id})...");
+            PlaybackState::Synthesizing { .. } => {
                 sec = sec.child(PostureBanner::note(
                     NoticeTone::InfoBlue,
-                    "Speech Output Status",
-                    m,
+                    "Preparing audio…",
+                    "On this device",
                     cx,
                 ));
             }
-            PlaybackState::Playing { turn_id } => {
-                let m = format!("Playing offline Supertonic 3 audio ({turn_id}).");
+            PlaybackState::Playing { .. } => {
                 sec = sec.child(PostureBanner::note(
                     NoticeTone::LiveGreen,
-                    "Speech Output Status",
-                    m,
+                    "Playing",
+                    "On this device",
                     cx,
                 ));
             }

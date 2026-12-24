@@ -1,14 +1,16 @@
-use super::detail::reset_cloud_transport;
+mod models;
+
 use super::schema::{CloudProviderKey, CloudTab};
 use super::state::BoundlessMethod;
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
-use crate::state::CloakSphere;
+use crate::state::{CloakSphere, GuardToken};
 use crate::workspace::WorkspaceWindow;
 use chrono::Utc;
 use cloak_core::credentials::WalletSigningKey;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::{SpendReceipt, SpendReceiptStatus, format_micro_usd};
 use cloak_core::vault::WalletKind;
+use cloak_desktop_service::domains::boundless_sessions::BoundlessRailKind;
 use cloak_desktop_service::domains::door_gateway::{
     BoundlessModel, BoundlessReview, BoundlessReviewStep,
 };
@@ -28,6 +30,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 pub(crate) const BOUNDLESS_DOCS_URL: &str = "https://regents.sh/docs/cloak/cloud/boundless";
@@ -50,10 +53,17 @@ enum TaskBudgetChoice {
 }
 
 #[derive(Default)]
-pub(crate) struct BoundlessUi {
+struct ModelCatalog {
     models: Vec<BoundlessModel>,
-    catalog_error: Option<String>,
+    error: Option<String>,
     loading: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct BoundlessUi {
+    catalogs: HashMap<&'static str, ModelCatalog>,
+    scope: Option<GuardToken>,
+    generation: u64,
     reconciling: bool,
     reconcile_note: Option<String>,
     manual_tx_receipt: Option<Uuid>,
@@ -74,17 +84,33 @@ pub(crate) struct BoundlessUi {
 }
 
 impl BoundlessUi {
-    pub(crate) fn catalog(&self) -> &[BoundlessModel] {
-        &self.models
+    pub(crate) fn catalog(&self, route: &str) -> &[BoundlessModel] {
+        self.catalogs
+            .get(route)
+            .map_or(&[], |c| c.models.as_slice())
     }
 
-    pub(crate) fn clear_sensitive(&mut self) {
-        self.exported_wallet = None;
-        self.export_error = None;
-        self.export_busy = false;
+    fn clear_manual_tx(&mut self) {
         self.manual_tx_receipt = None;
         self.manual_tx_input = None;
         self.manual_tx_note = None;
+    }
+
+    fn reset_network(&mut self) {
+        self.scope = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.catalogs.clear();
+        self.reconciling = false;
+        self.reconcile_note = None;
+        self.manual_tx_busy = false;
+        self.clear_manual_tx();
+    }
+
+    pub(crate) fn clear_sensitive(&mut self) {
+        self.reset_network();
+        self.exported_wallet = None;
+        self.export_error = None;
+        self.export_busy = false;
         self.custom_cap_input = None;
         self.task_budget = TaskBudgetChoice::Once;
     }
@@ -292,6 +318,22 @@ impl WorkspaceWindow {
             && !self.service.has_external_readonly_host()
     }
 
+    fn boundless_scope(&self, cx: &App) -> Option<GuardToken> {
+        if self.is_any_break_ui_active(cx)
+            || self.service.is_fixture_mode()
+            || self.service.has_external_readonly_host()
+        {
+            return None;
+        }
+        let sess = self.session.read(cx);
+        let cloud = self.cloud_state(cx);
+        let tor = self.service.door_route_settings().token_tor;
+        let token =
+            GuardToken::from_session(sess, cloud.map_or(0, |s| s.refresh_generation), None, tor)?;
+        (!token.offline && token.profile.allows_token_inference() && (!tor || token.tor_available))
+            .then_some(token)
+    }
+
     fn start_boundless_chat(
         &mut self,
         method: BoundlessMethod,
@@ -321,10 +363,10 @@ impl WorkspaceWindow {
         &mut self,
         rx: smol::channel::Receiver<Result<T, String>>,
         cancelled_msg: &'static str,
-        apply: impl FnOnce(&mut Self, Option<Result<T, String>>, &mut Context<Self>) + 'static,
+        apply: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let stamp = self.session.read(cx).policy_epoch;
+        let generation = self.boundless_ui.generation;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = rx
@@ -332,10 +374,20 @@ impl WorkspaceWindow {
                 .await
                 .unwrap_or_else(|_| Err(cancelled_msg.into()));
             let _ = this.update(cx, |w, cx| {
-                let sess = w.session.read(cx);
-                let live =
-                    !sess.locked && sess.policy_epoch == stamp && !w.is_any_break_ui_active(cx);
-                apply(w, live.then_some(res), cx);
+                if generation != w.boundless_ui.generation {
+                    return;
+                }
+                let live = w.boundless_scope(cx).is_some_and(|token| {
+                    Some(token) == w.boundless_ui.scope
+                        && w.service
+                            .snapshot()
+                            .is_ok_and(|s| token.matches_snapshot(&s))
+                });
+                if live {
+                    apply(w, res, cx);
+                } else {
+                    w.boundless_ui.reset_network();
+                }
                 cx.notify();
             });
         })
@@ -373,7 +425,14 @@ impl WorkspaceWindow {
                             "boundless-header-tour",
                             "Tour",
                             Btn::Ghost,
-                            Self::open_boundless_tour_dialog,
+                            move |this, w, cx| {
+                                this.boundless_ui.tour_track = match selected {
+                                    BoundlessMethod::Tempo => BoundlessTourTrack::TempoMpp,
+                                    _ => BoundlessTourTrack::BaseX402,
+                                };
+                                this.boundless_ui.tour_step = 0;
+                                this.open_boundless_tour_dialog(w, cx);
+                            },
                             cx,
                         )
                         .tooltip("Interactive Base x402 & Tempo MPP walkthrough"),
@@ -417,16 +476,13 @@ impl WorkspaceWindow {
         let sess = self.session.read(cx);
         let offline_or_local =
             sess.offline_session_enforced || sess.security_profile == SecurityProfile::LocalOnly;
-        let tor_on = sess.tor_available && self.cloud_state(cx).is_some_and(|st| st.token_tor);
+        let tor_selected = self.cloud_state(cx).is_some_and(|st| st.token_tor);
         let (badge, sub) = if offline_or_local {
+            ("Paused", "Copy the offer link to use later.")
+        } else if tor_selected {
             (
-                "Paused",
-                "Paused while Offline or Local only is active. View the offer to copy the link or switch to Cloud Mode.",
-            )
-        } else if tor_on {
-            (
-                "Tor On · 20% OFF",
-                "Code CLOAK saves 20% on Boundless API plans. Opening in your browser goes direct (copy link for Tor Browser).",
+                "20% OFF",
+                "Code CLOAK saves 20%. The link opens outside Cloak. Copy it for Tor Browser.",
             )
         } else {
             (
@@ -460,42 +516,26 @@ impl WorkspaceWindow {
     }
 
     fn open_boundless_plans_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = ConfirmSheet::view_dialog("", 460.0, window, cx, |dialog, view, _, cx| {
-            let this = view.read(cx);
-            let sess = this.session.read(cx);
-            let (offline, profile, locked) = (
-                sess.offline_session_enforced,
-                sess.security_profile,
-                sess.locked,
-            );
-            let blocked = offline || profile == SecurityProfile::LocalOnly;
-            let token_tor = this.cloud_state(cx).is_some_and(|st| st.token_tor);
-            let note = if offline {
-                "Strict Offline Session is active. Copy the link below or end Offline Session in Settings."
-            } else if blocked {
-                "External links are paused in Local only mode. Switch to Cloud Mode to open the offer in your browser."
-            } else if token_tor && sess.tor_available {
-                "Tor is enabled for Cloak API traffic, but your system browser opens links directly \
-                 and Boundless will see your IP address. Copy the link instead if you prefer Tor Browser."
-            } else {
-                "This opens https://inference.boundless.network/plans?promo=CLOAK in your default \
-                 browser over direct HTTPS. Promo code CLOAK applies 20% off eligible Boundless plans."
-            };
-            let (svc, wid) = (this.service.clone(), this.window_id.clone());
-            let (copy_view, tor_view, mode_view) = (view.clone(), view.clone(), view.clone());
-            let primary = if blocked && !offline {
-                Btn::primary(
-                    "boundless-plans-switch-cloud",
-                    "Switch to Cloud Mode",
-                    locked,
-                    move |_, _, cx| {
-                        mode_view.update(cx, |this, cx| {
-                            this.set_security_profile_from_ui(SecurityProfile::PrivateCloud, cx)
-                        })
-                    },
-                )
-            } else {
-                dialog_ext_url_btn(
+        let _ =
+            ConfirmSheet::view_dialog("", 460.0, window, cx, |dialog, view, _, cx| {
+                let this = view.read(cx);
+                let sess = this.session.read(cx);
+                let (offline, profile, locked) = (
+                    sess.offline_session_enforced,
+                    sess.security_profile,
+                    sess.locked,
+                );
+                let blocked = offline || profile == SecurityProfile::LocalOnly;
+                let token_tor = this.service.door_route_settings().token_tor;
+                let note = if blocked {
+                    "External links are paused. Copy the link to use later."
+                } else if token_tor || profile == SecurityProfile::AnonCloud {
+                    "Your browser may bypass Cloak’s Tor connection. Copy the link for Tor Browser."
+                } else {
+                    "Use code CLOAK for 20% off eligible plans. Opens in your browser."
+                };
+                let (svc, wid) = (this.service.clone(), this.window_id.clone());
+                let primary = dialog_ext_url_btn(
                     "boundless-plans-go",
                     "Open in Browser",
                     Btn::Primary,
@@ -503,74 +543,49 @@ impl WorkspaceWindow {
                     BOUNDLESS_PLANS_URL,
                     svc.clone(),
                     wid.clone(),
-                )
-            };
-            let mut footer = ActionBar::new("boundless-plans-footer")
-                .leading(dialog_ext_url_btn(
-                    "boundless-plans-docs",
-                    "Docs",
-                    Btn::Ghost,
-                    false,
-                    BOUNDLESS_DOCS_URL,
-                    svc,
-                    wid,
-                ))
-                .secondary(Btn::ghost(
-                    "boundless-plans-copy",
-                    "Copy Link",
-                    move |_, _, cx| {
-                        if !copy_view.read(cx).session.read(cx).locked {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                BOUNDLESS_PLANS_URL.into(),
-                            ));
-                        }
-                    },
-                ));
-            if !offline && profile != SecurityProfile::AnonCloud {
-                footer = footer.secondary(Btn::of(
-                    "boundless-plans-toggle-tor",
-                    Format::pick(token_tor, "Use Direct HTTPS", "Turn Tor On"),
-                    Btn::Ghost,
-                    locked,
-                    move |_, _, cx| {
-                        tor_view.update(cx, |this, cx| {
-                            if this.session.read(cx).locked {
-                                return;
+                );
+                let footer = ActionBar::new("boundless-plans-footer")
+                    .leading(dialog_ext_url_btn(
+                        "boundless-plans-docs",
+                        "Docs",
+                        Btn::Ghost,
+                        blocked || locked,
+                        BOUNDLESS_DOCS_URL,
+                        svc,
+                        wid,
+                    ))
+                    .secondary(Btn::ghost(
+                        "boundless-plans-copy",
+                        "Copy Link",
+                        move |_, _, cx| {
+                            if !view.read(cx).session.read(cx).locked {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    BOUNDLESS_PLANS_URL.into(),
+                                ));
                             }
-                            this.service.door_gateway_set_token_tor(!token_tor);
-                            this.update_cloud_ui(cx, |st| {
-                                reset_cloud_transport(st);
-                                st.token_tor = !token_tor;
-                            });
-                        })
-                    },
-                ));
-            }
-            dialog
-                .title(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(BrandMark::logo(
-                            BrandLogo::Boundless,
-                            18.,
-                            cx.theme().is_dark(),
-                        ))
-                        .child("20% Off Boundless LLM Plans"),
-                )
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .text_sm()
-                        .child(note)
-                        .child(UiSurface::selectable_mono(
+                        },
+                    ));
+                dialog
+                    .title(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(BrandMark::logo(
+                                BrandLogo::Boundless,
+                                18.,
+                                cx.theme().is_dark(),
+                            ))
+                            .child("20% Off Boundless LLM Plans"),
+                    )
+                    .child(v_flex().gap_2().text_sm().child(note).child(
+                        UiSurface::selectable_mono(
                             "boundless-plans-url-well",
                             BOUNDLESS_PLANS_URL,
                             cx,
-                        )),
-                )
-                .footer(footer.primary(primary).render(cx))
-        });
+                        ),
+                    ))
+                    .footer(footer.primary(primary).render(cx))
+            });
     }
 
     pub(crate) fn open_boundless_tour_dialog(
@@ -824,25 +839,47 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(crate) fn load_boundless_models(&mut self, cx: &mut Context<Self>) {
-        if !self.can_run_boundless_op(self.boundless_ui.loading, cx) {
+    fn prepare_boundless_network(&mut self, cx: &App) -> bool {
+        let scope = self.boundless_scope(cx);
+        if self.boundless_ui.scope != scope {
+            self.boundless_ui.reset_network();
+            self.boundless_ui.scope = scope;
+        }
+        scope.is_some_and(|token| {
+            self.service
+                .snapshot()
+                .is_ok_and(|s| token.matches_snapshot(&s))
+        })
+    }
+
+    fn load_boundless_models(&mut self, route: &'static str, cx: &mut Context<Self>) {
+        let Some(rail) = BoundlessRailKind::from_route_id(route) else {
+            return;
+        };
+        if !self.prepare_boundless_network(cx) {
             return;
         }
-        self.boundless_ui.loading = true;
-        self.boundless_ui.catalog_error = None;
-        let rx = self.service.boundless_models_async();
+        let catalog = self.boundless_ui.catalogs.entry(route).or_default();
+        if catalog.loading {
+            return;
+        }
+        catalog.loading = true;
+        catalog.error = None;
+        if rail == BoundlessRailKind::Tempo && self.cloud_state(cx).is_some() {
+            self.trigger_cloud_vault_scan(true, cx);
+        }
+        let rx = self.service.boundless_models_async(rail);
         self.spawn_boundless_rx(
             rx,
             "Models unavailable.",
-            |w, res, _| {
-                w.boundless_ui.loading = false;
+            move |w, res, _| {
+                let catalog = w.boundless_ui.catalogs.entry(route).or_default();
+                catalog.loading = false;
+                catalog.models.clear();
                 match res {
-                    None => w.boundless_ui.models.clear(),
-                    Some(Ok(models)) if !models.is_empty() => w.boundless_ui.models = models,
-                    Some(Ok(_)) => {
-                        w.boundless_ui.catalog_error = Some("No models available.".into())
-                    }
-                    Some(Err(msg)) => w.boundless_ui.catalog_error = Some(msg),
+                    Ok(models) if !models.is_empty() => catalog.models = models,
+                    Ok(_) => catalog.error = Some("No models available.".into()),
+                    Err(message) => catalog.error = Some(message),
                 }
             },
             cx,
@@ -850,7 +887,7 @@ impl WorkspaceWindow {
     }
 
     fn trigger_reconcile_boundless(&mut self, cx: &mut Context<Self>) {
-        if !self.can_run_boundless_op(self.boundless_ui.reconciling, cx) {
+        if !self.prepare_boundless_network(cx) || self.boundless_ui.reconciling {
             return;
         }
         self.boundless_ui.reconciling = true;
@@ -861,13 +898,11 @@ impl WorkspaceWindow {
             "Could not check Base receipts.",
             |w, res, _| {
                 w.boundless_ui.reconciling = false;
-                if let Some(res) = res {
-                    w.boundless_ui.reconcile_note = Some(match res {
-                        Ok(0) => "Checked Base RPC — all receipts are up to date.".into(),
-                        Ok(n) => format!("Updated {n} Base receipt(s) from on-chain confirmation."),
-                        Err(e) => e,
-                    });
-                }
+                w.boundless_ui.reconcile_note = Some(match res {
+                    Ok(0) => "Checked Base RPC — all receipts are up to date.".into(),
+                    Ok(n) => format!("Updated {n} Base receipt(s) from on-chain confirmation."),
+                    Err(e) => e,
+                });
             },
             cx,
         );
@@ -879,7 +914,10 @@ impl WorkspaceWindow {
         tx_hash: String,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_run_boundless_op(self.boundless_ui.manual_tx_busy, cx) {
+        if !self.prepare_boundless_network(cx)
+            || self.boundless_ui.manual_tx_receipt != Some(receipt_id)
+            || self.boundless_ui.manual_tx_busy
+        {
             return;
         }
         let cleaned = tx_hash.trim().to_owned();
@@ -897,110 +935,16 @@ impl WorkspaceWindow {
             |w, res, _| {
                 w.boundless_ui.manual_tx_busy = false;
                 match res {
-                    Some(Ok(())) => {
-                        w.boundless_ui.manual_tx_receipt = None;
-                        w.boundless_ui.manual_tx_input = None;
-                        w.boundless_ui.manual_tx_note =
+                    Ok(()) => {
+                        w.boundless_ui.clear_manual_tx();
+                        w.boundless_ui.reconcile_note =
                             Some("Verified Base transaction and updated receipt.".into());
                     }
-                    Some(Err(err)) => w.boundless_ui.manual_tx_note = Some(err),
-                    None => {}
+                    Err(err) => w.boundless_ui.manual_tx_note = Some(err),
                 }
             },
             cx,
         );
-    }
-
-    pub(crate) fn boundless_model_rows(
-        &self,
-        parent: Entity<Self>,
-        allowed: bool,
-        selected: Option<&str>,
-        on_select: impl Fn(&str, &mut Window, &mut App) + Clone + 'static,
-        cx: &App,
-    ) -> AnyElement {
-        let ui = &self.boundless_ui;
-        let label = if ui.loading {
-            "Loading…"
-        } else if ui.models.is_empty() {
-            "Show models"
-        } else {
-            "Refresh"
-        };
-        let muted = cx.theme().muted_foreground;
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(UiSurface::quiet("Input / output per 1M tokens", cx))
-                    .child(Btn::of(
-                        "boundless-models",
-                        label,
-                        Btn::Ghost,
-                        !allowed || ui.loading,
-                        move |_, _, cx| parent.update(cx, |w, cx| w.load_boundless_models(cx)),
-                    )),
-            )
-            .when_some(ui.catalog_error.clone(), |el, msg| {
-                el.child(div().text_xs().child(msg))
-            })
-            .children(ui.models.iter().map(|m| {
-                let chosen = selected == Some(m.id.as_str());
-                let (id, select) = (m.id.clone(), on_select.clone());
-                let price = m
-                    .pricing
-                    .as_ref()
-                    .map(|p| format!("${} / ${}", p.input, p.output))
-                    .unwrap_or_else(|| "—".into());
-                let button = Button::new(SharedString::from(format!("boundless-model-{id}")))
-                    .small()
-                    .w_full()
-                    .disabled(!allowed)
-                    .accessibility_label(id.clone())
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .justify_between()
-                            .child(div().flex_1().min_w_0().truncate().child(id.clone()))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(price),
-                            ),
-                    )
-                    .on_click(move |_, wind, cx| select(&id, wind, cx));
-                if chosen {
-                    button.outline()
-                } else {
-                    button.ghost()
-                }
-            }))
-            .into_any_element()
-    }
-
-    fn boundless_model_picker(
-        &self,
-        method: BoundlessMethod,
-        allowed: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let parent = cx.entity();
-        self.boundless_model_rows(
-            parent.clone(),
-            allowed,
-            None,
-            move |id, window, cx| {
-                parent.update(cx, |w, cx| w.start_boundless_chat(method, id, window, cx));
-            },
-            cx,
-        )
     }
 
     fn focus_manual_tx_input(
@@ -1009,17 +953,29 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.boundless_ui.manual_tx_receipt = Some(receipt_id);
+        if self.boundless_ui.manual_tx_busy || !self.prepare_boundless_network(cx) {
+            return;
+        }
+        if self.boundless_ui.manual_tx_receipt != Some(receipt_id) {
+            self.boundless_ui.clear_manual_tx();
+            self.boundless_ui.manual_tx_receipt = Some(receipt_id);
+        }
         let inp = self
             .boundless_ui
             .manual_tx_input
             .get_or_insert_with(|| {
-                cx.new(|cx| {
-                    InputCap::capped_input(window, cx, "Paste BaseScan 0x transaction hash…", 96)
-                })
+                cx.new(|cx| InputCap::capped_input(window, cx, "Base transaction hash (0x…)", 96))
             })
             .clone();
         window.focus(&inp.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn cancel_manual_tx_input(&mut self, cx: &mut Context<Self>) {
+        if self.boundless_ui.manual_tx_busy {
+            return;
+        }
+        self.boundless_ui.clear_manual_tx();
         cx.notify();
     }
 
@@ -1067,76 +1023,190 @@ impl WorkspaceWindow {
             .collect()
     }
 
+    fn create_boundless_wallet(&self, cx: &mut Context<Self>) {
+        let Some(stamp) = self
+            .live_cloud_stamp(cx)
+            .filter(|_| self.boundless_allowed(cx))
+        else {
+            return;
+        };
+        let st = self.cloud_state_mut(cx);
+        if !st.terms_accepted
+            || st.vault_op.busy
+            || st.checking_keys()
+            || st.vault_snapshot.vault_error.is_some()
+            || st
+                .vault_snapshot
+                .wallet_addresses
+                .contains_key(&WalletKind::Tempo)
+        {
+            return;
+        }
+        let op = st.vault_op.begin();
+        let rx = self
+            .service
+            .ensure_tempo_wallet_async(stamp.service_generation);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Wallet creation cancelled.".into()));
+            let _ = this.update(cx, |w, cx| {
+                if !w.cloud_state_mut(cx).vault_op.finish_if(op) {
+                    return;
+                }
+                cx.notify();
+                let Some(now) = w.live_cloud_stamp(cx) else {
+                    return;
+                };
+                if now.service_generation != stamp.service_generation || !w.boundless_allowed(cx) {
+                    return;
+                }
+                if let Err(e) = result {
+                    w.cloud_state_mut(cx)
+                        .set_notice(crate::spheres::shared_integration::redacted_error(e), now);
+                }
+                w.trigger_cloud_vault_scan(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn boundless_wallet(&self, method: BoundlessMethod, cx: &mut Context<Self>) -> FormPageBuilder {
+        let form = FormPageBuilder::new("boundless-wallet")
+            .gap(12.)
+            .bare_section("boundless-funding", cx);
+        let Some(st) = self.cloud_state(cx).filter(|_| self.boundless_allowed(cx)) else {
+            return form;
+        };
+        if st.checking_keys() {
+            return form.row(UiSurface::quiet("Checking wallet…", cx));
+        }
+        if st.vault_snapshot.vault_error.is_some() {
+            return form.row(Row::view_action(
+                "Wallet unavailable",
+                "Your saved keys are unchanged.",
+                ("boundless-retry-vault", "Retry", Btn::Ghost, false),
+                |this, cx| this.trigger_cloud_vault_scan(true, cx),
+                cx,
+            ));
+        }
+        let title = match method {
+            BoundlessMethod::Base => "USDC on Base",
+            BoundlessMethod::Tempo => "USDC.e on Tempo",
+            BoundlessMethod::ApiKey => return form,
+        };
+        let Some(addr) = st
+            .vault_snapshot
+            .wallet_addresses
+            .get(&WalletKind::Tempo)
+            .cloned()
+        else {
+            let busy = st.vault_op.busy;
+            let disabled = busy || !st.terms_accepted;
+            return form
+                .row(self.cloud_wallet_terms(st.terms_accepted, cx))
+                .sub(
+                    title,
+                    "One address for Base and Tempo. Each network has its own balance.",
+                    UiSurface::row_wrap()
+                        .gap_1()
+                        .child(Btn::v_win_act(
+                            "boundless-wallet-guide",
+                            "Guide",
+                            Btn::Ghost,
+                            |w, win, cx| {
+                                open_external_url_confirm_dialog(
+                                    &w.service,
+                                    w.window_id.clone(),
+                                    "boundless-wallet-docs",
+                                    "https://regents.sh/docs/cloak/wallets".into(),
+                                    win,
+                                    cx,
+                                );
+                            },
+                            cx,
+                        ))
+                        .child(Btn::view(
+                            "boundless-create-wallet",
+                            Format::pick(busy, "Creating…", "Create Wallet"),
+                            Btn::Primary,
+                            disabled,
+                            |this, cx| this.create_boundless_wallet(cx),
+                            cx,
+                        )),
+                    cx,
+                );
+        };
+        let ui = &self.boundless_ui;
+        let short = format!(
+            "0x{}",
+            Format::middle_truncate(addr.trim_start_matches("0x"), 9)
+        );
+        let copy = Btn::view(
+            "boundless-copy-address",
+            "Copy",
+            Btn::Secondary,
+            false,
+            move |this, cx| {
+                if this.boundless_allowed(cx) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(addr.clone()));
+                }
+            },
+            cx,
+        )
+        .accessibility_label("Copy wallet address")
+        .tooltip("Copy the full address for Base and Tempo");
+        let export = Btn::v_win(
+            "boundless-export-key",
+            Format::pick(ui.export_busy, "Verifying…", "Export"),
+            Btn::Secondary,
+            ui.export_busy,
+            Self::trigger_export_boundless_private_key,
+            cx,
+        )
+        .accessibility_label("Export private key")
+        .tooltip("Export private key after verification");
+        form.sub("Wallet Address", short, Btn::pair(copy, export), cx)
+            .when_some(ui.export_error.clone(), |f, err| {
+                f.banner(NoticeTone::ErrorRed, "Wallet export", Some(err.into()), cx)
+            })
+    }
+
     pub(super) fn render_boundless_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let allowed = self.boundless_allowed(cx);
+        let network = allowed && self.boundless_scope(cx).is_some();
         let rows = self.boundless_model_picker(BoundlessMethod::Base, allowed, cx);
-        let history = if allowed {
+        let mut history = if allowed {
             self.service.boundless_activity()
         } else {
             vec![]
         };
-        let wallet_addr = self
-            .cloud_state(cx)
-            .and_then(|st| {
-                st.vault_snapshot
-                    .wallet_addresses
-                    .get(WalletKind::Tempo.title())
-            })
-            .cloned();
         let ui = &self.boundless_ui;
-
-        let wallet_sub = wallet_addr
-            .as_deref()
-            .map(|a| {
-                format!(
-                    "Address {} · Shared across Base & Tempo",
-                    Format::middle_truncate(a, 20)
-                )
-            })
-            .unwrap_or_else(|| {
-                "Create or unlock a Boundless wallet to pay per request on Base.".into()
-            });
-        let wallet_actions = h_flex().gap_1().when_some(wallet_addr, |el, addr| {
-            el.child(Btn::view(
-                "boundless-base-copy-addr",
-                "Copy Address",
-                Btn::Ghost,
-                !allowed,
-                move |this, cx| {
-                    if !this.session.read(cx).locked {
-                        cx.write_to_clipboard(ClipboardItem::new_string(addr.clone()));
-                    }
-                },
-                cx,
-            ))
-            .child(Btn::v_win(
-                "boundless-base-export-key",
-                Format::pick(ui.export_busy, "Verifying…", "Export Private Key…"),
-                Btn::Ghost,
-                !allowed || ui.export_busy,
-                Self::trigger_export_boundless_private_key,
-                cx,
-            ))
-        });
-
-        let needs_manual_id = ui.manual_tx_receipt.or_else(|| {
-            history.iter().find_map(|r| {
-                r.boundless
-                    .as_ref()
-                    .is_some_and(|p| p.needs_manual_tx && p.debit.is_none())
-                    .then_some(r.id)
-            })
+        history.sort_by_key(|r| {
+            if ui.manual_tx_receipt == Some(r.id) && receipt_can_paste_tx(r) {
+                0
+            } else if receipt_can_paste_tx(r) {
+                1
+            } else if r.status == SpendReceiptStatus::Reserved
+                || r.boundless.as_ref().is_some_and(|p| p.refund_pending())
+            {
+                2
+            } else {
+                3
+            }
         });
         let mut activity_rows = vec![Row::sub(
             "Recent Base Activity",
             ui.reconcile_note
                 .clone()
-                .unwrap_or_else(|| "Automatic confirmation via Base mainnet RPC failover.".into()),
+                .unwrap_or_else(|| "Checks payments and refunds without resending.".into()),
             Btn::view(
                 "boundless-activity-refresh",
                 Format::pick(ui.reconciling, "Checking…", "Refresh"),
                 Btn::Ghost,
-                !allowed || ui.reconciling,
+                !network || ui.reconciling,
                 Self::trigger_reconcile_boundless,
                 cx,
             ),
@@ -1144,10 +1214,8 @@ impl WorkspaceWindow {
         )];
         for r in history.iter().take(6) {
             let rid = r.id;
-            let show_paste = r.status == SpendReceiptStatus::Ambiguous
-                || r.boundless
-                    .as_ref()
-                    .is_some_and(|p| p.needs_manual_tx || p.refund_pending());
+            let can_verify = network && receipt_can_paste_tx(r);
+            let editing = ui.manual_tx_receipt == Some(rid);
             let row_el = h_flex()
                 .w_full()
                 .px_3()
@@ -1156,78 +1224,59 @@ impl WorkspaceWindow {
                 .items_center()
                 .justify_between()
                 .child(div().flex_1().min_w_0().child(receipt_row(r, cx)))
-                .when(show_paste && allowed, |el| {
-                    el.child(Btn::v_win(
+                .when(can_verify && !editing, |el| {
+                    el.child(div().flex_shrink_0().child(Btn::v_win(
                         format!("boundless-manual-tx-{rid}"),
                         "Paste tx hash",
                         Btn::Ghost,
                         ui.manual_tx_busy,
                         move |this, w, cx| this.focus_manual_tx_input(rid, w, cx),
                         cx,
-                    ))
+                    )))
                 });
             activity_rows.push(row_el.into_any_element());
-        }
-        if let Some(target_id) = needs_manual_id.filter(|_| allowed) {
-            let inp_opt = ui.manual_tx_input.clone();
-            let manual_box = v_flex()
-                .px_3()
-                .py_2()
-                .gap_1p5()
-                .child(UiSurface::quiet(
-                    "Paste the BaseScan transaction hash (0x…) to confirm this receipt directly.",
-                    cx,
-                ))
-                .when_some(inp_opt.clone(), |el, inp| {
-                    let submit_inp = inp.clone();
-                    el.child(
-                        h_flex()
-                            .gap_2()
-                            .child(UiSurface::flex_input(
-                                "boundless-manual-tx-input",
-                                180.0,
-                                &inp,
-                                false,
-                            ))
-                            .child(Btn::view(
-                                "boundless-manual-tx-verify",
-                                Format::pick(ui.manual_tx_busy, "Verifying…", "Verify tx"),
-                                Btn::Primary,
-                                ui.manual_tx_busy,
-                                move |this, cx| {
-                                    let hash = submit_inp.read(cx).value().to_string();
-                                    this.trigger_reconcile_boundless_tx(target_id, hash, cx);
-                                },
-                                cx,
-                            )),
-                    )
-                })
-                .when(inp_opt.is_none(), |el| {
-                    el.child(Btn::v_win(
-                        "boundless-manual-tx-open",
-                        "Enter BaseScan tx hash…",
+            if can_verify
+                && editing
+                && let Some(inp) = ui.manual_tx_input.clone()
+            {
+                let edit = h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_2()
+                    .px_3()
+                    .child(UiSurface::flex_input(
+                        "boundless-manual-tx-input",
+                        180.0,
+                        &inp,
+                        false,
+                    ))
+                    .child(Btn::view(
+                        "boundless-manual-tx-cancel",
+                        "Cancel",
                         Btn::Ghost,
                         ui.manual_tx_busy,
-                        move |this, w, cx| this.focus_manual_tx_input(target_id, w, cx),
+                        Self::cancel_manual_tx_input,
                         cx,
                     ))
-                })
-                .children(ui.manual_tx_note.clone().map(|n| UiSurface::quiet(n, cx)));
-            activity_rows.push(manual_box.into_any_element());
+                    .child(Btn::view(
+                        "boundless-manual-tx-verify",
+                        Format::pick(ui.manual_tx_busy, "Verifying…", "Verify"),
+                        Btn::Primary,
+                        ui.manual_tx_busy,
+                        move |this, cx| {
+                            let hash = inp.read(cx).value().to_string();
+                            this.trigger_reconcile_boundless_tx(rid, hash, cx);
+                        },
+                        cx,
+                    ));
+                activity_rows.push(edit.into_any_element());
+                if let Some(note) = &ui.manual_tx_note {
+                    activity_rows.push(UiSurface::quiet(note.clone(), cx).into_any_element());
+                }
+            }
         }
 
-        let mut form = FormPageBuilder::new("boundless-base")
-            .gap(12.0)
-            .bare_section("boundless-base-wallet", cx)
-            .sub(
-                "Boundless Base Wallet (USDC)",
-                wallet_sub,
-                wallet_actions,
-                cx,
-            )
-            .when_some(ui.export_error.clone(), |f, err| {
-                f.banner(NoticeTone::ErrorRed, "Wallet export", Some(err.into()), cx)
-            });
+        let mut form = self.boundless_wallet(BoundlessMethod::Base, cx);
         let session_rows = if allowed {
             self.render_boundless_task_session_rows(
                 "boundless-stop-session",
@@ -1244,76 +1293,34 @@ impl WorkspaceWindow {
                 .bare_section("boundless-task-sessions", cx)
                 .rows(session_rows);
         }
-        form.bare_section("boundless-activity-card", cx)
+        form.standalone(rows, cx)
+            .bare_section("boundless-activity-card", cx)
             .rows(activity_rows)
-            .standalone(self.render_boundless_plans_promo(cx), cx)
-            .standalone(rows, cx)
             .finish(cx)
             .into_any_element()
     }
 
     pub(super) fn render_boundless_tempo_extras(&self, cx: &mut Context<Self>) -> AnyElement {
         let allowed = self.boundless_allowed(cx);
-        let has_wallet = self.cloud_state(cx).is_some_and(|st| {
-            st.vault_snapshot
-                .wallet_addresses
-                .contains_key(WalletKind::Tempo.title())
-        });
-        let ui = &self.boundless_ui;
         let active_session = allowed
             .then(|| self.service.boundless_snapshot().active_session)
             .flatten();
-        let actions = UiSurface::row_wrap()
-            .gap_1()
-            .child(Btn::view(
-                "boundless-tempo-refresh",
-                Format::pick(ui.loading, "Refreshing…", "Refresh"),
-                Btn::Ghost,
-                !allowed || ui.loading,
-                |this, cx| {
-                    this.trigger_cloud_vault_scan(true, cx);
-                    this.load_boundless_models(cx);
-                },
-                cx,
-            ))
-            .when(has_wallet, |el| {
-                el.child(Btn::v_win(
-                    "boundless-tempo-export-key",
-                    Format::pick(ui.export_busy, "Verifying…", "Export Private Key…"),
-                    Btn::Ghost,
-                    !allowed || ui.export_busy,
-                    Self::trigger_export_boundless_private_key,
-                    cx,
-                ))
-            })
-            .child(Btn::v_win_act(
-                "boundless-tempo-tour",
-                "Tour",
-                Btn::Ghost,
-                |this, w, cx| {
-                    this.boundless_ui.tour_track = BoundlessTourTrack::TempoMpp;
-                    this.boundless_ui.tour_step = 0;
-                    this.open_boundless_tour_dialog(w, cx);
-                },
-                cx,
-            ));
-        FormPageBuilder::new("boundless-tempo-wrap")
-            .gap(12.0)
-            .bare_section("boundless-tempo-actions", cx)
-            .sub(
-                "Tempo MPP Channel (Chain 4217 · USDC.e)",
-                "Accountless pay-per-prompt from a Tempo USDC.e deposit; close anytime to reclaim unused funds.",
-                actions,
-                cx,
-            )
+        let rows = self.boundless_model_picker(BoundlessMethod::Tempo, allowed, cx);
+        self.boundless_wallet(BoundlessMethod::Tempo, cx)
             .when_some(active_session, |f, sess| {
                 let rem = Format::countdown(sess.remaining_secs as i64);
                 let budget = match (sess.remaining_micro_usd, sess.budget_micro_usd) {
-                    (Some(r), Some(tot)) => format!("{} of {} left", format_micro_usd(r), format_micro_usd(tot)),
+                    (Some(r), Some(tot)) => {
+                        format!("{} of {} left", format_micro_usd(r), format_micro_usd(tot))
+                    }
                     _ => "Spend Guard active".into(),
                 };
                 f.sub(
-                    format!("Active {} 1-hour session · {}", sess.rail.short_label(), sess.scope.label()),
+                    format!(
+                        "Active {} 1-hour session · {}",
+                        sess.rail.short_label(),
+                        sess.scope.label()
+                    ),
                     format!("{budget} · {rem} remaining · auto-revokes on lock or policy change"),
                     Btn::view(
                         "boundless-tempo-stop-session",
@@ -1321,7 +1328,8 @@ impl WorkspaceWindow {
                         Btn::Danger,
                         false,
                         |this, cx| {
-                            this.service.revoke_boundless_session("Stopped in Cloud → Boundless");
+                            this.service
+                                .revoke_boundless_session("Stopped in Cloud → Boundless");
                             cx.notify();
                         },
                         cx,
@@ -1329,10 +1337,7 @@ impl WorkspaceWindow {
                     cx,
                 )
             })
-            .when_some(ui.export_error.clone(), |f, err| {
-                f.banner(NoticeTone::ErrorRed, "Wallet export", Some(err.into()), cx)
-            })
-            .standalone(self.render_boundless_plans_promo(cx), cx)
+            .standalone(rows, cx)
             .finish(cx)
             .into_any_element()
     }
@@ -1344,8 +1349,8 @@ impl WorkspaceWindow {
             .id("boundless-api-key")
             .w_full()
             .gap_3()
-            .child(self.render_boundless_plans_promo(cx))
             .child(rows)
+            .child(self.render_boundless_plans_promo(cx))
             .into_any_element()
     }
 
@@ -1353,6 +1358,10 @@ impl WorkspaceWindow {
         let locked = self.session.read(cx).locked;
         if locked {
             self.boundless_ui.clear_sensitive();
+        } else if self.boundless_ui.scope.is_some()
+            && self.boundless_ui.scope != self.boundless_scope(cx)
+        {
+            self.boundless_ui.reset_network();
         }
         let current = if locked || self.is_any_break_ui_active(cx) {
             None
@@ -1683,6 +1692,12 @@ fn review_details(view: &BoundlessReview, cx: &App) -> impl IntoElement {
         })
 }
 
+// Manual verification looks for a debit. Refunds use the receipt refresh path.
+fn receipt_can_paste_tx(r: &SpendReceipt) -> bool {
+    r.status == SpendReceiptStatus::Ambiguous
+        && r.boundless.as_ref().is_some_and(|p| p.debit.is_none())
+}
+
 fn receipt_row(receipt: &SpendReceipt, cx: &App) -> AnyElement {
     let Some(p) = &receipt.boundless else {
         return div().into_any_element();
@@ -1696,7 +1711,7 @@ fn receipt_row(receipt: &SpendReceipt, cx: &App) -> AnyElement {
             None => format!("{} upfront · Final cost unknown", usdc(paid)),
         },
         SpendReceiptStatus::Failed | SpendReceiptStatus::Released => "No payment".into(),
-        _ if p.needs_manual_tx && p.debit.is_none() => {
+        _ if p.needs_manual_tx && receipt_can_paste_tx(receipt) => {
             format!("{} · Paste BaseScan tx hash", usdc(paid))
         }
         _ => format!("{} · Confirming payment", usdc(paid)),
@@ -1707,6 +1722,10 @@ fn receipt_row(receipt: &SpendReceipt, cx: &App) -> AnyElement {
         .justify_between()
         .text_xs()
         .child(UiSurface::quiet(Format::middle_truncate(&p.model, 36), cx))
-        .child(status)
+        .child(
+            div()
+                .font_features(ThemeTokens::tabular_nums())
+                .child(status),
+        )
         .into_any_element()
 }

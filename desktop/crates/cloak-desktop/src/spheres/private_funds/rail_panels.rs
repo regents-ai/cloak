@@ -20,7 +20,7 @@ use cloak_desktop_service::domains::wallet_review::locate_and_verify_sidecar_bin
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::SealBackupGate;
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     HEGOTA_DEVNET_CHAIN_ID, PQAI_MAINNET_LOCKED, PrivateFundsPostureDecision,
-    PrivateFundsRailId as Rail, evaluate_safe_zodiac_policy, format_zatoshis_exact,
+    PrivateFundsRailId as Rail, evaluate_safe_zodiac_policy,
 };
 use cloak_desktop_service::{DesktopService, ServiceError, ServiceSnapshot};
 use cloak_ui_kit::{
@@ -272,6 +272,15 @@ fn qr_context(st: &PfState, s: &AppSession) -> Option<QrContext> {
         policy_epoch: s.policy_epoch,
     })
 }
+
+pub(super) const PPV2_NETWORKS: [(u64, &str); 3] =
+    [(8_453, "Base"), (1, "Ethereum"), (11_155_111, "Sepolia")];
+pub(super) const RAILGUN_NETWORKS: [(u64, &str); 4] = [
+    (1, "Ethereum"),
+    (42_161, "Arbitrum"),
+    (137, "Polygon"),
+    (11_155_111, "Sepolia"),
+];
 
 pub(super) fn ppv2_chain_meta(chain: &str) -> (u64, bool) {
     match chain {
@@ -617,8 +626,16 @@ impl PfState {
         if modal != Modal::ClearSign {
             self.discard_pool_review();
         }
-        if modal == Modal::SeedRecovery && self.active_rail == Rail::PrivacyPoolsV2 {
-            self.select_import_chain(ppv2_chain_meta(self.ppv2.chain).0);
+        if modal == Modal::SeedRecovery {
+            match self.active_rail {
+                Rail::PrivacyPoolsV2 => {
+                    self.select_import_chain(ppv2_chain_meta(self.ppv2.chain).0)
+                }
+                Rail::Railgun => {
+                    self.select_import_chain(railgun_chain_meta(self.preview.railgun_chain).0)
+                }
+                _ => {}
+            }
         }
         self.active_modal = modal;
         self.pending_modal_focus = modal != Modal::None;
@@ -641,8 +658,9 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
     }
 
     fn wallet_open_cta(&self, chain: &str) -> (String, bool) {
-        match wallet_runtime_gap(self.p.state) {
-            Some(msg) => (msg.into(), false),
+        let st = self.p.state;
+        match wallet_runtime_gap(st) {
+            Some(msg) => (msg.into(), st.runtime.status_gen.is_none()),
             None => (format!("Open your {chain} wallet in Vault & Seed."), true),
         }
     }
@@ -789,6 +807,40 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
         self.w.render_receive_qr_row(k, ttl, addr, self.p, self.cx)
     }
 
+    fn panel_zcash(&mut self) -> Stateful<Div> {
+        let (st, mode, live) = (self.p.state, self.mode(), self.live());
+        let in_break = self.w.is_any_break_ui_active(self.cx);
+        let pack_status = self.w.runtime_pack_status("anon_funds_zcash", self.cx);
+        let off = self.p.policy.requires_hard_teardown || self.p.session.locked;
+        let (label, prim, seed_dis) = zcash::seed_cta_spec(st, pack_status.as_ref(), !live, off);
+        let seed_btn = self
+            .modal("zcash-open-seed-recovery", label, prim, Modal::SeedRecovery)
+            .disabled(seed_dis);
+        let status = self.status_row();
+        let pack = self.pack("anon_funds_zcash", "zcash-pack");
+        let qr = zcash::valid_unified_address(st, in_break).map(|ua| {
+            self.qr(
+                "zcash-unified-addr",
+                "Orchard Unified Receive Address QR",
+                ua,
+            )
+        });
+        let slots = zcash::ZcashSlots {
+            status,
+            pack,
+            seed_btn,
+            qr,
+        };
+        zcash::render_panel(
+            (st, self.p.policy.detail.as_str(), pack_status.as_ref()),
+            (mode, live, in_break),
+            (!self.p.policy.network_allowed, off, self.p.session.locked),
+            slots,
+            |t: &mut WorkspaceWindow, cx| t.reconcile_private_rail_pending(Rail::Zcash, None, cx),
+            self.cx,
+        )
+    }
+
     fn add_qr(
         &mut self,
         p: FormPageBuilder,
@@ -897,8 +949,8 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                 s.invalidate_clear_sign(pick(rg, rg_m, pp_m));
             }
         };
-        let rg_cs = ["Ethereum", "Arbitrum", "Polygon", "Sepolia"].map(|c| (c, c));
-        let pp_cs = ["Base", "Ethereum", "Sepolia"].map(|c| (c, c));
+        let rg_cs = RAILGUN_NETWORKS.map(|(_, c)| (c, c));
+        let pp_cs = PPV2_NETWORKS.map(|(_, c)| (c, c));
         let cs = if rg { &rg_cs[..] } else { &pp_cs[..] };
         let assets = ["USDC", "ETH"].map(|a| (a, a));
         let c_bar = self.tabs(pick(rg, "railgun-chain", "ppv2-chain"), cs, ctx.chain, on_c);
@@ -1345,9 +1397,26 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
         let pins = self.w.command_wheel_state(self.cx).pinned_sphere_apps;
         let mut rails = Rail::RAILS_ONLY.to_vec();
         rails.sort_by_key(|&r| private_rail_pin_key(r, &pins).is_none());
+        let svc = &self.w.service;
         let cards = rails
             .into_iter()
-            .map(|r| self.overview_rail_card(r, &pins))
+            .map(|r| {
+                let weak = self.cx.weak_entity();
+                overview_card::render_card(
+                    r,
+                    &pins,
+                    (st, sess, mode),
+                    svc,
+                    (
+                        move |t: &mut WorkspaceWindow, w, cx| t.open_rail(r, w, cx),
+                        move |key, cx| {
+                            let _ = weak.update(cx, |ws, cx| ws.toggle_sphere_pin(key, cx));
+                        },
+                        |url, t: &mut WorkspaceWindow, w, cx| t.review_rail_website(url, w, cx),
+                    ),
+                    self.cx,
+                )
+            })
             .collect();
         let dis = probing || paused || preview;
         let r_lbl = pick(probing, "Refreshing…", "Refresh");
@@ -2846,6 +2915,7 @@ impl WorkspaceWindow {
             t.refresh_private_rails_runtime_status(cx);
             #[cfg(feature = "pack-private-crypto")]
             match rail {
+                Rail::Tacit => t.tacit_refresh_journal(cx),
                 Rail::Zama => t.zama_refresh_snapshot(cx),
                 Rail::Aztec => t.aztec_refresh_snapshot(cx),
                 Rail::Monerium => t.monerium_refresh_snapshot(cx),

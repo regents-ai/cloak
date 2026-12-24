@@ -3,6 +3,9 @@
 //!
 //! All disk/subprocess/network runtime work delegates to `cloak_pack_regents_network`.
 
+#[cfg(feature = "pack-private-crypto")]
+mod guardian;
+
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,6 +21,7 @@ use cloak_pack_regents_network::account::{
     MAX_ACCOUNT_STATE_BYTES, account_manager, disconnect_account, download_techtree_order_package,
     fetch_techtree_orders, poll_device_link, run_siwa_agent, start_device_link,
 };
+use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute};
 use cloak_ui_kit::{
     BreakUiMode, Btn, ConfirmSheet, CopySecretButton, FormPageBuilder, Format, NoticeTone,
     PostureBanner, QrCard, QrMatrix, Row, UiSurface,
@@ -35,7 +39,6 @@ use super::handoff_bridge::{
     CompanionInvite, GuardianStatus, HandoffBridge, HandoffWireStatus, drain_companion_callbacks,
 };
 use super::schema::{
-    CLOAK_HANDOFF_BONJOUR_SERVICE, CLOAK_HANDOFF_CAPABILITIES, CLOAK_HANDOFF_DEFAULT_PORT,
     PkceDeviceLinkState, RegentsSlug, SiwaAgentIdentity, connected_account, format_account_label,
     map_siwa_records, regents_online_allowed, validate_siwa_agent_name,
 };
@@ -622,7 +625,7 @@ impl RegentsWorkbenchView {
     ) {
         self.companion.gen_id = self.companion.gen_id.saturating_add(1);
         let op_gen = self.companion.gen_id;
-        self.companion.cancel_guardian_clear();
+        self.companion.dismiss_guardian();
         self.st.status_notice = None;
         self.companion.busy = Some(busy);
         self.companion.task_requires_online = online;
@@ -669,6 +672,14 @@ impl RegentsWorkbenchView {
             true,
             move |b, ep| b.run_status_command(ep, pre, spawn, policy_epoch),
             move |t, op_gen, out, cx| {
+                if out
+                    .action
+                    .as_ref()
+                    .is_some_and(|cmd| cmd["command"] == "vault-guardian-set")
+                    && !out.wire.has_guardian_bundle
+                {
+                    return t.fail("Couldn’t confirm the backup. Refresh to check.", cx);
+                }
                 if let Some(cmd) = out.action
                     && let Some(id) = cmd["id"].as_str()
                 {
@@ -701,6 +712,8 @@ impl RegentsWorkbenchView {
                         || t.companion.data.paired_device.is_some())
                 {
                     t.ensure_companion_callback_pump(cx);
+                } else {
+                    t.companion.callback_task = None;
                 }
                 t.ok_note(ok_msg, cx);
             },
@@ -872,23 +885,36 @@ impl RegentsWorkbenchView {
     }
 
     pub(super) fn ensure_companion_callback_pump(&mut self, cx: &mut Context<Self>) {
-        if self.companion.callback_task.is_some() || !self.companion.bridge.has_peer() {
+        if !self.companion.bridge.has_peer() {
+            self.companion.callback_task = None;
             return;
         }
-        let (bridge, svc, op_gen) = (
-            Arc::clone(&self.companion.bridge),
-            self.service.clone(),
-            self.companion.gen_id,
-        );
-        let ep = bridge.current_epoch();
-        self.companion.callback_task = Some(cx.spawn(async move |weak, cx| {
+        // Refresh and Guardian operations advance gen_id. Only a bridge restart replaces this receiver.
+        let ep = self.companion.bridge.current_epoch();
+        if self
+            .companion
+            .callback_task
+            .as_ref()
+            .is_some_and(|(e, _)| *e == ep)
+        {
+            return;
+        }
+        let (bridge, svc) = (Arc::clone(&self.companion.bridge), self.service.clone());
+        let task = cx.spawn(async move |weak, cx| {
             loop {
                 smol::Timer::after(Duration::from_millis(1500)).await;
                 let keep = weak
                     .update(cx, |t, _| {
-                        t.companion.gen_id == op_gen
+                        let ok = t.st.is_visible
+                            && t.companion.bridge.current_epoch() == ep
                             && t.companion.bridge.has_peer()
-                            && t.session_allows_request(true)
+                            && (!t.companion.data.devices.is_empty()
+                                || t.companion.data.paired_device.is_some())
+                            && t.session_allows_request(true);
+                        if !ok {
+                            t.companion.callback_task.take_if(|(epoch, _)| *epoch == ep);
+                        }
+                        ok
                     })
                     .unwrap_or(false);
                 if !keep {
@@ -904,12 +930,8 @@ impl RegentsWorkbenchView {
                     let _ = weak.update(cx, |_, cx| cx.notify());
                 }
             }
-            let _ = weak.update(cx, |t, _| {
-                if t.companion.gen_id == op_gen {
-                    t.companion.callback_task = None;
-                }
-            });
-        }));
+        });
+        self.companion.callback_task = Some((ep, task));
     }
 
     pub(crate) fn cancel_companion_invite(&mut self, cx: &mut Context<Self>) {
@@ -1388,8 +1410,9 @@ impl RegentsWorkbenchView {
         };
         let title = match (comp.busy, &data.pending_device, &data.paired_device) {
             (Some(b), ..) => b.to_owned(),
-            _ if local_only && persisted => "Phone Companion data saved on this computer".into(),
+            _ if sess.locked => "Phone pairing locked".into(),
             _ if !has_bin => "Phone Companion unavailable".into(),
+            _ if !online => "Phone pairing paused".into(),
             (_, Some(p), _) => format!("Pairing request waiting: {p}"),
             _ if !data.devices.is_empty() => format!(
                 "Paired ({})",
@@ -1399,44 +1422,61 @@ impl RegentsWorkbenchView {
             _ if invite.is_some_and(|(_, r)| r > 0) => {
                 "Waiting for your phone to scan the QR code".into()
             }
-            _ if persisted => "Saved phone pairing on disk (click Refresh to connect)".into(),
-            _ => "Ready to pair (no phone paired yet)".into(),
+            _ if persisted => "Pairing saved · Refresh to reconnect".into(),
+            _ => "Pair a phone".into(),
         };
-        let sub = if !has_bin {
-            "Install a signed copy of Cloak that includes Phone Companion.".to_owned()
+        let sub = if sess.locked {
+            "Unlock Cloak to pair a device.".into()
+        } else if !has_bin {
+            "Install a signed copy of Cloak that includes Phone Companion.".into()
+        } else if sess.offline_session_enforced {
+            "Offline Session is on.".into()
         } else if !online {
-            "Paused by Local only, Anonymous cloud, or Offline Session (sidecar stopped)."
-                .to_owned()
+            "Pairing requires Normal Web.".into()
+        } else if let Some(fp) = data.fingerprint.as_deref() {
+            let lan = data.lan_origin.as_deref().unwrap_or("unavailable");
+            let fallback = data.tailscale_origin.as_deref().unwrap_or("none");
+            format!("Fingerprint {fp} · LAN {lan} · Failover {fallback}")
         } else {
-            format!(
-                "Fingerprint {} · LAN {} · Failover {} · {}",
-                data.fingerprint.as_deref().unwrap_or("pending"),
-                data.lan_origin.as_deref().unwrap_or("detecting on check"),
-                data.tailscale_origin.as_deref().unwrap_or("none"),
-                Format::end_truncate(CLOAK_HANDOFF_CAPABILITIES, 42)
-            )
+            "Scan the QR code in Regents Mobile. It expires in five minutes.".into()
         };
-        let acts = Btn::pair(
-            Btn::view(
-                "phone-refresh-status",
-                "Refresh",
+        let acts = if !online && !sess.locked && has_bin {
+            let slug = if sess.offline_session_enforced {
+                "offline"
+            } else {
+                "connections"
+            };
+            Btn::act(
+                "phone-connection-settings",
+                "Settings",
                 Btn::Ghost,
-                !can_pair,
-                |t, cx| t.refresh_companion_status(false, cx),
-                cx,
-            ),
-            inv_btn(
-                "phone-create-qr",
-                if invite.is_some() {
-                    "Regenerate QR"
-                } else {
-                    "Prepare 5m QR"
-                },
-                Btn::Primary,
-                cx,
-            ),
-        )
-        .gap_1();
+                cx.listener(move |t, _, w, cx| t.shell.open_settings_slug(slug, w, cx)),
+            )
+            .into_any_element()
+        } else {
+            Btn::pair(
+                Btn::view(
+                    "phone-refresh-status",
+                    "Refresh",
+                    Btn::Ghost,
+                    !can_pair,
+                    |t, cx| t.refresh_companion_status(false, cx),
+                    cx,
+                ),
+                inv_btn(
+                    "phone-create-qr",
+                    if invite.is_some() {
+                        "Regenerate QR"
+                    } else {
+                        "Show QR"
+                    },
+                    Btn::Primary,
+                    cx,
+                ),
+            )
+            .gap_1()
+            .into_any_element()
+        };
         let mut rows = vec![
             labeled(
                 Row::custom(title.clone(), Some(sub.clone().into()), acts, cx),
@@ -1622,34 +1662,48 @@ impl RegentsWorkbenchView {
             .tooltip(scope);
             rows.push(Row::sub("Unpair All", scope, btn, cx));
         }
-        rows.push(self.guardian_row(data.guardian, can_pair, cx));
-        rows.push(Row::kv_sub(
-            "Cloak Mesh Peers (Pinned TLS SPKI + Ed25519)",
-            "Remote GPU hosts pinned via 64-hex SPKI SHA-256 and Ed25519 public key.",
-            Format::plural(self.mesh_peers.len(), "mesh peer", "mesh peers"),
+        rows.push(self.guardian_row(data.guardian, can_pair, sess, cx));
+        let (hosts, summary) = match &self.mesh_peers {
+            _ if sess.locked => (&[][..], "Unlock Cloak to see paired hosts.".to_owned()),
+            None => (&[][..], "Checking paired hosts…".to_owned()),
+            Some(Err(())) => (&[][..], "Couldn’t read paired hosts.".to_owned()),
+            Some(Ok(hosts)) if hosts.is_empty() => (&[][..], "No paired GPU hosts".to_owned()),
+            Some(Ok(hosts)) => (
+                hosts.as_slice(),
+                Format::plural(hosts.len(), "paired host", "paired hosts"),
+            ),
+        };
+        rows.push(Row::view_action(
+            "Cloak Mesh",
+            summary,
+            (
+                "mesh-refresh",
+                "Refresh",
+                Btn::Ghost,
+                sess.locked
+                    || self.st.mesh_slot.busy
+                    || self.break_ui_mode(cx) != BreakUiMode::Normal,
+            ),
+            Self::refresh_mesh_peers,
             cx,
         ));
-        for p in &self.mesh_peers {
-            let pid = p.id.clone();
-            let st = if !online {
-                "Paused"
-            } else if p.enabled {
-                "Ready"
-            } else {
+        for p in hosts {
+            let status = if !p.enabled {
                 "Disabled"
+            } else if !online {
+                "Paused"
+            } else {
+                "Paired"
             };
             let spki = Format::end_truncate(&p.spki_sha256_pin, 13);
             let ed = Format::end_truncate(&p.ed25519_pubkey_hex, 13);
-            rows.push(Row::view_action(
-                format!("{} ({})", p.name, p.id),
-                format!("{} · spki:{spki} · ed25519:{ed} · {st}", p.base_url),
-                (
-                    format!("mesh-unpair-{pid}"),
-                    "Remove",
-                    Btn::Ghost,
-                    sess.locked,
+            rows.push(Row::kv_sub(
+                Format::end_truncate(&p.name, 44),
+                format!(
+                    "{} · TLS {spki} · Ed25519 {ed}",
+                    Format::end_truncate(&p.base_url, 52)
                 ),
-                move |t, cx| t.unpair_mesh_peer(&pid, cx),
+                status,
                 cx,
             ));
         }
@@ -1660,17 +1714,34 @@ impl RegentsWorkbenchView {
         &self,
         g: GuardianStatus,
         can_pair: bool,
+        sess: &AppSession,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        #[cfg(feature = "pack-private-crypto")]
+        let editable = can_pair && self.guardian_available(cx);
+        #[cfg(feature = "pack-private-crypto")]
+        if editable
+            && sess.private_unlocked
+            && let Some(editor) = self.guardian_editor(cx)
+        {
+            return editor;
+        }
         let txt = match g {
-            GuardianStatus::Unknown if can_pair => {
-                "Refresh to check for a staged backup. This build can’t create a new one."
+            GuardianStatus::Unknown if sess.locked => "Unlock Cloak to check backups.",
+            GuardianStatus::Unknown if !self.companion.available => {
+                "Phone Companion is unavailable."
             }
-            GuardianStatus::Unknown => "This desktop build can’t create Guardian Vault backups.",
-            GuardianStatus::Empty => "No backup is staged. This build can’t create a new one.",
-            GuardianStatus::Staged => {
-                "A backup is staged in Phone Companion. This build can’t create a new one."
+            GuardianStatus::Unknown if !can_pair => "Backups paused.",
+            GuardianStatus::Unknown if !cfg!(feature = "pack-private-crypto") => {
+                "Backups require the Private pack."
             }
+            GuardianStatus::Unknown => "Check this computer for an encrypted backup.",
+            GuardianStatus::Empty if !cfg!(feature = "pack-private-crypto") => {
+                "Backups require the Private pack."
+            }
+            GuardianStatus::Empty if !sess.private_unlocked => "Unlock Private to back up wallets.",
+            GuardianStatus::Empty => "No backup staged on this computer.",
+            GuardianStatus::Staged => "Encrypted backup staged on this computer.",
             GuardianStatus::ConfirmClear => {
                 "Clear the staged backup from Phone Companion? Your local vault and pairings stay intact."
             }
@@ -1689,39 +1760,33 @@ impl RegentsWorkbenchView {
                     "phone-guardian-clear-cancel",
                     "Cancel",
                     |t, cx| {
-                        t.companion.cancel_guardian_clear();
+                        t.companion.dismiss_guardian();
                         cx.notify();
                     },
                     cx,
                 ),
             )
         } else {
-            UiSurface::row_wrap()
-                .child(
-                    Btn::of(
-                        "phone-guardian-open",
-                        "Stage Backup…",
-                        Btn::Ghost,
-                        true,
-                        |_, _, _| {},
-                    )
-                    .tooltip(txt),
-                )
-                .when(g == GuardianStatus::Staged, |r| {
-                    r.child(Btn::view(
-                        "phone-guardian-clear",
-                        "Clear Staged Backup…",
-                        Btn::Ghost,
-                        !can_pair,
-                        |t, cx| {
-                            if t.companion.data.guardian == GuardianStatus::Staged {
-                                t.companion.data.guardian = GuardianStatus::ConfirmClear;
-                                cx.notify();
-                            }
-                        },
-                        cx,
-                    ))
-                })
+            let actions = UiSurface::row_wrap();
+            #[cfg(feature = "pack-private-crypto")]
+            let actions = actions.when(editable, |r| {
+                r.child(self.guardian_actions(sess.private_unlocked, cx))
+            });
+            actions.when(g == GuardianStatus::Staged, |r| {
+                r.child(Btn::view(
+                    "phone-guardian-clear",
+                    "Clear Staged Backup…",
+                    Btn::Ghost,
+                    !can_pair,
+                    |t, cx| {
+                        if t.companion.data.guardian == GuardianStatus::Staged {
+                            t.companion.data.guardian = GuardianStatus::ConfirmClear;
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                ))
+            })
         };
         labeled(
             Row::custom("Guardian Vault", Some(txt.into()), acts, cx),
@@ -1743,7 +1808,7 @@ impl RegentsWorkbenchView {
             self.build_companion_status_rows(sess, online, chrono::Utc::now().timestamp(), cx);
         let az = self.service.aztec_companion_summary();
         let az_sub = format!(
-            "Network {} · Tor {} · {} · Cryptographic zkTLS verifier active (zero mock bypasses)",
+            "{} · Tor {} · {}",
             az.network,
             az.tor_posture,
             Format::plural(
@@ -1763,17 +1828,20 @@ impl RegentsWorkbenchView {
             "regents-open-aztec-zktls",
             format!("Open Private → Aztec ({badge})"),
             Btn::Ghost,
-            cx.listener(|t, _, w, cx| t.open_sphere(CloakSphere::PrivateFunds, w, cx)),
-        );
-        let sub = format!(
-            "Bonjour {CLOAK_HANDOFF_BONJOUR_SERVICE} (port {CLOAK_HANDOFF_DEFAULT_PORT}) · iOS (29229ad8) & Android (75f398ec)."
+            cx.listener(|t, _, w, cx| {
+                let dest = CloakDestination::PrivateFunds {
+                    sub: PrivateFundsSubRoute::Aztec,
+                };
+                t.shell
+                    .navigate_with_return("Mobile", t.current_nav_destination(), dest, w, cx);
+            }),
         );
         FormPageBuilder::new("regents-phone-companion-card")
             .gap(8.)
             .section_sub(
                 "phone-companion-status-group",
-                "Phone Companion (cloak-handoff)",
-                sub,
+                "Phone Companion",
+                "iPhone and Android",
                 cx,
             )
             .rows(rows)

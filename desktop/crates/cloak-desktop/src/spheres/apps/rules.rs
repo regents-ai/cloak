@@ -5,12 +5,14 @@
 mod coding_agents;
 mod delegation;
 mod firewall;
+mod local_apps;
+mod providers;
 mod spending;
 
 use super::break_ui::preview_remote_leases;
 use super::state::{
-    AppsPostureStamp, AppsUiState, CancelHandle, CodingToolUiRow, LeaseResult, OneTimeLeaseBanner,
-    Slot, ToolChange, check_remote_mcp_store_safe, door_status_label, download_neural_pii,
+    AppsPostureStamp, AppsUiState, CancelHandle, CodingToolUiRow, KeyTarget, LeaseResult,
+    OneTimeLeaseBanner, Slot, ToolChange, check_remote_mcp_store_safe, download_neural_pii,
     execute_batch_cloud_connect, execute_tool_change, format_lease_scope_note,
     inspect_neural_pii_readonly, load_remote_leases_readonly, patch_gateway_firewall,
     remove_neural_pii_blocking, stamp_from_session, store_notice, unscanned_tools,
@@ -18,6 +20,7 @@ use super::state::{
 use crate::integration_shell::{
     PostureRequirement, spawn_await_apply, spawn_bg_apply, spawn_bg_guarded,
 };
+use crate::spheres::settings::SettingsAnchor;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::hermes::{HermesWireOptions, audit_hermes_profile_for_cloud};
 use cloak_core::neural_pii::TRACKED_LABELS;
@@ -30,7 +33,7 @@ use cloak_core::storage;
 use cloak_desktop_service::domains::boundless_sessions::{
     CloudAgentRoutingSnapshot, cloud_route_compatibility_for_app,
 };
-use cloak_desktop_service::domains::door_gateway::connected_apps::AppRuleEdit;
+use cloak_desktop_service::domains::door_gateway::connected_apps::{AppRuleEdit, FileAppState};
 use cloak_desktop_service::{
     ALL_CLOUD_ROUTES, DesktopService, LifecycleEvent, TRAY_CYCLE_CLOUD_ROUTES,
     cloud_route_effective_for_tool, cloud_route_short_label, parse_usd_micros_checked,
@@ -38,7 +41,7 @@ use cloak_desktop_service::{
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, InputCap,
-    NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, StatusPill, UiSurface,
+    LucideIcon, NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::component::{Disableable as _, switch::Switch, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -48,6 +51,17 @@ use uuid::Uuid;
 
 const LEASE_TTL: &[(u32, &str)] = &[(15, "15m"), (60, "1h"), (240, "4h"), (480, "8h")];
 const CAP_PRESETS: &[&str] = &["1", "5", "10", "25"];
+
+fn transport_label(cloud: &CloudAgentRoutingSnapshot) -> &'static str {
+    match (cloud.token_tor, cloud.enabled, cloud.tor_available) {
+        (true, false, _) if cloud.selected_route == DoorRoute::Zkapi => "Tor required",
+        (true, false, _) => "Tor saved",
+        (true, true, false) => "Tor unavailable",
+        (true, true, true) => "Tor",
+        (false, false, _) => "Direct HTTPS selected",
+        (false, true, _) => "Direct HTTPS",
+    }
+}
 
 pub fn ledger_backup_row(
     service: DesktopService,
@@ -508,13 +522,9 @@ impl WorkspaceWindow {
             .cloud_routing_set_enabled(on, Some(route))
             .map(|n| {
                 if n.enabled {
-                    format!(
-                        "Cloud routing ON ({} · {}).",
-                        n.route_label,
-                        Format::pick(n.token_tor, "Tor", "Cloud Direct")
-                    )
+                    format!("{} · {}", n.route_label, transport_label(&n))
                 } else {
-                    "Cloud routing OFF — coding agents routed to Local.".into()
+                    "Cloud routing off.".into()
                 }
             });
         self.finish_cloud_op(NoticeTone::LiveGreen, res, true, cx);
@@ -539,7 +549,7 @@ impl WorkspaceWindow {
         }
     }
 
-    fn dismiss_one_time_lease(&mut self, cx: &mut Context<Self>) {
+    fn dismiss_one_time_lease(&self, cx: &mut Context<Self>) {
         let (b, clip) = {
             let st = self.apps_ui_mut(cx);
             (st.one_time_lease.take(), st.lease_clipboard.clone())
@@ -593,19 +603,61 @@ impl WorkspaceWindow {
             (on, !can_mut),
             cx.listener(|t, c: &bool, _, cx| t.toggle_incognito(*c, cx)),
         );
-        let hero_sub = format!(
-            "{} · localhost:{port} · {} configured",
-            door_status_label(stamp, paused, &door),
-            Format::plural(wired_n, "app", "apps")
+        let mut hero_sub = format!(
+            "{} · localhost:{port}",
+            self.session.read(cx).door_status_label(paused, &door)
         );
-        let scan_btn = Btn::view(
-            "apps-scan-tools-btn",
-            scan_lbl,
-            Btn::Ghost,
-            scan_busy,
-            |t, cx| t.trigger_tool_scan_async(true, cx),
-            cx,
-        );
+        if wired_n > 0 {
+            hero_sub += &format!(
+                " · {} configured",
+                Format::plural(wired_n, "coding tool", "coding tools")
+            );
+        }
+        let registrations = if can_mut {
+            self.service.connected_app_snapshot()
+        } else {
+            Default::default()
+        };
+        let can_add = can_mut
+            && door.running
+            && on
+            && registrations.1.is_none()
+            && !self.service.has_external_readonly_host();
+        let add = Btn::symbol(
+            "apps-local-add",
+            Format::pick(
+                ui.add_local_app_open,
+                "Close local app setup",
+                "Add local app",
+            ),
+            if ui.add_local_app_open {
+                LucideIcon::X
+            } else {
+                LucideIcon::Plus
+            },
+            cx.listener(|t, _, _, cx| {
+                t.update_apps_ui(cx, |s| s.add_local_app_open = !s.add_local_app_open)
+            }),
+        )
+        .aria_expanded(ui.add_local_app_open)
+        .disabled(!can_add || ui.slot(Slot::Lease).busy || ui.one_time_lease.is_some());
+        let scan_btn = if !ui.tools_scanned || scan_busy {
+            Btn::view(
+                "apps-scan-tools-btn",
+                scan_lbl,
+                Btn::Ghost,
+                scan_busy,
+                |t, cx| t.trigger_tool_scan_async(true, cx),
+                cx,
+            )
+        } else {
+            Btn::symbol(
+                "apps-scan-tools-btn",
+                "Rescan coding agents",
+                LucideIcon::RefreshCw,
+                cx.listener(|t, _, _, cx| t.trigger_tool_scan_async(true, cx)),
+            )
+        };
         let wirer_hdr = PageHeader::new("Coding Agents")
             .compact()
             .right(scan_btn)
@@ -624,21 +676,23 @@ impl WorkspaceWindow {
         } else {
             Vec::new()
         };
-        let (unconn, agent_rows) = self.coding_agent_rows(
-            ui,
-            tools,
-            &cloud,
-            (can_mut, paused, door.running && !stamp.offline),
-            window,
-            cx,
-        );
+        let (unconn, agent_rows) =
+            self.coding_agent_rows(ui, tools, &cloud, (can_mut, paused, &door), window, cx);
         let batch_route = cloud.selected_route;
         let batch_lbl = cloud.route_label.clone();
         let batch_dis = !can_mut || ui.slot(Slot::Wire).busy;
         let mut page = FormPageBuilder::new("apps-rules-scroll")
             .gap(12.)
             .bare_section("apps-incognito-hero", cx)
-            .sub("Connected Apps", hero_sub, hero_sw, cx)
+            .sub("Connected Apps", hero_sub, Btn::pair(add, hero_sw), cx)
+            .when(normal && !stamp.locked, |b| {
+                let rows = if ui.tools_scanned && registrations.1.is_none() {
+                    registrations.0.as_slice()
+                } else {
+                    &[]
+                };
+                self.add_local_setup(b, ui, rows, can_add, window, cx)
+            })
             .when(door.pause_save_pending, |b| {
                 let act = ("apps-pause-retry", "Retry", Btn::Primary, !can_mut);
                 b.view_action(
@@ -711,7 +765,7 @@ impl WorkspaceWindow {
             )
             .rows(agent_rows);
         page = self
-            .add_per_app_spending(page, ui, tools, (stamp, can_mut), window, cx)
+            .add_per_app_spending(page, ui, registrations, (stamp, can_mut), window, cx)
             .standalone(backup, cx)
             .standalone(share_card, cx)
             .section_sub(
@@ -741,12 +795,7 @@ impl WorkspaceWindow {
             .finish_scroll(cx)
     }
 
-    fn one_time_lease_row(
-        &self,
-        b: &OneTimeLeaseBanner,
-        tok: String,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn one_time_lease_row(&self, b: &OneTimeLeaseBanner, cx: &mut Context<Self>) -> AnyElement {
         let copy = |json: bool, what: &'static str| {
             let b = b.clone();
             cx.listener(move |t, _, _, cx| {
@@ -758,16 +807,35 @@ impl WorkspaceWindow {
                         cx,
                     )
                 {
-                    let msg = format!(
-                        "Copied {what} to clipboard (auto-cleared in 30s or on dismiss/lock)."
-                    );
-                    t.apps_note(NoticeTone::InfoBlue, msg, cx);
+                    if let Some(KeyTarget::Local { copy_note, .. }) = t
+                        .apps_ui_mut(cx)
+                        .one_time_lease
+                        .as_mut()
+                        .map(|lease| &mut lease.target)
+                    {
+                        *copy_note = if json {
+                            "MCP settings copied. Clipboard clears in 30s or on Done."
+                        } else {
+                            "API key copied. Clipboard clears in 30s or on Done."
+                        };
+                        cx.notify();
+                    } else {
+                        t.apps_note(
+                            NoticeTone::InfoBlue,
+                            format!("Copied {what}. Clipboard clears in 30s or on Done."),
+                            cx,
+                        );
+                    }
                 }
             })
         };
         let c_tok = CopySecretButton::ephemeral(
             "rmcp-copy-token-btn",
-            "Copy Token",
+            Format::pick(
+                matches!(b.target, KeyTarget::Local { .. }),
+                "Copy API Key",
+                "Copy Token",
+            ),
             false,
             false,
             copy(false, "one-time token"),
@@ -781,10 +849,10 @@ impl WorkspaceWindow {
         );
         let dismiss = Btn::view(
             "rmcp-dismiss-token-btn",
-            "Dismiss & Wipe",
-            Btn::Danger,
+            "Done",
+            Btn::Ghost,
             false,
-            Self::dismiss_one_time_lease,
+            |t, cx| t.dismiss_one_time_lease(cx),
             cx,
         );
         let bar = ActionBar::new("rmcp-one-time-actions")
@@ -792,15 +860,21 @@ impl WorkspaceWindow {
             .secondary(c_json)
             .danger(dismiss)
             .render(cx);
-        let head = format!(
-            "One-time bearer token for {} — shown once, never saved in plaintext",
-            b.label
-        );
-        let body = format!(
-            "{tok} · Expires: {} · Tunnel: {}",
-            b.expires_at,
-            Format::end_truncate(&b.ssh_tunnel_command, 84)
-        );
+        let (head, body) = match &b.target {
+            KeyTarget::Local { copy_note, .. } => {
+                (format!("{} · Local only", b.label), (*copy_note).to_owned())
+            }
+            KeyTarget::Remote {
+                expires_at, tunnel, ..
+            } => (
+                format!("One-time token for {}", b.label),
+                format!(
+                    "{} · Expires: {expires_at} · Tunnel: {}",
+                    b.secret_snapshot(false).unwrap_or_default(),
+                    Format::end_truncate(tunnel, 84)
+                ),
+            ),
+        };
         PostureBanner::new(NoticeTone::SecurityOrange, head)
             .body(body)
             .action(bar)
@@ -914,7 +988,7 @@ impl WorkspaceWindow {
             "hermes-mint-remote-lease-btn",
             Format::pick(l_busy, "Creating…", "Create Lease"),
             Btn::Ghost,
-            l_dis,
+            l_dis || ui.one_time_lease.is_some(),
             Self::create_remote_lease,
             cx,
         );
@@ -980,8 +1054,8 @@ impl WorkspaceWindow {
             .when_some(ui.remote_leases_error.as_ref().filter(|_| !self.is_any_break_ui_active(cx)), |b, e| {
                 b.row(PostureBanner::new(NoticeTone::SecurityOrange, e.clone()).padded(cx))
             })
-            .when_some(ui.one_time_lease.as_ref().filter(|x| !x.is_wiped()).and_then(|x| x.secret_snapshot(false).map(|t| (x, t))),
-                |b, (x, tok)| b.row(self.one_time_lease_row(x, tok, cx)));
+            .when_some(ui.one_time_lease.as_ref().filter(|x| matches!(x.target, KeyTarget::Remote { .. }) && !x.is_wiped()),
+                |b, x| b.row(self.one_time_lease_row(x, cx)));
         if leases.is_empty() {
             return b.row(EmptyState::padded_quiet("No active Remote MCP leases.", cx));
         }
@@ -1026,24 +1100,35 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FormPageBuilder {
-        let (route, r_lbl) = (cloud.selected_route, cloud.route_label.clone());
-        let status = if stamp.offline {
-            "Off · Offline session".to_owned()
-        } else if cloud.blocked {
-            if cloud.security_profile.route_refusal(route).is_some() {
-                format!("{r_lbl} · Unavailable in this mode")
-            } else {
-                format!("Apps paused · {r_lbl}")
-            }
-        } else if cloud.enabled {
-            let tr = Format::pick(
-                cloud.token_tor,
-                Format::pick(cloud.tor_available, "Tor", "Tor unavailable"),
-                "Cloud Direct",
-            );
-            format!("{r_lbl} · {tr}")
+        let settings = if cloud.offline {
+            SettingsAnchor::OfflineSession
         } else {
-            format!("Off · {r_lbl} selected")
+            SettingsAnchor::Connections
+        };
+        let connection_settings = Btn::v_win(
+            "qc-switch-cloud-mode-btn",
+            "Connection Settings…",
+            Btn::Ghost,
+            !can_mut,
+            move |t, w, cx| {
+                t.open_settings_at(settings, w, cx);
+            },
+            cx,
+        );
+        if cloud.security_profile == SecurityProfile::LocalOnly {
+            let status = Format::pick(cloud.offline, "Off · Offline Session", "Off · Local only");
+            return b.sub("Cloud Routing", status, connection_settings, cx);
+        }
+        let route = cloud.selected_route;
+        let transport = transport_label(cloud);
+        let status = if cloud.security_profile.route_refusal(route).is_some() {
+            "Unavailable in this mode"
+        } else if cloud.blocked {
+            "Apps paused"
+        } else if cloud.enabled {
+            "On"
+        } else {
+            "Off"
         };
         let master_sw = ui_sw(
             "qc-master-cloud-switch",
@@ -1051,72 +1136,14 @@ impl WorkspaceWindow {
             (cloud.enabled, !can_mut || cloud.blocked),
             cx.listener(move |t, c: &bool, _, cx| t.toggle_cloud_master(*c, route, cx)),
         );
-        let show_sw = !stamp.offline
-            && stamp.effective_profile != SecurityProfile::PrivateCloud
-            && !cloud.paranoid;
         let hdr_ctrl = UiSurface::row_wrap()
             .gap_2()
-            .when(show_sw, |el| {
-                el.child(Btn::view(
-                    "qc-switch-cloud-mode-btn",
-                    "Switch to Cloud Mode",
-                    Btn::Ghost,
-                    !can_mut,
-                    |t, cx| {
-                        let _ = t.service.handle_lifecycle_event(
-                            LifecycleEvent::SecurityProfileChanged(SecurityProfile::PrivateCloud),
-                        );
-                        t.refresh_all_stores(cx);
-                        t.sync_native_tray_state(cx);
-                    },
-                    cx,
-                ))
-            })
+            .when(
+                cloud.security_profile != SecurityProfile::PrivateCloud && !cloud.paranoid,
+                |el| el.child(connection_settings),
+            )
             .child(master_sw);
-        let routes = if ui.quick_connect_show_all_providers {
-            ALL_CLOUD_ROUTES
-        } else {
-            TRAY_CYCLE_CLOUD_ROUTES
-        };
-        let pills = UiSurface::row_wrap()
-            .gap_1()
-            .children(routes.iter().copied().map(|r| {
-                Btn::view(
-                    format!("qc-provider-{}", r.as_str()),
-                    cloud_route_short_label(r),
-                    Btn::active_kind(r == route),
-                    !can_mut || stamp.offline,
-                    move |t, cx| {
-                        let res = t
-                            .service
-                            .cloud_routing_select_route(r)
-                            .map(|n| format!("Selected {} for coding agents.", n.route_label));
-                        t.finish_cloud_op(NoticeTone::InfoBlue, res, true, cx);
-                    },
-                    cx,
-                )
-                .aria_selected(r == route)
-            }))
-            .child(Btn::v_ghost(
-                "qc-toggle-all-providers-btn",
-                Format::pick(
-                    ui.quick_connect_show_all_providers,
-                    "Fewer",
-                    "All Providers…",
-                ),
-                |t, cx| {
-                    t.update_apps_ui(cx, |st| {
-                        st.quick_connect_show_all_providers = !st.quick_connect_show_all_providers
-                    })
-                },
-                cx,
-            ));
-        let sub = CloudSubRoute::from_alias(route.as_str()).unwrap_or(CloudSubRoute::Boundless);
-        let prov_lbl = Format::pick(
-            route == DoorRoute::BoundlessKey,
-            "API Key…",
-            "Provider Settings…",
-        );
+        let prov_row = self.quick_provider_gallery(ui, route, stamp, can_mut, window, cx);
         let allow_dis =
             !can_mut || ui.slot(Slot::Wire).busy || self.service.has_external_readonly_host();
         let next_tor = !cloud.token_tor;
@@ -1124,24 +1151,31 @@ impl WorkspaceWindow {
             window.use_keyed_state(("qc-custom-cap", stamp.service_generation), cx, |w, cx| {
                 InputCap::capped_input(w, cx, "e.g. 50.00", 32)
             });
+        let transport_ctrl = UiSurface::row_wrap()
+            .gap_1()
+            .when(cloud.can_toggle_tor, |row| {
+                row.child(
+                    Btn::view(
+                        "qc-transport-toggle-btn",
+                        Format::pick(next_tor, "Use Tor", "Use Direct HTTPS"),
+                        Btn::Ghost,
+                        !can_mut,
+                        move |t, cx| {
+                            if let Err(e) = t.service.cloud_routing_set_tor(next_tor) {
+                                t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
+                            }
+                            t.refresh_all_stores(cx);
+                            t.sync_native_tray_state(cx);
+                        },
+                        cx,
+                    )
+                    .when(!next_tor, |b| {
+                        b.tooltip("Shares your network address with the provider")
+                    }),
+                )
+            });
         let allow_ctrl = UiSurface::row_wrap()
             .gap_1()
-            .child(
-                Btn::v_toggle(
-                    "qc-transport-toggle-btn",
-                    Format::pick(cloud.token_tor, "Mode: Tor", "Mode: Cloud Direct"),
-                    cloud.token_tor,
-                    move |t, cx| {
-                        if let Err(e) = t.service.cloud_routing_set_tor(next_tor) {
-                            t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
-                        }
-                        t.refresh_all_stores(cx);
-                        t.sync_native_tray_state(cx);
-                    },
-                    cx,
-                )
-                .disabled(!can_mut || !cloud.can_toggle_tor),
-            )
             .children(CAP_PRESETS.iter().copied().map(|amount| {
                 let field = inp.clone();
                 Btn::v_win(
@@ -1169,28 +1203,20 @@ impl WorkspaceWindow {
                     cx,
                 )
                 .disabled(allow_dis),
-            )
-            .child(Btn::v_win_act(
-                "qc-open-provider-settings-btn",
-                prov_lbl,
-                Btn::Ghost,
-                move |t, w, cx| {
-                    t.navigate_destination(CloakDestination::Cloud { sub }, w, cx);
-                },
-                cx,
-            ));
-        let prov_row = Row::new("Provider")
-            .stacked(true)
-            .trailing(pills)
-            .render(cx);
-        let allow_sub = cloud.allowance_label.clone();
+            );
+        let link = format!("{transport} · {}", cloud.allowance_label);
         b = b
             .sub("Cloud Routing", status, hdr_ctrl, cx)
             .when_some(spending::quick_connect_policy_banner(cloud, cx), |b, n| {
                 b.row(n)
             })
             .row(prov_row)
-            .sub("Transport & Daily Caps", allow_sub, allow_ctrl, cx);
+            .sub("Connection & spending", link, transport_ctrl, cx)
+            .row(
+                Row::new("Daily cap per app")
+                    .trailing(allow_ctrl)
+                    .render(cx),
+            );
         if ui.quick_connect_custom_cap_open {
             let cap_in = inp.clone();
             let btn = Btn::v_primary(

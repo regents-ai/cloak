@@ -52,6 +52,8 @@ pub struct StagedProposal {
     pub approval_binding: ApprovalBindingV3,
     pub created_at: DateTime<Utc>,
     #[serde(skip)]
+    pub original_text: String,
+    #[serde(skip)]
     pub result_bytes: Vec<u8>,
 }
 
@@ -582,6 +584,7 @@ pub fn stage_patch_proposal(
         removed_lines,
         approval_binding: binding,
         created_at: now,
+        original_text: read_record.content.clone(),
         result_bytes,
     })
 }

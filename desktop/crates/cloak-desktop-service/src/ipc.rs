@@ -161,11 +161,21 @@ struct IpcStatusPayload {
     apps_paused: bool,
     offline_session_enforced: bool,
     tor_available: bool,
+    token_tor: Option<bool>,
+    paranoid_mode: Option<bool>,
+    save_new_chats: Option<bool>,
+    cover_traffic: Option<cloak_core::paranoid::CoverLiveState>,
+    rewriter_enabled: Option<bool>,
+    rewriter_ready: Option<bool>,
+    pause_save_pending: Option<bool>,
+    managed_engine_state: &'static str,
+    managed_engine_kind: Option<&'static str>,
     service_generation: u64,
     policy_epoch: u64,
     accounting_revision: u64,
     door_running: bool,
     door_paused: bool,
+    door_suspended: bool,
     door_port: Option<u16>,
     configured_door_port: u16,
     data_dir: String,
@@ -218,6 +228,33 @@ fn build_status_payload(svc: &DesktopService) -> IpcStatusPayload {
     let door = svc.door_gateway_snapshot();
     let data_dir = svc.data_dir().display().to_string();
     let g = svc.inner.lock().unwrap_or_else(|e| e.into_inner());
+    let unlocked = !g.meta.locked;
+    let running = unlocked && door.running;
+    let agent = &g.workspace_agent;
+    let (managed_engine_state, managed_engine_kind) = if g.meta.locked {
+        ("locked", None)
+    } else if let Some(ep) = &agent.managed_mlx_endpoint {
+        let kind = match ep.kind_label.as_str() {
+            "TensorFold" => "tensorfold",
+            "oMLX" => "omlx",
+            "mlx-serve" => "mlx-serve",
+            _ => "managed",
+        };
+        (
+            if ep.live_identity().is_some() {
+                "running"
+            } else {
+                "stopped"
+            },
+            Some(kind),
+        )
+    } else if agent.managed_llama.status().running {
+        ("running", Some("llama"))
+    } else if agent.managed_llama.pid().is_some() {
+        ("starting", Some("llama"))
+    } else {
+        ("stopped", None)
+    };
     IpcStatusPayload {
         pid: std::process::id(),
         locked: g.meta.locked,
@@ -225,13 +262,23 @@ fn build_status_payload(svc: &DesktopService) -> IpcStatusPayload {
         security_profile: wire_to_profile(&g.meta.security_profile),
         apps_paused: g.meta.apps_paused,
         offline_session_enforced: g.meta.offline_session_enforced,
-        tor_available: door.cover_traffic.tor_available,
+        tor_available: unlocked && door.cover_traffic.tor_available,
+        token_tor: g.live_token_tor().filter(|_| unlocked),
+        paranoid_mode: unlocked.then_some(door.paranoid.enabled),
+        save_new_chats: unlocked.then(|| agent.default_saved()),
+        cover_traffic: unlocked.then_some(door.cover_traffic.live_state),
+        rewriter_enabled: unlocked.then_some(door.rewrite.enabled),
+        rewriter_ready: unlocked.then_some(door.rewrite.ready),
+        pause_save_pending: unlocked.then_some(door.pause_save_pending),
+        managed_engine_state,
+        managed_engine_kind,
         service_generation: g.meta.service_generation,
         policy_epoch: g.meta.policy_epoch,
         accounting_revision: g.meta.accounting_revision,
-        door_running: door.running,
+        door_running: running,
         door_paused: door.paused,
-        door_port: door.bound_port,
+        door_suspended: door.suspended || g.meta.locked,
+        door_port: door.bound_port.filter(|_| running),
         configured_door_port: door.configured_port,
         data_dir,
     }
@@ -255,8 +302,8 @@ fn handle_request(weak_svc: &WeakDesktopService, raw_line: &str) -> IpcResponse 
 }
 
 fn dispatch_command(svc: &DesktopService, req: IpcRequest) -> IpcResponse {
-    match req.command.as_str() {
-        "status" => json_ok(build_status_payload(svc)),
+    let snapshot = match req.command.as_str() {
+        "status" => return json_ok(build_status_payload(svc)),
         "door_status" => json_ok(svc.door_gateway_snapshot()),
         "spend_snapshot" => json_ok(svc.door_spend_snapshot()),
         "connected_apps" => {
@@ -314,13 +361,23 @@ fn dispatch_command(svc: &DesktopService, req: IpcRequest) -> IpcResponse {
             ) {
                 return resp;
             }
-            match svc.handle_lifecycle_event(LifecycleEvent::SessionLock) {
+            return match svc.handle_lifecycle_event(LifecycleEvent::SessionLock) {
                 Ok(_) => json_ok(build_status_payload(svc)),
                 Err(err) => IpcResponse::err("lock_failed", err.to_string()),
-            }
+            };
         }
-        "set_security_profile" => handle_set_security_profile(svc, &req),
-        _ => IpcResponse::err("unknown_command", "Unknown IPC command."),
+        "set_security_profile" => return handle_set_security_profile(svc, &req),
+        _ => return IpcResponse::err("unknown_command", "Unknown IPC command."),
+    };
+    // Check the lock and the caller’s requested revisions after collecting the snapshot.
+    match check_session_guards(
+        svc,
+        req.expected_generation,
+        req.expected_policy_epoch,
+        true,
+    ) {
+        Ok(()) => snapshot,
+        Err(response) => response,
     }
 }
 
@@ -332,10 +389,7 @@ fn check_session_guards(
 ) -> Result<(), IpcResponse> {
     let g = svc.inner.lock().unwrap_or_else(|e| e.into_inner());
     if require_unlocked && g.meta.locked {
-        return Err(IpcResponse::err(
-            "locked",
-            "Unlock Cloak before changing the security profile.",
-        ));
+        return Err(IpcResponse::err("locked", "Unlock Cloak to continue."));
     }
     if let Some(gen_val) = expected_gen
         && g.meta.service_generation != gen_val

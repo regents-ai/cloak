@@ -116,7 +116,7 @@ fn provider_wallet_kind(key: CloudProviderKey, ui: &CloudUiState) -> Option<Wall
 }
 
 fn provider_accepts_api_key(key: CloudProviderKey, def: Option<&ProviderDefinition>) -> bool {
-    matches!(key, CloudProviderKey::Orbio | CloudProviderKey::Boundless)
+    key == CloudProviderKey::Orbio
         || def.is_some_and(|d| {
             matches!(
                 d.auth_type,
@@ -160,9 +160,7 @@ pub(super) fn inspect_credentials_vault_readonly(
                 }
             }
             for w in store.list_wallets() {
-                snap.wallet_addresses
-                    .entry(w.kind.title().to_owned())
-                    .or_insert(w.address);
+                snap.wallet_addresses.entry(w.kind).or_insert(w.address);
             }
         }
         Ok(None) => {}
@@ -170,16 +168,7 @@ pub(super) fn inspect_credentials_vault_readonly(
     }
     if has_bounded_file(&data_dir.join("orbio-oauth.sealed"), "orbio-oauth.sealed") {
         let status = OrbioOAuthManager::new(data_dir.to_path_buf()).status(profile);
-        snap.orbio_oauth_state = Some(
-            match status.state {
-                OrbioConnectionState::Disconnected => "Disconnected",
-                OrbioConnectionState::Connected => "Connected (rotating OAuth PKCE)",
-                OrbioConnectionState::SuspendedByProfile => "Suspended by Security Profile",
-                OrbioConnectionState::RefreshUncertain => "Refresh uncertain — reconnect",
-                OrbioConnectionState::Revoked => "Revoked — reconnect",
-            }
-            .to_owned(),
-        );
+        snap.orbio_oauth_state = Some(status.state);
         if let Some(bal) = status.key_info.and_then(|i| valid_amount(i.balance_usd)) {
             snap.orbio_balance_label = Some(format!("${bal:.2} Orbio credit"));
         }
@@ -951,6 +940,17 @@ pub(super) struct ProviderPanel<'a> {
 }
 
 impl ProviderPanel<'_> {
+    fn tor_route_sub(self, selected: bool) -> &'static str {
+        if self.stamp.offline || self.stamp.effective_profile == SecurityProfile::LocalOnly {
+            return "Cloud requests paused";
+        }
+        match (selected, self.schema.tor_ready) {
+            (true, false) => "Tor selected · Not connected",
+            (true, true) => TOR_ON_SUB,
+            (false, _) => TOR_OFF_SUB,
+        }
+    }
+
     fn base_url(self) -> String {
         if self.schema.key == CloudProviderKey::Blackthorn {
             return match self.ui.blackthorn_connection_mode {
@@ -1073,7 +1073,7 @@ impl CloudUiState {
         self.pearl_residency_verified_host = None;
         self.venice_live = None;
     }
-    fn checking_keys(&self) -> bool {
+    pub(super) fn checking_keys(&self) -> bool {
         self.vault_scan.busy || self.provider_key.busy || !self.vault_snapshot.loaded
     }
 }
@@ -1242,6 +1242,22 @@ impl WorkspaceWindow {
         )
     }
 
+    pub(super) fn set_token_tor_from_cloud_ui(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(live) = self.live_cloud_stamp(cx) else {
+            return;
+        };
+        match self.service.door_gateway_set_token_tor(enabled) {
+            Ok(()) => self.update_cloud_ui(cx, |st| {
+                reset_cloud_transport(st);
+                st.token_tor = enabled;
+                st.status_notice = None;
+            }),
+            Err(err) => self.update_cloud_ui(cx, |st| st.set_notice(err, live)),
+        }
+        self.refresh_all_stores(cx);
+        self.sync_native_tray_state(cx);
+    }
+
     fn cloud_tor_sw(
         &self,
         id: &'static str,
@@ -1312,11 +1328,21 @@ impl WorkspaceWindow {
                 } else {
                     snap.security_profile
                 };
+                let token_tor =
+                    (!snap.locked).then(|| this.service.door_route_settings().token_tor);
                 let st = this.cloud_state_mut(cx);
                 let prev_locked = st.last_observed_locked;
                 let mut changed = false;
                 if st.needs_reconcile(ep, sg, eff, off, tor) {
                     st.reconcile_posture_persistent(ep, sg, eff, off, tor);
+                    changed = true;
+                }
+                if !snap.locked
+                    && let Some(tor) = token_tor
+                    && st.token_tor != tor
+                {
+                    reset_cloud_transport(st);
+                    st.token_tor = tor;
                     changed = true;
                 }
                 if snap.locked {
@@ -2145,7 +2171,7 @@ impl WorkspaceWindow {
         let accepts_key = provider_accepts_api_key(key, panel.definition);
         let saved_mask = ui.vault_snapshot.configured_keys.get(route_id);
         let wallet_addr = provider_wallet_kind(key, ui)
-            .and_then(|wk| ui.vault_snapshot.wallet_addresses.get(wk.title()));
+            .and_then(|wk| ui.vault_snapshot.wallet_addresses.get(&wk));
         let probe_busy = ui.provider_health_busy == Some(key);
         let available = state == Readiness::Ready && ui.provider_health_busy.is_none();
         let health = ui
@@ -2171,10 +2197,16 @@ impl WorkspaceWindow {
             let vault = &ui.vault_snapshot;
             let mut parts = Vec::new();
             if key == CloudProviderKey::Orbio {
-                parts.push(format!(
-                    "OAuth: {}",
-                    vault.orbio_oauth_state.as_deref().unwrap_or("Disconnected")
-                ));
+                let status = match vault.orbio_oauth_state {
+                    Some(OrbioConnectionState::Connected) => "Connected (rotating OAuth PKCE)",
+                    Some(OrbioConnectionState::SuspendedByProfile) => {
+                        "Suspended by Security Profile"
+                    }
+                    Some(OrbioConnectionState::RefreshUncertain) => "Refresh uncertain — reconnect",
+                    Some(OrbioConnectionState::Revoked) => "Revoked — reconnect",
+                    _ => "Disconnected",
+                };
+                parts.push(format!("OAuth: {status}"));
                 parts.extend(vault.orbio_balance_label.clone());
                 parts.extend(saved_mask.map(|m| format!("Gateway key {m}")));
             } else if accepts_key {
@@ -2369,12 +2401,14 @@ impl WorkspaceWindow {
                 ("Morph open & uncensored catalog", "Check catalog")
             }
             CloudProviderKey::Morph => ("Morph key & live models", "Check key & models"),
+            CloudProviderKey::Boundless => ("Boundless API", "Check models"),
             _ => ("Live Endpoint Health & Balance", "Check Health & Balance"),
         };
         let probe_sub = match state {
             Readiness::Blocked(r, Some(a)) => format!("{r} · {a}"),
             Readiness::Blocked(r, None) => r.to_owned(),
             Readiness::Ready if probe_busy => "Checking…".into(),
+            Readiness::Ready if key == CloudProviderKey::Boundless => "Request the model list without sending a chat.".into(),
             Readiness::Ready
                 if key == CloudProviderKey::Blackthorn
                     && ui.blackthorn_connection_mode == BlackthornConnectionMode::DirectCvm =>
@@ -2470,7 +2504,6 @@ impl WorkspaceWindow {
     pub(super) fn render_provider_detail(
         &self,
         schema: &CloudProviderSchema,
-        _ui: &CloudUiState,
         taxonomy: &EvaluatedPrivacyTaxonomy,
         stamp: CloudPostureStamp,
         cx: &mut Context<Self>,
@@ -2523,7 +2556,7 @@ impl WorkspaceWindow {
                         .child(
                             UiSurface::row_wrap()
                                 .gap_2()
-                                .child(UiSurface::quiet("Live Door status:", cx))
+                                .child(UiSurface::quiet("Status", cx))
                                 .child(cooldown_pill.pill(cx))
                                 .children(guide().map(|b| b.ml_auto())),
                         )
@@ -2595,7 +2628,9 @@ impl WorkspaceWindow {
         };
         let content = content
             .child(self.render_provider_modes_group(schema, taxonomy, dark, cx))
-            .child(self.render_provider_vault_and_health_group(panel, cx))
+            .when(schema.key != CloudProviderKey::Boundless || ui.boundless_method == BoundlessMethod::ApiKey, |el| {
+                el.child(self.render_provider_vault_and_health_group(panel, cx))
+            })
             .when(!self.session.read(cx).locked, |el| el.child(self.render_provider_specific_panel(panel, cx)))
             .when_some(def_opt, |el, def| {
                 let (pm, cap) = (&def.privacy_matrix, &def.capabilities);
@@ -2689,7 +2724,7 @@ impl WorkspaceWindow {
             let st = match schema.key {
                 CloudProviderKey::Boundless => match mode.id.as_str() {
                     "mpp" => "Session deposit",
-                    "key" => "API key",
+                    "key" => "Account credits",
                     _ => "Pay per request",
                 },
                 CloudProviderKey::Blackthorn
@@ -2752,14 +2787,19 @@ impl WorkspaceWindow {
         UiSurface::group_rows(id, rows, cx)
     }
 
-    fn build_cloud_rows(&self, specs: Vec<CloudRow>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn build_cloud_rows(
+        &self,
+        panel: ProviderPanel<'_>,
+        specs: Vec<CloudRow>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         specs
             .into_iter()
             .map(|r| match r {
                 CloudRow::Info(t, d, v) => Row::kv_sub(t, d, v, cx),
                 CloudRow::Sw(id, t, d, c, f) => self.cloud_sw(id, t, d, c, f, cx),
                 CloudRow::Tor(id, t, c, f) => {
-                    self.cloud_tor_sw(id, t, Format::pick(c, TOR_ON_SUB, TOR_OFF_SUB), c, f, cx)
+                    self.cloud_tor_sw(id, t, panel.tor_route_sub(c), c, f, cx)
                 }
                 CloudRow::El(el) => el,
             })
@@ -2846,7 +2886,7 @@ impl WorkspaceWindow {
                     Info(
                         "Tor circuit requirement",
                         "zkAPI unconditionally requires Tor; never falls back to direct HTTPS.",
-                        Format::pick(stamp.tor_available, "Tor ready", "Tor stopped (blocked)"),
+                        Format::pick(panel.schema.tor_ready, "Tor ready", "Tor disconnected"),
                     ),
                     Info(
                         "Unlinkable ETH ticket pool",
@@ -3037,7 +3077,7 @@ impl WorkspaceWindow {
                 ],
             ),
         };
-        let mut rows = self.build_cloud_rows(specs, cx);
+        let mut rows = self.build_cloud_rows(panel, specs, cx);
         if key == K::Orbio {
             self.append_oauth_rows(&mut rows, key, ui, stamp, cx);
         }
@@ -3070,12 +3110,8 @@ impl WorkspaceWindow {
                     .map(|p| p.auth_url.as_str()),
             )
         };
-        let connected = orbio
-            && ui
-                .vault_snapshot
-                .orbio_oauth_state
-                .as_deref()
-                .is_some_and(|s| s.starts_with("Connected"));
+        let connected =
+            orbio && ui.vault_snapshot.orbio_oauth_state == Some(OrbioConnectionState::Connected);
         let controls = Btn::pair(
             Btn::view(
                 Format::pick(orbio, "orbio-start-pkce-btn", "openrouter-start-pkce-btn"),
@@ -3205,7 +3241,7 @@ impl WorkspaceWindow {
             self.cloud_tor_sw(
                 "near-tor-switch",
                 "Route NEAR AI over Tor",
-                Format::pick(ui.near_via_tor, TOR_ON_SUB, TOR_OFF_SUB),
+                panel.tor_route_sub(ui.near_via_tor),
                 ui.near_via_tor,
                 |st, v| {
                     st.near_via_tor = v;
@@ -3412,12 +3448,18 @@ impl WorkspaceWindow {
                 |st, v| st.venice_all_tiers = v,
                 cx,
             ),
-            self.cloud_tor_sw(
-                "venice-token-tor-switch",
-                "Route token rails (Venice / Surplus / Boundless) over Tor",
-                Format::pick(ui.token_tor, TOR_ON_SUB, TOR_OFF_SUB),
-                ui.token_tor,
-                |st, v| st.token_tor = v,
+            Row::view_switch(
+                "Use Tor for shared Cloud routes",
+                panel.tor_route_sub(ui.token_tor),
+                (
+                    "venice-token-tor-switch",
+                    ui.token_tor,
+                    self.session.read(cx).locked
+                        || panel.stamp.offline
+                        || panel.stamp.effective_profile == SecurityProfile::AnonCloud
+                        || self.service.has_external_readonly_host(),
+                ),
+                |this, v, cx| this.set_token_tor_from_cloud_ui(v, cx),
                 cx,
             ),
             Row::sub(
@@ -3459,7 +3501,7 @@ impl WorkspaceWindow {
         } else {
             ui.vault_snapshot
                 .wallet_addresses
-                .get(WalletKind::Venice.title())
+                .get(&WalletKind::Venice)
                 .map(|a| Format::middle_truncate(a, 14))
                 .unwrap_or_else(|| "No Base wallet".into())
         };
@@ -3694,7 +3736,7 @@ impl WorkspaceWindow {
             ),
             Row::view_switch(
                 "Route Pearl over Tor",
-                Format::pick(ui.pearl_via_tor, TOR_ON_SUB, TOR_OFF_SUB),
+                panel.tor_route_sub(ui.pearl_via_tor),
                 ("pearl-tor-switch", ui.pearl_via_tor, sess_locked),
                 |this, v, cx| {
                     this.apply_pearl_setting(

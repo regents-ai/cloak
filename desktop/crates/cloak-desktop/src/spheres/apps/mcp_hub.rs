@@ -2,7 +2,7 @@
 
 mod import;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::state::{AppsPostureStamp, AppsUiState, Slot};
 use crate::integration_shell::spawn_bg_apply;
@@ -496,11 +496,15 @@ impl WorkspaceWindow {
         let empty = ExternalMcpSnapshot::default();
         let snap = if locked { &empty } else { &ui.external_mcp };
         let busy = ui.slot(Slot::McpAction).busy;
-        let catalog = if snap.catalog.is_empty() {
+        let mut catalog = if snap.catalog.is_empty() {
             cloak_core::external_mcp::popular_mcp_catalog()
         } else {
             snap.catalog.clone()
         };
+        let local_only = stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly;
+        if local_only {
+            catalog.retain(|tpl| !tpl.requires_network);
+        }
         let posture = if preview {
             None
         } else if locked {
@@ -515,11 +519,11 @@ impl WorkspaceWindow {
                 "Connected Apps paused",
                 "External MCP tool execution is paused until you resume Connected Apps.",
             ))
-        } else if stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly {
+        } else if local_only {
             Some((
                 NoticeTone::Neutral,
-                "Local only",
-                "Remote servers are unavailable.",
+                Format::pick(stamp.offline, "Offline session", "Local only"),
+                "Only local templates are shown. Remote servers are unavailable.",
             ))
         } else {
             None
@@ -579,9 +583,14 @@ impl WorkspaceWindow {
                 "Import mcp.json",
                 Btn::Ghost,
                 locked,
-                |t, w, cx| import::open_modal(t, w, cx),
+                |t, w, cx| t.open_mcp_import_modal(w, cx),
                 cx,
             ),
+        );
+        let setup_hint = Format::pick(
+            local_only,
+            "Add a local command or import mcp.json. Remote connections are paused.",
+            "Add a local command, connect via HTTPS or import mcp.json.",
         );
         // Opening a form from a scrolled list must reveal it immediately.
         let editing = cfg.is_some() || ui.mcp_import_open || ui.mcp_setup_draft.is_some();
@@ -590,32 +599,46 @@ impl WorkspaceWindow {
         } else {
             "apps-mcp-hub-scroll"
         })
-            .child(hdr)
-            .children(posture.map(|(t, h, b)| PostureBanner::note(t, h, b, cx)))
-            .children(snap.store_error.clone().map(|e| {
-                PostureBanner::note(NoticeTone::SecurityOrange, "External MCP config warning", e, cx)
-            }))
-            .children(
-                ui.mcp_setup_draft
-                    .as_ref()
-                    .map(|d| self.render_mcp_setup_modal(d, busy, window, cx)),
+        .child(hdr)
+        .children(posture.map(|(t, h, b)| PostureBanner::note(t, h, b, cx)))
+        .children(snap.store_error.clone().map(|e| {
+            PostureBanner::note(
+                NoticeTone::SecurityOrange,
+                "External MCP config warning",
+                e,
+                cx,
             )
-            .when(ui.mcp_import_open, |el| {
-                el.child(import::render_review(self, ui, stamp, busy, window, cx))
-            })
-            .children(cfg.map(|s| self.render_mcp_config_sheet(s, locked, busy, window, cx)))
-            .child(self.render_connected_servers(snap, locked, busy, cx))
-            .child(self.render_popular_mcps(snap, &catalog, stamp.service_generation, locked, cx))
-            .child(UiSurface::group_rows(
-                "mcp-hub-manual-bar",
-                [Row::sub(
-                    "Manual MCP server setup",
-                    "Add any local stdio command, remote HTTPS endpoint, or import a standard mcp.json.",
-                    manual,
-                    cx,
-                )],
+        }))
+        .children(
+            ui.mcp_setup_draft
+                .as_ref()
+                .map(|d| self.render_mcp_setup_modal(d, busy, window, cx)),
+        )
+        .when(ui.mcp_import_open, |el| {
+            let (posture, tor_ok) = self.service.external_mcp_posture();
+            let writable = !self.is_any_break_ui_active(cx)
+                && !self.service.is_fixture_mode()
+                && !self.service.has_external_readonly_host()
+                && !stamp.locked;
+            el.child(import::render_review(
+                ui,
+                (posture, tor_ok, writable, busy),
+                move |digest, selected, t: &mut Self, w, cx| {
+                    t.submit_mcp_import(&digest, &selected, stamp, w, cx);
+                },
+                |t: &mut Self, w, cx| t.clear_mcp_overlays(w, cx),
+                window,
                 cx,
             ))
+        })
+        .children(cfg.map(|s| self.render_mcp_config_sheet(s, locked, busy, window, cx)))
+        .child(self.render_connected_servers(snap, locked, busy, cx))
+        .child(self.render_popular_mcps(snap, &catalog, stamp.service_generation, locked, cx))
+        .child(UiSurface::group_rows(
+            "mcp-hub-manual-bar",
+            [Row::sub("Manual MCP server setup", setup_hint, manual, cx)],
+            cx,
+        ))
     }
 
     fn render_connected_servers(
@@ -735,9 +758,17 @@ impl WorkspaceWindow {
             })
             .collect();
         FormPageBuilder::group_section(
-            Format::pick(rows.is_empty(), "mcp-hub-connected-empty", "mcp-hub-connected-servers"),
-            format!("Connected MCP Servers ({})", snap.servers.len()), Some(sub.into()), rows,
-            Some("No external MCP servers configured yet. Choose one from Popular MCPs below or add a custom server.".into()), cx)
+            Format::pick(
+                rows.is_empty(),
+                "mcp-hub-connected-empty",
+                "mcp-hub-connected-servers",
+            ),
+            format!("Configured MCP Servers ({})", snap.servers.len()),
+            Some(sub.into()),
+            rows,
+            Some("Choose a template below or add a custom server.".into()),
+            cx,
+        )
     }
 
     fn render_mcp_config_sheet(
@@ -939,7 +970,7 @@ impl WorkspaceWindow {
             cards,
         )
         .heading("Popular MCPs", Some(catalog.len()))
-        .trailing("1-click Read-Only templates behind Cloak's secret & PII firewall.")
+        .trailing("Choose a server to review its setup.")
     }
 
     fn render_mcp_setup_modal(
@@ -1057,6 +1088,47 @@ impl WorkspaceWindow {
         )
         .child(ConfirmSheet::clamped_scroll("mcp-setup-scroll", window).child(form))
         .child(bar)
+    }
+
+    fn open_mcp_import_modal(&self, w: &mut Window, cx: &mut Context<Self>) {
+        self.clear_mcp_overlays(w, cx);
+        let ta = import::new_import_textarea(w, cx);
+        self.update_apps_ui(cx, |st| {
+            st.mcp_import_textarea = Some(ta);
+            st.mcp_import_open = true;
+        });
+    }
+
+    fn submit_mcp_import(
+        &self,
+        expected_digest: &str,
+        selected: &BTreeSet<String>,
+        stamp: AppsPostureStamp,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
+        let Some(ta) = self.apps_ui(cx).and_then(|s| s.mcp_import_textarea.clone()) else {
+            return;
+        };
+        let sess = self.session.read(cx);
+        let stale = sess.locked
+            || sess.service_generation != stamp.service_generation
+            || sess.policy_epoch != stamp.policy_epoch;
+        let raw = ta.read(cx).value().to_string();
+        if stale || import::input_digest(&raw) != expected_digest {
+            let msg = "The import changed. Check the preview.";
+            return self.apps_note(NoticeTone::SecurityOrange, msg, cx);
+        }
+        self.clear_mcp_overlays(w, cx);
+        let selected = selected.clone();
+        self.run_mcp(
+            false,
+            move |svc| import::execute_import(svc, &raw, stamp, &selected),
+            cx,
+        );
     }
 }
 

@@ -2,7 +2,8 @@
 //! auto-updater. All HTTP, signature verification, disk staging, and OS installer execution
 //! live in `cloak_desktop_service::domains::updater`.
 
-use crate::workspace::{WorkspaceWindow, is_headless_cli_probe};
+use crate::shared_shell::is_headless_cli_probe;
+use crate::workspace::WorkspaceWindow;
 use cloak_core::diagnostics::redact_diagnostic_text;
 #[cfg(test)]
 use cloak_desktop_service::domains::updater::{

@@ -7,7 +7,7 @@
 //! - **Agent context** (`agent_context`, `preconditions`, `authority`, `security_boundary`,
 //!   `mcp_tools`): structured piloting metadata kept hidden from the default UI and surfaced
 //!   strictly to piloting agents via `/v1/context/capabilities` and the opt-in
-//!   `Settings -> Advanced -> Show Agent Tooltips` inspector.
+//!   `Settings -> Advanced -> Show agent controls` preference.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -45,7 +45,7 @@ impl SettingSpec {
         }
     }
 
-    /// Formats structured Markdown for opt-in Agent Tooltips and `Copy for Agent`.
+    /// Formats structured Markdown for `Copy for agent`.
     pub fn agent_markdown(&self, current_state: &str) -> String {
         let tools = if self.mcp_tools.is_empty() {
             "none".to_owned()
@@ -105,7 +105,7 @@ pub const SETTING_PARANOID_MODE: SettingSpec = SettingSpec {
         "Single global SecurityProfile + PolicyEpoch boundary; forces ephemeral new chats ",
         "and terminates clearnet/direct routes.",
     ),
-    mcp_tools: &["cloak_status"],
+    mcp_tools: &[],
 };
 
 pub const SETTING_SAVE_CHAT_HISTORY: SettingSpec = SettingSpec {
@@ -146,7 +146,7 @@ pub const SETTING_COVER_TRAFFIC: SettingSpec = SettingSpec {
     preconditions: "Requires PrivateCloud, online session, unlocked app, and Paranoid Mode off.",
     authority: "Owner UI toggle routed to DoorGatewayConfig; agents cannot disable cover traffic.",
     security_boundary: "Zero prompt, attachment, or identity data enters cover traffic.",
-    mcp_tools: &["cloak_status"],
+    mcp_tools: &[],
 };
 
 pub const SETTING_VENICE_ANONYMOUS: SettingSpec = SettingSpec {
@@ -204,15 +204,9 @@ pub const SETTING_SHOW_AGENT_TOOLTIPS: SettingSpec = SettingSpec {
     id: "settings-agent-inspection",
     element_id: "settings-show-agent-tooltips",
     surface: "settings.advanced",
-    title: "Show Agent Tooltips",
-    human_on: concat!(
-        "Currently showing extra technical tooltips (IDs, boundaries, and commands) ",
-        "for AI coding agents.",
-    ),
-    human_off: concat!(
-        "Currently hidden. Turn on to inspect hidden agent descriptions, element IDs, ",
-        "and MCP commands on settings.",
-    ),
+    title: "Show agent controls",
+    human_on: "Use the robot icon to copy details for an agent.",
+    human_off: "Show buttons to copy details for an agent.",
     human_locked: Some("Unlock Cloak to change inspection preferences."),
     agent_context: concat!(
         "Visual developer/operator toggle (`PersistedSettings.show_agent_tooltips`). Mounts ",
@@ -223,7 +217,7 @@ pub const SETTING_SHOW_AGENT_TOOLTIPS: SettingSpec = SettingSpec {
     preconditions: "Cloak must be unlocked and writable.",
     authority: "Local presentation preference only.",
     security_boundary: "Read-only metadata inspection; exposes no secrets, keys, or prompts.",
-    mcp_tools: &["cloak_status"],
+    mcp_tools: &[],
 };
 
 pub const SETTING_CLOUD_ROUTE_TOR: SettingSpec = SettingSpec {
@@ -246,7 +240,7 @@ pub const SETTING_CLOUD_ROUTE_TOR: SettingSpec = SettingSpec {
     ),
     authority: "Owner UI toggle; agents cannot disable Tor (`modify_security_posture`).",
     security_boundary: "AI-route network privacy boundary; independent of Private Funds Tor.",
-    mcp_tools: &["cloak_status"],
+    mcp_tools: &[],
 };
 
 pub const SETTING_NEAR_VERIFY_SIGNATURE: SettingSpec = SettingSpec {

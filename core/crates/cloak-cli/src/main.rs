@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use cloak_core::{
     AgentAutoWirer, AiProfileCategory, AiProfileStore, BridgeAsset, CloakConfig,
     ConnectedAppRecord, ContextPermissionScope, CoverTrafficPolicy, CrossRailBridgePolicy,
@@ -55,7 +55,11 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Show the state and what to do next.
-    Status(ControlArgs),
+    Status {
+        /// Select a running desktop profile. Takes precedence over CLOAK_IPC_SOCKET.
+        #[arg(long)] data_dir: Option<PathBuf>,
+        #[arg(long)] json: bool,
+    },
     /// Start, opening Cloak if it isn't open, and wait until it runs.
     Start(ControlArgs),
     /// Stop everything and stay paused until started again.
@@ -88,7 +92,7 @@ enum Commands {
     Mesh { #[arg(long, global = true)] registry: Option<PathBuf>, #[arg(long, global = true)] json: bool, #[command(subcommand)] action: MeshAction },
     /// Validate or fetch Relay.link cross-rail bridge quotes across Arc, Base, Tempo, and Ethereum.
     Bridge { #[command(subcommand)] action: BridgeAction },
-    /// Inspect managed Tor Expert Bundle discovery and cover traffic policy.
+    /// Check Tor availability, the managed binary and cover traffic.
     Tor { #[command(subcommand)] action: TorAction },
     /// Run Windows HCS / Hyper-V sealed NIC-less Linux MicroVM preflight diagnostics.
     Hyperv { #[command(subcommand)] action: HypervAction },
@@ -145,8 +149,12 @@ enum Commands {
     },
     /// Report machine-readable CLI, platform, sandbox, and route capabilities for coding agents.
     Capabilities {
-        #[arg(long)]
+        /// Inspect saved policy instead of querying a running desktop.
+        #[arg(long, conflicts_with = "data_dir")]
         config: Option<PathBuf>,
+        /// Target the same running profile as cloak status --data-dir.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -245,7 +253,7 @@ struct McpBridgeArgs {
     #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16,
     /// Explicit bearer token (overrides wired app key; prefer --api-key-env or --app to avoid process-list exposure).
     #[arg(long)] api_key: Option<String>,
-    /// Environment variable containing the Cloak API key or remote lease token (defaults to CLOAK_API_KEY).
+    /// Read the key from this variable. Without an explicit key source or --app, use CLOAK_API_KEY.
     #[arg(long)] api_key_env: Option<String>,
     /// Optional Taskmarket task ID forwarded as X-Cloak-Task-Id for per-task Margin Guard & spend attribution.
     #[arg(long)] task: Option<String>,
@@ -258,8 +266,34 @@ struct McpBridgeArgs {
     #[arg(long)] allow_remote_url: bool,
 }
 
+#[derive(Debug, Args)]
+struct DelegateArgs {
+    /// Connected coding tool, e.g. codex. Otherwise supply a named key variable or CLOAK_API_KEY.
+    #[arg(long, conflicts_with = "api_key_env")]
+    app: Option<String>,
+    #[arg(long)]
+    api_key_env: Option<String>,
+    /// Select a running desktop profile. Its listener takes precedence over the default port.
+    #[arg(long, conflicts_with = "port")]
+    data_dir: Option<PathBuf>,
+    #[arg(long)]
+    port: Option<u16>,
+    /// local, cloud or waterfall. Uses the same owner approvals as cloak_delegate.
+    #[arg(long, default_value = "local")]
+    target: String,
+    /// Provider slug for --target cloud.
+    #[arg(long)]
+    provider: Option<String>,
+    #[arg(long)]
+    model: Option<String>,
+    #[arg(long)]
+    max_tokens: Option<u64>,
+}
+
 #[derive(Debug, Subcommand)]
 enum AgentsAction {
+    /// Send one task from stdin through the connected app's existing Cloak permissions.
+    Delegate(DelegateArgs),
     Detect { #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16 },
     Wire {
         tool_id: String,
@@ -591,7 +625,7 @@ fn write_locked_line(lock: &Mutex<()>, bytes: &[u8]) {
 
 fn main() -> ExitCode {
     match Cli::parse().command {
-        Commands::Status(a) => run_control(control::Command::Status, a),
+        Commands::Status { data_dir, json } => run_status(data_dir, json),
         Commands::Start(a) => run_control(control::Command::Start, a),
         Commands::Pause(a) => run_control(control::Command::Pause, a),
         Commands::Resume(a) => run_control(control::Command::Resume, a),
@@ -627,47 +661,55 @@ fn main() -> ExitCode {
         Commands::Pearl { data_dir: d, json, action } => run_cli(|| run_pearl(d, json, action)),
         Commands::Bench { data_dir: d, action } => run_cli(|| run_bench(d, action)),
         Commands::Home { data_dir: d, json, action } => run_cli(|| run_home(d, action, json)),
-        Commands::Capabilities { config, json } => run_cli(|| run_capabilities(config, json)),
+        Commands::Capabilities { config, data_dir, json } => run_cli(|| run_capabilities(config, data_dir, json)),
     }
 }
 
-fn run_capabilities(config_path: Option<PathBuf>, json_out: bool) -> CliRes {
-    let cfg = config_path
-        .as_deref()
-        .map(CloakConfig::load_or_default)
-        .unwrap_or_default();
-    let profile = cfg.security_profile();
+fn run_capabilities(config: Option<PathBuf>, dir: Option<PathBuf>, json_out: bool) -> CliRes {
+    let (profile, source, state) = if let Some(path) = config {
+        let file = fs::File::open(path).map_err(|_| CliErr::fail("Could not read the selected Cloak config."))?;
+        let cfg: CloakConfig = serde_json::from_reader(BufReader::new(file))
+            .map_err(|_| CliErr::fail("Could not parse the selected Cloak config."))?;
+        (Some(cfg.effective_security_profile().as_str().to_owned()), "config", None)
+    } else if let Some(desktop) = desktop_ipc::query_status(dir).map_err(CliErr::fail)? {
+        let state = desktop.state();
+        let profile = if desktop.offline_session_enforced {
+            SecurityProfile::LocalOnly.as_str().to_owned()
+        } else {
+            desktop.security_profile
+        };
+        (Some(profile), "cloakd", Some(state))
+    } else {
+        (None, "unavailable", None)
+    };
+    let cli = Cli::command();
     let payload = json!({
         "schemaVersion": 1,
         "cliVersion": env!("CARGO_PKG_VERSION"),
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "securityProfile": profile,
+        "profileSource": source,
+        "desktopState": state,
         "approvalBindingVersion": cloak_core::APPROVAL_BINDING_SCHEMA_VERSION,
         "doorRoutes": DoorRoute::ALL.iter().map(|r| r.as_str()).collect::<Vec<_>>(),
-        "supportedCommands": [
-            "status", "start", "pause", "resume", "stop", "verify", "doctor",
-            "serve", "scrub", "mcp-proxy", "mcp-bridge", "agents", "rag", "vault",
-            "models", "mesh", "bridge", "tor", "hyperv", "trust", "pqc", "posture",
-            "verify-release", "service", "quickbar", "wheel", "profile", "inbox",
-            "permissions", "demo", "taskmarket", "siwa", "record", "pearl", "bench",
-            "home", "capabilities"
-        ],
+        "supportedCommands": cli.get_subcommands().map(|c| c.get_name()).collect::<Vec<_>>(),
         "platformCapabilities": {
             "macosNativeApp": cfg!(target_os = "macos"),
             "windowsHyperV": cfg!(target_os = "windows"),
             "linuxSandbox": cfg!(target_os = "linux"),
             "workerSandboxPosture": worker_sandbox_posture_summary(),
         },
-        "honestyNote": "Capability discovery reports locally supported CLI contracts; runtime network/egress remains gated by active SecurityProfile and owner approvals."
+        "honestyNote": "Routes describe build support. The active profile, app permissions and owner approvals determine access."
     });
     Ok(emit_json_or(json_out, &payload, |_| {
         println!(
-            "cloak {} ({}/{}) · profile={:?} · routes={} · approvalBinding=v{}",
+            "cloak {} ({}/{}) · profile={} ({}) · routes={} · approvalBinding=v{}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
-            profile,
+            profile.as_deref().unwrap_or("unknown"),
+            state.unwrap_or(source),
             DoorRoute::ALL.len(),
             cloak_core::APPROVAL_BINDING_SCHEMA_VERSION
         );
@@ -682,9 +724,7 @@ mod desktop_ipc {
     use cloak_core::trust_bundle::sha256_hex;
     use serde::Deserialize;
     use std::fs;
-    #[cfg(unix)]
-    use std::path::PathBuf;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     const IPC_PROTOCOL_VERSION: u32 = 1;
@@ -704,12 +744,38 @@ mod desktop_ipc {
         pub(super) apps_paused: bool,
         pub(super) offline_session_enforced: bool,
         pub(super) tor_available: bool,
+        pub(super) token_tor: Option<bool>,
+        pub(super) paranoid_mode: Option<bool>,
+        pub(super) save_new_chats: Option<bool>,
+        pub(super) cover_traffic: Option<String>,
+        pub(super) rewriter_enabled: Option<bool>,
+        pub(super) rewriter_ready: Option<bool>,
+        pub(super) pause_save_pending: Option<bool>,
+        pub(super) managed_engine_state: Option<String>,
+        pub(super) managed_engine_kind: Option<String>,
+        pub(super) door_suspended: Option<bool>,
         pub(super) service_generation: u64,
         pub(super) policy_epoch: u64,
         pub(super) door_running: bool,
         pub(super) door_paused: bool,
         pub(super) door_port: Option<u16>,
         pub(super) configured_door_port: u16,
+    }
+
+    impl DesktopStatus {
+        pub(super) fn tor_label(&self) -> &'static str {
+            if self.locked { "unknown (Cloak locked)" } else if self.tor_available { "available" } else { "unavailable" }
+        }
+
+        pub(super) fn state(&self) -> &'static str {
+            if self.locked {
+                "Locked"
+            } else if self.apps_paused || self.door_paused {
+                "Paused"
+            } else {
+                "Running"
+            }
+        }
     }
 
     #[derive(Debug, Deserialize)]
@@ -745,9 +811,6 @@ mod desktop_ipc {
 
     #[cfg(unix)]
     fn unix_socket_candidate(data_dir: &Path) -> Option<PathBuf> {
-        if let Some(raw) = std::env::var_os(SOCKET_ENV).filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(raw));
-        }
         let direct = data_dir.join("cloakd.sock");
         if direct.exists() {
             return Some(direct);
@@ -756,17 +819,16 @@ mod desktop_ipc {
     }
 
     #[cfg(unix)]
-    async fn send_request_async(data_dir: &Path, request: &str) -> Option<String> {
+    async fn send_request_async(path: &Path, request: &str) -> Option<String> {
         use std::os::unix::fs::MetadataExt;
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         use tokio::net::UnixStream;
 
-        let path = unix_socket_candidate(data_dir)?;
-        if !storage::unix_socket_owned_by_self(&path) {
+        if !storage::unix_socket_owned_by_self(path) {
             return None;
         }
-        let owner_uid = fs::symlink_metadata(&path).ok()?.uid();
-        let mut stream = tokio::time::timeout(IO_TIMEOUT, UnixStream::connect(&path))
+        let owner_uid = fs::symlink_metadata(path).ok()?.uid();
+        let mut stream = tokio::time::timeout(IO_TIMEOUT, UnixStream::connect(path))
             .await
             .ok()?
             .ok()?;
@@ -840,14 +902,30 @@ mod desktop_ipc {
         None
     }
 
-    pub(super) fn query_status() -> Option<DesktopStatus> {
-        let data_dir = storage::default_data_dir();
+    pub(super) fn query_status(dir: Option<PathBuf>) -> Result<Option<DesktopStatus>, &'static str> {
+        #[cfg(unix)]
+        let socket = std::env::var_os(SOCKET_ENV).filter(|s| dir.is_none() && !s.is_empty());
+        let explicit = dir.is_some();
+        #[cfg(unix)]
+        let explicit = explicit || socket.is_some();
+        let target = dir.unwrap_or_else(storage::default_data_dir);
+        #[cfg(unix)]
+        let status = socket.map(PathBuf::from).or_else(|| unix_socket_candidate(&target)).as_deref().and_then(read_status);
+        #[cfg(not(unix))]
+        let status = read_status(&target);
+        if explicit && status.is_none() {
+            return Err("The selected Cloak profile is unavailable.");
+        }
+        Ok(status)
+    }
+
+    fn read_status(target: &Path) -> Option<DesktopStatus> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .ok()?;
         let raw = rt.block_on(send_request_async(
-            &data_dir,
+            target,
             r#"{"version":1,"command":"status"}"#,
         ))?;
         let env: IpcEnvelope = serde_json::from_str(raw.trim()).ok()?;
@@ -859,13 +937,7 @@ mod desktop_ipc {
 }
 
 fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -> String {
-    let state = if st.locked {
-        "Locked"
-    } else if st.apps_paused || st.door_paused {
-        "Paused"
-    } else {
-        "Running"
-    };
+    let state = st.state();
     if json_mode {
         return serde_json::to_string(&json!({
             "version": 1,
@@ -878,6 +950,16 @@ fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -
             "appsPaused": st.apps_paused,
             "offlineSessionEnforced": st.offline_session_enforced,
             "torAvailable": st.tor_available,
+            "tokenTor": st.token_tor,
+            "paranoidMode": st.paranoid_mode,
+            "saveNewChats": st.save_new_chats,
+            "coverTraffic": st.cover_traffic,
+            "rewriterEnabled": st.rewriter_enabled,
+            "rewriterReady": st.rewriter_ready,
+            "pauseSavePending": st.pause_save_pending,
+            "managedEngineState": st.managed_engine_state,
+            "managedEngineKind": st.managed_engine_kind,
+            "doorSuspended": st.door_suspended,
             "serviceGeneration": st.service_generation,
             "policyEpoch": st.policy_epoch,
             "doorRunning": st.door_running,
@@ -887,18 +969,39 @@ fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -
         }))
         .unwrap_or_default();
     }
-    let port = st.door_port.unwrap_or(st.configured_door_port);
+    let door = match st.door_port {
+        Some(port) if st.door_running => format!("listening on http://127.0.0.1:{port}"),
+        _ if st.door_suspended == Some(true) => "suspended".into(),
+        _ => format!("stopped (configured port {})", st.configured_door_port),
+    };
     let mut lines = vec![
         format!("Cloak ({state}, pid {})", st.pid),
         format!(
             "Profile: {} · epoch {} · gen {}",
             st.security_profile, st.policy_epoch, st.service_generation
         ),
-        format!(
-            "Door: {} (http://127.0.0.1:{port})",
-            if st.door_running { "listening" } else { "stopped" }
-        ),
+        format!("Door: {door}"),
+        format!("Tor: {}", st.tor_label()),
     ];
+    if st.pause_save_pending == Some(true) {
+        lines.push("Connected Apps paused. Save pending.".into());
+    }
+    if let Some(enabled) = st.token_tor {
+        let label = if st.offline_session_enforced || st.security_profile == "localOnly" {
+            "off"
+        } else if enabled && !st.tor_available {
+            "waiting for Tor"
+        } else if enabled {
+            "Tor"
+        } else {
+            "Direct HTTPS"
+        };
+        lines.push(format!("Shared Cloud route: {label}"));
+    }
+    if let Some(engine) = st.managed_engine_state.as_deref() {
+        let kind = st.managed_engine_kind.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
+        lines.push(format!("Managed engine: {engine}{kind}"));
+    }
     if st.offline_session_enforced {
         lines.push("Offline session: enforced".into());
     }
@@ -908,13 +1011,22 @@ fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -
     lines.join("\n")
 }
 
-fn run_control(command: control::Command, args: ControlArgs) -> ExitCode {
-    if command == control::Command::Status
-        && let Some(st) = desktop_ipc::query_status()
-    {
-        println!("{}", format_desktop_ipc_status(&st, args.json));
-        return ExitCode::SUCCESS;
+fn run_status(dir: Option<PathBuf>, json: bool) -> ExitCode {
+    match desktop_ipc::query_status(dir) {
+        Ok(Some(st)) => {
+            println!("{}", format_desktop_ipc_status(&st, json));
+            ExitCode::SUCCESS
+        }
+        Ok(None) => run_control(control::Command::Status, ControlArgs { json }),
+        Err(error) => {
+            let (text, _) = control_output(Err(control::ControlError::Failed(error.into())), json);
+            println!("{text}");
+            ExitCode::FAILURE
+        }
     }
+}
+
+fn run_control(command: control::Command, args: ControlArgs) -> ExitCode {
     let answer = match control::send(command) {
         Err(control::ControlError::NotRunning) if command == control::Command::Start => open_and_send(command),
         answer => answer,
@@ -1004,68 +1116,42 @@ fn run_serve(args: ServeArgs) -> CliRes {
     let configured_port = cfg.door_port;
     let ignored_overrides = args.route.is_some() || args.profile.is_some() || args.local_url.is_some();
 
-    // Prefer attaching to a live DesktopService local IPC daemon first so CLI and GPUI Desktop
-    // share one running profile service instead of spawning conflicting DoorState instances.
-    if let Some(st) = desktop_ipc::query_status() {
-        let port = st.door_port.unwrap_or(st.configured_door_port);
-        eprintln!(
-            "Attached to running Cloak desktop service (profile={}, epoch={}) on \
-             http://127.0.0.1:{port} (OpenAI: http://127.0.0.1:{port}/v1) — reusing live state.",
-            st.security_profile, st.policy_epoch
-        );
+    // An existing owner can be alive while its listener is stopped. Never start a second
+    // writer or tell a caller to send requests to a configured but unbound port.
+    let attached = if let Some(st) = desktop_ipc::query_status(None).map_err(CliErr::fail)? {
         if st.locked {
-            eprintln!("Note: Cloak is currently locked. Unlock Cloak to resume app requests.");
-        } else if st.apps_paused || st.door_paused {
-            eprintln!("Note: Cloak is currently paused. Run `cloak resume` to allow app requests.");
+            return Err(CliErr::fail("Unlock Cloak to resume app requests."));
         }
-        if ignored_overrides {
-            eprintln!(
-                "Note: --route/--profile/--local-url apply only to standalone mode; active routing \
-                 is owned by the running Cloak service."
-            );
+        if st.apps_paused || st.door_paused {
+            return Err(CliErr::fail("Resume Connected Apps in Cloak."));
         }
-        if args.print_key {
-            eprintln!(
-                "Note: Connected App keys are managed by the running Cloak service (use `cloak agents wire` \
-                 or Connected Apps)."
-            );
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    // Detect and attach to an already-running Cloak profile service before opening live
-    // spend-ledger / connected-apps writers, preventing conflicting DoorState instances.
-    if let Ok(resp) = control::send(control::Command::Status) {
-        let probe_port = rt.block_on(async {
-            if cloak_door::verify_door_connection(args.port, None).await.ok {
-                return args.port;
-            }
-            if configured_port != args.port
-                && cloak_door::verify_door_connection(configured_port, None).await.ok
-            {
-                return configured_port;
-            }
-            configured_port
-        });
-        eprintln!(
-            "Attached to running Cloak profile service ({}) on http://127.0.0.1:{probe_port} \
-             (OpenAI: http://127.0.0.1:{probe_port}/v1) — reusing live state.",
-            resp.status.state.title()
-        );
+        let port = st.door_port.filter(|_| st.door_running && st.door_suspended != Some(true))
+            .ok_or_else(|| CliErr::fail("Cloak is open. Connected Apps is not listening."))?;
+        Some((port, format!("desktop service (profile={}, epoch={})", st.security_profile, st.policy_epoch)))
+    } else if let Ok(resp) = control::send(control::Command::Status) {
         if resp.status.state == control::State::Paused {
-            eprintln!("Note: Cloak is currently paused. Run `cloak resume` to allow app requests.");
+            return Err(CliErr::fail("Cloak is paused. Run `cloak resume` to allow app requests."));
         }
+        let live = rt.block_on(async {
+            if cloak_door::verify_door_connection(args.port, None).await.ok {
+                Some(args.port)
+            } else if configured_port != args.port && cloak_door::verify_door_connection(configured_port, None).await.ok {
+                Some(configured_port)
+            } else {
+                None
+            }
+        }).ok_or_else(|| CliErr::fail("Cloak is open. Connected Apps is not listening."))?;
+        Some((live, format!("profile service ({})", resp.status.state.title())))
+    } else {
+        None
+    };
+    if let Some((port, name)) = attached {
+        eprintln!("Attached to running Cloak {name} on http://127.0.0.1:{port} (OpenAI: http://127.0.0.1:{port}/v1).");
         if ignored_overrides {
-            eprintln!(
-                "Note: --route/--profile/--local-url apply only to standalone mode; active routing \
-                 is owned by the running Cloak service."
-            );
+            eprintln!("The running service controls routing. --route, --profile and --local-url apply only in standalone mode.");
         }
         if args.print_key {
-            eprintln!(
-                "Note: Connected App keys are managed by the running Cloak service (use `cloak agents wire` \
-                 or Connected Apps)."
-            );
+            eprintln!("Manage app keys in Connected Apps or with `cloak agents wire`.");
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -1415,48 +1501,88 @@ fn check_mcp_bridge_target_policy(
     Ok(false)
 }
 
+fn mcp_key(
+    key: Option<String>,
+    key_env: Option<String>,
+    app: Option<String>,
+    is_loopback: bool,
+) -> Result<String, CliErr> {
+    // A named source selects its own permissions. Never borrow an unrelated shell key.
+    match (key, key_env, app) {
+        (Some(key), _, _) => Some(key),
+        (_, Some(name), _) => std::env::var(name).ok(),
+        (_, _, Some(id)) if is_loopback => storage::user_home_dir().and_then(|home| AgentAutoWirer::wired_api_key(&id, &home)),
+        (_, _, Some(_)) => None,
+        _ => std::env::var("CLOAK_API_KEY").ok(),
+    }
+    .map(|s| s.trim().to_owned())
+    .filter(|s| !s.is_empty())
+    .ok_or_else(|| {
+        if is_loopback {
+            CliErr::fail("No key for this connection. Reconnect the app or choose a key with --api-key-env.")
+        } else {
+            CliErr::fail("cloak mcp-bridge: choose a remote lease token with --api-key-env. Local app keys stay on this device.")
+        }
+    })
+}
+
+// Keep approval, model selection, spending and receipts in the existing MCP handler.
+fn run_delegate(args: DelegateArgs, json_out: bool) -> CliRes {
+    let port = match args.port {
+        Some(port) => port,
+        None => match desktop_ipc::query_status(args.data_dir).map_err(CliErr::fail)? {
+            Some(st) => st.door_port.ok_or_else(|| CliErr::fail("Open Connected Apps and start the listener."))?,
+            None => DEFAULT_DOOR_PORT,
+        },
+    };
+    let key = mcp_key(None, args.api_key_env, args.app, true)?;
+    let mut prompt = String::new();
+    io::stdin().take((4 * cloak_door::delegate_mcp::MAX_PROMPT_CHARS + 1) as u64)
+        .read_to_string(&mut prompt).ctx("Read the task from stdin")?;
+    let mut task = json!({"target": args.target, "prompt": prompt});
+    if let Some(provider) = args.provider {
+        task["provider"] = json!(provider);
+    }
+    if let Some(model) = args.model {
+        task["model"] = json!(model);
+    }
+    if let Some(limit) = args.max_tokens {
+        task["maxTokens"] = json!(limit);
+    }
+    let request = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": cloak_door::delegate_mcp::TOOL_NAME, "arguments": task }
+    });
+    let url = format!("http://127.0.0.1:{port}/v1/context/mcp");
+    let task_id = std::env::var("CLOAK_TASK_ID").ok();
+    let grant_id = std::env::var("CLOAK_GRANT_ID").ok();
+    let response = block_on_current_thread("cloak agents delegate", cloak_core::forward_mcp_jsonrpc_http(
+        &url, &key, request.to_string().as_bytes(), task_id.as_deref(), grant_id.as_deref(), false,
+    ))??.ok_or_else(|| CliErr::fail("No response from Cloak."))?;
+    let result: serde_json::Value = serde_json::from_slice(&response).ctx("Read the delegation result")?;
+    if let Some(err) = result.get("error") {
+        if json_out {
+            println!("{}", json!({"error": err}));
+            return Ok(ExitCode::FAILURE);
+        }
+        return Err(CliErr::fail(err["message"].as_str().unwrap_or("Delegation failed.")));
+    }
+    let data = &result["result"]["structuredContent"];
+    let reply = data["reply"].as_str().ok_or_else(|| CliErr::fail("Missing delegated response."))?;
+    Ok(emit_json_or(json_out, data, |_| {
+        let printable: String = reply.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        println!("{printable}");
+    }))
+}
+
 fn run_mcp_bridge(args: McpBridgeArgs) -> CliRes {
-    let home = storage::user_home_dir()
-        .ok_or_else(|| CliErr::fail("cloak mcp-bridge: could not determine home directory"))?;
     let url = args
         .url
         .unwrap_or_else(|| format!("http://127.0.0.1:{}/v1/context/mcp", args.port));
     let is_loopback =
         check_mcp_bridge_target_policy(&url, args.allow_remote_url, args.config.as_deref())
             .map_err(CliErr::fail)?;
-    let token = args
-        .api_key
-        .or_else(|| {
-            args.api_key_env
-                .as_deref()
-                .and_then(|k| std::env::var(k).ok())
-        })
-        .or_else(|| std::env::var("CLOAK_API_KEY").ok())
-        .or_else(|| {
-            is_loopback
-                .then(|| {
-                    args.app
-                        .as_deref()
-                        .and_then(|id| AgentAutoWirer::wired_api_key(id, &home))
-                })
-                .flatten()
-        })
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            if is_loopback {
-                CliErr::fail(concat!(
-                    "cloak mcp-bridge: no Cloak API key found. ",
-                    "Wire the agent with `cloak agents wire <tool>` or set CLOAK_API_KEY."
-                ))
-            } else {
-                CliErr::fail(concat!(
-                    "cloak mcp-bridge: remote MCP URLs require an explicit remote lease token ",
-                    "via --api-key-env, CLOAK_API_KEY, or --api-key ",
-                    "(local app keys are never forwarded off-device)."
-                ))
-            }
-        })?;
+    let token = mcp_key(args.api_key, args.api_key_env, args.app, is_loopback)?;
     let task_id = args.task.or_else(|| std::env::var("CLOAK_TASK_ID").ok());
     let grant_id = args.grant.or_else(|| std::env::var("CLOAK_GRANT_ID").ok());
     let rt = new_current_thread_rt("cloak mcp-bridge: runtime")?;
@@ -1500,6 +1626,7 @@ fn pump_lines<R: BufRead>(mut reader: R, max_bytes: usize, mut on_line: impl FnM
 fn run_agents(action: AgentsAction, json: bool) -> CliRes {
     let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
     match action {
+        AgentsAction::Delegate(args) => run_delegate(args, json),
         AgentsAction::Detect { port } => {
             let base = format!("http://127.0.0.1:{port}");
             let mut tools = LocalToolDetector::detect_installed(&home, &base, &format!("{base}/v1"), None, true);
@@ -1521,17 +1648,43 @@ fn run_agents(action: AgentsAction, json: bool) -> CliRes {
                 path: tool_id, wired: false, wsl: false,
             };
             let generated_key = api_key.is_none();
-            let key = api_key.unwrap_or_else(generate_app_api_key);
-            register_wired_app_key(&storage::default_data_dir(), &tool.name, &key).ctx("cloak agents wire")?;
+            let dir = storage::default_data_dir();
             let prime_profile = (tool.id == "prime-agent").then(|| {
                 let path = storage::default_config_dir().join("config.json");
                 if path.exists() { PrimeModelProfile::from_config(&CloakConfig::load_or_default(&path), None, false) }
                 else { PrimeModelProfile::conservative_fallback() }
             });
-            let out = AgentAutoWirer::wire_with_options(
-                &tool, &base, &format!("{base}/v1"), &key,
+            let write = |key: &str| AgentAutoWirer::wire_with_options(
+                &tool, &base, &format!("{base}/v1"), key,
                 &home, None, cloak_core::TargetShell::current(), prime_profile.as_ref(),
-            ).ctx("cloak agents wire")?;
+            ).map_err(io::Error::other);
+            let out = if let Some(key) = api_key {
+                register_wired_app_key(&dir, &tool.name, &key).ctx("cloak agents wire")?;
+                write(&key).ctx("cloak agents wire")?
+            } else {
+                edit_cli_apps(&dir, |apps| {
+                    // Older and manually linked apps have no CLI owner. Keep their existing limits
+                    // without claiming the right to revoke their shared credential.
+                    if let Some(spec) = LocalToolDetector::spec_by_id(&tool.id)
+                        && AgentAutoWirer::is_wired(spec.id, &base, &format!("{base}/v1"), &home)
+                        && let Some(key) = AgentAutoWirer::wired_api_key(spec.id, &home)
+                        && apps.iter().any(|a| a.name == spec.name && a.matches_key(&key))
+                    {
+                        return Ok((false, write(&key)?));
+                    }
+                    let key = generate_app_api_key();
+                    let out = write(&key)?;
+                    let mut next = ConnectedAppRecord::new(&tool.name, &key);
+                    if let Some(app) = apps.iter_mut().find(|a| a.cli_tool.as_ref() == Some(&tool.id)) {
+                        // Reconnecting a reset client must preserve its permissions and spend limits.
+                        app.key_sha256_hex = next.key_sha256_hex;
+                    } else {
+                        next.cli_tool = Some(tool.id.clone());
+                        apps.push(next);
+                    }
+                    Ok((true, out))
+                }).ctx("cloak agents wire")?
+            };
             Ok(emit_json_or(json, &out, |o| {
                 println!("Wired {} ({})\n{}", o.tool_name, o.config_path, o.summary);
                 if let Some(hint) = &o.launch_hint { println!("Next: {hint}"); }
@@ -1548,26 +1701,38 @@ fn run_agents(action: AgentsAction, json: bool) -> CliRes {
             }))
         }
         AgentsAction::Unwire { tool_id } => {
-            let changed = AgentAutoWirer::unwire(&tool_id, &home, None).ctx("cloak agents unwire")?;
-            Ok(emit_json_or(json, &json!({ "toolId": tool_id, "unwired": changed }), |_| {
-                if changed { println!("Unwired {tool_id} and restored previous configuration."); }
+            let revoked = edit_cli_apps(&storage::default_data_dir(), |apps| {
+                let before = apps.len();
+                apps.retain(|a| a.cli_tool.as_ref() != Some(&tool_id));
+                let removed = before != apps.len();
+                Ok((removed, removed))
+            }).ctx("cloak agents unwire")?;
+            let changed = AgentAutoWirer::unwire(&tool_id, &home, None).ctx("cloak agents unwire")? || revoked;
+            let result = json!({ "toolId": tool_id, "unwired": changed, "revokedCliAccess": revoked });
+            Ok(emit_json_or(json, &result, |_| {
+                if revoked { println!("Disconnected {tool_id} and revoked its CLI access."); }
+                else if changed { println!("Removed {tool_id} settings. Manage existing keys in Connected Apps."); }
                 else { println!("No Cloak wiring found for {tool_id}."); }
             }))
         }
     }
 }
 
-fn register_wired_app_key(data_dir: &Path, name: &str, api_key: &str) -> Result<(), String> {
-    let path = data_dir.join("connected-apps.json");
-    storage::with_file_lock(&path, || -> io::Result<()> {
-        let mut apps: Vec<ConnectedAppRecord> = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        if !apps.iter().any(|a| a.matches_key(api_key)) {
-            apps.push(ConnectedAppRecord::new(name, api_key));
-            let data = serde_json::to_vec_pretty(&apps).map_err(io::Error::other)?;
-            storage::write_owner_only_atomically(&path, &data)?;
-        }
-        Ok(())
-    }).map_err(|e| format!("failed updating {}: {e}", path.display()))
+fn edit_cli_apps<T>(
+    dir: &Path,
+    edit: impl FnOnce(&mut Vec<ConnectedAppRecord>) -> io::Result<(bool, T)>,
+) -> io::Result<T> {
+    let path = dir.join("connected-apps.json");
+    cloak_core::TypedStore::with_max_bytes(path, cloak_core::DEFAULT_JOURNAL_MAX_BYTES)
+        .mutate_typed(edit, |e| e, |e| e).map(|(_, result)| result)
+}
+
+fn register_wired_app_key(dir: &Path, name: &str, key: &str) -> io::Result<()> {
+    edit_cli_apps(dir, |apps| {
+        let add = !apps.iter().any(|a| a.matches_key(key));
+        if add { apps.push(ConnectedAppRecord::new(name, key)); }
+        Ok((add, ()))
+    })
 }
 
 fn run_rag(db: Option<PathBuf>, action: RagAction, json: bool) -> CliRes {
@@ -1768,16 +1933,24 @@ fn run_mesh(registry: Option<PathBuf>, action: MeshAction, json: bool) -> CliRes
     let reg = MeshPeerRegistry::open(registry.unwrap_or_else(MeshPeerRegistry::default_path));
     match action {
         MeshAction::Status => {
-            let peers = reg.list();
-            let doc = json!({ "registryPath": reg.path(), "peerCount": peers.len(), "enabledPeers": peers.iter().filter(|p| p.enabled).count(), "peers": peers });
+            let peers = reg.display_peers().ctx("cloak mesh")?;
+            let doc = json!({
+                "registryPath": reg.path(),
+                "peerCount": peers.len(),
+                "enabledPeers": peers.iter().filter(|p| p.enabled).count(),
+                "peers": peers,
+            });
             Ok(emit_json_or(json, &doc, |_| println!("Cloak Mesh: {} paired peer(s) ({})", peers.len(), reg.path().display())))
         }
         MeshAction::Peers => {
-            let peers = reg.list();
+            let peers = reg.display_peers().ctx("cloak mesh")?;
             Ok(emit_json_or(json, &peers, |l| for p in l { println!("  {} ({}) -> {}", p.id, p.name, p.base_url); }))
         }
         MeshAction::Pair { id, name, url, spki_pin, pubkey, hmac_secret, tailscale_host } => {
-            let peer = reg.pair(MeshPeerConfig { id, name, base_url: url, spki_sha256_pin: spki_pin, ed25519_pubkey_hex: pubkey, hmac_secret_hex: hmac_secret, tailscale_host, enabled: true }).ctx("cloak mesh pair")?;
+            let peer = reg.pair(MeshPeerConfig {
+                id, name, base_url: url, spki_sha256_pin: spki_pin, ed25519_pubkey_hex: pubkey,
+                hmac_secret_hex: hmac_secret, tailscale_host, enabled: true,
+            }).ctx("cloak mesh pair")?.for_display();
             Ok(emit_json_or(json, &peer, |p| println!("Paired peer '{}' ({}) at {}.", p.id, p.name, p.base_url)))
         }
         MeshAction::Unpair { id } => {
@@ -1850,15 +2023,21 @@ fn run_bridge(action: BridgeAction) -> CliRes {
 
 fn run_tor(action: TorAction) -> ExitCode {
     let TorAction::Status { data_dir: d, json } = action;
+    let desktop = desktop_ipc::query_status(d.clone()).ok().flatten();
+    let available = desktop.as_ref().filter(|s| !s.locked).map(|s| s.tor_available);
+    let state = desktop.as_ref().map(|s| s.state());
     let tor_dir = data_dir(d).join("tor").to_string_lossy().into_owned();
     let bin = locate_tor_binary().map(|p| p.to_string_lossy().into_owned());
     let cover = CoverTrafficPolicy::embedded();
     let doc = json!({
+        "desktopState": state, "torAvailable": available,
         "binaryFound": bin.is_some(), "binaryPath": bin,
         "coverTrafficLockedOnForZkapi": cover.locked_on_for_zkapi(),
         "coverTargetCount": cover.target_count(), "dataDir": tor_dir,
     });
     emit_json_or(json, &doc, |_| {
+        let status = desktop.as_ref().map_or("unknown (Cloak unavailable)", |s| s.tor_label());
+        println!("Tor:           {status}");
         println!("Tor Binary:    {}\nCover Traffic: {} ({} targets from reference/cover.json)\nData Dir:      {tor_dir}",
             bin.as_deref().unwrap_or("not found"),
             if cover.locked_on_for_zkapi() { "LOCKED ON for zkAPI" } else { "unlocked" },

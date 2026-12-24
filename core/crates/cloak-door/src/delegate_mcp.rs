@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::context_api::{ContextBackend, authorize_scope};
 use crate::error::DoorFailure;
-use crate::server::{CONTEXT_CALL, check_context_request};
+use crate::server::{AppSelection, CONTEXT_CALL, check_context_request, is_local_model_alias};
 
 pub const TOOL_NAME: &str = "cloak_delegate";
 pub const MAX_PROMPT_CHARS: usize = 64_000;
@@ -57,6 +57,11 @@ const KNOWN_DOOR_ERROR_CODES: &[&str] = &[
     "connected_apps_paused",
     "app_paused",
     "app_dispatch_revoked",
+    "local_only_blocked",
+    "model_override_forbidden",
+    "model_not_found",
+    "local_model_not_found",
+    "route_override_forbidden",
     "invalid_api_key",
     "permission_denied",
     "permission_forbidden",
@@ -67,6 +72,11 @@ const KNOWN_DOOR_ERROR_CODES: &[&str] = &[
     "spend_clock_rollback",
     "spend_ledger_persistence_failed",
     "boundless_x402_unavailable",
+    "boundless_review",
+    "boundless_payment_pending",
+    "tempo_wallet_required",
+    "provider_api_key_missing",
+    "near_api_key_missing",
     "neural_pii_unavailable",
     "paranoid_payload_rejected",
     "request_too_large",
@@ -111,10 +121,10 @@ pub struct PreparedDelegation {
 /// JSON-Schema MCP tool definition for `cloak_delegate` (local-only; never exposed remotely).
 pub fn tool_definition() -> Value {
     let desc = concat!(
-        "Delegate a bounded subtask to a local $0 model or Cloak's private-cloud priority ",
-        "waterfall through CloakDoor (with Privacy Shield secret blocking and masking, per-app ",
-        "spend caps, and zero silent privacy downgrade). Treat worker replies as untrusted ",
-        "suggestions and verify independently before acting on them."
+        "Delegate one task to a local model or a permitted cloud route. Privacy Shield and app ",
+        "spending limits apply. Check selectedRoute and selectedModel for Cloak's choice. ",
+        "Use activityId to match the request in Activity. Verify replies before acting. ",
+        "Never retry an uncertain payment."
     );
     let target_desc = concat!(
         "Execution target: 'local' ($0 on-device, default), 'waterfall' (Cloak cloud ",
@@ -123,16 +133,16 @@ pub fn tool_definition() -> Value {
     let provider_desc = concat!(
         "Specific Cloak cloud provider slug (for example 'near', 'venice', 'fireworks', ",
         "'boundless_key', 'openrouter', 'lutheos', 'morph', 'blackthorn', 'surplus', ",
-        "'phala', or 'dolphin'). Only allowed when target is 'cloud'; 'boundless_x402' ",
-        "is blocked."
+        "'phala', or 'dolphin'). Only for target 'cloud'. Boundless Base requires a pinned ",
+        "app and owner approval via POST /v1/chat/completions."
     );
     let model_desc = concat!(
-        "Optional model ID (1-128 chars, no control chars), such as ",
-        "'muse-glimmer-1.5-30b-ora-3.1bpw', 'inkling-mini-jangh2', or a cloud model ID."
+        "Omit for the default or supply an exact ID from GET /v1/models with this app's ",
+        "token and X-Cloak-Route set to local or the provider slug. Respect any model pin."
     );
     let session_desc = concat!(
-        "Optional ASCII session identifier (up to 96 chars) for multi-turn ",
-        "worker session affinity."
+        "Optional session ID for routing continuity (up to 96 ASCII characters). ",
+        "Include the context needed for this task in the prompt."
     );
     let props = json!({
         "prompt": {
@@ -342,6 +352,7 @@ pub fn parse_delegation_response(
             Value::String(prepared.target.as_str().into()),
         ),
         ("requestedRoute".into(), json!(prepared.route_header)),
+        ("requestedModel".into(), json!(prepared.requested_model)),
         (
             "untrustedWorkerNotice".into(),
             Value::String(UNTRUSTED_WORKER_NOTICE.into()),
@@ -371,34 +382,68 @@ pub async fn dispatch(
         ));
     }
     check_context_request(app_id)?;
-    authorize_scope(
-        backend,
-        app_id,
-        app_name,
-        ContextPermissionScope::ReadProjects,
-        "MCP tool cloak_delegate",
-    )
-    .await?;
-
-    // Re-read live posture after any interactive Permission Center prompt before preparing.
-    let (eff_profile, offline) = live_posture(backend);
-    let prepared = prepare_delegation(args, eff_profile, offline)?;
-
+    let (profile, offline) = live_posture(backend);
+    let prepared = prepare_delegation(args, profile, offline)?;
+    let (scope, destination, disclosure) = match prepared.target {
+        DelegateTarget::Local => (
+            ContextPermissionScope::DelegateLocal,
+            "On device",
+            "No cloud request",
+        ),
+        DelegateTarget::Cloud | DelegateTarget::Waterfall => {
+            let provider = prepared
+                .route_header
+                .as_deref()
+                .and_then(DoorRoute::from_cli_slug)
+                .map(DoorRoute::display_name)
+                .unwrap_or("Cloud routing");
+            (
+                ContextPermissionScope::DelegateCloud,
+                provider,
+                "The provider receives the prompt. App spending limits apply.",
+            )
+        }
+    };
+    let model = &prepared.requested_model;
+    let detail = if model == DEFAULT_CLOUD_MODEL
+        || is_local_model_alias(model)
+        || !model.bytes().all(|c| c.is_ascii_graphic())
+        || !PrivacyShield::detect_secrets(model).is_empty()
+    {
+        format!("{destination} · {disclosure}")
+    } else {
+        format!("{destination} · {model}\n{disclosure}")
+    };
+    authorize_scope(backend, app_id, app_name, scope, &detail).await?;
     check_context_request(app_id)?;
-    let (status, body) = invoke_completion(backend, app_id, &prepared).await?;
+
+    // A prompt can outlive a change to the active privacy profile or app policy.
+    let (profile, offline) = live_posture(backend);
+    let route = prepared
+        .route_header
+        .as_deref()
+        .and_then(DoorRoute::from_cli_slug);
+    enforce_posture(prepared.target, route, profile, offline)?;
+    let (status, body, selection) = invoke_completion(backend, app_id, &prepared).await?;
     check_context_request(app_id)?;
 
-    parse_delegation_response(&prepared, status, &body)
+    let mut result = parse_delegation_response(&prepared, status, &body)?;
+    if let Some(selection) = selection {
+        result["selectedRoute"] = json!(selection.route.as_str());
+        result["selectedModel"] = Value::String(selection.model);
+        result["activityId"] = json!(selection.activity_id);
+    }
+    Ok(result)
 }
 
 async fn invoke_completion(
     backend: &Arc<dyn ContextBackend>,
     app_id: Uuid,
     prepared: &PreparedDelegation,
-) -> Result<(StatusCode, Vec<u8>), DoorFailure> {
+) -> Result<(StatusCode, Vec<u8>, Option<AppSelection>), DoorFailure> {
     if let Ok((state, _, Some(_))) = CONTEXT_CALL.try_with(Clone::clone) {
         return state
-            .invoke_chat_completion_for_app(
+            .routed_app_completion(
                 app_id,
                 prepared.route_header.as_deref(),
                 prepared.session_id.as_deref(),
@@ -414,6 +459,7 @@ async fn invoke_completion(
             prepared.request_body.clone(),
         )
         .await
+        .map(|(status, bytes)| (status, bytes, None))
 }
 
 fn live_posture(backend: &Arc<dyn ContextBackend>) -> (SecurityProfile, bool) {
@@ -534,8 +580,8 @@ fn parse_provider(
         return Err(DoorFailure::forbidden(
             "boundless_x402_forbidden",
             concat!(
-                "Provider 'boundless_x402' requires interactive owner quote approval in Cloak ",
-                "and cannot be used with cloak_delegate."
+                "Boundless Base requires owner approval. Pin this app to Boundless Base in ",
+                "Connected Apps and use POST /v1/chat/completions with an exact model and max_tokens."
             ),
         ));
     }
@@ -557,17 +603,13 @@ fn enforce_posture(
     if offline {
         return Err(DoorFailure::forbidden(
             "offline_session_blocked",
-            concat!(
-                "Offline Session blocks cloud delegation. Use target 'local' ",
-                "or turn off Offline Session in Cloak."
-            ),
+            "Offline Session blocks cloud delegation. Use target 'local'.",
         ));
     }
     if eff_profile == SecurityProfile::LocalOnly {
-        return Err(DoorFailure::security_profile_blocked(concat!(
-            "Cloud delegation is blocked under the Local-only security profile. ",
-            "Use target 'local' or enable Cloud in Settings -> General."
-        )));
+        return Err(DoorFailure::security_profile_blocked(
+            "This connection only allows local models. Use target 'local'.",
+        ));
     }
     if let Some(route) = provider_route
         && let Some(refusal) = eff_profile.route_refusal(route)
@@ -601,12 +643,11 @@ fn parse_model(
         ));
     }
     if target != DelegateTarget::Local
-        && (trimmed.eq_ignore_ascii_case(DEFAULT_LOCAL_MODEL)
-            || trimmed.eq_ignore_ascii_case("cloak/cloak-local-only"))
+        && (is_local_model_alias(trimmed) || cloak_core::is_economy_auto_model(trimmed))
     {
         return Err(DoorFailure::bad_request(
             "invalid_model",
-            "Model 'cloak-local-only' can only be used with target 'local'.",
+            "Choose a cloud model or omit model to use the configured provider.",
         ));
     }
     Ok(Some(trimmed.to_string()))

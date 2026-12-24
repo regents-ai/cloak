@@ -8,6 +8,14 @@ All canonical icons and OS packaging fragments live under `desktop/packaging/ass
 - `desktop/packaging/assets/linux/` — `apparmor-regents-cloak`, `sh.regents.cloak.policy`, `deb-postinst.sh`
 - `desktop/packaging/assets/windows/` — `path.wxs`, `path.nsh`, `media-appcontainer.ps1`
 
+## Connecting local agents
+
+Standard packages include the `cloak` CLI and MCP bridge. Connected Apps uses the bundled executable for stdio clients.
+It lives at `Contents/MacOS/cloak` on macOS, `usr/bin/cloak` inside the Linux AppDir and `binaries\cloak.exe` on Windows.
+Run `cloak status --data-dir <profile> --json` for the intended desktop, or `cloak status --json` for the default profile.
+An explicit profile takes precedence over `CLOAK_IPC_SOCKET`. If that profile is unavailable the command returns an error.
+Installation leaves the system PATH untouched.
+
 ## Optional bundled Tor
 
 The dev scripts look for Tor in `CLOAK_TOR_DIR` first. Linux and Windows then search `desktop/packaging/assets/tor` followed by `host/.build/tor`. When staged, the Tor executable is pinned by SHA-256 in `manifest.json` at the following bundle paths.
@@ -67,6 +75,12 @@ Use [`desktop/scripts/build_linux_dev.sh`](../scripts/build_linux_dev.sh) to bui
 ```bash
 ./desktop/scripts/build_linux_dev.sh --no-install --channel dev
 ```
+
+Optional inference engines have additional host requirements.
+
+- The Linux x86_64 mlx-serve pack needs CUDA 13 and `libdns_sd.so.1`. On Ubuntu 24.04 the latter comes from `libavahi-compat-libdnssd1`.
+- TensorFold 1.4.9 needs a supported CUDA device and enough locked memory for confidential mode.
+  Its protected process rejects `LD_LIBRARY_PATH`, including values inherited from AppRun.
 
 Templates live under `desktop/packaging/linux/` and are strictly split by channel so no desktop entry claims both URL schemes:
 

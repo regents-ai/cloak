@@ -1,7 +1,8 @@
 //! Encrypted multi-conversation sidebar (`PRD §4.1, §11.1`).
 
 use super::popout::{self, PopOutCommand};
-use super::state::{ChatCtx, ChatViewCtx, h_between};
+use super::state::h_between;
+use super::{ChatCtx, ChatViewCtx};
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::{ChatMode, ConversationThread, ThreadSidebarSummary};
 use cloak_ui_kit::{
@@ -33,6 +34,7 @@ fn finish_switch(ctx: &ChatCtx, next_id: String, fw: bool, w: &mut Window, cx: &
         ctx.ui.update(cx, |u, _| u.sidebar_open = false);
     }
     ctx.switch_thread(next_id, w, cx);
+    w.focus(&ctx.parent.read(cx).chat_input.focus_handle(cx), cx);
 }
 
 pub(crate) fn render_thread_sidebar(
@@ -169,12 +171,7 @@ fn run_cmd(
 ) {
     match cmd {
         Cmd::PopOut => ctx.parent.update(cx, |ws, cx| {
-            _ = popout::execute_popout_command(
-                ws,
-                PopOutCommand::PopOutOrFocus(tid.to_owned()),
-                w,
-                cx,
-            )
+            _ = ws.execute_popout_command(PopOutCommand::PopOutOrFocus(tid.to_owned()), w, cx)
         }),
         Cmd::Pin => {
             let _ = ctx.service.workspace_toggle_pin_thread(tid);
@@ -224,6 +221,8 @@ fn render_row(
     let tok = ThemeTokens::of(cx);
     let badge = if t.persistence_error.is_some() {
         Some(("Save failed", NoticeTone::ErrorRed))
+    } else if t.draft_unavailable {
+        Some(("Draft unavailable", NoticeTone::SecurityOrange))
     } else if popped {
         Some(("In another window", NoticeTone::Neutral))
     } else if !matches!(t.run_state_label.as_str(), "Ready" | "Idle" | "") {

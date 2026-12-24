@@ -21,8 +21,8 @@ use cloak_core::state::ActivityEntryDto;
 use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
-    ActionBar, BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader,
-    PostureBanner, Row, SearchInput, SectionTabs, StatusPill, ThemeTokens, UiSurface, VirtualList,
+    BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner,
+    Row, SearchInput, SectionTabs, StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -52,8 +52,6 @@ const POST_PATHS: &[&str] = &[
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct McpMatrixDoc {
-    policy_note: String,
-    hard_blocked_scopes: Vec<String>,
     domains: Vec<McpMatrixDomainEntry>,
 }
 
@@ -93,6 +91,7 @@ fn door_row(e: &ActivityEntryDto) -> LiveActivityRow {
         "answered" if e.shielded_count > 0 => "Scrubbed",
         "answered" => "Allowed",
         "blocked" => "Blocked",
+        "cancelled" | "canceled" => "Cancelled",
         _ => "Failed",
     };
     LiveActivityRow {
@@ -468,72 +467,6 @@ impl WorkspaceWindow {
             .into_any_element()
     }
 
-    pub(crate) fn render_live_context_prompt_banner(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
-            return None;
-        }
-        let prompt = self.service.active_context_permission_prompt()?;
-        let pid = prompt.prompt_id;
-        let mut mk = |id, lbl, k, ok, dur| {
-            Btn::view(
-                id,
-                lbl,
-                k,
-                false,
-                move |t, cx| {
-                    t.service.respond_context_permission_prompt(pid, ok, dur);
-                    t.trigger_permissions_refresh(cx);
-                    cx.notify();
-                },
-                cx,
-            )
-        };
-        let bar = ActionBar::new("ctx-perm-actions")
-            .primary(mk(
-                "ctx-perm-once",
-                "Allow Once",
-                Btn::Primary,
-                true,
-                Some(PermissionDuration::Once),
-            ))
-            .secondary(mk(
-                "ctx-perm-hour",
-                "Allow 1h",
-                Btn::Ghost,
-                true,
-                Some(PermissionDuration::OneHour),
-            ))
-            .secondary(mk(
-                "ctx-perm-always",
-                "Allow Always",
-                Btn::Ghost,
-                true,
-                Some(PermissionDuration::UntilRevoked),
-            ))
-            .danger(mk("ctx-perm-deny", "Deny", Btn::Danger, false, None))
-            .render(cx);
-        let title = format!(
-            "Permission requested · {} → {}",
-            Format::end_truncate(&prompt.app_name, 28),
-            prompt.scope_title
-        );
-        let note = PostureBanner::new(NoticeTone::SecurityOrange, title)
-            .body(Format::end_truncate(&prompt.detail, 140))
-            .action(bar)
-            .render(cx);
-        Some(
-            div()
-                .id("live-context-permission-prompt")
-                .px_3()
-                .pt_2()
-                .child(note)
-                .into_any_element(),
-        )
-    }
-
     pub(super) fn render_permissions_tab(
         &self,
         ui: &AppsUiState,
@@ -589,33 +522,26 @@ impl WorkspaceWindow {
             .iter()
             .filter(|s| s.is_hard_blocked())
             .map(|s| s.title())
-            .collect::<Vec<_>>()
-            .join(" · ");
+            .collect::<Vec<_>>();
         let ref_btn = Btn::v_ghost(
             "apps-perm-refresh-btn",
             "Refresh",
             Self::trigger_permissions_refresh,
             cx,
         );
-        let title = format!(
-            "Context Permission Grants ({})",
-            Format::plural(grants.len(), "grant", "grants")
-        );
-        let sub = "Scoped, revocable context grants persisted in permissions/grants.json; hard-blocked scopes can never be granted.";
+        let title = format!("Context access ({})", grants.len());
         let hdr = PageHeader::new(title)
             .compact()
-            .subtitle(sub)
+            .subtitle("Review or revoke what an app can access.")
             .right(ref_btn)
             .render(cx);
-        let mat_title = format!(
-            "MCP Authorization Matrix ({} matrix rows · {} live domains)",
-            matrix.domains.len(),
-            reg.len()
-        );
-        let blk_title = format!(
-            "Permanently Hard-Blocked Scopes ({})",
-            matrix.hard_blocked_scopes.len()
-        );
+        let empty = if stamp.locked {
+            "Unlock Cloak to see permissions."
+        } else if normal && ui.perm_grants_error.is_some() {
+            "Use Refresh to check permissions again."
+        } else {
+            "No active permissions."
+        };
         let matrix_rows = self.mcp_authz_matrix_rows(ui, matrix, reg, cx);
         FormPageBuilder::new("apps-permissions-scroll")
             .gap(16.)
@@ -624,18 +550,18 @@ impl WorkspaceWindow {
                 b.standalone(n, cx)
             })
             .bare_section("apps-permission-grants-group", cx)
-            .empty_fallback("No active Context Permission grants. Apps will prompt on next access.")
+            .empty_fallback(empty)
             .rows(grant_rows)
             .banner(
                 NoticeTone::SecurityOrange,
-                blk_title,
-                Some(blocked.into()),
+                "Never granted through context access",
+                Some(blocked.join(" · ").into()),
                 cx,
             )
             .section_sub(
                 "apps-mcp-authz-matrix-group",
-                mat_title,
-                matrix.policy_note.clone(),
+                "MCP tool access",
+                "These rules set limits. Each app still needs permission.",
                 cx,
             )
             .rows(matrix_rows)
@@ -653,36 +579,75 @@ impl WorkspaceWindow {
             .domains
             .iter()
             .map(|e| {
-                let (rc, pc) = reg.iter().find(|d| matches_reg(&e.domain_id, d)).map_or_else(
-                    || {
-                        let w = e.explicit_remote_allowlist.iter().filter(|t| t.contains("_write_") || t.contains("_propose_")).count();
-                        (e.explicit_remote_allowlist.len().saturating_sub(w), w)
+                let domain = reg.iter().find(|d| matches_reg(&e.domain_id, d));
+                let title = domain.map_or_else(
+                    || match e.domain_id.as_str() {
+                        "core_context" => "Context".to_owned(),
+                        "tacit_starfish" => "Tacit".to_owned(),
+                        "subagent_delegate" => "Agent tasks".to_owned(),
+                        id => id.replace('_', " "),
                     },
-                    |d| (d.read_tools.len(), d.propose_tools.len()),
+                    |d| d.display_name.to_owned(),
                 );
-                let (exp, dom_id) = (ui.expanded_mcp_domain.as_deref() == Some(e.domain_id.as_str()), e.domain_id.clone());
-                let p_req = if e.requires_proposal_for_mutations { "Yes" } else { "No" };
-                let r_def = if e.remote_allowed_by_default { "true" } else { "false (explicit allowlist only)" };
-                let sub = format!("Read-only: {rc} · Mutating/Propose: {pc} · Proposal required: {p_req} · Remote default: {r_def}");
-                let btn = Btn::v_ghost(format!("mcp-matrix-exp-{}", e.domain_id), if exp { "Hide" } else { "Details" }, move |t, cx| {
-                    let d = dom_id.clone();
-                    t.update_apps_ui(cx, |st| {
-                        let next = (st.expanded_mcp_domain.as_deref() != Some(d.as_str())).then_some(d);
-                        st.expanded_mcp_domain = next;
-                    });
-                }, cx);
+                let (exp, dom_id) = (
+                    ui.expanded_mcp_domain.as_deref() == Some(e.domain_id.as_str()),
+                    e.domain_id.clone(),
+                );
+                let sub = domain.map_or_else(
+                    || "See details for tool rules".to_owned(),
+                    |d| {
+                        format!(
+                            "Read tools · {}     Proposal tools · {}",
+                            d.read_tools.len(),
+                            d.propose_tools.len()
+                        )
+                    },
+                );
+                let btn = Btn::v_ghost(
+                    format!("mcp-matrix-exp-{}", e.domain_id),
+                    if exp { "Hide" } else { "Details" },
+                    move |t, cx| {
+                        let d = dom_id.clone();
+                        t.update_apps_ui(cx, |st| {
+                            let next = (st.expanded_mcp_domain.as_deref() != Some(d.as_str()))
+                                .then_some(d);
+                            st.expanded_mcp_domain = next;
+                        });
+                    },
+                    cx,
+                );
                 let ctrl = UiSurface::row_wrap()
-                    .child(UiSurface::quiet(format!("{} remote allowed", e.explicit_remote_allowlist.len()), cx))
+                    .child(UiSurface::quiet(
+                        format!(
+                            "{} listed for remote use",
+                            e.explicit_remote_allowlist.len()
+                        ),
+                        cx,
+                    ))
                     .child(btn);
                 v_flex()
-                    .child(Row::sub(format!("{} ({})", e.domain_id, e.prefixes.join(", ")), sub, ctrl, cx))
+                    .child(Row::sub(title, sub, ctrl, cx))
                     .when(exp, |el| {
                         let allow = if e.explicit_remote_allowlist.is_empty() {
-                            "None (local localhost MCP only)".to_owned()
+                            "None".to_owned()
                         } else {
                             e.explicit_remote_allowlist.join(", ")
                         };
-                        let note = format!("Reviewed by: {} · Explicit remote allowlist: {allow}", e.reviewed_by);
+                        let note = format!(
+                            "{} · {} · {}\nRemote list · {allow}\nReviewed by {}",
+                            e.prefixes.join(", "),
+                            Format::pick(
+                                e.remote_allowed_by_default,
+                                "Remote by default",
+                                "Remote off by default"
+                            ),
+                            Format::pick(
+                                e.requires_proposal_for_mutations,
+                                "Changes require a proposal",
+                                "No proposal required"
+                            ),
+                            e.reviewed_by,
+                        );
                         el.child(div().px_3().pb_2().child(UiSurface::quiet(note, cx)))
                     })
                     .into_any_element()
@@ -693,16 +658,11 @@ impl WorkspaceWindow {
             .filter(|d| !matrix.domains.iter().any(|m| matches_reg(&m.domain_id, d)))
         {
             let sub = format!(
-                "Read-only: {} · Mutating/Propose: {} · Remote default: false (local localhost only)",
+                "Read tools · {}     Proposal tools · {}",
                 extra.read_tools.len(),
                 extra.propose_tools.len()
             );
-            rows.push(Row::kv_sub(
-                format!("{} (live registry)", extra.domain_id),
-                sub,
-                "0 remote allowed",
-                cx,
-            ));
+            rows.push(Row::kv_sub(extra.display_name, sub, "Local only", cx));
         }
         rows
     }

@@ -8,10 +8,10 @@ use super::schema::{
     profile_wire_str,
 };
 use super::tabs_primary::door_gateway_short_status;
-use crate::router::from_core_profile;
 use crate::runtime_packs::{
     PackPolicy, RuntimePackGroup, RuntimePackStatus, RuntimePacksGlobal, pack_action_view,
 };
+use crate::shared_shell::from_core_profile;
 use crate::state::{GuardToken, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode as RM;
@@ -310,8 +310,12 @@ impl WorkspaceWindow {
                 let _ = u.tripwire_hud.resolve(g, dec, &mut u.chrome_manager);
                 u.chrome_preview_notice = Some(msg.into());
             }),
-            SysAct::ToggleWheel => { let _ = self.dispatch_shell_command(ShellCommand::ToggleCommandWheel, w, cx); }
-            SysAct::ToggleQuickBar => { let _ = self.dispatch_shell_command(ShellCommand::ToggleQuickBar, w, cx); }
+            SysAct::ToggleWheel => self.in_workspace(w, cx, |ws, w, cx| {
+                let _ = ws.dispatch_shell_command(ShellCommand::ToggleCommandWheel, w, cx);
+            }),
+            SysAct::ToggleQuickBar => self.in_workspace(w, cx, |ws, w, cx| {
+                let _ = ws.dispatch_shell_command(ShellCommand::ToggleQuickBar, w, cx);
+            }),
         }
     }
 
@@ -1077,30 +1081,26 @@ impl WorkspaceWindow {
         );
 
         let cover = &door.cover_traffic;
+        let offline = policy.offline || door.offline_session_enforced;
         let cover_locked = readonly
-            || door.paranoid.enabled
-            || policy.offline
+            || cover.required_by_policy
+            || offline
             || sess.security_profile != SP::PrivateCloud;
-        let cover_note = if !cover_locked {
-            cover.detail.clone()
-        } else if door.paranoid.enabled {
-            "Locked on while Paranoid Mode is on.".into()
-        } else if policy.offline {
+        let cover_on = !offline
+            && sess.security_profile != SP::LocalOnly
+            && (cover.required_by_policy || cover.configured_enabled);
+        let cover_note = if offline {
             "Paused while Offline Session is active.".into()
+        } else if cover.required_by_policy && cover.effective_enabled {
+            let why = if door.paranoid.enabled {
+                "Paranoid Mode"
+            } else {
+                "Anon only"
+            };
+            format!("Required by {why}. {}", cover.detail)
         } else {
-            match sess.security_profile {
-                SP::LocalOnly => "Off while Local only is active.",
-                SP::AnonCloud => "Required with Anon only (Tor).",
-                SP::PrivateCloud => {
-                    "Periodically fetches allow-listed public web pages over isolated Tor circuits."
-                }
-            }
-            .into()
+            cover.detail.clone()
         };
-        let cover_on = !policy.offline
-            && (door.paranoid.enabled
-                || sess.security_profile == SP::AnonCloud
-                || (cover.configured_enabled && sess.security_profile == SP::PrivateCloud));
         let cover_sw = p
             .sw_act(
                 "settings-cover-traffic",
@@ -1599,7 +1599,10 @@ impl WorkspaceWindow {
                                 lbl,
                                 !it.enabled,
                                 move |t, w, cx| {
-                                    let _ = t.dispatch_shell_command(cmd.clone(), w, cx);
+                                    let cmd = cmd.clone();
+                                    t.in_workspace(w, cx, move |ws, w, cx| {
+                                        let _ = ws.dispatch_shell_command(cmd, w, cx);
+                                    });
                                 },
                                 p.cx,
                             )
@@ -1744,7 +1747,7 @@ impl WorkspaceWindow {
             profile_wire_str(sess.security_profile),
             sess.offline_session_enforced,
             sess.locked,
-            sess.tor_available,
+            door.cover_traffic.tor_available,
             sess.policy_epoch,
             sess.service_generation,
             sess.accounting_revision

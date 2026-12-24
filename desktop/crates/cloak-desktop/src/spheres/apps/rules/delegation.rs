@@ -1,7 +1,6 @@
 //! Per-tool subagent delegation controls for the Coding Agents `More` drawer
 //! (`"codex"` / `"claude-code"`). Explicit user Apply / Restore only; never auto-applies.
 
-use crate::workspace::WorkspaceWindow as Ws;
 use cloak_core::agents::{SubagentDelegationConfig, SubagentDelegationStatus};
 use cloak_core::privacy_shield::PrivacyShield;
 use cloak_ui_kit::{Btn, Format, InputCap, NoticeTone, SectionTabs, StatusPill, UiSurface};
@@ -28,14 +27,14 @@ fn safe_model(raw: Option<&str>) -> Option<&str> {
     (ok && PrivacyShield::detect_secrets(s).is_empty()).then_some(s)
 }
 
-fn pick_row<T: Copy + PartialEq + 'static>(
+fn pick_row<V: 'static, T: Copy + PartialEq + 'static>(
     lbl: &'static str,
     (id, items, cur): (&'static str, &[(T, &'static str)], T),
     (dis, d, set): (bool, &Entity<Draft>, fn(&mut SubagentDelegationConfig, T)),
-    cx: &mut Context<Ws>,
+    cx: &mut Context<V>,
 ) -> Div {
     let d = d.clone();
-    let on = move |_: &mut Ws, v, cx: &mut Context<Ws>| {
+    let on = move |_: &mut V, v, cx: &mut Context<V>| {
         if !dis {
             d.update(cx, |s, _| set(&mut s.0, v));
             cx.notify();
@@ -46,13 +45,13 @@ fn pick_row<T: Copy + PartialEq + 'static>(
 }
 
 /// Renders per-tool subagent delegation controls (`Some(cfg)` = Apply, `None` = Restore).
-pub(super) fn subagent_delegation_panel(
+pub(super) fn subagent_delegation_panel<V: 'static>(
     tid: &'static str,
     status: Option<&SubagentDelegationStatus>,
     (gen_id, dis): (u64, bool),
-    on_action: impl Fn(Option<SubagentDelegationConfig>, &mut Ws, &mut Context<Ws>) + Clone + 'static,
+    on_action: impl Fn(Option<SubagentDelegationConfig>, &mut V, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
-    cx: &mut Context<Ws>,
+    cx: &mut Context<V>,
 ) -> Option<AnyElement> {
     if !matches!(tid, "codex" | "claude-code") {
         return None;
@@ -106,7 +105,7 @@ pub(super) fn subagent_delegation_panel(
         (!raw.trim().is_empty() && safe_model(Some(raw)).is_none())
             || (!codex && enabled && raw.trim().is_empty())
     };
-    let on_ap = move |t: &mut Ws, cx: &mut Context<Ws>| {
+    let on_ap = move |t: &mut V, cx: &mut Context<V>| {
         let (mut next, m) = (d_ap.read(cx).0.clone(), d_ap.read(cx).1.read(cx).value());
         if invalid_model(next.enabled, &m) {
             cx.notify();
@@ -143,7 +142,7 @@ pub(super) fn subagent_delegation_panel(
     let mut act = bar().child(inp).child(apply);
     if bak {
         let id = format!("subagent-restore-{tid}");
-        let on_r = move |t: &mut Ws, cx: &mut Context<Ws>| on_res(None, t, cx);
+        let on_r = move |t: &mut V, cx: &mut Context<V>| on_res(None, t, cx);
         act = act.child(Btn::view(id, "Restore", Btn::Ghost, dis, on_r, cx));
     }
     let pid = format!("subagent-drawer-{tid}");

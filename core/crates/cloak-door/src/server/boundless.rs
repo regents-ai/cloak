@@ -178,7 +178,18 @@ impl DoorState {
             self.changes.send_replace(());
         }
     }
-    pub async fn boundless_models(&self) -> Result<Vec<u8>, DoorFailure> { check_route(&self.config())?; self.models(ROUTE).await }
+    pub async fn boundless_models(&self) -> Result<Vec<u8>, DoorFailure> {
+        self.boundless_models_for(ROUTE).await
+    }
+
+    pub async fn boundless_models_for(&self, route: DoorRoute) -> Result<Vec<u8>, DoorFailure> {
+        let cfg = self.config();
+        check_route(&cfg)?;
+        match route {
+            DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey | DoorRoute::Tempo => self.models(route).await,
+            _ => Err(stopped("Choose a Boundless payment method.")),
+        }
+    }
     fn current(&self, cfg: &CloakConfig, caller: &Option<(Uuid, ConnectedAppPolicy)>, payer: &str) -> Result<(), DoorFailure> {
         check_route(cfg)?;
         if let Some((id, policy)) = caller {

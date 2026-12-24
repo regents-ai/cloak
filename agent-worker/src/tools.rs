@@ -164,7 +164,7 @@ pub fn build_profile_tools_with_peer(
             ));
             builder = builder.tool(PipeBridgedTool::new(
                 "propose_patch",
-                "Stage a unified diff patch for one previously read text file for human review. Does not modify the file on disk.",
+                "Stage one previously read file for review. Ends the turn without writing to disk.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -303,12 +303,16 @@ pub fn profile_instructions_with_peer(
                     "Only two tools exist: `read_file` and `propose_patch`. Never invent tools or write fake tool calls in prose."
                 },
                 "Always call `read_file` for each referenced project file before answering or citing it.",
+                "Keep reply style preferences out of tool arguments and file edits. Preserve the exact text the user requests.",
                 concat!(
                     "When asked to propose an edit, read the file first, then call `propose_patch` ",
-                    "with the returned `file_ref`, exact `base_sha256`, and a valid unified diff ",
+                    "with the returned `file_ref`, exact `base_sha256`, and a valid single-file unified diff ",
                     "(`--- a/<path>`, `+++ b/<path>`, `@@ -l,s +l,s @@`)."
                 ),
-                "`propose_patch` only stages a diff for human review and never writes to disk; never claim a file was edited.",
+                concat!(
+                    "Call `propose_patch` once, by itself. It ends the turn for review without writing to disk. ",
+                    "For multi-file requests, propose just the first file until the user reviews it."
+                ),
             ];
             if peer_handoffs_enabled {
                 lines.push(concat!(

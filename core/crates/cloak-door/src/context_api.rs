@@ -277,8 +277,7 @@ fn local_only_mcp_tools() -> Vec<Value> {
                 "state chain, u128 totals). Does not verify SP1/Ziren ZK proofs; zero wallet access or network."),
             props_map(&["rawJson"], &[]), &["rawJson"], false),
         mcp_tool_def("cloak_tacit_journal_status",
-            concat!("Read recovered STARFISH V2 archive bookmarks, live share valuations, ",
-                "exodus/successor recovery advisory, and staged operation journal status. Read-only, zero private keys."),
+            "Read counts and the last Starfish check. Addresses, amounts and notes stay private.",
             json!({}), &[], false),
         mcp_tool_def("cloak_seal_registry",
             concat!("Read Cloak's pinned Sepolia SEAL deployment, private Aave V3 earn positions, ",
@@ -317,6 +316,8 @@ pub fn context_mcp_tools(include_local_only: bool) -> Vec<Value> {
 }
 
 pub fn capabilities_json() -> Value {
+    let (blocked, grantable): (Vec<_>, Vec<_>) =
+        ContextPermissionScope::ALL.into_iter().partition(|s| s.is_hard_blocked());
     let names = |defs: Vec<Value>| defs.into_iter().filter_map(|d| d.get("name")?.as_str().map(str::to_string));
     let mcp_tools: Vec<String> = names(core_mcp_tools())
         .chain(names(all_domain_mcp_tool_definitions())).chain(names(local_only_mcp_tools())).collect();
@@ -326,8 +327,8 @@ pub fn capabilities_json() -> Value {
             "capabilities": "/v1/context/capabilities", "profile": "/v1/context/profile", "memory": "/v1/context/memory",
             "projects": "/v1/context/projects", "search": "/v1/context/search", "drafts": "/v1/context/drafts", "mcp": "/v1/context/mcp"
         },
-        "grantableScopes": ["read_library_files", "read_ai_profile", "read_memory", "read_projects", "write_drafts"],
-        "hardBlockedScopes": ["read_financial_info", "external_publication", "modify_security_posture"],
+        "grantableScopes": grantable,
+        "hardBlockedScopes": blocked,
         "mcpTools": mcp_tools, "uiSettings": cloak_core::ui_settings_spec::ui_setting_specs_json()
     })
 }
@@ -467,10 +468,9 @@ async fn dispatch_mcp_tool_call(
             auth(S::ReadProjects).await?;
             match name {
                 "cloak_tacit_registry" => json_val(cloak_core::starfish::registry_snapshot()),
-                "cloak_tacit_journal_status" => json_val(
-                    cloak_core::starfish_journal::build_journal_view(&data_dir, Utc::now())
-                        .map_err(|e| DoorFailure::internal(e.code, e.message))?,
-                ),
+                "cloak_tacit_journal_status" => cloak_core::starfish_journal::build_journal_view(&data_dir, Utc::now())
+                    .map(|view| view.agent_status())
+                    .map_err(|e| DoorFailure::internal(e.code, e.message)),
                 "cloak_seal_registry" => json_val(cloak_core::seal::registry_snapshot(16 * 1_073_741_824)),
                 "cloak_seal_validate_address" => json_val(
                     cloak_core::seal::validate_seal_address(str_arg("address").unwrap_or(""))
@@ -488,8 +488,7 @@ async fn dispatch_mcp_tool_call(
                     ))?;
                     Ok(json!({
                         "report": report, "zkProofsVerifiedOffline": false,
-                        "note": concat!("Verified SHA-256 tacit-v2-list commitments, state chain, and ",
-                            "u128 totals offline. SP1/Ziren ZK proofs are NOT verified offline.")
+                        "note": "Checked commitments, continuity and block totals offline. Proofs and ownership remain unverified."
                     }))
                 }
             }
@@ -663,6 +662,9 @@ async fn dispatch_mcp_tool_call(
                 dispatch_domain_mcp_tool_sync(&data_dir, &home, &tn, &ao, &ctx)
             }).await?;
             if is_science_mutation_tool(n) { backend.on_science_mutation(n); }
+            if matches!(n, "cloak_monerium_draft_sepa_order" | "cloak_gnosis_vpn_propose_switch") {
+                backend.on_agent_home_proposal();
+            }
             Ok(out)
         }
         n if n.starts_with("cloak_pack_") => {
@@ -727,6 +729,8 @@ pub async fn handle_mcp_jsonrpc_scoped(
             "serverInfo": {"name": "regents-cloak-context", "version": "0.9.7"},
             "capabilities": {"tools": {}}
         })), 0),
+        "notifications/initialized" => (StatusCode::ACCEPTED.into_response(), 0),
+        "ping" => (rpc_ok(id, json!({})), 0),
         "tools/list" => {
             let tools: Vec<Value> = match allowed_tools {
                 Some(allow) => all_tools.into_iter().filter(|t| {

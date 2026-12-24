@@ -170,6 +170,7 @@ pub struct SavedThreadView {
     pub latest_snapshot_seq: u64,
     pub acked_snapshot_seq: u64,
     pub last_save_error: Option<String>,
+    pub draft_unavailable: bool,
     pub draft: String,
     pub waiting_items: Vec<WaitingItem>,
     pub active_run_id: Option<String>,
@@ -960,7 +961,10 @@ pub(crate) fn hydrate_saved_chat_sidecars(
                 Ok(Some(dto)) if HostGateStore::safe_id_matches(&dto.thread_id, &safe_id) => dto,
                 Ok(None) => continue,
                 _ => {
-                    gate_store.preserve_unreadable_draft(safe_id);
+                    let has_thread = threads
+                        .iter()
+                        .any(|t| HostGateStore::safe_id_matches(&t.id, &safe_id));
+                    gate_store.preserve_unreadable_draft(safe_id, has_thread);
                     continue;
                 }
             };
@@ -999,11 +1003,6 @@ pub(crate) fn hydrate_saved_chat_sidecars(
         let mut partial = thread.save.partial_turn.take();
         restore_partial_turn_onto_thread(thread, &mut partial);
         thread.save.partial_turn = partial;
-    }
-    for thread in threads {
-        if let Some(error) = gate_store.draft_error(&thread.id) {
-            Arc::make_mut(thread).persistence_error = Some(error);
-        }
     }
 }
 
@@ -1180,6 +1179,8 @@ fn build_thread_view_locked(g: &ServiceInner, thread_id: &str) -> Option<SavedTh
         latest_snapshot_seq: s.latest_snapshot_seq,
         acked_snapshot_seq: s.acked_snapshot_seq,
         last_save_error,
+        // An unreadable draft is protected by the store. It is not a pending write.
+        draft_unavailable: wa.gate_store.draft_error(thread_id).is_some(),
         draft: thread.draft.clone(),
         waiting_items: s.waiting_items.clone(),
         active_run_id: s.active_run_id.clone(),
@@ -1517,7 +1518,7 @@ impl Sidecar {
                     .is_some_and(|r| !r.is_empty())
         });
         let paranoid = is_paranoid_active(g);
-        let recovery_error = g.workspace_agent.gate_store.draft_error(id);
+        let recovery_error = g.workspace_agent.gate_store.draft_error(id).cloned();
         let scope = scope_for_thread(g, g.workspace_agent.thread_by_id(id)?);
         let t = g.workspace_agent.thread_mut_by_id(id)?;
         if t.save.pending_retention.is_some() {
@@ -2890,7 +2891,7 @@ mod saved_chat_rev1_1_tests {
             TurnPreferenceAudit::default(),
             None,
         )?;
-        let snap = g.workspace_agent.snapshot(g.meta.policy_epoch);
+        let snap = g.workspace_agent.snapshot(&g.meta);
         Ok(TurnSubmissionOutcome::Dispatched {
             thread_id: tid.to_owned(),
             run_gen,
@@ -4608,7 +4609,7 @@ mod saved_chat_rev1_1_tests {
                 th.start_turn(("local", None, "Fixture"), Default::default(), !preserve);
                 let run_gen = th.active_run_generation;
                 th.run_state = AgentRunState::ReviewReady;
-                let snap = g.workspace_agent.snapshot(g.meta.policy_epoch);
+                let snap = g.workspace_agent.snapshot(&g.meta);
                 Ok(TurnSubmissionOutcome::Dispatched {
                     thread_id: t.to_owned(),
                     run_gen,

@@ -1,0 +1,191 @@
+{
+  "runtimePacks": [
+    {
+      "id": "tensorfold",
+      "title": "TensorFold 1.4.9",
+      "target_os": "linux",
+      "target_arch": "aarch64",
+      "archive_url": "https://github.com/ashhart/TensorFold/releases/download/v1.4.9/tensorfold-1.4.9-linux-aarch64.tar.gz",
+      "archive_size": 167614526,
+      "archive_sha256": "f0de19f0e0443c68eb8c3dd24567a5baa040d12f86ca98af758fdf8414c86c4a",
+      "archive_signature": "b7280c25e3d878fb02124f9b4729d2f2ee2cb1fc0d5dd477bbc2de4f449d0edcb3bc4fb6a36b9cc8af6217ba92e3c39f64560a077c61491a4a57aca522a89603",
+      "parts": [
+        "tensorfold_native",
+        "tensorfold_libtfgrammar_so",
+        "tensorfold_chat_template_jinja",
+        "tensorfold_provenance_json",
+        "tensorfold_tokenizer_json"
+      ]
+    },
+    {
+      "id": "mlx_serve",
+      "title": "mlx-serve 26.12.6",
+      "target_os": "linux",
+      "target_arch": "aarch64",
+      "archive_url": "https://github.com/ddalcu/mlx-serve/releases/download/v26.12.6/mlx-serve-linux-arm64-cuda13.tar.gz",
+      "archive_size": 318127241,
+      "archive_sha256": "adab4e1e63888ad20c0d9ce890ba97ac376bd547ac329c725a0539e6b6b0eccf",
+      "parts": [
+        "mlx_serve_libggml_base_so",
+        "mlx_serve_libggml_base_so_1",
+        "mlx_serve_libggml_base_so_1_3_0",
+        "mlx_serve_libggml_cpu_armv8_0_1_so",
+        "mlx_serve_libggml_cpu_armv8_2_1_so",
+        "mlx_serve_libggml_cpu_armv8_2_2_so",
+        "mlx_serve_libggml_cpu_armv8_2_3_so",
+        "mlx_serve_libggml_cpu_armv8_6_1_so",
+        "mlx_serve_libggml_cpu_armv8_6_2_so",
+        "mlx_serve_libggml_cpu_armv9_2_1_so",
+        "mlx_serve_libggml_cpu_armv9_2_2_so",
+        "mlx_serve_libggml_cuda_so",
+        "mlx_serve_libggml_rpc_so",
+        "mlx_serve_libggml_so",
+        "mlx_serve_libggml_so_1",
+        "mlx_serve_libggml_so_1_3_0",
+        "mlx_serve_libllama_so",
+        "mlx_serve_libllama_so_1",
+        "mlx_serve_libllama_so_1_2_0",
+        "mlx_serve_libmlx",
+        "mlx_serve_libmlxc_so",
+        "mlx_serve_bin"
+      ]
+    }
+  ],
+  "pins": [
+    {
+      "part": "tensorfold_native",
+      "path": "tensorfold/bin/tensorfold-native",
+      "sha256": "1da8bb2bd506d815c63a775eb6872250e298394959e93a67c0320767a7203ed1"
+    },
+    {
+      "part": "tensorfold_libtfgrammar_so",
+      "path": "tensorfold/lib/libtfgrammar.so",
+      "sha256": "71f717598c2e959ab7063dc6355b87d4d7f936bbc6e685e84067c1ba18bdc477"
+    },
+    {
+      "part": "tensorfold_chat_template_jinja",
+      "path": "tensorfold/share/tensorfold/tokenizers/qwen4-ultra/chat_template.jinja",
+      "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+    },
+    {
+      "part": "tensorfold_provenance_json",
+      "path": "tensorfold/share/tensorfold/tokenizers/qwen4-ultra/provenance.json",
+      "sha256": "4dd2585c73d0ee8b1640dd6c6524cb9265ca2b0f8a30d3726173df7f5dc861a1"
+    },
+    {
+      "part": "tensorfold_tokenizer_json",
+      "path": "tensorfold/share/tensorfold/tokenizers/qwen4-ultra/tokenizer.json",
+      "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+    },
+    {
+      "part": "mlx_serve_libggml_base_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-base.so",
+      "sha256": "98b06dd598379f4ac385e0e38f66543d4e70413ae6b1b3ab329fa356bb135bca"
+    },
+    {
+      "part": "mlx_serve_libggml_base_so_1",
+      "path": "mlx_serve/lib/llama/lib/libggml-base.so.1",
+      "sha256": "98b06dd598379f4ac385e0e38f66543d4e70413ae6b1b3ab329fa356bb135bca"
+    },
+    {
+      "part": "mlx_serve_libggml_base_so_1_3_0",
+      "path": "mlx_serve/lib/llama/lib/libggml-base.so.1.3.0",
+      "sha256": "98b06dd598379f4ac385e0e38f66543d4e70413ae6b1b3ab329fa356bb135bca"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_armv8_0_1_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-armv8.0_1.so",
+      "sha256": "4bf4cea7872138f5cf2d5673ff4354c2df1e41090abe5fa58bbba3437be85094"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_armv8_2_1_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-armv8.2_1.so",
+      "sha256": "11822a7e417f6cd41a071c92830031408443b45ae85947dc4cc522343cc963f1"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_armv8_2_2_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-armv8.2_2.so",
+      "sha256": "9f8a62fecf7b32347e9f8da09b2eb8a371d8072da5cad705c2d1156758e76eb3"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_armv8_2_3_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-armv8.2_3.so",
+      "sha256": "1b65226247f371665e790d50a76a291e5951014c7f5e06857d0c3f898528acc6"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_armv8_6_1_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-armv8.6_1.so",
+      "sha256": "53ee500e9394892a143a5b929b4993d22f4690b81e27d35673f6eb194084a59f"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_armv8_6_2_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-armv8.6_2.so",
+      "sha256": "74946d1d1068e910cd01494bd0503a0d06a7d8d1f31f81aa859082708e954b52"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_armv9_2_1_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-armv9.2_1.so",
+      "sha256": "b8266091cb89684167bc1b888d488c28e4bf6d9984e36eeb3fce6bbf76a7639c"
+    },
+    {
+      "part": "mlx_serve_libggml_cpu_armv9_2_2_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cpu-armv9.2_2.so",
+      "sha256": "95ed18eda3d047dc845d6eb7531f1f37fc75d94a69937a8ab05387b175286108"
+    },
+    {
+      "part": "mlx_serve_libggml_cuda_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-cuda.so",
+      "sha256": "622d942c41f03c14c33b9ae0b35ace57a177defe972e457bcde29501d38e27be"
+    },
+    {
+      "part": "mlx_serve_libggml_rpc_so",
+      "path": "mlx_serve/lib/llama/lib/libggml-rpc.so",
+      "sha256": "ab956be8b94ced3e003c53c10a8be2d094043b5267f734bdab9684445d508a67"
+    },
+    {
+      "part": "mlx_serve_libggml_so",
+      "path": "mlx_serve/lib/llama/lib/libggml.so",
+      "sha256": "ac1c11c2a0756299d0c6e032b20ba77fc2939272bb3a58c852417dd94f09d848"
+    },
+    {
+      "part": "mlx_serve_libggml_so_1",
+      "path": "mlx_serve/lib/llama/lib/libggml.so.1",
+      "sha256": "ac1c11c2a0756299d0c6e032b20ba77fc2939272bb3a58c852417dd94f09d848"
+    },
+    {
+      "part": "mlx_serve_libggml_so_1_3_0",
+      "path": "mlx_serve/lib/llama/lib/libggml.so.1.3.0",
+      "sha256": "ac1c11c2a0756299d0c6e032b20ba77fc2939272bb3a58c852417dd94f09d848"
+    },
+    {
+      "part": "mlx_serve_libllama_so",
+      "path": "mlx_serve/lib/llama/lib/libllama.so",
+      "sha256": "0e455900d320ae24bc76b49f97e918754996c333167d8208fc15caebad92324c"
+    },
+    {
+      "part": "mlx_serve_libllama_so_1",
+      "path": "mlx_serve/lib/llama/lib/libllama.so.1",
+      "sha256": "0e455900d320ae24bc76b49f97e918754996c333167d8208fc15caebad92324c"
+    },
+    {
+      "part": "mlx_serve_libllama_so_1_2_0",
+      "path": "mlx_serve/lib/llama/lib/libllama.so.1.2.0",
+      "sha256": "0e455900d320ae24bc76b49f97e918754996c333167d8208fc15caebad92324c"
+    },
+    {
+      "part": "mlx_serve_libmlx",
+      "path": "mlx_serve/lib/mlx/lib/libmlx.so",
+      "sha256": "62f636db515097c7a96b8204d8a13ffe59d37e66df5b457746184224f0ba1d31"
+    },
+    {
+      "part": "mlx_serve_libmlxc_so",
+      "path": "mlx_serve/lib/mlx/lib/libmlxc.so",
+      "sha256": "04f2554b054f032d30805178ae98b454ea5d66d833aa5e63e1a457848e97c9ac"
+    },
+    {
+      "part": "mlx_serve_bin",
+      "path": "mlx_serve/zig-out/bin/mlx-serve",
+      "sha256": "67063ee5f12503160c846fc1f4ccdb0bcc76060d14a08aa97df1096e2638513b"
+    }
+  ]
+}

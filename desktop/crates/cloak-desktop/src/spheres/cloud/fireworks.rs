@@ -6,7 +6,7 @@ use super::state::{CloudSphereGlobal, CloudUiState};
 use crate::spheres::shared_integration::{send_bounded_http, tor_http_client};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::{FireworksResidency, is_fireworks_first_party_model};
-use cloak_ui_kit::{Row, SectionTabs, UiSurface};
+use cloak_ui_kit::{Format, Row, SectionTabs, UiSurface};
 use gpui_kit::*;
 
 const MAX_FIREWORKS_PROBE_BYTES: usize = 2 * 1024 * 1024;
@@ -25,13 +25,14 @@ pub(super) async fn probe_fireworks_live(
     )
     .map_err(|e| ("Fireworks HTTP client unavailable".to_owned(), Some(e)))?;
     let models_url = format!("{}/models", base_url.trim_end_matches('/'));
+    let key = api_key.map(str::trim).filter(|k| !k.is_empty());
     let mut req = client.get(&models_url).header("Accept", "application/json");
-    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
-        req = req.header("Authorization", format!("Bearer {}", key.trim()));
+    if let Some(key) = key {
+        req = req.header("Authorization", format!("Bearer {key}"));
     }
     let (code, bytes) = send_bounded_http!(req, MAX_FIREWORKS_PROBE_BYTES, "Fireworks models")
         .map_err(|e| ("Fireworks endpoint unreachable".to_owned(), Some(e)))?;
-    if api_key.is_none() && code == 401 {
+    if key.is_none() && code == 401 {
         return Ok((
             format!("Fireworks endpoint reachable ({via})"),
             Some(format!(
@@ -72,13 +73,21 @@ pub(super) async fn probe_fireworks_live(
                         .count()
                 })
         });
-    let count = z_count.map_or_else(
-        || format!("HTTP {code}"),
-        |n| format!("{n} ZDR serverless model(s)"),
-    );
+    let Some(n) = z_count else {
+        return Err((
+            "Fireworks returned an unreadable model list.".into(),
+            Some(models_url),
+        ));
+    };
+    let count = Format::plural(n, "serverless model", "serverless models");
+    let detail = if key.is_some() {
+        models_url
+    } else {
+        "Add a Fireworks API key to chat.".into()
+    };
     Ok((
-        format!("Fireworks accepted your key · {count} ({via})"),
-        Some(models_url),
+        format!("Fireworks reachable · {count} ({via})"),
+        Some(detail),
     ))
 }
 

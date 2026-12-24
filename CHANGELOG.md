@@ -5,6 +5,47 @@ All notable changes to Cloak are documented in this file.
 ## Unreleased
 
 - Open ⓘ on a Local, Cloud, Private, Work or Regents card for a short introduction and an example in either theme. The same guide is available on the integration page, including Lutheos, Morph and Signer & DeFi.
+- Choose a provider by logo in Connected Apps. Search by name and pick a payment method before changing routes.
+- Open an agent’s details for configuration paths. Hover or tab to reveal Connect or Disconnect. Pauses and errors stay visible.
+- Hover for short labels. Turn on Show agent controls in Advanced settings to copy technical details.
+- Buttons and cards respond to hover and press. New chats offer editable suggestions that pause while you read them.
+- Windows and Linux now identify this beta as 0.12.0-beta.1 in the app and package. Linux updates remain manual.
+- Reduce stack use during CLI startup so Windows development builds can open commands reliably.
+
+## v0.12.0-beta.1 (macOS Beta) — 2026-12-23
+
+On Mac, select Beta in Updates and check for updates. Keep your 0.11.x data while you check the import.
+
+- Compare two models in Chat and review which app made a request in Apps.
+- Pause a local agent, let it take one more step and stop it from Skycloak.
+- Copy chat history from Local → Archive. Reopen a conversation to check the result.
+
+### Detailed changes
+
+- Taskmarket and Yukon use Work approval rules. Private Funds and Guardian still require an unlocked Private wallet.
+- Show when a local engine has stopped after restart and open model setup from an empty Chat picker.
+- Clear old Antseed replies when changing offers or verification settings. Keep chat import progress tied to the actual import.
+- Report Fireworks connectivity separately from key acceptance. Keep Swarm and cover traffic status in sync with connection settings.
+- Let people retry a failed Gnosis VPN status check without repeatedly contacting the helper.
+- Keep Skycloak redirects with their task and show when a pause takes effect in Chat and pop-outs.
+- Retain the transaction hash when verifying a Boundless receipt after restart.
+- Keep phone handoffs active through Refresh and Guardian actions. Refresh Tacit bookmarks with the local journal.
+- Count approved AI Profile entries separately from pending suggestions. Clear the selected local route if MLX stops unexpectedly.
+- Keep the Mac update compatible with 0.11.12’s signed download and application checks.
+- Fixed cloud requests stopping when the local rewriter returned empty thinking tags.
+- Fixed a Mac and Linux startup issue that could stop the payment helper before a quote appeared.
+- In Boundless, copy your full Base and Tempo address or verify your identity to export the private key.
+- Connect a local app from Apps, allow a single request, or pause and disconnect that app independently.
+- Connected Apps shows the current port and uses it when connecting tools after a port change.
+- Send local agent tasks to the model selected in Cloak. Check pending requests from the command wheel.
+- Open Engines and Model Studio directly from Local. Install TensorFold 1.4.9 or mlx-serve on supported devices.
+- Fixed a Linux launch setting that prevented TensorFold from starting in confidential mode.
+- Run mlx-serve on Apple Silicon or a supported Windows or Linux NVIDIA system. Use GLP vectors on compatible models.
+- Stream experts from disk on Apple Silicon with compatible models.
+- See when Tor is saved but disconnected. Downloads keep the current privacy settings.
+- Browse Boundless models by payment method. Set up the shared wallet from either Base or Tempo.
+- Opening Private from Mobile or drafting from Keyfleet no longer closes the app.
+- Stage an encrypted Guardian backup in Mobile with owner approval. Check phone pairing separately.
 - Manage Pearl in Cloud. Connection settings, models, the playground, spending limits, receipts and coding apps now share one page. Saved Work links open Cloud → Pearl.
 - Keep folder access and file reviews with the chat you chose, even when another window is open.
 - Refresh expired reviews before saving. Undo now shows which changes were restored, and review messages stay in their chat.
@@ -76,6 +117,11 @@ All notable changes to Cloak are documented in this file.
 - In the Rust desktop app, edit local profile and memory notes, review a Hermes import before saving, and open the workspace’s memory folder.
 - Saving the same website preview twice now keeps a single offline copy.
 - On Mac, AppleScript can bring Chat forward from Settings. Start and pause also refresh the menu bar status.
+
+## v0.11.12 (macOS Stable) — 2026-12-22
+
+- Added direct Arcium Blackthorn access and updated the privacy information for Boundless.
+- Improved Antseed Colony imports and back navigation on Mac.
 
 ## v0.11.11 (macOS Stable + Beta) — 2026-12-21
 

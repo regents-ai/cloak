@@ -14,7 +14,7 @@ use super::state::WorkWorkbenchView;
 use crate::spheres::settings::SettingsAnchor;
 use crate::state::AppSession;
 #[cfg(feature = "pack-work-markets")]
-use crate::state::{CloakSphere, GuardToken, spawn_guarded};
+use crate::state::{GuardToken, spawn_guarded};
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::security_profile::SecurityProfile;
 #[cfg(feature = "pack-work-markets")]
@@ -207,9 +207,6 @@ impl VisaPanelView {
     fn new(work: &WorkWorkbenchView, owner: Entity<WorkWorkbenchView>, cx: &mut Cx) -> Self {
         cx.observe(&work.session, |v, _, cx| v.sync(cx)).detach();
         cx.observe(&owner, |v, _, cx| v.sync(cx)).detach();
-        if let Some(ws) = work.workspace.upgrade() {
-            cx.observe(&ws, |v, _, cx| v.sync(cx)).detach();
-        }
         Self {
             work_view: owner.downgrade(),
             session: work.session.clone(),
@@ -316,8 +313,8 @@ impl VisaPanelView {
 
     fn visible(&self, cx: &App) -> bool {
         self.work_view.upgrade().is_some_and(|w| {
-            let ws = &w.read(cx).workspace;
-            ws.upgrade().is_some() && work_subview_visible(ws, &self.work_view, WorkTabId::Visa, cx)
+            let shell = &w.read(cx).shell;
+            shell.is_alive() && work_subview_visible(shell, &self.work_view, WorkTabId::Visa, cx)
         })
     }
 
@@ -635,14 +632,10 @@ impl VisaPanelView {
                 cx.defer(move |cx| {
                     let h = win_id
                         .and_then(|id| cx.windows().into_iter().find(|h| h.window_id() == id));
-                    let ws = wk.upgrade().and_then(|w| w.read(cx).workspace.upgrade());
-                    if let (Some(h), Some(ws)) = (h, ws) {
+                    let shell = wk.upgrade().map(|w| w.read(cx).shell.clone());
+                    if let (Some(h), Some(shell)) = (h, shell) {
                         let _ = cx.update_window(h, |_, w, cx| {
-                            ws.update(cx, |ws, cx| {
-                                if ws.should_activate_taskmarket_draft(cx) {
-                                    ws.select_sphere(CloakSphere::Chat, w, cx);
-                                }
-                            });
+                            let _ = shell.activate_work_draft_if_eligible(w, cx);
                         });
                     }
                 });
@@ -940,13 +933,9 @@ impl VisaPanelView {
             sub: WorkSubRoute::Visa,
             item_id: None,
         };
-        let _ = self.work_view.update(cx, |work, cx| {
-            if let Some(ws) = work.workspace.upgrade() {
-                ws.update(cx, |ws, cx| {
-                    ws.navigate_with_return("Visa", back, dest, w, cx)
-                });
-            }
-        });
+        if let Ok(shell) = self.work_view.read_with(cx, |work, _| work.shell.clone()) {
+            shell.navigate_with_return("Visa", back, dest, w, cx);
+        }
     }
 
     fn boundless_balance_summary(&self, cx: &App) -> Option<String> {

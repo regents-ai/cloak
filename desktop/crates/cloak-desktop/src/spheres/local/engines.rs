@@ -20,19 +20,17 @@ use cloak_core::local_ai_power::{AppleSiliconLoraPlan, estimate_apple_silicon_lo
 use cloak_core::local_ai_wave2::LoraTrainingJob;
 use cloak_core::local_models_studio::{ArtifactFormat, ArtifactProvenance};
 use cloak_core::models::detect_system_memory_gib;
-use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::HealthProbeInfo;
 use cloak_desktop_service::domains::local_runtime::engines::{
     AUTO_SCAN_MIN_INTERVAL, ActiveLoraRunHandle, ActiveScanHandle, DiscoveredLocalServer,
     EvidenceSource, GENERIC_SERVER, LocalEnginesConfig, LoraDatasetPreview, LoraFormValues,
     LoraRunEvent, LoraRunView, LoraRunnerKind, LoraToolchainReport, MAX_CUSTOM_ENDPOINTS,
-    MAX_LOG_TAIL_LINES, ValidatedLoraForm, WELL_KNOWN_LOCAL_SERVERS,
-    discover_local_servers_blocking, evidence_source_label, expand_tilde,
-    format_reproducible_lora_cli, load_engines_config_readonly, load_lora_jobs_readonly,
-    looks_like_local_path, mutate_engines_config_locked, parse_lora_form_values,
-    prepare_and_spawn_lora_run, probe_lora_toolchain_blocking, save_lora_job_config,
-    scan_lora_dataset, schema_incompatibility_reason, server_snapshot, update_lora_job_status,
-    validate_path_token,
+    MAX_LOG_TAIL_LINES, ValidatedLoraForm, discover_local_servers_blocking, evidence_source_label,
+    expand_tilde, format_reproducible_lora_cli, load_engines_config_readonly,
+    load_lora_jobs_readonly, looks_like_local_path, mutate_engines_config_locked,
+    parse_lora_form_values, prepare_and_spawn_lora_run, probe_lora_toolchain_blocking,
+    save_lora_job_config, scan_lora_dataset, schema_incompatibility_reason, server_snapshot,
+    update_lora_job_status, validate_path_token,
 };
 use cloak_desktop_service::domains::local_runtime::{
     ManagedProcessPollRef, canonicalize_loopback_to_numeric, server_base,
@@ -604,11 +602,7 @@ impl WorkspaceWindow {
             && cx
                 .try_global::<LocalWorkspaceGlobal>()
                 .and_then(|g| g.windows.get(&self.window_id))
-                .is_some_and(|e| {
-                    let s = e.read(cx);
-                    s.active_page == LocalPage::Models
-                        && s.studio_tab == StudioToolTab::LocalServers
-                })
+                .is_some_and(|e| e.read(cx).active_page == LocalPage::Engines)
     }
 
     async fn poll_managed_health_loop(
@@ -663,11 +657,7 @@ impl WorkspaceWindow {
         if matches {
             self.mutate_engines_config_async(
                 move |cfg| {
-                    if cfg.approved_server_url.as_deref() == Some(url.as_str()) {
-                        cfg.approved_server_url = None;
-                        cfg.approved_server_kind = None;
-                        cfg.routing_enabled = false;
-                    }
+                    cfg.forget_approval(&url);
                     Ok(msg.into())
                 },
                 cx,
@@ -677,23 +667,10 @@ impl WorkspaceWindow {
 
     pub(crate) fn select_models_studio_tab(&mut self, tab: StudioToolTab, cx: &mut Context<Self>) {
         self.ensure_local_session_policy_observer(cx);
-        let prev = local_ui_entity(&self.window_id, cx).update(cx, |s, cx| {
-            let prev = s.studio_tab;
-            s.studio_tab = tab;
-            if prev == StudioToolTab::LocalServers && tab != StudioToolTab::LocalServers {
-                s.engines.cancel_server_scan();
-            }
-            cx.notify();
-            prev
-        });
-        if prev != tab {
-            match tab {
-                StudioToolTab::LocalServers => self.maybe_auto_refresh_local_engines(cx),
-                StudioToolTab::LoraSpeculative => self.maybe_probe_lora_studio(cx),
-                _ => {}
-            }
+        self.update_local_ui(cx, |s| s.studio_tab = tab);
+        if tab == StudioToolTab::LoraSpeculative {
+            self.maybe_probe_lora_studio(cx);
         }
-        cx.notify();
     }
 
     pub(crate) fn maybe_auto_refresh_local_engines(&self, cx: &mut Context<Self>) {
@@ -728,7 +705,10 @@ impl WorkspaceWindow {
         self.bump_and_spawn_local_bg(
             true,
             |s| &mut s.engines.config_gen,
-            |s| s.engines.config_error = None,
+            |s| {
+                s.engines.config_error = None;
+                s.engines.config_notice = None;
+            },
             |dir| load_engines_config_readonly(&dir),
             |s, res, _| {
                 s.engines.config_loaded = true;
@@ -786,11 +766,11 @@ impl WorkspaceWindow {
                 }
             },
             move |this, ok, cx| {
-                if rescan_after
-                    && ok
-                    && !this.service.is_fixture_mode()
-                    && this.is_local_servers_visible(cx)
-                {
+                if !ok || this.service.is_fixture_mode() {
+                    return;
+                }
+                this.service.workspace_refresh_local_models_async();
+                if rescan_after && this.is_local_servers_visible(cx) {
                     this.trigger_loopback_server_scan(true, cx);
                 }
             },
@@ -875,7 +855,7 @@ impl WorkspaceWindow {
             cancel,
             run,
             move |dir, cancel| {
-                let eps = if cfg_loaded {
+                let eps = if cfg_loaded && !manual {
                     eps
                 } else {
                     load_engines_config_readonly(dir)
@@ -1433,7 +1413,7 @@ impl WorkspaceWindow {
             Some("warming") => (NoticeTone::SecurityOrange, "Warming"),
             Some("loading") => (NoticeTone::SecurityOrange, "Loading"),
             Some("unavailable") => (NoticeTone::ErrorRed, "Unavailable"),
-            _ => (NoticeTone::LiveGreen, "Verified loopback"),
+            _ => (NoticeTone::LiveGreen, "Responding on this device"),
         };
         let mut title = format!("{} · {}", srv.kind, srv.base_url);
         if let Some(v) = &srv.server_version {
@@ -1449,11 +1429,9 @@ impl WorkspaceWindow {
                 let canon =
                     canonicalize_loopback_to_numeric(&url).ok_or("Refused non-loopback URL.")?;
                 c.routing_enabled = false;
-                c.approved_server_url = Some(canon.clone());
+                c.approved_server_url = Some(canon);
                 c.approved_server_kind = Some(kind.clone());
-                Ok(format!(
-                    "Approved {kind} ({canon}). Enable routing above when ready."
-                ))
+                Ok(format!("{kind} approved. Routing is paused."))
             },
             cx,
         );
@@ -1520,7 +1498,7 @@ impl WorkspaceWindow {
                 s.discovered_servers.clone(),
                 s.last_scan_label
                     .as_deref()
-                    .unwrap_or("Click Refresh Servers to probe listening loopback APIs.")
+                    .unwrap_or("Refresh to find a local server.")
                     .to_owned(),
             ),
             None => (
@@ -1532,23 +1510,13 @@ impl WorkspaceWindow {
         let cfg_err = live.and_then(|s| s.config_error.clone());
         let cfg_notice = live.and_then(|s| s.config_notice.clone());
         let custom_inp = ui.engines.inputs.custom_endpoint.clone();
-        let profile_note = Format::pick(
-            sess.offline_session_enforced || sess.security_profile == SecurityProfile::LocalOnly,
-            "This computer only (127.0.0.1) — safe offline.",
-            "This computer only (127.0.0.1) — no internet access.",
-        );
-        let ports_hint = WELL_KNOWN_LOCAL_SERVERS
-            .iter()
-            .map(|(k, p, n)| format!("{k} :{p} ({n})"))
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let profile_note = "Cloak connects on this device. Other apps may forward requests.";
         let server_items: Vec<AnyElement> = if servers.is_empty() && !scanning {
             vec![
                 EmptyState::new(
                     "local-servers-empty",
                     "No local inference servers detected",
-                    "Start Ollama, LM Studio, mlx-serve, oMLX, llama-server, TensorFold, Splash, \
-                     or Darkbloom Local on 127.0.0.1, then click Refresh Servers.",
+                    "Start a server on this device, then refresh. Add its address below if it uses a different port.",
                 )
                 .render(cx)
                 .into_any_element(),
@@ -1588,6 +1556,7 @@ impl WorkspaceWindow {
                                 t.mutate_engines_config_inner(
                                     move |c| {
                                         c.custom_endpoints.retain(|u| u != &target);
+                                        c.forget_approval(&target);
                                         Ok(format!("Removed {target}."))
                                     },
                                     true,
@@ -1604,13 +1573,13 @@ impl WorkspaceWindow {
                 (
                     "local-engines-cfg-err",
                     NoticeTone::ErrorRed,
-                    "Engine Config Issue",
+                    "Local server settings",
                     cfg_err,
                 ),
                 (
                     "local-engines-cfg-notice",
                     NoticeTone::Neutral,
-                    "Engine Config",
+                    "Local server",
                     cfg_notice,
                 ),
             ],
@@ -1621,14 +1590,17 @@ impl WorkspaceWindow {
             .bare_section("studio-local-servers-group", cx)
             .view_action(
                 "Local Inference Servers",
-                format!("{profile_note} {ports_hint}. {last_scan}"),
+                format!("{profile_note} {last_scan}"),
                 (
                     "local-servers-scan-btn",
                     Format::pick(scanning, "Scanning…", "Refresh Servers"),
                     Btn::Primary,
                     scanning || disabled,
                 ),
-                |t, cx| t.trigger_loopback_server_scan(true, cx),
+                |t, cx| {
+                    t.load_engines_config_async(cx);
+                    t.trigger_loopback_server_scan(true, cx);
+                },
                 cx,
             )
             .rows(notices)
@@ -1640,54 +1612,80 @@ impl WorkspaceWindow {
             })
             .when_some(cfg.approved_server_url.clone(), |f, approved| {
                 let on = cfg.routing_enabled;
+                let target = approved.clone();
+                let kind = cfg.approved_server_kind.clone();
+                let stopped = cloak_desktop_service::ManagedLoopbackEndpoint::route_stopped(
+                    kind.as_deref(),
+                    &approved,
+                    self.service.managed_mlx_endpoint().as_ref(),
+                );
+                let state = match (on, sess.offline_session_enforced) {
+                    _ if stopped => "Stopped",
+                    (false, _) => "Paused",
+                    (true, true) => "Paused during Offline Session",
+                    (true, false) => "Enabled",
+                };
                 let kind_lbl = cfg
                     .approved_server_kind
                     .as_deref()
                     .unwrap_or(GENERIC_SERVER);
+                let toggle = (!stopped).then(|| {
+                    Self::config_button(
+                        "local-engines-routing-toggle",
+                        Format::pick(
+                            on,
+                            "Pause",
+                            if sess.offline_session_enforced {
+                                "Use When Online"
+                            } else {
+                                "Use in Chat"
+                            },
+                        ),
+                        choice_kind(!on),
+                        disabled,
+                        move |c| {
+                            if c.approved_server_url.as_deref() != Some(&target)
+                                || c.approved_server_kind != kind
+                            {
+                                return Ok("Server changed. Review the current choice.".into());
+                            }
+                            c.routing_enabled = !on;
+                            Ok(Format::pick(
+                                on,
+                                "Server preference paused.",
+                                "Server preference saved.",
+                            )
+                            .into())
+                        },
+                        cx,
+                    )
+                });
                 f.sub(
-                    format!("Approved External Endpoint · {kind_lbl}"),
-                    format!(
-                        "{approved} · Saved in local-engines.json (routing {} — when enabled with \
-                         Offline Session off, External Local chat and unselected Local chat use \
-                         this numeric loopback endpoint without overriding a selected built-in \
-                         model).",
-                        Format::pick(on, "enabled", "paused")
-                    ),
-                    Btn::pair(
-                        Self::config_button(
-                            "local-engines-routing-toggle",
-                            Format::pick(on, "Pause Routing Pref", "Enable Routing Pref"),
-                            choice_kind(on),
+                    format!("{kind_lbl} · {state}"),
+                    if stopped {
+                        "Start the engine below, then choose Use in Local Chat.".into()
+                    } else {
+                        format!(
+                            "{approved} · For external chat or when no built-in model is selected."
+                        )
+                    },
+                    UiSurface::row_wrap()
+                        .children(toggle)
+                        .child(Self::config_button(
+                            "local-engines-clear-approved",
+                            "Forget",
+                            Btn::Ghost,
                             disabled,
                             move |c| {
-                                c.routing_enabled = !on;
                                 Ok(Format::pick(
-                                    c.routing_enabled,
-                                    "Enabled external loopback routing in local-engines.json. \
-                                     External Local chat and unselected Local chat now use this \
-                                     approved numeric loopback endpoint whenever Offline Session \
-                                     is off.",
-                                    "Paused external loopback routing in local-engines.json. \
-                                     Local chat dispatch uses built-in or configured endpoints.",
+                                    c.forget_approval(&approved),
+                                    "Server approval removed.",
+                                    "Server changed. Review the current choice.",
                                 )
                                 .into())
                             },
                             cx,
-                        ),
-                        Self::config_button(
-                            "local-engines-clear-approved",
-                            "Clear",
-                            Btn::Ghost,
-                            disabled,
-                            |c| {
-                                c.approved_server_url = None;
-                                c.approved_server_kind = None;
-                                c.routing_enabled = false;
-                                Ok("Cleared approved external loopback endpoint.".into())
-                            },
-                            cx,
-                        ),
-                    ),
+                        )),
                     cx,
                 )
             })

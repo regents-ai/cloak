@@ -15,6 +15,15 @@ use crate::host_readonly::{
 use crate::service::{DesktopService, profile_to_wire, wire_to_profile};
 
 impl DesktopService {
+    pub fn mesh_peer_summaries(&self) -> Result<Vec<cloak_door::MeshPeerConfig>, ServiceError> {
+        if self.lock_inner().meta.locked {
+            return Err(ServiceError::Locked("Cloak Mesh".into()));
+        }
+        cloak_door::MeshPeerRegistry::open(self.data_dir().join("mesh-peers.json"))
+            .display_peers()
+            .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))
+    }
+
     /// Attaches a host Cloak directory strictly READ-ONLY (zero writes to `host_dir`).
     pub fn attach_readonly_host_dir(
         &self,
@@ -28,13 +37,11 @@ impl DesktopService {
             g.workspace_agent.readonly_host_dir = dir;
             g.workspace_agent.local_models_refresh_gen =
                 g.workspace_agent.local_models_refresh_gen.saturating_add(1);
-            if snap.config_found
-                && g.ledger_was_fresh
-                && !g.meta.locked
-                && !g.door_gateway.is_paranoid_enabled()
-            {
+            if snap.config_found && g.ledger_was_fresh && !g.meta.locked {
                 let mut next = g.meta.clone();
-                next.security_profile = profile_to_wire(snap.security_profile).to_owned();
+                if !g.door_gateway.is_paranoid_enabled() {
+                    next.security_profile = profile_to_wire(snap.security_profile).to_owned();
+                }
                 next.apps_paused = snap.door_paused;
                 next.offline_session_enforced = snap.offline_session_enforced;
                 g.ledger.save_meta(&next)?;
@@ -55,6 +62,12 @@ impl DesktopService {
         snap.effective_profile = live.effective_profile;
         snap.offline_session_enforced = live.offline;
         snap.door_paused = live.apps_paused;
+        // Read the listener after releasing the service lock. A profile's saved port can be stale.
+        let gateway = g.door_gateway.get();
+        drop(g);
+        if let Some(gateway) = gateway {
+            snap.door_port = gateway.client_port();
+        }
         snap.update_channel = evaluate_update_channel(
             live.effective_profile,
             live.offline,

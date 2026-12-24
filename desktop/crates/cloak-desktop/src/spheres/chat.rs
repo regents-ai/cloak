@@ -13,6 +13,7 @@ mod review;
 pub mod saved_work;
 mod sidebar;
 mod state;
+mod welcome;
 
 use self::break_ui::{ChatRenderData, build_worst_case_data, synth_huge_message};
 use self::details::render_details_drawer;
@@ -31,10 +32,9 @@ use self::review::{
 use self::saved_work::SavedWork;
 use self::sidebar::render_thread_sidebar;
 use self::state::{
-    ChatCtx, ChatUiState, ChatViewCtx, CompactPane, MessageLinks, banner, chat_activity_label,
-    h_between, info_box, inset_box, load_pane_prefs, marked_btn, render_message_card,
-    render_message_scroller, render_running_activity_bar, render_work_trace_section, sent_files,
-    set_pane_open, sr_live,
+    ChatUiState, CompactPane, MessageLinks, banner, chat_activity_label, h_between, info_box,
+    inset_box, load_pane_prefs, marked_btn, render_message_card, render_message_scroller,
+    render_running_activity_bar, render_work_trace_section, sent_files, set_pane_open, sr_live,
 };
 pub(crate) use self::state::{is_chat_narrow_320, toggle_chat_narrow_320};
 use crate::state::AppSession;
@@ -43,7 +43,9 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::format_micro_usd;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::domains::external_mcp::WorkspaceMcpTools;
-use cloak_desktop_service::domains::voice::{DictationState, PlaybackState, VoicePackState};
+use cloak_desktop_service::domains::voice::{
+    DictationState, PlaybackState, VoiceDomainSnapshot, VoicePackState,
+};
 use cloak_desktop_service::domains::workspace_agent::catalog::route_by_id;
 use cloak_desktop_service::domains::workspace_agent::project_commit::ReviewState;
 use cloak_desktop_service::domains::workspace_agent::{
@@ -51,17 +53,17 @@ use cloak_desktop_service::domains::workspace_agent::{
 };
 use cloak_desktop_service::{
     AgentRunState, BoundlessRailKind, BoundlessSessionScopeKind, ChatMode, ConversationThread,
-    DesktopService, MessageCompletionStatus, ProjectGrant, SaveAckScope, WorkspaceMessage,
-    parse_usd_micros_checked, validate_boundless_session_budget,
+    DesktopService, MessageCompletionStatus, ProjectGrant, SaveAckScope, WorkspaceAgentSnapshot,
+    WorkspaceMessage, parse_usd_micros_checked, validate_boundless_session_budget,
 };
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination as Dest, CloudSubRoute, LocalSubRoute, RegentsSubRoute,
     SettingsSubRoute, WorkSubRoute,
 };
 use cloak_ui_kit::{
-    AgentDetailsSpec, BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier,
-    EmptyState, Format, InputCap, LucideIcon, MeterCard, NoticeTone, PrivacyBadgeTone,
-    SHOW_BREAK_UI, StatusPill, StreamWorkbench, ThemeTokens, UiSurface,
+    AgentDetailsSpec, BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, Format,
+    InputCap, LucideIcon, MeterCard, NoticeTone, PrivacyBadgeTone, SHOW_BREAK_UI, StatusPill,
+    StreamWorkbench, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -97,12 +99,6 @@ const PICKER_SPEC: AgentDetailsSpec = AgentDetailsSpec {
     mcp_tools: &["cloak_models_matrix", "cloak_models_adopt_scan"],
 };
 
-fn effective_route(t: Option<&ConversationThread>) -> &str {
-    t.and_then(|t| t.locked_route.as_ref().map(|l| l.route_id.as_str()))
-        .or_else(|| t.map(|t| t.selected_route_id.as_str()))
-        .unwrap_or("local")
-}
-
 impl WorkspaceWindow {
     pub(crate) fn render_chat_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
         ChatSphereSurface {
@@ -124,6 +120,77 @@ struct ChatSphereSurface {
     saved_work: Entity<SavedWork>,
     session: Entity<AppSession>,
     prefs_header: AnyElement,
+}
+
+#[derive(Clone)]
+pub(crate) struct ChatCtx {
+    pub service: DesktopService,
+    pub parent: Entity<WorkspaceWindow>,
+    pub ui: Entity<ChatUiState>,
+    pub saved_work: Entity<SavedWork>,
+}
+
+impl ChatCtx {
+    pub fn notify(&self, cx: &mut App) {
+        self.parent.update(cx, |_, cx| cx.notify());
+    }
+    pub fn is_live_unlocked_normal(&self, cx: &App) -> bool {
+        let p = self.parent.read(cx);
+        !p.session.read(cx).locked && !p.is_any_break_ui_active(cx)
+    }
+    pub fn navigate(&self, d: Dest, w: &mut Window, cx: &mut App) {
+        self.parent
+            .update(cx, |ws, cx| _ = ws.navigate_destination(d, w, cx));
+    }
+    pub fn deep_link(&self, link: &str, w: &mut Window, cx: &mut App) {
+        self.parent
+            .update(cx, |ws, cx| _ = ws.apply_deep_link(link, w, cx));
+    }
+    pub fn switch_thread(&self, next_id: String, w: &mut Window, cx: &mut App) {
+        let prev_id = self.ui.read(cx).active_draft_thread_id.clone();
+        self.ui.update(cx, |u, cx| {
+            u.on_thread_changed(next_id.clone(), &self.service, w, cx);
+            cx.notify();
+        });
+        self.parent.update(cx, |ws, cx| {
+            if !next_id.is_empty() && prev_id != next_id {
+                ws.record_sub_navigation(
+                    Dest::Chat {
+                        item_id: (!prev_id.is_empty()).then_some(prev_id),
+                    },
+                    Dest::Chat {
+                        item_id: Some(next_id.clone()),
+                    },
+                    cx,
+                );
+            }
+            ws.bind_chat_thread(&next_id, w, cx);
+        });
+        self.notify(cx);
+    }
+}
+
+pub(crate) struct ChatViewCtx<'a> {
+    route: &'a str,
+    model: String,
+    pub ws: &'a WorkspaceAgentSnapshot,
+    pub voice: &'a VoiceDomainSnapshot,
+    pub sess: &'a AppSession,
+    pub ui: &'a Entity<ChatUiState>,
+    pub chat_input: &'a Entity<TextareaState>,
+    pub saved_work: &'a Entity<SavedWork>,
+    pub service: &'a DesktopService,
+    pub parent: &'a Entity<WorkspaceWindow>,
+}
+impl ChatViewCtx<'_> {
+    pub fn ctx(&self) -> ChatCtx {
+        ChatCtx {
+            service: self.service.clone(),
+            parent: self.parent.clone(),
+            ui: self.ui.clone(),
+            saved_work: self.saved_work.clone(),
+        }
+    }
 }
 
 impl ChatSphereSurface {
@@ -555,7 +622,12 @@ impl RenderOnce for ChatSphereSurface {
         if bmode == BreakUiMode::Normal {
             self.sync_rail(&ui, active_g, w, cx);
         }
+        let (route, model) = self
+            .service
+            .workspace_chat_destination(active_t, &ws.local_models);
         let vc = ChatViewCtx {
+            route,
+            model,
             ws: &ws,
             voice: &voice,
             sess: &sess,
@@ -642,7 +714,7 @@ impl RenderOnce for ChatSphereSurface {
         let find_ui = ui.clone();
         let body = v_flex()
             .id("chat-sphere-surface")
-            .on_action(move |_: &crate::window_menu::FindInPage, w, cx| {
+            .on_action(move |_: &crate::shared_shell::FindInPage, w, cx| {
                 let focus = find_ui.update(cx, |u, cx| {
                     u.sidebar_open = true;
                     if compact {
@@ -672,7 +744,7 @@ impl RenderOnce for ChatSphereSurface {
             .bg(cx.theme().background)
             .child(sr_live(
                 "chat-run-live-region",
-                build_live_announcement(active_t),
+                build_live_announcement(active_t, &self.service),
             ))
             .child(header)
             .when_some(toast, |el, msg| {
@@ -746,14 +818,14 @@ pub(super) fn chat_route_brand_mark(route_id: &str, size_px: f32, cx: &App) -> A
     }
 }
 
-fn build_live_announcement(t: Option<&ConversationThread>) -> String {
+fn build_live_announcement(t: Option<&ConversationThread>, service: &DesktopService) -> String {
     let Some(t) = t else {
         return "No active conversation.".into();
     };
     match &t.run_state {
         AgentRunState::Ready => String::new(),
         AgentRunState::Preparing => "Preparing request.".into(),
-        AgentRunState::Running { activity, .. } => format!("Working: {activity}"),
+        AgentRunState::Running { .. } => chat_activity_label(t, service, "").unwrap_or_default(),
         AgentRunState::AwaitingApproval { reason } => format!("Approval required: {reason}"),
         AgentRunState::ReviewReady => "Staged changes ready for review. Nothing saved yet.".into(),
         AgentRunState::Applying => "Applying reviewed changes.".into(),
@@ -787,24 +859,19 @@ fn render_top_workspace_bar(
         vc.service.door_gateway_snapshot(),
     );
     let (ptxt, ptone) = build_posture_summary_for(
-        t,
+        vc.route,
         grant,
         sess.security_profile,
         sess.offline_session_enforced,
         &door,
         compact,
     );
-    let eff = effective_route(t).to_owned();
-    let is_cloud = !matches!(eff.as_str(), "local" | "external_local");
-    let mlbl = t
-        .filter(|t| !t.selected_model.trim().is_empty())
-        .map(|t| Format::end_truncate(&t.selected_model, 26))
-        .unwrap_or_else(|| {
-            (!is_cloud)
-                .then(cloak_desktop_service::domains::workspace_agent::runtime::configured_env_local_server_label)
-                .flatten()
-                .unwrap_or_else(|| "No local model".into())
-        });
+    let eff = vc.route;
+    let is_cloud = route_by_id(eff).is_cloud;
+    let mlbl = Format::end_truncate(
+        Format::pick(vc.model.is_empty(), "Select model", &vc.model),
+        26,
+    );
     let in_break = BreakUiHarness::mode_for(&win_id, cx) != BreakUiMode::Normal;
     let (paranoid, locked) = (door.paranoid.enabled, sess.locked);
     let tid = t.map(|t| t.id.clone()).unwrap_or_default();
@@ -824,25 +891,24 @@ fn render_top_workspace_bar(
         .unwrap_or_else(|| "No Project".into());
     let (usage_lbl, credits_lbl) = toolbar_usage_credits(t, cloud_ok);
     let (wid_sb, ctx_p) = (win_id.clone(), ctx.clone());
-    let picker_group = route_by_id(&eff).provider_group;
+    let picker_group = route_by_id(eff).provider_group;
 
     let picker = marked_btn(
         "chat-open-model-picker",
-        chat_route_brand_mark(&eff, 14.0, cx),
+        chat_route_brand_mark(eff, 14.0, cx),
         format!("{mlbl} ▾"),
         false,
         false,
         move |_, w, cx| ctx_p.toggle_picker(picker_group, w, cx),
     )
-    .when(tips, |b| {
-        b.tooltip(PICKER_SPEC.tooltip_text(Some("cloak mcp-bridge"), Some(&models_ep)))
-    });
-    let sb_btn = ctx.act(
+    .tooltip("Choose a model");
+    let sidebar = ctx.clone();
+    let sb_btn = Btn::symbol(
         "chat-toggle-sidebar",
-        Format::pick(sb_open, "Hide chats", "Chats"),
-        Btn::Ghost,
-        move |c, w, cx| {
-            let next = c.ui.update(cx, |u, cx| {
+        Format::pick(sb_open, "Hide chats", "Show chats"),
+        LucideIcon::PanelLeft,
+        move |_, w, cx| {
+            let next = sidebar.ui.update(cx, |u, cx| {
                 u.sidebar_open = !u.sidebar_open;
                 cx.notify();
                 u.sidebar_open
@@ -851,7 +917,8 @@ fn render_top_workspace_bar(
                 set_pane_open(&wid_sb, false, next, w, cx);
             }
         },
-    );
+    )
+    .aria_expanded(sb_open);
     let left = UiSurface::row_wrap()
         .child(sb_btn)
         .when(grant.is_some() || tools, |el| {
@@ -883,7 +950,7 @@ fn render_top_workspace_bar(
 
     let mode_dest = if is_cloud {
         Dest::Cloud {
-            sub: CloudSubRoute::from_alias(&eff).unwrap_or(CloudSubRoute::Overview),
+            sub: CloudSubRoute::from_alias(eff).unwrap_or(CloudSubRoute::Overview),
         }
     } else {
         Dest::Local {
@@ -933,9 +1000,8 @@ fn render_top_workspace_bar(
                 } else {
                     PopOutCommand::PopOutOrFocus(tid.clone())
                 };
-                c.parent.update(cx, |v, cx| {
-                    _ = popout::execute_popout_command(v, cmd, w, cx)
-                });
+                c.parent
+                    .update(cx, |v, cx| _ = v.execute_popout_command(cmd, w, cx));
             },
         )
         .tooltip(format!(
@@ -1083,14 +1149,14 @@ fn toolbar_usage_credits(t: Option<&ConversationThread>, cloud_ok: bool) -> (Str
 }
 
 pub(super) fn build_posture_summary_for(
-    t: Option<&ConversationThread>,
+    eff: &str,
     g: Option<&ProjectGrant>,
     profile: SecurityProfile,
     offline: bool,
     door: &DoorGatewaySnapshot,
     narrow: bool,
 ) -> (String, PrivacyBadgeTone) {
-    let eff = effective_route(t);
+    let route = route_by_id(eff);
     let (lbl, tone): (String, PrivacyBadgeTone) = if door.paranoid.enabled {
         if offline {
             (
@@ -1105,24 +1171,18 @@ pub(super) fn build_posture_summary_for(
         }
     } else if offline {
         ("Strict Offline".into(), PrivacyBadgeTone::LocalOnly)
-    } else if eff == "external_local" {
-        ("Loopback server".into(), PrivacyBadgeTone::PrivateCloud)
-    } else if let Some(lock) = t.and_then(|t| t.locked_route.as_ref()) {
-        if lock.is_cloud {
-            (lock.privacy_label.clone(), PrivacyBadgeTone::PrivateCloud)
-        } else {
-            ("On this device".into(), PrivacyBadgeTone::LocalOnly)
-        }
+    } else if route.route_id != eff || !route.is_allowed(profile, offline) {
+        ("Route unavailable".into(), PrivacyBadgeTone::PrivateCloud)
     } else {
-        match profile {
-            SecurityProfile::LocalOnly => ("On this device".into(), PrivacyBadgeTone::LocalOnly),
-            SecurityProfile::AnonCloud => {
-                ("Anonymous cloud".into(), PrivacyBadgeTone::AnonymousTor)
-            }
-            SecurityProfile::PrivateCloud => {
-                ("Cloud allowed".into(), PrivacyBadgeTone::PrivateCloud)
-            }
-        }
+        let tone =
+            if route.requires_tor || (route.is_cloud && profile == SecurityProfile::AnonCloud) {
+                PrivacyBadgeTone::AnonymousTor
+            } else if route.is_cloud || route.is_external_loopback {
+                PrivacyBadgeTone::PrivateCloud
+            } else {
+                PrivacyBadgeTone::LocalOnly
+            };
+        (route.privacy_label.to_owned(), tone)
     };
     let raw = match g {
         Some(g) if !g.revoked => format!(
@@ -1221,6 +1281,8 @@ fn render_chat_workbench(
             .child(render_guest_check_comparison_card(
                 tr, p, g, find_inp, &ctx, cx,
             ));
+    } else if !in_break && let Some(note) = review::past_proposal(g, vc, cx) {
+        scroll = scroll.child(note.flex_shrink_0());
     }
     let body = v_flex()
         .id("chat-center-column")
@@ -1442,7 +1504,7 @@ fn collect_guidance_items(
         push_b(
             &mut items,
             NoticeTone::SecurityOrange,
-            "Could not load one or more earlier saved chats from disk".into(),
+            "Some saved content couldn’t be opened".into(),
             Some(err),
             None,
         );
@@ -1494,7 +1556,7 @@ fn collect_guidance_items(
         items.push(el);
     }
     if let Some(tr) = t.filter(|t| t.run_state.is_active()) {
-        let act = chat_activity_label(&tr.run_state, "Saving and verifying reviewed files")
+        let act = chat_activity_label(tr, &ctx.service, "Saving and verifying reviewed files")
             .unwrap_or_else(|| "Working".into());
         items.push(
             render_running_activity_bar("chat-running-activity-bar", act, cx).into_any_element(),
@@ -1551,67 +1613,32 @@ fn collect_guidance_items(
         items.push(render_missing_model_card(vc, cx).into_any_element());
     }
     if f.welcome {
-        items.push(render_empty_welcome_state(vc, f.tight, cx).into_any_element());
+        items.push(render_empty_welcome_state(vc, t, f, cx).into_any_element());
     }
     items
 }
 
-fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> Stateful<Div> {
-    let (ctx, missing) = (vc.ctx(), vc.ws.missing_local_model);
-    let juniper_ready = !missing || vc.service.is_fixture_mode();
-    let on_local = vc
-        .ws
-        .active_thread
-        .as_deref()
-        .is_none_or(|t| t.selected_route_id == "local");
-    let sample = ctx
-        .btn(
-            "chat-try-sample-juniper",
-            Format::pick(tight, "Try Juniper", "Try a sample (Juniper Pottery)"),
-            if juniper_ready {
-                Btn::Primary
-            } else {
-                Btn::Ghost
-            },
-            !juniper_ready,
-            move |c, w, cx| {
-                if !juniper_ready {
-                    return;
-                }
-                if let Ok(snap) = c.service.workspace_try_juniper_sample() {
-                    c.saved_work.update(cx, |e, cx| {
-                        e.bind(&snap.active_thread_id, w, cx);
-                        e.set_draft(
-                            "Update the workshop page from my event notes. Keep my writing style."
-                                .into(),
-                            w,
-                            cx,
-                        );
-                    });
-                }
-                c.notify(cx);
-            },
-        )
-        .when(!tight, |b| b.small())
-        .when(!juniper_ready, |b| {
-            b.tooltip("Install or import a local model first")
-        })
-        .when(tight, |b| {
-            b.accessibility_label("Try a sample (Juniper Pottery)")
-        });
-    let folder = ctx
-        .ui_act(
-            "chat-empty-choose-folder",
-            "Choose a folder",
-            Btn::Ghost,
-            |u| u.s.folder_picker_open = true,
-        )
-        .when(!tight, |b| b.small());
-    let acts = UiSurface::row_wrap()
+fn render_empty_welcome_state(
+    vc: &ChatViewCtx<'_>,
+    t: Option<&ConversationThread>,
+    flags: GuidanceFlags,
+    cx: &App,
+) -> Stateful<Div> {
+    let ctx = vc.ctx();
+    let starter = t
+        .filter(|_| !flags.in_break)
+        .and_then(|t| welcome::Starter::for_thread(vc, t, cx));
+    let folder = ctx.ui_act(
+        "chat-empty-choose-folder",
+        "Choose a folder",
+        Btn::Ghost,
+        |u| u.s.folder_picker_open = true,
+    );
+    let actions = UiSurface::row_wrap()
         .justify_center()
-        .child(sample)
         .child(folder)
         .when(SHOW_BREAK_UI, |el| {
+            let missing = vc.ws.missing_local_model;
             el.child(ctx.svc_act(
                 "chat-toggle-missing-model-preview",
                 Format::pick(missing, "Restore local model", "Preview missing model"),
@@ -1619,19 +1646,25 @@ fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> St
                 move |s| s.workspace_set_missing_local_model(!missing),
             ))
         });
-    let desc = if !juniper_ready && on_local {
-        "Download or import a local model above, or choose a folder."
-    } else {
-        "Ask a question or choose a folder to work with an agent."
-    };
-    EmptyState::new("chat-empty-state", "What would you like to work on?", desc)
-        .centered()
-        .action(acts)
-        .render(cx)
+    v_flex()
+        .id("chat-empty-state")
+        .w_full()
         .flex_grow(1.)
-        .border_0()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .p_4()
+        .when(flags.tight, |el| el.p_2().gap_2())
         .bg(ThemeTokens::of(cx).canvas)
-        .when(tight, |el| el.p_2())
+        .child(
+            div()
+                .text_xl()
+                .font_semibold()
+                .text_center()
+                .child("What would you like to work on?"),
+        )
+        .children(starter)
+        .child(actions)
 }
 
 fn tts_spec(
@@ -1924,12 +1957,7 @@ fn render_shield_mcp_popover(
             SecurityProfile::PrivateCloud => "Private cloud",
         }
     };
-    let eff = effective_route(t);
-    let route = if eff == "local" {
-        "On this device · offline".into()
-    } else {
-        format!("Route: {eff}")
-    };
+    let route = route_by_id(vc.route).privacy_label;
     let on = p.block_secrets || p.mask_entities || door.paranoid.enabled;
     let trig_txt = if total > 0 {
         format!("Shield · {}", Format::plural(total, "tool", "tools"))
@@ -2108,11 +2136,11 @@ fn render_composer_footer_bar(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
-    let (ctx, eff) = (vc.ctx(), effective_route(t));
-    let mname = t
-        .filter(|t| !t.selected_model.trim().is_empty())
-        .map(|t| Format::end_truncate(&t.selected_model, if tight { 14 } else { 24 }))
-        .unwrap_or_else(|| "Select model".into());
+    let (ctx, eff) = (vc.ctx(), vc.route);
+    let mname = Format::end_truncate(
+        Format::pick(vc.model.is_empty(), "Select model", &vc.model),
+        if tight { 14 } else { 24 },
+    );
     let ctx_p = ctx.clone();
     let picker_group = route_by_id(eff).provider_group;
     let mpill = marked_btn(
@@ -2237,6 +2265,34 @@ fn render_unified_composer(
     cx: &App,
 ) -> Stateful<Div> {
     let (ctx, mode) = (vc.ctx(), t.map_or(ChatMode::Ask, |t| t.mode));
+    if let Some(scope) = t
+        .and_then(|t| vc.saved_work.read(cx).protected_draft(&t.id, cx))
+        .cloned()
+    {
+        let copy = ctx.btn(
+            "chat-copy-protected",
+            "Continue in a copy",
+            Btn::Primary,
+            !ctx.is_live_unlocked_normal(cx),
+            move |c, w, cx| {
+                if c.is_live_unlocked_normal(cx)
+                    && c.saved_work.read(cx).protected_draft(&scope.thread_id, cx) == Some(&scope)
+                {
+                    let next = c.service.workspace_fork_thread(&scope.thread_id, None);
+                    c.switch_thread(next.active_thread_id, w, cx);
+                }
+            },
+        );
+        return UiSurface::card("chat-unified-composer", cx).p_2().child(
+            UiSurface::bar()
+                .justify_between()
+                .child(UiSurface::quiet(
+                    "Draft unavailable. The original file is unchanged.",
+                    cx,
+                ))
+                .child(copy),
+        );
+    }
     let target = t.and_then(|t| vc.saved_work.read(cx).attachment_target(t, cx));
     let par = vc.parent.read(cx);
     let in_break = par.is_any_break_ui_active(cx);
@@ -2407,7 +2463,7 @@ fn render_boundless_composer_bar(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Option<AnyElement> {
-    let rail = BoundlessRailKind::from_route_id(effective_route(Some(t)))?;
+    let rail = BoundlessRailKind::from_route_id(vc.route)?;
     let (ctx, bs) = (vc.ctx(), vc.service.boundless_snapshot());
     let locked = vc.sess.locked || in_break || vc.sess.offline_session_enforced;
     let mode_lbl = Format::pick(mode == ChatMode::Agent, "Nanocode", "Chat");

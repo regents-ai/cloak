@@ -677,14 +677,15 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         # Update each entry only after verifying its published tag and downloads.
         "releases": {
             "macos": {
-                "version": "0.11.1",
-                "tag": "0.11.1-1277",
+                "version": "0.11.12",
+                "tag": "0.11.12-1772",
                 "channel": "stable",
                 "betaUpdateFeed": mac_release.get("beta_update_feed"),
                 "stableUpdateFeed": mac_release.get("update_feed"),
             },
-            "windows": {"version": "0.11.1", "channel": "beta", "tag": "windows-0.11.1"},
-            "linux": {"version": "0.11.1", "channel": "beta", "tag": "linux-0.11.1"},
+            "macosBeta": {"version": "0.12.0-beta.1", "channel": "beta", "tag": "0.12.0-beta.1-2581"},
+            "windows": {"version": "0.11.5", "channel": "beta", "tag": "windows-0.11.5"},
+            "linux": {"version": "0.11.5", "channel": "beta", "tag": "linux-0.11.5"},
         },
         "providerSummary": {
             "catalogSchemaVersion": catalog.get("schemaVersion"),

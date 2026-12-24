@@ -87,8 +87,7 @@ pub(crate) const PEARL_DESCRIPTION: &str = concat!(
 );
 
 pub(crate) mod gallery {
-    use crate::workspace::WorkspaceWindow;
-    use cloak_ui_kit::{BrandMark, Btn, LucideIcon, NoticeTone, UiSurface};
+    use cloak_ui_kit::{BrandMark, Btn, LucideIcon, NoticeTone, ThemeTokens, UiSurface};
     use gpui_kit::component::{
         Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -104,7 +103,7 @@ pub(crate) mod gallery {
         button
             .opacity(0.)
             .group_hover(GROUP, |s| s.opacity(1.))
-            .focus_visible(|s| s.opacity(1.))
+            .focus(|s| s.opacity(1.))
     }
 
     pub(crate) fn icon(id: String, label: String, icon: LucideIcon) -> Button {
@@ -123,7 +122,7 @@ pub(crate) mod gallery {
 
     pub(crate) fn card<V: 'static>(
         base: Stateful<Div>,
-        workspace: WeakEntity<WorkspaceWindow>,
+        toggle_pin: impl Fn(String, &mut App) + 'static,
         (pins, key): (&BTreeSet<String>, String),
         title: &str,
         (id, verb): (String, &'static str),
@@ -137,6 +136,9 @@ pub(crate) mod gallery {
         };
         let launch = Btn::act(id, verb, Btn::Ghost, cx.listener(open))
             .accessibility_label(format!("{verb} {title}"));
+        let tok = ThemeTokens::of(cx);
+        let hover = tok.fg.opacity(if tok.dark { 0.055 } else { 0.045 });
+        let press = tok.fg.opacity(if tok.dark { 0.115 } else { 0.095 });
         let card = base
             .relative()
             .group(GROUP)
@@ -144,6 +146,15 @@ pub(crate) mod gallery {
             .overflow_hidden()
             .cursor_pointer()
             .on_click(cx.listener(open))
+            .child(
+                div()
+                    .id(format!("gallery-card-tint-{key}"))
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(9.))
+                    .group_hover(GROUP, |s| s.bg(hover))
+                    .group_active(GROUP, |s| s.bg(press)),
+            )
             .when(pinned, |card| {
                 let blue: Hsla = NoticeTone::InfoBlue.border_color(cx).into();
                 card.child(
@@ -171,14 +182,7 @@ pub(crate) mod gallery {
             .toggled(pinned)
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                let _ = workspace.update(cx, |ws, cx| {
-                    let mut pins = ws.command_wheel_state(cx).pinned_sphere_apps;
-                    if !pins.remove(&key) {
-                        pins.insert(key.clone());
-                    }
-                    let hidden = ws.settings_hidden_spheres(cx);
-                    ws.set_command_wheel_sidebar_visibility(hidden, pins, cx);
-                });
+                toggle_pin(key.clone(), cx);
                 cx.notify(owner);
             });
         (
@@ -248,6 +252,8 @@ pub const LOCAL_WORK_INTEGRATIONS: &[LocalWorkIntegration] = {
     ]
 };
 
+pub(crate) const LOCAL_ONLY_SUMMARY: &str = "Local models and connected apps. Cloud AI is off.";
+
 /// The fields that invalidate in-flight work or a cached proposal across windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionPosture {
@@ -299,7 +305,6 @@ impl SessionPosture {
         !self.locked && !self.offline && self.profile != SecurityProfile::LocalOnly
     }
 
-    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn same_network_posture(self, other: Self) -> bool {
         !self.locked
             && self.policy_epoch == other.policy_epoch
@@ -339,6 +344,24 @@ pub struct AppSession {
 }
 
 impl AppSession {
+    pub fn door_status_label(
+        &self,
+        paused: bool,
+        door: &cloak_desktop_service::domains::types::DoorGatewaySnapshot,
+    ) -> &'static str {
+        if self.locked || door.suspended {
+            "Locked"
+        } else if self.offline_session_enforced {
+            "Offline"
+        } else if paused {
+            "Paused"
+        } else if door.running {
+            "Listening"
+        } else {
+            "Stopped"
+        }
+    }
+
     pub fn from_snapshot(snap: &ServiceSnapshot) -> Self {
         Self {
             cursor_seq: snap.cursor_seq,
@@ -355,7 +378,7 @@ impl AppSession {
             private_unlocked_until_unix: snap.private_unlocked_until_unix,
             os_auth_in_progress: snap.os_auth_in_progress,
             display_locale: DisplayLocale::EnUs,
-            last_announcement: "Offline fixture pilot ready.".into(),
+            last_announcement: String::new(),
             last_notice: None,
         }
     }

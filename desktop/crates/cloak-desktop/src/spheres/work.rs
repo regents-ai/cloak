@@ -60,20 +60,34 @@ pub(crate) fn notify_work_science_updated(ws_id: EntityId, cx: &mut App) {
 
 impl WorkspaceWindow {
     fn work_view(&self, cx: &mut Context<Self>) -> Entity<WorkWorkbenchView> {
-        let (ws_id, ws_entity, svc) = (cx.entity_id(), cx.entity(), self.service.clone());
+        let ws_id = cx.entity_id();
+        if let Some(existing) = SphereViewRegistry::<WorkWorkbenchView>::get(ws_id, cx) {
+            return existing;
+        }
+        let (ws_entity, shell, svc) = (cx.entity(), self.shell_handle(cx), self.service.clone());
         let (sess_ent, host_ent) = (self.session.clone(), self.host_readonly.clone());
+        #[cfg(feature = "pack-p2p-serving")]
+        let funds_ent = self.funds.clone();
         let initial_visible = self.active_sphere == CloakSphere::Work && !self.help_open;
         let win_id = self.window_id.clone();
         SphereViewRegistry::get_or_insert(ws_id, cx, |cx| {
-            WorkWorkbenchView::new(
-                ws_entity,
-                win_id,
+            let mut view = WorkWorkbenchView::new(
+                (shell, ws_id, win_id),
                 svc,
                 sess_ent,
                 host_ent,
+                #[cfg(feature = "pack-p2p-serving")]
+                funds_ent,
                 initial_visible,
                 cx,
-            )
+            );
+            view._subscriptions
+                .push(cx.observe(&ws_entity, |this, w, cx| {
+                    let ws = w.read(cx);
+                    let vis = ws.active_sphere == CloakSphere::Work && !ws.help_open;
+                    this.on_shell_notified(vis, cx);
+                }));
+            view
         })
     }
 
@@ -155,7 +169,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn sync_work_from_router(&self, cx: &mut Context<Self>) -> bool {
         let Some(CloakDestination::Work { sub, item_id }) =
-            crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+            crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
                 matches!(d, CloakDestination::Work { .. })
             })
         else {

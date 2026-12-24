@@ -12,11 +12,11 @@ use super::shell::app_shell::{
 #[cfg(feature = "pack-work-markets")]
 use super::state::WorkWorkbenchView;
 #[cfg(feature = "pack-work-markets")]
-use crate::spheres::shared_integration::spawn_owner_presence_op;
+use crate::shared_shell::ShellHandle;
+#[cfg(feature = "pack-work-markets")]
+use crate::spheres::shared_integration::{ApprovalArea, spawn_owner_presence_op};
 #[cfg(feature = "pack-work-markets")]
 use crate::state::{AppSession, CloakSphere, GuardToken, spawn_guarded};
-#[cfg(feature = "pack-work-markets")]
-use crate::workspace::WorkspaceWindow;
 #[cfg(feature = "pack-work-markets")]
 use chrono::{DateTime, Duration, Utc};
 #[cfg(feature = "pack-work-markets")]
@@ -134,7 +134,7 @@ pub(crate) struct YukonPanelView {
     window_id: String,
     service: DesktopService,
     session: Entity<AppSession>,
-    workspace: WeakEntity<WorkspaceWindow>,
+    shell: ShellHandle,
     work_view: WeakEntity<WorkWorkbenchView>,
     cache: YukonOfflineCache,
     ledger: Vec<YukonLedgerEntry>,
@@ -163,7 +163,7 @@ impl YukonPanelView {
         window_id: String,
         service: DesktopService,
         session: Entity<AppSession>,
-        workspace: WeakEntity<WorkspaceWindow>,
+        shell: ShellHandle,
         work_view: WeakEntity<WorkWorkbenchView>,
         cx: &mut Cx,
     ) -> Self {
@@ -177,7 +177,7 @@ impl YukonPanelView {
             }
         })];
         let sync_vis = |t: &mut Self, cx: &mut Cx| {
-            let vis = work_subview_visible(&t.workspace, &t.work_view, WorkTabId::Yukon, cx);
+            let vis = work_subview_visible(&t.shell, &t.work_view, WorkTabId::Yukon, cx);
             if t.is_visible != vis {
                 t.is_visible = vis;
                 if vis {
@@ -189,9 +189,6 @@ impl YukonPanelView {
                 cx.notify();
             }
         };
-        if let Some(ws) = workspace.upgrade() {
-            _subs.push(cx.observe(&ws, move |t, _, cx| sync_vis(t, cx)));
-        }
         if let Some(wb) = work_view.upgrade() {
             _subs.push(cx.observe(&wb, move |t, _, cx| sync_vis(t, cx)));
         }
@@ -199,7 +196,7 @@ impl YukonPanelView {
             window_id,
             service,
             session,
-            workspace,
+            shell,
             work_view,
             cache: off.cache,
             ledger: off.ledger,
@@ -602,11 +599,7 @@ impl YukonPanelView {
         let ok = self.is_visible
             && self.ui.tab == YukonSubTab::Runs
             && self.mode(cx) == BreakUiMode::Normal
-            && !self
-                .workspace
-                .upgrade()?
-                .read(cx)
-                .is_any_break_ui_active(cx);
+            && !self.shell.is_break_ui_active(cx)?;
         ok.then(|| {
             GuardToken::from_session(
                 self.session.read(cx),
@@ -859,9 +852,7 @@ impl YukonPanelView {
         self.notices.notice = Some(format!(
             "Opened isolated Local Chat brief for {title} (returning to Work → Yukon keeps this track selected)."
         ));
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| ws.select_sphere(CloakSphere::Chat, w, cx));
-        }
+        self.shell.select_sphere(CloakSphere::Chat, w, cx);
         cx.notify();
     }
 
@@ -1039,6 +1030,7 @@ impl YukonPanelView {
         spawn_owner_presence_op(
             cx,
             &self.service,
+            ApprovalArea::Work,
             prompt,
             (sgen, epoch, false),
             move |t, err, _, cx| {
@@ -1722,15 +1714,15 @@ pub(super) fn on_yukon_break_ui_changed(window_id: &str, mode: BreakUiMode, cx: 
 #[cfg(feature = "pack-work-markets")]
 impl WorkWorkbenchView {
     pub(super) fn render_yukon_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (wid, svc, sess, ws, work) = (
+        let (wid, svc, sess, shell, work) = (
             self.window_id.clone(),
             self.service.clone(),
             self.session.clone(),
-            self.workspace.clone(),
+            self.shell.clone(),
             cx.entity().downgrade(),
         );
         WindowPanelRegistry::get_or_insert(&self.window_id, cx, move |cx| {
-            YukonPanelView::new(wid, svc, sess, ws, work, cx)
+            YukonPanelView::new(wid, svc, sess, shell, work, cx)
         })
     }
 }

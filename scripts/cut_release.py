@@ -29,7 +29,6 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_WARM_DIR = ROOT.parent.parent / "worktrees" / "cloak" / "release-warm"
 DEFAULT_MAIN_REPO = ROOT.parent.parent / "repos" / "cloak"
 DEFAULT_REPO = "regents-ai/cloak"
-SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 
 PREBUILT_REL_PATHS = [
     "guest/build/Image",
@@ -43,10 +42,14 @@ PREBUILT_REL_PATHS = [
 ]
 
 
-def validate_semver(version: str) -> str:
+def validate_semver(version: str, *, desktop: bool = False) -> str:
     clean = version.strip().lstrip("v")
-    if not SEMVER_RE.match(clean):
-        raise ValueError(f"Expected X.Y.Z release version, got {version!r}")
+    pattern = r"[0-9]+\.[0-9]+\.[0-9]+"
+    if desktop:
+        pattern += r"(?:-beta\.[1-9][0-9]*)?"
+    if not re.fullmatch(pattern, clean):
+        expected = "X.Y.Z or X.Y.Z-beta.N" if desktop else "X.Y.Z"
+        raise ValueError(f"Expected {expected} release version, got {version!r}")
     return clean
 
 
@@ -344,12 +347,12 @@ def load_desktop_gpui_version(root: Path = ROOT) -> str:
         if in_ws_pkg:
             m = re.match(r'^version\s*=\s*"([^"]+)"', s)
             if m:
-                return validate_semver(m.group(1))
+                return validate_semver(m.group(1), desktop=True)
     raise ValueError("desktop/Cargo.toml missing [workspace.package] version")
 
 
 def cmd_preflight_gpui(args: argparse.Namespace) -> int:
-    version = validate_semver(args.version) if args.version else load_desktop_gpui_version(ROOT)
+    version = validate_semver(args.version, desktop=True) if args.version else load_desktop_gpui_version(ROOT)
     usage = shutil.disk_usage(ROOT)
     free_gib = usage.free / (1024**3)
     print(f"GPUI release version : {version}")

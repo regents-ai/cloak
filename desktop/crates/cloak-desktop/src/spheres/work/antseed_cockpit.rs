@@ -62,7 +62,6 @@ use gpui_kit::base::StyledExt as _;
 #[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::component::input::{Input, InputState};
 #[cfg(feature = "pack-p2p-serving")]
-use gpui_kit::component::tooltip::Tooltip;
 #[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 #[cfg(feature = "pack-p2p-serving")]
@@ -108,17 +107,6 @@ pub(crate) struct AntseedCockpitState {
 
 #[cfg(feature = "pack-p2p-serving")]
 impl AntseedCockpitState {
-    fn clear_running_action_note(&mut self) {
-        if !self.action_slot.is_active()
-            && self
-                .action_note
-                .as_ref()
-                .is_some_and(|(ok, m)| *ok && m.starts_with("Running "))
-        {
-            self.action_note = None;
-        }
-    }
-
     pub(crate) fn cancel_in_flight(&mut self) {
         for s in [
             &mut self.ledger_slot,
@@ -131,7 +119,6 @@ impl AntseedCockpitState {
         ] {
             s.cancel();
         }
-        self.clear_running_action_note();
     }
 
     pub(crate) fn on_posture_down(&mut self, locked: bool) {
@@ -296,7 +283,6 @@ impl WorkWorkbenchView {
                     == WorkPosture::from_session(self.session.read(cx))
             });
         if !valid {
-            self.local.antseed_cockpit.clear_running_action_note();
             cx.notify();
         }
         valid
@@ -359,25 +345,6 @@ impl WorkWorkbenchView {
                 if let Some(c) = rt.colony.last_payout_code.clone() {
                     t.local.antseed_cockpit.last_payout_code = Some(c);
                 }
-                if t.local
-                    .antseed_cockpit
-                    .action_note
-                    .as_ref()
-                    .is_some_and(|(_, m)| m.starts_with("Checking Node.js"))
-                {
-                    let checked = chrono::Utc::now().format("%H:%M:%S UTC");
-                    let ok = rt.cli.node_meets_minimum && rt.cli.cli_meets_minimum;
-                    let msg = if ok {
-                        format!(
-                            "Checked at {checked} — Node.js {} and @antseed/cli {} are ready.",
-                            rt.cli.node_version.as_deref().unwrap_or("ok"),
-                            rt.cli.cli_version.as_deref().unwrap_or("ok")
-                        )
-                    } else {
-                        format!("Checked at {checked} — {}", rt.cli.install_hint)
-                    };
-                    t.local.antseed_cockpit.action_note = Some((ok, msg));
-                }
                 t.local.antseed_cockpit.runtime = LiveLoadState::Loaded(rt);
                 t.local.antseed_cockpit.runtime_checked_at = Some(Instant::now());
             },
@@ -401,7 +368,7 @@ impl WorkWorkbenchView {
         if !self.is_visible || self.break_ui_mode(cx) != BreakUiMode::Normal {
             return;
         }
-        let (svc, note) = (self.service.clone(), format!("Running {}…", req.action));
+        let svc = self.service.clone();
         self.spawn_slot(
             |c| &mut c.action_slot,
             (None, true, Some(self.session.read(cx).locked)),
@@ -431,7 +398,7 @@ impl WorkWorkbenchView {
             cx,
         );
         if self.local.antseed_cockpit.action_slot.busy {
-            self.local.antseed_cockpit.action_note = Some((true, note));
+            self.local.antseed_cockpit.action_note = None;
         }
         cx.notify();
     }
@@ -652,20 +619,16 @@ impl WorkWorkbenchView {
     }
 
     fn nav_to(&mut self, target: CloakDestination, w: &mut Window, cx: &mut Cx) {
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| {
-                ws.navigate_with_return(
-                    "Work → Antseed",
-                    CloakDestination::Work {
-                        sub: WorkSubRoute::Antseed,
-                        item_id: None,
-                    },
-                    target,
-                    w,
-                    cx,
-                )
-            });
-        }
+        self.shell.navigate_with_return(
+            "Work → Antseed",
+            CloakDestination::Work {
+                sub: WorkSubRoute::Antseed,
+                item_id: None,
+            },
+            target,
+            w,
+            cx,
+        );
     }
 
     fn effective_ledger(&self, s: &AppSession, cx: &App) -> AntseedColonyLedgerFile {
@@ -687,9 +650,7 @@ impl WorkWorkbenchView {
         if s.locked {
             0
         } else {
-            self.workspace
-                .read_with(cx, |ws, cx| ws.funds.read(cx).positions.len())
-                .unwrap_or(0)
+            self.funds.read(cx).positions.len()
         }
     }
 
@@ -716,6 +677,8 @@ impl WorkWorkbenchView {
             AntCmd::CheckBuyer => self.probe_antseed_buyer(cx),
             AntCmd::ToggleRequireVerifier => {
                 self.local.antseed_require_verifier = !self.local.antseed_require_verifier;
+                self.local.antseed_cockpit.try_ask_outcome = None;
+                self.local.antseed_confirming_repair = None;
                 if self.local.antseed_require_verifier {
                     let s = self.session.read(cx).clone();
                     self.refresh_antseed_runtime_async(&s, true, false, cx);
@@ -783,11 +746,7 @@ impl WorkWorkbenchView {
             }
             AntCmd::RefreshRuntime => {
                 let live = self.session.read(cx).clone();
-                let checked = chrono::Utc::now().format("%H:%M:%S UTC");
-                self.local.antseed_cockpit.action_note = Some((
-                    true,
-                    format!("Checking Node.js and @antseed/cli installation ({checked})…"),
-                ));
+                self.local.antseed_cockpit.action_note = None;
                 self.refresh_antseed_runtime_async(&live, true, true, cx);
                 cx.notify();
             }
@@ -935,7 +894,7 @@ impl WorkWorkbenchView {
                         .border_color(cx.theme().border)
                         .role(Role::Status)
                         .aria_label(tip.clone())
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .tooltip(UiSurface::hint(tip))
                         .test_support()
                 });
                 h_flex()
@@ -1077,6 +1036,7 @@ impl WorkWorkbenchView {
             refresh_busy: self.refresh_busy,
             market_allowed: self.antseed_market_allowed(s),
             action_busy: busy,
+            runtime_busy: ck.runtime_slot.is_active(),
             try_ask_busy: tbusy,
             wallet_busy: ck.wallet_slot.is_active(),
             installed_models,
@@ -1254,7 +1214,7 @@ mod disabled {
                     EmptyState::new(
                         "antseed-pack-disabled-empty",
                         "P2P Serving & Swarm Pack Not Installed",
-                        "Enable the `pack-p2p-serving` feature to use Antseed Colony and buyer/seller tools.",
+                        "Antseed requires the P2P Serving pack.",
                     )
                     .render(cx),
                 ),

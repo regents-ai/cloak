@@ -1,0 +1,330 @@
+use super::WorkspaceWindow;
+use crate::shared_shell::{ShellHandle, ShellHost};
+use crate::spheres::chat::popout::{self, PopOutCommand, PopOutHost};
+use crate::spheres::settings::SettingsAnchor;
+use crate::state::CloakSphere;
+use cloak_desktop_service::DesktopService;
+use cloak_platform::TrayAction;
+use cloak_platform::chrome::CloakDestination;
+use gpui_kit::{AnyWindowHandle, App, AppContext, Context, WeakEntity, Window};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+// Navigation reads the current page for history. Let the page finish its click handler first.
+fn defer_navigation(
+    host: &WeakEntity<WorkspaceWindow>,
+    w: &mut Window,
+    cx: &mut App,
+    navigate: impl FnOnce(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) + 'static,
+) {
+    let host = host.clone();
+    w.defer(cx, move |w, cx| {
+        let _ = host.update(cx, |ws, cx| navigate(ws, w, cx));
+    });
+}
+
+impl ShellHost for WeakEntity<WorkspaceWindow> {
+    #[cfg(feature = "pack-work-markets")]
+    fn is_alive(&self) -> bool {
+        self.upgrade().is_some()
+    }
+
+    #[cfg(feature = "pack-work-markets")]
+    fn sphere_visible(&self, sphere: CloakSphere, cx: &App) -> Option<bool> {
+        let ws = self.upgrade()?;
+        let w = ws.read(cx);
+        Some(w.active_sphere == sphere && !w.help_open)
+    }
+
+    #[cfg(any(feature = "pack-work-markets", feature = "pack-regents-network"))]
+    fn is_break_ui_active(&self, cx: &App) -> Option<bool> {
+        Some(self.upgrade()?.read(cx).is_any_break_ui_active(cx))
+    }
+
+    fn show_agent_tooltips(&self, cx: &mut App) -> bool {
+        self.upgrade().is_some_and(|ws| {
+            let w = ws.read(cx);
+            let (id, db) = (w.window_id.clone(), w.service.db_path());
+            WorkspaceWindow::settings_show_agent_tooltips_for(&id, &db, cx)
+        })
+    }
+
+    fn pinned_sphere_apps(&self, cx: &App) -> BTreeSet<String> {
+        self.read_with(cx, |ws, cx| ws.command_wheel_state(cx).pinned_sphere_apps)
+            .unwrap_or_default()
+    }
+
+    fn toggle_sphere_pin(&self, key: String, cx: &mut App) {
+        if let Some(ws) = self.upgrade() {
+            ws.update(cx, |ws, cx| ws.toggle_sphere_pin(key, cx));
+        }
+    }
+
+    #[cfg(any(
+        feature = "pack-work-markets",
+        feature = "pack-p2p-serving",
+        feature = "pack-regents-network"
+    ))]
+    fn select_sphere(&self, sphere: CloakSphere, w: &mut Window, cx: &mut App) {
+        defer_navigation(self, w, cx, move |ws, w, cx| {
+            ws.select_sphere(sphere, w, cx)
+        });
+    }
+
+    fn record_sub_navigation(&self, prev: CloakDestination, next: CloakDestination, cx: &mut App) {
+        if let Some(ws) = self.upgrade() {
+            ws.update(cx, |ws, cx| ws.record_sub_navigation(prev, next, cx));
+        }
+    }
+
+    #[cfg(any(
+        feature = "pack-work-markets",
+        feature = "pack-p2p-serving",
+        feature = "pack-science-notebooks",
+        feature = "pack-regents-network"
+    ))]
+    fn navigate_with_return(
+        &self,
+        label: &'static str,
+        return_dest: CloakDestination,
+        target: CloakDestination,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        defer_navigation(self, w, cx, move |ws, w, cx| {
+            ws.navigate_with_return(label, return_dest, target, w, cx)
+        });
+    }
+
+    fn open_settings_slug(&self, slug: &'static str, w: &mut Window, cx: &mut App) {
+        if let Some(anchor) = SettingsAnchor::from_slug(slug) {
+            defer_navigation(self, w, cx, move |ws, w, cx| {
+                ws.open_settings_at(anchor, w, cx);
+            });
+        }
+    }
+
+    #[cfg(feature = "pack-p2p-serving")]
+    fn open_local_models_with_return(
+        &self,
+        label: &'static str,
+        return_url: &'static str,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        defer_navigation(self, w, cx, move |ws, w, cx| {
+            ws.open_local_models_with_return(label, return_url, w, cx)
+        });
+    }
+
+    #[cfg(feature = "pack-science-notebooks")]
+    fn stage_pending_notebook_target(&self, doc_id: Option<String>, cx: &mut App) {
+        if let Some(ws) = self.upgrade() {
+            ws.update(cx, |ws, cx| ws.stage_pending_notebook_target(doc_id, cx));
+        }
+    }
+
+    #[cfg(feature = "pack-work-markets")]
+    fn activate_work_draft_if_eligible(&self, w: &mut Window, cx: &mut App) -> bool {
+        if !self
+            .read_with(cx, |ws, cx| ws.should_activate_taskmarket_draft(cx))
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        self.select_sphere(CloakSphere::Chat, w, cx);
+        true
+    }
+
+    #[cfg(feature = "pack-regents-network")]
+    fn open_local_chat_draft_with_return(
+        &self,
+        thread_title: String,
+        draft: String,
+        return_dest: CloakDestination,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), &'static str> {
+        let Some(ws) = self.upgrade() else {
+            return Err("Main window is unavailable.");
+        };
+        ws.update(cx, |ws, cx| {
+            if ws.is_any_break_ui_active(cx) {
+                return Err("Exit preview mode first.");
+            }
+            ws.saved_work.update(cx, |e, cx| e.sync(w, cx));
+            let new_id = ws
+                .service
+                .workspace_open_local_draft(&thread_title, &draft)
+                .ok_or("Unlock Cloak to start a chat.")?;
+            ws.bind_chat_thread(&new_id, w, cx);
+            if !ws.navigate_destination(
+                CloakDestination::Chat {
+                    item_id: Some(new_id),
+                },
+                w,
+                cx,
+            ) {
+                return Err("Your draft is in Chat.");
+            }
+            ws.return_link = Some((thread_title, return_dest));
+            Ok(())
+        })
+    }
+}
+
+impl WorkspaceWindow {
+    pub(crate) fn shell_handle(&self, cx: &Context<Self>) -> ShellHandle {
+        Rc::new(cx.weak_entity())
+    }
+
+    pub(crate) fn toggle_sphere_pin(&mut self, key: String, cx: &mut Context<Self>) {
+        let mut pins = self.command_wheel_state(cx).pinned_sphere_apps;
+        if !pins.remove(&key) {
+            pins.insert(key);
+        }
+        let hidden = self.settings_hidden_spheres(cx);
+        self.set_command_wheel_sidebar_visibility(hidden, pins, cx);
+    }
+
+    fn restore_docked_chat(&mut self, tid: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.service.workspace_agent_snapshot().active_thread_id != tid {
+            self.saved_work.update(cx, |e, cx| e.sync(w, cx));
+            let _ = self.service.workspace_select_thread(tid);
+            self.bind_chat_thread(tid, w, cx);
+        }
+    }
+
+    pub(crate) fn execute_popout_command(
+        &mut self,
+        cmd: PopOutCommand,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+            return false;
+        }
+        let (tid, dock) = match cmd {
+            PopOutCommand::Dock(t) => (t, true),
+            PopOutCommand::PopOutOrFocus(t) => (t, false),
+            PopOutCommand::ToggleActive => {
+                let t = self.service.workspace_agent_snapshot().active_thread_id;
+                if t.is_empty() {
+                    return false;
+                }
+                let d = popout::is_thread_popped_out(&t, cx);
+                (t, d)
+            }
+        };
+        if dock {
+            self.dock_popout_from_main(&tid, w, cx)
+        } else {
+            self.popout_or_focus_thread(&tid, w, cx)
+        }
+    }
+
+    fn dock_popout_from_main(
+        &mut self,
+        tid: &str,
+        main_w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !popout::close_popout_for_main_dock(tid, main_w, cx) {
+            return false;
+        }
+        self.restore_docked_chat(tid, main_w, cx);
+        self.select_sphere(CloakSphere::Chat, main_w, cx);
+        main_w.activate_window();
+        cx.notify();
+        true
+    }
+
+    fn popout_or_focus_thread(
+        &mut self,
+        tid: &str,
+        main_w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let host: Rc<dyn PopOutHost> = Rc::new(WorkspacePopOutHost {
+            parent_window: cx.weak_entity(),
+            parent_handle: main_w.window_handle(),
+        });
+        let saved_work = self.saved_work.clone();
+        popout::open_or_focus_popout(
+            (&self.service, tid, self.window_id.clone()),
+            host,
+            main_w,
+            move |w, cx| saved_work.update(cx, |e, cx| e.sync(w, cx)),
+            cx,
+        )
+    }
+}
+
+fn ensure_main_window_for_dock(svc: &DesktopService, tid: &str, cx: &mut App) -> bool {
+    let reopen = !popout::is_popout_quitting(cx)
+        && super::pick_live_workspace_target(cx).is_none()
+        && svc.snapshot().is_ok_and(|s| !s.locked)
+        && svc.workspace_thread_by_id(tid).is_some();
+    if reopen {
+        let _ = svc.workspace_select_thread(tid);
+        super::dispatch_tray_action_on_app(TrayAction::OpenChat, cx);
+    }
+    reopen
+}
+
+struct WorkspacePopOutHost {
+    parent_window: WeakEntity<WorkspaceWindow>,
+    parent_handle: AnyWindowHandle,
+}
+
+impl PopOutHost for WorkspacePopOutHost {
+    fn notify_parent(&self, deferred: bool, cx: &mut App) {
+        let parent = self.parent_window.clone();
+        if !deferred {
+            let _ = parent.update(cx, |_, cx| cx.notify());
+            return;
+        }
+        cx.defer(move |cx| {
+            if parent.update(cx, |_, cx| cx.notify()).is_err()
+                && let Some(live) = super::any_workspace_entity(cx)
+            {
+                live.update(cx, |_, cx| cx.notify());
+            }
+        });
+    }
+
+    fn ensure_main_for_dock(&self, svc: &DesktopService, tid: &str, cx: &mut App) -> bool {
+        ensure_main_window_for_dock(svc, tid, cx)
+    }
+
+    fn focus_in_main(&self, svc: &DesktopService, tid: String, cx: &mut App) {
+        let (svc, fb_h, fb_e) = (svc.clone(), self.parent_handle, self.parent_window.clone());
+        cx.defer(move |cx| {
+            if popout::is_popout_quitting(cx) {
+                return;
+            }
+            cx.activate(true);
+            let target = super::pick_live_workspace_target(cx)
+                .or_else(|| fb_e.upgrade().map(|_| (fb_h, fb_e)));
+            let Some((h, ent)) = target else {
+                let _ = ensure_main_window_for_dock(&svc, &tid, cx);
+                return;
+            };
+            let _ = cx.update_window(h, |_, w, cx| {
+                let _ = ent.update(cx, |ws, cx| {
+                    if ws.session.read(cx).locked
+                        || ws.service.workspace_thread_by_id(&tid).is_none()
+                    {
+                        return;
+                    }
+                    w.activate_window();
+                    ws.restore_docked_chat(&tid, w, cx);
+                    ws.dismiss_command_wheel(w, cx);
+                    ws.dismiss_quick_bar(w, cx);
+                    ws.select_sphere(CloakSphere::Chat, w, cx);
+                    cx.notify();
+                });
+            });
+        });
+    }
+}

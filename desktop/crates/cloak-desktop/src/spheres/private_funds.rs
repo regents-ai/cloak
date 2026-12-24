@@ -36,7 +36,7 @@ use gpui_kit::*;
 use wallet_clear_sign_core::{SafeTxInputCore, parse_checked_decimal};
 
 use crate::spheres::shared_integration::{
-    session_fence_matches, session_online_unlocked, spawn_bg_fenced, spawn_owner_presence_op,
+    ApprovalArea, session_online_unlocked, spawn_bg_fenced, spawn_owner_presence_op,
 };
 use crate::workspace::WorkspaceWindow;
 
@@ -292,6 +292,7 @@ impl WorkspaceWindow {
         spawn_owner_presence_op(
             cx,
             &self.service,
+            ApprovalArea::Private,
             prompt,
             fence,
             move |t, msg, ok, cx| {
@@ -402,7 +403,7 @@ impl WorkspaceWindow {
     }
 
     fn take_private_funds_sub_route(&self, cx: &mut App) -> Option<&'static str> {
-        match crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+        match crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
             matches!(d, CloakDestination::PrivateFunds { .. })
         })? {
             CloakDestination::PrivateFunds { sub } => Some(sub.canonical_slug()),
@@ -718,7 +719,7 @@ impl WorkspaceWindow {
             move |svc| {
                 svc.snapshot()
                     .ok()
-                    .filter(|s| session_fence_matches(s, sgen, epoch, true))
+                    .filter(|s| ApprovalArea::Private.matches(s, sgen, epoch, true))
                     .map(|_| read(&svc))
             },
             move |this, result, live_ok, cx| {

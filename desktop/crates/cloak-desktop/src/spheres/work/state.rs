@@ -28,13 +28,17 @@ use super::shell::app_shell::{
 };
 #[cfg(feature = "pack-work-markets")]
 use super::taskmarket::{TaskmarketAgentHandoff, brief_expects_video, extract_task_lookup};
+use crate::shared_shell::ShellHandle;
 use crate::spheres::local::{LocalUiState, local_ui_entity};
 use crate::spheres::settings::SettingsAnchor;
 use crate::spheres::shared_integration::default_struct;
-use crate::state::{AbortSlot, AppSession, CloakSphere, GuardToken, HostReadOnlyStore};
+#[cfg(feature = "pack-work-markets")]
+use crate::state::CloakSphere;
+#[cfg(feature = "pack-p2p-serving")]
+use crate::state::FundsStore;
+use crate::state::{AbortSlot, AppSession, GuardToken, HostReadOnlyStore};
 #[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
 use crate::state::{CancelTask, spawn_guarded};
-use crate::workspace::WorkspaceWindow;
 use cloak_core::agents::{DetectedCodingTool, LocalToolDetector};
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::agents::{HarnessLaunchMode, build_harness_launch_plan};
@@ -341,7 +345,7 @@ impl TaskmarketUiState {
             .filter(|h| !locked && !row.flagged_untrusted && h.task_id == row.id)
     }
 
-    fn cancel_aux(&mut self) {
+    fn cancel_all(&mut self) {
         self.aux.cancel();
         self.wb.cancel();
     }
@@ -439,12 +443,14 @@ fn is_verified_malibu_owner_socket() -> bool {
 }
 
 pub struct WorkWorkbenchView {
-    pub(crate) workspace: WeakEntity<WorkspaceWindow>,
+    pub(crate) shell: ShellHandle,
     pub(crate) workspace_entity_id: EntityId,
     pub(crate) window_id: String,
     pub(crate) service: DesktopService,
     pub(crate) session: Entity<AppSession>,
     pub(crate) host_readonly: Entity<HostReadOnlyStore>,
+    #[cfg(feature = "pack-p2p-serving")]
+    pub(crate) funds: Entity<FundsStore>,
     pub(crate) active_tab: WorkTabId,
     pub(crate) is_visible: bool,
     pub(crate) filter_query: String,
@@ -528,11 +534,11 @@ fn preview_tempo_tasks(mode: BreakUiMode) -> BTreeSet<String> {
 
 impl WorkWorkbenchView {
     pub fn new(
-        workspace: Entity<WorkspaceWindow>,
-        window_id: String,
+        (shell, ws_id, window_id): (ShellHandle, EntityId, String),
         service: DesktopService,
         session: Entity<AppSession>,
         host_readonly: Entity<HostReadOnlyStore>,
+        #[cfg(feature = "pack-p2p-serving")] funds: Entity<FundsStore>,
         initial_visible: bool,
         cx: &mut Cx,
     ) -> Self {
@@ -542,7 +548,6 @@ impl WorkWorkbenchView {
             .iter()
             .map(|&t| (t, build_work_rows(t, init_mode)))
             .collect();
-        let ws_id = workspace.entity_id();
         let s1 = cx.observe(&session, |this, s, cx| {
             let snap = s.read(cx).clone();
             this.on_session_changed(&snap, cx);
@@ -550,15 +555,6 @@ impl WorkWorkbenchView {
         let s2 = cx.observe(&host_readonly, |this, _, cx| {
             this.sync_deep_link(cx);
             cx.notify();
-        });
-        let s3 = cx.observe(&workspace, |this, w, cx| {
-            let ws = w.read(cx);
-            let vis = ws.active_sphere == CloakSphere::Work && !ws.help_open;
-            let snap = this.session.read(cx).clone();
-            this.on_visibility_changed(vis, &snap, cx);
-            if vis && this.active_tab == WorkTabId::Darkbloom {
-                cx.notify();
-            }
         });
         let local_ui = local_ui_entity(&window_id, cx);
         let benchmark = |ui: &LocalUiState| {
@@ -579,12 +575,14 @@ impl WorkWorkbenchView {
             .map(DarkbloomUiSettings::load_readonly)
             .unwrap_or_default();
         let mut view = Self {
-            workspace: workspace.downgrade(),
+            shell,
             workspace_entity_id: ws_id,
             window_id,
             service,
             session,
             host_readonly,
+            #[cfg(feature = "pack-p2p-serving")]
+            funds,
             active_tab: WorkTabId::Overview,
             is_visible: initial_visible,
             filter_query: String::new(),
@@ -618,7 +616,6 @@ impl WorkWorkbenchView {
             _subscriptions: vec![
                 s1,
                 s2,
-                s3,
                 s4,
                 cx.on_release(|v, cx| {
                     v.local.bio_slot.cancel();
@@ -771,7 +768,7 @@ impl WorkWorkbenchView {
         }
         if changed && previous == WorkTabId::Taskmarket {
             self.tm.last_selected_id = self.selected_item_id.clone();
-            self.tm.cancel_aux();
+            self.tm.cancel_all();
         }
         if changed && previous == WorkTabId::Arkhai {
             self.arkhai.cancel_read_only();
@@ -859,7 +856,7 @@ impl WorkWorkbenchView {
     pub(crate) fn sync_deep_link(&mut self, cx: &mut Cx) -> bool {
         let is_w = |d: &CloakDestination| matches!(d, CloakDestination::Work { .. });
         let Some(CloakDestination::Work { sub, item_id }) =
-            crate::router::consume_destination_for_window(&self.window_id, cx, is_w)
+            crate::shared_shell::consume_destination_for_window(&self.window_id, cx, is_w)
         else {
             return false;
         };
@@ -1041,6 +1038,14 @@ impl WorkWorkbenchView {
         self.fetch_token
     }
 
+    pub(crate) fn on_shell_notified(&mut self, vis: bool, cx: &mut Cx) {
+        let snap = self.session.read(cx).clone();
+        self.on_visibility_changed(vis, &snap, cx);
+        if vis && matches!(self.active_tab, WorkTabId::Darkbloom | WorkTabId::Visa) {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn on_visibility_changed(&mut self, vis: bool, s: &AppSession, cx: &mut Cx) {
         if self.is_visible == vis {
             return;
@@ -1054,7 +1059,7 @@ impl WorkWorkbenchView {
             self.arkhai.cancel_read_only();
             super::imd::suspend_imd_panel(&self.window_id, s.locked, cx);
             self.live_dots.cancel();
-            self.tm.cancel_aux();
+            self.tm.cancel_all();
             self.invalidate_in_flight();
             self.darkbloom.clear_pending_confirmations();
             self.local.antseed_cockpit.cancel_in_flight();
@@ -1094,7 +1099,7 @@ impl WorkWorkbenchView {
             self.local.poidh_slot.cancel();
             self.local.poidh_slot_read_only = false;
             self.invalidate_in_flight();
-            self.tm.cancel_aux();
+            self.tm.cancel_all();
             if down
                 && !self.service.is_fixture_mode()
                 && super::darkbloom::is_apple_silicon_host(&self.service.platform_capabilities())
@@ -1207,11 +1212,8 @@ impl WorkWorkbenchView {
     }
 
     fn record_work_nav(&self, prev: CloakDestination, next: CloakDestination, cx: &mut Cx) {
-        if prev == next {
-            return;
-        }
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| ws.record_sub_navigation(prev, next, cx));
+        if prev != next {
+            self.shell.record_sub_navigation(prev, next, cx);
         }
     }
 
@@ -1230,7 +1232,7 @@ impl WorkWorkbenchView {
 
     pub(crate) fn on_break_ui_mode_changed(&mut self, mode: BreakUiMode, cx: &mut Cx) {
         self.invalidate_in_flight();
-        self.tm.cancel_aux();
+        self.tm.cancel_all();
         self.darkbloom.clear_pending_confirmations();
         super::yukon::on_yukon_break_ui_changed(&self.window_id, mode, cx);
         self.local.poidh_slot.cancel();
@@ -1455,10 +1457,8 @@ impl WorkWorkbenchView {
             offline: s.offline_session_enforced,
             tor_available: s.tor_available,
             locked: s.locked,
-            caps: self.service.platform_capabilities(),
             pending_reconcile_count: self.pending_reconcile_count(self.active_tab, cx),
             has_tempo_collision: !self.visa_active_tempo_tasks.is_empty(),
-            has_open_proposal: self.proposal_drawer.is_some(),
         })
     }
 
@@ -1646,9 +1646,7 @@ impl WorkWorkbenchView {
 
     #[cfg(feature = "pack-work-markets")]
     pub(super) fn connect_taskmarket_agent(&self, w: &mut Window, cx: &mut Cx) {
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| ws.select_sphere(CloakSphere::Apps, w, cx));
-        }
+        self.shell.select_sphere(CloakSphere::Apps, w, cx);
     }
 
     #[cfg(feature = "pack-work-markets")]
@@ -1665,7 +1663,7 @@ impl WorkWorkbenchView {
         apply: impl FnOnce(&mut Self, T, &mut Cx) + 'static,
         cx: &mut Cx,
     ) {
-        self.tm.cancel_aux();
+        self.tm.aux.cancel();
         self.tm.aux.busy = spawn_blocking_guarded(
             self,
             cx,
@@ -2076,7 +2074,7 @@ impl WorkWorkbenchView {
                 };
                 let activated = cx
                     .update_window(win_h, |_, window, cx| {
-                        on_tab && view.activate_taskmarket_draft(window, cx)
+                        on_tab && view.shell.activate_work_draft_if_eligible(window, cx)
                     })
                     .unwrap_or(false);
                 view.finish_isolated_taskmarket_draft_notice(&detail.id, activated, cx);
@@ -2701,21 +2699,8 @@ impl WorkWorkbenchView {
         let Some(on_tm_tab) = self.launch_isolated_taskmarket_draft_in_window(row, cx) else {
             return;
         };
-        let activated = on_tm_tab && self.activate_taskmarket_draft(w, cx);
+        let activated = on_tm_tab && self.shell.activate_work_draft_if_eligible(w, cx);
         self.finish_isolated_taskmarket_draft_notice(&row.id, activated, cx);
-    }
-
-    #[cfg(feature = "pack-work-markets")]
-    fn activate_taskmarket_draft(&self, w: &mut Window, cx: &mut App) -> bool {
-        self.workspace.upgrade().is_some_and(|ws| {
-            ws.update(cx, |ws, cx| {
-                if !ws.should_activate_taskmarket_draft(cx) {
-                    return false;
-                }
-                ws.select_sphere(CloakSphere::Chat, w, cx);
-                true
-            })
-        })
     }
 
     pub(super) fn on_science_updated(&mut self, cx: &mut Cx) {
@@ -3012,6 +2997,10 @@ impl WorkWorkbenchView {
         cx: &mut Cx,
     ) {
         let prev = (self.active_tab == WorkTabId::Antseed).then(|| self.current_nav_destination());
+        if self.antseed_nav().selected_offer.as_ref() != Some(&offer) {
+            self.local.antseed_cockpit.try_ask_outcome = None;
+            self.local.antseed_confirming_repair = None;
+        }
         let n = self.antseed_nav_mut();
         n.selected_offer = Some(offer);
         n.active_sub_tab = AntseedSubTab::Use;
@@ -3028,11 +3017,8 @@ impl WorkWorkbenchView {
     }
     #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn open_local_models_from_antseed(&mut self, w: &mut Window, cx: &mut Cx) {
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| {
-                ws.open_local_models_with_return("Work → Antseed", "cloak://work/antseed", w, cx)
-            });
-        }
+        self.shell
+            .open_local_models_with_return("Work → Antseed", "cloak://work/antseed", w, cx);
     }
 
     fn domain_mcp_ctx(&self, s: &AppSession, caller: &str) -> DomainMcpCallContext {
@@ -3272,9 +3258,7 @@ impl WorkWorkbenchView {
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| ws.open_settings_at(anchor, w, cx));
-        }
+        self.shell.open_settings_slug(anchor.slug(), w, cx);
     }
 }
 

@@ -13,10 +13,11 @@ pub(crate) mod onboarding;
 pub mod preferences_ui;
 pub mod router;
 pub(crate) mod runtime_packs;
+pub mod shared_shell;
 pub mod spheres;
 pub mod state;
 pub mod updater;
-pub mod window_frame;
+pub use shared_shell::window_frame;
 mod window_menu;
 pub mod workspace;
 
