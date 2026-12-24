@@ -8,6 +8,7 @@ All notable changes to Cloak are documented in this file.
 - Open an agent’s details for configuration paths. Hover or tab to reveal Connect or Disconnect. Pauses and errors stay visible.
 - Hover for short labels. Turn on Show agent controls in Advanced settings to copy technical details.
 - Buttons and cards respond to hover and press. New chats offer editable suggestions that pause while you read them.
+- Interrupted Boundless payments can reconcile sooner. Cloak asks for the transaction hash when Base needs it.
 - Windows and Linux now identify this beta as 0.12.0-beta.1 in the app and package. Linux updates remain manual.
 - Reduce stack use during CLI startup so Windows development builds can open commands reliably.
 

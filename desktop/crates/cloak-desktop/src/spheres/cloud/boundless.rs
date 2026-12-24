@@ -899,8 +899,9 @@ impl WorkspaceWindow {
             |w, res, _| {
                 w.boundless_ui.reconciling = false;
                 w.boundless_ui.reconcile_note = Some(match res {
-                    Ok(0) => "Checked Base RPC — all receipts are up to date.".into(),
-                    Ok(n) => format!("Updated {n} Base receipt(s) from on-chain confirmation."),
+                    Ok(0) => "No new receipt checks.".into(),
+                    Ok(1) => "Checked 1 Base receipt.".into(),
+                    Ok(n) => format!("Checked {n} Base receipts."),
                     Err(e) => e,
                 });
             },
