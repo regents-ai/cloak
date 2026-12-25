@@ -189,6 +189,16 @@ impl Run {
         self.prepared.route_header.as_deref()
     }
 
+    /// These come from the authenticated caller and the pinned route, never from task text.
+    pub fn display_label(&self) -> String {
+        match self
+            .requested_route()
+            .and_then(super::DoorRoute::from_cli_slug)
+        {
+            Some(route) => format!("{} · {}", self.name, route.display_name()),
+            None => self.name.clone(),
+        }
+    }
     pub fn is_local(&self) -> bool {
         self.prepared.target == DelegateTarget::Local
     }

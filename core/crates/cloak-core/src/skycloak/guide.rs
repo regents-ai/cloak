@@ -37,6 +37,9 @@ pub enum PacingDecision {
 #[serde(rename_all = "camelCase")]
 pub struct PacingSnapshot {
     pub thread_id: String,
+    /// Owner-facing context for the current run only. Never send it with a model request.
+    #[serde(skip)]
+    pub task_label: Option<String>,
     pub run_gen: u64,
     pub state: PacingState,
     pub predictions_admitted: u32,
@@ -56,6 +59,7 @@ struct PacingInner {
 #[derive(Clone, Debug)]
 pub struct PredictionPacingGate {
     thread_id: String,
+    task_label: Option<String>,
     run_gen: u64,
     inner: Arc<Mutex<PacingInner>>,
     notify: Arc<Notify>,
@@ -64,13 +68,18 @@ pub struct PredictionPacingGate {
 impl PredictionPacingGate {
     pub fn new(thread_id: impl Into<String>, run_gen: u64) -> Self {
         Self {
-            thread_id: thread_id.into(), run_gen,
+            thread_id: thread_id.into(), run_gen, task_label: None,
             inner: Arc::new(Mutex::new(PacingInner {
                 state: PacingState::Running, predictions_admitted: 0,
                 pending_redirect: None, waiting_before_prediction: false,
             })),
             notify: Arc::new(Notify::new()),
         }
+    }
+
+    pub fn with_task_label(mut self, label: String) -> Self {
+        self.task_label = Some(label);
+        self
     }
 
     pub fn thread_id(&self) -> &str { &self.thread_id }
@@ -107,6 +116,7 @@ impl PredictionPacingGate {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         PacingSnapshot {
             thread_id: self.thread_id.clone(), run_gen: self.run_gen, state: g.state.clone(),
+            task_label: self.task_label.clone(),
             predictions_admitted: g.predictions_admitted, pending_redirect: g.pending_redirect.clone(),
             waiting_before_prediction: g.waiting_before_prediction,
         }

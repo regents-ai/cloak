@@ -4,7 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- Give a connected agent a task from Coding Agents. Use Quill to pause, step through a model call, change direction or stop. Check progress and activity in Agent Home.
+- Give a connected agent a task from Coding Agents. In Quill, see the app and route, pause, step through a model call, change direction or stop. Check progress and activity in Agent Home.
 - Find available tools, inspect their permissions and ask for a second opinion. A reviewer gets a separate question without access to tools or project files.
 - Review the full text of a worker’s changes before applying them. Cloak stops stalled workers at their time limit. Pending changes survive restarts and stay available when the recent list fills up.
 - Choose Ask about this page from Agents to start a local draft with help for the current page. Review it before sending.

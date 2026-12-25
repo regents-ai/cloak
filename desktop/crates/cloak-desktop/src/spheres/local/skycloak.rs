@@ -320,7 +320,12 @@ impl WorkspaceWindow {
                     .workspace_thread_by_id(&tid)
                     .map(|t| t.title.clone())
                     .filter(|s| !s.trim().is_empty())
-                    .or_else(|| task.map(|id| format!("Connected task · {id}")))
+                    .or_else(|| {
+                        task.map(|id| {
+                            let label = gate.task_label.as_deref().unwrap_or("Connected task");
+                            format!("{label} · {id}")
+                        })
+                    })
                     .unwrap_or_else(|| format!("Task {}", idx + 1));
                 let stopped = matches!(gate.state, PacingState::Stopped { .. });
                 let controls = UiSurface::row_wrap()

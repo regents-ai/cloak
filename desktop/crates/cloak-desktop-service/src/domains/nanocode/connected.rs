@@ -299,7 +299,7 @@ pub(in crate::domains) async fn assignment(
         }
         g.meta.policy_epoch
     };
-    let gate = PredictionPacingGate::new(&key, generation);
+    let gate = PredictionPacingGate::new(&key, generation).with_task_label(run.display_label());
     let config = AgentServiceConfig {
         worker_binary: Some(worker.clone()),
         max_tool_calls: MAX_TOOL_CALLS,
