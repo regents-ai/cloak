@@ -535,19 +535,24 @@ impl WorkspaceWindow {
             cx,
         )];
         if let Some(ctrl) = snap.and_then(|s| s.agent_controls.as_ref()) {
-            let pause_tone = if ctrl.pause_status.eq_ignore_ascii_case("active")
-                || ctrl.pause_status.eq_ignore_ascii_case("unpaused")
-            {
-                NoticeTone::LiveGreen
+            let not_paused = matches!(
+                ctrl.pause_status.to_ascii_lowercase().as_str(),
+                "no" | "none" | "active" | "unpaused" | "false"
+            );
+            let (pause_lbl, pause_tone) = if not_paused {
+                ("Active".to_owned(), NoticeTone::LiveGreen)
             } else {
-                NoticeTone::SecurityOrange
+                (
+                    format!("Paused ({})", clean(&ctrl.pause_status)),
+                    NoticeTone::SecurityOrange,
+                )
             };
             ctrl_rows.push(Row::sub(
                 "Coinbase Agent Controls",
                 ctrl.pause_message.as_deref().map(clean).unwrap_or_else(|| {
                     "Server-side Coinbase spend limits enforced on this session.".into()
                 }),
-                StatusPill::label(clean(&ctrl.pause_status), pause_tone, cx),
+                StatusPill::label(pause_lbl, pause_tone, cx),
                 cx,
             ));
             for lim in &ctrl.limits {

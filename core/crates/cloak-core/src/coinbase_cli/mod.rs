@@ -521,11 +521,15 @@ fn parse_env_status_output(code: i32, stdout: &str, stderr: &str) -> CoinbaseAut
             .unwrap_or("unknown")
             .to_owned();
         if state == "active" {
+            let expires_at = v.get("expires_at").and_then(|raw| {
+                raw.as_str().map(|s| clean_preview(s, 48)).or_else(|| {
+                    raw.as_i64()
+                        .and_then(DateTime::<Utc>::from_timestamp_millis)
+                        .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+                })
+            });
             return CoinbaseAuthState::DeviceLoginActive {
-                expires_at: v
-                    .get("expires_at")
-                    .and_then(Value::as_str)
-                    .map(|s| clean_preview(s, 48)),
+                expires_at,
                 granted_scope: v
                     .get("granted_scope")
                     .and_then(Value::as_str)
@@ -712,11 +716,23 @@ fn parse_agent_controls_json(val: &Value) -> CoinbaseAgentControls {
                 .and_then(Value::as_str)
                 .unwrap_or("user")
                 .to_owned();
-            let window_kind = item
+            let base_window = item
                 .pointer("/window/kind")
                 .and_then(Value::as_str)
-                .unwrap_or("window")
-                .to_owned();
+                .unwrap_or("window");
+            let window_kind = match item
+                .pointer("/window/duration_seconds")
+                .and_then(Value::as_u64)
+            {
+                Some(secs) if secs > 0 && secs.is_multiple_of(86_400) => {
+                    format!("{base_window} ({}d)", secs / 86_400)
+                }
+                Some(secs) if secs > 0 && secs.is_multiple_of(3_600) => {
+                    format!("{base_window} ({}h)", secs / 3_600)
+                }
+                Some(secs) if secs > 0 => format!("{base_window} ({secs}s)"),
+                _ => base_window.to_owned(),
+            };
             let max_value = item
                 .pointer("/max/value")
                 .and_then(Value::as_str)
