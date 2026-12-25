@@ -184,11 +184,11 @@
           "app/Sources/RegentsCloak/ConnectedApps/AgentHomeView.swift",
           "core/crates/cloak-core/src/agent_home.rs"
         ],
-        "liveFilesSha256": "sha256:3f9db9ebe48f1293690a09d76ecf992f48b2109cbee5d5c986da36538677309d",
+        "liveFilesSha256": "sha256:d49dc517c2542b465154c7e460502cc43034e5d214441b6fa1714706a18e7166",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:3f9db9ebe48f1293690a09d76ecf992f48b2109cbee5d5c986da36538677309d",
+            "expectedFilesSha256": "sha256:d49dc517c2542b465154c7e460502cc43034e5d214441b6fa1714706a18e7166",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -196,7 +196,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:3f9db9ebe48f1293690a09d76ecf992f48b2109cbee5d5c986da36538677309d",
+            "expectedFilesSha256": "sha256:d49dc517c2542b465154c7e460502cc43034e5d214441b6fa1714706a18e7166",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -247,11 +247,11 @@
           "core/crates/cloak-core/src/agent_home.rs",
           "core/crates/cloak-core/src/approval_contract.rs"
         ],
-        "liveFilesSha256": "sha256:2cdeb48a9b0d2dc55d8b99f7d910e6bcafc38b5bfc3118d2436e4e01fa41511f",
+        "liveFilesSha256": "sha256:a7014f4f6a98b1a97bfcf98217d45800a12aac0247bc31842873f93420f4f069",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:2cdeb48a9b0d2dc55d8b99f7d910e6bcafc38b5bfc3118d2436e4e01fa41511f",
+            "expectedFilesSha256": "sha256:a7014f4f6a98b1a97bfcf98217d45800a12aac0247bc31842873f93420f4f069",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -259,7 +259,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:2cdeb48a9b0d2dc55d8b99f7d910e6bcafc38b5bfc3118d2436e4e01fa41511f",
+            "expectedFilesSha256": "sha256:a7014f4f6a98b1a97bfcf98217d45800a12aac0247bc31842873f93420f4f069",
             "command": null,
             "suite": null,
             "configuration": null,

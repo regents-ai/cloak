@@ -495,7 +495,11 @@ const LOCAL_AI_PROPOSE_TOOLS: &[&str] = &[
     "cloak_lora_plan_or_propose",
     "cloak_routines_manage",
 ];
-const REGENTS_READ_TOOLS: &[&str] = &["cloak_regents_describe", "cloak_regents_prepare"];
+const REGENTS_READ_TOOLS: &[&str] = &[
+    "cloak_regents_describe",
+    "cloak_regents_prepare",
+    "cloak_regents_skill_check",
+];
 const MALIBU_READ_TOOLS: &[&str] = &[
     "cloak_malibu_describe",
     "cloak_malibu_host_status",

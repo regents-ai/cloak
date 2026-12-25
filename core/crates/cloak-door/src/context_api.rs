@@ -701,7 +701,7 @@ async fn dispatch_mcp_tool_call(
         }) => {
             let action = str_arg("action");
             let required_scopes: &[ContextPermissionScope] = match n {
-                "cloak_regents_describe" | "cloak_regents_prepare" => &[],
+                "cloak_regents_describe" | "cloak_regents_prepare" | "cloak_regents_skill_check" => &[],
                 "cloak_mol_stage_upload" if is_remote && args.get("inlineContent").is_some() => {
                     &[ContextPermissionScope::WriteDrafts]
                 }

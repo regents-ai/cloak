@@ -914,7 +914,9 @@ fn confine_local_model_path(raw: &str, data_dir: &Path, home_dir: &Path, require
 pub fn dispatch_local_ai_mcp_tool(data_dir: &Path, home_dir: &Path, name: &str, args: &Value, profile: SecurityProfile) -> Result<Value, String> {
     let ram_bytes = detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824);
     match name {
-        "cloak_regents_describe" | "cloak_regents_prepare" => crate::regents_work::preview(name, args),
+        "cloak_regents_describe" | "cloak_regents_prepare" | "cloak_regents_skill_check" => {
+            crate::regents_work::preview(name, args)
+        }
         "cloak_models_matrix" => {
             let (allowed, recommended) = ModelMatrixStore::new(data_dir).load_verified();
             let mut q = detect_host_machine_spec(None, 0);

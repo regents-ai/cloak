@@ -528,7 +528,7 @@ enum LocalContextAPI {
                     pc: pc,
                     snapshot: snapshot
                 )
-            case "cloak_regents_describe", "cloak_regents_prepare",
+            case "cloak_regents_describe", "cloak_regents_prepare", "cloak_regents_skill_check",
                  "cloak_models_matrix", "cloak_models_adopt_scan", "cloak_sessions_import_scrub",
                  "cloak_kv_cache_inspect", "cloak_lora_plan_or_propose", "cloak_speculative_check", "cloak_routines_manage":
                 outcome = await localAIToolData(name: name, args: args, purpose: purpose, endpoint: endpoint, app: app, pc: pc, snapshot: snapshot, remoteLease: remoteLease)
@@ -611,7 +611,7 @@ enum LocalContextAPI {
         }
         let action = args["action"] as? String
         let scope: AgentPermissionScope? = switch name {
-        case "cloak_regents_describe", "cloak_regents_prepare": nil
+        case "cloak_regents_describe", "cloak_regents_prepare", "cloak_regents_skill_check": nil
         case "cloak_models_adopt_scan": (args["adoptPath"] is String) ? .writeDrafts : .readLibraryFiles
         case "cloak_sessions_import_scrub", "cloak_kv_cache_inspect": .readMemory
         case "cloak_lora_plan_or_propose": action == "propose" ? .writeDrafts : .readProjects
