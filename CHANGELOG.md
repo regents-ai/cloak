@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Check app requests and cloud routing in the Mac menu bar. Find providers, Tor and spending limits in one submenu.
 - Give a connected agent local tasks or rotate new cloud tasks through models you choose. Restrict OpenRouter to a named host. Review calls stay on the chosen route.
 - See each subagent’s progress in Chat. Open a result, review a pending request or stop a single worker. Late replies stay with their original task.
 

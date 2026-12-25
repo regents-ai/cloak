@@ -1544,8 +1544,8 @@ pub use macos_carbon_hotkeys::MacOsCarbonHotkeyBackend;
 #[cfg(target_os = "macos")]
 mod macos_native_shell {
     use super::objc::{
-        CfStr, PoolGuard, alloc_init, cls, msg_ptr, msg_void_i8, msg_void_ptr, sel, send_isize,
-        send_ptr, send_void, send_void_bool, send_void_ptr, set_cf_str,
+        CfStr, PoolGuard, alloc_init, cls, sel, send_isize, send_ptr, send_void, send_void_bool,
+        send_void_ptr, set_cf_str,
     };
     use super::{objc_msgSend, objc_release};
     use crate::{
@@ -1613,17 +1613,15 @@ mod macos_native_shell {
     objc_method!(fn has_suffix(suffix: *const c_void) -> i8);
     objc_method!(fn is_main() -> i8);
 
-    unsafe fn msg_void_bool(obj: *mut c_void, s: *mut c_void, flag: bool) {
-        unsafe { msg_void_i8(obj, s, i8::from(flag)) }
-    }
-
     fn load_framework(slot: &OnceLock<bool>, path: &CStr) -> bool {
         *slot.get_or_init(|| !unsafe { dlopen(path.as_ptr(), RTLD_LAZY) }.is_null())
     }
 
+    #[repr(C)]
+    struct NSSize(f64, f64);
+    objc_method!(fn set_size(size: NSSize));
+
     unsafe fn regents_crown_image(image_class: *mut c_void, running: bool) -> *mut c_void {
-        #[repr(C)]
-        struct NSSize(f64, f64);
         #[cfg(target_arch = "aarch64")]
         type ObjcBool = bool;
         #[cfg(not(target_arch = "aarch64"))]
@@ -1643,7 +1641,6 @@ mod macos_native_shell {
             isize,
         ) -> *mut c_void;
         objc_method!(fn bitmap_initializer(method: *mut c_void) -> Option<InitBitmap>);
-        objc_method!(fn set_size(size: NSSize));
 
         let rep = unsafe {
             let class = cls(c"NSBitmapImageRep");
@@ -1754,6 +1751,8 @@ mod macos_native_shell {
         }) as *mut c_void
     }
 
+    mod menu;
+
     struct MacOsTrayInner {
         status_item: *mut c_void,
         menu: *mut c_void,
@@ -1761,90 +1760,17 @@ mod macos_native_shell {
         display_name: String,
         dev_badge: Option<String>,
         is_dev: bool,
-        menu_populated: bool,
         last_state: Option<TrayMenuState>,
     }
 
     unsafe impl Send for MacOsTrayInner {}
 
     impl MacOsTrayInner {
-        unsafe fn populate_menu(&mut self, entries: Vec<crate::TrayMenuEntry>) {
-            unsafe { send_void(self.menu, c"removeAllItems") };
-            let item_cls = cls(c"NSMenuItem");
-            if item_cls.is_null() {
-                return;
-            }
-            let (act, alloc_s, init_s, sep_s, add_s, tgt_s, tag_s, en_s) = (
-                sel(c"cloakTrayAction:"),
-                sel(c"alloc"),
-                sel(c"initWithTitle:action:keyEquivalent:"),
-                sel(c"separatorItem"),
-                sel(c"addItem:"),
-                sel(c"setTarget:"),
-                sel(c"setTag:"),
-                sel(c"setEnabled:"),
-            );
-            for entry in entries {
-                if entry.is_separator {
-                    let sep = unsafe { msg_ptr(item_cls, sep_s) };
-                    if !sep.is_null() {
-                        unsafe { msg_void_ptr(self.menu, add_s, sep) };
-                    }
-                    continue;
-                }
-                let (Some(title), Some(key)) =
-                    (CfStr::new(&entry.label), CfStr::new(entry.key_equivalent))
-                else {
-                    continue;
-                };
-                let alloc = unsafe { msg_ptr(item_cls, alloc_s) };
-                if alloc.is_null() {
-                    continue;
-                }
-                let mi = unsafe { msg_ptr_3(alloc, init_s, title.as_ptr(), act, key.as_ptr()) };
-                if !mi.is_null() {
-                    unsafe {
-                        msg_void_ptr(mi, tgt_s, self.target);
-                        msg_void_isize(mi, tag_s, entry.tag as isize);
-                        msg_void_bool(mi, en_s, entry.enabled);
-                        msg_void_ptr(self.menu, add_s, mi);
-                        objc_release(mi);
-                    }
-                }
-            }
-            self.menu_populated = true;
-        }
-
         unsafe fn apply_state(&mut self, state: &TrayMenuState) {
             if self.last_state.as_ref() == Some(state) {
                 return;
             }
-            let entries = build_native_tray_menu(state, true);
-            let sel_enabled = sel(c"setEnabled:");
-            let mut updated_in_place = self.menu_populated
-                && self.last_state.as_ref().is_some_and(|old| {
-                    build_native_tray_menu(old, true)
-                        .iter()
-                        .map(|e| e.tag)
-                        .eq(entries.iter().map(|e| e.tag))
-                });
-            if updated_in_place {
-                let sel_by_tag = sel(c"itemWithTag:");
-                for entry in entries.iter().filter(|e| !e.is_separator) {
-                    let mi = unsafe { msg_ptr_isize(self.menu, sel_by_tag, entry.tag as isize) };
-                    if mi.is_null() {
-                        updated_in_place = false;
-                        break;
-                    }
-                    unsafe {
-                        set_cf_str(mi, c"setTitle:", &entry.label);
-                        msg_void_bool(mi, sel_enabled, entry.enabled);
-                    }
-                }
-            }
-            if !updated_in_place {
-                unsafe { self.populate_menu(entries) };
-            }
+            unsafe { menu::refresh(self.menu, self.target, state) };
             let button = unsafe { send_ptr(self.status_item, c"button") };
             if button.is_null() {
                 return;
@@ -1985,7 +1911,6 @@ mod macos_native_shell {
                 display_name: config.display_name,
                 dev_badge,
                 is_dev: config.is_dev || config.dev_letter.is_some(),
-                menu_populated: false,
                 last_state: None,
             };
             unsafe {

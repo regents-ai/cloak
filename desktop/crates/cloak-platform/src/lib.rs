@@ -461,6 +461,16 @@ pub struct TrayMenuEntry {
     pub key_equivalent: &'static str,
 }
 
+impl TrayMenuEntry {
+    const SEPARATOR: Self = Self {
+        tag: 0,
+        label: String::new(),
+        enabled: false,
+        is_separator: true,
+        key_equivalent: "",
+    };
+}
+
 /// Live state snapshot reflected in the native OS menu bar / system tray.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -549,19 +559,47 @@ pub enum TrayStatus {
 /// Thread-safe callback invoked when the user clicks a native tray menu item.
 pub type TrayEventCallback = Arc<dyn Fn(TrayAction) + Send + Sync>;
 
+impl TrayMenuState {
+    fn door_status(&self) -> (&'static str, bool) {
+        if self.offline_session {
+            ("Offline", false)
+        } else if self.door_suspended || self.locked {
+            ("Locked", false)
+        } else if self.door_running {
+            ("Running", true)
+        } else if self.door_paused {
+            ("Paused", true)
+        } else {
+            ("Stopped", true)
+        }
+    }
+
+    fn route_names(&self) -> (&str, &str) {
+        let current = if self.cloud_route_label.is_empty() {
+            "Boundless · Tempo"
+        } else {
+            &self.cloud_route_label
+        };
+        let next = if self.cloud_next_route_label.is_empty() {
+            "NEAR AI"
+        } else {
+            &self.cloud_next_route_label
+        };
+        (current, next)
+    }
+
+    fn transport_label(&self) -> &'static str {
+        match (self.cloud_tor_enabled, self.cloud_tor_available) {
+            (true, false) => "Tor unavailable",
+            (true, true) => "Tor",
+            (false, _) => "Direct HTTPS",
+        }
+    }
+}
+
 /// Formats the single concise CloakDoor status line used in the native tray menu.
 pub fn format_tray_door_status(state: &TrayMenuState) -> (String, bool) {
-    let (status, enabled) = if state.offline_session {
-        ("Offline", false)
-    } else if state.door_suspended || state.locked {
-        ("Locked", false)
-    } else if state.door_running {
-        ("Running", true)
-    } else if state.door_paused {
-        ("Paused", true)
-    } else {
-        ("Stopped", true)
-    };
+    let (status, enabled) = state.door_status();
     (
         format!("CloakDoor: localhost:{} ({status})", state.door_port),
         enabled,
@@ -578,13 +616,6 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
         is_separator: false,
         key_equivalent: if is_macos { key } else { "" },
     };
-    let sep = TrayMenuEntry {
-        tag: 0,
-        label: String::new(),
-        enabled: false,
-        is_separator: true,
-        key_equivalent: "",
-    };
     let (door_label, door_ok) = format_tray_door_status(state);
     let upd_label = state
         .available_version
@@ -600,21 +631,8 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
         ("Quick Bar (Alt+Space)", "Command Wheel (Alt+Shift+Space)")
     };
     let unlk = !state.locked;
-    let route_name = if state.cloud_route_label.is_empty() {
-        "Boundless · Tempo"
-    } else {
-        state.cloud_route_label.as_str()
-    };
-    let next_name = if state.cloud_next_route_label.is_empty() {
-        "NEAR AI"
-    } else {
-        state.cloud_next_route_label.as_str()
-    };
-    let transport_tag = match (state.cloud_tor_enabled, state.cloud_tor_available) {
-        (true, false) => "Tor unavailable",
-        (true, true) => "Tor",
-        (false, _) => "Direct HTTPS",
-    };
+    let (route_name, next_name) = state.route_names();
+    let transport_tag = state.transport_label();
     let cloud_toggle_label = if !unlk {
         "Cloud Routing".into()
     } else if state.offline_session {
@@ -636,7 +654,7 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
         item(OpenCloak, "Open Cloak".into(), true, ""),
         item(OpenChat, "Open Chat".into(), true, ""),
         item(ToggleDoor, door_label, door_ok, ""),
-        sep.clone(),
+        TrayMenuEntry::SEPARATOR,
         item(ToggleCloudRouting, cloud_toggle_label, cloud_ok, ""),
     ];
     if unlk && !state.offline_session {
@@ -679,18 +697,18 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
             unlk,
             "",
         ),
-        sep.clone(),
+        TrayMenuEntry::SEPARATOR,
         item(OpenQuickBar, quick.into(), unlk, ""),
         item(OpenCommandWheel, wheel.into(), unlk, ""),
-        sep.clone(),
+        TrayMenuEntry::SEPARATOR,
         item(ShowLocal, "Local".into(), true, ""),
         item(ShowWork, "Work".into(), true, ""),
         item(ShowCloud, "Cloud".into(), true, ""),
         item(ShowPrivateFunds, "Private Funds".into(), true, ""),
-        sep.clone(),
+        TrayMenuEntry::SEPARATOR,
         item(CheckUpdates, upd_label, unlk, ""),
         item(OpenSettings, "Settings…".into(), true, ","),
-        sep,
+        TrayMenuEntry::SEPARATOR,
         item(LockNow, "Lock Now".into(), unlk, ""),
         item(Quit, "Quit Cloak".into(), true, "q"),
     ]);
