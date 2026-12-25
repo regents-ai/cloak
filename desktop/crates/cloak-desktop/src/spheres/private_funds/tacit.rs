@@ -35,6 +35,8 @@ pub(super) struct TacitUiState {
     prover_binary_verified: bool,
     pq_report: Option<PqCoverageReport>,
     live_req: Request,
+    history_req: Request,
+    history_digest: Option<String>,
     pq_req: Request,
     vault_req: Request,
     journal_requested: bool,
@@ -48,6 +50,7 @@ pub(super) struct TacitUiState {
 #[derive(Clone)]
 enum Job {
     Live,
+    History,
     Pq,
     Load,
     Reconcile,
@@ -58,9 +61,13 @@ enum Job {
 
 impl TacitUiState {
     pub(super) fn cancel_network_only(&mut self) {
-        for (_, id) in [self.live_req.take(), self.pq_req.take()]
-            .into_iter()
-            .flatten()
+        for (_, id) in [
+            self.live_req.take(),
+            self.pq_req.take(),
+            self.history_req.take(),
+        ]
+        .into_iter()
+        .flatten()
         {
             cancel_live_request(&id);
         }
@@ -110,6 +117,7 @@ fn mine(s: &mut PrivateFundsUiState) {
 }
 
 enum Reply {
+    History(String),
     Wallet(Arc<cloak_core::starfish_view::WalletView>),
     Coverage(PqCoverageReport),
     Journal(Arc<StarfishJournalView>, Option<usize>),
@@ -136,6 +144,7 @@ impl WorkspaceWindow {
     fn run_tacit(&self, job: Job, cx: &mut Context<Self>) {
         let (net, slot): (bool, fn(&mut TacitUiState) -> &mut Request) = match job {
             Job::Live => (true, |t| &mut t.live_req),
+            Job::History => (true, |t| &mut t.history_req),
             Job::Pq => (true, |t| &mut t.pq_req),
             _ => (false, |t| &mut t.vault_req),
         };
@@ -146,6 +155,9 @@ impl WorkspaceWindow {
             .entry_mut(&self.window_id);
         if net && let Some((_, old)) = slot(&mut s.tacit).take() {
             return cancel_live_request(&old);
+        }
+        if matches!(job, Job::History) {
+            s.tacit.history_digest = None;
         }
         if matches!(job, Job::Load) {
             s.tacit.journal_requested = true;
@@ -191,10 +203,33 @@ impl WorkspaceWindow {
                 prompt: Some("Open Starfish JSON".into()),
             })
         });
+        let save = matches!(job, Job::History)
+            .then(|| cx.prompt_for_new_path(&svc.data_dir(), Some("starfish-history.json")));
         let work = async move {
             let valid = || current(&svc).filter(|_| active.strong_count() > 0);
             let live = valid().ok_or("Session changed.")?;
             let reply = match job {
+                Job::History => {
+                    let Ok(Ok(Some(path))) = save.ok_or("Cannot open file picker.")?.await else {
+                        return Ok(None);
+                    };
+                    valid().ok_or("Session changed.")?;
+                    let endpoint = svc.probe_private_funds_tor_readiness().0;
+                    let tor = endpoint.as_deref().map(normalize_tor_proxy);
+                    let (bytes, digest) = svc
+                        .runtime_bridge()
+                        .block_on(history::fetch(
+                            live.security_profile,
+                            live.offline_session_enforced,
+                            tor,
+                            &id,
+                        ))
+                        .map_err(|e| e.message)?;
+                    valid().ok_or("Session changed.")?;
+                    wallet::save_history(&path, &bytes, || valid().is_some())
+                        .map_err(|_| "History not saved. Check the session and choose a new file.")?;
+                    Reply::History(digest)
+                }
                 Job::Import | Job::Wallet => {
                     let picked = picker.ok_or("Cannot open file picker.")?.await;
                     let Some(paths) = picked.unwrap_or(Ok(None)).map_err(|e| e.to_string())? else {
@@ -264,6 +299,7 @@ impl WorkspaceWindow {
                         return;
                     }
                     match result {
+                        Ok(Some(Reply::History(digest))) => t.history_digest = Some(digest),
                         Ok(Some(Reply::Wallet(view))) => {
                             if !s.privacy_shield_hidden {
                                 t.wallet = wallet::WalletPanel::default();
@@ -374,6 +410,26 @@ impl WorkspaceWindow {
                 Btn::active_kind(!blocked && t.live_req.is_none()),
                 t.live_req.is_none() && (blocked || busy),
                 Job::Live,
+                cx,
+            ),
+            cx,
+        ));
+        let exporting = t.history_req.is_some();
+        let history = t.history_digest.as_ref().map_or_else(
+            || "Save public logs from two Ethereum providers via Tor for offline scanning.".into(),
+            |digest| format!("Saved · Compare this SHA-256 in the offline worker\n{digest}"),
+        );
+        rows.push(Row::selectable(
+            "starfish-history-digest",
+            "Starfish history",
+            history,
+            true,
+            tacit_btn(
+                "starfish-history",
+                Format::pick(exporting, "Cancel", "Save history…"),
+                Btn::Ghost,
+                !exporting && (blocked || busy),
+                Job::History,
                 cx,
             ),
             cx,

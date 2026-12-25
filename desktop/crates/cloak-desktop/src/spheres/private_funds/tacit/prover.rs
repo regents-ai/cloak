@@ -230,3 +230,22 @@ impl WorkspaceWindow {
         Row::selectable("starfish-prover-detail", title, text, false, bar, cx)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn teardown_stops_the_worker_even_when_a_render_snapshot_survives() {
+        let run = Arc::new(Run {
+            started: Instant::now(),
+            phase: Mutex::new(Some("Starting…")),
+        });
+        let mut ui = TacitUiState::default();
+        ui.prover.run = Some(run.clone());
+        assert!(run.update("Running"));
+        ui.teardown(false);
+        assert!(ui.prover.run.is_none());
+        assert!(!run.update("Stale update"));
+    }
+}

@@ -198,3 +198,22 @@ impl WorkspaceWindow {
         rows
     }
 }
+
+pub(super) fn save_history(
+    path: &Path,
+    bytes: &[u8],
+    current: impl FnOnce() -> bool,
+) -> std::io::Result<()> {
+    use cloak_core::storage::{reject_symlink_path, set_owner_only_file_permissions};
+    use std::io::Write;
+    reject_symlink_path(path)?;
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    set_owner_only_file_permissions(file.path())?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    if !current() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    file.persist_noclobber(path)?;
+    Ok(())
+}

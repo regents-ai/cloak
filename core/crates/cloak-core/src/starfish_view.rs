@@ -73,3 +73,34 @@ pub fn read_view(input: &str) -> Result<WalletView, &'static str> {
     };
     Ok(WalletView { address: report.address, fingerprint: report.fingerprint, summary })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn card_requires_the_upstream_fingerprint_and_complete_balances() {
+        let mut card = json!({
+            "address": include_str!("../tests/fixtures/starfish-beta-address.txt").trim(),
+            "fingerprint": "tacit2:4041e71f6d3fbd2aa604e02d5dce882b3f094b5d7767fd5828f82282ab8006e9",
+            "schema":"cloak.starfish.view.v1", "chainId":1, "lander":STARFISH_MAINNET_LANDER
+        });
+        assert!(read_view(&card.to_string()).unwrap().summary.contains("No balance"));
+        card["height"] = json!(1);
+        assert!(read_view(&card.to_string()).is_err());
+        card["state"] = json!(format!("0x{:064x}",1));
+        card["frozen"] = json!(false);
+        card["balances"] = json!(ASSETS.map(|asset|
+            json!({"asset":asset,"shares":"1","exitUnits":"0","unspent":1})));
+        assert!(read_view(&card.to_string()).unwrap().summary.contains("0.00000001"));
+        card["balances"][1]["asset"] = json!("ETH");
+        assert!(read_view(&card.to_string()).is_err());
+        card["balances"][1]["asset"] = json!("TAC");
+        card["chainId"] = json!(31337);
+        assert!(read_view(&card.to_string()).is_err());
+        card["chainId"] = json!(1);
+        card["fingerprint"] = json!("wrong");
+        assert!(read_view(&card.to_string()).is_err());
+    }
+}

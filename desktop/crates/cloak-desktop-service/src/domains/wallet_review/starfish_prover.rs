@@ -437,3 +437,107 @@ impl DesktopService {
         )))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloak_core::trust_bundle::sha256_hex;
+
+    // Header only. No fixture is ever handed to a prover.
+    fn build(binding: &str) -> Vec<u8> {
+        let mut input = vec![0; 2344];
+        let mut public = vec![0; PUBLIC_BYTES];
+        input[2128..2160].copy_from_slice(&hex::decode(binding).unwrap());
+        let prev = Sha256::new()
+            .chain_update(b"tacit-v2-state")
+            .chain_update(&input[..2264])
+            .finalize();
+        public[..32].copy_from_slice(&prev);
+        public[288..320].copy_from_slice(&hex::decode(&STARFISH_MAINNET_RELATION[2..]).unwrap());
+        serde_json::to_vec(&serde_json::json!({
+            "input": format!("0x{}", hex::encode(input)),
+            "publicValues": format!("0x{}", hex::encode(public)),
+            "height": 1
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_bound_v2_blocks_reach_the_pinned_ziren_command() {
+        let beta = "ec72c2f36c934dda3f8600e00396b8e1c1f7a9f26bbc495a509c739d27b9d261";
+        let example = "4fd1c845a267581e491c25976f6652cb1eb51e8a16e5c9aff56f3c70523e3c8d";
+        let block = Block::parse(&build(beta)).unwrap();
+        let other = Block::parse(&build(example)).unwrap();
+        assert_ne!(block.intent(), other.intent());
+        let dir = tempfile::tempdir().unwrap();
+        let args = block.args(dir.path()).unwrap();
+        assert_eq!(args.len(), 7);
+        assert_eq!(args[0], "prove");
+        assert_eq!(args[3], "--expect");
+        assert_eq!(args[4], format!("0x{}", hex::encode(&block.public)));
+        assert_eq!(args[5], "--vkey");
+        assert_eq!(args[6], PROGRAM_KEY);
+        assert!(block.check_output(dir.path()).is_err());
+        assert!(Block::parse(&build(&"00".repeat(32))).is_err());
+        assert!(Block::parse(br#"{"input":"0x01","publicValues":"0x"}"#).is_err());
+        let mut bad: serde_json::Value = serde_json::from_slice(&build(beta)).unwrap();
+        bad["publicValues"] = format!("0x{}", "00".repeat(PUBLIC_BYTES)).into();
+        assert!(Block::parse(&serde_json::to_vec(&bad).unwrap()).is_err());
+    }
+
+    #[test]
+    fn install_requires_its_own_pin_and_preserves_the_previous_file_on_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let manifest = dir.join("manifest.json");
+        let source = dir.join("prove_input");
+        let expected = b"non-executable host fixture";
+        let digest = sha256_hex(expected);
+        let pin = |name: &str| {
+            let doc = serde_json::json!({"pins": [{"path": name, "sha256": digest}]});
+            fs::write(&manifest, doc.to_string()).unwrap();
+            Host::pinned(&dir.join("bin"), manifest.clone())
+        };
+        assert!(pin("tacit-prover").is_none());
+        let host = pin("starfish-ziren-prover").unwrap();
+        fs::write(&source, expected).unwrap();
+        assert!(host.install(&source, || Err("cancel".into())).is_err());
+        assert!(!host.path.exists());
+        host.install(&source, || Ok(())).unwrap();
+        fs::write(&source, b"incorrect").unwrap();
+        assert!(host.install(&source, || panic!("unexpected approval")).is_err());
+        assert_eq!(fs::read(&host.path).unwrap(), expected);
+        fs::write(&host.path, b"changed after install").unwrap();
+        assert!(host.verify(&host.path).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.join("symbolic");
+            std::os::unix::fs::symlink(&source, &link).unwrap();
+            assert!(checked_file(&link, MAX_BINARY).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn supervised_worker_reports_exit_and_reaps_on_cancel() {
+        use std::io::BufReader;
+        use std::process::{Command, Stdio};
+        let worker = |bin| {
+            let mut child = Command::new(bin)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            ConfinedStdioChild::Unix {
+                stdin: child.stdin.take().unwrap(),
+                stdout: BufReader::new(child.stdout.take().unwrap()),
+                child,
+                _job: None,
+            }
+        };
+        assert!(wait_for_proof(worker("/usr/bin/true"), || Ok(())).is_ok());
+        assert!(wait_for_proof(worker("/usr/bin/false"), || Ok(())).is_err());
+        let stopped = wait_for_proof(worker("/bin/cat"), || Err("cancelled".into()));
+        assert_eq!(stopped.unwrap_err(), "cancelled");
+    }
+}
