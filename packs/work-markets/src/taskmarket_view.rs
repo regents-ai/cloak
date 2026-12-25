@@ -959,7 +959,7 @@ fn push_operations_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>) {
     }
     for (ix, op) in ops.into_iter().enumerate() {
         let summary = if op.approval_summary.trim().is_empty() {
-            format!("{:?}", op.kind)
+            cloak_pack_sdk::path_safety::humanize_debug_enum(&format!("{:?}", op.kind))
         } else {
             op.approval_summary.clone()
         };

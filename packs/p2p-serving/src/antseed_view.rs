@@ -9,14 +9,17 @@ use crate::antseed::{
 use cloak_core::antseed_mcp::{
     ANTSEED_MCP_PROPOSE_TOOLS, ANTSEED_MCP_READ_TOOLS, AntseedColonyLedgerFile,
 };
-use cloak_core::antseed_x402::{AntseedGatewayProbe, AntseedPendingTopupSummary};
+use cloak_core::antseed_x402::{
+    AntseedDepositWatchSnapshot, AntseedGatewayProbe, AntseedPendingTopupSummary,
+};
 use cloak_core::colony_e2e::ColonyPlan;
 use cloak_core::colony_transport::AntseedTryAskOutcome;
+use cloak_core::x402_exact::{CloakEvmWalletOption, format_usdc_usd_display};
 use cloak_pack_sdk::path_safety::{
-    end_truncate, format_bytes, format_usd_micros, middle_truncate, plural,
+    end_truncate, format_bytes, format_thousands, format_usd_micros, middle_truncate, plural,
 };
 use cloak_pack_sdk::view_model::{
-    ViewAction, ViewBlock, ViewBtn, ViewControl, ViewPage, ViewRow, ViewRows, ViewTone,
+    ViewAction, ViewBlock, ViewBtn, ViewControl, ViewMetric, ViewPage, ViewRow, ViewRows, ViewTone,
 };
 
 pub const SLOT_HANDOFFS: u8 = 0;
@@ -25,7 +28,6 @@ pub const SLOT_COLONY_PAYOUT_INPUT: u8 = 2;
 pub const SLOT_TRY_ASK_INPUT: u8 = 3;
 pub const SLOT_ANTS_AMOUNT_BAR: u8 = 4;
 pub const SLOT_X402_TOPUP_BAR: u8 = 5;
-pub const SLOT_BASE_USDC_QR: u8 = 6;
 
 #[derive(Debug, Clone)]
 pub enum AntCmd {
@@ -55,7 +57,7 @@ pub enum AntCmd {
     CopyPayout(String),
     CopyCliInstall(String),
     CopyText(&'static str, String),
-    ToggleDepositQr,
+    SetFundingMethod(u8),
     SelectX402Wallet(String),
     OpenPrivateFunds,
     RefreshRuntime,
@@ -85,6 +87,7 @@ pub struct AntseedRuntimeView<'a> {
     pub gateway_key_configured: bool,
     pub gateway_key_hint: Option<&'a str>,
     pub pending_x402_topup: Option<&'a AntseedPendingTopupSummary>,
+    pub cloak_evm_wallets: &'a [CloakEvmWalletOption],
 }
 
 pub struct AntseedWalletView<'a> {
@@ -97,8 +100,9 @@ pub struct AntseedWalletView<'a> {
     pub deposit_summary: Option<&'a str>,
     pub deposit_qr_uri: Option<&'a str>,
     pub gateway: Option<&'a AntseedGatewayProbe>,
-    pub cloak_evm_wallets: &'a [(String, String)],
+    pub cloak_evm_wallets: &'a [CloakEvmWalletOption],
     pub pending_x402_topup: Option<&'a AntseedPendingTopupSummary>,
+    pub deposit_watch: Option<&'a AntseedDepositWatchSnapshot>,
     pub ants_summary: Option<&'a str>,
 }
 
@@ -108,7 +112,7 @@ pub struct AntseedViewInput<'a> {
     pub net_profile: bool,
     pub os_name: &'a str,
     pub show_diagnostics: bool,
-    pub show_deposit_qr: bool,
+    pub funding_method: u8,
     pub selected_x402_wallet: Option<&'a str>,
     pub via_tor: bool,
     pub tor_required: bool,
@@ -750,18 +754,70 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
     let disabled = dis || i.refresh_busy || busy;
     let ver = i.hro.verifier.as_ref();
     let req_v = i.require_verifier;
+    let w = i.wallet.as_ref();
+    let gw_probe = w.and_then(|x| x.gateway);
+    let gw_owned = rt.is_some_and(|x| x.gateway_owned);
+    let gw_live = gw_owned || gw_probe.is_some_and(|g| g.reachable);
+    let gw_key_ok = rt.is_some_and(|x| x.gateway_key_configured)
+        || gw_probe.is_some_and(|g| g.key_configured);
+    let gw_hint = rt.and_then(|x| x.gateway_key_hint);
+    let credits_val = w
+        .and_then(|x| x.deposits_available)
+        .map(format_usdc_usd_display)
+        .unwrap_or_else(|| "—".into());
+    let wallet_val = w
+        .and_then(|x| x.usdc_balance)
+        .map(format_usdc_usd_display)
+        .unwrap_or_else(|| "—".into());
+    let reserved_val = w
+        .and_then(|x| x.deposits_reserved)
+        .map(format_usdc_usd_display)
+        .unwrap_or_else(|| "—".into());
+    let addr_sub = w
+        .and_then(|x| x.wallet_address)
+        .map(|a| format!("Base {}", middle_truncate(a, 14)))
+        .unwrap_or_else(|| "Refresh to load Base address".into());
+    p.metrics(
+        Some("antseed-use-balance-hero"),
+        None,
+        None,
+        vec![
+            ViewMetric::new("Credits Available", credits_val, "Ready to spend across peers"),
+            ViewMetric::new("Buyer Base Wallet", wallet_val, addr_sub),
+            ViewMetric::new(
+                "Reserved in Channels",
+                reserved_val,
+                w.and_then(|x| x.deposit_summary)
+                    .map(|s| end_truncate(s, 42))
+                    .unwrap_or_else(|| "Base Mainnet USDC".into()),
+            ),
+        ],
+    );
+    p.slot(SLOT_X402_TOPUP_BAR);
     p.rows("antseed-use-group", |r| {
+        if let Some(err) = w.and_then(|x| x.error) {
+            r.banner(
+                None,
+                ViewTone::SecurityOrange,
+                "Wallet status unavailable",
+                Some(err.to_owned()),
+                vec![ViewAction::ghost(
+                    "antseed-wallet-retry",
+                    if i.wallet_busy { "Checking…" } else { "Check Wallet" },
+                    dis || i.wallet_busy,
+                    AntCmd::LoadWallet,
+                )],
+            );
+        }
         r.act(
             &i.hro.buyer_loopback_url,
             res,
             ViewAction::ghost("antseed-check-buyer", "Check Buyer", disabled, AntCmd::CheckBuyer),
         );
         if let Some(x) = rt && x.cli_ok {
-            r.kv(
-                "Antseed CLI",
-                format!("Node.js {} · @antseed/cli {}", x.cli_node_version.unwrap_or(""), x.cli_version.unwrap_or("")),
-                "Ready",
-            );
+            let nv = x.cli_node_version.map_or("20+", |v| non_empty(v, "20+"));
+            let cv = x.cli_version.map_or("0.1.289+", |v| non_empty(v, "0.1.289+"));
+            r.kv("Antseed CLI", format!("Node.js {nv} · @antseed/cli {cv}"), "Ready");
         } else if let Some(x) = rt {
             let install_cmd = if x.cli_version.is_some() {
                 "npm install -g @antseed/cli@latest"
@@ -771,11 +827,11 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
             r.banner(
                 None,
                 ViewTone::InfoBlue,
-                "Install @antseed/cli for P2P Buyer",
+                "Install @antseed/cli for P2P Buyer & x402 Gateway",
                 Some(format!(
                     "Node.js: {} (20+ required) · @antseed/cli: {} (0.1.289+ required for x402 top-ups). {}",
-                    x.cli_node_version.unwrap_or("missing"),
-                    x.cli_version.unwrap_or("missing"),
+                    x.cli_node_version.map_or("missing", |v| non_empty(v, "missing")),
+                    x.cli_version.map_or("missing", |v| non_empty(v, "missing")),
                     x.cli_install_hint
                 )),
                 vec![
@@ -787,11 +843,7 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
                     ),
                     ViewAction::primary(
                         "antseed-recheck-cli",
-                        if i.runtime_busy {
-                            "Checking…"
-                        } else {
-                            "Check Installation"
-                        },
+                        if i.runtime_busy { "Checking…" } else { "Check Installation" },
                         i.locked || i.runtime_busy || busy,
                         AntCmd::RefreshRuntime,
                     ),
@@ -807,6 +859,98 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
                 Vec::new(),
             );
         }
+        let owned = rt.is_some_and(|x| x.buyer_owned);
+        let v_launch = i.buyer_verified_launch();
+        let needs_v = req_v && !v_launch;
+        let mut rt_acts = vec![ViewAction::ghost(
+            "antseed-wallet-check",
+            if i.wallet_busy { "Checking…" } else { "Refresh Balances" },
+            dis || i.wallet_busy,
+            AntCmd::LoadWallet,
+        )];
+        let (rt_title, rt_desc) = if gw_live {
+            if gw_owned {
+                rt_acts.push(ViewAction::ghost(
+                    "antseed-gateway-stop-live",
+                    "Stop Gateway",
+                    busy,
+                    AntCmd::PlainAct("gateway_stop"),
+                ));
+            }
+            rt_acts.push(ViewAction::ghost(
+                "antseed-gateway-key-setup",
+                if gw_key_ok { "Rotate Top-Up Key" } else { "Create Top-Up Key" },
+                disabled,
+                AntCmd::PlainAct("gateway_key_setup"),
+            ));
+            let desc = if gw_key_ok && gw_probe.and_then(|g| g.topup_enabled) != Some(false) {
+                format!(
+                    "Gateway :8379 + Paired Buyer :8377 active · x402 ready · Key {}",
+                    gw_hint.unwrap_or("saved")
+                )
+            } else {
+                "Gateway :8379 + Paired Buyer :8377 active · Enable a Cloak --allow-topup key for x402.".into()
+            };
+            ("Gateway & Paired Buyer", desc)
+        } else {
+            rt_acts.push(ViewAction::primary(
+                "antseed-gateway-bootstrap-rt",
+                "Enable Gateway (x402)",
+                disabled || tbusy,
+                AntCmd::PlainAct("gateway_bootstrap"),
+            ));
+            if owned {
+                rt_acts.push(ViewAction::ghost(
+                    "antseed-buyer-stop-live",
+                    "Stop Buyer",
+                    busy,
+                    AntCmd::PlainAct("buyer_stop"),
+                ));
+            }
+            if !owned || needs_v {
+                let lbl = if owned {
+                    "Restart Buyer (Verified)"
+                } else if req_v {
+                    "Standalone Buyer (Verified)"
+                } else {
+                    "Standalone Buyer"
+                };
+                rt_acts.push(ViewAction::ghost(
+                    "antseed-buyer-start-live",
+                    lbl,
+                    disabled || tbusy,
+                    AntCmd::BuyerStart(req_v),
+                ));
+            }
+            let desc = if v_launch {
+                "Standalone managed buyer active on :8377 with verification required.".into()
+            } else if needs_v && owned {
+                "Restart standalone buyer with verification to send, or enable Gateway above.".into()
+            } else {
+                format!(
+                    "Gateway off · Buyer {} · Enable Gateway to supervise :8379 + :8377 with x402.",
+                    rt.map_or("off", |x| x.buyer_state)
+                )
+            };
+            ("Gateway & Local Buyer", desc)
+        };
+        rt_acts.push(ViewAction::ghost(
+            "antseed-copy-agent-skill",
+            "Copy Agent x402 Setup",
+            i.locked,
+            AntCmd::CopyText(
+                "Agent x402 setup",
+                concat!(
+                    "Antseed Local Gateway (x402 seller-relayed top-ups, no facilitator):\n",
+                    "Base URL: http://127.0.0.1:8379/v1 (Anthropic clients: http://127.0.0.1:8379)\n",
+                    "x402 Top-Up: POST http://127.0.0.1:8379/v1/key/topup {\"amount_usd\":\"5\"} with Bearer key (--allow-topup)\n",
+                    "Cloak Incognito Firewall: http://127.0.0.1:8742/v1 with header X-Cloak-Route: antseed\n",
+                    "Antseed Skill: https://antseed.com/skill.md"
+                )
+                .into(),
+            ),
+        ));
+        r.acts(rt_title, rt_desc, rt_acts);
         r.act(
             "Peer Verification",
             verifier_cockpit_summary(ver, req_v).1,
@@ -818,33 +962,6 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
                 AntCmd::ToggleRequireVerifier,
             ),
         );
-        let owned = rt.is_some_and(|x| x.buyer_owned);
-        let v_launch = i.buyer_verified_launch();
-        let needs_v = req_v && !v_launch;
-        let b_stat = if v_launch {
-            "Managed buyer started with verification required.".into()
-        } else if needs_v && owned {
-            "Restart with verification to send. Your draft stays here.".into()
-        } else if needs_v {
-            "Stop any external buyer, then start a managed buyer with verification. Your draft stays here.".into()
-        } else {
-            format!("State: {} · Requires OS owner approval to launch.", rt.map_or("unknown", |x| x.buyer_state))
-        };
-        let mut b_acts = Vec::new();
-        if owned {
-            b_acts.push(ViewAction::ghost("antseed-buyer-stop-live", "Stop Buyer", busy, AntCmd::PlainAct("buyer_stop")));
-        }
-        if !owned || needs_v {
-            let lbl = if owned {
-                "Restart with verification"
-            } else if req_v {
-                "Start with verification"
-            } else {
-                "Start Buyer"
-            };
-            b_acts.push(ViewAction::primary("antseed-buyer-start-live", lbl, disabled || tbusy, AntCmd::BuyerStart(req_v)));
-        }
-        r.acts("Local Buyer Process", b_stat, b_acts);
         let pm = match i.buyer_probe {
             Some(AntseedBuyerProbeOutcome::VerifierMismatch { pinned, detail, .. }) => Some((pinned.clone(), detail.clone())),
             _ => None,
@@ -904,168 +1021,34 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
                     r.kv(
                         format!("Buyer Answer · {model}"),
                         end_truncate(content, 260),
-                        format!("{prompt_tokens} in · {completion_tokens} out"),
+                        format!(
+                            "{} in · {} out",
+                            format_thousands(*prompt_tokens),
+                            format_thousands(*completion_tokens)
+                        ),
                     );
                 }
                 AntseedTryAskOutcome::VerifierMismatch { detail, .. } => {
                     r.banner(None, ViewTone::SecurityOrange, "Verifier conflict (draft preserved)", Some(detail.clone()), Vec::new());
                 }
+                AntseedTryAskOutcome::DepositRequired { detail } => {
+                    r.banner(
+                        None,
+                        ViewTone::SecurityOrange,
+                        "More Antseed credits needed (draft preserved)",
+                        Some(detail.clone()),
+                        vec![
+                            ViewAction::primary("antseed-dep-topup-x402", "Top Up via x402", false, AntCmd::SetFundingMethod(0)),
+                            ViewAction::ghost("antseed-dep-topup-qr", "Base USDC QR", false, AntCmd::SetFundingMethod(1)),
+                            ViewAction::ghost("antseed-dep-browse-free", "Try Free Model ($0.00)", false, AntCmd::BrowseFree),
+                        ],
+                    );
+                }
                 AntseedTryAskOutcome::VerificationFailed { detail }
-                | AntseedTryAskOutcome::DepositRequired { detail }
                 | AntseedTryAskOutcome::Failed { detail } => {
                     r.banner(None, ViewTone::ErrorRed, "Try / Ask failed (draft preserved)", Some(detail.clone()), Vec::new());
                 }
             }
-        }
-        let wsub = match i.wallet.as_ref() {
-            Some(w) if w.error.is_none() => format!(
-                "Credits: {} USDC · Wallet: {} USDC · Reserved: {} · Address: {} · {}",
-                end_truncate(w.deposits_available.unwrap_or("—"), 14),
-                end_truncate(w.usdc_balance.unwrap_or("—"), 14),
-                end_truncate(w.deposits_reserved.unwrap_or("0"), 12),
-                middle_truncate(w.wallet_address.unwrap_or("none"), 18),
-                end_truncate(w.deposit_summary.unwrap_or("no deposit status"), 42)
-            ),
-            Some(w) => w.error.unwrap_or("Wallet check failed").into(),
-            None => "Inspect Base buyer credits, USDC wallet, x402 Gateway, and deposit QR.".into(),
-        };
-        r.act(
-            "Base Buyer Wallet & Deposits",
-            wsub,
-            ViewAction::ghost(
-                "antseed-wallet-check",
-                if i.wallet_busy { "Checking…" } else { "Check Wallet" },
-                dis || i.wallet_busy,
-                AntCmd::LoadWallet,
-            ),
-        );
-        let gw_probe = i.wallet.as_ref().and_then(|w| w.gateway);
-        let gw_owned = rt.is_some_and(|x| x.gateway_owned);
-        let gw_live = gw_owned || gw_probe.is_some_and(|g| g.reachable);
-        let gw_key_ok = rt.is_some_and(|x| x.gateway_key_configured)
-            || gw_probe.is_some_and(|g| g.key_configured);
-        let gw_hint = rt.and_then(|x| x.gateway_key_hint);
-        let gw_desc = match (gw_live, gw_key_ok, gw_probe.and_then(|g| g.topup_enabled)) {
-            (true, true, Some(false)) => concat!(
-                "Running on 127.0.0.1:8379 · Saved key has top-ups disabled — ",
-                "create a new --allow-topup key."
-            )
-            .into(),
-            (true, true, _) => format!(
-                "Running on 127.0.0.1:8379 · Seller-relayed x402 ready · Key {}",
-                gw_hint.unwrap_or("saved")
-            ),
-            (true, false, _) => concat!(
-                "Running on 127.0.0.1:8379 · Create an encrypted Cloak --allow-topup ",
-                "key for instant x402 top-ups."
-            )
-            .into(),
-            (false, _, _) => concat!(
-                "Stopped · Start Gateway on 127.0.0.1:8379 for seller-relayed x402 ",
-                "top-ups, API keys, and card checkout."
-            )
-            .into(),
-        };
-        let mut gw_acts = Vec::new();
-        if gw_owned {
-            gw_acts.push(ViewAction::ghost(
-                "antseed-gateway-stop-live",
-                "Stop Gateway",
-                busy,
-                AntCmd::PlainAct("gateway_stop"),
-            ));
-        } else {
-            gw_acts.push(ViewAction::primary(
-                "antseed-gateway-start-live",
-                "Start Gateway (x402)",
-                disabled || tbusy,
-                AntCmd::PlainAct("gateway_start"),
-            ));
-        }
-        gw_acts.push(ViewAction::ghost(
-            "antseed-gateway-key-setup",
-            if gw_key_ok { "Rotate Top-Up Key" } else { "Create Top-Up Key" },
-            disabled,
-            AntCmd::PlainAct("gateway_key_setup"),
-        ));
-        gw_acts.push(ViewAction::ghost(
-            "antseed-copy-agent-skill",
-            "Copy Agent x402 Setup",
-            i.locked,
-            AntCmd::CopyText(
-                "Agent x402 setup",
-                concat!(
-                    "Antseed Local Gateway (x402 seller-relayed top-ups, no facilitator):\n",
-                    "Base URL: http://127.0.0.1:8379/v1 (Anthropic clients: http://127.0.0.1:8379)\n",
-                    "x402 Top-Up: POST http://127.0.0.1:8379/v1/key/topup {\"amount_usd\":\"5\"} with Bearer key (--allow-topup)\n",
-                    "Cloak Incognito Firewall: http://127.0.0.1:8742/v1 with header X-Cloak-Route: antseed\n",
-                    "Antseed Skill: https://antseed.com/skill.md"
-                )
-                .into(),
-            ),
-        ));
-        r.acts("Antseed Gateway · Decentralized x402", gw_desc, gw_acts);
-        let pending_topup = i
-            .wallet
-            .as_ref()
-            .and_then(|w| w.pending_x402_topup)
-            .or_else(|| rt.and_then(|x| x.pending_x402_topup));
-        if let Some(p) = pending_topup {
-            r.banner(
-                None,
-                ViewTone::SecurityOrange,
-                format!("Pending ${} USDC x402 top-up (idempotent)", p.amount_usd_display),
-                Some(format!(
-                    "{} Resending checks the same authorization on Base — charged at most once.",
-                    p.last_message
-                )),
-                vec![ViewAction::primary(
-                    "antseed-x402-resume-pending",
-                    "Check / Resume Pending Top-Up",
-                    disabled,
-                    AntCmd::PlainAct("x402_resume_pending"),
-                )],
-            );
-        }
-        r.slot(SLOT_X402_TOPUP_BAR);
-        let has_qr = i
-            .wallet
-            .as_ref()
-            .and_then(|w| w.deposit_qr_uri)
-            .is_some();
-        let mut alt_acts = vec![
-            ViewAction::active(
-                "antseed-toggle-deposit-qr",
-                if i.show_deposit_qr { "Hide Base USDC QR" } else { "Base USDC QR Code" },
-                i.show_deposit_qr,
-                i.locked || (!has_qr && i.wallet_busy),
-                AntCmd::ToggleDepositQr,
-            ),
-            ViewAction::ghost(
-                "antseed-card-console-link",
-                "Card Checkout (Console)…",
-                disabled,
-                AntCmd::PlainAct("gateway_console_link"),
-            ),
-        ];
-        if let Some(addr) = i.wallet.as_ref().and_then(|w| w.wallet_address) {
-            alt_acts.push(ViewAction::ghost(
-                "antseed-copy-buyer-address",
-                "Copy Base Address",
-                i.locked,
-                AntCmd::CopyText("Base buyer address", addr.to_owned()),
-            ));
-        }
-        r.acts(
-            "No x402 Wallet Yet? Fund via Base USDC QR or Card",
-            concat!(
-                "Scan a USDC-on-Base QR code (auto-sweeps via Antseed sellers, $0.05 fee, ",
-                "no ETH needed) or open the owner-only Console card checkout."
-            ),
-            alt_acts,
-        );
-        if i.show_deposit_qr {
-            r.slot(SLOT_BASE_USDC_QR);
         }
         r.acts(
             "Buyer Deposit Controls",

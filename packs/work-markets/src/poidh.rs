@@ -182,7 +182,8 @@ pub async fn execute_prepared_poidh_summary(
         .await
         .map_err(|e| e.to_string())?;
     let h = out.tx_hash.as_deref().unwrap_or("No transaction hash");
-    let msg = format!("{:?} · {h}", out.status);
+    let st = cloak_pack_sdk::path_safety::humanize_debug_enum(&format!("{:?}", out.status));
+    let msg = format!("{st} · {h}");
     match out.status {
         PoidhOpStatus::FailedPreSend | PoidhOpStatus::Reverted => Err(msg),
         _ => Ok(msg),

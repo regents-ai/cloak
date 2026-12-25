@@ -422,7 +422,7 @@ impl WorkWorkbenchView {
                             addr_inp,
                             dis,
                         ))
-                        .child(Input::new(usd_inp).id("tm-withdraw-usd").w(px(110.)))
+                        .child(UiSurface::flex_input("tm-withdraw-usd", 100., usd_inp, dis))
                         .child(Btn::view(
                             "tm-pin-withdrawal",
                             "Pin Address",
@@ -448,7 +448,7 @@ impl WorkWorkbenchView {
                         .px_3()
                         .py_1()
                         .when_some(bid_in.clone(), |el, inp| {
-                            el.child(Input::new(&inp).id("tm-bid-usd-input").w(px(120.)))
+                            el.child(UiSurface::flex_input("tm-bid-usd-input", 110., &inp, dis))
                         })
                         .when_some(pitch_in.clone(), |el, inp| {
                             el.child(UiSurface::flex_input(
@@ -582,7 +582,12 @@ impl WorkWorkbenchView {
                             .child(
                                 UiSurface::bar()
                                     .child(UiSurface::flex_input("tm-post-tags", 140., tgi, false))
-                                    .child(Input::new(ri).id("tm-post-reward").w(px(130.))),
+                                    .child(UiSurface::flex_input(
+                                        "tm-post-reward",
+                                        120.,
+                                        ri,
+                                        false,
+                                    )),
                             )
                             .child(Input::new(pi).id("tm-post-private-terms"))
                             .child(modes)

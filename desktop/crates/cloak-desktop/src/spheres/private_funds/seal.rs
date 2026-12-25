@@ -618,9 +618,9 @@ impl WorkspaceWindow {
                 rows.extend(pack_row);
                 let bin_sub = match &sl.resolved_binary {
                     Some((v, src)) => format!(
-                        "{} · sha256:{}… · {}",
+                        "{} · sha256:{} · {}",
                         src.label(),
-                        &v.sha256_hex[..12],
+                        cloak_ui_kit::Format::end_truncate(&v.sha256_hex, 13),
                         mid(&v.executable_path, 48)
                     ),
                     None => sl.binary_note.clone().unwrap_or_else(|| {
@@ -1081,9 +1081,9 @@ impl WorkspaceWindow {
                         mid(&b.path, 42)
                     ),
                     Some(b) => format!(
-                        "Verified 0600 archive {} · sha256:{}…",
+                        "Verified 0600 archive {} · sha256:{}",
                         mid(&b.path, 42),
-                        &b.sha256_hex[..12.min(b.sha256_hex.len())]
+                        cloak_ui_kit::Format::end_truncate(&b.sha256_hex, 13)
                     ),
                     None => BACKUP_WARNING.into(),
                 };

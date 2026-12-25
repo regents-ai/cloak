@@ -52,7 +52,7 @@ mod enabled {
     use gpui_kit::component::{
         Disableable as _,
         button::{Button, ButtonVariants as _},
-        input::{Input, InputEvent, InputState, TextareaState},
+        input::{InputEvent, InputState, TextareaState},
     };
     use gpui_kit::*;
     use std::path::{Path, PathBuf};
@@ -1241,9 +1241,7 @@ mod enabled {
                     cx,
                 )
                 .primary();
-            let inp_w = div()
-                .w(px(180.))
-                .child(Input::new(&i.fields[2]).disabled(busy));
+            let inp_w = Ui::flex_input("bio-new-lab-input", 140., &i.fields[2], busy);
             let lsub = "Select a room to review its members and files.";
             page = page
                 .section_sub("bio-labs", "Molecule Labs", lsub, cx)
@@ -1255,9 +1253,10 @@ mod enabled {
                     cx,
                 );
             let Some(lab) = sel else { return page };
+            let ev_lbl = cloak_ui_kit::Format::humanize_enum(&format!("{:?}", lab.evidence_state));
             let rsub = format!(
-                "{} — {:?} · Read-only contract. {}",
-                lab.summary, lab.evidence_state, lab.privacy_note
+                "{} — {ev_lbl} · Read-only contract. {}",
+                lab.summary, lab.privacy_note
             );
             page = page.section_sub("bio-room", lab.name.clone(), rsub, cx);
             for m in ro.lab_roles.get(&lab.lab_id).into_iter().flatten() {
@@ -1270,7 +1269,11 @@ mod enabled {
                 page = page.kv(m.member_id.clone(), m.assigned_by.clone(), role, cx);
             }
             for f in ro.lab_files.get(&lab.lab_id).into_iter().flatten() {
-                let v = format!("v{} · {} bytes", f.version, f.size_bytes);
+                let v = format!(
+                    "v{} · {}",
+                    f.version,
+                    cloak_ui_kit::Format::bytes(f.size_bytes)
+                );
                 page = page.kv(f.path.clone(), file_label(f), v, cx);
             }
             if lab.category != "localDraft" {
@@ -1436,7 +1439,7 @@ mod enabled {
                 page = page.kv(
                     it.title.clone(),
                     st.observed_summary.clone(),
-                    format!("{:?}", st.evidence_state),
+                    cloak_ui_kit::Format::humanize_enum(&format!("{:?}", st.evidence_state)),
                     cx,
                 );
             }
@@ -1583,7 +1586,8 @@ mod enabled {
                 .as_deref()
                 .unwrap_or_else(|| op.actor_identity.display_label());
             let sha16: String = op.payload_sha256.chars().take(16).collect();
-            let det = format!("{:?} · Proposed by {who} · SHA-256 {sha16}", op.phase);
+            let ph_lbl = cloak_ui_kit::Format::humanize_enum(&format!("{:?}", op.phase));
+            let det = format!("{ph_lbl} · Proposed by {who} · SHA-256 {sha16}");
             let mut bar = ActionBar::new(format!("bio-op-act-{id}"));
             let mut notes = Vec::new();
             if op.phase == Prepared {

@@ -789,7 +789,9 @@ impl WorkspaceWindow {
                         );
                         let id = format!("zama-rev-dec-{}", g.grant_id);
                         let b = act(&id, "Revoke Onchain", dis, cmd);
-                        let ttl = format!("1. Viewer · {} ({:?})", g.label, g.status);
+                        let st_lbl =
+                            cloak_ui_kit::Format::humanize_enum(&format!("{:?}", g.status));
+                        let ttl = format!("1. Viewer · {} ({st_lbl})", g.label);
                         let sub = format!("Delegate {}", mid(&g.delegate_address, 22));
                         r.push(Row::sub(ttl, sub, b, cx));
                     }
@@ -801,7 +803,9 @@ impl WorkspaceWindow {
                         );
                         let id = format!("zama-rev-op-{}", g.grant_id);
                         let b = act(&id, "Revoke Onchain", !can_sign, cmd);
-                        let ttl = format!("2. Spender · {} ({:?})", g.label, g.status);
+                        let st_lbl =
+                            cloak_ui_kit::Format::humanize_enum(&format!("{:?}", g.status));
+                        let ttl = format!("2. Spender · {} ({st_lbl})", g.label);
                         let sub = format!(
                             "Operator {} · {}",
                             mid(&g.operator_address, 20),
@@ -874,7 +878,9 @@ impl WorkspaceWindow {
                                 },
                             );
                             let ttl = format!("{} · {}", op.asset_symbol, mid(&op.op_id, 14));
-                            let sub = format!("{:?} · {note}{tx}", op.kind);
+                            let k_lbl =
+                                cloak_ui_kit::Format::humanize_enum(&format!("{:?}", op.kind));
+                            let sub = format!("{k_lbl} · {note}{tx}");
                             r.push(Row::sub(ttl, sub, right, cx));
                         }
                     }

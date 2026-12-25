@@ -2988,6 +2988,16 @@ impl WorkWorkbenchView {
                 inp.update(cx, |s, cx| s.set_value(q, w, cx));
             }
         }
+        if tab == AntseedSubTab::Use {
+            if self.local.antseed_cockpit.wallet.loaded().is_none()
+                && !self.local.antseed_cockpit.wallet_slot.is_active()
+            {
+                self.load_antseed_wallet_async(cx);
+            }
+        } else {
+            self.local.antseed_cockpit.last_console_url = None;
+            self.stop_antseed_deposit_watch(cx);
+        }
         cx.notify();
     }
     #[cfg(feature = "pack-p2p-serving")]
@@ -3004,6 +3014,11 @@ impl WorkWorkbenchView {
         let n = self.antseed_nav_mut();
         n.selected_offer = Some(offer);
         n.active_sub_tab = AntseedSubTab::Use;
+        if self.local.antseed_cockpit.wallet.loaded().is_none()
+            && !self.local.antseed_cockpit.wallet_slot.is_active()
+        {
+            self.load_antseed_wallet_async(cx);
+        }
         if let Some(prev) = prev {
             let next = self.current_nav_destination();
             self.record_work_nav(prev, next, cx);

@@ -1252,7 +1252,8 @@ impl WorkWorkbenchView {
     fn save_listing(&mut self, mut l: ScmSellerListingRecord, cx: &mut Cx) {
         l.updated_at_utc = Utc::now().to_rfc3339();
         if let Some(s) = self.edit_j(cx, |j| j.upsert_seller_listing(l)) {
-            self.succeed(format!("{} · {:?}", s.title, s.status), cx);
+            let st = cloak_ui_kit::Format::humanize_enum(&format!("{:?}", s.status));
+            self.succeed(format!("{} · {st}", s.title), cx);
         }
     }
 

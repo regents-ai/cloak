@@ -29,6 +29,7 @@ pub mod agent_task;
 pub mod agents;
 pub mod ai_profile;
 pub mod antseed_mcp;
+pub mod antseed_runtime;
 pub mod antseed_x402;
 pub mod x402_exact;
 pub mod app_platform;

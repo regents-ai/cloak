@@ -689,12 +689,8 @@ fn push_agreement_row(
     ag: &ScmAgreementRecord,
     i: &ArkhaiViewInput<'_>,
 ) {
-    let mut det = format!(
-        "{} · {:?} · {}",
-        ag.mechanism.label(),
-        ag.stage,
-        ag.storefront_url
-    );
+    let stage = cloak_pack_sdk::path_safety::humanize_debug_enum(&format!("{:?}", ag.stage));
+    let mut det = format!("{} · {stage} · {}", ag.mechanism.label(), ag.storefront_url);
     if ag.domain_kind == Dom::Compute {
         det.push_str(&format!(" · {} h", ag.duration_hours));
         for (v, u) in [
@@ -707,7 +703,9 @@ fn push_agreement_row(
             }
         }
         if ag.recurring_prepaid {
-            det.push_str(&format!(" · Prepaid · {:?}", ag.stop_rule));
+            let sr =
+                cloak_pack_sdk::path_safety::humanize_debug_enum(&format!("{:?}", ag.stop_rule));
+            det.push_str(&format!(" · Prepaid · {sr}"));
         }
     }
     for (k, id) in [
@@ -872,7 +870,8 @@ fn build_sell(r: &mut ViewRows<ArkhaiCmd>, i: &ArkhaiViewInput<'_>) {
         .collect();
     r.acts("Publish listing", hint, sell_acts);
     for (ix, l) in i.snap.seller_listings.iter().enumerate() {
-        let mut ctrls = vec![quiet(format!("{:?}", l.status))];
+        let st = cloak_pack_sdk::path_safety::humanize_debug_enum(&format!("{:?}", l.status));
+        let mut ctrls = vec![quiet(st)];
         if l.remote_listing_id.is_some() && matches!(l.status, LSt::Published | LSt::Paused) {
             let tgl = pick(
                 l.status == LSt::Paused,

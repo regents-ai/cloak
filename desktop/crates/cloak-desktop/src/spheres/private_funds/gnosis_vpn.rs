@@ -537,7 +537,7 @@ impl WorkspaceWindow {
             };
             if ctl_verified {
                 let active = val(&d.connection.destination_id);
-                let phase_lbl = format!("{:?}", d.connection.phase);
+                let phase_lbl = Format::humanize_enum(&format!("{:?}", d.connection.phase));
                 let target_lbl = if dest.is_empty() {
                     "Select an exit below".to_owned()
                 } else {
@@ -638,7 +638,8 @@ impl WorkspaceWindow {
                         Dismiss(id),
                         cx,
                     );
-                    let ttl = format!("Agent · {:?} {}", p.action, val(&p.destination_id));
+                    let act_lbl = Format::humanize_enum(&format!("{:?}", p.action));
+                    let ttl = format!("Agent · {act_lbl} {}", val(&p.destination_id));
                     tunnel_rows.push(Row::sub(ttl, clean(&p.rationale), Btn::pair(rev, dis), cx));
                 }
                 pg = pg

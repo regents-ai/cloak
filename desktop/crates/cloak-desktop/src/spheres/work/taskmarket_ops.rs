@@ -943,9 +943,13 @@ impl WorkWorkbenchView {
     }
 
     fn show_tm_outcome(&mut self, op: TaskmarketOperation, cx: &mut Cx) {
-        let msg = op
-            .user_message
-            .unwrap_or_else(|| format!("{:?} · {}", op.kind, op_phase_label(op.phase)));
+        let msg = op.user_message.unwrap_or_else(|| {
+            format!(
+                "{} · {}",
+                cloak_ui_kit::Format::humanize_enum(&format!("{:?}", op.kind)),
+                op_phase_label(op.phase)
+            )
+        });
         if op.phase == OpPhase::Failed {
             self.fail(op.last_error.unwrap_or(msg), cx);
         } else {
@@ -957,7 +961,10 @@ impl WorkWorkbenchView {
         self.spawn_tm_snap_op(
             false,
             move |svc, _| async move { svc.taskmarket_cancel_op(op_id).await },
-            |view, op, cx| view.succeed(format!("Cancelled {:?}.", op.kind), cx),
+            |view, op, cx| {
+                let kind = cloak_ui_kit::Format::humanize_enum(&format!("{:?}", op.kind));
+                view.succeed(format!("Cancelled {kind}."), cx)
+            },
             cx,
         );
     }
@@ -984,7 +991,7 @@ impl WorkWorkbenchView {
                     .iter()
                     .filter(|op| matches!(op.phase, OpPhase::Completed | OpPhase::Cancelled))
                     .count();
-                let pending = ops.len() - done - failed;
+                let pending = ops.len().saturating_sub(done).saturating_sub(failed);
                 let summary = format!(
                     "{} checked · {pending} pending · {failed} failed",
                     ops.len()

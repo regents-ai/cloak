@@ -413,6 +413,32 @@ impl Format {
             format!("{}h {:02}m", s / 3_600, (s % 3_600) / 60)
         }
     }
+
+    /// Converts a Rust enum/identifier name (PascalCase or snake_case) into clean human text
+    /// so UI never prints raw `{:?}` Debug identifiers.
+    pub fn humanize_enum(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len() + 4);
+        let mut prev_ld = false;
+        for ch in raw.trim().chars() {
+            if ch == '_' || ch == '-' {
+                if !out.ends_with(' ') && !out.is_empty() {
+                    out.push(' ');
+                }
+                prev_ld = false;
+                continue;
+            }
+            if ch.is_ascii_uppercase() && prev_ld && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            if out.is_empty() {
+                out.extend(ch.to_uppercase());
+            } else {
+                out.extend(ch.to_lowercase());
+            }
+            prev_ld = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        }
+        out
+    }
 }
 
 /// Dev-only `/break-ui` data-boundary stress mode.

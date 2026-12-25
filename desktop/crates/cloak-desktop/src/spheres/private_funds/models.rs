@@ -95,7 +95,10 @@ pub fn sanitize_untrusted(raw: &str) -> String {
 }
 
 pub fn pool_summary(stats: &PoolStatsSnapshot, asset: &str) -> String {
-    let mut parts = vec![format!("Block {}", stats.as_of_block)];
+    let mut parts = vec![format!(
+        "Block {}",
+        cloak_ui_kit::Format::thousands(stats.as_of_block)
+    )];
     if stats.is_stale() {
         parts.push("Sync for recent activity".into());
     }
@@ -106,8 +109,11 @@ pub fn pool_summary(stats: &PoolStatsSnapshot, asset: &str) -> String {
         .or_else(|| stats.tokens.first())
     {
         parts.push(format!(
-            "{} {} · Reported in 24h · {} deposits, {} exits",
-            tok.pool_balance_decimal, tok.token_symbol, tok.deposits_24h, tok.exits_24h
+            "{} {} · Reported in 24h · {}, {}",
+            tok.pool_balance_decimal,
+            tok.token_symbol,
+            cloak_ui_kit::Format::plural(tok.deposits_24h as usize, "deposit", "deposits"),
+            cloak_ui_kit::Format::plural(tok.exits_24h as usize, "exit", "exits")
         ));
     }
     parts.join(" · ")

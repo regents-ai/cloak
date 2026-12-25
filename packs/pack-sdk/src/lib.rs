@@ -430,6 +430,32 @@ pub mod path_safety {
             format!("{val:.1} {}", UNITS[idx])
         }
     }
+
+    /// Converts a Rust enum/identifier name (PascalCase or snake_case) into clean title-case prose
+    /// so public UI never displays raw `{:?}` debug strings.
+    pub fn humanize_debug_enum(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len() + 4);
+        let mut prev_lower_or_digit = false;
+        for ch in raw.trim().chars() {
+            if ch == '_' || ch == '-' {
+                if !out.ends_with(' ') && !out.is_empty() {
+                    out.push(' ');
+                }
+                prev_lower_or_digit = false;
+                continue;
+            }
+            if ch.is_ascii_uppercase() && prev_lower_or_digit && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            if out.is_empty() {
+                out.extend(ch.to_uppercase());
+            } else {
+                out.extend(ch.to_lowercase());
+            }
+            prev_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        }
+        out
+    }
 }
 
 /// Compact read-only JSON field accessors shared across optional Cloak packs and shells.

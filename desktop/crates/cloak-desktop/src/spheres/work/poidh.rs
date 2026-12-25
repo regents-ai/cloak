@@ -456,7 +456,8 @@ impl WorkWorkbenchView {
                         && let Some(op) = l.ops.iter().find(|o| &o.op_id == id)
                         && let Some(h) = &op.tx_hash
                     {
-                        *e = format!("{:?} · {h} · {e}", op.status);
+                        let st = cloak_ui_kit::Format::humanize_enum(&format!("{:?}", op.status));
+                        *e = format!("{st} · {h} · {e}");
                     }
                     if let Some(d) = &mut v.proposal_drawer
                         && id.as_ref() == Some(&d.row_id)

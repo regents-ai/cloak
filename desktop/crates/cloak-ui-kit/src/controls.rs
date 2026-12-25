@@ -454,13 +454,14 @@ impl UiSurface {
 
     pub fn quiet(text: impl Into<SharedString>, cx: &App) -> Div {
         div()
+            .wrap_safe()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(text.into())
     }
 
-    pub(crate) fn quiet_wrap(text: impl Into<SharedString>, cx: &App) -> Div {
-        Self::quiet(text, cx).wrap_safe()
+    pub fn quiet_wrap(text: impl Into<SharedString>, cx: &App) -> Div {
+        Self::quiet(text, cx)
     }
 
     pub fn quiet_trunc(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -627,6 +628,42 @@ impl UiSurface {
                             .font_medium()
                             .font_features(ThemeTokens::tabular_nums())
                             .text_color(t.fg),
+                    )
+            }))
+    }
+
+    /// Reusable multi-stage progress strip (`0=pending`, `1=active`, `2=done`, `3=error`).
+    pub fn step_progress(
+        id: impl Into<ElementId>,
+        steps: &[(&str, u8)],
+        cx: &App,
+    ) -> Stateful<Div> {
+        let t = ThemeTokens::of(cx);
+        Self::row_wrap()
+            .id(id)
+            .w_full()
+            .gap_1p5()
+            .children(steps.iter().map(|&(label, st)| {
+                let tone = match st {
+                    2 => NoticeTone::LiveGreen,
+                    1 => NoticeTone::InfoBlue,
+                    3 => NoticeTone::ErrorRed,
+                    _ => NoticeTone::Neutral,
+                };
+                h_flex()
+                    .wrap_safe()
+                    .px_2()
+                    .py_0p5()
+                    .gap_1()
+                    .items_center()
+                    .toned_card(ThemeTokens::RADIUS_INPUT, tone, cx)
+                    .child(StatusPill::dot(tone, 6.0, cx))
+                    .child(
+                        div()
+                            .text_xs()
+                            .when(st == 1 || st == 2, |d| d.font_medium())
+                            .text_color(if st == 0 { t.muted_fg } else { t.fg })
+                            .child(label.to_owned()),
                     )
             }))
     }

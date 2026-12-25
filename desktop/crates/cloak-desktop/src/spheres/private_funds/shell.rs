@@ -784,7 +784,9 @@ impl WorkspaceWindow {
                     None,
                     cx,
                 )
-                .w(px(196.))
+                .flex_1()
+                .min_w(px(150.))
+                .max_w(px(260.))
                 .into_any_element(),
                 None => self.edit_inputs("pf-init-filter", "Filter…", cx),
             };
