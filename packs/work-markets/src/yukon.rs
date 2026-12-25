@@ -31,7 +31,7 @@ pub const YUKON_LENSES: &[(u8, &str)] = &[
 ];
 pub const YUKON_LENS_WIRE: [&str; 4] = ["profiler", "transfer", "systems", "contrarian"];
 pub const YUKON_DEF_POLICY: &str = "{\"traceCapture\": false, \"telemetry\": false}";
-pub const YUKON_INPUT_SPECS: [(&str, &str, usize); 12] = [
+pub const YUKON_INPUT_SPECS: [(&str, &str, usize); 13] = [
     ("Filter Yukon tracks by title, ID, or rule...", "", 256),
     ("Choose a local Yukon checkout directory…", "", 4_096),
     (
@@ -60,6 +60,7 @@ pub const YUKON_INPUT_SPECS: [(&str, &str, usize); 12] = [
     ),
     ("Yukon CLI version (e.g. yukon 0.4.2)", "yukon 0.4.2", 128),
     (YUKON_DEF_POLICY, YUKON_DEF_POLICY, 16_384),
+    ("Find an agent, experiment or result…", "", 256),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

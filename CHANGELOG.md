@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- In Work → Yukon → Runs, search local reports across challenges, follow several agents, and inspect results without leaving the list.
+
 - Choose Connect Agents during setup to add Cloak tools to one or more supported coding agents without switching models.
 - Antigravity, Grok Build and Cursor now use their own MCP settings. Factory Droid, Gemini CLI, VS Code and T3 also support setup.
 - Removing a tools-only connection revokes its key. Existing model connections keep their settings.
