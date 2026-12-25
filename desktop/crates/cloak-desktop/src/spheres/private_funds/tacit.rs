@@ -1,3 +1,6 @@
+mod prover;
+mod wallet;
+
 use super::rail_panels::RailPanel;
 use super::rail_panels::{funds_session_open, map_pack_tone};
 use super::*;
@@ -27,6 +30,8 @@ type Request = Option<(u64, Arc<str>)>;
 
 #[derive(Default, Clone)]
 pub(super) struct TacitUiState {
+    prover: prover::Prover,
+    wallet: wallet::WalletPanel,
     prover_binary_verified: bool,
     pq_report: Option<PqCoverageReport>,
     live_req: Request,
@@ -47,6 +52,7 @@ enum Job {
     Load,
     Reconcile,
     Import,
+    Wallet,
     Remove(String),
 }
 
@@ -61,6 +67,8 @@ impl TacitUiState {
     }
 
     pub(super) fn cancel_in_flight(&mut self) {
+        self.prover.cancel();
+        self.wallet = wallet::WalletPanel::default();
         self.cancel_network_only();
         self.vault_req = None;
         self.journal_requested = false;
@@ -102,6 +110,7 @@ fn mine(s: &mut PrivateFundsUiState) {
 }
 
 enum Reply {
+    Wallet(Arc<cloak_core::starfish_view::WalletView>),
     Coverage(PqCoverageReport),
     Journal(Arc<StarfishJournalView>, Option<usize>),
 }
@@ -174,19 +183,19 @@ impl WorkspaceWindow {
             })
         };
         let refresh_rails = matches!(job, Job::Import | Job::Reconcile | Job::Remove(_));
-        let picker = matches!(job, Job::Import).then(|| {
+        let picker = matches!(job, Job::Import | Job::Wallet).then(|| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Import Archive".into()),
+                prompt: Some("Open Starfish JSON".into()),
             })
         });
         let work = async move {
             let valid = || current(&svc).filter(|_| active.strong_count() > 0);
             let live = valid().ok_or("Session changed.")?;
             let reply = match job {
-                Job::Import => {
+                Job::Import | Job::Wallet => {
                     let picked = picker.ok_or("Cannot open file picker.")?.await;
                     let Some(paths) = picked.unwrap_or(Ok(None)).map_err(|e| e.to_string())? else {
                         return Ok(None);
@@ -194,13 +203,17 @@ impl WorkspaceWindow {
                     let path = paths.first().ok_or("Select an archive.")?;
                     valid().ok_or("Session changed.")?;
                     let raw = read_archive(path).map_err(|e| e.to_string())?;
-                    Reply::Journal(
-                        svc.tacit_ingest_archive(&raw)
-                            .map_err(|e| e.message)?
-                            .2
-                            .into(),
-                        None,
-                    )
+                    if matches!(job, Job::Wallet) {
+                        Reply::Wallet(cloak_core::starfish_view::read_view(&raw)?.into())
+                    } else {
+                        Reply::Journal(
+                            svc.tacit_ingest_archive(&raw)
+                                .map_err(|e| e.message)?
+                                .2
+                                .into(),
+                            None,
+                        )
+                    }
                 }
                 Job::Load => Reply::Journal(
                     svc.tacit_journal_view().map_err(|e| e.message)?.into(),
@@ -251,6 +264,12 @@ impl WorkspaceWindow {
                         return;
                     }
                     match result {
+                        Ok(Some(Reply::Wallet(view))) => {
+                            if !s.privacy_shield_hidden {
+                                t.wallet = wallet::WalletPanel::default();
+                                t.wallet.view = Some(view);
+                            }
+                        }
                         Ok(Some(Reply::Coverage(r))) => t.pq_report = Some(r),
                         Ok(Some(Reply::Journal(view, n))) => {
                             t.apply_journal_view(view, n);
@@ -359,6 +378,7 @@ impl WorkspaceWindow {
             ),
             cx,
         ));
+        rows.extend(self.starfish_rows(st, busy, cx));
         let count = if view.is_some() {
             t.archive_summary.as_str()
         } else if t.vault_req.is_some() {
@@ -504,6 +524,7 @@ impl WorkspaceWindow {
             mine_btn,
             cx,
         ));
+        rows.push(self.tacit_prover_row(st, busy, cx));
         const DIRS: &[&str] = &["tacit", "binaries", ""];
         let verify = self.verify_button(
             "tacit-verify-prover",
@@ -514,7 +535,7 @@ impl WorkspaceWindow {
             cx,
         );
         rows.push(Row::sub(
-            "Tacit Prover",
+            "Tacit V1 Prover",
             "Checks the local binary against Cloak’s manifest. The prover stays stopped.",
             verify,
             cx,

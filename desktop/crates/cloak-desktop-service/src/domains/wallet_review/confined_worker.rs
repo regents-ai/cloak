@@ -138,7 +138,29 @@ fn attach_unix_child(mut cmd: Command, label: &str) -> Result<ConfinedStdioChild
 pub(crate) fn spawn_confined_zero_net_worker(
     spec: &ConfinedWorkerSpec<'_>,
 ) -> Result<ConfinedStdioChild, String> {
+    spawn_worker(spec, &[])
+}
+
+/// Start a batch prover without inheriting credentials or SDK backend overrides.
+pub(super) fn spawn_confined_prover(
+    spec: &ConfinedWorkerSpec<'_>,
+) -> Result<ConfinedStdioChild, String> {
+    // Same settings as Tacit's docs/REPRODUCE-BETA.md, step 4.
+    spawn_worker(
+        spec,
+        &[
+            ("RUST_MIN_STACK", "67108864"),
+            ("RECURSION_SHARD_BATCH_SIZE", "6"),
+        ],
+    )
+}
+
+fn spawn_worker(
+    spec: &ConfinedWorkerSpec<'_>,
+    fixed_env: &[(&str, &str)],
+) -> Result<ConfinedStdioChild, String> {
     let _ = (
+        fixed_env,
         spec.pack_name,
         spec.allow_macos_fork,
         spec.linux_empty_scratch_name,
@@ -205,6 +227,9 @@ pub(crate) fn spawn_confined_zero_net_worker(
              (allow file-write* (literal \"/dev/null\"){rw_clause})\n"
         );
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        if !fixed_env.is_empty() {
+            cmd.env_clear().envs(fixed_env.iter().copied());
+        }
         cmd.arg("-p").arg(profile).arg(&canonical_exe);
         cmd.args(&spec.args).env_remove("NODE_OPTIONS");
         attach_unix_child(cmd, label)
@@ -234,6 +259,25 @@ pub(crate) fn spawn_confined_zero_net_worker(
         );
         let cmd = wrap_command_with_bwrap(&policy, &canonical_exe, &spec.args)
             .map_err(|e| format!("Linux bwrap confinement for {label} failed: {e}"))?;
+        if !fixed_env.is_empty() {
+            // bwrap clears the environment. Apply only the batch settings inside
+            // the sandbox and exclude library overrides inherited by the wrapper.
+            let mut batch = Command::new(cmd.get_program());
+            let mut args = cmd.get_args();
+            batch.env_clear();
+            while let Some(arg) = args.next() {
+                if arg == "--" {
+                    batch.args(["--unsetenv", "LD_LIBRARY_PATH"]);
+                    for &(key, value) in fixed_env {
+                        batch.args(["--setenv", key, value]);
+                    }
+                    batch.arg(arg).args(args);
+                    return attach_unix_child(batch, label);
+                }
+                batch.arg(arg);
+            }
+            return Err("Missing sandbox command separator.".into());
+        }
         attach_unix_child(cmd, label)
     }
 
@@ -253,7 +297,10 @@ pub(crate) fn spawn_confined_zero_net_worker(
             executable: canonical_exe.clone(),
             args: spec.args.iter().map(Into::into).collect(),
             working_dir: parent.to_path_buf(),
-            env: Vec::new(),
+            env: fixed_env
+                .iter()
+                .map(|&(k, v)| (k.into(), v.into()))
+                .collect(),
             readonly_dirs: vec![parent.to_path_buf()],
             readwrite_dirs: canonical_rw.into_iter().collect(),
             max_active_processes: Some(spec.win_max_processes),

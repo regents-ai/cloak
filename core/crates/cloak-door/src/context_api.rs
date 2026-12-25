@@ -1,5 +1,6 @@
 //! Host-side Local Context API (`/v1/context/*`) & Streamable HTTP MCP (`/v1/context/mcp`).
 pub mod discovery;
+mod starfish;
 
 use std::{path::PathBuf, sync::Arc};
 use axum::http::StatusCode;
@@ -276,6 +277,7 @@ fn local_only_mcp_tools() -> Vec<Value> {
         crate::delegate_mcp::tool_definition(),
         crate::delegate_mcp::assignment::tool_definition(),
         discovery::tool_definition(),
+        starfish::tool_definition(),
         mcp_tool_def("cloak_tacit_review",
             "Save an offline Tacit/STARFISH/Prove/PQ review checklist in Private Inbox with draft permission. No wallet access.",
             props_map(&[], &[("path", enum_prop(&["Pay", "STARFISH", "Prove", "PQ"]))]), &["path"], false),
@@ -409,6 +411,7 @@ pub(crate) fn domain_required_scopes(name: &str, args: &Value, is_remote: bool) 
         "cloak_delegate" | "cloak_assign" if args.get("target").and_then(Value::as_str)
             .is_some_and(|t| matches!(t, "cloud" | "waterfall")) => &[S::DelegateCloud],
         "cloak_delegate" | "cloak_assign" => &[S::DelegateLocal],
+        starfish::TOOL => &[S::DraftStarfishTx],
         "cloak_write_draft" | "cloak_wallet_propose_tx" | "cloak_tacit_review" | "cloak_seal_draft_review"
         | "cloak_imd_draft_request" | "cloak_imd_propose_request" | "cloak_swarm_propose_download"
         | "cloak_swarm_export_hf_cache" | "cloak_peer_send" | "cloak_peer_spawn" | "cloak_peer_stop"
@@ -483,6 +486,7 @@ pub(crate) async fn dispatch_mcp_tool_call(
             json_val(validate_and_write_draft(backend, app_id, app_name, &draft_req, grant.allowed_output_folder.as_deref())?)
         }
         "cloak_find_integrations" if !is_remote => discovery::dispatch(backend, app_id, args),
+        starfish::TOOL if !is_remote => starfish::dispatch(backend, app_id, app_name, args).await,
         "cloak_assign" if !is_remote => {
             crate::delegate_mcp::assignment::dispatch(backend, app_id, app_name, args).await
         }
@@ -763,6 +767,11 @@ pub async fn handle_mcp_jsonrpc_scoped(
             if let Some(allow) = allowed_tools && (!allow.iter().any(|a| a == name) || !cloak_core::is_remote_mcp_safe_tool(name)) {
                 return (rpc_err(id, -32003, format!("Tool '{name}' is not enabled on this Remote MCP Bridge lease."),
                     Some(json!({"code": "remote_mcp_tool_forbidden"}))), 0);
+            }
+            // Value collapses duplicate keys. Reject ambiguous transaction details before prompting.
+            if name == starfish::TOOL && cloak_core::jcs::parse_strict_json_no_dups(body).is_err() {
+                return (rpc_err(id, -32602, "Use each Starfish field exactly once.",
+                    Some(json!({"code": "invalid_starfish_proposal"}))), 0);
             }
             let args = params.get("arguments").cloned().unwrap_or(Value::Null);
             match dispatch_mcp_tool_call(backend, app_id, app_name, name, &args, allowed_tools.is_some()).await {

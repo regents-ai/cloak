@@ -131,6 +131,8 @@ pub mod spend_guard;
 pub mod starfish;
 pub mod starfish_journal;
 pub mod starfish_live;
+pub mod starfish_proposal;
+pub mod starfish_view;
 pub mod state;
 pub mod storage;
 pub mod surplus;
