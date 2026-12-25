@@ -12,6 +12,7 @@ All notable changes to Cloak are documented in this file.
 - Choose a provider by logo in Connected Apps. Search by name and pick a payment method before changing routes.
 - Use Fluence or OffRouter in Chat, Nanocode and Connected Apps. Browse models before adding a key in Cloud.
   Fluence requires zero retention. OffRouter uses prepaid credits and retention varies by host.
+- Connected Apps remembers the selected provider after restart. Choosing a provider while routing is off leaves it off.
 - Open an agent’s details for configuration paths. Hover or tab to reveal Connect or Disconnect. Pauses and errors stay visible.
 - Hover for short labels. Turn on Show agent controls in Advanced settings to copy technical details.
 - Buttons and cards respond to hover and press. New chats offer editable suggestions that pause while you read them.

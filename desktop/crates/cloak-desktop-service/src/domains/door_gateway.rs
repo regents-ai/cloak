@@ -1032,6 +1032,14 @@ impl DoorGatewayRuntime {
         if let Some(token_tor) = policy.token_tor {
             cfg.firewall_snapshot.token_tor = token_tor;
         }
+        // A newer choice supersedes a legacy cloud default. A saved picker value alone
+        // must never turn a local or suspended profile into a cloud connection.
+        if cfg.default_route.is_cloud()
+            && !policy.cloud_suspended
+            && let Some(route) = policy.preferred_cloud_route.filter(|r| r.is_cloud())
+        {
+            cfg.default_route = route;
+        }
         if sanitize_policy_cloud_backups(&mut policy) {
             append_opt_err(
                 &mut policy_error,

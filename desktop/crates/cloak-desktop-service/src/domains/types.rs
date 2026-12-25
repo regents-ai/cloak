@@ -553,7 +553,7 @@ pub struct DoorGatewayPolicy {
     pub cloud_backups: Option<(bool, CloudBackupPlan)>,
     #[serde(default)]
     pub cloud_suspended: bool,
-    /// UI choice only. This does not authorize cloud routing or override a live route.
+    /// Last provider choice. This cannot authorize cloud routing or override a live route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_cloud_route: Option<DoorRoute>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
