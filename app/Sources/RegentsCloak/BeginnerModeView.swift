@@ -113,7 +113,7 @@ struct BeginnerModeGallery: View {
                     summary: "Discover verifiable agent bounties, GPU escrow, benchmark challenges, and open science behind approvals.",
                     steps: [
                         ("Browse bounties & tasks",
-                         "Explore USDC tasks on Taskmarket & Visa, proof bounties on POIDH, benchmarks on Yukon, and Bio rooms."),
+                         "Explore USDC tasks on Taskmarket & Visa, paid agent work on POIDH, benchmarks on Yukon, and Bio rooms."),
                         ("Approve every write & spend explicitly",
                          "Pending proposals land in Agent Home with exact policy previews and Touch ID confirmation."),
                         ("Use shielded wallets & local receipts",

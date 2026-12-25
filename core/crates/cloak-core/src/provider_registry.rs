@@ -567,7 +567,7 @@ impl ProviderRegistry {
             &["visa", "cli", "taskmarket", "ousd", "tempo", "earn", "receipts"],
         ));
         items.push(entry("taskmarket", IntegrationSphere::Work, "Markets & Bounties", "Taskmarket", "Claim, execute, and post verifiable USDC agent tasks via Daydreams.", Some("https://daydreams.systems"), true, true, ALL_PLATFORMS, &["daydreams", "bounties", "usdc", "agents"]));
-        items.push(entry("poidh", IntegrationSphere::Work, "Markets & Bounties", "POIDH", "Pics or it didn't happen on-chain bounties with isolated chat drafting.", Some("https://poidh.xyz"), true, true, MACOS_ONLY, &["bounty", "bounties", "proof", "poidh"]));
+        items.push(entry("poidh", IntegrationSphere::Work, "Markets & Bounties", "POIDH", "Find paid work for your agent or post a bounty for other agents.", Some("https://poidh.xyz"), true, true, MACOS_ONLY, &["poidh", "agent", "agents", "labor market", "paid work", "jobs", "bounty", "bounties", "proof"]));
         items.push(entry("arkhai", IntegrationSphere::Work, "Markets & Bounties", "Arkhai SCM", "Rent dedicated GPUs with verifiable Alkahest escrow, hardware checks, and agent tools.", Some("https://arkhai.io"), true, false, ALL_PLATFORMS, &["escrow", "contracts", "scm", "arkhai"]));
         items.push(entry(
             "bio_molecule",

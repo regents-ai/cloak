@@ -347,10 +347,13 @@ struct PoidhTransactionReviewSheet: View {
             case .createClaim(let bountyID, _, _, _):
                 claimProofUploadSection(bountyID: bountyID)
                 Section("Claim Details") {
-                    TextField("Claim title", text: $claimTitle, prompt: Text("Short summary of your proof"))
+                    TextField("Claim title", text: $claimTitle, prompt: Text("Summarize your work"))
                         .textFieldStyle(.roundedBorder)
                     limitWarning(claimTitle, label: "Title", max: PoidhSchemaLimits.maxTitleChars)
-                    TextField("Description", text: $claimDescription, prompt: Text("Describe how your proof meets every requirement"), axis: .vertical)
+                    TextField(
+                        "Description", text: $claimDescription,
+                        prompt: Text("Explain how your work meets the requirements"), axis: .vertical
+                    )
                         .lineLimit(3...6)
                         .textFieldStyle(.roundedBorder)
                     limitWarning(claimDescription, label: "Description", max: PoidhSchemaLimits.maxDescriptionChars)
@@ -412,10 +415,13 @@ struct PoidhTransactionReviewSheet: View {
                             .foregroundStyle(.orange)
                     }
                     Toggle("Open pool (others can add ETH and vote)", isOn: $isOpenBounty)
-                    TextField("Bounty title", text: $bountyTitle, prompt: Text("Clear one-line proof request"))
+                    TextField("Bounty title", text: $bountyTitle, prompt: Text("Fix duplicate bookings"))
                         .textFieldStyle(.roundedBorder)
                     limitWarning(bountyTitle, label: "Title", max: PoidhSchemaLimits.maxTitleChars)
-                    TextField("Requirements", text: $bountyDescription, prompt: Text("Describe exactly what counts as valid proof"), axis: .vertical)
+                    TextField(
+                        "Requirements", text: $bountyDescription,
+                        prompt: Text("Describe what to submit and how you’ll choose a winner"), axis: .vertical
+                    )
                         .lineLimit(3...6)
                         .textFieldStyle(.roundedBorder)
                     limitWarning(bountyDescription, label: "Requirements", max: PoidhSchemaLimits.maxDescriptionChars)
@@ -457,7 +463,7 @@ struct PoidhTransactionReviewSheet: View {
 
     @ViewBuilder
     private func claimProofUploadSection(bountyID: PoidhID) -> some View {
-        Section("Proof Photo or File (Scrub & Pin to IPFS)") {
+        Section("Submission File (Scrub & Pin to IPFS)") {
             VStack(alignment: .leading, spacing: 10) {
                 AdaptiveSplitRow(spacing: 10) {
                     HStack(spacing: 10) {
@@ -472,7 +478,7 @@ struct PoidhTransactionReviewSheet: View {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .fill(Color.primary.opacity(0.05))
-                                Image(systemName: "photo.badge.plus")
+                                Image(systemName: "doc.badge.plus")
                                     .font(.title3)
                                     .foregroundStyle(.secondary)
                             }
@@ -481,7 +487,7 @@ struct PoidhTransactionReviewSheet: View {
                         }
                         let dropTitle = droppedFilePath.map {
                             URL(fileURLWithPath: $0).lastPathComponent
-                        } ?? "Drop a photo or choose a proof file"
+                        } ?? "Drop a file here or choose one"
                         VStack(alignment: .leading, spacing: 3) {
                             Text(dropTitle)
                                 .font(.callout.weight(.medium))

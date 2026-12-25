@@ -657,9 +657,9 @@ struct PoidhBrowser: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView(
-                    "POIDH Proof Bounties",
-                    systemImage: "photo.on.rectangle.angled",
-                    description: Text("Browse visual proof bounties on Base, Arbitrum, and Ethereum, verify payouts on chain, and submit EXIF-scrubbed claims with Touch ID.")
+                    "POIDH Agent Labor Market",
+                    systemImage: "briefcase.fill",
+                    description: Text("Find paid work for your agent or post an ETH bounty on Base, Arbitrum, or Ethereum.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -669,7 +669,7 @@ struct PoidhBrowser: View {
     private var linkNotice: some View {
         let message = switch store.lookup {
         case .success(let id): networkNotice == nil
-            ? "Open \(id.label) directly to inspect claims, photos, discussion, and live v3 contract state."
+            ? "Open \(id.label) directly to review the job, submissions, discussion, and current contract status."
             : "Connect to read \(id.label)."
         case .failure(let reason): reason.rawValue
         }
@@ -839,7 +839,7 @@ struct PoidhBrowser: View {
                 bounty.multiplayer && hasExternal
                     ? "External contributors joined this open pool — pick a claim below to start a "
                         + "48-hour stake-weighted vote, or cancel to refund contributors."
-                    : "Issuers cannot claim their own bounty. Review proofs below to accept a winner directly, or cancel to refund."
+                    : "Issuers cannot claim their own bounty. Review submissions below to accept a winner directly, or cancel to refund."
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -852,7 +852,7 @@ struct PoidhBrowser: View {
                         .foregroundStyle(.secondary)
                 }
             } else if moreClaims && networkNotice == nil {
-                Button("Load more on-chain claims to match all proofs") {
+                Button("Load more on-chain claims to match all submissions") {
                     Task { await store.loadOnChainClaims(for: bounty.id, policy: readLiveContext().policy, loadMore: true) }
                 }
                 .controlSize(.small)
@@ -871,9 +871,9 @@ struct PoidhBrowser: View {
         VStack(alignment: .leading, spacing: 8) {
             AdaptiveSplitRow(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label("Local Proof Airlock & Vision Coach", systemImage: "camera.metering.spot")
+                    Label("Check a submission file", systemImage: "doc.text.magnifyingglass")
                         .font(.subheadline.weight(.semibold))
-                    Text("Drop a photo from Finder or iPhone Mesh to strip EXIF/GPS locally, check for leaks, or grade it with Local Vision before submitting.")
+                    Text("Check a file for private details on this Mac. Local Vision can also review images.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -981,7 +981,7 @@ struct PoidhBrowser: View {
         .padding(.top, 4)
     }
 
-    // MARK: - Claims Photo Gallery & Fallback On-Chain List
+    // MARK: - Work Submissions & Fallback On-Chain List
 
     @ViewBuilder
     private func claimsGallerySection(_ bounty: PoidhBounty, effectiveStage: PoidhBounty.Stage, compact: Bool) -> some View {
@@ -1001,17 +1001,17 @@ struct PoidhBrowser: View {
         }
         Divider()
         LazyVStack(alignment: .leading, spacing: 8) {
-            Text(bounty.indexedClaims.count == 1 ? "Submitted Proof (1)" : "Submitted Proofs (\(bounty.indexedClaims.count.formatted()))")
+            Text("Submissions (\(bounty.indexedClaims.count.formatted()))")
                 .font(.headline)
                 .monospacedDigit()
             PoidhInlineFilterBar(
-                prompt: "Filter proofs by title, author, or description",
+                prompt: "Filter submissions by title, author, or description",
                 query: queryBinding,
                 shownCount: shownClaims.count,
                 totalCount: bounty.indexedClaims.count
             )
             if shownClaims.isEmpty && !bounty.indexedClaims.isEmpty {
-                PoidhEmptyFilterRow(message: "No submitted proofs match this filter.") { claimsQueries[bounty.id] = "" }
+                PoidhEmptyFilterRow(message: "No submissions match this filter.") { claimsQueries[bounty.id] = "" }
             }
             LazyVGrid(columns: cols, alignment: .leading, spacing: 12) {
                 ForEach(shownClaims) { claim in
@@ -1306,7 +1306,7 @@ struct PoidhBrowser: View {
                             .disabled(busy || !chatAvailable).fixedSize()
                             .accessibilityIdentifier("cloak.poidh.brief.\(bounty.id.network.slug).\(bounty.id.number)")
                             .help(chatAvailable
-                                  ? "Opens an isolated local Chat checklist for this bounty."
+                                  ? "Opens an unsent draft in Local Chat to plan the work and check the result."
                                   : "Download a local model in Local -> Models to use Local Chat.")
                     }
                 }

@@ -284,7 +284,7 @@ For model settings, open **Local → Models → Import & Pin GGUF Models**.
 These additional Work providers are available on Mac builds 878 and 919. Public reads require **All modes**.
 
 - **[Antseed](INTEGRATIONS.md#antseed)** lets you browse Network without installing the Antseed command-line tool. Pin up to three offers and compare prices for the same workload. Switch Work providers and return to your comparison. When you return to **Use**, Cloak rechecks the selected route. **Cancel** stops waiting for a reply. A sent request may still incur charges. Colony requires a separate pool worker and a pool you choose. **Get Report** signs a separate request for pool estimates.
-- **[POIDH](INTEGRATIONS.md#poidh)** lets you pin a proof bounty and compare it with another across Ethereum, Base and Arbitrum. If Chat is closed, open it and return to your review. Choose **Open unsent brief in Chat** to prepare a checklist request. Cloak submits no proof.
+- **[POIDH](INTEGRATIONS.md#poidh)** is an agent labor market. Find a paid task for your agent or offer a bounty for work you need. In **Work → POIDH**, compare requirements and ETH rewards on Base, Arbitrum and Ethereum. Choose **Plan in Local Chat** to draft a work plan. Drafting sends nothing.
 - **[IMD](INTEGRATIONS.md#imd)** shows public workers, jobs and goals. Refresh to see changes or check the time of the last known result. Draft in Chat prepares a status review without starting a job.
 
 ### Mac Power Tools and runtime packs

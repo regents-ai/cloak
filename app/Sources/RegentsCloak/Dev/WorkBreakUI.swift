@@ -448,8 +448,8 @@ extension BreakUIStore {
                 album = "نور-الهدى"
                 created = nowUnix - 10
             } else {
-                title = i == 0 ? "Photo of the sunset over Golden Gate Bridge" : "POIDH Base Bounty #\(i + 1)"
-                desc = "Submit clear photo or video proof satisfying every item on the issuer checklist."
+                title = i == 0 ? "Fix duplicate bookings" : "POIDH Base Bounty #\(i + 1)"
+                desc = "Submit a pull request and a test showing that two clicks create only one booking."
                 wei = mode == .one ? "1000000000000000" : "\(25 * (i + 1))000000000000000"
                 usd = mode == .one ? 3.42 : Double(85 * (i + 1))
                 album = i % 2 == 0 ? "publicgoods" : "base"
@@ -473,7 +473,7 @@ extension BreakUIStore {
                         "issuerAddress": "0x3333333333333333333333333333333333333333",
                         "farcasterHandle": "aleksandra_long_handle",
                         "title": "Proof #1 — Benachrichtigungseinstellungen · نور الهدى",
-                        "description": "High-contrast proof photo with broken remote URI to verify Retry UI.",
+                        "description": "Test report with a broken preview link to verify Retry UI.",
                     ],
                 ]
                 row["comments"] = [
@@ -481,7 +481,7 @@ extension BreakUIStore {
                         "commentId": 1,
                         "authorAddress": "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
                         "farcasterHandle": "issuer_fc",
-                        "body": String(repeating: "Detailed issuer clarification covering photo angles and lighting. ", count: 32),
+                        "body": String(repeating: "Detailed issuer clarification covering expected behavior and tests. ", count: 32),
                         "upvotes": 1_284_000,
                         "createdAt": "\(nowUnix - 7_200)",
                     ],
@@ -603,7 +603,7 @@ extension BreakUIStore {
                     label: "Submit proof claim", net: "base", chainId: 8453,
                     nonce: 7, expires: futureExpiry,
                     proposedBy: "Claude Code · Aleksandra Wiśniewska-Kowalczyk",
-                    rationale: "Scouted zero-claim Base bounty and verified EXIF-free proof photo locally "
+                    rationale: "Found a job on Base with no submissions and checked the test report locally "
                         + "(<script>alert(1)</script>).",
                     epoch: 1
                 ),
@@ -666,7 +666,7 @@ extension BreakUIStore {
             [
                 "draftId": "draft-\(i)", "network": "base", "isOpen": i % 2 == 0,
                 "name": isW && i == 0 ? "Benachrichtigungseinstellungen — نور الهدى · 👩🏽‍💻 Priya" : "Draft Bounty #\(i + 1)",
-                "description": isW ? String(repeating: "Detailed proof requirement checklist. ", count: 12) : "Include clear photo proof.",
+                "description": isW ? String(repeating: "Detailed job requirements and tests. ", count: 12) : "Include the pull request and test results.",
                 "amountWei": "50000000000000000", "amountEth": "0.05 ETH",
                 "createdAtUtc": "2026-12-15T00:00:00Z", "updatedAtUtc": "2026-12-15T00:00:00Z",
             ]
@@ -725,8 +725,8 @@ extension BreakUIStore {
                 "relationship": "issuer",
             ]],
             "claims": [[
-                "claimId": 10676, "chainId": 8453, "title": "Verified Proof Photo",
-                "description": "Submitted clean EXIF-free photo.", "isAccepted": true, "claimStatus": "accepted",
+                "claimId": 10676, "chainId": 8453, "title": "Duplicate booking fix",
+                "description": "Submitted a fix and a passing regression test.", "isAccepted": true, "claimStatus": "accepted",
             ]],
             "nfts": nftsArr,
         ])

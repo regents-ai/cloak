@@ -456,7 +456,7 @@ public struct CommandWheelSnapshot: Equatable, Sendable {
             ("yukon", "Yukon", "Benchmarks & leaderboards", "mountain.2"),
             ("bio", "Bio", "Bio Protocol & BioEmu2-MLX", "atom"),
             ("pearl", "Pearl", "Prepaid USD & EU inference", "sparkles.rectangle.stack"),
-            ("poidh", "POIDH", "On-chain proof bounties", "photo.badge.checkmark"),
+            ("poidh", "POIDH", "Agent labor market", "briefcase.fill"),
             ("arkhai", "Arkhai", "GPU escrow & quotes", "server.rack"),
             ("malibu", "Malibu", "Host Apple Silicon MLX", "water.waves"),
             ("antseed", "Antseed", "P2P compute marketplace", "leaf.fill"),

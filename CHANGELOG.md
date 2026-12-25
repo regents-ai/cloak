@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **POIDH in Work.** Find paid jobs for your agent or post a bounty. The Chat draft now asks for a work plan and a way to check the result before submitting.
 - **Review a Boundless payment on Mac.** Open **View chat** to read the quoted messages while the price is pending. Changing the model on a first Base request keeps the draft on Base. Find the [Boundless guide](https://regents.sh/docs/cloak/cloud/boundless) in Cloud.
 - **Local model setup on Mac.** Cloak shows when it’s checking this Mac, transferring files or verifying a model. The progress bar tracks transferred bytes. After a verified repair, choose **Start Again**.
 - **Antseed on Mac.** Choose Required under Peer verification to check sellers before sending. If the verifier version changes, restart it from Cloak without resending the question.
@@ -321,7 +322,7 @@ Published as prereleases: [windows-0.11.0-beta.1](https://github.com/regents-ai/
 
 - **Taskmarket Earn (macOS).** Earn starts on All, including bounties. Look above Live Tasks for Highlighted Tasks. Paste `taskmarket.dev/tasks/<full-id>` with or without `https://` into Search and press Return. If no task is found, the link stays in Search so you can correct it. Switch to the task’s network before working. Prepare Claim is available for eligible open Claim tasks. Switching networks keeps your last submitted text search. Late replies no longer replace newer results.
 - **Arkhai SCM (macOS).** Compare up to three quotes you supply for one fixed-term GPU rental, including fees and expiry. Keep a local review, estimate gross seller revenue or prepare an unsent Local Chat brief. No live offers, reservations, listings or payments.
-- **POIDH (macOS).** Pin a proof bounty and compare requirements across Ethereum, Base and Arbitrum. If Chat needs to open first, return to the same review and choose whether to draft a checklist. Cloak uses indexed listings and issuer comments. It neither confirms them on chain nor submits proof.
+- **POIDH (macOS).** Pin a job and compare bounty requirements across Ethereum, Base and Arbitrum. If Chat needs to open first, return to the same review and choose whether to draft a checklist. Cloak uses indexed listings and issuer comments. It neither confirms them on chain nor submits proof.
 - **IMD (macOS).** Inspect public workers, jobs and goals. Refresh to compare progress or retry a failed read while keeping the last dated snapshot. Draft an unsent status review in Local Chat. Cloak reads public data without linking a wallet or running jobs.
 - **Antseed Network (macOS).** Browse offers before installing the Antseed tool. Compare up to three offers for one workload at advertised rates before fees. Pins stay in the same Work window as you switch providers. On a chat offer, choose Review in Use to check the route without sending a prompt. Returning to Use rechecks the selection and flags missing routes.
 - **Antseed controls (macOS).** With All modes and the Antseed tool installed, try a model in Use, offer one in Serve or review positions in ANTS. Cancel stops waiting for a reply. A sent request may still incur charges. Retry Stop if stopping fails. Withdrawal checks follow the selected position.

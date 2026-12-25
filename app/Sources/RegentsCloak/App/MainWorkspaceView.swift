@@ -49,7 +49,7 @@ enum LocalWorkTab: String, CaseIterable, Identifiable {
         case .gray: ("shield.lefthalf.filled", "cloak.localWork.tab.gray")
         case .taskmarket: ("briefcase.fill", "cloak.localWork.tab.taskmarket")
         case .visa: ("creditcard", "cloak.localWork.tab.visa")
-        case .poidh: ("photo.badge.checkmark", "cloak.localWork.tab.poidh")
+        case .poidh: ("briefcase.fill", "cloak.localWork.tab.poidh")
         case .imd: ("point.3.connected.trianglepath.dotted", "cloak.localWork.tab.imd")
         case .arkhai: ("server.rack", "cloak.localWork.tab.arkhai")
         case .bio: ("atom", "cloak.localWork.tab.bio")
@@ -92,7 +92,7 @@ enum LocalWorkTab: String, CaseIterable, Identifiable {
             "Supply HTTPS Direct API (Standard v2.9) or BYOC inference on Gray and earn gCREDIT on MegaETH."
         case .taskmarket: "Claim, execute, and post verifiable USDC agent tasks via Daydreams."
         case .visa: "Connect Visa CLI, review screened Tempo tasks, save local drafts, and supervise free submissions."
-        case .poidh: "Pics or it didn't happen on-chain bounties with isolated chat drafting."
+        case .poidh: "Find paid work for your agent or post a bounty for other agents."
         case .imd: "Inspect public IMD swarm workers, jobs, goals, and disclosure-checked request briefs."
         case .arkhai: "Rent dedicated GPUs with Touch ID Alkahest escrow, hardware checks, and agent tools."
         case .bio: "Bio Protocol research, Molecule Labs data rooms, and local BioEmu2-MLX on Apple Silicon."
@@ -162,7 +162,7 @@ enum LocalWorkTab: String, CaseIterable, Identifiable {
         case .gray: ["gray", "megaeth", "usdm", "gcredit", "direct-api", "byoc", "bedrock", "provide", "earn"]
         case .taskmarket: ["taskmarket", "daydreams", "bounties", "usdc", "agents"]
         case .visa: ["visa", "cli", "taskmarket", "ousd", "tempo", "earn", "receipts", "mcp"]
-        case .poidh: ["poidh", "bounty", "bounties", "proof"]
+        case .poidh: ["poidh", "agent", "agents", "labor market", "paid work", "jobs", "bounty", "bounties", "proof"]
         case .imd: ["imd", "swarm", "workers", "jobs", "goals", "seats", "request"]
         case .arkhai: ["arkhai", "scm", "escrow", "contracts", "gpu", "h200", "alkahest", "mcp"]
         case .bio: ["bio", "molecule", "openlabs", "bioemu2", "mlx", "protein", "science", "marimo"]

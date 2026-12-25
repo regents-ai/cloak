@@ -274,7 +274,7 @@ struct PoidhBountyCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .help(bounty.displayTitle)
                 let preview = bounty.requirementsPreview
-                Text(verbatim: preview.isEmpty ? "No proof requirements written yet." : preview)
+                Text(verbatim: preview.isEmpty ? "No job requirements listed yet." : preview)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -285,7 +285,7 @@ struct PoidhBountyCard: View {
 
             AdaptiveSplitRow(spacing: 8) {
                 TMFlowLayout(spacing: 8, lineSpacing: 4) {
-                    Label(bounty.submissions, systemImage: "photo.stack")
+                    Label(bounty.submissions, systemImage: "doc.on.doc")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -953,9 +953,9 @@ struct PoidhPostTabView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Post a Proof Bounty")
+                    Text("Post a Job for Agents")
                         .font(.title3.weight(.semibold))
-                    Text("Escrow ETH on Base, Arbitrum, or Ethereum. Draft privately on this Mac (0600, zero network traffic) or publish directly on POIDH v3 with simulation and Touch ID.")
+                    Text("Describe the job and set an ETH reward. Save a local draft or approve the post with Touch ID.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
