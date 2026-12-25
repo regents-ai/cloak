@@ -1234,7 +1234,7 @@ fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileS
                 .header(reqwest::header::RANGE, format!("bytes={req_start}-{seg_end}"))
                 .send()
                 .await
-                .map_err(&map_transport)?;
+                .map_err(map_transport)?;
             if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                 let code = resp.status();
                 return Err(dl_err(format!("expected HTTP 206 for {req_start}-{seg_end}, got {code}")));
@@ -1250,7 +1250,7 @@ fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileS
             let mut out = OpenOptions::new().write(true).open(&part_p)?;
             out.seek(SeekFrom::Start(req_start))?;
             let (mut written, expected_rem) = (0u64, seg_end - req_start + 1);
-            while let Some(chunk) = resp.chunk().await.map_err(&map_transport)? {
+            while let Some(chunk) = resp.chunk().await.map_err(map_transport)? {
                 if is_cancelled(cf.as_deref()) {
                     out.flush()?;
                     return Err(ModelError::Cancelled);
@@ -1407,7 +1407,7 @@ async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
                 ModelError::Download { path: file.path.clone(), detail: e.to_string() }
             }
         };
-        let mut resp = await_cancellable(cancel_ref, req.send()).await?.map_err(&map_stream_err)?;
+        let mut resp = await_cancellable(cancel_ref, req.send()).await?.map_err(map_stream_err)?;
         if !resp.status().is_success() {
             return Err(ModelError::Download {
                 path: file.path.clone(),
@@ -1435,7 +1435,7 @@ async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
         };
         loop {
             let chunk = match await_cancellable(cancel_ref, resp.chunk()).await {
-                Ok(res) => res.map_err(&map_stream_err)?,
+                Ok(res) => res.map_err(map_stream_err)?,
                 Err(ModelError::Cancelled) => {
                     let _ = out.flush();
                     return Err(ModelError::Cancelled);
