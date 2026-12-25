@@ -1825,6 +1825,8 @@ impl Render for SavedWork {
         };
         if conflict && failed {
             status.push_str(" · Save failed");
+        } else if self.service.quill_discovering(&self.thread_id) {
+            status.push_str(" · Quill Discover");
         }
         let (count, sc, text, rev, tool_review) = (
             v.waiting_items.len(),
@@ -1921,7 +1923,7 @@ impl Render for SavedWork {
                             t.toggle_skycloak(&sp, &tp, rg, paused, w, cx)
                         }),
                     )
-                    .tooltip("Skycloak Guide: pause or resume before the next model step"),
+                    .tooltip("Pause or resume Quill before the next model step"),
                 );
             }
             acts = acts.child(comp_btn(
@@ -1939,6 +1941,45 @@ impl Render for SavedWork {
         // Keep Send on the trailing edge so a finishing reply never puts Send under Stop.
         let acts = acts.child(send_btn);
         let mut root = v_flex().w_full().min_w_0().gap_1();
+        if let Some(call) = self.service.quill_suggestion(&self.thread_id) {
+            use cloak_desktop_service::domains::quill::QuillAction;
+            let key = call.id;
+            let mut actions = UiSurface::row_wrap();
+            for (save, title) in [(true, "Save my call"), (false, "Dismiss")] {
+                let scope = v.scope.clone();
+                actions = actions.child(comp_btn(
+                    format!("quill-{key}-{save}"),
+                    title,
+                    if save { Btn::Secondary } else { Btn::Ghost },
+                    tight,
+                    cx.listener(move |editor, _, _, cx| {
+                        if !editor.showing(&scope, cx) {
+                            return;
+                        }
+                        let action = if save {
+                            QuillAction::Save(key)
+                        } else {
+                            QuillAction::Dismiss(key)
+                        };
+                        editor.message = match editor.service.quill_action(action) {
+                            Ok(()) if save => {
+                                Some("Forecast saved. Review it in Local → Quill.".into())
+                            }
+                            Ok(()) => None,
+                            Err(message) => Some(message),
+                        };
+                        cx.notify();
+                    }),
+                ));
+            }
+            root = root
+                .child(UiSurface::section_header(
+                    format!("Quill (Predict)  ·  {}", call.title),
+                    Some(call.statement.into()),
+                    cx,
+                ))
+                .child(actions);
+        }
         if let Some(hint) = tool_review {
             let txt = format!("Needs review · {hint}");
             root = root.child(sr_live("chat-tool-status", txt.clone())).child(

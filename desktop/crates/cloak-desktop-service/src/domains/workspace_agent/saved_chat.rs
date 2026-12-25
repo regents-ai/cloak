@@ -1499,6 +1499,17 @@ pub(crate) fn on_run_terminal_locked(
         wa.bump_search_revision();
     }
     request_sidecar(g, thread_id);
+    crate::domains::quill::finish(
+        g,
+        thread_id,
+        run_gen,
+        matches!(
+            kind,
+            RunTerminalKind::Completed {
+                transcript_persisted_ok: true
+            }
+        ),
+    );
 }
 
 struct Sidecar {
@@ -2207,6 +2218,7 @@ impl DesktopService {
             );
         }
         let reservation = t.save.in_flight_turn.take();
+        let queued = pending.is_some();
         if let Some(turn) = reservation.clone() {
             Self::accept_turn(t, turn, run_gen, pending, draft.clone());
         } else {
@@ -2271,6 +2283,10 @@ impl DesktopService {
             } else {
                 Vec::new()
             };
+            if reservation.is_some() {
+                let has_files = !dispatched.is_empty() || t.save.sent_files.contains_key(&user.id);
+                crate::domains::quill::sent(&mut g, id, run_gen, &user, queued, has_files);
+            }
             return Ok((g, dispatched));
         }
 
@@ -2654,6 +2670,7 @@ impl DesktopService {
         }
         wa.sync_worker_contract_for_active();
         let displaced = wa.take_agent_session(thread_id);
+        crate::domains::quill::remove_thread(&mut g, thread_id);
         let snap = finish_ws_update(&mut g, None);
         drop(g);
         self.dispose_opt_agent_session(displaced);

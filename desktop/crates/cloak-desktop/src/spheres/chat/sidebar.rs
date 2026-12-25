@@ -105,7 +105,47 @@ pub(crate) fn render_thread_sidebar(
                 .child(StatusPill::label(lbl, tone, cx).flex_1())
                 .child(toggle),
         )
-        .child(UiSurface::quiet(def_note, cx));
+        .child(UiSurface::quiet(def_note, cx))
+        .when(
+            !vc.ws.paranoid_mode
+                && active.is_some_and(cloak_desktop_service::domains::quill::eligible),
+            |bar| {
+                bar.child(ctx.btn(
+                    "chat-quill-predictions",
+                    "Predictions",
+                    Btn::Ghost,
+                    preview,
+                    |c, w, cx| {
+                        use cloak_desktop_service::domains::quill::QuillAction;
+                        use cloak_platform::chrome::{CloakDestination, LocalSubRoute};
+                        if !c.is_live_unlocked_normal(cx) {
+                            return;
+                        }
+                        c.saved_work.update(cx, |e, cx| e.sync(w, cx));
+                        c.parent.update(cx, |ws, cx| {
+                            let to = CloakDestination::Local {
+                                sub: LocalSubRoute::Skycloak,
+                            };
+                            ws.navigate_with_return(
+                                "Chat",
+                                CloakDestination::Chat { item_id: None },
+                                to.clone(),
+                                w,
+                                cx,
+                            );
+                            if ws.current_local_destination(cx) == to {
+                                let result = c.service.quill_action(QuillAction::Open);
+                                ws.update_local_ui(cx, |ui| {
+                                    ui.skycloak_notice = result.err();
+                                    ui.quill_forget = None;
+                                    ui.quill_filter = None;
+                                });
+                            }
+                        });
+                    },
+                ))
+            },
+        );
 
     let count = filtered.len();
     let renaming = ui.s.renaming_thread_id.as_deref();

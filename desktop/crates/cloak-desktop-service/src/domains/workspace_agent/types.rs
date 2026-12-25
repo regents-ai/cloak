@@ -138,7 +138,7 @@ impl WorkTraceStepKind {
             Self::Onefold => "Onefold",
             Self::McpTool => "MCP",
             Self::Nanocode => "Workspace",
-            Self::Skycloak => "Skycloak",
+            Self::Skycloak => "Quill",
             Self::Decode => "Decode",
         }
     }

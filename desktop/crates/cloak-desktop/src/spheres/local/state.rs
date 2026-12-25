@@ -454,6 +454,9 @@ local_ui_state! {
     pub capture_review: Option<CaptureReview>,
 
     // Skycloak Guide & Computer Controller
+    pub quill_filter: Option<Entity<InputState>>,
+    pub(super) quill_replay: Option<super::quill_replay::Replay>,
+    pub quill_forget: Option<uuid::Uuid>,
     pub skycloak_gen: u64,
     pub skycloak_busy: bool,
     pub skycloak_notice: Option<String>,
@@ -644,6 +647,12 @@ impl LocalUiState {
         self.translation = None;
     }
 
+    pub(super) fn clear_quill(&mut self) {
+        self.quill_replay = None;
+        self.quill_filter = None;
+        self.quill_forget = None;
+    }
+
     pub fn on_session_locked(&mut self) {
         self.capture_review = None;
         self.capture_input = None;
@@ -666,6 +675,7 @@ impl LocalUiState {
         }
         self.notebook_launch_notice = None;
         self.skycloak_notice = None;
+        self.clear_quill();
         self.engines.cancel_all(true);
     }
 
@@ -883,7 +893,7 @@ pub(crate) struct LocalWorkspaceGlobal {
 
 impl Global for LocalWorkspaceGlobal {}
 
-fn existing_local_ui(window_id: &str, cx: &App) -> Option<Entity<LocalUiState>> {
+pub(super) fn existing_local_ui(window_id: &str, cx: &App) -> Option<Entity<LocalUiState>> {
     cx.try_global::<LocalWorkspaceGlobal>()?
         .windows
         .get(window_id)

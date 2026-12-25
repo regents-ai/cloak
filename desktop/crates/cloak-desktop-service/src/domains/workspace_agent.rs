@@ -3667,6 +3667,9 @@ impl DesktopService {
         if snapshot {
             g = self.save_chat(g, id, |g| g.workspace_agent.persist_thread_snapshot(id));
         }
+        if !saved && pending.is_none() {
+            super::quill::remove_thread(&mut g, id);
+        }
         g
     }
 

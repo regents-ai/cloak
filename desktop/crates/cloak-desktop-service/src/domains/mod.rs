@@ -27,6 +27,7 @@ pub mod muse_inference;
 pub mod openrouter_credits;
 pub mod peer_bridge;
 pub mod preferences;
+pub mod quill;
 pub mod runtime_packs;
 pub mod secrets_broker_ops;
 pub mod skycloak;

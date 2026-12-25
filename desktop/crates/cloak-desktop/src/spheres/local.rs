@@ -12,6 +12,8 @@ mod models_swarm;
 mod models_swarm_tools;
 mod notebooks;
 mod profile_security;
+mod quill;
+mod quill_replay;
 mod recipes;
 mod registry;
 mod skycloak;

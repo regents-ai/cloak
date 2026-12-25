@@ -23,6 +23,7 @@ const MAX_RECENT_LITE_ROWS: usize = 16;
 
 /// Host-owned Skycloak runtime state held inside `ServiceInner`.
 pub(crate) struct SkycloakDomainState {
+    pub(crate) quill: super::quill::Quill,
     pub(crate) controller: SkycloakComputerController,
     pub(crate) pacing_gates: BTreeMap<String, PredictionPacingGate>,
     pub(crate) uncertain_calls: Vec<UncertainCallRecord>,
@@ -37,6 +38,7 @@ pub(crate) struct SkycloakDomainState {
 impl Default for SkycloakDomainState {
     fn default() -> Self {
         Self {
+            quill: Default::default(),
             controller: SkycloakComputerController::default(),
             pacing_gates: BTreeMap::new(),
             uncertain_calls: Vec::new(),
@@ -52,6 +54,7 @@ impl Default for SkycloakDomainState {
 
 impl SkycloakDomainState {
     pub(crate) fn emergency_stop_locked(&mut self, reason: &str) -> EmergencyStopReport {
+        self.quill = Default::default();
         for gate in self.pacing_gates.values() {
             gate.stop(reason);
         }
@@ -143,9 +146,7 @@ impl DesktopService {
             audit_skycloak(
                 &mut g,
                 "lite_wal_reconciled",
-                &format!(
-                    "Marked {count} interrupted Skycloak Lite WAL step(s) uncertain at startup."
-                ),
+                &format!("Marked {count} interrupted Quill Lite WAL step(s) uncertain at startup."),
             );
         }
     }
@@ -247,10 +248,11 @@ impl DesktopService {
         expected_run_gen: Option<u64>,
         action: impl FnOnce(&PredictionPacingGate),
     ) -> Result<SkycloakSnapshot, ServiceError> {
-        self.with_skycloak_mut(Some("controlling active Skycloak tasks"), |g| {
-            let gate = g.skycloak.pacing_gates.get(thread_id).ok_or_else(|| {
-                blocked("No active Skycloak-supervised run for that conversation.")
-            })?;
+        self.with_skycloak_mut(Some("controlling active Quill tasks"), |g| {
+            let gate =
+                g.skycloak.pacing_gates.get(thread_id).ok_or_else(|| {
+                    blocked("No active Quill-supervised run for that conversation.")
+                })?;
             if let Some(exp) = expected_run_gen
                 && gate.run_gen() != exp
             {
@@ -336,7 +338,7 @@ impl DesktopService {
         mode: SkycloakMode,
         lease: Option<TargetLease>,
     ) -> Result<SkycloakSnapshot, ServiceError> {
-        let unlock = (mode == SkycloakMode::Act).then_some("enabling Skycloak Act mode");
+        let unlock = (mode == SkycloakMode::Act).then_some("enabling Quill Act mode");
         self.with_skycloak_mut(unlock, |g| {
             if mode == SkycloakMode::Act
                 && lease
@@ -354,14 +356,14 @@ impl DesktopService {
             audit_skycloak(
                 g,
                 "mode_changed",
-                &format!("Skycloak mode set to {}.", mode.label()),
+                &format!("Quill mode set to {}.", mode.label()),
             );
             Ok(())
         })
     }
 
     pub fn skycloak_reopen_admission(&self) -> Result<SkycloakSnapshot, ServiceError> {
-        self.with_skycloak_mut(Some("reopening Skycloak admission"), |g| {
+        self.with_skycloak_mut(Some("reopening Quill admission"), |g| {
             g.skycloak.controller.reopen_admission();
             Ok(())
         })
@@ -410,7 +412,7 @@ impl DesktopService {
                 let _ = stop_thread_run_locked(g, &tid, None);
             }
             let msg = format!(
-                "Skycloak emergency stop ({reason}): epoch={}, released={} held input(s), uncertain={}.",
+                "Quill emergency stop ({reason}): epoch={}, released={} held input(s), uncertain={}.",
                 report.new_authority_epoch,
                 report.released_inputs.len(),
                 report.uncertain_actions_marked

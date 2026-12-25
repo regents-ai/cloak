@@ -243,7 +243,7 @@ sub_route_enum! {
         OfflinePacks => "datasets" | ["offline", "packs", "offline-packs"],
         Archive => "archive" | ["backup"],
         LocalAccess => "local-access" | ["access", "localaccess"],
-        Skycloak => "skycloak" | ["computer-use", "guide", "act"],
+        Skycloak => "skycloak" | ["quill", "predict", "predictions", "computer-use", "guide", "act"],
     }
 }
 
@@ -451,7 +451,9 @@ impl CloakDestination {
             "localswarm" => local(LocalSubRoute::Swarm),
             "localprofile" | "localaiprofile" => local(LocalSubRoute::AiProfile),
             "localsecrets" => local(LocalSubRoute::SecretsBroker),
-            "localskycloak" | "skycloak" => local(LocalSubRoute::Skycloak),
+            "localquill" | "quill" | "quillpredict" | "localskycloak" | "skycloak" => {
+                local(LocalSubRoute::Skycloak)
+            }
             "cloudoverview" | "cloudproviders" | "cloudai" => cloud(CloudSubRoute::Overview),
             "cloudzkapi" => cloud(CloudSubRoute::ZkApi),
             "cloudnear" => cloud(CloudSubRoute::Near),

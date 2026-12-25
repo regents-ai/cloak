@@ -1,23 +1,17 @@
-//! Cross-platform GPUI Skycloak workspace (`Local -> Skycloak`, zero Swift).
+//! Cross-platform GPUI Quill workspace.
 
 use crate::spheres::local::state::{ensure_local_inputs, local_ui_entity};
 use crate::workspace::WorkspaceWindow;
-#[cfg(feature = "pack-p2p-serving")]
 use cloak_core::skycloak::{
     CompletionVerdict, LiteStepStatus, PacingState, SkycloakMode, UncertainCallResolution,
 };
-#[cfg(feature = "pack-p2p-serving")]
 use cloak_ui_kit::{
     ActionBar, Btn, FormPageBuilder, Format, MetricStrip, NoticeTone, PageHeader, PostureBanner,
     Row, ThemeTokens, UiSurface,
 };
-#[cfg(not(feature = "pack-p2p-serving"))]
-use cloak_ui_kit::{EmptyState, FormPageBuilder, PageHeader, UiSurface};
-#[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::component::{Sizable as _, input::Input, v_flex};
 use gpui_kit::*;
 
-#[cfg(feature = "pack-p2p-serving")]
 const fn wal_status_label(status: LiteStepStatus) -> &'static str {
     match status {
         LiteStepStatus::Pending => "Pending",
@@ -27,7 +21,6 @@ const fn wal_status_label(status: LiteStepStatus) -> &'static str {
     }
 }
 
-#[cfg(feature = "pack-p2p-serving")]
 impl WorkspaceWindow {
     fn set_skycloak_notice(&self, msg: String, cx: &mut Context<Self>) {
         self.update_local_ui(cx, |st| st.skycloak_notice = Some(msg));
@@ -109,6 +102,7 @@ impl WorkspaceWindow {
                 false,
                 |this, cx| {
                     let r = this.service.skycloak_emergency_stop("owner_stop_button");
+                    this.clear_quill_view(cx);
                     let message = if r.has_unresolved_held_inputs {
                         "Stop requested. Some inputs still need review."
                     } else {
@@ -158,9 +152,7 @@ impl WorkspaceWindow {
                 locked || snap.mode == SkycloakMode::Guide,
                 |this, cx| {
                     let msg = match this.service.skycloak_set_mode(SkycloakMode::Guide, None) {
-                        Ok(_) => {
-                            "Switched Skycloak to Guide mode (zero synthetic desktop input).".into()
-                        }
+                        Ok(_) => "Quill is in Guide mode. You control the desktop.".into(),
                         Err(e) => e.to_string(),
                     };
                     this.set_skycloak_notice(msg, cx);
@@ -238,14 +230,14 @@ impl WorkspaceWindow {
         let guide_card = self.render_skycloak_guide_card(&snap, locked, window, cx);
         let lite_card = self.render_skycloak_lite_card(&snap, locked, busy, narrow_320, cx);
         let mut page = FormPageBuilder::new("local-skycloak-wrap").standalone(
-            PageHeader::new("Skycloak")
-                .subtitle("Pause, redirect or stop a Chat agent.")
+            PageHeader::new("Quill")
+                .subtitle("Review predictions and supervise your agents.")
                 .right(header_actions)
                 .render(cx),
             cx,
         );
         if let Some(msg) = notice {
-            page = page.banner(NoticeTone::Neutral, "Skycloak Status", Some(msg.into()), cx);
+            page = page.banner(NoticeTone::Neutral, "Quill status", Some(msg.into()), cx);
         }
         if snap.startup_reconciled_lite_steps > 0 {
             page = page.banner(
@@ -261,7 +253,8 @@ impl WorkspaceWindow {
                 cx,
             );
         }
-        page.standalone(guide_card, cx)
+        page.standalone(self.quill_panel(window, cx), cx)
+            .standalone(guide_card, cx)
             .standalone(posture_card, cx)
             .standalone(lite_card, cx)
             .finish_scroll(cx)
@@ -336,7 +329,7 @@ impl WorkspaceWindow {
                                 this.service.skycloak_pause_thread(
                                     &t_p,
                                     Some(rgen),
-                                    "Owner paused in Skycloak",
+                                    "Owner paused in Quill",
                                 )
                             };
                             this.update_local_ui(cx, |st| {
@@ -532,38 +525,5 @@ impl WorkspaceWindow {
             ));
         }
         card
-    }
-}
-
-#[cfg(not(feature = "pack-p2p-serving"))]
-impl WorkspaceWindow {
-    pub(crate) fn render_local_skycloak_page(
-        &self,
-        _narrow_320: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        ensure_local_inputs(&self.window_id, window, cx);
-        let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let _ = (ui.skycloak_gen, ui.skycloak_busy, &ui.skycloak_notice);
-        FormPageBuilder::new("local-skycloak-wrap")
-            .standalone(
-                PageHeader::new("Skycloak")
-                    .subtitle("Optional P2P Serving & Swarm pack surface.")
-                    .render(cx),
-                cx,
-            )
-            .standalone(
-                UiSurface::card("local-skycloak-pack-disabled", cx).child(
-                    EmptyState::new(
-                        "local-skycloak-pack-disabled-empty",
-                        "P2P Serving & Swarm Pack Not Installed",
-                        "Enable the `pack-p2p-serving` feature to use Skycloak supervision and Lite WAL checks.",
-                    )
-                    .render(cx),
-                ),
-                cx,
-            )
-            .finish_scroll(cx)
     }
 }

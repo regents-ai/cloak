@@ -77,7 +77,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 LocalSubRoute::OfflinePacks => "Offline Packs",
                 LocalSubRoute::Archive => "Archive",
                 LocalSubRoute::LocalAccess => "Local Access",
-                LocalSubRoute::Skycloak => "Skycloak",
+                LocalSubRoute::Skycloak => "Quill",
             };
             format!("Local · {name}")
         }

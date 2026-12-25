@@ -1213,6 +1213,7 @@ impl WorkspaceWindow {
             self.teardown_private_funds_on_leave(cx);
             #[cfg(feature = "pack-work-markets")]
             self.pearl_ui.clear_sensitive();
+            self.clear_quill_view(cx);
             self.on_voice_ui_session_locked(cx);
             self.on_settings_hard_lock(cx);
             crate::spheres::chat::popout::flush_all_locked_windows(self.service.clone(), cx);

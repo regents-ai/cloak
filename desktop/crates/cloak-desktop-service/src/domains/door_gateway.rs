@@ -2528,6 +2528,7 @@ impl DesktopService {
         let mut g = self.lock_inner();
         g.door_gateway.attach(rt);
         if restored_paranoid {
+            g.skycloak.quill = Default::default();
             g.workspace_agent.set_paranoid_history(true, Some(false));
             if wire_to_profile(&g.meta.security_profile) != SecurityProfile::AnonCloud {
                 g.meta.security_profile = profile_to_wire(SecurityProfile::AnonCloud).to_owned();
@@ -3212,6 +3213,9 @@ impl DesktopService {
     fn switch_chat_history(&self, rt: &DoorGatewayRuntime, enabled: bool, history: Option<bool>) {
         // Publish the mode and rotate editor scopes together, after outstanding saves finish.
         let mut g = self.lock_chat_history();
+        if enabled {
+            g.skycloak.quill = Default::default();
+        }
         g.workspace_agent.set_paranoid_history(enabled, history);
         rt.paranoid_enabled_atomic.store(enabled, Ordering::Release);
         broadcast_workspace_update(&mut g, None);
