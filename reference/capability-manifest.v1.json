@@ -78,6 +78,93 @@
   },
   "capabilities": [
     {
+      "id": "starfish_native_wallet",
+      "pillar": "Private Funds",
+      "platform": "cross_platform_desktop",
+      "release": "source",
+      "featureGate": "pack-private-crypto",
+      "runtimePackDependency": null,
+      "defaultState": "owner_setup_required",
+      "enforcementSite": "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_wallet.rs:starfish_wallet",
+      "sourceImplementation": "present",
+      "callerWiring": {
+        "rustCore": "wired",
+        "macos": "wired",
+        "windows": "wired",
+        "linux": "wired"
+      },
+      "behavioralVerification": {
+        "overallStatus": "awaiting_behavioral_verification",
+        "requiredPlatforms": [
+          "macos",
+          "windows",
+          "linux"
+        ],
+        "trackedFiles": [
+          "core/crates/cloak-core/src/starfish_live/history.rs",
+          "desktop/Cargo.lock",
+          "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_vault.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_wallet.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_wallet/backup.rs",
+          "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit/wallet.rs",
+          "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit/wallet/native.rs",
+          "desktop/crates/cloak-starfish-native/Cargo.toml",
+          "desktop/crates/cloak-starfish-native/src/lib.rs",
+          "desktop/crates/cloak-starfish-native/src/recovery.rs",
+          "desktop/crates/cloak-starfish-native/src/replay.rs",
+          "desktop/crates/cloak-starfish-native/src/spend.rs"
+        ],
+        "liveFilesSha256": "sha256:ad38715cefc1a5278e388b13d4ba043949819d2cc050bf6343893c8f16cc9fdb",
+        "platforms": {
+          "macos": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:ad38715cefc1a5278e388b13d4ba043949819d2cc050bf6343893c8f16cc9fdb",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "windows": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:ad38715cefc1a5278e388b13d4ba043949819d2cc050bf6343893c8f16cc9fdb",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "linux": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:ad38715cefc1a5278e388b13d4ba043949819d2cc050bf6343893c8f16cc9fdb",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          }
+        }
+      },
+      "releasedArtifactAvailability": {
+        "released": false,
+        "artifact": null,
+        "note": "Not yet bound to a signed shipped release artifact; source-tree version strings do not establish release availability."
+      },
+      "verificationEvidence": [
+        "desktop/Cargo.lock",
+        "desktop/crates/cloak-starfish-native/Cargo.toml",
+        "desktop/crates/cloak-starfish-native/src/lib.rs",
+        "desktop/crates/cloak-starfish-native/src/replay.rs",
+        "desktop/crates/cloak-starfish-native/src/spend.rs",
+        "desktop/crates/cloak-starfish-native/src/recovery.rs",
+        "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_wallet.rs",
+        "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_wallet/backup.rs",
+        "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_vault.rs",
+        "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit/wallet.rs",
+        "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit/wallet/native.rs",
+        "core/crates/cloak-core/src/starfish_live/history.rs"
+      ],
+      "statusTier": "implemented",
+      "releaseDeltaNote": "Source only. Native note scans, spend proofs and recovery preparation require user setup. No submission."
+    },
+    {
       "id": "strict_offline_pauses_updates",
       "pillar": "Security & Updates",
       "platform": "macos",

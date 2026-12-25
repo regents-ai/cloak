@@ -66,7 +66,11 @@ pub fn scan(root: &[u8; 32], data: &[u8]) -> Result<replay::WalletState> {
     let snapshot: replay::Snapshot = serde_json::from_slice(data)?;
     snapshot.validate()?;
     ensure!(snapshot.recovery.is_none(), "Unexpected recovery data.");
-    let w = wallet(root, address(&snapshot.tac)?, address(&snapshot.switched_tac)?)?;
+    let w = wallet(
+        root,
+        address(&snapshot.tac)?,
+        address(&snapshot.switched_tac)?,
+    )?;
     replay::WalletState::scan(w, snapshot)
 }
 
@@ -76,10 +80,18 @@ pub fn balances(session: &replay::WalletState) -> Result<Vec<(u64, usize, Option
         .into_iter()
         .map(|asset| {
             let n = u64::try_from(session.wallet.balance(asset))?;
-            let count = session.wallet.unspent(asset).filter(|n| n.value > 0).count();
+            let count = session
+                .wallet
+                .unspent(asset)
+                .filter(|n| n.value > 0)
+                .count();
             let terms = Terms::of(&session.state, asset)
                 .ok_or_else(|| anyhow::anyhow!("Unknown Starfish asset."))?;
-            Ok((n, count, (!session.snapshot.frozen).then(|| terms.paid_out(n))))
+            Ok((
+                n,
+                count,
+                (!session.snapshot.frozen).then(|| terms.paid_out(n)),
+            ))
         })
         .collect()
 }
@@ -93,8 +105,10 @@ mod tests {
         let (full, short) = receive(&[7; 32]).unwrap();
         assert_eq!(
             full,
-            include_str!("../../../../core/crates/cloak-core/tests/fixtures/starfish-beta-address.txt")
-                .trim()
+            include_str!(
+                "../../../../core/crates/cloak-core/tests/fixtures/starfish-beta-address.txt"
+            )
+            .trim()
         );
         assert_eq!(
             short,

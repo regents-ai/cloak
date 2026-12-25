@@ -100,7 +100,10 @@ fn exits(session: &WalletState, bound: [u8; 20], to: [u8; 20]) -> Result<Vec<Val
 pub fn prepare_recovery(session: &WalletState, destination: &str) -> Result<Value> {
     let snapshot = &session.snapshot;
     session.checkpoint()?;
-    ensure!(snapshot.frozen, "Recovery requires a frozen Starfish chain.");
+    ensure!(
+        snapshot.frozen,
+        "Recovery requires a frozen Starfish chain."
+    );
     let raw = snapshot.recovery.as_ref().context(INVALID)?;
     ensure!(
         raw.get("commit").is_some()
@@ -118,11 +121,12 @@ pub fn prepare_recovery(session: &WalletState, destination: &str) -> Result<Valu
     ensure!(evidence.timestamp == now, INVALID);
     let wallet = &session.wallet;
     let hash = wallet.exodus_commitment(to).map_err(anyhow::Error::msg)?;
-    let plan = |stage: &str, calls: Vec<Value>| {
-        json!({ "stage": stage, "destination": destination, "calls": calls })
-    };
+    let plan = |stage: &str, calls: Vec<Value>| json!({ "stage": stage, "destination": destination, "calls": calls });
     let Some(commit) = evidence.commit else {
-        ensure!(evidence.binding.is_none() && evidence.owed.is_none(), INVALID);
+        ensure!(
+            evidence.binding.is_none() && evidence.owed.is_none(),
+            INVALID
+        );
         if wallet.exodus_notes().all(|note| note.spent.is_some()) {
             return Ok(plan("noUnspentNotes", vec![]));
         }

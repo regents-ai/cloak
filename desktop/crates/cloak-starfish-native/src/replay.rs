@@ -135,7 +135,9 @@ fn decode(log: &Value, height: u64, roots: &BTreeSet<Word>) -> Result<(BlockOut,
     let data = log["data"].as_str().context(BAD_LOG)?;
     ensure!(
         log["address"] == LANDER
-            && log.get("removed").is_none_or(|v| v.as_bool() == Some(false))
+            && log
+                .get("removed")
+                .is_none_or(|v| v.as_bool() == Some(false))
             && topics.len() == 2
             && topics[0] == PUBLISHED
             && topics[1] == format!("0x{height:064x}")
@@ -145,9 +147,7 @@ fn decode(log: &Value, height: u64, roots: &BTreeSet<Word>) -> Result<(BlockOut,
     let data = hex::decode(data.strip_prefix("0x").context(BAD_LOG)?).context(BAD_LOG)?;
     let offset = 96 + 32 * BLOCK_WORDS;
     ensure!(
-        size(&data, 0)? == 64
-            && size(&data, 32)? == offset
-            && size(&data, 64)? == 32 * BLOCK_WORDS,
+        size(&data, 0)? == 64 && size(&data, 32)? == offset && size(&data, 64)? == 32 * BLOCK_WORDS,
         BAD_LOG
     );
     let out = BlockOut::decode(data.get(96..offset).context(BAD_LOG)?).context(BAD_LOG)?;
@@ -171,7 +171,8 @@ fn decode(log: &Value, height: u64, roots: &BTreeSet<Word>) -> Result<(BlockOut,
             && list_hash(4, &block.deposits) == out.deposits_hash
             && list_hash(5, records::<EXIT_LEN>(fields[5])?) == out.exits_hash
             && list_hash(6, records::<MIGRATION_LEN>(fields[7])?) == out.migrations_hash
-            && list_hash(7, records::<MIGRATION_TOTAL_LEN>(fields[8])?) == out.migration_totals_hash,
+            && list_hash(7, records::<MIGRATION_TOTAL_LEN>(fields[8])?)
+                == out.migration_totals_hash,
         LIST_ERROR
     );
     ensure!(

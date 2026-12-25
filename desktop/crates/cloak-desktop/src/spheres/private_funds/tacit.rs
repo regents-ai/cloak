@@ -60,6 +60,14 @@ enum Job {
 }
 
 impl TacitUiState {
+    pub(super) fn amount_edited(&mut self) {
+        self.wallet.discard_review();
+    }
+
+    pub(super) fn clear_wallet(&mut self) {
+        self.wallet.reset();
+    }
+
     pub(super) fn cancel_network_only(&mut self) {
         for (_, id) in [
             self.live_req.take(),
@@ -75,7 +83,7 @@ impl TacitUiState {
 
     pub(super) fn cancel_in_flight(&mut self) {
         self.prover.cancel();
-        self.wallet = wallet::WalletPanel::default();
+        self.wallet.reset();
         self.cancel_network_only();
         self.vault_req = None;
         self.journal_requested = false;
@@ -303,7 +311,7 @@ impl WorkspaceWindow {
                         Ok(Some(Reply::History(digest))) => t.history_digest = Some(digest),
                         Ok(Some(Reply::Wallet(view))) => {
                             if !s.privacy_shield_hidden {
-                                t.wallet = wallet::WalletPanel::default();
+                                t.wallet.reset();
                                 t.wallet.view = Some(view);
                             }
                         }
@@ -401,7 +409,7 @@ impl WorkspaceWindow {
             }
         }
         let fetch = Format::pick(t.live_req.is_some(), "Cancel", "Check via Tor");
-        let busy = locked || t.vault_req.is_some() || t.live_req.is_some();
+        let busy = locked || t.vault_req.is_some() || t.live_req.is_some() || t.wallet.busy();
         rows.push(Row::sub(
             "Starfish Beta · Ethereum",
             pools,
@@ -435,7 +443,7 @@ impl WorkspaceWindow {
             ),
             cx,
         ));
-        rows.extend(self.starfish_rows(st, busy, cx));
+        rows.extend(self.starfish_rows(st, busy || exporting, blocked, cx));
         let count = if view.is_some() {
             t.archive_summary.as_str()
         } else if t.vault_req.is_some() {

@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Create or restore a Starfish wallet in Private → Tacit. Scan balances and prepare private proofs in Cloak with a separate owner check. Save an encrypted backup when creating a new wallet. Signing and submission stay locked.
+
 - Private → Tacit can open Starfish Beta address cards and offline note reports. Prepare deposits, private sends, withdrawals and emergency exit reviews. Local agents can propose a transaction with a separate grant. The desktop never signs or broadcasts it.
 - Check for a pinned Starfish Ziren block prover, install a verified local build and manage a single offline proving job on supported systems.
 
@@ -938,6 +940,8 @@ Published as prereleases: [windows-0.11.0-beta.1](https://github.com/regents-ai/
 ---
 
 ## Unreleased
+
+- Create or restore a Starfish wallet in Private → Tacit. Scan balances and prepare private proofs in Cloak with a separate owner check. Save an encrypted backup when creating a new wallet. Signing and submission stay locked.
 
 - On Mac, the toolbar now refreshes after a Shortcut starts or pauses connected apps or changes cover traffic.
 - When offline media search stops on Windows Server, Cloak suggests searching indexed text in Library or opening the collection on Windows 11.

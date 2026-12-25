@@ -286,7 +286,9 @@ fn plan(state: &WalletState, request: &SpendRequest, history: &History) -> Resul
         (terms.bought(amount, u64::from(ROOM_BPS)), 0)
     } else {
         let fee = terms.least_fee();
-        let total = amount.checked_add(fee).context("Amount and fee overflow.")?;
+        let total = amount
+            .checked_add(fee)
+            .context("Amount and fee overflow.")?;
         ensure!(
             u128::from(total) <= wallet.balance(id),
             "Insufficient shares including the spend fee."

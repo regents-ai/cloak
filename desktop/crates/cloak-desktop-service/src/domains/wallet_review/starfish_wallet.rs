@@ -10,13 +10,19 @@ use cloak_core::storage::{
     read_bounded_regular_file_if_present, reject_symlink_path, set_owner_only_file_permissions,
 };
 use cloak_starfish_native::{
-    self as native, recovery::prepare_recovery, replay::WalletState,
+    self as native,
+    recovery::prepare_recovery,
+    replay::WalletState,
     spend::{self, SpendRequest, SpendReview},
 };
 use rand::{RngCore, rngs::OsRng};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{io::Write, path::{Path, PathBuf}, sync::Arc};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use zeroize::Zeroizing;
 
 const STALE: &str = "Wallet session changed. Unlock and scan again.";
@@ -36,7 +42,11 @@ pub struct Checkpoint {
 
 enum Intent {
     Payment(SpendRequest, Box<SpendReview>),
-    Exit { destination: String, evidence: Value, digest: [u8; 32] },
+    Exit {
+        destination: String,
+        evidence: Value,
+        digest: [u8; 32],
+    },
 }
 
 /// No serialization, no caller-supplied review string, no secret in the UI.
@@ -77,11 +87,7 @@ fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         .ok_or_else(|| "Choose a regular Starfish file.".into())
 }
 
-fn save(
-    path: &Path,
-    bytes: &[u8],
-    check: &impl Fn() -> Result<(), String>,
-) -> Result<(), String> {
+fn save(path: &Path, bytes: &[u8], check: &impl Fn() -> Result<(), String>) -> Result<(), String> {
     reject_symlink_path(path).map_err(|_| BAD_PATH)?;
     let dir = path.parent().ok_or(BAD_PATH)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| BAD_PATH)?;
@@ -104,14 +110,26 @@ fn address_card(root: &[u8; 32]) -> Result<WalletView, String> {
 
 fn scan_view(wallet: &WalletState) -> Result<WalletView, String> {
     let snap = &wallet.snapshot;
-    let mut summary = format!("Starfish block {} · Ethereum block {}", snap.height, snap.ethereum_block);
+    let mut summary = format!(
+        "Starfish block {} · Ethereum block {}",
+        snap.height, snap.ethereum_block
+    );
     if snap.frozen {
         summary.push_str(" · Frozen");
     }
-    for (asset, (shares, notes, estimate)) in ASSETS.into_iter().zip(native::balances(wallet).map_err(|_| BAD_SCAN)?) {
-        summary.push_str(&format!("\n{asset} · {} shares · {notes} notes", format_value_units(shares)));
+    for (asset, (shares, notes, estimate)) in ASSETS
+        .into_iter()
+        .zip(native::balances(wallet).map_err(|_| BAD_SCAN)?)
+    {
+        summary.push_str(&format!(
+            "\n{asset} · {} shares · {notes} notes",
+            format_value_units(shares)
+        ));
         if let Some(value) = estimate {
-            summary.push_str(&format!(" · ≈ {} {asset} before fees", format_value_units(value)));
+            summary.push_str(&format!(
+                " · ≈ {} {asset} before fees",
+                format_value_units(value)
+            ));
         }
     }
     Ok(WalletView {
@@ -161,7 +179,10 @@ fn exit_review(
         let status = match stage {
             "waitForBind" => format!("Binding can begin at Unix time {}.", result["bindAt"]),
             "waitForExit" => format!("Exits can begin at Unix time {}.", result["exitAt"]),
-            "bindExternally" => "Binding reveals wallet keys. Verify and bind outside Cloak before continuing.".into(),
+            "bindExternally" => {
+                "Binding reveals wallet keys. Verify and bind outside Cloak before continuing."
+                    .into()
+            }
             "noCredits" => "No outstanding credits in this checkpoint.".into(),
             _ => "No remaining notes at this checkpoint.".into(),
         };
@@ -175,7 +196,11 @@ fn exit_review(
     );
     Ok(Outcome::Review(Arc::new(Review {
         checkpoint,
-        intent: Intent::Exit { destination, evidence, digest: digest(&result)? },
+        intent: Intent::Exit {
+            destination,
+            evidence,
+            digest: digest(&result)?,
+        },
         text,
     })))
 }
@@ -198,8 +223,11 @@ impl DesktopService {
     ) -> Result<Outcome, String> {
         let check = || {
             let g = self.wallet_lock();
-            if !current() || (g.meta.service_generation, g.meta.policy_epoch) != scope
-                || !g.is_private_unlocked() || g.meta.apps_paused || g.fixture_mode
+            if !current()
+                || (g.meta.service_generation, g.meta.policy_epoch) != scope
+                || !g.is_private_unlocked()
+                || g.meta.apps_paused
+                || g.fixture_mode
                 || g.has_external_readonly_host()
             {
                 return Err(STALE.to_owned());
@@ -224,10 +252,18 @@ impl DesktopService {
         if let Action::Scan(id) = &action {
             let snap = self.snapshot().map_err(|_| STALE)?;
             let endpoint = self.probe_private_funds_tor_readiness().0;
-            let tor = endpoint.as_deref().map(cloak_pack_private_crypto::normalize_tor_endpoint);
-            let (bytes, _) = self.runtime_bridge().block_on(history::fetch(
-                snap.security_profile, snap.offline_session_enforced, tor, id,
-            )).map_err(|e| e.message)?;
+            let tor = endpoint
+                .as_deref()
+                .map(cloak_pack_private_crypto::normalize_tor_endpoint);
+            let (bytes, _) = self
+                .runtime_bridge()
+                .block_on(history::fetch(
+                    snap.security_profile,
+                    snap.offline_session_enforced,
+                    tor,
+                    id,
+                ))
+                .map_err(|e| e.message)?;
             check()?;
             let (root, _, _) = Vault::open(&dir)?.load()?;
             let session = native::scan(&root, &bytes).map_err(|_| BAD_SCAN)?;
@@ -249,7 +285,9 @@ impl DesktopService {
                     return Err("Use a new profile and two matching passphrases.".into());
                 }
                 let mut root = Zeroizing::new([0; 32]);
-                OsRng.try_fill_bytes(&mut *root).map_err(|_| "Randomness unavailable.")?;
+                OsRng
+                    .try_fill_bytes(&mut *root)
+                    .map_err(|_| "Randomness unavailable.")?;
                 let view = address_card(&root)?;
                 let bytes = backup::seal(&root, &pass)?;
                 save(&path, &bytes, &check)?;
@@ -270,8 +308,9 @@ impl DesktopService {
             }
             Action::Import(text) => {
                 let mut root = Zeroizing::new([0; 32]);
-                hex::decode_to_slice(text.as_bytes(), &mut *root)
-                    .map_err(|_| "Enter exactly 64 hexadecimal characters for the Tacit V2 root.")?;
+                hex::decode_to_slice(text.as_bytes(), &mut *root).map_err(
+                    |_| "Enter exactly 64 hexadecimal characters for the Tacit V2 root.",
+                )?;
                 let view = address_card(&root)?;
                 check()?;
                 vault.create(&root)?;
@@ -293,8 +332,8 @@ impl DesktopService {
                     asset: proposal.asset,
                     recipient: proposal.recipient,
                 };
-                let review = spend::review(&session, &request, &reservations)
-                    .map_err(|e| e.to_string())?;
+                let review =
+                    spend::review(&session, &request, &reservations).map_err(|e| e.to_string())?;
                 let text = review.confirmation();
                 Ok(Outcome::Review(Arc::new(Review {
                     checkpoint,
@@ -306,7 +345,8 @@ impl DesktopService {
                 if path.try_exists().map_err(|_| BAD_PATH)? {
                     return Err(BAD_PATH.into());
                 }
-                let lease = self.acquire_prover_lease("starfish-spend", 1 << 30)
+                let lease = self
+                    .acquire_prover_lease("starfish-spend", 1 << 30)
                     .map_err(|e| e.to_string())?;
                 let _guard = Lease(self, lease.lease_id);
                 let active = || {
@@ -323,10 +363,17 @@ impl DesktopService {
                     Intent::Payment(request, approved) => {
                         spend::prove(&state, request, approved, &mut reservations, |next| {
                             active().map_err(anyhow::Error::msg)?;
-                            vault.update(&root, next, &calls).map_err(anyhow::Error::msg)
-                        }).map_err(|e| e.to_string())?
+                            vault
+                                .update(&root, next, &calls)
+                                .map_err(anyhow::Error::msg)
+                        })
+                        .map_err(|e| e.to_string())?
                     }
-                    Intent::Exit { destination, evidence, digest: expected } => {
+                    Intent::Exit {
+                        destination,
+                        evidence,
+                        digest: expected,
+                    } => {
                         let output = recovery(&mut state, destination, evidence)?;
                         if digest(&output)? != *expected {
                             return Err(STALE.into());
@@ -334,7 +381,9 @@ impl DesktopService {
                         for call in output["calls"].as_array().ok_or(BAD_SCAN)? {
                             let hash = hex::encode(digest(call)?);
                             if calls.contains(&hash) {
-                                return Err("Already prepared. Reconcile your recovery first.".into());
+                                return Err(
+                                    "Already prepared. Reconcile your recovery first.".into()
+                                );
                             }
                             calls.push(hash);
                         }
@@ -348,5 +397,31 @@ impl DesktopService {
                 Ok(Outcome::Saved)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_or_repeated_exports_never_replace_existing_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proof");
+        assert!(save(&path, b"interrupted", &|| Err(STALE.into())).is_err());
+        assert!(!path.exists());
+        save(&path, b"approved", &|| Ok(())).unwrap();
+        assert!(save(&path, b"replacement", &|| Ok(())).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"approved");
+    }
+
+    #[test]
+    fn fixture_profiles_cannot_reveal_or_create_a_real_wallet() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = DesktopService::open_fixture_pilot(dir.path()).unwrap();
+        let scope = (0, 0);
+        let action = Action::Import(Secret::new("07".repeat(32)));
+        assert!(service.starfish_wallet(action, scope, || true).is_err());
+        assert!(!dir.path().join("tacit/starfish-wallet.seal").exists());
     }
 }
