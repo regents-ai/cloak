@@ -20,6 +20,8 @@ fixture-pilot = []
 serde_json.workspace = true
 
 [dependencies]
+cloak-starfish-native = { path = "../cloak-starfish-native" }
+zeroize = "1"
 cap-std.workspace = true
 chacha20poly1305.workspace = true
 chrono.workspace = true
