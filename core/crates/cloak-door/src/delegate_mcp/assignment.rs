@@ -1,6 +1,6 @@
 //! A local client owns its assignment. The task ID is never an access token.
 use super::{
-    AppSelection, ContextBackend, DelegateTarget, DoorFailure, PreparedDelegation,
+    AppSelection, ContextBackend, DelegateTarget, DoorFailure, DoorRoute, PreparedDelegation,
     authorize_prediction, block_cloud_secrets, check_context_request, invoke_completion,
     live_posture, map_door_error_response, prepare_delegation,
 };
@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 pub const MAX_TOOL_CALLS: u32 = 4;
 const MAX_READ_ACTIONS: usize = 8;
+const MAX_ROUTES: usize = 32;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +42,8 @@ pub struct Run {
     app: Uuid,
     name: String,
     prepared: PreparedDelegation,
+    host: Option<String>,
+    alternatives: Vec<CloudChoice>,
     tools: Vec<String>,
 }
 
@@ -49,7 +52,7 @@ pub fn tool_definition() -> Value {
     def["name"] = json!("cloak_assign");
     def["description"] = json!(concat!(
         "Run one bounded Nanocode task. Supply a fresh UUID and prompt to start. Local by default. ",
-        "Cloud needs an exact provider and model. Each prediction uses this app's permissions and limits. ",
+        "For cloud, set provider and model or supply roundRobin. App permissions and limits apply on every call. ",
         "Multiple calls may be billed. Boundless Base uses the separate payment review flow. ",
         "Use the same ID to inspect, pause, step, redirect, resume or stop. ",
         "A redirect resumes a paused task. Check status before retrying."
@@ -73,11 +76,117 @@ pub fn tool_definition() -> Value {
         "target".into(),
         json!({"type":"string","enum":["local","cloud"],"default":"local"}),
     );
+    let slugs = DoorRoute::ALL
+        .into_iter()
+        .filter(|r| r.is_cloud() && *r != DoorRoute::BoundlessX402)
+        .map(DoorRoute::as_str)
+        .collect::<Vec<_>>();
+    props["provider"]["examples"] = json!(slugs);
+    props["provider"]["description"] = json!(
+        "Provider slug. Use openrouter/<host> to require a single OpenRouter host, e.g. openrouter/darkbloom. No fallback."
+    );
+    props.insert("roundRobin".into(), json!({
+        "type":"array","minItems":2,"maxItems":MAX_ROUTES,
+        "description":"For target cloud only. Send the same ordered list on each start. Rotate once per task, never on retry.",
+        "items":{"type":"object","additionalProperties":false,"required":["provider","model"],
+            "properties":{
+                "provider":{"type":"string","description":"Provider slug or openrouter/<host>"},
+                "model":{"type":"string","minLength":1}
+            }
+        }
+    }));
     props.insert("allowedTools".into(), json!({
         "type":"array","maxItems":MAX_READ_ACTIONS,"items":{"type":"string"},
         "description":"Optional read actions for this local task. Existing app permissions still apply."
     }));
     def
+}
+
+#[derive(PartialEq)]
+pub(crate) struct CloudChoice {
+    route: DoorRoute,
+    host: Option<String>,
+    model: String,
+}
+
+impl CloudChoice {
+    fn parse(pair: &serde_json::Map<String, Value>) -> Result<Self, DoorFailure> {
+        let invalid =
+            || DoorFailure::invalid("Each route needs a specific cloud provider and model.");
+        let (route, host) = match pair
+            .get("provider")
+            .and_then(Value::as_str)
+            .and_then(|s| s.strip_prefix("openrouter/"))
+        {
+            Some(host)
+                if !host.is_empty()
+                    && host.len() <= 64
+                    && cloak_core::PrivacyShield::detect_secrets(host).is_empty()
+                    && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+            {
+                (DoorRoute::OpenRouter, Some(host.to_ascii_lowercase()))
+            }
+            Some(_) => {
+                return Err(DoorFailure::invalid(
+                    "Use openrouter/ followed by a single host slug.",
+                ));
+            }
+            None => (
+                super::parse_provider(pair, DelegateTarget::Cloud)?.ok_or_else(invalid)?,
+                None,
+            ),
+        };
+        let model = super::parse_model(pair, DelegateTarget::Cloud)?
+            .filter(|m| crate::server::is_concrete_model(m))
+            .ok_or_else(invalid)?;
+        Ok(Self { route, host, model })
+    }
+}
+
+/// Validate the same provider choices for tool discovery and execution.
+pub(crate) fn cloud_choices(
+    inputs: &serde_json::Map<String, Value>,
+) -> Result<Vec<CloudChoice>, DoorFailure> {
+    let cloud = match super::parse_target(inputs)? {
+        DelegateTarget::Cloud => true,
+        DelegateTarget::Local => false,
+        DelegateTarget::Waterfall => {
+            return Err(DoorFailure::invalid(
+                "Choose a local model or a specific cloud provider and model.",
+            ));
+        }
+    };
+    let Some(value) = inputs.get("roundRobin") else {
+        return if cloud {
+            Ok(vec![CloudChoice::parse(inputs)?])
+        } else {
+            Ok(Vec::new())
+        };
+    };
+    if !cloud || inputs.contains_key("provider") || inputs.contains_key("model") {
+        return Err(DoorFailure::invalid(
+            "Use roundRobin only with target cloud, without a separate provider or model.",
+        ));
+    }
+    let rows = value
+        .as_array()
+        .filter(|r| (2..=MAX_ROUTES).contains(&r.len()))
+        .ok_or_else(|| DoorFailure::invalid("Specify 2 to 32 cloud routes."))?;
+    let mut routes = Vec::with_capacity(rows.len());
+    for row in rows {
+        let pair = row
+            .as_object()
+            .filter(|p| p.len() == 2)
+            .ok_or_else(|| DoorFailure::invalid("Use only provider and model in a rotation."))?;
+        let next = CloudChoice::parse(pair)?;
+        if routes.contains(&next) {
+            return Err(DoorFailure::invalid(
+                "Choose distinct provider and model pairs.",
+            ));
+        }
+        routes.push(next);
+    }
+    Ok(routes)
 }
 
 pub(crate) async fn dispatch(
@@ -107,6 +216,8 @@ pub(crate) async fn dispatch(
         let tools: Vec<String> =
             serde_json::from_value(obj.remove("allowedTools").unwrap_or_else(|| json!([])))
                 .map_err(|_| DoorFailure::invalid("Expected a list of tool names."))?;
+        let mut alternatives = cloud_choices(obj)?;
+        obj.remove("roundRobin");
         if obj.keys().any(|k| {
             !matches!(
                 k.as_str(),
@@ -116,18 +227,23 @@ pub(crate) async fn dispatch(
             return Err(DoorFailure::invalid("Use only the documented task fields."));
         }
         let (profile, offline) = live_posture(backend);
+        let mut host = None;
+        if !alternatives.is_empty() {
+            let first = alternatives.remove(0);
+            obj.insert("provider".into(), json!(first.route.as_str()));
+            obj.insert("model".into(), Value::String(first.model));
+            host = first.host;
+            for other in &alternatives {
+                super::enforce_posture(DelegateTarget::Cloud, Some(other.route), profile, offline)?;
+            }
+        }
         let mut prepared = prepare_delegation(&args, profile, offline)?;
-        if prepared.route_header.is_none()
-            || prepared.target == DelegateTarget::Waterfall
-            || (prepared.target == DelegateTarget::Cloud
-                && prepared
-                    .requested_model
-                    .eq_ignore_ascii_case(super::DEFAULT_CLOUD_MODEL))
-        {
+        if prepared.route_header.is_none() {
             return Err(DoorFailure::invalid(
                 "Choose a specific provider and model for a cloud task.",
             ));
         }
+        prepared.session_id = Some(task_id.to_string());
         if tools.len() > MAX_READ_ACTIONS
             || (!tools.is_empty() && prepared.target != DelegateTarget::Local)
             || tools.iter().any(|n| !can_assign(n, &Value::Null))
@@ -137,12 +253,13 @@ pub(crate) async fn dispatch(
                 "Choose up to eight supported read actions for a local task.",
             ));
         }
-        prepared.session_id = Some(task_id.to_string());
         Some(Run {
             backend: backend.clone(),
             app,
             name: name.to_owned(),
             prepared,
+            host,
+            alternatives,
             tools,
         })
     } else {
@@ -182,6 +299,37 @@ pub fn can_assign(name: &str, args: &Value) -> bool {
 }
 
 impl Run {
+    /// The ordered list is used only when the host reserves the task. Later calls use the pinned route.
+    pub fn routes(&self) -> impl Iterator<Item = (&str, Option<&str>, &str)> {
+        std::iter::once((
+            self.requested_route().unwrap_or_default(),
+            self.host.as_deref(),
+            self.model(),
+        ))
+        .chain(
+            self.alternatives
+                .iter()
+                .map(|r| (r.route.as_str(), r.host.as_deref(), r.model.as_str())),
+        )
+    }
+
+    pub fn requested_host(&self) -> Option<&str> {
+        self.host.as_deref()
+    }
+
+    pub fn pin_next_route(&mut self, previous: Option<u64>) -> usize {
+        let count = self.alternatives.len() + 1;
+        let index = previous.map_or(0, |last| last.wrapping_add(1) as usize % count);
+        if index > 0 {
+            let choice = self.alternatives.swap_remove(index - 1);
+            self.prepared.route_header = Some(choice.route.as_str().to_owned());
+            self.prepared.requested_model = choice.model;
+            self.host = choice.host;
+        }
+        self.alternatives.clear();
+        index
+    }
+
     pub fn model(&self) -> &str {
         &self.prepared.requested_model
     }
@@ -191,6 +339,9 @@ impl Run {
 
     /// These come from the authenticated caller and the pinned route, never from task text.
     pub fn display_label(&self) -> String {
+        if let Some(host) = self.requested_host() {
+            return format!("{} · OpenRouter · {}", self.name, host);
+        }
         match self
             .requested_route()
             .and_then(super::DoorRoute::from_cli_slug)
@@ -228,6 +379,20 @@ impl Run {
         &self,
         payload: &[u8],
     ) -> Result<(&'static str, Vec<u8>, Option<AppSelection>), DoorFailure> {
+        let mut activity = None;
+        let (mime, reply) = self
+            .predict_with_activity(payload, || {}, &mut activity)
+            .await?;
+        Ok((mime, reply, activity))
+    }
+
+    /// Report dispatch and the activity independently of decoding or returning the answer.
+    pub async fn predict_with_activity(
+        &self,
+        payload: &[u8],
+        on_dispatch: impl FnOnce(),
+        activity: &mut Option<AppSelection>,
+    ) -> Result<(&'static str, Vec<u8>), DoorFailure> {
         check_context_request(self.app)?;
         let req = ResponsesBridge::translate_request(payload)?;
         let mut job = self.prepared.clone();
@@ -237,24 +402,36 @@ impl Run {
             .map_err(|_| DoorFailure::invalid("Invalid task."))?;
         body["max_tokens"] = limits["max_tokens"].clone();
         body["model"] = json!(self.model());
+        if let Some(host) = self.requested_host() {
+            body["provider"] =
+                json!({"only":[host], "allow_fallbacks":false, "require_parameters":true});
+        }
         if !self.is_local() {
             block_cloud_secrets(&body["messages"].to_string(), None)?;
         }
         job.request_body =
             serde_json::to_vec(&body).map_err(|_| DoorFailure::invalid("Invalid input."))?;
-        authorize_prediction(&self.backend, self.app, &self.name, &job).await?;
+        authorize_prediction(
+            &self.backend,
+            self.app,
+            &self.name,
+            &job,
+            self.requested_host(),
+        )
+        .await?;
+        on_dispatch();
         let (status, response, selection) =
             invoke_completion(&self.backend, self.app, &job).await?;
+        *activity = selection;
         check_context_request(self.app)?;
         if !status.is_success() {
             return Err(map_door_error_response(status, &response));
         }
-        let (mime, bytes) = ResponsesBridge::translate_response_with_tools(
+        ResponsesBridge::translate_response_with_tools(
             &response,
             self.model(),
             req.streaming,
             Some(&req.tool_bindings),
-        )?;
-        Ok((mime, bytes, selection))
+        )
     }
 }

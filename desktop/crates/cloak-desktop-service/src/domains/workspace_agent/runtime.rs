@@ -2500,7 +2500,7 @@ impl StreamTarget {
         LocalAskMcp {
             mode: super::ChatMode::Ask,
             thread_id: &self.thread_id,
-            run: Some((self.run_gen, self.policy_epoch)),
+            run: Some((self.run_gen, self.policy_epoch, self.asst_msg_id)),
         }
     }
 
@@ -2776,7 +2776,9 @@ fn confirm_run_stopped(
         )
     {
         t.clear_streaming_flags();
-        if t.thread_generation == cancel.thread_gen
+        let has_children = t.has_child_tasks(target.asst_msg_id);
+        if !has_children
+            && t.thread_generation == cancel.thread_gen
             && t.run_state == AgentRunState::Stopped
             && !t.save.has_tool_attempt(target.run_gen)
             && let Some(restore) = unsent
@@ -2791,7 +2793,16 @@ fn confirm_run_stopped(
         if t.messages.last().is_some_and(|m| {
             m.id == target.asst_msg_id && m.role == "assistant" && m.content.is_empty()
         }) {
-            t.remove_messages_from(target.asst_msg_id);
+            if has_children {
+                let label = if msg_status == MessageCompletionStatus::Stopped {
+                    "Stopped"
+                } else {
+                    "Interrupted"
+                };
+                t.finish_streaming_message(target.asst_msg_id, label.into(), Vec::new());
+            } else {
+                t.remove_messages_from(target.asst_msg_id);
+            }
         }
         t.set_message_completion_status(target.asst_msg_id, msg_status);
         t.updated_at = short_now();
@@ -6057,7 +6068,7 @@ impl BoundlessAgentHooks for NanocodeBoundlessHooks {
     }
 }
 
-pub(super) fn nanocode_cloud_route(route_id: &str) -> Option<DoorRoute> {
+pub(crate) fn nanocode_cloud_route(route_id: &str) -> Option<DoorRoute> {
     match route_id {
         "fluence" => Some(DoorRoute::Fluence),
         "offrouter" => Some(DoorRoute::OffRouter),
@@ -6451,25 +6462,27 @@ async fn execute_agent_inner(
                 let g = arc.lock().expect("service lock");
                 super::active_data_dir(&g)
             };
-            let enabled = crate::domains::peer_bridge::is_project_handoffs_enabled(
-                &data_dir,
-                &task.grant.root_path,
-            );
-            let terms = if enabled {
-                let cfg = cloak_core::CloakConfig::load_or_default(&data_dir.join("config.json"));
-                let mut merged = cloak_core::PrivacyShieldPolicy::parse_private_terms(
-                    &cfg.effective_private_words(None),
+            // Legacy peer tools disclose project-local identifiers. Only opaque actions may reach a cloud parent.
+            let local = {
+                let g = arc.lock().expect("service lock");
+                g.workspace_agent
+                    .thread_by_id(&task.thread_id)
+                    .is_some_and(|t| {
+                        t.allows_local_tools(
+                            super::ChatMode::Agent,
+                            wire_to_profile(&g.meta.security_profile),
+                            g.meta.offline_session_enforced,
+                        )
+                    })
+                    && !g.workspace_agent.paranoid_mode
+            };
+            let enabled = local
+                && crate::domains::peer_bridge::is_project_handoffs_enabled(
+                    &data_dir,
+                    &task.grant.root_path,
                 );
-                for p in &cfg.project_profiles {
-                    for term in
-                        cloak_core::PrivacyShieldPolicy::parse_private_terms(&p.private_terms)
-                    {
-                        if !merged.iter().any(|x| x.eq_ignore_ascii_case(&term)) {
-                            merged.push(term);
-                        }
-                    }
-                }
-                merged
+            let terms = if enabled {
+                crate::domains::peer_bridge::private_terms(&data_dir)
             } else {
                 Vec::new()
             };
@@ -6582,6 +6595,10 @@ async fn execute_agent_inner(
         .get()
         .skycloak_register_pacing_gate(&task.thread_id, task.run_gen);
     agent_service.set_pacing_gate(Some(pacing_gate.clone()));
+    #[cfg(feature = "pack-peer-bridge")]
+    if let Some(note) = crate::domains::nanocode::delegation::continuation(service.get(), task) {
+        agent_service.push_context_notes(vec![note]);
+    }
     let task_tools = crate::domains::nanocode::Task::workspace(
         service.get(),
         task,
@@ -6802,6 +6819,14 @@ pub(crate) fn spawn_agent_turn(bridge: &RuntimeBridge, task: AgentTurnTask) {
             }
         };
         let saved = tokio::task::spawn_blocking(move || {
+            #[cfg(feature = "pack-peer-bridge")]
+            if state != JobState::Completed {
+                crate::domains::nanocode::delegation::stop_matching(
+                    service.get(),
+                    Some(job_id),
+                    None,
+                );
+            }
             service.get().finish_agent_job(job_id, run_gen, state)
         })
         .await;
@@ -6913,7 +6938,9 @@ fn commit_agent_success(
         .map(|m| m.text.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
-            if let Some(prop) = &snap.staged_proposal {
+            if snap.pending_request.is_some() {
+                "Requested approval.".into()
+            } else if let Some(prop) = &snap.staged_proposal {
                 format!("Review the change to {}.", prop.relative_path)
             } else {
                 format!("Inspected {}. No changes proposed.", task.grant.name)
@@ -7037,7 +7064,9 @@ fn commit_agent_success(
     } else {
         AgentRunState::Ready
     };
-    if let Some(assessment) = &snap.completion_assessment {
+    if snap.pending_request.is_none()
+        && let Some(assessment) = &snap.completion_assessment
+    {
         use cloak_core::skycloak::CompletionVerdict;
         let verdict = match assessment.verdict {
             CompletionVerdict::VerifiedComplete => WorkTraceVerdict::Approved,
@@ -7078,6 +7107,9 @@ fn commit_agent_success(
         s.redaction_count = obs.masked_total;
         trace_steps.push(s);
     }
+    if let Some(earlier) = t.work_traces.get(&target.asst_msg_id) {
+        trace_steps.splice(..0, earlier.steps.iter().cloned());
+    }
     let work_trace = (!trace_steps.is_empty()).then_some(WorkTraceSummary {
         elapsed_ms,
         steps: trace_steps,
@@ -7102,6 +7134,7 @@ fn commit_agent_success(
         ),
         None => {
             g.skycloak.last_completion_assessment = snap.completion_assessment;
+            // The child owns the pending approval. The parent turn finished without applying any edits.
             (next_state, JobState::Completed)
         }
     };

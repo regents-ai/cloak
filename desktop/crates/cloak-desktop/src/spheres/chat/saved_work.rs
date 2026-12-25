@@ -818,6 +818,31 @@ impl SavedWork {
         })
     }
 
+    #[cfg(feature = "pack-peer-bridge")]
+    pub(super) fn insert_follow_up(
+        &mut self,
+        thread: &str,
+        prompt: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.locked || self.thread_id != thread || is_quitting(cx) {
+            return;
+        }
+        let input = self.input.read(cx);
+        if !input.is_editable() || input.is_composing() {
+            return;
+        }
+        let prior = input.value().to_string();
+        let value = if prior.is_empty() {
+            prompt.to_owned()
+        } else {
+            format!("{prior}\n{prompt}")
+        };
+        self.set_draft(value, w, cx);
+        self.input.update(cx, |i, cx| i.focus(w, cx));
+    }
+
     pub(super) fn insert_starter(
         &mut self,
         target: &(SaveAckScope, u64),

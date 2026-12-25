@@ -934,6 +934,8 @@ impl DesktopService {
                 || cur_offline
                 || wait_agent_exit
             {
+                #[cfg(feature = "pack-peer-bridge")]
+                super::nanocode::delegation::stop_matching(self, None, None);
                 self.teardown_peer_workers(
                     "Stopped Gemini CLI subagents because security posture changed or Cloak locked.",
                 );

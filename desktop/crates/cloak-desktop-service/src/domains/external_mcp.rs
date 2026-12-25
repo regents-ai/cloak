@@ -138,12 +138,14 @@ impl ExternalMcpAgentTool {
 }
 
 /// Only the tools this conversation can actually offer to its model.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkspaceMcpTools {
     pub tools: Vec<ExternalMcpAgentTool>,
     pub server_count: usize,
     pub schema_tokens: u64,
     pub approval_unavailable: bool,
+    pub non_readonly_unavailable: bool,
+    pub remote_unavailable: bool,
     pub store_unavailable: bool,
 }
 
@@ -151,14 +153,15 @@ pub struct WorkspaceMcpTools {
 pub(crate) struct LocalAskMcp<'a> {
     pub mode: ChatMode,
     pub thread_id: &'a str,
-    pub run: Option<(u64, u64)>,
+    /// Run generation, policy epoch and the originating assistant message.
+    pub run: Option<(u64, u64, u64)>,
 }
 
 impl LocalAskMcp<'_> {
     pub(crate) const UNAVAILABLE: &str =
         "This tool is unavailable in Ask. Review tool access in MCP Hub.";
 
-    fn is_current(self, g: &ServiceInner) -> bool {
+    pub(super) fn is_current(self, g: &ServiceInner) -> bool {
         let ws = &g.workspace_agent;
         let Some(thread) = ws.thread_by_id(self.thread_id) else {
             return false;
@@ -169,8 +172,12 @@ impl LocalAskMcp<'_> {
                 wire_to_profile(&g.meta.security_profile),
                 g.meta.offline_session_enforced,
             )
-            && self.run.is_none_or(|(generation, epoch)| {
-                g.meta.policy_epoch == epoch
+            && self.run.is_none_or(|(generation, epoch, message)| {
+                thread
+                    .messages
+                    .iter()
+                    .any(|m| m.id == message && m.role == "assistant")
+                    && g.meta.policy_epoch == epoch
                     && thread.active_run_generation == generation
                     && ws
                         .active_cancels
@@ -193,6 +200,7 @@ struct ExternalMcpRuntime {
     sessions: tokio::sync::Mutex<BTreeMap<String, SessionEntry>>,
     status: Mutex<BTreeMap<String, LiveServerState>>,
     op_gen: AtomicU64,
+    tool_revision: AtomicU64,
 }
 
 impl ExternalMcpRuntime {
@@ -201,6 +209,7 @@ impl ExternalMcpRuntime {
             sessions: tokio::sync::Mutex::new(BTreeMap::new()),
             status: Mutex::new(BTreeMap::new()),
             op_gen: AtomicU64::new(1),
+            tool_revision: AtomicU64::new(1),
         }
     }
 
@@ -467,7 +476,7 @@ impl DesktopService {
         .map_err(|e| ServiceError::Runtime(e.to_string()))?;
 
         self.teardown_single_server_sync(&id, false);
-        self.notify_workspace_updated(None);
+        self.tool_settings_changed();
         Ok(self.external_mcp_snapshot())
     }
 
@@ -510,7 +519,7 @@ impl DesktopService {
                     "Could not import these servers. Check names and storage.".into(),
                 )
             })?;
-        self.notify_workspace_updated(None);
+        self.tool_settings_changed();
         Ok((count, self.external_mcp_snapshot()))
     }
 
@@ -530,7 +539,7 @@ impl DesktopService {
             Ok((list.len() != before, ()))
         })
         .map_err(|e| ServiceError::Runtime(e.to_string()))?;
-        self.notify_workspace_updated(None);
+        self.tool_settings_changed();
         Ok(self.external_mcp_snapshot())
     }
 
@@ -557,7 +566,7 @@ impl DesktopService {
         if teardown_after {
             self.teardown_single_server_sync(server_id, false);
         }
-        self.notify_workspace_updated(None);
+        self.tool_settings_changed();
         Ok(self.external_mcp_snapshot())
     }
 
@@ -712,7 +721,7 @@ impl DesktopService {
             }
             Ok((false, ()))
         });
-        self.notify_workspace_updated(None);
+        self.tool_settings_changed();
         Ok(self.external_mcp_snapshot())
     }
 
@@ -886,6 +895,86 @@ impl DesktopService {
         self.external_mcp_snapshot().estimated_schema_tokens
     }
 
+    /// Returns the local external MCP tools eligible for `thread_id` in its current `ChatMode`,
+    /// preserving Ask, Agent read-only, local-only, grant, and isolation restrictions.
+    pub fn workspace_thread_mcp_tools(&self, thread_id: &str) -> WorkspaceMcpTools {
+        let mode = {
+            let g = self.lock_inner();
+            let ws = &g.workspace_agent;
+            let Some(thread) = ws.thread_by_id(thread_id) else {
+                return WorkspaceMcpTools::default();
+            };
+            if thread.mode == ChatMode::Agent
+                && !thread
+                    .project_grant_id
+                    .as_deref()
+                    .and_then(|gid| ws.grants.get(gid))
+                    .is_some_and(|grant| !grant.revoked)
+            {
+                return WorkspaceMcpTools::default();
+            }
+            thread.mode
+        };
+        self.workspace_mcp_tools(Some(LocalAskMcp {
+            mode,
+            thread_id,
+            run: None,
+        }))
+    }
+
+    fn tool_settings_changed(&self) {
+        self.external_mcp_rt()
+            .tool_revision
+            .fetch_add(1, Ordering::Release);
+        self.notify_workspace_updated(None);
+    }
+
+    pub fn workspace_tool_revision(&self) -> u64 {
+        SERVICE_EXTERNAL_MCP_SLOTS
+            .get(self)
+            .map_or(0, |rt| rt.tool_revision.load(Ordering::Acquire))
+    }
+
+    /// The same profile that declares the confined worker's actual tool set.
+    pub fn workspace_worker_tools(&self, thread_id: &str) -> Vec<&'static str> {
+        use cloak_agent_client::{WorkerProfile, profile_tools};
+        let g = self.lock_inner();
+        let ws = &g.workspace_agent;
+        let Some(t) = ws.thread_by_id(thread_id) else {
+            return Vec::new();
+        };
+        let Some(grant) = t
+            .project_grant_id
+            .as_deref()
+            .and_then(|gid| ws.grants.get(gid))
+            .filter(|gr| !gr.revoked)
+        else {
+            return Vec::new();
+        };
+        let route = t.effective_route_id();
+        let local = matches!(route, "local" | "external_local");
+        if g.meta.locked
+            || t.mode != ChatMode::Agent
+            || ws.gate_store.is_tombstoned(thread_id)
+            || (!local && super::workspace_agent::runtime::nanocode_cloud_route(route).is_none())
+        {
+            return Vec::new();
+        }
+        let peer = local
+            && !t.exclude_personal_context
+            && t.return_destination.is_none()
+            && !ws.paranoid_mode
+            && ws.agent_sessions.get(thread_id).is_some_and(|s| {
+                s.grant_id == grant.id
+                    && s.grant_generation == grant.generation
+                    && s.service.has_peer_tool_handler()
+            });
+        profile_tools(WorkerProfile::Workspace, peer)
+            .into_iter()
+            .map(|t| t.name())
+            .collect()
+    }
+
     /// Local Ask needs the original conversation. A worker profile alone cannot select it.
     pub fn workspace_ask_mcp_tools(&self, thread_id: &str) -> WorkspaceMcpTools {
         self.workspace_mcp_tools(Some(LocalAskMcp {
@@ -906,6 +995,12 @@ impl DesktopService {
     }
 
     pub(crate) fn workspace_mcp_tools(&self, ask: Option<LocalAskMcp<'_>>) -> WorkspaceMcpTools {
+        if let Some(scope) = ask {
+            let g = self.lock_inner();
+            if g.meta.locked || g.meta.apps_paused || !scope.is_current(&g) {
+                return WorkspaceMcpTools::default();
+            }
+        }
         match load_external_mcp_configs_readonly(&self.data_dir()) {
             Ok(configs) => self.workspace_tools_for(ask, &configs),
             Err(_) => WorkspaceMcpTools {
@@ -932,7 +1027,6 @@ impl DesktopService {
         let mut out = WorkspaceMcpTools::default();
         for srv in configs {
             if !srv.enabled
-                || (ask.is_some() && srv.is_remote())
                 || matches!(
                     evaluate_external_mcp_posture(srv, posture),
                     ExternalMcpPostureDecision::Blocked { .. }
@@ -945,18 +1039,36 @@ impl DesktopService {
                 .and_then(|servers| servers.get(&srv.id))
                 .and_then(|state| state.live_tools.as_ref())
                 .unwrap_or(&srv.cached_tools);
+            if ask.is_some() && srv.is_remote() {
+                if tools.iter().any(|tool| {
+                    srv.is_tool_enabled(&tool.name)
+                        && !(srv.policy == ExternalMcpPolicyMode::ReadOnly && tool.likely_mutating)
+                }) {
+                    out.remote_unavailable = true;
+                }
+                continue;
+            }
             let before = out.tools.len();
             for tool in tools {
                 if !srv.is_tool_enabled(&tool.name)
                     || (srv.policy == ExternalMcpPolicyMode::ReadOnly && tool.likely_mutating)
-                    || (ask.is_some_and(|scope| scope.mode == ChatMode::Agent)
-                        && srv.policy != ExternalMcpPolicyMode::ReadOnly)
                 {
                     continue;
                 }
-                if ask.is_some() && srv.policy == ExternalMcpPolicyMode::AskEachTime {
-                    out.approval_unavailable = true;
-                    continue;
+                if let Some(scope) = ask {
+                    if scope.mode == ChatMode::Agent
+                        && srv.policy != ExternalMcpPolicyMode::ReadOnly
+                    {
+                        out.non_readonly_unavailable = true;
+                        if srv.policy == ExternalMcpPolicyMode::AskEachTime {
+                            out.approval_unavailable = true;
+                        }
+                        continue;
+                    }
+                    if srv.policy == ExternalMcpPolicyMode::AskEachTime {
+                        out.approval_unavailable = true;
+                        continue;
+                    }
                 }
                 let namespaced_name = format_external_mcp_tool_name(&srv.id, &tool.name);
                 out.schema_tokens = out
@@ -1038,6 +1150,7 @@ impl DesktopService {
             && let Some(t) = g.workspace_agent.thread_mut_by_id(scope.thread_id)
         {
             let tid = scope.thread_id;
+            let asst_msg_id = scope.run.map(|(_, _, id)| id);
             let step: ExternalMcpTraceStep = res.trace_step();
             let detail = match (step.policy_decision, step.is_error) {
                 (
@@ -1070,7 +1183,9 @@ impl DesktopService {
                     step.server_name, step.tool_name, step.verdict
                 ),
             };
-            t.record_external_mcp_trace_step(&step);
+            if let Some(asst_msg_id) = asst_msg_id {
+                t.record_external_mcp_trace_step_for(asst_msg_id, &step);
+            }
             t.log_event("external_mcp", detail);
             broadcast_workspace_update(&mut g, Some(tid.to_owned()));
         }

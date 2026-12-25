@@ -313,6 +313,9 @@ enum AgentsAction {
     Assign {
         #[command(flatten)]
         args: DelegateArgs,
+        /// Repeat with provider=model to rotate new cloud tasks. Use the same order for each task.
+        #[arg(long, value_name = "PROVIDER=MODEL", conflicts_with_all = ["model", "provider"])]
+        rotate: Vec<String>,
         #[arg(default_value = "start", value_parser = ["start", "status", "pause", "step", "resume", "redirect", "stop"])]
         action: String,
         /// Fresh UUID to start. Supply the same UUID for subsequent commands.
@@ -1565,9 +1568,28 @@ fn mcp_key(
     })
 }
 
-fn run_delegate(args: DelegateArgs, assignment: Option<(String, uuid::Uuid, Vec<String>)>, json_out: bool) -> CliRes {
+struct Assignment {
+    action: String,
+    id: uuid::Uuid,
+    allow_tool: Vec<String>,
+    rotate: Vec<String>,
+}
+
+fn run_delegate(args: DelegateArgs, assignment: Option<Assignment>, json_out: bool) -> CliRes {
     let mut task = json!({});
-    let tool = if let Some((action, id, allowed)) = assignment {
+    let tool = if let Some(Assignment {action, id, allow_tool: allowed, rotate}) = assignment {
+        if !rotate.is_empty() {
+            if args.target.as_deref()!=Some("cloud") || action!="start" || rotate.len()<2 {
+                return Err(CliErr::fail("Use --target cloud and at least two --rotate provider=model pairs on start."));
+            }
+            let mut pairs = Vec::new();
+            for entry in rotate {
+                let (provider, model) = entry.split_once('=')
+                    .ok_or_else(||CliErr::fail("Expected --rotate provider=model."))?;
+                pairs.push(json!({"provider":provider,"model":model}));
+            }
+            task["roundRobin"]=json!(pairs);
+        }
         task["taskId"] = json!(id);
         task["action"] = json!(action);
         if !allowed.is_empty() {
@@ -1734,7 +1756,9 @@ fn run_agents(action: AgentsAction, json: bool) -> CliRes {
         AgentsAction::Find { connection, query, offset } => {
             run_agent_call(connection, "cloak_find_integrations", json!({"query":query,"offset":offset}), json)
         }
-        AgentsAction::Assign { args, action, id, allow_tool } => run_delegate(args, Some((action, id, allow_tool)), json),
+        AgentsAction::Assign { args, action, id, allow_tool, rotate } => {
+            run_delegate(args, Some(Assignment { action, id, allow_tool, rotate }), json)
+        }
         AgentsAction::Detect { port } => {
             let base = format!("http://127.0.0.1:{port}");
             let mut tools = LocalToolDetector::detect_installed(&home, &base, &format!("{base}/v1"), None, true);

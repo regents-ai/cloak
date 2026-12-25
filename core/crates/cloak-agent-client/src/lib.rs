@@ -8,7 +8,7 @@ pub mod patch;
 pub mod session;
 pub mod transport;
 
-pub use agent_protocol::{NumberedPassage, ProgressStage};
+pub use agent_protocol::{NumberedPassage, ProgressStage, WorkerProfile, profile_tools};
 pub use confinement::{
     ConfinedWorkerProcess, locate_agent_worker_binary, macos_seatbelt_profile,
     spawn_confined_worker,
@@ -23,7 +23,7 @@ pub use patch::{
 pub use session::{
     AgentCapabilities, AgentMessage, AgentService, AgentServiceConfig, AgentSessionSnapshot,
     PassageSelectionRequest, PeerToolHandler, PeerToolOutcome, SAMPLE_PROJECT_NAME, SAMPLE_PROMPT,
-    SessionPhase, SourceExcerpt, TaskTools, TurnTimings, select_passages_lazy_with_worker,
+    SessionPhase, SourceExcerpt, TaskToolOutcome, TaskTools, TurnTimings, select_passages_lazy_with_worker,
     select_passages_with_worker,
 };
 pub use transport::{

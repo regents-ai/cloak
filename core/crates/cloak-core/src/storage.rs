@@ -320,8 +320,8 @@ pub(crate) struct SyncedJsonStore<T> {
 
 impl<T: Serialize + DeserializeOwned + Default + Clone> SyncedJsonStore<T> {
     pub(crate) fn open(path: PathBuf, label: &'static str, quarantine_stem: &'static str) -> Self {
-        let (data, corrupt_error, quarantined_path) = load_synced_json(&path, label, quarantine_stem);
         let stamp = file_stamp(&path);
+        let (data, corrupt_error, quarantined_path) = load_synced_json(&path, label, quarantine_stem);
         Self { path, label, quarantine_stem, data, stamp, corrupt_error, quarantined_path }
     }
     pub(crate) fn is_corrupted(&self) -> bool { self.corrupt_error.is_some() }
@@ -332,13 +332,14 @@ impl<T: Serialize + DeserializeOwned + Default + Clone> SyncedJsonStore<T> {
     }
     pub(crate) fn sync(&mut self) {
         let cur = file_stamp(&self.path);
-        if cur != self.stamp {
-            let (data, corrupt, q) = load_synced_json(&self.path, self.label, self.quarantine_stem);
-            self.data = data;
-            self.corrupt_error = corrupt;
-            if q.is_some() { self.quarantined_path = q; }
-            self.stamp = cur;
-        }
+        if cur != self.stamp { self.reload(cur); }
+    }
+    fn reload(&mut self, stamp: Option<(std::time::SystemTime, u64)>) {
+        let (data, corrupt, q) = load_synced_json(&self.path, self.label, self.quarantine_stem);
+        self.data = data;
+        self.corrupt_error = corrupt;
+        if q.is_some() { self.quarantined_path = q; }
+        self.stamp = stamp;
     }
     pub(crate) fn snapshot(&self) -> (T, Option<String>) {
         if file_stamp(&self.path) != self.stamp {
@@ -367,7 +368,8 @@ impl<T: Serialize + DeserializeOwned + Default + Clone> SyncedJsonStore<T> {
     ) -> Result<R, E> {
         let path = self.path.clone();
         with_file_lock::<R, E>(&path, || {
-            self.sync();
+            // Equal-size writes can share the same timestamp. Only the locked bytes can reserve an ID.
+            self.reload(file_stamp(&path));
             if let Some(ref reason) = self.corrupt_error {
                 return Err(on_corrupt(reason.clone()));
             }

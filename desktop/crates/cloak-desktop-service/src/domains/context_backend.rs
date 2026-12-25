@@ -857,11 +857,13 @@ impl ContextBackend for DesktopContextBackend {
 
     fn dispatch_peer_mcp_tool(
         &self,
+        app_id: Uuid,
         name: &str,
         args: &Value,
         ctx: &DomainMcpCallContext,
     ) -> Result<(Value, bool), (u16, &'static str, String)> {
         super::peer_bridge::dispatch_peer_mcp_tool(
+            app_id,
             &self.data_dir,
             &self.inner_weak,
             name,

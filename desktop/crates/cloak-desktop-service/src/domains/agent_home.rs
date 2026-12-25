@@ -842,13 +842,27 @@ impl DesktopService {
             }
             #[cfg(feature = "pack-peer-bridge")]
             {
+                use super::nanocode::delegation;
                 let updated = cloak_pack_peer_bridge::PeerBridge::open(&dir).approve_proposal(
                     proposal_id,
                     &expected_payload_sha256,
                     live.policy_epoch,
                     &self.approved_peer_roots(&dir, live)?,
-                    || drop(_gate),
+                    |delegated| {
+                        delegation::authorize(self, &dir, proposal_id, delegated)?;
+                        drop(_gate);
+                        Ok(())
+                    },
                 )?;
+                if updated.delegated {
+                    delegation::resolved(
+                        self,
+                        &dir,
+                        proposal_id,
+                        JobState::Running,
+                        updated.channel_seq,
+                    );
+                }
                 format!(
                     "Approved peer handoff ({route}) · {}.",
                     updated
@@ -880,9 +894,8 @@ impl DesktopService {
                 let online =
                     !live.offline && live.effective_profile == SecurityProfile::PrivateCloud;
                 let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
-                let cb = super::peer_bridge::make_worker_update_cb(std::sync::Arc::downgrade(
-                    &self.inner,
-                ));
+                use super::nanocode::delegation;
+                let cb = delegation::worker_update(self, &dir, proposal_id);
                 let (_, snap) = cloak_pack_peer_bridge::PeerBridge::open(&dir)
                     .approve_spawn_proposal(
                         proposal_id,
@@ -891,7 +904,11 @@ impl DesktopService {
                         &self.approved_peer_roots(&dir, live)?,
                         online,
                         &workers,
-                        || drop(_gate),
+                        |delegated| {
+                            delegation::authorize(self, &dir, proposal_id, delegated)?;
+                            drop(_gate);
+                            Ok(())
+                        },
                         cb,
                     )?;
                 format!("Started Gemini subagent '{}' ({}).", title, snap.model)
@@ -1225,6 +1242,13 @@ impl DesktopService {
                 {
                     cloak_pack_peer_bridge::PeerBridge::open(&dir)
                         .reject_proposal(proposal_id, Some("Declined in Agent Home.".into()))?;
+                    super::nanocode::delegation::resolved(
+                        self,
+                        &dir,
+                        proposal_id,
+                        JobState::Cancelled,
+                        None,
+                    );
                     "Declined peer handoff proposal with zero delivery.".into()
                 }
                 #[cfg(not(feature = "pack-peer-bridge"))]
@@ -1254,6 +1278,13 @@ impl DesktopService {
                         proposal_id,
                         Some("Declined in Agent Home.".into()),
                     )?;
+                    super::nanocode::delegation::resolved(
+                        self,
+                        &dir,
+                        proposal_id,
+                        JobState::Cancelled,
+                        None,
+                    );
                     "Declined CLI subagent request with zero execution.".into()
                 }
                 #[cfg(not(feature = "pack-peer-bridge"))]

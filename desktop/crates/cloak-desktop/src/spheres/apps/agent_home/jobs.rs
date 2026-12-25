@@ -31,6 +31,9 @@ pub(super) fn summary(job: &DurableJob) -> String {
     {
         return r.to_owned();
     }
+    if job.op_id == ASSIGNMENT_OP_ID && job.state == JobState::Reconciling {
+        return "Check Live Activity before retrying".into();
+    }
     if matches!(job.op_id.as_str(), ASSIGNMENT_OP_ID | CONSULT_OP_ID)
         && let Some(code) = job
             .checkpoint_json
@@ -70,9 +73,6 @@ pub(super) fn summary(job: &DurableJob) -> String {
         );
     }
     if job.op_id == ASSIGNMENT_OP_ID {
-        if job.state == JobState::Reconciling {
-            return "Check for a reply before retrying".into();
-        }
         let route = job
             .checkpoint_json
             .as_ref()
