@@ -123,6 +123,17 @@ pub(crate) fn preview(name: &str, args: &Value) -> Result<Value, String> {
     Ok(json!({"product": product, "title": title, "body": body, "state": "preview", "saved": false, "submitted": false}))
 }
 
+fn skill_tier_info(model: &str) -> (&'static str, u32) {
+    let m = model.to_ascii_lowercase();
+    if ["nemotron", "qwen3-4b", "inkling", "mini", "nano", "4b", "8b", "9b", "small"].iter().any(|k| m.contains(k)) {
+        ("small_model", 100)
+    } else if ["qwen4", "qwen3-14b", "qwen3.5", "gemma", "sonnet", "flash", "14b", "27b", "35b"].iter().any(|k| m.contains(k)) {
+        ("mid_level", 200)
+    } else {
+        ("frontier", 500)
+    }
+}
+
 fn preview_skill_check(args: &Value) -> Result<Value, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -137,82 +148,81 @@ fn preview_skill_check(args: &Value) -> Result<Value, String> {
         cases: Option<Vec<Value>>,
     }
     let req: SkillCheckArgs = serde_json::from_value(args.clone()).map_err(|_| {
-        "Supply currentSkillMd and proposedSkillMd (plus optional targetModel, targetEffort, targetTiers, targetHarness, depth, cases)."
+        "Supply currentSkillMd and proposedSkillMd (optional targetModel, targetEffort, targetTiers, targetHarness, depth, cases)."
     })?;
     let (curr, prop) = (req.current_skill_md.trim(), req.proposed_skill_md.trim());
     if curr.is_empty() || prop.is_empty() || req.current_skill_md.len() > 65_536 || req.proposed_skill_md.len() > 65_536 {
         return Err("Both currentSkillMd and proposedSkillMd must be non-empty and <= 64 KiB.".into());
     }
     let mut secret_kinds: Vec<String> = PrivacyShield::detect_secrets(&req.current_skill_md)
-        .into_iter()
-        .chain(PrivacyShield::detect_secrets(&req.proposed_skill_md))
-        .map(|f| f.kind)
-        .collect();
+        .into_iter().chain(PrivacyShield::detect_secrets(&req.proposed_skill_md)).map(|f| f.kind).collect();
     secret_kinds.sort();
     secret_kinds.dedup();
     let blocked_by_secrets = !secret_kinds.is_empty();
-    let curr_lines: Vec<&str> = req.current_skill_md.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let prop_lines: Vec<&str> = req.proposed_skill_md.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    fn non_empty(s: &str) -> Vec<&str> { s.lines().map(str::trim).filter(|l| !l.is_empty()).collect() }
+    let (curr_lines, prop_lines) = (non_empty(&req.current_skill_md), non_empty(&req.proposed_skill_md));
     let added_lines = prop_lines.iter().filter(|l| !curr_lines.contains(l)).count();
     let removed_lines = curr_lines.iter().filter(|l| !prop_lines.contains(l)).count();
     let identical = curr == prop;
-    let curr_words = req.current_skill_md.split_whitespace().count();
-    let prop_words = req.proposed_skill_md.split_whitespace().count();
+    let (curr_words, prop_words) = (curr.split_whitespace().count(), prop.split_whitespace().count());
+    let prop_tokens_est = prop.len().div_ceil(4);
     let cases = req.cases.unwrap_or_default();
-    let intervene_count = cases.iter().filter(|c| c.get("kind").and_then(Value::as_str) == Some("intervene")).count();
-    let back_off_count = cases.iter().filter(|c| c.get("kind").and_then(Value::as_str) == Some("back_off")).count();
-    let depth = match req.depth.as_deref().unwrap_or("quick") {
-        "standard" => ("standard", "3.00"),
-        "deep" => ("deep", "5.00"),
-        _ => ("quick", "1.00"),
+    let count_kind = |k| cases.iter().filter(|c| c.get("kind").and_then(Value::as_str) == Some(k)).count();
+    fn opt<'a>(v: &'a Option<String>, d: &'a str) -> &'a str { v.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(d) }
+    let depth = match req.depth.as_deref() { Some("standard") => "standard", Some("deep") => "deep", _ => "quick" };
+    let (target_model, target_effort, target_harness) =
+        (opt(&req.target_model, "gemini-4-neon"), opt(&req.target_effort, "high"), opt(&req.target_harness, "cloak"));
+    let (model_tier, base_cents) = skill_tier_info(target_model);
+    let mut target_tiers: Vec<String> = req.target_tiers.unwrap_or_default().into_iter()
+        .filter(|t| matches!(t.as_str(), "frontier" | "mid_level" | "small_model")).collect();
+    target_tiers.sort();
+    target_tiers.dedup();
+    let slug_name = prop.strip_prefix("---").and_then(|s| s.split("---").next())
+        .and_then(|fm| fm.lines().find_map(|l| l.trim().strip_prefix("name:")))
+        .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\'')).filter(|s| !s.is_empty()).unwrap_or("skill");
+    let tier_row = |t: &str| match t {
+        "small_model" => (100u32, "Nemotron_3_Nano_4B_low"),
+        "mid_level" => (200, "Qwen4_35B_medium"),
+        _ => (500, "Astra_6_3_high"),
     };
-    let target_model = req.target_model.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("gemini-4-neon");
-    let target_effort = req.target_effort.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("high");
-    let target_tiers: Vec<String> = req
-        .target_tiers
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|t| matches!(t.as_str(), "frontier" | "mid_level" | "small_model"))
-        .collect();
-    let target_harness = req.target_harness.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("cloak");
+    let (cents, variants) = if target_tiers.is_empty() {
+        (base_cents, vec![format!("{slug_name}_{}_{target_effort}", target_model.replace(['-', '.', ':'], "_"))])
+    } else {
+        let cents = target_tiers.iter().map(|t| tier_row(t).0).sum();
+        let vs = target_tiers.iter().map(|t| format!("{slug_name}_{}", tier_row(t).1)).collect();
+        (cents, vs)
+    };
+    let price_usdc = format!("{}.{:02}", cents / 100, cents % 100);
     let ready = !blocked_by_secrets && !identical;
     let (headline, next_step) = if blocked_by_secrets {
-        (
-            format!("Blocked locally at $0: detected {} before anything left this machine.", secret_kinds.join(", ")),
-            "Remove the detected secret(s) and re-run cloak_regents_skill_check.".to_string(),
-        )
+        (format!("Blocked locally at $0: detected {} before anything left this machine.", secret_kinds.join(", ")),
+            "Remove the detected secret(s) and re-run cloak_regents_skill_check.".into())
     } else if identical {
-        (
-            "Current and proposed Skill are identical — no edit to verify yet.".to_string(),
-            "Edit proposedSkillMd first, then re-run cloak_regents_skill_check.".to_string(),
-        )
+        ("Current and proposed Skill are identical — no edit to verify yet.".into(),
+            "Edit proposedSkillMd first, then re-run cloak_regents_skill_check.".into())
     } else {
-        (
-            format!(
-                "Ready for ${} {} Skill check on {} ({} · {}): +{} / -{} lines, {} custom case(s).",
-                depth.1, depth.0, target_model, target_effort, target_harness, added_lines, removed_lines, cases.len()
-            ),
-            format!("Call techtree_check_skill (dry_run: false) or run `regents techtree skills check` (${} USDC/card).", depth.1),
-        )
+        (format!("Ready for ${price_usdc} check on {target_model} ({model_tier} · {target_effort}): +{added_lines}/-{removed_lines}."),
+            format!("Call techtree_check_skill (dry_run: false) or run `regents techtree skills check` (${price_usdc})."))
     };
+    let ep = "https://regents.sh/api/v1/techtree/skills/check";
     Ok(json!({
         "state": "preview", "saved": false, "submitted": false, "costUsd": 0.0,
         "ready": ready, "blockedBySecrets": blocked_by_secrets, "secretKinds": secret_kinds,
-        "headline": headline, "nextStep": next_step,
-        "targetModel": target_model, "targetEffort": target_effort,
-        "targetTiers": target_tiers, "targetHarness": target_harness,
-        "depth": depth.0, "priceUsdc": depth.1,
-        "diff": {
-            "identical": identical, "currentWords": curr_words, "proposedWords": prop_words,
-            "wordDelta": prop_words as isize - curr_words as isize,
-            "addedLines": added_lines, "removedLines": removed_lines
-        },
-        "cases": { "total": cases.len(), "intervene": intervene_count, "backOff": back_off_count },
+        "headline": headline, "nextStep": next_step, "depth": depth, "priceUsdc": price_usdc,
+        "targetModel": target_model, "modelTier": model_tier, "targetEffort": target_effort,
+        "targetTiers": target_tiers, "targetHarness": target_harness, "deliverableVariants": variants,
+        "overTokenBudget": prop_tokens_est > 3_000, "proposedTokensEst": prop_tokens_est,
+        "diff": { "identical": identical, "currentWords": curr_words, "proposedWords": prop_words,
+            "wordDelta": prop_words as isize - curr_words as isize, "addedLines": added_lines, "removedLines": removed_lines },
+        "cases": { "total": cases.len(), "intervene": count_kind("intervene"), "backOff": count_kind("back_off") },
         "forAgents": {
-            "readyToRun": ready, "blockedBySecrets": blocked_by_secrets,
+            "readyToRun": ready, "blockedBySecrets": blocked_by_secrets, "modelTier": model_tier,
             "targetModel": target_model, "targetEffort": target_effort, "targetTiers": target_tiers,
-            "mcpTool": "techtree_check_skill", "cliCommand": "regents techtree skills check --stdin",
-            "httpEndpoint": "https://regents.sh/api/v1/techtree/skills/check"
+            "deliverableVariants": variants, "mcpTool": "techtree_check_skill",
+            "cliCommand": "regents techtree skills check --stdin", "httpEndpoint": ep,
+            "stripeMppCmd": format!("npx @stripe/link-cli mpp pay {ep} -X POST -d @request.json"),
+            "tempoMppCmd": format!("tempo request -X POST {ep} --json @request.json"),
+            "baseX402Cmd": format!("purl -X POST {ep} -d @request.json")
         }
     }))
 }
