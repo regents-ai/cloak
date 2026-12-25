@@ -4,6 +4,10 @@ use sha3::{Digest, Keccak256};
 use tacit_wallet_v2::{Lander, Wallet, seed_from_root};
 use zeroize::Zeroizing;
 
+pub mod recovery;
+pub mod replay;
+pub mod spend;
+
 pub const LANDER: &str = "0x000000000000001a8f86d612db457d7c0252a282";
 pub const DAI: &str = "0x6b175474e89094c44da98b954eedeac495271d0f";
 pub const WSTETH: &str = "0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0";
@@ -54,6 +58,30 @@ pub fn receive(root: &[u8; 32]) -> Result<(String, String)> {
     // Token addresses are only needed for spend and refund validation.
     let wallet = wallet(root, [0; 20], [0; 20])?;
     Ok((wallet.address().encode(), wallet.address().encode_short()))
+}
+
+/// The desktop supplies only the result of its two-provider finalized read.
+pub fn scan(root: &[u8; 32], data: &[u8]) -> Result<replay::WalletState> {
+    ensure!(data.len() <= 128 << 20, "Starfish history is too large.");
+    let snapshot: replay::Snapshot = serde_json::from_slice(data)?;
+    snapshot.validate()?;
+    ensure!(snapshot.recovery.is_none(), "Unexpected recovery data.");
+    let w = wallet(root, address(&snapshot.tac)?, address(&snapshot.switched_tac)?)?;
+    replay::WalletState::scan(w, snapshot)
+}
+
+pub fn balances(session: &replay::WalletState) -> Result<Vec<(u64, usize, Option<u64>)>> {
+    use tacit_wallet_v2::{ASSETS, Terms};
+    ASSETS
+        .into_iter()
+        .map(|asset| {
+            let n = u64::try_from(session.wallet.balance(asset))?;
+            let count = session.wallet.unspent(asset).filter(|n| n.value > 0).count();
+            let terms = Terms::of(&session.state, asset)
+                .ok_or_else(|| anyhow::anyhow!("Unknown Starfish asset."))?;
+            Ok((n, count, (!session.snapshot.frozen).then(|| terms.paid_out(n))))
+        })
+        .collect()
 }
 
 #[cfg(test)]
