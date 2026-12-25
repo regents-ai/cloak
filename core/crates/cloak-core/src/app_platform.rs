@@ -437,7 +437,7 @@ const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
          &["cloak_wallet_propose_private_pay"]), (false, false, true)),
     dom(("peer_bridge", "Cloak Peer Bridge", "connectedApps", "agentHome", "localFirst"),
         (&["cloak_peer_"],
-         &["cloak_peer_list", "cloak_peer_peek", "cloak_peer_read", "cloak_peer_usage", "cloak_peer_workers"],
+         &["cloak_peer_list", "cloak_peer_peek", "cloak_peer_read", "cloak_peer_usage", "cloak_peer_workers", "cloak_peer_wait"],
          &["cloak_peer_send", "cloak_peer_spawn", "cloak_peer_stop"], &[]), (false, false, false)),
 ];
 
@@ -608,9 +608,24 @@ pub fn peer_mcp_tool_definitions() -> Vec<Value> {
         S::strict(
             "cloak_peer_workers",
             "Inspect active and recent governed CLI subagent workers spawned in the approved project folder \
-             (status, model, live step, token usage, and redacted output preview wrapped as untrusted data).",
+             (status, model, live step, token usage, worktree diff summary, and redacted output preview wrapped as untrusted data).",
             &[
-                P::str("workerId", "Optional worker UUID to inspect a single worker's preview and usage."),
+                P::str("workerId", "Optional worker UUID to inspect a single worker's preview and diff."),
+                P::str("projectPath", "Optional approved Cloak project folder path."),
+            ],
+            &[],
+        ),
+        S::strict(
+            "cloak_peer_wait",
+            "Zero-token wait until one (`any`) or all (`all`) running CLI subagent workers in the approved project \
+             finish, hit quota, or time out (returns redacted worker summaries and worktree diff stats).",
+            &[
+                P::str_array(
+                    "workerIds",
+                    Some("Optional list of worker UUIDs to wait for; defaults to all currently active workers in the project."),
+                ),
+                P::enum_str("waitFor", &["any", "all"], Some("Return when `any` worker finishes (default) or when `all` finish.")),
+                P::int_range("timeoutSeconds", 1, 300, Some("Maximum seconds to wait (1-300, default 60).")),
                 P::str("projectPath", "Optional approved Cloak project folder path."),
             ],
             &[],
@@ -631,6 +646,9 @@ pub fn peer_mcp_tool_definitions() -> Vec<Value> {
                     &["read_only", "scoped_edits"],
                     Some("`read_only` (default, --mode plan) or `scoped_edits` (--mode accept-edits)."),
                 ),
+                P::bool_plain("isolateWorktree"),
+                P::bool_plain("autoPostToBus"),
+                P::str("notifyCallerPeer", "Optional project-matched `ocs` peer target to ping on completion."),
                 P::int_range("timeoutSeconds", 30, 1800, Some("Hard print-timeout in seconds (default 600).")),
                 P::str("resumeConversationId", "Optional `agy` conversation UUID from a prior worker run."),
                 P::str("jsonSchema", "Optional JSON schema string to structure final output."),

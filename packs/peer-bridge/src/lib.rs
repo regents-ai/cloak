@@ -13,6 +13,7 @@ pub mod cli_usage;
 pub mod ocs_adapter;
 pub mod shield;
 pub mod workers;
+pub mod worktree;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,8 +41,9 @@ use crate::ocs_adapter::{
 };
 use crate::shield::{sanitize_outbound_message, wrap_untrusted_peer_payload};
 use crate::workers::{
-    CliWorkerSnapshot, MAX_CONCURRENT_CLI_WORKERS, PeerSpawnProposal, PeerWorkerManager,
-    SpawnProposalStatus, SpawnProposalStore, ValidatedSpawnSpec, spawn_proposal_digest,
+    CliWorkerSnapshot, DEFAULT_WAIT_TIMEOUT_SECS, MAX_CONCURRENT_CLI_WORKERS,
+    MAX_WAIT_TIMEOUT_SECS, PeerSpawnProposal, PeerWorkerManager, SpawnProposalStatus,
+    SpawnProposalStore, ValidatedSpawnSpec, WaitForMode, spawn_proposal_digest,
     validate_spawn_request,
 };
 
@@ -587,6 +589,9 @@ impl PeerBridge {
             model: claimed.model.clone(),
             effort: claimed.effort.clone(),
             access_mode: claimed.access_mode,
+            isolate_worktree: claimed.isolate_worktree,
+            auto_post_to_bus: claimed.auto_post_to_bus,
+            notify_caller_peer: claimed.notify_caller_peer.clone(),
             timeout_seconds: claimed.timeout_seconds,
             resume_conversation_id: claimed.resume_conversation_id.clone(),
             json_schema: claimed.json_schema.clone(),
@@ -822,6 +827,61 @@ impl PeerBridge {
                     false,
                 ))
             }
+            "cloak_peer_wait" => {
+                let Some(mgr) = workers else {
+                    return Err((
+                        501,
+                        "peer_workers_unavailable",
+                        "CLI subagent manager is unavailable in this host.".into(),
+                    ));
+                };
+                let (_, slug) = canonical_project_key(&project_root);
+                let wait_for = WaitForMode::parse(
+                    args.get("waitFor")
+                        .or_else(|| args.get("wait_for"))
+                        .and_then(Value::as_str),
+                )
+                .map_err(|m| (400, "invalid_wait_for", m))?;
+                let timeout_secs = args
+                    .get("timeoutSeconds")
+                    .or_else(|| args.get("timeout_seconds"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_WAIT_TIMEOUT_SECS)
+                    .clamp(1, MAX_WAIT_TIMEOUT_SECS);
+                let mut ids = Vec::new();
+                if let Some(arr) = args
+                    .get("workerIds")
+                    .or_else(|| args.get("worker_ids"))
+                    .and_then(Value::as_array)
+                {
+                    for item in arr {
+                        let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let id = Uuid::parse_str(raw).map_err(|_| {
+                            (
+                                400,
+                                "invalid_worker_id",
+                                format!("workerIds entry '{raw}' must be a valid UUID."),
+                            )
+                        })?;
+                        ids.push(id);
+                    }
+                }
+                let filter = (!ids.is_empty()).then_some(ids.as_slice());
+                let outcome = mgr.wait_for_workers(
+                    &slug,
+                    filter,
+                    wait_for,
+                    std::time::Duration::from_secs(timeout_secs),
+                );
+                let payload = serde_json::to_value(outcome).unwrap_or_else(|_| json!({}));
+                Ok((
+                    wrap_untrusted_peer_payload("cloak_cli_subagent_wait", payload),
+                    false,
+                ))
+            }
             "cloak_peer_spawn" => {
                 if !private_cloud_online {
                     return Err((
@@ -882,6 +942,9 @@ impl PeerBridge {
                     model: spec.model,
                     effort: spec.effort,
                     access_mode: spec.access_mode,
+                    isolate_worktree: spec.isolate_worktree,
+                    auto_post_to_bus: spec.auto_post_to_bus,
+                    notify_caller_peer: spec.notify_caller_peer,
                     timeout_seconds: spec.timeout_seconds,
                     resume_conversation_id: spec.resume_conversation_id,
                     json_schema: spec.json_schema,

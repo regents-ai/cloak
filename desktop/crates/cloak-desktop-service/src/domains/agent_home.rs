@@ -121,6 +121,10 @@ pub enum VerifiedAgentHomeOp {
         expected_policy_epoch: u64,
         project_name: String,
     },
+    ApplyPeerWorkerPatch {
+        worker_id: Uuid,
+        title: String,
+    },
 }
 
 impl VerifiedAgentHomeOp {
@@ -150,7 +154,7 @@ impl VerifiedAgentHomeOp {
                 expected_policy_epoch: e,
                 ..
             } => Some(e),
-            Self::RecoverHandoff { .. } => None,
+            Self::RecoverHandoff { .. } | Self::ApplyPeerWorkerPatch { .. } => None,
         }
     }
 }
@@ -198,6 +202,9 @@ pub enum AgentHomeOp {
         worker_id: Uuid,
     },
     StopAllPeerWorkers,
+    DiscardPeerWorkerWorktree {
+        worker_id: Uuid,
+    },
 }
 
 fn s_err<T, E: Display>(r: Result<T, E>) -> Result<T, String> {
@@ -540,6 +547,80 @@ impl DesktopService {
         })
     }
 
+    /// Zero-disk-I/O read of live governed CLI subagents for top-bar Crown badge and popover.
+    pub fn live_peer_cli_workers(&self) -> (usize, Vec<super::peer_bridge::PeerCliWorkerSummary>) {
+        #[cfg(feature = "pack-peer-bridge")]
+        {
+            let maybe_mgr = self
+                .with_inner(|g| (!g.meta.locked).then(|| std::sync::Arc::clone(&g.peer_workers)));
+            let Some(mgr) = maybe_mgr else {
+                return (0, Vec::new());
+            };
+            super::peer_bridge::summarize_live_workers(&mgr)
+        }
+        #[cfg(not(feature = "pack-peer-bridge"))]
+        {
+            (0, Vec::new())
+        }
+    }
+
+    /// Non-blocking stop for one CLI subagent from the top-bar Crown popover.
+    pub fn stop_peer_cli_worker_async(&self, worker_id: Uuid) {
+        #[cfg(feature = "pack-peer-bridge")]
+        {
+            let (locked, svc_gen, mgr) = self.with_inner(|g| {
+                (
+                    g.meta.locked,
+                    g.meta.service_generation,
+                    std::sync::Arc::clone(&g.peer_workers),
+                )
+            });
+            if locked {
+                return;
+            }
+            let svc = self.clone();
+            std::thread::spawn(move || {
+                if let Ok(snap) = mgr.stop_worker(worker_id, "Stopped from Agents menu.") {
+                    svc.emit_agent_home_updated(
+                        svc_gen,
+                        format!("Stopped Gemini subagent ({}).", snap.model),
+                    );
+                }
+            });
+        }
+        #[cfg(not(feature = "pack-peer-bridge"))]
+        {
+            let _ = worker_id;
+        }
+    }
+
+    /// Non-blocking stop for all active CLI subagents from the top-bar Crown popover.
+    pub fn stop_all_peer_cli_workers_async(&self) {
+        #[cfg(feature = "pack-peer-bridge")]
+        {
+            let (locked, svc_gen, mgr) = self.with_inner(|g| {
+                (
+                    g.meta.locked,
+                    g.meta.service_generation,
+                    std::sync::Arc::clone(&g.peer_workers),
+                )
+            });
+            if locked {
+                return;
+            }
+            let svc = self.clone();
+            std::thread::spawn(move || {
+                let count = mgr.stop_all("Stopped all CLI subagents from Agents menu.");
+                if count > 0 {
+                    svc.emit_agent_home_updated(
+                        svc_gen,
+                        format!("Stopped {count} active Gemini CLI subagent(s)."),
+                    );
+                }
+            });
+        }
+    }
+
     pub fn list_readonly_siwa_identities(&self, max_bytes: u64) -> Vec<SiwaAgentRecord> {
         if self.lock_inner().meta.locked {
             return Vec::new();
@@ -674,7 +755,8 @@ impl DesktopService {
             }
             V::ApprovePeerHandoff { .. }
             | V::ApprovePeerSpawn { .. }
-            | V::GrantPeerCliLink { .. } => {}
+            | V::GrantPeerCliLink { .. }
+            | V::ApplyPeerWorkerPatch { .. } => {}
         }
         let msg = if let V::ApprovePeerHandoff {
             proposal_id,
@@ -798,6 +880,20 @@ impl DesktopService {
                 let _ = (project_root, project_name);
                 return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
             }
+        } else if let V::ApplyPeerWorkerPatch { worker_id, title } = op {
+            #[cfg(feature = "pack-peer-bridge")]
+            {
+                let approved = self.approved_peer_roots(&dir, live)?;
+                let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
+                drop(_gate);
+                let (_, changed) = workers.apply_worker_worktree(worker_id, &approved)?;
+                format!("Applied isolated patch from '{title}' ({changed} file(s) updated).")
+            }
+            #[cfg(not(feature = "pack-peer-bridge"))]
+            {
+                let _ = (worker_id, title);
+                return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+            }
         } else {
             let snap = resolve_live_policy_for_mutation(&dir, live, now)?;
             if let Some(exp) = op.expected_epoch()
@@ -899,7 +995,8 @@ impl DesktopService {
                 }
                 V::ApprovePeerHandoff { .. }
                 | V::ApprovePeerSpawn { .. }
-                | V::GrantPeerCliLink { .. } => unreachable!(),
+                | V::GrantPeerCliLink { .. }
+                | V::ApplyPeerWorkerPatch { .. } => unreachable!(),
             }
         };
         self.emit_agent_home_updated(live.service_generation, msg.clone());
@@ -1134,6 +1231,20 @@ impl DesktopService {
                 }
                 #[cfg(not(feature = "pack-peer-bridge"))]
                 {
+                    return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+                }
+            }
+            O::DiscardPeerWorkerWorktree { worker_id } => {
+                #[cfg(feature = "pack-peer-bridge")]
+                {
+                    let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
+                    drop(_gate);
+                    let snap = workers.discard_worker_worktree(worker_id)?;
+                    format!("Discarded isolated worktree diff from '{}'.", snap.title)
+                }
+                #[cfg(not(feature = "pack-peer-bridge"))]
+                {
+                    let _ = worker_id;
                     return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
                 }
             }

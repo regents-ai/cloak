@@ -1,11 +1,17 @@
 //! Interactive Agent Home controls for optional Peer Bridge (masked peer handoffs
 //! plus governed local Gemini CLI `agy` subagents) without exposing raw prompt bodies.
 use cloak_desktop_service::domains::peer_bridge::{
-    PeerBridgeSummary, PeerHandoffStatus as S, PeerSpawnStatus as Sp,
+    PeerBridgeSummary, PeerCliWorkerSummary, PeerHandoffStatus as S, PeerSpawnStatus as Sp,
 };
 use cloak_desktop_service::{AgentHomeOp, VerifiedAgentHomeOp};
-use cloak_ui_kit::{Btn, FormPageBuilder, Format, NoticeTone as Tone, Row, StatusPill, UiSurface};
+use cloak_ui_kit::{
+    BrandMark, Btn, FormPageBuilder, Format, LucideIcon, NoticeTone as Tone, Row, StatusPill,
+    ThemeTokens, UiSurface,
+};
+use gpui_kit::component::{Sizable as _, h_flex, spinner::Spinner, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use uuid::Uuid;
 
 fn format_elapsed(secs: u64) -> String {
     if secs >= 60 {
@@ -255,6 +261,19 @@ pub(super) fn render_section<V: 'static>(
         if w.total_tokens > 0 {
             parts.push(format_tokens(w.total_tokens));
         }
+        if let Some(seq) = w.bus_seq {
+            parts.push(format!("Bus #{seq}"));
+        }
+        if let Some(ref wt_lbl) = w.worktree_status_label {
+            if w.worktree_changed_files > 0 {
+                parts.push(format!(
+                    "{wt_lbl} ({})",
+                    Format::plural(w.worktree_changed_files, "file", "files")
+                ));
+            } else {
+                parts.push(wt_lbl.clone());
+            }
+        }
         if let Some(ref err) = w.error_summary {
             parts.push(err.clone());
         }
@@ -276,12 +295,59 @@ pub(super) fn render_section<V: 'static>(
                 cx,
             ));
         }
-        Row::sub(
+        if w.worktree_can_apply {
+            let op = VerifiedAgentHomeOp::ApplyPeerWorkerPatch {
+                worker_id: w.worker_id,
+                title: w.title.clone(),
+            };
+            let on_v = on_verified.clone();
+            right = right.child(Btn::v_primary(
+                format!("ah-peer-worker-apply-{short}"),
+                "Apply patch",
+                !can_mut,
+                move |t, cx| on_v(op.clone(), t, cx),
+                cx,
+            ));
+        }
+        if w.worktree_can_discard {
+            let op = AgentHomeOp::DiscardPeerWorkerWorktree {
+                worker_id: w.worker_id,
+            };
+            let on_s = on_simple.clone();
+            right = right.child(Btn::view(
+                format!("ah-peer-worker-discard-{short}"),
+                "Discard",
+                Btn::Ghost,
+                !can_mut,
+                move |t, cx| on_s(op.clone(), t, cx),
+                cx,
+            ));
+        }
+        let row = Row::sub(
             format!("Subagent · {}", w.title),
             parts.join(" · "),
             right,
             cx,
-        )
+        );
+        if let Some(ref stat) = w.worktree_diff_stat
+            && !stat.trim().is_empty()
+        {
+            v_flex()
+                .gap_1()
+                .child(row)
+                .child(
+                    UiSurface::sub(cx)
+                        .id(format!("ah-peer-worker-diff-{short}"))
+                        .children(
+                            stat.lines()
+                                .take(8)
+                                .map(|line| UiSurface::quiet(line.to_owned(), cx)),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            row
+        }
     }));
 
     // Staged CLI subagent spawn proposals awaiting 1-click owner approval.
@@ -304,9 +370,14 @@ pub(super) fn render_section<V: 'static>(
         };
         let short = item.proposal_id.simple().to_string();
         let masked = Format::plural(item.masked_count, "item masked", "items masked");
+        let access_desc = if item.isolated_worktree {
+            format!("{} (isolated worktree)", item.access_label)
+        } else {
+            item.access_label.clone()
+        };
         let sub = format!(
             "{} · {} · {} · {} · {masked}",
-            item.project_name, item.caller_label, item.model, item.access_label
+            item.project_name, item.caller_label, item.model, access_desc
         );
         let mut right = UiSurface::row_wrap()
             .gap_1()
@@ -413,4 +484,127 @@ pub(super) fn render_section<V: 'static>(
 
     page.empty_fallback("No opted-in projects or peer handoffs yet.")
         .rows(rows)
+}
+
+/// Compact live CLI subagent monitor for the top-bar Crown popover.
+pub(super) fn render_crown_cli_workers<V: 'static>(
+    workers: &[PeerCliWorkerSummary],
+    active_count: usize,
+    on_stop: impl Fn(Uuid, &mut V, &mut Context<V>) + Clone + 'static,
+    on_stop_all: impl Fn(&mut V, &mut Context<V>) + Clone + 'static,
+    cx: &mut Context<V>,
+) -> Option<AnyElement> {
+    if !cfg!(feature = "pack-peer-bridge") || workers.is_empty() {
+        return None;
+    }
+    let theme = ThemeTokens::of(cx);
+    let total_tokens: u64 = workers.iter().map(|w| w.total_tokens).sum();
+    let heading = h_flex()
+        .items_center()
+        .gap_2()
+        .child(UiSurface::heading_xs(Format::plural(
+            workers.len(),
+            "CLI subagent",
+            "CLI subagents",
+        )))
+        .when(active_count > 0, |bar| {
+            bar.when(!cx.reduce_motion(), |bar| {
+                bar.child(Spinner::new().xsmall())
+            })
+            .child(StatusPill::label(
+                format!("{active_count} active"),
+                Tone::InfoBlue,
+                cx,
+            ))
+        })
+        .when(total_tokens > 0, |bar| {
+            bar.child(
+                UiSurface::quiet(format_tokens(total_tokens), cx)
+                    .font_features(ThemeTokens::tabular_nums()),
+            )
+        })
+        .child(div().flex_1())
+        .when(active_count > 0, |bar| {
+            let stop_all = on_stop_all.clone();
+            bar.child(Btn::view(
+                "crown-cli-stop-all",
+                Format::pick(active_count == 1, "Stop", "Stop all"),
+                Btn::Danger,
+                false,
+                move |t, cx| stop_all(t, cx),
+                cx,
+            ))
+        });
+
+    let rows = workers.iter().take(6).map(|w| {
+        let short = w.worker_id.simple().to_string();
+        let tone = if w.active {
+            Tone::InfoBlue
+        } else if w.quota_exhausted || w.state_label == "Failed" || w.state_label == "Timed out" {
+            Tone::SecurityOrange
+        } else if w.state_label == "Completed" {
+            Tone::LiveGreen
+        } else {
+            Tone::Neutral
+        };
+        let mut meta = vec![w.model.clone(), format_elapsed(w.elapsed_secs)];
+        if let Some(ref step) = w.active_step {
+            meta.push(step.clone());
+        } else if w.worktree_changed_files > 0 && w.worktree_can_apply {
+            meta.push(format!(
+                "Diff ready ({})",
+                Format::plural(w.worktree_changed_files, "file", "files")
+            ));
+        }
+        let wid = w.worker_id;
+        let stop_one = on_stop.clone();
+        h_flex()
+            .id(format!("crown-cli-worker-{short}"))
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .py_1()
+            .px_2()
+            .rounded(px(7.))
+            .bg(theme.control_surface)
+            .child(BrandMark::icon(LucideIcon::Terminal, 13.).text_color(theme.muted_fg))
+            .child(
+                UiSurface::heading_xs(w.title.clone())
+                    .min_w_0()
+                    .max_w(px(190.))
+                    .truncate(),
+            )
+            .child(
+                UiSurface::quiet(meta.join(" · "), cx)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_features(ThemeTokens::tabular_nums()),
+            )
+            .child(StatusPill::label(w.state_label.clone(), tone, cx))
+            .when(w.active, |row| {
+                row.child(Btn::view(
+                    format!("crown-cli-stop-{short}"),
+                    "Stop",
+                    Btn::Ghost,
+                    false,
+                    move |t, cx| stop_one(wid, t, cx),
+                    cx,
+                ))
+            })
+    });
+
+    Some(
+        v_flex()
+            .id("crown-cli-workers-panel")
+            .w_full()
+            .min_w_0()
+            .gap_1p5()
+            .pt_2()
+            .border_t_1()
+            .border_color(theme.divider)
+            .child(heading)
+            .children(rows)
+            .into_any_element(),
+    )
 }

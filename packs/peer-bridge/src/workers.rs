@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -20,12 +20,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::channel::canonical_project_key;
+use crate::channel::{ChannelStore, DeliveryStatus, PeerMessageRecord, canonical_project_key};
 use crate::cli_usage::{
     CLI_AGY_ID, CliUsageReport, TaskTier, is_safe_model_id, locate_cli_binary,
     recommend_gemini_tiers,
 };
+use crate::ocs_adapter::{deliver_via_ocs, locate_ocs_binary};
 use crate::shield::{sanitize_inbound_preview, sanitize_outbound_message};
+use crate::worktree::{
+    IsolatedWorktree, WorktreeReviewState, apply_worktree_patch, collect_worktree_diff,
+    create_isolated_worktree, remove_worktree,
+};
 
 pub const MAX_CONCURRENT_CLI_WORKERS: usize = 6;
 const MAX_RETAINED_WORKERS: usize = 24;
@@ -40,6 +45,48 @@ const MIN_PRINT_TIMEOUT_SECS: u64 = 30;
 const MAX_PRINT_TIMEOUT_SECS: u64 = 1800;
 
 static SPAWN_PROPOSAL_WRITES: Mutex<()> = Mutex::new(());
+
+pub const DEFAULT_WAIT_TIMEOUT_SECS: u64 = 60;
+pub const MAX_WAIT_TIMEOUT_SECS: u64 = 300;
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitForMode {
+    Any,
+    All,
+}
+
+impl WaitForMode {
+    pub fn parse(raw: Option<&str>) -> Result<Self, String> {
+        match raw.map(str::trim).unwrap_or("any") {
+            "" | "any" | "first" => Ok(Self::Any),
+            "all" => Ok(Self::All),
+            other => Err(format!(
+                "Unsupported waitFor '{other}'. Use 'any' or 'all'."
+            )),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::All => "all",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitWorkersOutcome {
+    pub timed_out: bool,
+    pub wait_for: WaitForMode,
+    pub remaining_active: usize,
+    pub workers: Vec<CliWorkerSnapshot>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -124,6 +171,12 @@ pub struct PeerSpawnProposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub access_mode: WorkerAccessMode,
+    #[serde(default)]
+    pub isolate_worktree: bool,
+    #[serde(default = "default_true")]
+    pub auto_post_to_bus: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_caller_peer: Option<String>,
     pub timeout_seconds: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_conversation_id: Option<String>,
@@ -200,6 +253,20 @@ pub struct CliWorkerSnapshot {
     pub response_preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_summary: Option<String>,
+    #[serde(default)]
+    pub isolated_worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_base_commit: Option<String>,
+    #[serde(default)]
+    pub worktree_changed_files: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_diff_stat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_patch_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_status: Option<WorktreeReviewState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -214,6 +281,9 @@ pub struct ValidatedSpawnSpec {
     pub model: String,
     pub effort: Option<String>,
     pub access_mode: WorkerAccessMode,
+    pub isolate_worktree: bool,
+    pub auto_post_to_bus: bool,
+    pub notify_caller_peer: Option<String>,
     pub timeout_seconds: u64,
     pub resume_conversation_id: Option<String>,
     pub json_schema: Option<String>,
@@ -224,13 +294,16 @@ pub struct ValidatedSpawnSpec {
 impl ValidatedSpawnSpec {
     pub fn digest(&self) -> String {
         let input = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             self.project_slug,
             self.workdir.to_string_lossy(),
             self.runtime,
             self.model,
             self.effort.as_deref().unwrap_or(""),
             self.access_mode.label(),
+            self.isolate_worktree,
+            self.auto_post_to_bus,
+            self.notify_caller_peer.as_deref().unwrap_or(""),
             self.timeout_seconds,
             self.resume_conversation_id.as_deref().unwrap_or(""),
             self.json_schema.as_deref().unwrap_or(""),
@@ -242,13 +315,16 @@ impl ValidatedSpawnSpec {
 
 pub fn spawn_proposal_digest(p: &PeerSpawnProposal) -> String {
     let input = format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         p.project_slug,
         p.workdir,
         p.runtime,
         p.model,
         p.effort.as_deref().unwrap_or(""),
         p.access_mode.label(),
+        p.isolate_worktree,
+        p.auto_post_to_bus,
+        p.notify_caller_peer.as_deref().unwrap_or(""),
         p.timeout_seconds,
         p.resume_conversation_id.as_deref().unwrap_or(""),
         p.json_schema.as_deref().unwrap_or(""),
@@ -381,6 +457,40 @@ pub fn validate_spawn_request(
             .or_else(|| args.get("access_mode"))
             .and_then(Value::as_str),
     )?;
+    let isolate_worktree = args
+        .get("isolateWorktree")
+        .or_else(|| args.get("isolate_worktree"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if isolate_worktree && access_mode != WorkerAccessMode::ScopedEdits {
+        return Err("isolateWorktree: true requires accessMode: \"scoped_edits\".".into());
+    }
+    let auto_post_to_bus = args
+        .get("autoPostToBus")
+        .or_else(|| args.get("auto_post_to_bus"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let notify_caller_peer = match args
+        .get("notifyCallerPeer")
+        .or_else(|| args.get("notify_caller_peer"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let valid = raw.len() <= 96
+                && !raw.starts_with('-')
+                && !raw.contains('@')
+                && raw
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+            if !valid {
+                return Err(format!("Invalid notifyCallerPeer target '{raw}'."));
+            }
+            Some(raw.to_owned())
+        }
+        None => None,
+    };
     let timeout_seconds = args
         .get("timeoutSeconds")
         .or_else(|| args.get("timeout_seconds"))
@@ -446,6 +556,9 @@ pub fn validate_spawn_request(
         model,
         effort,
         access_mode,
+        isolate_worktree,
+        auto_post_to_bus,
+        notify_caller_peer,
         timeout_seconds,
         resume_conversation_id,
         json_schema,
@@ -627,6 +740,8 @@ struct LiveWorkerEntry {
     started_monotonic: Instant,
     pid: Option<u32>,
     stop_requested: bool,
+    worktree: Option<IsolatedWorktree>,
+    worktree_busy: bool,
 }
 
 #[derive(Default)]
@@ -639,6 +754,7 @@ struct ManagerInner {
 #[derive(Default)]
 pub struct PeerWorkerManager {
     inner: Mutex<ManagerInner>,
+    status_changed: Condvar,
 }
 
 impl PeerWorkerManager {
@@ -709,6 +825,96 @@ impl PeerWorkerManager {
             .count()
     }
 
+    /// Zero-token blocking wait until `any` or `all` matching workers reach a terminal state.
+    pub fn wait_for_workers(
+        &self,
+        project_slug: &str,
+        worker_ids: Option<&[Uuid]>,
+        wait_for: WaitForMode,
+        timeout: Duration,
+    ) -> WaitWorkersOutcome {
+        let clamped = timeout.clamp(
+            Duration::from_secs(1),
+            Duration::from_secs(MAX_WAIT_TIMEOUT_SECS),
+        );
+        let deadline = Instant::now() + clamped;
+        let mut g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let tracked_ids: Vec<Uuid> = match worker_ids {
+            Some(ids) if !ids.is_empty() => ids.to_vec(),
+            _ => g
+                .workers
+                .iter()
+                .filter(|w| w.snap.project_slug == project_slug && w.snap.state.is_active())
+                .map(|w| w.snap.worker_id)
+                .collect(),
+        };
+
+        let is_satisfied = |inner: &ManagerInner| -> bool {
+            let matching: Vec<&LiveWorkerEntry> = inner
+                .workers
+                .iter()
+                .filter(|w| {
+                    w.snap.project_slug == project_slug
+                        && (tracked_ids.is_empty() || tracked_ids.contains(&w.snap.worker_id))
+                })
+                .collect();
+            if matching.is_empty() {
+                return true;
+            }
+            match wait_for {
+                WaitForMode::Any => matching.iter().any(|w| !w.snap.state.is_active()),
+                WaitForMode::All => matching.iter().all(|w| !w.snap.state.is_active()),
+            }
+        };
+
+        let mut timed_out = false;
+        while !is_satisfied(&g) {
+            let now = Instant::now();
+            if now >= deadline {
+                timed_out = true;
+                break;
+            }
+            let rem = deadline.saturating_duration_since(now);
+            let (guard, res) = self
+                .status_changed
+                .wait_timeout(g, rem)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            g = guard;
+            if res.timed_out() && !is_satisfied(&g) {
+                timed_out = true;
+                break;
+            }
+        }
+
+        let workers: Vec<CliWorkerSnapshot> = g
+            .workers
+            .iter()
+            .rev()
+            .filter(|w| {
+                w.snap.project_slug == project_slug
+                    && (tracked_ids.is_empty() || tracked_ids.contains(&w.snap.worker_id))
+            })
+            .map(|w| {
+                let mut snap = w.snap.clone();
+                if snap.state.is_active() {
+                    snap.elapsed_secs = w.started_monotonic.elapsed().as_secs();
+                }
+                snap
+            })
+            .collect();
+        let remaining_active = workers.iter().filter(|w| w.state.is_active()).count();
+        WaitWorkersOutcome {
+            timed_out,
+            wait_for,
+            remaining_active,
+            workers,
+        }
+    }
+
     /// Launches a validated, Privacy-Shield-screened, sandboxed `agy` worker subprocess.
     pub fn spawn_worker(
         self: &Arc<Self>,
@@ -723,16 +929,37 @@ impl PeerWorkerManager {
             )
         })?;
         let worker_id = Uuid::new_v4();
-        let ephemeral_settings = if spec.access_mode == WorkerAccessMode::ScopedEdits {
-            Some(EphemeralSettingsFile::create_scoped_edits(
-                data_dir, worker_id,
+        let isolated_wt = if spec.isolate_worktree {
+            Some(create_isolated_worktree(
+                data_dir,
+                &spec.project_root,
+                &spec.workdir,
+                &spec.project_slug,
+                worker_id,
             )?)
         } else {
             None
         };
+        let ephemeral_settings = if spec.access_mode == WorkerAccessMode::ScopedEdits {
+            match EphemeralSettingsFile::create_scoped_edits(data_dir, worker_id) {
+                Ok(f) => Some(f),
+                Err(e) => {
+                    if let Some(ref wt) = isolated_wt {
+                        let _ = remove_worktree(wt);
+                    }
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
+
+        let effective_cwd = isolated_wt
+            .as_ref()
+            .map_or(spec.workdir.as_path(), |wt| wt.worker_cwd.as_path());
 
         let mut cmd = Command::new(&bin);
-        cmd.current_dir(&spec.workdir)
+        cmd.current_dir(effective_cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -804,6 +1031,13 @@ impl PeerWorkerManager {
             exit_code: None,
             response_preview: None,
             error_summary: None,
+            isolated_worktree: isolated_wt.is_some(),
+            worktree_base_commit: isolated_wt.as_ref().map(|wt| wt.base_commit.clone()),
+            worktree_changed_files: 0,
+            worktree_diff_stat: None,
+            worktree_patch_preview: None,
+            worktree_status: isolated_wt.as_ref().map(|_| WorktreeReviewState::Active),
+            bus_seq: None,
         };
 
         {
@@ -817,6 +1051,9 @@ impl PeerWorkerManager {
                 .filter(|w| w.snap.state.is_active())
                 .count();
             if active >= MAX_CONCURRENT_CLI_WORKERS {
+                if let Some(ref wt) = isolated_wt {
+                    let _ = remove_worktree(wt);
+                }
                 return Err(format!(
                     "Concurrency limit reached ({active}/{MAX_CONCURRENT_CLI_WORKERS} active \
                      CLI subagents). Wait or stop a running worker first."
@@ -828,6 +1065,8 @@ impl PeerWorkerManager {
                 started_monotonic: Instant::now(),
                 pid: None,
                 stop_requested: false,
+                worktree: isolated_wt.clone(),
+                worktree_busy: false,
             });
         }
 
@@ -839,6 +1078,10 @@ impl PeerWorkerManager {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 g.workers.retain(|w| w.snap.worker_id != worker_id);
+                drop(g);
+                if let Some(ref wt) = isolated_wt {
+                    let _ = remove_worktree(wt);
+                }
                 return Err(format!("Could not spawn '{}': {err}", spec.runtime));
             }
         };
@@ -861,10 +1104,25 @@ impl PeerWorkerManager {
 
         let manager = Arc::clone(self);
         let notify = Arc::clone(&on_update);
+        let completion_ctx = WorkerCompletionContext {
+            data_dir: data_dir.to_path_buf(),
+            project_root: spec.project_root,
+            canonical_root: spec.canonical_root,
+            auto_post_to_bus: spec.auto_post_to_bus,
+            notify_caller_peer: spec.notify_caller_peer,
+            worktree: isolated_wt,
+        };
         std::thread::Builder::new()
             .name(format!("cloak-peer-worker-{}", &worker_id.to_string()[..8]))
             .spawn(move || {
-                drive_worker_process(manager, worker_id, child, ephemeral_settings, notify);
+                drive_worker_process(
+                    manager,
+                    worker_id,
+                    child,
+                    ephemeral_settings,
+                    completion_ctx,
+                    notify,
+                );
             })
             .map_err(|e| {
                 kill_process_tree(pid);
@@ -872,6 +1130,92 @@ impl PeerWorkerManager {
             })?;
 
         Ok(initial_snap)
+    }
+
+    /// Applies an isolated worker's patch to the main checkout (`git apply --check --3way` first)
+    /// and removes the temporary worktree on success.
+    pub fn apply_worker_worktree(
+        &self,
+        worker_id: Uuid,
+        approved_roots: &[PathBuf],
+    ) -> Result<(CliWorkerSnapshot, usize), String> {
+        let wt = {
+            let mut g = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) else {
+                return Err(format!("CLI worker '{worker_id}' not found."));
+            };
+            if entry.snap.state.is_active() {
+                return Err("Wait for this subagent to finish before applying its diff.".into());
+            }
+            if entry.worktree_busy {
+                return Err("A diff action is already running for this subagent.".into());
+            }
+            if !matches!(
+                entry.snap.worktree_status,
+                Some(WorktreeReviewState::ReadyForReview | WorktreeReviewState::ApplyFailed)
+            ) {
+                return Err("This subagent has no reviewable worktree diff to apply.".into());
+            }
+            let Some(wt) = entry.worktree.clone() else {
+                return Err("Isolated worktree is no longer present.".into());
+            };
+            entry.worktree_busy = true;
+            wt
+        };
+
+        let result = apply_worktree_patch(&wt, approved_roots);
+        let mut g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) else {
+            return Err(format!("CLI worker '{worker_id}' not found."));
+        };
+        entry.worktree_busy = false;
+        match result {
+            Ok(changed) => {
+                entry.worktree = None;
+                entry.snap.worktree_status = Some(WorktreeReviewState::Applied);
+                Ok((entry.snap.clone(), changed))
+            }
+            Err(err) => {
+                entry.snap.worktree_status = Some(WorktreeReviewState::ApplyFailed);
+                entry.snap.error_summary = Some(clean_short_text(&err, 220, "Patch conflict."));
+                Err(err)
+            }
+        }
+    }
+
+    /// Discards an isolated worker's worktree cleanly with zero changes to the main checkout.
+    pub fn discard_worker_worktree(&self, worker_id: Uuid) -> Result<CliWorkerSnapshot, String> {
+        let (wt, snap) = {
+            let mut g = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) else {
+                return Err(format!("CLI worker '{worker_id}' not found."));
+            };
+            if entry.snap.state.is_active() {
+                return Err("Stop this subagent before discarding its worktree.".into());
+            }
+            if entry.worktree_busy {
+                return Err("A diff action is already running for this subagent.".into());
+            }
+            let wt = entry.worktree.take();
+            entry.snap.worktree_status = Some(WorktreeReviewState::Discarded);
+            entry.snap.worktree_changed_files = 0;
+            entry.snap.worktree_diff_stat = None;
+            entry.snap.worktree_patch_preview = None;
+            (wt, entry.snap.clone())
+        };
+        if let Some(wt) = wt {
+            let _ = remove_worktree(&wt);
+        }
+        Ok(snap)
     }
 
     pub fn stop_worker(&self, worker_id: Uuid, reason: &str) -> Result<CliWorkerSnapshot, String> {
@@ -962,8 +1306,16 @@ impl Drop for PeerWorkerManager {
 
 fn evict_oldest_terminal(workers: &mut VecDeque<LiveWorkerEntry>) {
     while workers.len() >= MAX_RETAINED_WORKERS {
-        if let Some(pos) = workers.iter().position(|w| !w.snap.state.is_active()) {
-            workers.remove(pos);
+        let pos = workers
+            .iter()
+            .position(|w| !w.snap.state.is_active() && w.worktree.is_none())
+            .or_else(|| workers.iter().position(|w| !w.snap.state.is_active()));
+        if let Some(idx) = pos {
+            if let Some(removed) = workers.remove(idx)
+                && let Some(wt) = removed.worktree
+            {
+                let _ = remove_worktree(&wt);
+            }
         } else {
             break;
         }
@@ -1014,11 +1366,21 @@ fn bounded_preview(text: &str) -> String {
     }
 }
 
+struct WorkerCompletionContext {
+    data_dir: PathBuf,
+    project_root: PathBuf,
+    canonical_root: String,
+    auto_post_to_bus: bool,
+    notify_caller_peer: Option<String>,
+    worktree: Option<IsolatedWorktree>,
+}
+
 fn drive_worker_process(
     manager: Arc<PeerWorkerManager>,
     worker_id: Uuid,
     mut child: Child,
     _ephemeral_settings: Option<EphemeralSettingsFile>,
+    ctx: WorkerCompletionContext,
     on_update: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
     let stdout_pipe = child.stdout.take();
@@ -1086,7 +1448,31 @@ fn drive_worker_process(
     let exit_code = child.wait().ok().and_then(|s| s.code());
     let stderr = stderr_handle.join().unwrap_or_default();
 
-    let announcement = {
+    let wt_outcome = ctx
+        .worktree
+        .as_ref()
+        .map(|wt| match collect_worktree_diff(wt) {
+            Ok(diff) if diff.changed_files == 0 => {
+                let _ = remove_worktree(wt);
+                (WorktreeReviewState::Clean, 0, None, None, true)
+            }
+            Ok(diff) => (
+                WorktreeReviewState::ReadyForReview,
+                diff.changed_files,
+                Some(diff.diff_stat),
+                Some(diff.patch_preview),
+                false,
+            ),
+            Err(err) => (
+                WorktreeReviewState::ApplyFailed,
+                0,
+                Some(clean_short_text(&err, 220, "Diff unavailable.")),
+                None,
+                false,
+            ),
+        });
+
+    let finalized_snap = {
         let mut g = manager
             .inner
             .lock()
@@ -1100,6 +1486,16 @@ fn drive_worker_process(
 
             if entry.snap.response_preview.is_none() && !streamed_text.trim().is_empty() {
                 entry.snap.response_preview = Some(bounded_preview(&streamed_text));
+            }
+
+            if let Some((wt_state, changed, stat, patch, cleaned)) = wt_outcome {
+                entry.snap.worktree_status = Some(wt_state);
+                entry.snap.worktree_changed_files = changed;
+                entry.snap.worktree_diff_stat = stat;
+                entry.snap.worktree_patch_preview = patch;
+                if cleaned {
+                    entry.worktree = None;
+                }
             }
 
             let combined_err = format!(
@@ -1134,18 +1530,81 @@ fn drive_worker_process(
                     "Worker exited with an error.",
                 ));
             }
-            Some(format!(
-                "Gemini subagent ({}) {}.",
-                entry.snap.model,
-                final_state.label().to_ascii_lowercase()
-            ))
+            Some(entry.snap.clone())
         } else {
             None
         }
     };
 
-    if let Some(msg) = announcement {
-        on_update(&msg);
+    if let Some(snap) = finalized_snap {
+        let short = snap.worker_id.simple().to_string();
+        let short_id = &short[..8];
+        let mut summary_parts = vec![format!(
+            "[{} {} · {} · {}s]",
+            snap.runtime,
+            snap.model,
+            snap.state.label(),
+            snap.elapsed_secs
+        )];
+        if snap.worktree_changed_files > 0 {
+            summary_parts.push(format!(
+                "Isolated worktree diff ready ({} file(s) changed; review in Cloak Agent Home).",
+                snap.worktree_changed_files
+            ));
+        }
+        if let Some(ref preview) = snap.response_preview {
+            summary_parts.push(sanitize_inbound_preview(preview));
+        } else if let Some(ref err) = snap.error_summary {
+            summary_parts.push(sanitize_inbound_preview(err));
+        }
+        let bus_body = summary_parts.join("\n");
+
+        if ctx.auto_post_to_bus {
+            let store = ChannelStore::open(&ctx.data_dir);
+            let rec = PeerMessageRecord {
+                seq: 0,
+                created_at: Utc::now(),
+                project_root: ctx.canonical_root,
+                project_slug: snap.project_slug.clone(),
+                from_peer: format!("cli:{}:{short_id}", snap.runtime),
+                to_peer: snap.caller_label.clone(),
+                body_masked: bus_body.clone(),
+                masked_count: snap.masked_count,
+                delivery_status: DeliveryStatus::Stored,
+                delivery_detail: Some(
+                    "Auto-posted redacted CLI subagent summary to local Peer Bus.".into(),
+                ),
+                ocs_channel: None,
+                ocs_seq: None,
+                reply_to: None,
+                notify_when_idle: false,
+            };
+            if let Ok(saved) = store.append_message(rec) {
+                let mut g = manager
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) {
+                    entry.snap.bus_seq = Some(saved.seq);
+                }
+            }
+        }
+
+        if let Some(ref peer_target) = ctx.notify_caller_peer
+            && locate_ocs_binary().is_some()
+        {
+            let ping = clean_short_text(&bus_body, 600, "CLI subagent finished.");
+            let _ = deliver_via_ocs(&ctx.project_root, peer_target, &ping, false);
+        }
+
+        manager.status_changed.notify_all();
+        on_update(&format!(
+            "Gemini subagent ({}) {}.",
+            snap.model,
+            snap.state.label().to_ascii_lowercase()
+        ));
+    } else {
+        manager.status_changed.notify_all();
     }
 }
 

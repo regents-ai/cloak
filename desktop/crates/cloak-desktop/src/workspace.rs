@@ -2364,15 +2364,34 @@ impl WorkspaceWindow {
                 cx.notify();
             }),
         );
+        let crown_workers = self.render_crown_cli_workers(cx);
+        let active_cli = if self.session.read(cx).locked {
+            0
+        } else {
+            self.service.live_peer_cli_workers().0
+        };
         let count_lbl = UiSurface::quiet(
-            format!(
-                "{} awaiting review",
-                Format::plural(pending, "pending proposal", "pending proposals"),
-            ),
+            if active_cli > 0 {
+                format!(
+                    "{} awaiting review · {} active",
+                    Format::plural(pending, "pending proposal", "pending proposals"),
+                    Format::plural(active_cli, "CLI subagent", "CLI subagents"),
+                )
+            } else {
+                format!(
+                    "{} awaiting review",
+                    Format::plural(pending, "pending proposal", "pending proposals"),
+                )
+            },
             cx,
         )
         .font_features(ThemeTokens::tabular_nums());
-        UiSurface::banner_bar("regents-agents-popover-bar", cx)
+        let header_row = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .flex_wrap()
             .child(
                 h_flex()
                     .gap_2()
@@ -2390,7 +2409,13 @@ impl WorkspaceWindow {
                     .child(home_btn)
                     .child(regents_btn)
                     .child(close_btn),
-            )
+            );
+        UiSurface::banner_bar("regents-agents-popover-bar", cx)
+            .flex_col()
+            .items_stretch()
+            .gap_2()
+            .child(header_row)
+            .when_some(crown_workers, |bar, panel| bar.child(panel))
             .into_any_element()
     }
 
@@ -2436,6 +2461,11 @@ impl WorkspaceWindow {
             self.is_command_wheel_open(cx),
             ShellCommand::ToggleCommandWheel,
         );
+        let active_cli = if sess.locked {
+            0
+        } else {
+            self.service.live_peer_cli_workers().0
+        };
         let agents_btn = topbar_toggle_btn(
             ("topbar-regents-agents", "Regents Agents", ""),
             BrandMark::crown(13., crown_col).into_any_element(),
@@ -2447,7 +2477,22 @@ impl WorkspaceWindow {
                     cx.notify();
                 }
             }),
-        );
+        )
+        .when(active_cli > 0, |b| {
+            b.w_auto()
+                .px_1p5()
+                .gap_1()
+                .tooltip(format!(
+                    "Regents Agents · {} active",
+                    Format::plural(active_cli, "CLI subagent", "CLI subagents")
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_features(ThemeTokens::tabular_nums())
+                        .child(active_cli.to_string()),
+                )
+        });
         let title = if self.help_open {
             "Cloak Guide"
         } else if layout.is_narrow() && self.active_sphere == CloakSphere::Apps {

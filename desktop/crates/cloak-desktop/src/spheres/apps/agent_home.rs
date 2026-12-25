@@ -519,6 +519,26 @@ fn service_posture(s: AppsPostureStamp, apps_paused: bool) -> AgentHomePosture {
 }
 
 impl WorkspaceWindow {
+    pub(crate) fn render_crown_cli_workers(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+            return None;
+        }
+        let (active_count, workers) = self.service.live_peer_cli_workers();
+        peer::render_crown_cli_workers(
+            &workers,
+            active_count,
+            |wid, t: &mut Self, cx| {
+                t.service.stop_peer_cli_worker_async(wid);
+                cx.notify();
+            },
+            |t: &mut Self, cx| {
+                t.service.stop_all_peer_cli_workers_async();
+                cx.notify();
+            },
+            cx,
+        )
+    }
+
     pub(crate) fn trigger_agent_home_refresh(&self, cx: &mut Context<Self>) {
         let sess = self.session.read(cx);
         if sess.locked {
@@ -636,6 +656,10 @@ impl WorkspaceWindow {
             ),
             VerifiedAgentHomeOp::GrantPeerCliLink { project_name, .. } => format!(
                 "Confirm it is you to allow Gemini CLI subagents for {project_name} (4 hours)"
+            ),
+            VerifiedAgentHomeOp::ApplyPeerWorkerPatch { title, .. } => format!(
+                "Confirm it is you to apply isolated worktree patch: {}",
+                Format::end_truncate(title, 60)
             ),
         };
         let pgen = self.start_owner_presence_task(prompt, stamp.service_generation, None, move |t, res, cx| {

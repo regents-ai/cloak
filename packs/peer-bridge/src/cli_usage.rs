@@ -541,12 +541,16 @@ pub fn build_astra_gemini_prompt(report: Option<&CliUsageReport>) -> String {
         "Use the local Cloak MCP server to orchestrate sandboxed Gemini (`agy`) subagents:\n\
          1. Call `cloak_peer_usage` first to check live Gemini Weekly & 5-hour quota and active worker slots.\n\
             {quota_line}\n\
-         2. Partition work into file-disjoint tasks and spawn up to 6 concurrent workers with `cloak_peer_spawn`:\n\
+         2. Partition work into file-disjoint tasks and spawn up to 6 concurrent workers \
+            with `cloak_peer_spawn`:\n\
             - Hard architecture / root-cause bugs -> tier \"deep\" ({deep})\n\
             - Routine refactors / diffs / reviews -> tier \"standard\" ({standard})\n\
             - Fast repo scans / triage / checklists -> tier \"fast\" ({fast})\n\
-            Use `accessMode: \"read_only\"` for audits and `accessMode: \"scoped_edits\"` with an isolated `subdir` for edits.\n\
-         3. Track progress via `cloak_peer_workers` and cancel stale runs with `cloak_peer_stop`.\n\
+            Use `accessMode: \"read_only\"` for audits, or `accessMode: \"scoped_edits\"` \
+            with `isolateWorktree: true` for isolated parallel edits.\n\
+         3. Block at zero tokens with `cloak_peer_wait` (`waitFor`: \"any\" or \"all\") \
+            instead of polling; redacted results auto-post to the Peer Bus (`cloak_peer_read`). \
+            Cancel stale runs with `cloak_peer_stop`.\n\
          4. Never retry loops on 429 / quota exhaustion — step down one tier or fall back \
             to `cloak_delegate` (`cloak-local` $0 / Cloud waterfall).\n\
          5. Never use `--dangerously-skip-permissions` or modify `~/.gemini/settings.json`; \

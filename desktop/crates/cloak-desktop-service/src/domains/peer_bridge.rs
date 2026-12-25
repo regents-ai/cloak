@@ -24,6 +24,8 @@ use cloak_pack_peer_bridge::cli_usage::{
 use cloak_pack_peer_bridge::workers::{
     CliWorkerState, MAX_CONCURRENT_CLI_WORKERS, PeerWorkerManager, SpawnProposalStatus,
 };
+#[cfg(feature = "pack-peer-bridge")]
+use cloak_pack_peer_bridge::worktree::WorktreeReviewState;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -99,6 +101,7 @@ pub struct PeerSpawnProposalSummary {
     pub title: String,
     pub model: String,
     pub access_label: String,
+    pub isolated_worktree: bool,
     pub status: PeerSpawnStatus,
     pub masked_count: usize,
     pub payload_sha256: String,
@@ -122,6 +125,13 @@ pub struct PeerCliWorkerSummary {
     pub elapsed_secs: u64,
     pub total_tokens: u64,
     pub error_summary: Option<String>,
+    pub isolated_worktree: bool,
+    pub worktree_changed_files: usize,
+    pub worktree_status_label: Option<String>,
+    pub worktree_can_apply: bool,
+    pub worktree_can_discard: bool,
+    pub worktree_diff_stat: Option<String>,
+    pub bus_seq: Option<u64>,
 }
 
 /// Bounded, sanitized read-only Peer Bridge summary for Agent Home.
@@ -450,6 +460,54 @@ fn remaining_link_label(
 }
 
 #[cfg(feature = "pack-peer-bridge")]
+pub(super) fn summarize_live_workers(
+    workers: &Arc<PeerWorkerManager>,
+) -> (usize, Vec<PeerCliWorkerSummary>) {
+    let live_workers = workers.list_workers(None);
+    let active_count = live_workers.iter().filter(|w| w.state.is_active()).count();
+    let summaries = live_workers
+        .into_iter()
+        .take(MAX_WORKER_SUMMARY_ITEMS)
+        .map(|w| {
+            let can_apply = !w.state.is_active()
+                && matches!(
+                    w.worktree_status,
+                    Some(WorktreeReviewState::ReadyForReview | WorktreeReviewState::ApplyFailed)
+                );
+            let can_discard = !w.state.is_active()
+                && matches!(
+                    w.worktree_status,
+                    Some(WorktreeReviewState::ReadyForReview | WorktreeReviewState::ApplyFailed)
+                );
+            PeerCliWorkerSummary {
+                worker_id: w.worker_id,
+                runtime: w.runtime,
+                title: clean_label(&w.title, 56, "CLI subagent"),
+                model: clean_label(&w.model, 48, "gemini"),
+                access_label: w.access_mode.label().to_owned(),
+                project_name: clean_label(&w.project_name, 32, "project"),
+                caller_label: clean_label(&w.caller_label, 24, "agent"),
+                state_label: w.state.label().to_owned(),
+                active: w.state.is_active(),
+                quota_exhausted: w.state == CliWorkerState::QuotaExhausted,
+                active_step: w.active_step.map(|s| clean_label(&s, 36, "Working")),
+                elapsed_secs: w.elapsed_secs,
+                total_tokens: w.usage.total_tokens,
+                error_summary: w.error_summary.map(|s| clean_label(&s, 140, "Error")),
+                isolated_worktree: w.isolated_worktree,
+                worktree_changed_files: w.worktree_changed_files,
+                worktree_status_label: w.worktree_status.map(|st| st.label().to_owned()),
+                worktree_can_apply: can_apply,
+                worktree_can_discard: can_discard,
+                worktree_diff_stat: w.worktree_diff_stat.map(|s| s.chars().take(480).collect()),
+                bus_seq: w.bus_seq,
+            }
+        })
+        .collect();
+    (active_count, summaries)
+}
+
+#[cfg(feature = "pack-peer-bridge")]
 pub(super) fn handoff_summary(
     dir: &Path,
     live_epoch: u64,
@@ -478,26 +536,9 @@ pub(super) fn handoff_summary(
     out.agy_advisory = tiers.advisory;
     out.astra_gemini_prompt = build_astra_gemini_prompt(cached.as_ref());
 
-    let live_workers = workers.list_workers(None);
-    out.active_worker_count = live_workers.iter().filter(|w| w.state.is_active()).count();
-    for w in live_workers.into_iter().take(MAX_WORKER_SUMMARY_ITEMS) {
-        out.workers.push(PeerCliWorkerSummary {
-            worker_id: w.worker_id,
-            runtime: w.runtime,
-            title: clean_label(&w.title, 56, "CLI subagent"),
-            model: clean_label(&w.model, 48, "gemini"),
-            access_label: w.access_mode.label().to_owned(),
-            project_name: clean_label(&w.project_name, 32, "project"),
-            caller_label: clean_label(&w.caller_label, 24, "agent"),
-            state_label: w.state.label().to_owned(),
-            active: w.state.is_active(),
-            quota_exhausted: w.state == CliWorkerState::QuotaExhausted,
-            active_step: w.active_step.map(|s| clean_label(&s, 36, "Working")),
-            elapsed_secs: w.elapsed_secs,
-            total_tokens: w.usage.total_tokens,
-            error_summary: w.error_summary.map(|s| clean_label(&s, 140, "Error")),
-        });
-    }
+    let (active_count, summaries) = summarize_live_workers(workers);
+    out.active_worker_count = active_count;
+    out.workers = summaries;
 
     if let Some(err) = epoch_error {
         out.read_error = Some(err.to_owned());
@@ -640,6 +681,7 @@ pub(super) fn handoff_summary(
                 title: clean_label(&p.title, 56, "CLI subagent"),
                 model: clean_label(&p.model, 48, "gemini"),
                 access_label: p.access_mode.label().to_owned(),
+                isolated_worktree: p.isolate_worktree,
                 status,
                 masked_count: p.masked_count,
                 payload_sha256: p.payload_sha256,
