@@ -42,6 +42,7 @@ pub mod coinbase_cli;
 pub mod colony_crypto;
 pub mod colony_e2e;
 pub mod colony_transport;
+pub mod confined_worker;
 pub mod control;
 pub mod credentials;
 pub mod darkbloom_host;
@@ -105,6 +106,9 @@ pub mod pin_updates;
 pub mod prime;
 pub mod privacy_guardrails;
 pub mod privacy_shield;
+// Keep optional private rail metadata out of the production Swift archive.
+#[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
+pub mod private_funds_policy;
 pub mod private_inbox;
 pub mod projects;
 pub mod poidh;
