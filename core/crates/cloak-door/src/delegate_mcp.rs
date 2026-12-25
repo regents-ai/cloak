@@ -93,6 +93,7 @@ const KNOWN_DOOR_ERROR_CODES: &[&str] = &[
     "invalid_request_error",
     "invalid_upstream_response",
     "delegate_unavailable",
+    "delegate_timeout",
     "rate_limited",
 ];
 
@@ -389,7 +390,7 @@ pub async fn dispatch(
     check_context_request(app_id)?;
     let (profile, offline) = live_posture(backend);
     let prepared = prepare_delegation(args, profile, offline)?;
-    authorize_prediction(backend, app_id, app_name, &prepared).await?;
+    authorize_prediction(backend, app_id, app_name, &prepared, None).await?;
     let (status, body, selection) = invoke_completion(backend, app_id, &prepared).await?;
     check_context_request(app_id)?;
 
@@ -407,6 +408,7 @@ async fn authorize_prediction(
     app_id: Uuid,
     app_name: &str,
     prepared: &PreparedDelegation,
+    host: Option<&str>,
 ) -> Result<(), DoorFailure> {
     let (scope, destination, disclosure) = match prepared.target {
         DelegateTarget::Local => (
@@ -428,6 +430,8 @@ async fn authorize_prediction(
             )
         }
     };
+    let named_host = host.map(|host| format!("{destination} · {host}"));
+    let destination = named_host.as_deref().unwrap_or(destination);
     let model = &prepared.requested_model;
     let detail = if model == DEFAULT_CLOUD_MODEL
         || is_local_model_alias(model)

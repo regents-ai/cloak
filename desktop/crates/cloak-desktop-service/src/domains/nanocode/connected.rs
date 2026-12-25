@@ -39,6 +39,7 @@ pub(super) struct Record {
     dir: PathBuf,
     job: DurableJob,
     selected_model: Option<String>,
+    awaiting_receipt: bool,
 }
 
 impl Record {
@@ -47,32 +48,59 @@ impl Record {
         id: Uuid,
         parent: Option<Uuid>,
         principal: Uuid,
-        metadata: Option<Value>,
+        assignment: Option<(&mut Run, Value)>,
     ) -> Result<Self, Error> {
         let now = Utc::now();
-        let job = JobJournal::open(dir)
-            .map_err(store_error)?
-            .start_once(DurableJob {
-                job_id: id,
-                parent_job_id: parent,
-                principal_id: principal,
-                op_id: if parent.is_some() {
-                    CONSULT
-                } else {
-                    ASSIGNMENT
+        let job = DurableJob {
+            job_id: id,
+            parent_job_id: parent,
+            principal_id: principal,
+            op_id: if parent.is_some() {
+                CONSULT
+            } else {
+                ASSIGNMENT
+            }
+            .to_owned(),
+            state: JobState::Running,
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        };
+        let mut journal = JobJournal::open(dir).map_err(store_error)?;
+        let job = if let Some((run, mut metadata)) = assignment {
+            let routes: Vec<_> = run.routes().collect();
+            let count = routes.len();
+            let pool = (count > 1).then(|| {
+                cloak_core::trust_bundle::sha256_hex(json!(routes).to_string().as_bytes())
+            });
+            // One slot per admitted task. Status, retries with the same ID and extra predictions never advance it.
+            journal.start_once_with_checkpoint(job, |prior| {
+                if let Some(pool) = pool {
+                    let previous = prior
+                        .iter()
+                        .filter(|j| j.principal_id == principal && j.op_id == ASSIGNMENT)
+                        .filter_map(|j| j.checkpoint_json.as_ref())
+                        .find(|meta| meta["pool"] == pool)
+                        .and_then(|meta| meta["slot"].as_u64());
+                    metadata["pool"] = json!(pool);
+                    metadata["slot"] = json!(run.pin_next_route(previous));
+                    metadata["routeCount"] = json!(count);
                 }
-                .to_owned(),
-                state: JobState::Running,
-                created_at: now,
-                updated_at: now,
-                checkpoint_json: metadata,
-                ..Default::default()
+                metadata["requestedRoute"] = json!(run.requested_route());
+                if let Some(host) = run.requested_host() {
+                    metadata["requestedHost"] = json!(host);
+                }
+                metadata
             })
-            .map_err(store_error)?;
+        } else {
+            journal.start_once(job)
+        }
+        .map_err(store_error)?;
         Ok(Self {
             dir: dir.to_owned(),
             job,
             selected_model: None,
+            awaiting_receipt: false,
         })
     }
 
@@ -102,6 +130,7 @@ impl Record {
             self.job.checkpoint_json.get_or_insert_with(|| json!({}))["outcome"] = json!(code);
         }
         self.save(match result {
+            _ if self.awaiting_receipt => JobState::Reconciling,
             Ok(_) => JobState::Completed,
             Err(Error::Cancelled) => JobState::Stopped,
             Err(Error::StopUnconfirmed) => JobState::StopUnconfirmed,
@@ -130,28 +159,46 @@ impl HostModelTransport for Transport {
             let start = Instant::now();
             let payload = prepare_host_responses_payload(req.body, self.run.model());
             let bytes = serde_json::to_vec(&payload).map_err(store_error)?;
-            let (mime, reply, selection) =
-                tokio::time::timeout(req.deadline, self.run.predict(&bytes))
-                    .await
-                    .map_err(|_| Error::LimitExceeded("Prediction timed out.".into()))?
-                    .map_err(|e| Error::ModelTransport {
-                        code: e.code.into(),
-                        message: e.message,
-                    })?;
-            if let Some(selection) = selection {
-                // Keep each activity link across a crash between model calls. Model IDs may
-                // contain local information and are only returned to the live caller.
+            let mut selection = None;
+            let prediction = self.run.predict_with_activity(
+                &bytes,
+                || {
+                    if !self.run.is_local() {
+                        self.record
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .awaiting_receipt = true;
+                    }
+                },
+                &mut selection,
+            );
+            let response = tokio::time::timeout(req.deadline, prediction)
+                .await
+                .map_err(|_| Error::LimitExceeded("Prediction timed out.".into()))?;
+            // A cancelled future never reaches this point. The final receipt must then
+            // remain uncertain, even if the local worker confirms it has stopped.
+            {
                 let mut record = self.record.lock().unwrap_or_else(|e| e.into_inner());
-                record
-                    .job
-                    .output_resource_ids
-                    .push(selection.activity_id.to_string());
-                if let Some(meta) = record.job.checkpoint_json.as_mut() {
-                    meta["selectedRoute"] = json!(selection.route.as_str());
+                if !matches!(&response, Err(e) if matches!(e.code, "delegate_timeout" | "boundless_payment_pending"))
+                {
+                    record.awaiting_receipt = false;
                 }
-                record.selected_model = Some(selection.model);
-                record.save(JobState::Running)?;
+                if let Some(selection) = selection {
+                    record
+                        .job
+                        .output_resource_ids
+                        .push(selection.activity_id.to_string());
+                    if let Some(meta) = record.job.checkpoint_json.as_mut() {
+                        meta["selectedRoute"] = json!(selection.route.as_str());
+                    }
+                    record.selected_model = Some(selection.model);
+                    record.save(JobState::Running)?;
+                }
             }
+            let (mime, reply) = response.map_err(|e| Error::ModelTransport {
+                code: e.code.into(),
+                message: e.message,
+            })?;
             let body = String::from_utf8(reply)
                 .map_err(|_| Error::Protocol("Invalid response.".into()))?;
             let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -224,6 +271,21 @@ fn status(job: &DurableJob, gate: Option<&PredictionPacingGate>) -> Value {
     {
         status["selectedRoute"] = json!(route);
     }
+    if let Some(meta) = &job.checkpoint_json {
+        if let Some(route) = meta["requestedRoute"].as_str() {
+            status["requestedRoute"] = json!(route);
+        }
+        if let Some(host) = meta["requestedHost"].as_str() {
+            status["requestedHost"] = json!(host);
+        }
+        if let Some(slot) = meta["slot"].as_u64() {
+            status["roundRobin"] = json!({"index":slot, "count":meta["routeCount"]});
+        }
+    }
+    if job.state == JobState::Reconciling {
+        status["next"] =
+            json!("Check Live Activity before retrying. The request may have been sent.");
+    }
     if let Some(gate) = gate {
         let snap = gate.snapshot();
         status["predictions"] = json!(snap.predictions_admitted);
@@ -287,7 +349,7 @@ pub(in crate::domains) async fn assignment(
     }
     let inner = weak.upgrade().ok_or_else(unavailable)?;
     let key = crate::domains::agent_home::connected_task_thread(req.task_id);
-    let Some(run) = req.run else {
+    let Some(mut run) = req.run else {
         return control(dir, &inner, &key, &req);
     };
     let worker = locate_agent_worker_binary()
@@ -299,6 +361,16 @@ pub(in crate::domains) async fn assignment(
         }
         g.meta.policy_epoch
     };
+    let metadata = json!({
+        "runGeneration": generation,
+        "threadId": key,
+    });
+    let record = Record::start(dir, req.task_id, None, req.app, Some((&mut run, metadata)))
+        .map_err(|_| {
+            DoorFailure::invalid(
+                "Could not reserve that ID. Check task status and journal availability.",
+            )
+        })?;
     let gate = PredictionPacingGate::new(&key, generation).with_task_label(run.display_label());
     let config = AgentServiceConfig {
         worker_binary: Some(worker.clone()),
@@ -307,16 +379,6 @@ pub(in crate::domains) async fn assignment(
     };
     let agent = AgentService::assignment(config, run.model(), false).map_err(|_| unavailable())?;
     agent.set_pacing_gate(Some(gate.clone()));
-    let metadata = json!({
-        "runGeneration": generation,
-        "threadId": key,
-        "requestedRoute": run.requested_route(),
-    });
-    let record = Record::start(dir, req.task_id, None, req.app, Some(metadata)).map_err(|_| {
-        DoorFailure::invalid(
-            "Could not reserve that ID. Check task status and journal availability.",
-        )
-    })?;
     {
         let mut g = inner.lock().map_err(|_| unavailable())?;
         if g.meta.locked || g.meta.apps_paused || g.meta.policy_epoch != generation {
@@ -353,7 +415,9 @@ pub(in crate::domains) async fn assignment(
     if let Some(model) = record.selected_model.take() {
         value["selectedModel"] = json!(model);
     }
-    if let Ok(text) = result {
+    if record.job.state == JobState::Completed
+        && let Ok(text) = result
+    {
         value["answer"] = json!(text);
         value["untrustedWorkerNotice"] = json!(cloak_door::delegate_mcp::UNTRUSTED_WORKER_NOTICE);
     }

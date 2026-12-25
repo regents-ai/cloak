@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex};
 
 /// Narrow L5 -> L6 shell host for secondary Pop-Out Chat windows.
 pub(crate) trait PopOutHost {
+    #[cfg(feature = "pack-peer-bridge")]
+    fn review_children(&self, cx: &mut App);
     fn notify_parent(&self, deferred: bool, cx: &mut App);
     fn ensure_main_for_dock(&self, svc: &DesktopService, tid: &str, cx: &mut App) -> bool;
     fn focus_in_main(&self, svc: &DesktopService, tid: String, cx: &mut App);
@@ -858,6 +860,7 @@ impl PopOutChatWindow {
     fn render_transcript(
         &self,
         t: &Arc<ConversationThread>,
+        #[cfg(feature = "pack-peer-bridge")] grants: &[super::ProjectGrant],
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let area = v_flex()
@@ -875,6 +878,17 @@ window switches chats or spheres.";
                 .justify_center()
                 .child(UiSurface::quiet(empty, cx));
         }
+        #[cfg(feature = "pack-peer-bridge")]
+        let children = {
+            let host = self.host.clone();
+            super::children::ChildControls::new(
+                &self.service,
+                Some(t),
+                grants,
+                &self.editor,
+                move |_, cx| host.review_children(cx),
+            )
+        };
         let (tr, exp, weak, sc) = (
             t.clone(),
             self.expanded_traces.clone(),
@@ -914,6 +928,8 @@ window switches chats or spheres.";
                             mid,
                             w,
                             exp.contains(&mid),
+                            #[cfg(feature = "pack-peer-bridge")]
+                            &children,
                             move |_, _, cx| {
                                 let _ = wk.update(cx, |this, cx| {
                                     if !this.expanded_traces.remove(&mid) {
@@ -1057,7 +1073,15 @@ impl Render for PopOutChatWindow {
             .border_color(cx.theme().border)
             .bg(cx.theme().secondary)
             .child(self.editor.clone());
-        let (notices, transcript) = (self.render_notices(&t, cx), self.render_transcript(&t, cx));
+        let (notices, transcript) = (
+            self.render_notices(&t, cx),
+            self.render_transcript(
+                &t,
+                #[cfg(feature = "pack-peer-bridge")]
+                &ws.grants,
+                cx,
+            ),
+        );
         let pad_top = cloak_platform::PlatformCapabilities::current().transparent_titlebar
             && !w.is_fullscreen();
         StreamWorkbench::new("popout-chat-window-root")

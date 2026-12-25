@@ -134,20 +134,11 @@ impl ConversationThread {
         });
     }
 
-    /// Appends a structured external MCP trace step onto the latest assistant turn's `WorkTraceSummary`.
-    pub(crate) fn record_external_mcp_trace_step(
+    pub(crate) fn record_external_mcp_trace_step_for(
         &mut self,
+        asst_id: u64,
         step: &cloak_core::external_mcp::ExternalMcpTraceStep,
     ) {
-        let Some(asst_id) = self
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.role == "assistant")
-            .map(|m| m.id)
-        else {
-            return;
-        };
         let trace_step = WorkTraceStep::from_external_mcp(step);
         let summary = self.work_traces.entry(asst_id).or_default();
         summary.elapsed_ms = summary.elapsed_ms.saturating_add(trace_step.elapsed_ms);
@@ -225,12 +216,31 @@ impl ConversationThread {
         }
     }
 
+    pub(crate) fn has_child_tasks(&self, message: u64) -> bool {
+        self.work_traces.get(&message).is_some_and(|trace| {
+            trace
+                .steps
+                .iter()
+                .any(|s| matches!(s.kind, WorkTraceStepKind::Child { .. }))
+        })
+    }
+
     pub(crate) fn clear_streaming_flags(&mut self) {
         if !self.messages.iter().any(|m| m.streaming) {
             return;
         }
+        // Stop can arrive before the model has produced any prose. A receipt is still visible work.
+        let receipt = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.streaming && self.has_child_tasks(m.id))
+            .map(|m| m.id);
         self.edit_messages(true, |v| {
-            v.retain(|m| !(m.streaming && m.role == "assistant" && m.content.trim().is_empty()));
+            v.retain(|m| {
+                Some(m.id) == receipt
+                    || !(m.streaming && m.role == "assistant" && m.content.trim().is_empty())
+            });
             for m in v {
                 m.streaming = false;
             }
@@ -1162,6 +1172,8 @@ impl WorkspaceAgentState {
             &mut threads,
             &default_local,
         );
+        #[cfg(feature = "pack-peer-bridge")]
+        super::nanocode::delegation::restore_children(&workspace_root, &mut threads);
         let next_msg_id = threads
             .iter()
             .flat_map(|t| t.messages.iter().map(|m| m.id))
@@ -2621,7 +2633,7 @@ fn sanitize_work_return_link(work_domain: &str, task_id: &str) -> String {
     }
 }
 
-fn open_grant_root(grant: &ProjectGrant) -> Result<ProjectRoot, String> {
+pub(super) fn open_grant_root(grant: &ProjectGrant) -> Result<ProjectRoot, String> {
     let excluded: BTreeSet<String> = grant
         .excluded_patterns
         .iter()
@@ -4309,6 +4321,8 @@ impl DesktopService {
         let snap = finish_ws_update(&mut g, None);
         drop(g);
         self.dispose_agent_sessions(displaced, false);
+        #[cfg(feature = "pack-peer-bridge")]
+        crate::domains::nanocode::delegation::stop_matching(self, None, Some(grant_id));
         snap
     }
 
@@ -7314,7 +7328,7 @@ mod review_regression_tests {
                 Vec::new(),
                 false,
             ));
-            t.record_external_mcp_trace_step(&mcp_step);
+            t.record_external_mcp_trace_step_for(10, &mcp_step);
         }
         let thread = svc.workspace_thread_by_id(&tid).unwrap();
         let trace = thread.work_traces.get(&10).expect("trace created");

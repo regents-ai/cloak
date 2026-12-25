@@ -122,7 +122,7 @@ pub fn describe_action(tool: &Value, arguments: &Value, availability: &str) -> V
     action["assignableRead"] = json!(crate::delegate_mcp::assignment::can_assign(name, arguments));
     if matches!(name, "cloak_assign" | "cloak_delegate") {
         let assignment = name == "cloak_assign";
-        let cloud = matches!(arguments["target"].as_str(), Some("cloud" | "waterfall"));
+        let cloud = matches!(arguments["target"].as_str().map(str::trim), Some("cloud" | "waterfall"));
         let control = assignment && required.is_empty();
         action["output"] = json!(if control {
             "Task state, pacing while active and recorded activity IDs"
@@ -153,13 +153,19 @@ pub fn describe_action(tool: &Value, arguments: &Value, availability: &str) -> V
         if assignment && !control {
             action["maxToolCalls"] = json!(crate::delegate_mcp::assignment::MAX_TOOL_CALLS);
         }
-        if cloud
-            && !control
+        if !control
             && let Some(inputs) = arguments.as_object()
-            && let Err(err) = crate::delegate_mcp::parse_provider(
-                inputs,
-                crate::delegate_mcp::DelegateTarget::Cloud,
-            )
+            && let Err(err) = if assignment {
+                crate::delegate_mcp::assignment::cloud_choices(inputs).map(|_| ())
+            } else if cloud {
+                crate::delegate_mcp::parse_provider(
+                    inputs,
+                    crate::delegate_mcp::DelegateTarget::Cloud,
+                )
+                .map(|_| ())
+            } else {
+                Ok(())
+            }
         {
             action["access"] = json!("unavailable");
             action["reason"] = json!(err.code);

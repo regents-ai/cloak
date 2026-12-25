@@ -1,10 +1,10 @@
 //! Retain only control metadata. The project's opt-in channel already owns any saved result.
 use super::*;
-use cloak_core::agent_home::{DurableJob, JobJournal, JobState};
+use cloak_core::agent_home::{AgentHomeError, DurableJob, JobJournal, JobState, current_runtime_session_id};
 
 pub const OPERATION: &str = "peer.worker";
 
-pub(super) fn save(dir: &Path, snapshot: &CliWorkerSnapshot) -> Result<(), String> {
+fn redacted(snapshot: &CliWorkerSnapshot) -> Result<DurableJob, String> {
     let mut row = snapshot.clone();
     row.title = "Gemini task".into();
     row.caller_label = "Agent".into();
@@ -14,7 +14,9 @@ pub(super) fn save(dir: &Path, snapshot: &CliWorkerSnapshot) -> Result<(), Strin
     row.response_preview = None;
     row.worktree_diff_stat = None;
     row.worktree_patch_preview = None;
-    let state = if row.reviewable() {
+    let state = if row.state == CliWorkerState::Interrupted {
+        JobState::StopUnconfirmed
+    } else if row.reviewable() {
         JobState::AwaitingApproval
     } else {
         match row.state {
@@ -25,7 +27,7 @@ pub(super) fn save(dir: &Path, snapshot: &CliWorkerSnapshot) -> Result<(), Strin
             _ => JobState::Failed,
         }
     };
-    let job = DurableJob {
+    Ok(DurableJob {
         job_id: row.worker_id,
         op_id: OPERATION.into(),
         state,
@@ -33,15 +35,45 @@ pub(super) fn save(dir: &Path, snapshot: &CliWorkerSnapshot) -> Result<(), Strin
         updated_at: Utc::now(),
         checkpoint_json: Some(serde_json::to_value(row).map_err(|e| e.to_string())?),
         ..Default::default()
-    };
+    })
+}
+
+pub(super) fn start(dir: &Path, snapshot: &CliWorkerSnapshot, reserved: bool) -> Result<(), String> {
+    if !reserved {
+        let row = redacted(snapshot)?;
+        return JobJournal::open(dir)
+            .and_then(|mut journal| journal.start_once(row))
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+    }
+    save(dir, snapshot)
+}
+
+// Keep the parent, its disclosure scope and the one-time delivery marker when recording progress.
+pub(super) fn save(dir: &Path, snapshot: &CliWorkerSnapshot) -> Result<(), String> {
+    let row = redacted(snapshot)?;
     JobJournal::open(dir)
-        .and_then(|mut journal| {
-            if state == JobState::Running {
-                journal.start_once(job)
-            } else {
-                journal.upsert(job)
+        .and_then(|mut journal| journal.mutate_job(row.job_id, |existing| {
+            let old = existing.checkpoint_json.as_ref();
+            let mut checkpoint = row.checkpoint_json.unwrap_or_default();
+            if existing.op_id != OPERATION {
+                return Err(AgentHomeError::Invalid("Task belongs to another operation.".into()));
             }
-        })
+            if row.state == JobState::Running && (existing.state != JobState::Running
+                || existing.owner_session_id.as_deref() != Some(current_runtime_session_id())
+                || existing.parent_job_id.is_none()
+                || old.is_none_or(|v| v.get("delegation").is_none() || v.get("workerId").is_some()))
+            {
+                return Err(AgentHomeError::Invalid("This worker is no longer queued.".into()));
+            }
+            if let Some(binding) = old.and_then(|v|v.get("delegation")) {
+                checkpoint["delegation"] = binding.clone();
+            }
+            existing.checkpoint_json = Some(checkpoint);
+            existing.updated_at = row.updated_at;
+            existing.state = row.state;
+            Ok(())
+        }))
         .map(|_| ())
         .map_err(|e| e.to_string())
 }

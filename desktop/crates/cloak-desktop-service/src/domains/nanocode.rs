@@ -1,5 +1,7 @@
 //! A Nanocode turn borrows the current host capabilities; authority never enters the worker.
 mod connected;
+#[cfg(feature = "pack-peer-bridge")]
+pub(super) mod delegation;
 pub(super) use connected::{ASSIGNMENT, CONSULT, assignment};
 
 use super::external_mcp::LocalAskMcp;
@@ -7,7 +9,7 @@ use super::workspace_agent::{ChatMode, runtime::AgentTurnTask};
 use crate::service::DesktopService;
 use cloak_agent_client::{
     AgentClientError as Error, AgentService, AgentServiceConfig, AgentSessionSnapshot,
-    HostModelTransport, SessionPhase, TaskTools,
+    HostModelTransport, SessionPhase, TaskToolOutcome, TaskTools,
 };
 use cloak_core::external_mcp::ExternalMcpPolicyDecision;
 use cloak_core::skycloak::PredictionPacingGate;
@@ -21,7 +23,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 enum Access<'a> {
-    Workspace(&'a DesktopService, LocalAskMcp<'a>),
+    Workspace(&'a DesktopService, &'a AgentTurnTask),
     Connected(&'a Run),
 }
 
@@ -55,6 +57,14 @@ fn result_text(snap: AgentSessionSnapshot) -> Result<String, Error> {
         .ok_or_else(|| Error::WorkerFailed("No answer was returned.".into()))
 }
 
+fn local_scope(task: &AgentTurnTask) -> LocalAskMcp<'_> {
+    LocalAskMcp {
+        thread_id: &task.thread_id,
+        run: Some((task.run_gen, task.policy_epoch, task.asst_msg_id)),
+        mode: ChatMode::Agent,
+    }
+}
+
 impl<'a> Task<'a> {
     pub(super) fn workspace(
         service: &'a DesktopService,
@@ -63,13 +73,8 @@ impl<'a> Task<'a> {
         gate: PredictionPacingGate,
         transport: Arc<dyn HostModelTransport>,
     ) -> Self {
-        let scope = LocalAskMcp {
-            thread_id: &task.thread_id,
-            run: Some((task.run_gen, task.policy_epoch)),
-            mode: ChatMode::Agent,
-        };
         Self {
-            access: Access::Workspace(service, scope),
+            access: Access::Workspace(service, task),
             id: task.job_id,
             principal: service.owner_principal_id,
             dir: service.data_dir(),
@@ -82,10 +87,17 @@ impl<'a> Task<'a> {
 
     fn find(&self, query: &str, offset: usize) -> Value {
         // A connector's own descriptions can contain local context. They never enter a cloud turn.
+        #[cfg(feature = "pack-peer-bridge")]
+        if let Access::Workspace(service, turn) = self.access
+            && let Some(page) = delegation::find(service, turn, query, offset)
+        {
+            return page;
+        }
         let mut tools = context_mcp_tools(true);
         let available = match self.access {
             Access::Connected(run) => run.allowed_tools().to_vec(),
-            Access::Workspace(service, scope) => {
+            Access::Workspace(service, turn) => {
+                let scope = local_scope(turn);
                 let local = service.workspace_mcp_tools(Some(scope));
                 local.tools.into_iter().map(|t| {
                     tools.push(json!({
@@ -112,7 +124,12 @@ impl<'a> Task<'a> {
         })
     }
 
-    async fn use_integration(&self, args: &Value) -> Result<Value, Error> {
+    async fn use_integration(
+        &self,
+        call_id: &str,
+        args: &Value,
+        pending: &mut Option<Uuid>,
+    ) -> Result<Value, Error> {
         let name = text(args, "name")?;
         // Local models send both a native object and its JSON string representation.
         let input = match &args["arguments"] {
@@ -123,12 +140,28 @@ impl<'a> Task<'a> {
         .ok_or_else(|| {
             invalid("Pass arguments as a JSON object. Use {} when no inputs are needed.")
         })?;
+        if matches!(
+            name,
+            "agent_start" | "agent_status" | "agent_wait" | "agent_follow_up" | "agent_cancel"
+        ) {
+            #[cfg(feature = "pack-peer-bridge")]
+            if let Access::Workspace(service, turn) = self.access {
+                let (response, request) =
+                    delegation::execute(service, turn, call_id, name, input).await?;
+                *pending = request;
+                return Ok(response);
+            }
+            #[cfg(not(feature = "pack-peer-bridge"))]
+            let _ = (call_id, pending);
+            return Err(Error::ActionFailed("delegation_unavailable"));
+        }
         match self.access {
             Access::Connected(run) => run
                 .read(name, &input)
                 .await
                 .map_err(|e| Error::ActionFailed(e.code)),
-            Access::Workspace(service, scope) => {
+            Access::Workspace(service, turn) => {
+                let scope = local_scope(turn);
                 let result = service
                     .execute_workspace_mcp_tool(Some(scope), Some(self.id), name, input, false)
                     .await
@@ -188,16 +221,34 @@ async fn run_isolated(
 impl TaskTools for Task<'_> {
     fn execute<'a>(
         &'a self,
+        call_id: &'a str,
         name: &'a str,
         args: &'a Value,
-    ) -> Pin<Box<dyn Future<Output = Result<String, Error>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<TaskToolOutcome, Error>> + Send + 'a>> {
         Box::pin(async move {
+            let mut pending_request = None;
             let result = match name {
                 "find_integrations" => {
                     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
                     self.find(text(args, "query")?, offset as usize)
                 }
-                "use_integration" => self.use_integration(args).await?,
+                "use_integration" => {
+                    self.use_integration(call_id, args, &mut pending_request)
+                        .await?
+                }
+                #[cfg(feature = "pack-peer-bridge")]
+                "propose_peer_message" => {
+                    let Access::Workspace(service, turn) = self.access else {
+                        return Err(invalid("Use an Agent chat with a folder."));
+                    };
+                    if !service.with_inner(|g| local_scope(turn).is_current(g)) {
+                        return Err(Error::GrantRevoked);
+                    }
+                    let (value, pending) =
+                        delegation::execute(service, turn, call_id, name, args.clone()).await?;
+                    pending_request = pending;
+                    value
+                }
                 "delegate_subtask" => self.consult(text(args, "prompt")?).await?,
                 _ => return Err(invalid("Unknown task tool.")),
             };
@@ -207,7 +258,10 @@ impl TaskTools for Task<'_> {
                     "Narrow the request to return less data.".into(),
                 ));
             }
-            Ok(output)
+            Ok(TaskToolOutcome {
+                output_json: output,
+                pending_request,
+            })
         })
     }
 }

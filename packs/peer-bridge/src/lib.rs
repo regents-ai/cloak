@@ -147,6 +147,8 @@ pub struct NanocodePeerOutcome {
     pub staged_proposal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_seq: Option<u64>,
 }
 
 struct OutboundDelivery<'a> {
@@ -154,11 +156,13 @@ struct OutboundDelivery<'a> {
     canonical_root: &'a str,
     project_slug: &'a str,
     from_peer: &'a str,
+    sender_id: Option<Uuid>,
     to_peer: &'a str,
     masked_text: &'a str,
     masked_count: usize,
     notify_when_idle: bool,
     reply_to: Option<u64>,
+    proposal_id: Option<Uuid>,
 }
 
 /// Host facade over the Peer Bridge pack.
@@ -167,6 +171,11 @@ pub struct PeerBridge {
     data_dir: PathBuf,
     store: ChannelStore,
     spawn_store: SpawnProposalStore,
+}
+
+pub enum SpawnOutcome {
+    Started(Box<CliWorkerSnapshot>),
+    Staged(Box<PeerSpawnProposal>),
 }
 
 impl PeerBridge {
@@ -236,6 +245,7 @@ impl PeerBridge {
             let take_n = usize::from(turns.clamp(1, 10));
             let tail: Vec<Value> = msgs
                 .into_iter()
+                .filter(|m| m.visible_to(None))
                 .rev()
                 .take(take_n)
                 .collect::<Vec<_>>()
@@ -311,6 +321,7 @@ impl PeerBridge {
                     summary: format!("Discovered {count} project-matched local peer harness(es)."),
                     staged_proposal: false,
                     proposal_id: None,
+                    channel_seq: None,
                 })
             }
             "peek_peer" => {
@@ -333,21 +344,23 @@ impl PeerBridge {
                     summary: format!("Peeked last {turns} turn(s) of {target} (read-only)."),
                     staged_proposal: false,
                     proposal_id: None,
+                    channel_seq: None,
                 })
             }
             "propose_peer_message" => {
-                self.propose_from_nanocode(project_root, args, private_terms, policy_epoch)
+                self.propose_from_nanocode(project_root, args, private_terms, policy_epoch, None)
             }
             other => Err(format!("Unsupported Nanocode peer tool '{other}'.")),
         }
     }
 
-    fn propose_from_nanocode(
+    pub fn propose_from_nanocode(
         &self,
         project_root: &Path,
         args: &Value,
         private_terms: &[String],
         policy_epoch: u64,
+        reserved: Option<Uuid>,
     ) -> Result<NanocodePeerOutcome, String> {
         if policy_epoch == 0 {
             return Err("A live PolicyEpoch is required before staging peer handoffs.".into());
@@ -361,6 +374,7 @@ impl PeerBridge {
             return Err("propose_peer_message requires a non-empty `target` peer ID.".into());
         }
         let body = args.get("message").and_then(Value::as_str).unwrap_or("");
+        let reply_to = parse_reply_to(args);
         let notify_when_idle = args
             .get("notify_when_idle")
             .or_else(|| args.get("notifyWhenIdle"))
@@ -381,11 +395,13 @@ impl PeerBridge {
                 canonical_root: &canonical_root,
                 project_slug: &slug,
                 from_peer: NANOCODE_PEER_ID,
+                sender_id: None,
                 to_peer: target,
                 masked_text: &sanitized.masked_text,
                 masked_count: sanitized.masked_count,
                 notify_when_idle,
-                reply_to: None,
+                reply_to,
+                proposal_id: reserved,
             })?;
             let out = json!({
                 "status": "delivered_via_linked_peer",
@@ -397,6 +413,7 @@ impl PeerBridge {
                 "maskedCount": record.masked_count,
                 "ocsChannel": record.ocs_channel,
                 "ocsSeq": record.ocs_seq,
+                "replyTo": record.reply_to,
                 "notifyWhenIdle": record.notify_when_idle,
             });
             return Ok(NanocodePeerOutcome {
@@ -408,22 +425,26 @@ impl PeerBridge {
                 ),
                 staged_proposal: false,
                 proposal_id: None,
+                channel_seq: Some(record.seq),
             });
         }
 
         // Default: stage a 1-click owner-review proposal (zero silent external wakes).
         let digest = payload_digest(&slug, target, &sanitized.masked_text);
         let proposal = PeerHandoffProposal {
-            proposal_id: Uuid::new_v4(),
+            delegated: reserved.is_some(),
+            proposal_id: reserved.unwrap_or_else(Uuid::new_v4),
             created_at: now,
             project_root: canonical_root,
             project_slug: slug.clone(),
             from_peer: NANOCODE_PEER_ID.to_owned(),
+            sender_id: None,
             to_peer: target.to_owned(),
             masked_text: sanitized.masked_text,
             masked_count: sanitized.masked_count,
             payload_sha256: digest,
             policy_epoch,
+            reply_to,
             notify_when_idle,
             status: ProposalStatus::Pending,
             channel_seq: None,
@@ -436,6 +457,7 @@ impl PeerBridge {
             "proposalId": saved.proposal_id,
             "target": saved.to_peer,
             "maskedCount": saved.masked_count,
+            "replyTo": saved.reply_to,
             "notifyWhenIdle": saved.notify_when_idle,
             "message": "Peer handoff staged in Chat & Agent Home for 1-click owner approval. No external harness was woken.",
         });
@@ -447,6 +469,7 @@ impl PeerBridge {
             ),
             staged_proposal: true,
             proposal_id: Some(saved.proposal_id),
+            channel_seq: None,
         })
     }
 
@@ -457,7 +480,7 @@ impl PeerBridge {
         expected_sha256: &str,
         live_policy_epoch: u64,
         approved_roots: &[PathBuf],
-        on_claimed: impl FnOnce(),
+        on_claimed: impl FnOnce(bool) -> Result<(), String>,
     ) -> Result<PeerHandoffProposal, String> {
         if live_policy_epoch == 0 {
             return Err("A live PolicyEpoch is required before approving peer handoffs.".into());
@@ -465,7 +488,13 @@ impl PeerBridge {
         // Claim the exact reviewed proposal durably before leaving the process. A crash
         // after this point must not turn an uncertain delivery back into a pending send.
         let existing = self.store.update_proposal(proposal_id, |p| {
-            if p.status != ProposalStatus::Pending {
+            if p.status != ProposalStatus::Pending
+                || p.channel_seq.is_some()
+                || self
+                    .store
+                    .message_for_proposal(&p.project_slug, proposal_id)?
+                    .is_some()
+            {
                 return Err("This handoff has already been reviewed.".into());
             }
             if p.payload_sha256 != expected_sha256
@@ -488,18 +517,28 @@ impl PeerBridge {
             Ok(())
         })?;
         // Delivery can wait for another process. The claim already prevents a second send.
-        on_claimed();
+        if let Err(reason) = on_claimed(existing.delegated) {
+            self.store.update_proposal(proposal_id, |p| {
+                p.status = ProposalStatus::Rejected;
+                p.delivery_status = None;
+                p.resolution_note = Some(reason.clone());
+                Ok(())
+            })?;
+            return Err(reason);
+        }
         let project_root = PathBuf::from(&existing.project_root);
         let record = self.deliver_masked_to_peer(OutboundDelivery {
             project_root: &project_root,
             canonical_root: &existing.project_root,
             project_slug: &existing.project_slug,
             from_peer: &existing.from_peer,
+            sender_id: existing.sender_id,
             to_peer: &existing.to_peer,
             masked_text: &existing.masked_text,
             masked_count: existing.masked_count,
             notify_when_idle: existing.notify_when_idle,
-            reply_to: None,
+            reply_to: existing.reply_to,
+            proposal_id: Some(existing.proposal_id),
         })?;
         self.store.update_proposal(proposal_id, |p| {
             p.status = ProposalStatus::Dispatched;
@@ -528,6 +567,62 @@ impl PeerBridge {
         })
     }
 
+    /// Both the connected app and workspace paths use the same grant and proposal store.
+    pub fn start_or_stage(
+        &self,
+        spec: ValidatedSpawnSpec,
+        policy_epoch: u64,
+        workers: &Arc<PeerWorkerManager>,
+        on_update: workers::WorkerUpdate,
+        reserved: Option<Uuid>,
+    ) -> Result<SpawnOutcome, String> {
+        let now = Utc::now();
+        if policy_epoch == 0 || !self.is_project_enabled(&spec.project_root)? {
+            return Err("Enable Peer Handoffs for this folder first.".into());
+        }
+        let linked = self.store.find_active_link(&spec.project_slug, CLI_AGY_LINK_TARGET, policy_epoch, now)?;
+        let edits = spec.access_mode == workers::WorkerAccessMode::ScopedEdits;
+        if linked.is_some() && !(edits && reserved.is_some()) {
+            let snap = match reserved {
+                Some(id) => workers.spawn_reserved_worker(&self.data_dir, spec, id, on_update)?,
+                None => workers.spawn_worker(&self.data_dir, spec, on_update)?,
+            };
+            return Ok(SpawnOutcome::Started(Box::new(snap)));
+        }
+        let digest = spec.digest();
+        let proposal = PeerSpawnProposal {
+            proposal_id: reserved.unwrap_or_else(Uuid::new_v4),
+            created_at: now,
+            project_root: spec.canonical_root,
+            project_slug: spec.project_slug,
+            workdir: spec.workdir.to_string_lossy().into_owned(),
+            caller_label: spec.caller_label,
+            runtime: spec.runtime,
+            title: spec.title,
+            model: spec.model,
+            effort: spec.effort,
+            access_mode: spec.access_mode,
+            isolate_worktree: spec.isolate_worktree,
+            auto_post_to_bus: spec.auto_post_to_bus,
+            notify_caller_peer: spec.notify_caller_peer,
+            timeout_seconds: spec.timeout_seconds,
+            resume_conversation_id: spec.resume_conversation_id,
+            json_schema: spec.json_schema,
+            masked_prompt: spec.masked_prompt,
+            masked_count: spec.masked_count,
+            payload_sha256: digest,
+            policy_epoch,
+            status: SpawnProposalStatus::Pending,
+            worker_id: reserved,
+            resolution_note: None,
+        };
+        let saved = self
+            .spawn_store
+            .stage(proposal)
+            ?;
+        Ok(SpawnOutcome::Staged(Box::new(saved)))
+    }
+
     /// Owner approves a staged CLI subagent spawn proposal (verified against digest, PolicyEpoch,
     /// approved project root, and live Normal Web + online posture).
     #[allow(clippy::too_many_arguments)]
@@ -539,8 +634,8 @@ impl PeerBridge {
         approved_roots: &[PathBuf],
         private_cloud_online: bool,
         workers: &Arc<PeerWorkerManager>,
-        on_claimed: impl FnOnce(),
-        on_update: Arc<dyn Fn(&str) + Send + Sync>,
+        on_claimed: impl FnOnce(bool) -> Result<(), String>,
+        on_update: workers::WorkerUpdate,
     ) -> Result<(PeerSpawnProposal, CliWorkerSnapshot), String> {
         if live_policy_epoch == 0 {
             return Err("A live PolicyEpoch is required before approving CLI subagents.".into());
@@ -577,7 +672,14 @@ impl PeerBridge {
             p.status = SpawnProposalStatus::Approved;
             Ok(())
         })?;
-        on_claimed();
+        if let Err(reason) = on_claimed(claimed.worker_id.is_some()) {
+            self.spawn_store.update(proposal_id, |p| {
+                p.status = SpawnProposalStatus::Rejected;
+                p.resolution_note = Some(reason.clone());
+                Ok(())
+            })?;
+            return Err(reason);
+        }
         let spec = ValidatedSpawnSpec {
             project_root: PathBuf::from(&claimed.project_root),
             canonical_root: claimed.project_root.clone(),
@@ -598,7 +700,12 @@ impl PeerBridge {
             masked_prompt: claimed.masked_prompt.clone(),
             masked_count: claimed.masked_count,
         };
-        match workers.spawn_worker(&self.data_dir, spec, on_update) {
+        let start = match claimed.worker_id {
+            Some(id) if id == proposal_id => workers.spawn_reserved_worker(&self.data_dir, spec, id, on_update),
+            Some(_) => Err("The original worker could not be identified.".into()),
+            None => workers.spawn_worker(&self.data_dir, spec, on_update),
+        };
+        match start {
             Ok(snap) => {
                 let saved = self.spawn_store.update(proposal_id, |p| {
                     p.status = SpawnProposalStatus::Spawned;
@@ -646,7 +753,7 @@ impl PeerBridge {
         let mut ocs_channel = None;
         let mut ocs_seq = None;
 
-        if !req.to_peer.eq_ignore_ascii_case(NANOCODE_PEER_ID) {
+        if !req.to_peer.eq_ignore_ascii_case(NANOCODE_PEER_ID) && req.to_peer.parse::<Uuid>().is_err() {
             if ocs_adapter::locate_ocs_binary().is_some() {
                 match deliver_via_ocs(
                     req.project_root,
@@ -675,13 +782,19 @@ impl PeerBridge {
             }
         }
 
+        let to_peer = if req.to_peer.eq_ignore_ascii_case(NANOCODE_PEER_ID) {
+            NANOCODE_PEER_ID.to_owned()
+        } else {
+            req.to_peer.to_owned()
+        };
         let record = PeerMessageRecord {
             seq: 0,
             created_at: Utc::now(),
             project_root: req.canonical_root.to_owned(),
             project_slug: req.project_slug.to_owned(),
             from_peer: req.from_peer.to_owned(),
-            to_peer: req.to_peer.to_owned(),
+            sender_id: req.sender_id,
+            to_peer,
             body_masked: req.masked_text.to_owned(),
             masked_count: req.masked_count,
             delivery_status,
@@ -689,24 +802,26 @@ impl PeerBridge {
             ocs_channel,
             ocs_seq,
             reply_to: req.reply_to,
+            proposal_id: req.proposal_id,
             notify_when_idle: req.notify_when_idle,
         };
         self.store.append_message(record)
     }
 
-    /// Dispatches all `cloak_peer_*` MCP tools (bus + governed CLI subagents).
+    /// Dispatches all `cloak_peer_*` MCP tools with an optional host-authenticated app UUID.
     #[allow(clippy::too_many_arguments)]
     pub fn dispatch_mcp_tool(
         &self,
         tool_name: &str,
         args: &Value,
         caller_label: &str,
+        caller_id: Option<Uuid>,
         private_terms: &[String],
         allowed_project_roots: &[PathBuf],
         policy_epoch: u64,
         private_cloud_online: bool,
         workers: Option<&Arc<PeerWorkerManager>>,
-        on_worker_update: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+        on_worker_update: Option<workers::WorkerUpdate>,
     ) -> Result<(Value, bool), (u16, &'static str, String)> {
         if policy_epoch == 0 {
             return Err((
@@ -907,18 +1022,11 @@ impl PeerBridge {
                     cached.as_ref(),
                 )
                 .map_err(|m| (400, "invalid_spawn_request", m))?;
-                let now = Utc::now();
-                if self
-                    .store
-                    .find_active_link(&spec.project_slug, CLI_AGY_LINK_TARGET, policy_epoch, now)
-                    .map_err(|m| (500, "peer_store_failed", m))?
-                    .is_some()
+                let cb = on_worker_update.unwrap_or_else(|| Arc::new(|_| {}));
+                match self.start_or_stage(spec, policy_epoch, mgr, cb, None)
+                    .map_err(|m| (409, "peer_spawn_failed", m))?
                 {
-                    let cb = on_worker_update.unwrap_or_else(|| Arc::new(|_| {}));
-                    let snap = mgr
-                        .spawn_worker(&self.data_dir, spec, cb)
-                        .map_err(|m| (429, "peer_spawn_failed", m))?;
-                    return Ok((
+                    SpawnOutcome::Started(snap) => Ok((
                         json!({
                             "status": "running",
                             "worker": snap,
@@ -926,55 +1034,20 @@ impl PeerBridge {
                             "maxConcurrent": MAX_CONCURRENT_CLI_WORKERS,
                         }),
                         false,
-                    ));
+                    )),
+                    SpawnOutcome::Staged(saved) => Ok((
+                        json!({
+                            "status": "staged_for_review",
+                            "proposalId": saved.proposal_id,
+                            "runtime": saved.runtime,
+                            "model": saved.model,
+                            "accessMode": saved.access_mode,
+                            "maskedCount": saved.masked_count,
+                            "message": "Review the request in Agent Home.",
+                        }),
+                        true,
+                    )),
                 }
-
-                let digest = spec.digest();
-                let proposal = PeerSpawnProposal {
-                    proposal_id: Uuid::new_v4(),
-                    created_at: now,
-                    project_root: spec.canonical_root,
-                    project_slug: spec.project_slug,
-                    workdir: spec.workdir.to_string_lossy().into_owned(),
-                    caller_label: spec.caller_label,
-                    runtime: spec.runtime,
-                    title: spec.title,
-                    model: spec.model,
-                    effort: spec.effort,
-                    access_mode: spec.access_mode,
-                    isolate_worktree: spec.isolate_worktree,
-                    auto_post_to_bus: spec.auto_post_to_bus,
-                    notify_caller_peer: spec.notify_caller_peer,
-                    timeout_seconds: spec.timeout_seconds,
-                    resume_conversation_id: spec.resume_conversation_id,
-                    json_schema: spec.json_schema,
-                    masked_prompt: spec.masked_prompt,
-                    masked_count: spec.masked_count,
-                    payload_sha256: digest,
-                    policy_epoch,
-                    status: SpawnProposalStatus::Pending,
-                    worker_id: None,
-                    resolution_note: None,
-                };
-                let saved = self
-                    .spawn_store
-                    .stage(proposal)
-                    .map_err(|m| (500, "peer_stage_failed", m))?;
-                Ok((
-                    json!({
-                        "status": "staged_for_review",
-                        "proposalId": saved.proposal_id,
-                        "runtime": saved.runtime,
-                        "model": saved.model,
-                        "accessMode": saved.access_mode,
-                        "maskedCount": saved.masked_count,
-                        "message": concat!(
-                            "CLI subagent spawn staged in Cloak Agent Home for 1-click approval ",
-                            "(or click Allow Gemini 4h on the project)."
-                        ),
-                    }),
-                    true,
-                ))
             }
             "cloak_peer_stop" => {
                 let Some(mgr) = workers else {
@@ -1074,6 +1147,7 @@ impl PeerBridge {
                 Ok((val, false))
             }
             "cloak_peer_read" => {
+                let reader = caller_id.map_or_else(|| format!("peer:{caller_label}"), |id| id.to_string());
                 let since = args.get("since").and_then(Value::as_u64);
                 let peek = args.get("peek").and_then(Value::as_bool).unwrap_or(false);
                 let limit = args
@@ -1082,7 +1156,7 @@ impl PeerBridge {
                     .unwrap_or(20)
                     .clamp(1, 100) as usize;
                 let val = self
-                    .read_channel(&project_root, caller_label, since, peek, limit)
+                    .read_channel(&project_root, &reader, since, peek, limit)
                     .map_err(|m| (500, "peer_read_failed", m))?;
                 Ok((val, false))
             }
@@ -1094,9 +1168,10 @@ impl PeerBridge {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(NANOCODE_PEER_ID);
                 let message = args.get("message").and_then(Value::as_str).unwrap_or("");
-                let reply_to = args.get("replyTo").and_then(Value::as_u64);
+                let reply_to = parse_reply_to(args);
                 let notify_when_idle = args
                     .get("notifyWhenIdle")
+                    .or_else(|| args.get("notify_when_idle"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let sanitized = sanitize_outbound_message(message, private_terms)
@@ -1111,11 +1186,13 @@ impl PeerBridge {
                             canonical_root: &canonical_root,
                             project_slug: &slug,
                             from_peer: caller_label,
+                            sender_id: caller_id,
                             to_peer: NANOCODE_PEER_ID,
                             masked_text: &sanitized.masked_text,
                             masked_count: sanitized.masked_count,
                             notify_when_idle,
                             reply_to,
+                            proposal_id: None,
                         })
                         .map_err(|m| (500, "peer_store_failed", m))?;
                     return Ok((
@@ -1126,6 +1203,7 @@ impl PeerBridge {
                             "deliveryStatus": record.delivery_status,
                             "maskedCount": record.masked_count,
                             "replyTo": record.reply_to,
+                            "senderId": record.sender_id,
                         }),
                         false,
                     ));
@@ -1134,16 +1212,19 @@ impl PeerBridge {
                 // Targeting another external harness stages a 1-click Agent Home proposal (never wakes silently).
                 let digest = payload_digest(&slug, target, &sanitized.masked_text);
                 let proposal = PeerHandoffProposal {
+                    delegated: false,
                     proposal_id: Uuid::new_v4(),
                     created_at: Utc::now(),
                     project_root: canonical_root,
                     project_slug: slug,
                     from_peer: caller_label.to_owned(),
+                    sender_id: caller_id,
                     to_peer: target.to_owned(),
                     masked_text: sanitized.masked_text,
                     masked_count: sanitized.masked_count,
                     payload_sha256: digest,
                     policy_epoch,
+                    reply_to,
                     notify_when_idle,
                     status: ProposalStatus::Pending,
                     channel_seq: None,
@@ -1163,6 +1244,8 @@ impl PeerBridge {
                         "proposalId": saved.proposal_id,
                         "target": saved.to_peer,
                         "maskedCount": saved.masked_count,
+                        "replyTo": saved.reply_to,
+                        "senderId": saved.sender_id,
                         "message": "External peer handoff staged in Cloak Agent Home for owner approval.",
                     }),
                     true,
@@ -1175,6 +1258,13 @@ impl PeerBridge {
             )),
         }
     }
+}
+
+fn parse_reply_to(args: &Value) -> Option<u64> {
+    args.get("replyTo")
+        .or_else(|| args.get("reply_to"))
+        .and_then(Value::as_u64)
+        .filter(|&seq| seq > 0)
 }
 
 fn resolve_authorized_project_root(

@@ -33,7 +33,15 @@ Use `--data-dir` to choose a running profile. Check it with `cloak capabilities 
 
 ## Give an agent a task {#assign-a-task}
 
-For an app with Cloak tools connected, open **Coding Agents → … → Copy task prompt**. Paste it into your agent and add a short task. This keeps the agent’s own model and asks Cloak to work locally. Copying the prompt changes no permissions.
+For an app with Cloak tools connected, open **Coding Agents → … → Copy local prompt**. Paste it into your agent and add a short task. This keeps the agent’s own model and asks Cloak to work locally. Copying the prompt changes no permissions.
+
+**Who sees the answer?** The app that starts the task receives the answer, even when a local model does the work. If that app uses a hosted assistant, its provider may see the answer too. Keep sensitive inputs and results out of delegated tasks.
+
+For a cloud-enabled app, choose **Copy cloud prompt**. Give your agent the exact provider, model and budget. A pinned app can use only its selected provider. In a connection that allows several providers, paste this example and fill in the two model names and spending limit.
+
+> Keep your model. Use only Cloak for two subagents. Ask me for the two allowed provider and model pairs and my budget before starting. Have one suggest a launch headline and the other suggest a shorter alternative. Use cloak_assign once per task with a new taskId, target cloud and the same ordered roundRobin list. Report each route and result. Stop if a request is blocked. Never change permissions or repeat a charge.
+
+Each new task takes the next turn. A follow-up or review stays with the same provider and model. Status checks and retries of the same task ID do not move the rotation forward. To require a specific OpenRouter host, use `openrouter/darkbloom` or `openrouter/io-net` with a model that host serves. OpenRouter receives the request too. A host restriction cannot override your allowed hosts or retention settings.
 
 For more control, use `cloak_find_integrations` to check inputs, permissions and costs, then `cloak_assign`. Give each task a fresh ID. The same connection can check or stop it from a second terminal.
 
@@ -41,6 +49,14 @@ For more control, use `cloak_find_integrations` to check inputs, permissions and
 task=$(uuidgen)
 echo "$task"
 echo "Give two ways to check a monthly total." | cloak agents assign --id "$task" --app codex --json
+```
+
+For an example with two OpenRouter hosts, replace the local command above with this one. First check that both hosts offer the model and that you want to pay for each call. Use a fresh task ID each time.
+
+```sh
+echo "Suggest one short headline." | cloak agents assign --app codex --json --id "$(uuidgen)" \
+  --target cloud --rotate openrouter/darkbloom=qwen/qwen4-35b-a3b \
+  --rotate openrouter/io-net=qwen/qwen4-35b-a3b
 ```
 
 - **Check** with `cloak agents assign status --id "$task" --app codex --json`. If your session ended, use the printed ID. Check activity before retrying an interrupted task.

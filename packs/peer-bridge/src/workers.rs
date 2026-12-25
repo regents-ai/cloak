@@ -3,7 +3,8 @@
 //! scoping, live NDJSON `stream-json` progress parsing, concurrency caps, and
 //! unconditional process-group teardown.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use cloak_core::external_mcp::build_scrubbed_stdio_env;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -19,6 +20,8 @@ use cloak_core::trust_bundle::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+pub type WorkerUpdate = Arc<dyn Fn(&str) + Send + Sync>;
 
 use crate::channel::{ChannelStore, DeliveryStatus, PeerMessageRecord, canonical_project_key};
 use crate::cli_usage::{
@@ -43,6 +46,40 @@ const MAX_JSON_SCHEMA_BYTES: usize = 16 * 1024;
 const DEFAULT_PRINT_TIMEOUT_SECS: u64 = 600;
 const MIN_PRINT_TIMEOUT_SECS: u64 = 30;
 const MAX_PRINT_TIMEOUT_SECS: u64 = 1800;
+
+const SCOPED_EDIT_TOOLS: &[&str] = &[
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "write_file",
+    "edit_file",
+];
+const RESERVED_DENIED_TOOLS: &[&str] = &[
+    "run_command",
+    "run_shell_command",
+    "Bash",
+    "manage_task",
+    "search_web",
+    "read_url_content",
+    "WebSearch",
+    "WebFetch",
+    "ask_question",
+    "call_mcp_tool",
+    "list_resources",
+    "read_resource",
+    "invoke_subagent",
+    "define_subagent",
+    "manage_subagents",
+    "send_message",
+    "swarm",
+    "run_workflow",
+    "schedule",
+    "mcp_*",
+    "mcp__*",
+    "cloak_peer_*",
+    "cloak_delegate",
+    "cloak_assign",
+];
 
 static SPAWN_PROPOSAL_WRITES: Mutex<()> = Mutex::new(());
 
@@ -214,7 +251,7 @@ struct SpawnProposalsState {
     proposals: Vec<PeerSpawnProposal>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliWorkerUsage {
     pub input_tokens: u64,
@@ -222,18 +259,6 @@ pub struct CliWorkerUsage {
     pub thinking_tokens: u64,
     pub cache_read_tokens: u64,
     pub total_tokens: u64,
-}
-
-impl Default for CliWorkerUsage {
-    fn default() -> Self {
-        Self {
-            input_tokens: 0,
-            output_tokens: 0,
-            thinking_tokens: 0,
-            cache_read_tokens: 0,
-            total_tokens: 0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -687,30 +712,50 @@ struct EphemeralSettingsFile {
 }
 
 impl EphemeralSettingsFile {
-    fn create_scoped_edits(data_dir: &Path, worker_id: Uuid) -> Result<Self, String> {
+    fn write_payload(data_dir: &Path, worker_id: Uuid, payload: &Value) -> Result<Self, String> {
         let dir = data_dir.join("peer-bridge").join("run-settings");
         reject_symlink_path(&dir).map_err(|e| format!("Blocked symlink run-settings dir: {e}"))?;
         make_owner_only_dir(&dir).map_err(|e| format!("Failed creating run-settings dir: {e}"))?;
         let path = dir.join(format!("{worker_id}.json"));
         reject_symlink_path(&path).map_err(|e| format!("Blocked symlink settings file: {e}"))?;
-        // Scoped edit-only allowlist (never auto-approves arbitrary shell commands,
-        // never passes --dangerously-skip-permissions, never mutates ~/.gemini/settings.json).
-        let payload = json!({
-            "permissions": {
-                "allow": [
-                    "write_to_file",
-                    "replace_file_content",
-                    "multi_replace_file_content",
-                    "write_file",
-                    "edit_file"
-                ]
-            }
-        });
-        let bytes = serde_json::to_vec(&payload)
+        let bytes = serde_json::to_vec(payload)
             .map_err(|e| format!("Failed encoding ephemeral worker settings: {e}"))?;
         write_owner_only_atomically(&path, &bytes)
             .map_err(|e| format!("Failed writing ephemeral worker settings: {e}"))?;
         Ok(Self { path })
+    }
+
+    fn create_scoped_edits(data_dir: &Path, worker_id: Uuid) -> Result<Self, String> {
+        // Scoped edit-only allowlist (never auto-approves arbitrary shell commands,
+        // never passes --dangerously-skip-permissions, never mutates ~/.gemini/settings.json).
+        let payload = json!({
+            "permissions": {
+                "allow": SCOPED_EDIT_TOOLS
+            }
+        });
+        Self::write_payload(data_dir, worker_id, &payload)
+    }
+
+    fn create_reserved(
+        data_dir: &Path,
+        worker_id: Uuid,
+        access_mode: WorkerAccessMode,
+    ) -> Result<Self, String> {
+        let mut deny: Vec<&str> = RESERVED_DENIED_TOOLS.to_vec();
+        let allow: &[&str] = match access_mode {
+            WorkerAccessMode::ReadOnly => {
+                deny.extend_from_slice(SCOPED_EDIT_TOOLS);
+                &[]
+            }
+            WorkerAccessMode::ScopedEdits => SCOPED_EDIT_TOOLS,
+        };
+        let payload = json!({
+            "permissions": {
+                "allow": allow,
+                "deny": deny
+            }
+        });
+        Self::write_payload(data_dir, worker_id, &payload)
     }
 }
 
@@ -718,6 +763,20 @@ impl Drop for EphemeralSettingsFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+fn build_reserved_worker_env() -> Result<Vec<(String, String)>, String> {
+    let mut env = build_scrubbed_stdio_env(&[], &BTreeMap::new())
+        .map_err(|e| format!("Could not prepare worker environment: {e}"))?;
+    #[cfg(unix)]
+    if let Ok(lc) = std::env::var("LC_CTYPE")
+        && !lc.is_empty()
+    {
+        env.push(("LC_CTYPE".into(), lc));
+    }
+    env.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
+    env.push(("NO_COLOR".into(), "1".into()));
+    Ok(env)
 }
 
 fn kill_process_tree(pid: u32) {
@@ -753,16 +812,21 @@ fn kill_process_tree(pid: u32) {
 struct WorkerProcess(Mutex<Option<Child>>);
 
 impl WorkerProcess {
-    fn stop(&self) {
-        if let Some(mut child) = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            kill_process_tree(child.id());
-            let _ = child.kill();
-            let _ = child.wait();
+    fn stop(&self) -> bool {
+        let mut slot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(child) = slot.as_mut() else { return true; };
+        kill_process_tree(child.id());
+        let _ = child.kill();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    *slot = None;
+                    return true;
+                }
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                _ => return false,
+            }
         }
     }
 
@@ -770,7 +834,7 @@ impl WorkerProcess {
         &self,
         deadline: Instant,
         drained: std::sync::mpsc::Receiver<()>,
-    ) -> (Option<i32>, bool) {
+    ) -> (Option<i32>, bool, bool) {
         // Some CLI versions ignore --print-timeout during startup. Bound both a blocked
         // pipe and a process that closes its output but keeps running.
         let left = deadline.saturating_duration_since(Instant::now());
@@ -784,12 +848,12 @@ impl WorkerProcess {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(child) = slot.as_mut() else {
-                return (None, false);
+                return (None, false, true);
             };
             match child.try_wait() {
                 Ok(Some(status)) => {
                     *slot = None;
-                    return (status.code(), false);
+                    return (status.code(), false, true);
                 }
                 Err(_) => break,
                 Ok(None) => {}
@@ -799,8 +863,7 @@ impl WorkerProcess {
             expired = remaining.is_zero();
             std::thread::sleep(remaining.min(Duration::from_millis(25)));
         }
-        self.stop();
-        (None, expired)
+        (None, expired, self.stop())
     }
 }
 
@@ -998,7 +1061,32 @@ impl PeerWorkerManager {
         self: &Arc<Self>,
         data_dir: &Path,
         spec: ValidatedSpawnSpec,
-        on_update: Arc<dyn Fn(&str) + Send + Sync>,
+        on_update: WorkerUpdate,
+    ) -> Result<CliWorkerSnapshot, String> {
+        self.launch(data_dir, spec, None, on_update)
+    }
+
+    pub(super) fn spawn_reserved_worker(
+        self: &Arc<Self>,
+        data_dir: &Path,
+        mut spec: ValidatedSpawnSpec,
+        id: Uuid,
+        on_update: WorkerUpdate,
+    ) -> Result<CliWorkerSnapshot, String> {
+        if spec.access_mode == WorkerAccessMode::ScopedEdits && !spec.isolate_worktree {
+            return Err("Delegated edits require a separate worktree.".into());
+        }
+        spec.auto_post_to_bus = false;
+        spec.notify_caller_peer = None;
+        self.launch(data_dir, spec, Some(id), on_update)
+    }
+
+    fn launch(
+        self: &Arc<Self>,
+        data_dir: &Path,
+        spec: ValidatedSpawnSpec,
+        reserved: Option<Uuid>,
+        on_update: WorkerUpdate,
     ) -> Result<CliWorkerSnapshot, String> {
         let bin = locate_cli_binary(&spec.runtime).ok_or_else(|| {
             format!(
@@ -1006,7 +1094,10 @@ impl PeerWorkerManager {
                 spec.runtime
             )
         })?;
-        let worker_id = Uuid::new_v4();
+        let worker_id = reserved.unwrap_or_else(Uuid::new_v4);
+        let environment = if reserved.is_some() {
+            Some(build_reserved_worker_env()?)
+        } else { None };
         let isolated_wt = if spec.isolate_worktree {
             Some(create_isolated_worktree(
                 data_dir,
@@ -1018,8 +1109,13 @@ impl PeerWorkerManager {
         } else {
             None
         };
-        let ephemeral_settings = if spec.access_mode == WorkerAccessMode::ScopedEdits {
-            match EphemeralSettingsFile::create_scoped_edits(data_dir, worker_id) {
+        let ephemeral_settings = if reserved.is_some() || spec.access_mode == WorkerAccessMode::ScopedEdits {
+            let settings = if reserved.is_some() {
+                EphemeralSettingsFile::create_reserved(data_dir, worker_id, spec.access_mode)
+            } else {
+                EphemeralSettingsFile::create_scoped_edits(data_dir, worker_id)
+            };
+            match settings {
                 Ok(f) => Some(f),
                 Err(e) => {
                     if let Some(ref wt) = isolated_wt {
@@ -1037,6 +1133,9 @@ impl PeerWorkerManager {
             .map_or(spec.workdir.as_path(), |wt| wt.worker_cwd.as_path());
 
         let mut cmd = Command::new(&bin);
+        if let Some(env) = environment {
+            cmd.env_clear().envs(env);
+        }
         cmd.current_dir(effective_cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1058,10 +1157,10 @@ impl PeerWorkerManager {
             }
             WorkerAccessMode::ScopedEdits => {
                 cmd.arg("--mode").arg("accept-edits");
-                if let Some(ref f) = ephemeral_settings {
-                    cmd.arg("--settings").arg(&f.path);
-                }
             }
+        }
+        if let Some(ref f) = ephemeral_settings {
+            cmd.arg("--settings").arg(&f.path);
         }
         if let Some(ref eff) = spec.effort {
             cmd.arg("--effort").arg(eff);
@@ -1157,7 +1256,7 @@ impl PeerWorkerManager {
             });
         }
 
-        if let Err(error) = history::save(data_dir, &initial_snap) {
+        if let Err(error) = history::start(data_dir, &initial_snap, reserved.is_some()) {
             self.inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1239,9 +1338,9 @@ impl PeerWorkerManager {
                 );
             })
             .map_err(|e| {
-                process.stop();
+                let stopped=process.stop();
                 let mut failed = initial_snap.clone();
-                failed.state = CliWorkerState::Failed;
+                failed.state = if stopped { CliWorkerState::Failed } else { CliWorkerState::Interrupted };
                 failed.finished_at = Some(Utc::now());
                 failed.worktree_status = failed
                     .isolated_worktree
@@ -1508,7 +1607,7 @@ fn drive_worker_process(
     worker_id: Uuid,
     _ephemeral_settings: Option<EphemeralSettingsFile>,
     mut ctx: WorkerCompletionContext,
-    on_update: Arc<dyn Fn(&str) + Send + Sync>,
+    on_update: WorkerUpdate,
 ) {
     let stdout_pipe = ctx.stdout.take();
     let stderr_pipe = ctx.stderr.take();
@@ -1568,13 +1667,16 @@ fn drive_worker_process(
             (streamed_text, result_status, result_error)
         }
     });
-    let (exit_code, expired) = ctx.process.wait(ctx.deadline, drained);
-    let (streamed_text, result_status, result_error) = stdout_handle.join().unwrap_or_default();
-    let stderr = stderr_handle.join().unwrap_or_default();
+    let (exit_code, expired, reaped) = ctx.process.wait(ctx.deadline, drained);
+    let (streamed_text, result_status, result_error) = if reaped {
+        stdout_handle.join().unwrap_or_default()
+    } else { Default::default() };
+    let stderr = if reaped { stderr_handle.join().unwrap_or_default() } else { String::new() };
 
     let wt_outcome = ctx
         .worktree
         .as_ref()
+        .filter(|_|reaped)
         .map(|wt| match collect_worktree_diff(wt) {
             Ok(diff) if diff.changed_files == 0 && remove_worktree(wt).is_ok() => {
                 (WorktreeReviewState::Clean, 0, None)
@@ -1618,7 +1720,10 @@ fn drive_worker_process(
                 result_error.as_deref().unwrap_or(""),
                 stderr.trim()
             );
-            let final_state = if entry.stop_requested {
+            let final_state = if !reaped {
+                entry.snap.error_summary=Some("Worker exit could not be confirmed.".into());
+                CliWorkerState::Interrupted
+            } else if entry.stop_requested {
                 CliWorkerState::Stopped
             } else if expired {
                 entry.snap.error_summary = Some(
@@ -1711,6 +1816,8 @@ fn drive_worker_process(
         if ctx.auto_post_to_bus {
             let store = ChannelStore::open(&ctx.data_dir);
             let rec = PeerMessageRecord {
+                sender_id: None,
+                proposal_id: None,
                 seq: 0,
                 created_at: Utc::now(),
                 project_root: ctx.canonical_root,

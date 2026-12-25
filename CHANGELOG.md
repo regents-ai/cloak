@@ -4,6 +4,9 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Give a connected agent local tasks or rotate new cloud tasks through models you choose. Restrict OpenRouter to a named host. Review calls stay on the chosen route.
+- See each subagent’s progress in Chat. Open a result, review a pending request or stop a single worker. Late replies stay with their original task.
+
 - Give a connected agent a task from Coding Agents. In Quill, see the app and route, pause, step through a model call, change direction or stop. Check progress and activity in Agent Home.
 - Find available tools, inspect their permissions and ask for a second opinion. A reviewer gets a separate question without access to tools or project files.
 - Review the full text of a worker’s changes before applying them. Cloak stops stalled workers at their time limit. Pending changes survive restarts and stay available when the recent list fills up.
