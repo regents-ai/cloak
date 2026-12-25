@@ -19,9 +19,7 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-pub fn zama_key_file(address: &str) -> String {
-    format!("zama/wallet-{}.enc", address.to_ascii_lowercase())
-}
+pub use cloak_core::zama::signer::zama_wallet_key_rel_path as zama_key_file;
 
 pub fn zama_data_digest(data: &str) -> String {
     format!("sha256:{}", sha256_hex(data.as_bytes()))

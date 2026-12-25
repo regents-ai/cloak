@@ -769,14 +769,16 @@ fn guard_antseed_input(
 }
 
 fn build_antseed_action_graph(
-    profile: SecurityProfile,
-    offline: bool,
-    tor_running: bool,
+    ctx: &DomainMcpCallContext,
     health: &AntseedOperationalHealthSnapshot,
     verifier: &AntseedVerifierStatus,
     has_market_cache: bool,
+    worker_key_ready: bool,
     pending_proposals: usize,
 ) -> Value {
+    let offline = ctx.offline_session_enforced;
+    let profile = ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly);
+    let tor_running = mcp_has_tor(ctx);
     let posture_block = if offline {
         Some("offline_session_enforced")
     } else if profile == SecurityProfile::LocalOnly {
@@ -868,6 +870,11 @@ fn build_antseed_action_graph(
             "colony_free_limit_zero",
             "Raise Free requests/hr above 0 in Work → Antseed → Colony for this Free pool.",
         )
+    } else if !worker_key_ready {
+        blocked_action_graph_node(
+            "colony_worker_backup_needed",
+            "Create and back up the Colony worker key in Work → Antseed → Colony before starting paid Colony serving.",
+        )
     } else {
         action_graph_node("ready", &[], None, Some("cloak_antseed_propose_action(action=colony_start_paid)"))
     };
@@ -956,8 +963,14 @@ pub fn dispatch_antseed_mcp_tool(
             let home_dir = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
                 .filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| data_dir.to_path_buf());
             let verifier = inspect_antseed_verifier_drift(None, &home_dir);
+            let worker_key_ready = crate::colony_e2e::colony_worker_key_exists(data_dir).unwrap_or(false);
             let graph = build_antseed_action_graph(
-                eff, ctx.offline_session_enforced, tor_running, &health, &verifier, has_cache, pending,
+                ctx,
+                &health,
+                &verifier,
+                has_cache,
+                worker_key_ready,
+                pending,
             );
             Ok(json!({
                 "domain": "antseed", "plane": "planeA_operational_health", "postureSupport": "privateCloudOnly",
@@ -1298,12 +1311,8 @@ pub struct AntseedColonyLedgerFile {
 /// Strictly side-effect-free read of `<data_dir>/antseed/colony-ledger.json`.
 /// Never creates directories, never mutates disk, and rejects symlinks.
 pub fn read_antseed_colony_ledger_readonly(data_dir: &Path) -> Result<AntseedColonyLedgerFile, String> {
-    let (dir, path) = (data_dir.join("antseed"), data_dir.join("antseed/colony-ledger.json"));
-    if std::fs::symlink_metadata(&dir).is_ok() {
-        reject_symlink_path(&dir).map_err(|e| format!("Refused symlink antseed dir: {e}"))?;
-    }
-    if std::fs::symlink_metadata(&path).is_err() { return Ok(AntseedColonyLedgerFile::default()); }
-    reject_symlink_path(&path).map_err(|e| format!("Refused symlink colony ledger: {e}"))?;
+    let path = data_dir.join("antseed/colony-ledger.json");
+    reject_symlink_path(&path).map_err(|e| format!("Invalid Colony ledger path: {e}"))?;
     let Some(mut ledger) = read_bounded_json::<AntseedColonyLedgerFile>(&path, DEFAULT_JOURNAL_MAX_BYTES)
         .map_err(|e| format!("Could not read Antseed Colony ledger: {e}"))?
     else {

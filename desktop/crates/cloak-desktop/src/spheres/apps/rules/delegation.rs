@@ -65,10 +65,7 @@ fn gemini_cli_subagent_bar<V: 'static>(
         move |t, cx| on_copy(prompt.clone(), t, cx),
         cx,
     );
-    let hint = concat!(
-        "Spawns sandboxed `agy` workers via Cloak MCP (`cloak_peer_usage` / `cloak_peer_spawn`); ",
-        "monitor & stop in Agent Home -> Peer Bridge."
-    );
+    let hint = "Review and stop workers in Agent Home.";
     Some(
         UiSurface::sub(cx)
             .id(format!("subagent-gemini-cli-{tid}"))

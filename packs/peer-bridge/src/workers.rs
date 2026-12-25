@@ -82,9 +82,13 @@ impl WaitForMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaitWorkersOutcome {
+    #[serde(default)]
+    pub satisfied: bool,
     pub timed_out: bool,
     pub wait_for: WaitForMode,
     pub remaining_active: usize,
+    #[serde(default)]
+    pub missing_worker_ids: Vec<Uuid>,
     pub workers: Vec<CliWorkerSnapshot>,
 }
 
@@ -121,7 +125,12 @@ impl WorkerAccessMode {
 pub enum CliWorkerState {
     Running,
     Stopping,
+    NeedsReview,
     Completed,
+    Discarded,
+    Refused,
+    Empty,
+    Interrupted,
     Stopped,
     QuotaExhausted,
     TimedOut,
@@ -137,7 +146,12 @@ impl CliWorkerState {
         match self {
             Self::Running => "Running",
             Self::Stopping => "Stopping",
+            Self::NeedsReview => "Needs review",
             Self::Completed => "Completed",
+            Self::Discarded => "Discarded",
+            Self::Refused => "Refused",
+            Self::Empty => "No result",
+            Self::Interrupted => "Interrupted",
             Self::Stopped => "Stopped",
             Self::QuotaExhausted => "Quota full",
             Self::TimedOut => "Timed out",
@@ -740,7 +754,6 @@ struct LiveWorkerEntry {
     started_monotonic: Instant,
     pid: Option<u32>,
     stop_requested: bool,
-    worktree: Option<IsolatedWorktree>,
     worktree_busy: bool,
 }
 
@@ -750,16 +763,27 @@ struct ManagerInner {
     cached_usage: Option<CliUsageReport>,
 }
 
+mod history;
+pub use history::OPERATION as PEER_WORKER_OP_ID;
+
 /// Single-owner in-process manager for live governed CLI subagent workers (`agy`).
-#[derive(Default)]
 pub struct PeerWorkerManager {
+    data_dir: PathBuf,
     inner: Mutex<ManagerInner>,
     status_changed: Condvar,
 }
 
 impl PeerWorkerManager {
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
+    pub fn open(data_dir: &Path) -> Arc<Self> {
+        let inner = ManagerInner {
+            workers: history::load(data_dir),
+            cached_usage: None,
+        };
+        Arc::new(Self {
+            data_dir: data_dir.to_owned(),
+            inner: Mutex::new(inner),
+            status_changed: Condvar::new(),
+        })
     }
 
     /// Side-effect-free read of the cached `agy usage` report (populated only on explicit refresh).
@@ -778,13 +802,14 @@ impl PeerWorkerManager {
             .cached_usage = Some(report);
     }
 
-    /// Side-effect-free list of active and recent CLI workers (newest first).
+    /// Keep active work and unresolved reviews visible ahead of routine history.
     pub fn list_workers(&self, project_slug: Option<&str>) -> Vec<CliWorkerSnapshot> {
         let g = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        g.workers
+        let mut snapshots: Vec<_> = g
+            .workers
             .iter()
             .rev()
             .filter(|w| project_slug.is_none_or(|slug| w.snap.project_slug == slug))
@@ -795,7 +820,9 @@ impl PeerWorkerManager {
                 }
                 snap
             })
-            .collect()
+            .collect();
+        snapshots.sort_by_key(|w| (!w.state.is_active(), !w.reviewable()));
+        snapshots
     }
 
     pub fn get_worker(&self, worker_id: Uuid) -> Option<CliWorkerSnapshot> {
@@ -843,7 +870,7 @@ impl PeerWorkerManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let tracked_ids: Vec<Uuid> = match worker_ids {
+        let mut tracked_ids: Vec<Uuid> = match worker_ids {
             Some(ids) if !ids.is_empty() => ids.to_vec(),
             _ => g
                 .workers
@@ -853,65 +880,51 @@ impl PeerWorkerManager {
                 .collect(),
         };
 
-        let is_satisfied = |inner: &ManagerInner| -> bool {
-            let matching: Vec<&LiveWorkerEntry> = inner
-                .workers
-                .iter()
-                .filter(|w| {
-                    w.snap.project_slug == project_slug
-                        && (tracked_ids.is_empty() || tracked_ids.contains(&w.snap.worker_id))
-                })
-                .collect();
-            if matching.is_empty() {
-                return true;
-            }
-            match wait_for {
-                WaitForMode::Any => matching.iter().any(|w| !w.snap.state.is_active()),
-                WaitForMode::All => matching.iter().all(|w| !w.snap.state.is_active()),
-            }
-        };
-
-        let mut timed_out = false;
-        while !is_satisfied(&g) {
-            let now = Instant::now();
-            if now >= deadline {
-                timed_out = true;
-                break;
-            }
-            let rem = deadline.saturating_duration_since(now);
-            let (guard, res) = self
-                .status_changed
-                .wait_timeout(g, rem)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            g = guard;
-            if res.timed_out() && !is_satisfied(&g) {
-                timed_out = true;
-                break;
-            }
-        }
-
-        let workers: Vec<CliWorkerSnapshot> = g
-            .workers
-            .iter()
-            .rev()
-            .filter(|w| {
-                w.snap.project_slug == project_slug
-                    && (tracked_ids.is_empty() || tracked_ids.contains(&w.snap.worker_id))
-            })
-            .map(|w| {
-                let mut snap = w.snap.clone();
-                if snap.state.is_active() {
-                    snap.elapsed_secs = w.started_monotonic.elapsed().as_secs();
+        tracked_ids.sort_unstable();
+        tracked_ids.dedup();
+        loop {
+            let mut missing_worker_ids = Vec::new();
+            let mut workers = Vec::new();
+            for id in &tracked_ids {
+                match g
+                    .workers
+                    .iter()
+                    .find(|e| e.snap.worker_id == *id && e.snap.project_slug == project_slug)
+                {
+                    Some(entry) => {
+                        let mut snap = entry.snap.clone();
+                        if snap.state.is_active() {
+                            snap.elapsed_secs = entry.started_monotonic.elapsed().as_secs();
+                        }
+                        workers.push(snap);
+                    }
+                    None if !missing_worker_ids.contains(id) => missing_worker_ids.push(*id),
+                    None => (),
                 }
-                snap
-            })
-            .collect();
-        let remaining_active = workers.iter().filter(|w| w.state.is_active()).count();
-        WaitWorkersOutcome {
-            timed_out,
-            wait_for,
-            remaining_active,
-            workers,
+            }
+            let remaining_active = workers.iter().filter(|w| w.state.is_active()).count();
+            let satisfied = !workers.is_empty()
+                && match wait_for {
+                    WaitForMode::Any => remaining_active < workers.len(),
+                    WaitForMode::All => missing_worker_ids.is_empty() && remaining_active == 0,
+                };
+            let left = deadline.saturating_duration_since(Instant::now());
+            let impossible = workers.is_empty()
+                || (wait_for == WaitForMode::All && !missing_worker_ids.is_empty());
+            if satisfied || impossible || left.is_zero() {
+                return WaitWorkersOutcome {
+                    satisfied,
+                    timed_out: !satisfied && !impossible,
+                    wait_for,
+                    remaining_active,
+                    missing_worker_ids,
+                    workers,
+                };
+            }
+            (g, _) = self
+                .status_changed
+                .wait_timeout(g, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 
@@ -1051,6 +1064,7 @@ impl PeerWorkerManager {
                 .filter(|w| w.snap.state.is_active())
                 .count();
             if active >= MAX_CONCURRENT_CLI_WORKERS {
+                drop(g);
                 if let Some(ref wt) = isolated_wt {
                     let _ = remove_worktree(wt);
                 }
@@ -1060,14 +1074,35 @@ impl PeerWorkerManager {
                 ));
             }
             evict_oldest_terminal(&mut g.workers);
+            if g.workers.len() >= MAX_RETAINED_WORKERS {
+                drop(g);
+                if let Some(wt) = &isolated_wt {
+                    let _ = remove_worktree(wt);
+                }
+                return Err(
+                    "Review a pending change in Agent Home before starting another worker.".into(),
+                );
+            }
             g.workers.push_back(LiveWorkerEntry {
                 snap: initial_snap.clone(),
                 started_monotonic: Instant::now(),
                 pid: None,
                 stop_requested: false,
-                worktree: isolated_wt.clone(),
                 worktree_busy: false,
             });
+        }
+
+        if let Err(error) = history::save(data_dir, &initial_snap) {
+            self.inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .workers
+                .retain(|w| w.snap.worker_id != worker_id);
+            if let Some(wt) = &isolated_wt {
+                let _ = remove_worktree(wt);
+            }
+            self.status_changed.notify_all();
+            return Err(error);
         }
 
         let mut child = match cmd.spawn() {
@@ -1082,6 +1117,12 @@ impl PeerWorkerManager {
                 if let Some(ref wt) = isolated_wt {
                     let _ = remove_worktree(wt);
                 }
+                let mut failed = initial_snap;
+                failed.state = CliWorkerState::Failed;
+                failed.finished_at = Some(Utc::now());
+                failed.worktree_status = None;
+                let _ = history::save(data_dir, &failed);
+                self.status_changed.notify_all();
                 return Err(format!("Could not spawn '{}': {err}", spec.runtime));
             }
         };
@@ -1132,90 +1173,107 @@ impl PeerWorkerManager {
         Ok(initial_snap)
     }
 
-    /// Applies an isolated worker's patch to the main checkout (`git apply --check --3way` first)
-    /// and removes the temporary worktree on success.
-    pub fn apply_worker_worktree(
+    // Serialize only actions on this worker. No process or file I/O under the manager lock.
+    fn with_review<T>(
         &self,
-        worker_id: Uuid,
-        approved_roots: &[PathBuf],
-    ) -> Result<(CliWorkerSnapshot, usize), String> {
-        let wt = {
+        id: Uuid,
+        roots: &[PathBuf],
+        action: impl FnOnce(&IsolatedWorktree, &mut CliWorkerSnapshot) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut snap = {
             let mut g = self
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) else {
-                return Err(format!("CLI worker '{worker_id}' not found."));
-            };
-            if entry.snap.state.is_active() {
-                return Err("Wait for this subagent to finish before applying its diff.".into());
+            let entry = g
+                .workers
+                .iter_mut()
+                .find(|w| w.snap.worker_id == id)
+                .ok_or("Worker not found.")?;
+            if !entry.snap.reviewable() || entry.worktree_busy {
+                return Err("These changes are unavailable or already being reviewed.".into());
             }
-            if entry.worktree_busy {
-                return Err("A diff action is already running for this subagent.".into());
-            }
-            if !matches!(
-                entry.snap.worktree_status,
-                Some(WorktreeReviewState::ReadyForReview | WorktreeReviewState::ApplyFailed)
-            ) {
-                return Err("This subagent has no reviewable worktree diff to apply.".into());
-            }
-            let Some(wt) = entry.worktree.clone() else {
-                return Err("Isolated worktree is no longer present.".into());
-            };
             entry.worktree_busy = true;
-            wt
+            entry.snap.clone()
         };
-
-        let result = apply_worktree_patch(&wt, approved_roots);
+        let original = snap.worktree_status;
+        let result = IsolatedWorktree::reopen(
+            &self.data_dir,
+            roots,
+            &snap.project_slug,
+            id,
+            snap.worktree_base_commit.as_deref().unwrap_or_default(),
+        )
+        .and_then(|wt| action(&wt, &mut snap));
+        if snap.worktree_status != original && history::save(&self.data_dir, &snap).is_err() {
+            snap.error_summary =
+                Some("History could not be saved. Check the project before retrying.".into());
+        }
         let mut g = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) else {
-            return Err(format!("CLI worker '{worker_id}' not found."));
-        };
-        entry.worktree_busy = false;
-        match result {
-            Ok(changed) => {
-                entry.worktree = None;
-                entry.snap.worktree_status = Some(WorktreeReviewState::Applied);
-                Ok((entry.snap.clone(), changed))
-            }
-            Err(err) => {
-                entry.snap.worktree_status = Some(WorktreeReviewState::ApplyFailed);
-                entry.snap.error_summary = Some(clean_short_text(&err, 220, "Patch conflict."));
-                Err(err)
-            }
+        if let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == id) {
+            entry.snap = snap;
+            entry.worktree_busy = false;
         }
+        result
     }
 
-    /// Discards an isolated worker's worktree cleanly with zero changes to the main checkout.
-    pub fn discard_worker_worktree(&self, worker_id: Uuid) -> Result<CliWorkerSnapshot, String> {
-        let (wt, snap) = {
-            let mut g = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) else {
-                return Err(format!("CLI worker '{worker_id}' not found."));
-            };
-            if entry.snap.state.is_active() {
-                return Err("Stop this subagent before discarding its worktree.".into());
+    pub fn review_worker_worktree(
+        &self,
+        id: Uuid,
+        roots: &[PathBuf],
+    ) -> Result<(String, String, String), String> {
+        self.with_review(id, roots, |wt, snap| {
+            let (patch, digest) = wt.review()?;
+            Ok((patch, digest, snap.title.clone()))
+        })
+    }
+
+    pub fn apply_worker_worktree(
+        &self,
+        id: Uuid,
+        roots: &[PathBuf],
+        expected: &str,
+    ) -> Result<usize, String> {
+        self.with_review(id, roots, |wt, snap| {
+            let changed = apply_worktree_patch(wt, expected)?;
+            snap.worktree_status = Some(WorktreeReviewState::Applied);
+            if snap.state == CliWorkerState::NeedsReview {
+                snap.state = CliWorkerState::Completed;
             }
-            if entry.worktree_busy {
-                return Err("A diff action is already running for this subagent.".into());
+            snap.worktree_patch_preview = None;
+            snap.worktree_diff_stat = None;
+            if wt.review().is_ok_and(|(_, hash)| hash == expected) {
+                if crate::worktree::remove_reviewed_worktree(wt).is_err() {
+                    snap.error_summary =
+                        Some("Changes applied. The isolated copy was kept.".into());
+                }
+            } else {
+                snap.worktree_status = Some(WorktreeReviewState::ReadyForReview);
+                snap.state = CliWorkerState::NeedsReview;
+                snap.error_summary =
+                    Some("Applied the reviewed changes. The isolated copy changed again.".into());
             }
-            let wt = entry.worktree.take();
-            entry.snap.worktree_status = Some(WorktreeReviewState::Discarded);
-            entry.snap.worktree_changed_files = 0;
-            entry.snap.worktree_diff_stat = None;
-            entry.snap.worktree_patch_preview = None;
-            (wt, entry.snap.clone())
-        };
-        if let Some(wt) = wt {
-            let _ = remove_worktree(&wt);
-        }
-        Ok(snap)
+            Ok(changed)
+        })
+    }
+
+    pub fn discard_worker_worktree(
+        &self,
+        id: Uuid,
+        roots: &[PathBuf],
+    ) -> Result<CliWorkerSnapshot, String> {
+        self.with_review(id, roots, |wt, snap| {
+            crate::worktree::remove_reviewed_worktree(wt)?;
+            snap.worktree_status = Some(WorktreeReviewState::Discarded);
+            snap.state = CliWorkerState::Discarded;
+            snap.worktree_changed_files = 0;
+            snap.worktree_diff_stat = None;
+            snap.worktree_patch_preview = None;
+            Ok(snap.clone())
+        })
     }
 
     pub fn stop_worker(&self, worker_id: Uuid, reason: &str) -> Result<CliWorkerSnapshot, String> {
@@ -1304,21 +1362,25 @@ impl Drop for PeerWorkerManager {
     }
 }
 
+impl CliWorkerSnapshot {
+    pub fn reviewable(&self) -> bool {
+        !self.state.is_active()
+            && matches!(
+                self.worktree_status,
+                Some(WorktreeReviewState::ReadyForReview | WorktreeReviewState::ApplyFailed)
+            )
+    }
+}
+
 fn evict_oldest_terminal(workers: &mut VecDeque<LiveWorkerEntry>) {
     while workers.len() >= MAX_RETAINED_WORKERS {
-        let pos = workers
+        let Some(pos) = workers
             .iter()
-            .position(|w| !w.snap.state.is_active() && w.worktree.is_none())
-            .or_else(|| workers.iter().position(|w| !w.snap.state.is_active()));
-        if let Some(idx) = pos {
-            if let Some(removed) = workers.remove(idx)
-                && let Some(wt) = removed.worktree
-            {
-                let _ = remove_worktree(&wt);
-            }
-        } else {
+            .position(|w| !w.snap.state.is_active() && !w.snap.reviewable() && !w.worktree_busy)
+        else {
             break;
-        }
+        };
+        workers.remove(pos);
     }
 }
 
@@ -1452,23 +1514,18 @@ fn drive_worker_process(
         .worktree
         .as_ref()
         .map(|wt| match collect_worktree_diff(wt) {
-            Ok(diff) if diff.changed_files == 0 => {
-                let _ = remove_worktree(wt);
-                (WorktreeReviewState::Clean, 0, None, None, true)
+            Ok(diff) if diff.changed_files == 0 && remove_worktree(wt).is_ok() => {
+                (WorktreeReviewState::Clean, 0, None)
             }
             Ok(diff) => (
                 WorktreeReviewState::ReadyForReview,
                 diff.changed_files,
                 Some(diff.diff_stat),
-                Some(diff.patch_preview),
-                false,
             ),
             Err(err) => (
                 WorktreeReviewState::ApplyFailed,
                 0,
                 Some(clean_short_text(&err, 220, "Diff unavailable.")),
-                None,
-                false,
             ),
         });
 
@@ -1488,14 +1545,10 @@ fn drive_worker_process(
                 entry.snap.response_preview = Some(bounded_preview(&streamed_text));
             }
 
-            if let Some((wt_state, changed, stat, patch, cleaned)) = wt_outcome {
+            if let Some((wt_state, changed, stat)) = wt_outcome {
                 entry.snap.worktree_status = Some(wt_state);
                 entry.snap.worktree_changed_files = changed;
                 entry.snap.worktree_diff_stat = stat;
-                entry.snap.worktree_patch_preview = patch;
-                if cleaned {
-                    entry.worktree = None;
-                }
             }
 
             let combined_err = format!(
@@ -1509,19 +1562,47 @@ fn drive_worker_process(
                 CliWorkerState::QuotaExhausted
             } else if looks_like_timeout(&combined_err) {
                 CliWorkerState::TimedOut
-            } else if exit_code == Some(0)
-                && result_status
+            } else if result_status.as_deref().is_some_and(|s| {
+                ["blocked", "refused", "denied"]
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(s))
+            }) {
+                CliWorkerState::Refused
+            } else if exit_code != Some(0)
+                || result_error
                     .as_deref()
-                    .is_none_or(|s| s.eq_ignore_ascii_case("SUCCESS"))
+                    .is_some_and(|e| !e.trim().is_empty())
+                || result_status
+                    .as_deref()
+                    .is_some_and(|s| !s.eq_ignore_ascii_case("success"))
             {
-                CliWorkerState::Completed
-            } else {
                 CliWorkerState::Failed
+            } else if matches!(
+                entry.snap.worktree_status,
+                Some(WorktreeReviewState::ReadyForReview)
+            ) {
+                CliWorkerState::NeedsReview
+            } else if matches!(
+                entry.snap.worktree_status,
+                Some(WorktreeReviewState::ApplyFailed)
+            ) {
+                CliWorkerState::Failed
+            } else if entry
+                .snap
+                .response_preview
+                .as_ref()
+                .is_none_or(|r| r.trim().is_empty())
+            {
+                CliWorkerState::Empty
+            } else {
+                CliWorkerState::Completed
             };
 
             entry.snap.state = final_state;
-            if final_state != CliWorkerState::Completed
-                && entry.snap.error_summary.is_none()
+            if !matches!(
+                final_state,
+                CliWorkerState::Completed | CliWorkerState::NeedsReview
+            ) && entry.snap.error_summary.is_none()
                 && !combined_err.trim().is_empty()
             {
                 entry.snap.error_summary = Some(clean_short_text(
@@ -1530,13 +1611,14 @@ fn drive_worker_process(
                     "Worker exited with an error.",
                 ));
             }
+            entry.worktree_busy = true;
             Some(entry.snap.clone())
         } else {
             None
         }
     };
 
-    if let Some(snap) = finalized_snap {
+    if let Some(mut snap) = finalized_snap {
         let short = snap.worker_id.simple().to_string();
         let short_id = &short[..8];
         let mut summary_parts = vec![format!(
@@ -1580,15 +1662,24 @@ fn drive_worker_process(
                 notify_when_idle: false,
             };
             if let Ok(saved) = store.append_message(rec) {
-                let mut g = manager
-                    .inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) {
-                    entry.snap.bus_seq = Some(saved.seq);
-                }
+                snap.bus_seq = Some(saved.seq);
             }
         }
+        if history::save(&ctx.data_dir, &snap).is_err() {
+            snap.error_summary =
+                Some("Couldn’t save worker history. Review before quitting.".into());
+        }
+        {
+            let mut g = manager
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) {
+                entry.worktree_busy = false;
+                entry.snap = snap.clone();
+            }
+        }
+        manager.status_changed.notify_all();
 
         if let Some(ref peer_target) = ctx.notify_caller_peer
             && locate_ocs_binary().is_some()
@@ -1597,7 +1688,6 @@ fn drive_worker_process(
             let _ = deliver_via_ocs(&ctx.project_root, peer_target, &ping, false);
         }
 
-        manager.status_changed.notify_all();
         on_update(&format!(
             "Gemini subagent ({}) {}.",
             snap.model,
@@ -1649,7 +1739,7 @@ fn apply_stream_event(
                 entry.snap.conversation_id = Some(cid.to_owned());
             }
             if let Some(idx) = su.get("step_index").and_then(Value::as_u64) {
-                let step = (idx + 1).min(u64::from(u32::MAX)) as u32;
+                let step = idx.saturating_add(1).min(u64::from(u32::MAX)) as u32;
                 if step > entry.snap.step_count {
                     entry.snap.step_count = step;
                 }
@@ -1663,7 +1753,8 @@ fn apply_stream_event(
                 (other, _) if !other.is_empty() => clean_short_text(other, 32, "Working"),
                 _ => "Working".into(),
             });
-            if let Some(delta) = su.get("text_delta").and_then(Value::as_str)
+            if step_type == "agent_response"
+                && let Some(delta) = su.get("text_delta").and_then(Value::as_str)
                 && streamed_text.len() < MAX_RESPONSE_PREVIEW_CHARS * 2
             {
                 streamed_text.push_str(delta);
@@ -1697,11 +1788,22 @@ fn apply_stream_event(
             if let Some(cid) = res.get("conversation_id").and_then(Value::as_str) {
                 entry.snap.conversation_id = Some(cid.to_owned());
             }
-            if let Some(st) = res.get("status").and_then(Value::as_str) {
+            if res.get("refusal").is_some_and(|v| {
+                v.as_bool() == Some(true) || v.as_str().is_some_and(|s| !s.trim().is_empty())
+            }) {
+                *result_status = Some("refused".into());
+            } else if let Some(st) = res.get("status").and_then(Value::as_str) {
                 *result_status = Some(st.to_owned());
             }
-            if let Some(err) = res.get("error").and_then(Value::as_str) {
-                *result_error = Some(err.to_owned());
+            if let Some(err) = res
+                .get("error")
+                .filter(|e| !e.is_null() && e.as_str() != Some("") && e.as_bool() != Some(false))
+            {
+                *result_error = Some(
+                    err.as_str()
+                        .unwrap_or("Worker reported an error.")
+                        .to_owned(),
+                );
             }
             if let Some(resp) = res.get("response").and_then(Value::as_str) {
                 entry.snap.response_preview = Some(bounded_preview(resp));

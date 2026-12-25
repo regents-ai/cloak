@@ -1,6 +1,8 @@
 //! Host-side EVM custody signer for `Private → Zama` (Sepolia v1 & audited networks).
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -8,13 +10,15 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::approval_contract::{ApprovalBindingV3, ApprovalStage};
-use crate::credentials::{keccak_words, keccak256};
+use crate::credentials::{SealedEvmWalletSpec, SealedWalletError, keccak_words, keccak256};
 use crate::integration_kit::{
-    addr_to_word, encode_hex_0x, u64_to_word, u128_to_word, word_to_u64,
+    TypedStore, addr_to_word, encode_hex_0x, u64_to_word, u128_to_word, word_to_u64,
 };
 use crate::jcs::sha256_prefixed_jcs;
 use crate::security_profile::SecurityProfile;
+use crate::storage::{SecretStore, reject_symlink_path, with_file_lock};
 use crate::taskmarket::{EvmSecp256k1Signer, PaymentSigner, encode_signed_eip1559_tx};
+use crate::vault::{VaultEntry, VaultSigner};
 use crate::zama::journal::{
     ZamaApprovalIntent, ZamaOperationKind, has_verified_valid_wrapper, load_zama_journal_read_only,
     validate_zama_action_preconditions, verify_zama_approval_for_execution,
@@ -37,6 +41,221 @@ const MAX_CALLDATA_BYTES: usize = 128 * 1024;
 const MIN_GAS_LIMIT: u64 = 21_000;
 const MAX_GAS_LIMIT: u64 = 15_000_000;
 const MAX_DECRYPT_DURATION_DAYS: u64 = 1;
+
+pub const ZAMA_WALLET_DIR: &str = "zama";
+pub const ZAMA_WALLET_KEY_FILE: &str = "zama/wallet-key.enc";
+pub const ZAMA_WALLET_KEY_AAD: &[u8] = b"regents-cloak/zama-wallet-key/v1";
+const MAX_ZAMA_SIGNER_BYTES: u64 = 4096;
+
+/// Canonical relative path for a per-address sealed Zama Sepolia signer under `<data_dir>`.
+pub fn zama_wallet_key_rel_path(address: &str) -> String {
+    format!(
+        "{ZAMA_WALLET_DIR}/wallet-{}.enc",
+        address.to_ascii_lowercase()
+    )
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZamaWalletMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallet_address: Option<String>,
+    #[serde(default)]
+    pub is_watch_only: bool,
+}
+
+pub fn zama_meta_store(data_dir: &Path) -> TypedStore<ZamaWalletMeta> {
+    TypedStore::new(data_dir.join("zama/wallet-meta.json"))
+}
+
+/// Result of scanning `<data_dir>/zama/` for `.cloakvault` backup export.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ZamaVaultExport {
+    pub entries: Vec<VaultEntry<VaultSigner>>,
+    pub unreadable_count: usize,
+}
+
+fn map_zama_wallet_err(e: SealedWalletError) -> ZamaError {
+    match e {
+        SealedWalletError::AlreadyExists | SealedWalletError::DifferentWalletExists => signing_err(
+            "zama_signer_exists",
+            "Zama Sepolia signer already exists; refusing to overwrite.",
+        ),
+        SealedWalletError::Corrupted(m) => signing_err(
+            "zama_signer_corrupted",
+            format!("Zama signer unreadable: {m}"),
+        ),
+        SealedWalletError::InvalidKey(m) => signing_err("signing_key_invalid", m),
+        SealedWalletError::Storage(m) => {
+            ZamaError::JournalIo(format!("Zama signer storage error: {m}"))
+        }
+    }
+}
+
+fn with_zama_signer_spec<'a, R>(
+    store: &'a SecretStore,
+    path: &'a Path,
+    f: impl FnOnce(&SealedEvmWalletSpec<'a>) -> Result<R, SealedWalletError>,
+) -> Result<R, ZamaError> {
+    with_file_lock::<Result<R, ZamaError>, std::io::Error>(path, || {
+        let spec = SealedEvmWalletSpec {
+            seal_path: path,
+            store,
+            aad: ZAMA_WALLET_KEY_AAD,
+            max_bytes: MAX_ZAMA_SIGNER_BYTES,
+        };
+        Ok(f(&spec).map_err(map_zama_wallet_err))
+    })
+    .map_err(|e| ZamaError::JournalIo(format!("Zama signer lock error: {e}")))?
+}
+
+/// Exports all active Zama Sepolia signers (`zama/wallet-0x*.enc` and legacy `zama/wallet-key.enc`)
+/// deduplicated by address. Strictly side-effect free when absent; never exports relayer keys or metadata.
+fn scan_zama_signers(data_dir: &Path) -> ZamaVaultExport {
+    let mut out = ZamaVaultExport::default();
+    let zama_dir = data_dir.join(ZAMA_WALLET_DIR);
+    if reject_symlink_path(&zama_dir).is_err() {
+        out.unreadable_count = 1;
+        return out;
+    }
+    let read_dir = match fs::read_dir(&zama_dir) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return out,
+        Err(_) => {
+            out.unreadable_count = 1;
+            return out;
+        }
+    };
+    let mut candidates: Vec<(PathBuf, Option<String>)> = Vec::new();
+    for dir_entry in read_dir {
+        let Ok(de) = dir_entry else {
+            out.unreadable_count += 1;
+            continue;
+        };
+        let name = de.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str == "wallet-key.enc" {
+            candidates.push((de.path(), None));
+        } else if let Some(addr) = name_str
+            .strip_prefix("wallet-")
+            .and_then(|s| s.strip_suffix(".enc"))
+        {
+            if validate_evm_address(addr, "walletAddress").is_ok() {
+                candidates.push((de.path(), Some(addr.to_owned())));
+            } else {
+                out.unreadable_count += 1;
+            }
+        }
+    }
+    candidates.sort_by(|a, b| {
+        a.1.is_none()
+            .cmp(&b.1.is_none())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let store = SecretStore::new(data_dir);
+    let chain_id = ZamaNetwork::Sepolia.chain_id();
+    let mut seen = HashSet::new();
+    for (path, expected_addr) in candidates {
+        let is_reg = reject_symlink_path(&path).is_ok()
+            && fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
+        if !is_reg {
+            out.unreadable_count += 1;
+            continue;
+        }
+        match with_zama_signer_spec(&store, &path, |s| {
+            s.export_vault_entry(VaultSigner::Zama, chain_id)
+        }) {
+            Ok(Some(entry))
+                if expected_addr
+                    .as_deref()
+                    .is_none_or(|exp| entry.address.eq_ignore_ascii_case(exp)) =>
+            {
+                if seen.insert(entry.address.to_ascii_lowercase()) {
+                    out.entries.push(entry);
+                }
+            }
+            _ => out.unreadable_count += 1,
+        }
+    }
+    out
+}
+
+/// Put the active signer first so a new profile selects the same account after restore.
+pub fn export_zama_wallet_entries_in(data_dir: &Path) -> ZamaVaultExport {
+    let mut out = scan_zama_signers(data_dir);
+    match zama_meta_store(data_dir).load_read_only() {
+        Ok(meta) if !meta.is_watch_only => {
+            if let Some(active) = meta.wallet_address {
+                if let Some(i) = out
+                    .entries
+                    .iter()
+                    .position(|k| k.address.eq_ignore_ascii_case(&active))
+                {
+                    out.entries[..=i].rotate_right(1);
+                } else {
+                    out.unreadable_count += 1;
+                }
+            }
+        }
+        Err(_) => out.unreadable_count += 1,
+        _ => {}
+    }
+    out
+}
+
+// Each recovered signer lives at its own address. Only initialize selection on
+// a fresh profile or when retrying a partial import of the same set.
+pub(crate) fn plan_zama_restore<'a>(
+    data_dir: &Path,
+    meta: &ZamaWalletMeta,
+    entries: &[&'a VaultEntry<VaultSigner>],
+) -> Result<(Vec<&'a VaultEntry<VaultSigner>>, bool), ZamaError> {
+    let local = scan_zama_signers(data_dir);
+    if local.unreadable_count > 0 {
+        return Err(signing_err("zama_signer_corrupted", "Could not open an existing Zama wallet."));
+    }
+    let mut missing = entries.to_vec();
+    missing.retain(|k| !local.entries.iter().any(|e| e.address.eq_ignore_ascii_case(&k.address)));
+    let includes = |address: &str| entries.iter().any(|k| k.address.eq_ignore_ascii_case(address));
+    let same_set = local.entries.iter().all(|k| includes(&k.address));
+    Ok((missing, same_set && !meta.is_watch_only && meta.wallet_address.is_none()))
+}
+
+// Restore the ordered set under the same lock as the desktop account picker.
+// An interrupted restore can be retried, without changing an existing selection.
+pub(crate) fn restore_zama_signers(
+    data_dir: &Path,
+    entries: &[&VaultEntry<VaultSigner>],
+) -> Result<usize, ZamaError> {
+    let Some(first) = entries.first() else {
+        return Ok(0);
+    };
+    let io_err = |e: std::io::Error| ZamaError::JournalIo(e.to_string());
+    let (_, added) = zama_meta_store(data_dir).mutate_typed(
+        |meta| {
+            let (missing, select) = plan_zama_restore(data_dir, meta, entries)?;
+            let store = SecretStore::new(data_dir);
+            let mut count = 0;
+            for entry in missing {
+                let path = data_dir.join(zama_wallet_key_rel_path(&entry.address));
+                if with_zama_signer_spec(&store, &path, |s| {
+                    s.restore_if_absent(&entry.private_key_hex)
+                })? {
+                    count += 1;
+                }
+            }
+            if select {
+                meta.wallet_address = Some(first.address.clone());
+            }
+            Ok((select, count))
+        },
+        io_err,
+        io_err,
+    )?;
+    Ok(added)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

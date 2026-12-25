@@ -1,5 +1,6 @@
 //! Interactive Agent Home controls for optional Peer Bridge (masked peer handoffs
 //! plus governed local Gemini CLI `agy` subagents) without exposing raw prompt bodies.
+use super::patch::{PeerPatchState, render_peer_patch_review};
 use cloak_desktop_service::domains::peer_bridge::{
     PeerBridgeSummary, PeerCliWorkerSummary, PeerHandoffStatus as S, PeerSpawnStatus as Sp,
 };
@@ -34,12 +35,13 @@ fn format_tokens(tokens: u64) -> String {
 pub(super) fn render_section<V: 'static>(
     page: FormPageBuilder,
     summary: &PeerBridgeSummary,
-    live_epoch: u64,
+    (peer_patch, live_epoch): (&PeerPatchState, u64),
     (locked, can_mut, normal, cloud_online): (bool, bool, bool, bool),
-    (on_simple, on_verified, on_copy_prompt): (
+    (on_simple, on_verified, on_copy_prompt, on_review): (
         impl Fn(AgentHomeOp, &mut V, &mut Context<V>) + Clone + 'static,
         impl Fn(VerifiedAgentHomeOp, &mut V, &mut Context<V>) + Clone + 'static,
         impl Fn(String, &mut V, &mut Context<V>) + Clone + 'static,
+        impl Fn(Option<Uuid>, &mut V, &mut Context<V>) + Clone + 'static,
     ),
     cx: &mut Context<V>,
 ) -> FormPageBuilder {
@@ -295,32 +297,52 @@ pub(super) fn render_section<V: 'static>(
                 cx,
             ));
         }
-        if w.worktree_can_apply {
-            let op = VerifiedAgentHomeOp::ApplyPeerWorkerPatch {
-                worker_id: w.worker_id,
-                title: w.title.clone(),
-            };
-            let on_v = on_verified.clone();
-            right = right.child(Btn::v_primary(
-                format!("ah-peer-worker-apply-{short}"),
-                "Apply patch",
-                !can_mut,
-                move |t, cx| on_v(op.clone(), t, cx),
+        let active_review = peer_patch
+            .review
+            .as_ref()
+            .filter(|r| w.worktree_can_apply && r.matches_worker(w));
+        let is_loading = w.worktree_can_apply && peer_patch.loading == Some(w.worker_id);
+        if w.worktree_can_apply && active_review.is_none() {
+            let on_r = on_review.clone();
+            let id = w.worker_id;
+            right = right.child(Btn::view(
+                format!("ah-peer-worker-review-{short}"),
+                Format::pick(is_loading, "Loading…", "Review"),
+                Btn::Primary,
+                !can_mut || is_loading,
+                move |t, cx| on_r(Some(id), t, cx),
                 cx,
             ));
         }
         if w.worktree_can_discard {
-            let op = AgentHomeOp::DiscardPeerWorkerWorktree {
-                worker_id: w.worker_id,
-            };
+            let worker_id = w.worker_id;
+            let title = format!("Discard changes from “{}”?", w.title);
             let on_s = on_simple.clone();
-            right = right.child(Btn::view(
+            right = right.child(Btn::of(
                 format!("ah-peer-worker-discard-{short}"),
-                "Discard",
+                "Discard…",
                 Btn::Ghost,
-                !can_mut,
-                move |t, cx| on_s(op.clone(), t, cx),
-                cx,
+                !can_mut || is_loading,
+                cx.listener(move |_, _, window, cx| {
+                    let prompt = window.prompt(
+                        PromptLevel::Warning,
+                        &title,
+                        Some(
+                            "Only the isolated copy will be deleted. Your project stays unchanged.",
+                        ),
+                        &["Keep", "Discard"],
+                        cx,
+                    );
+                    let discard = on_s.clone();
+                    cx.spawn(async move |weak, cx| {
+                        if matches!(prompt.await, Ok(1)) {
+                            let _ = weak.update(cx, |t, cx| {
+                                discard(AgentHomeOp::DiscardPeerWorkerWorktree { worker_id }, t, cx)
+                            });
+                        }
+                    })
+                    .detach();
+                }),
             ));
         }
         let row = Row::sub(
@@ -329,13 +351,17 @@ pub(super) fn render_section<V: 'static>(
             right,
             cx,
         );
-        if let Some(ref stat) = w.worktree_diff_stat
-            && !stat.trim().is_empty()
-        {
-            v_flex()
-                .gap_1()
-                .child(row)
-                .child(
+        let has_stat = w
+            .worktree_diff_stat
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if has_stat || active_review.is_some() {
+            let mut col = v_flex().gap_1().child(row);
+            if active_review.is_none()
+                && let Some(ref stat) = w.worktree_diff_stat
+                && !stat.trim().is_empty()
+            {
+                col = col.child(
                     UiSurface::sub(cx)
                         .id(format!("ah-peer-worker-diff-{short}"))
                         .children(
@@ -343,8 +369,18 @@ pub(super) fn render_section<V: 'static>(
                                 .take(8)
                                 .map(|line| UiSurface::quiet(line.to_owned(), cx)),
                         ),
-                )
-                .into_any_element()
+                );
+            }
+            if let Some(review) = active_review {
+                col = col.child(UiSurface::padded(render_peer_patch_review(
+                    review,
+                    can_mut,
+                    on_review.clone(),
+                    on_verified.clone(),
+                    cx,
+                )));
+            }
+            col.into_any_element()
         } else {
             row
         }

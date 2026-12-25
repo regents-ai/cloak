@@ -3,6 +3,7 @@
 mod analytics;
 mod backups;
 mod cards;
+mod wallet_backup;
 pub(super) use self::analytics::resolve_detail_cooldown;
 use cards::{provider_card_copy, render_card_type_dots, render_gallery_filter_bar};
 
@@ -17,7 +18,7 @@ use super::state::{
 use crate::spheres::settings::SettingsAnchor;
 use crate::spheres::shared_integration::{
     ensure, open_existing_vault, read_opt_input, redacted_error, send_bounded_http, spawn_bg_ui,
-    spawn_tokio_checked, tor_http_client, with_vault_lock,
+    spawn_tokio_checked, tor_http_client,
 };
 use crate::state::gallery;
 use crate::workspace::WorkspaceWindow;
@@ -27,9 +28,7 @@ use cloak_core::bridge::{
     RelayBasePermitPayload, RelayBridgeQuote, is_valid_relay_request_id,
 };
 use cloak_core::cloud_usage::ActivityRangeFilter;
-use cloak_core::credentials::{
-    CredentialError, EncryptedCredentialStore, WalletSigningKey as SecretBuf,
-};
+use cloak_core::credentials::{EncryptedCredentialStore, WalletSigningKey as SecretBuf};
 use cloak_core::diagnostics::redact_diagnostic_text;
 use cloak_core::provider_registry::{
     CloudPrivacyTag, EvaluatedPrivacyTaxonomy, ModelStyleTag, PrivacyTagMeta,
@@ -38,9 +37,7 @@ use cloak_core::provider_registry::{
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::SpendPolicy;
 use cloak_core::state::CURRENT_WALLET_TERMS_VERSION;
-use cloak_core::storage::{
-    SecretStore, make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path,
-};
+use cloak_core::storage::{SecretStore, read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_core::trust_bundle::decode_standard_base64;
 use cloak_core::vault::{VaultEnvelope, WalletKind, WalletRecoveryVault, is_valid_evm_address};
 use cloak_desktop_service::ServiceSnapshot;
@@ -71,6 +68,8 @@ const QUOTE_SIM_ADDRESS: &str = "0x000000000000000000000000000000000000dEaD";
 const MAX_BRIDGE_HTTP_BYTES: usize = 2 * 1024 * 1024;
 const PERMIT_MAX_FUTURE_VALID_AFTER_SECS: u64 = 300;
 const PERMIT_MAX_LIFETIME_SECS: u64 = 86_400;
+const CLOUD_VAULT_SCOPE_COPY: &str =
+    "Cloud, Work, Colony, Arkhai, SEAL gas and Zama keys. Back up shielded accounts separately.";
 
 fn pinned_relay_currency(asset: BridgeAsset) -> &'static str {
     match asset {
@@ -600,36 +599,54 @@ fn inspect_keystore(data_dir: &Path, report: &mut VaultDiskReport) -> Result<(),
     Ok(())
 }
 
-fn with_locked_credentials<T>(
-    data_dir: &Path,
-    action: impl FnOnce(&mut EncryptedCredentialStore) -> Result<T, CredentialError>,
-) -> Result<T, String> {
-    with_vault_lock(data_dir, |cred_path| {
-        let mut store = EncryptedCredentialStore::open(cred_path, SecretStore::new(data_dir))
-            .map_err(redacted_error)?;
-        action(&mut store).map_err(redacted_error)
-    })
+#[derive(Clone)]
+pub(super) struct VerifiedArchive {
+    path: PathBuf,
+    digest: [u8; 32],
+    labels: Vec<String>,
 }
 
-fn verify_cloakvault_bytes(bytes: &[u8], passphrase: &str) -> Result<String, String> {
+fn verify_cloakvault_bytes(
+    path: PathBuf,
+    bytes: &[u8],
+    passphrase: &str,
+) -> Result<(String, VerifiedArchive), String> {
     let payload = EncryptedCredentialStore::inspect_cloakvault_bytes(bytes, passphrase)
         .map_err(redacted_error)?;
-    let wallets: Vec<String> = payload
+    let mut wallets: Vec<_> = payload
         .entries
         .iter()
-        .map(|e| {
-            format!(
-                "{} ({})",
-                e.kind.title(),
-                Format::middle_truncate(&e.address, 14)
-            )
-        })
+        .map(|e| (e.kind.title(), &e.address))
+        .chain(
+            payload
+                .signers
+                .iter()
+                .map(|(kind, address)| (kind.title(), address)),
+        )
+        .map(|(title, address)| format!("{title} ({})", Format::middle_truncate(address, 14)))
         .collect();
-    Ok(format!(
-        "Decrypted & verified {} (exported {}): {}",
-        Format::plural(payload.entries.len(), "wallet", "wallets"),
-        payload.exported_at.format("%Y-%m-%d %H:%M UTC"),
-        Format::end_truncate(&wallets.join(", "), 140)
+    for n in 0..payload.identity_count {
+        wallets.push(if payload.identity_count > 1 {
+            format!("Arkhai identity {}", n + 1)
+        } else {
+            "Arkhai identity".into()
+        });
+    }
+    let mut summary = format!(
+        "Verified {} · {}",
+        Format::plural(wallets.len(), "entry", "entries"),
+        payload.exported_at.format("%Y-%m-%d %H:%M UTC")
+    );
+    if !payload.signers.is_empty() || payload.identity_count > 0 {
+        summary.push_str(" · Includes keys that need Cloak 0.12 or later.");
+    }
+    Ok((
+        summary,
+        VerifiedArchive {
+            path,
+            digest: payload.archive_digest,
+            labels: wallets,
+        },
     ))
 }
 
@@ -666,27 +683,34 @@ pub(super) fn render_privacy_tag_chip(meta: &PrivacyTagMeta, dark: bool) -> Div 
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum VaultAction {
+pub(super) enum VaultAction {
+    Create(WalletKind),
     Export,
     Import,
+    RestoreOne(usize),
     Verify,
 }
 
 impl VaultAction {
+    fn writes_backup(self) -> bool {
+        matches!(self, Self::Export | Self::Create(_))
+    }
     fn needs_terms(self) -> bool {
         self != Self::Verify
     }
     fn prompt(self) -> &'static str {
         match self {
-            Self::Export => "Choose a destination for your encrypted .cloakvault archive",
+            Self::Create(_) | Self::Export => "Save your encrypted backup",
             Self::Import => "Select .cloakvault archive to import",
+            Self::RestoreOne(_) => "Restore this account",
             Self::Verify => "Select .cloakvault archive to decrypt & verify",
         }
     }
     fn fail_label(self) -> &'static str {
         match self {
-            Self::Export => "Export",
-            Self::Import => "Import",
+            Self::Create(_) => "Wallet setup",
+            Self::Export => "Backup",
+            Self::Import | Self::RestoreOne(_) => "Restore",
             Self::Verify => "Verification",
         }
     }
@@ -863,9 +887,9 @@ impl WorkspaceWindow {
         let generation = session.service_generation;
         self.trigger_bridge_journal_scan(cx);
         let data_dir = self.service.data_dir();
-        let op_gen = self
-            .overview_ui_mut(cx)
-            .begin_vault_operation("Scanning disk for .cloakvault archives and keystore…".into());
+        let op_gen = self.overview_ui_mut(cx).begin_vault_operation(
+            "Scanning Cloak’s local folder for .cloakvault file headers and keystore…".into(),
+        );
         cx.notify();
         spawn_bg_ui(
             cx,
@@ -881,9 +905,13 @@ impl WorkspaceWindow {
                 if !unlocked {
                     st.vault_status_note = None;
                 } else {
-                    st.vault_status_note = Some(format!(
-                        "Disk inspect: {} valid, {} corrupt, {} symlink refused · Keystore: {} ({}, {}).",
+                    let headers = Format::plural(
                         report.valid_envelopes,
+                        "encrypted file header",
+                        "encrypted file headers",
+                    );
+                    st.vault_status_note = Some(format!(
+                        "Local folder · {headers} · {} unreadable · {} links skipped · {} · {} · {}",
                         report.corrupt_envelopes,
                         report.symlink_refused,
                         report.keystore_status,
@@ -895,240 +923,6 @@ impl WorkspaceWindow {
                 cx.notify();
             },
         );
-    }
-
-    fn focus_vault_passphrase(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session.read(cx).locked {
-            return;
-        }
-        let existing = self.overview_ui_mut(cx).vault_passphrase_input.clone();
-        let input = existing.unwrap_or_else(|| {
-            let [pass, confirm] = [
-                "Recovery passphrase (12+ characters)…",
-                "Confirm recovery passphrase (for export)…",
-            ]
-            .map(|h| {
-                cx.new(|cx| cloak_ui_kit::InputCap::capped_input(window, cx, h, 256).masked(true))
-            });
-            let st = self.overview_ui_mut(cx);
-            st.vault_passphrase_input = Some(pass.clone());
-            st.vault_confirm_input = Some(confirm);
-            pass
-        });
-        window.focus(&input.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    fn clear_vault_passphrase_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
-        for input in self
-            .overview_ui_mut(cx)
-            .vault_inputs()
-            .into_iter()
-            .flatten()
-        {
-            input.update(cx, |s, cx| {
-                s.set_value(String::new(), window, cx);
-                s.set_masked(true, window, cx);
-            });
-        }
-    }
-
-    fn trigger_vault_picker(
-        &self,
-        action: VaultAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.ensure_cloud_session_observer(cx);
-        let Some(session) = self.cloud_overview_session(cx) else {
-            return self.clear_vault_passphrase_inputs(window, cx);
-        };
-        let generation = session.service_generation;
-        let st = self.overview_ui_mut(cx);
-        let (terms, [input, confirm]) = (st.terms_accepted, st.vault_inputs());
-        let pass = SecretBuf::new(read_opt_input(&input, cx));
-        let matches = action != VaultAction::Export
-            || confirm.is_some_and(|i| i.read(cx).value().as_str() == pass.as_str());
-        self.clear_vault_passphrase_inputs(window, cx);
-        let problem = if action.needs_terms() && !terms {
-            Some("Accept the self-custody terms before exporting or importing wallets.".into())
-        } else if action == VaultAction::Export
-            && pass.trim().chars().count() < WalletRecoveryVault::MINIMUM_PASSPHRASE_LENGTH
-        {
-            Some(format!(
-                "Use a recovery passphrase of at least {} characters.",
-                WalletRecoveryVault::MINIMUM_PASSPHRASE_LENGTH
-            ))
-        } else if !matches {
-            Some("Recovery passphrase and confirmation do not match.".into())
-        } else if pass.trim().is_empty() {
-            Some("Enter the archive passphrase before selecting a .cloakvault file.".into())
-        } else {
-            None
-        };
-        if let Some(msg) = problem {
-            return self.update_cloud_ui(cx, |st| st.vault_status_note = Some(msg));
-        }
-        let data_dir = self.service.data_dir();
-        let prompt = action.prompt();
-        let selection = if action == VaultAction::Export {
-            let dir = data_dir.join("backups");
-            if reject_symlink_path(&dir)
-                .and_then(|()| make_owner_only_dir(&dir))
-                .is_err()
-            {
-                return self.update_cloud_ui(cx, |st| {
-                    st.vault_status_note = Some(
-                        "Could not prepare the private backup folder. Check folder permissions."
-                            .into(),
-                    );
-                });
-            }
-            let suggested = format!("cloak-recovery-{}.cloakvault", Utc::now().format("%Y%m%d"));
-            let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
-            cx.spawn(async move |_, _| rx.await.ok().and_then(Result::ok))
-        } else {
-            let rx = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some(prompt.into()),
-            });
-            cx.spawn(async move |_, _| {
-                rx.await
-                    .ok()
-                    .and_then(Result::ok)
-                    .map(|p| p.and_then(|mut v| v.pop()))
-            })
-        };
-        let pass_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(pass)));
-        let op_gen = {
-            let st = self.overview_ui_mut(cx);
-            if let Some(prev) = st.pending_vault_passphrase.replace(pass_slot.clone())
-                && let Ok(mut g) = prev.lock()
-            {
-                *g = None;
-            }
-            st.begin_vault_operation(format!("{prompt}…"))
-        };
-        cx.notify();
-        let svc = self.service.clone();
-        cx.spawn(async move |weak, cx| {
-            let selected = selection.await;
-            let pass = pass_slot.lock().ok().and_then(|mut g| g.take());
-            let ready = weak.update(cx, |this, cx| {
-                let unlocked = this
-                    .cloud_overview_session(cx)
-                    .is_some_and(|s| s.service_generation == generation);
-                let st = this.overview_ui_mut(cx);
-                if st.vault_op.gen_id != op_gen {
-                    return None;
-                }
-                st.pending_vault_passphrase = None;
-                let note = match (selected, pass) {
-                    _ if !unlocked || (action.needs_terms() && !st.terms_accepted) => {
-                        "Operation cancelled because the session changed."
-                    }
-                    (Some(Some(path)), Some(pass)) => return Some((path, pass)),
-                    (None, _) => "Could not open the file picker. Try again.",
-                    _ => "Archive selection cancelled.",
-                };
-                st.vault_op.finish_if(op_gen);
-                st.vault_status_note = Some(note.into());
-                cx.notify();
-                None
-            });
-            let Ok(Some((path, pass))) = ready else {
-                return;
-            };
-            let reload_tx = (action == VaultAction::Import).then(|| {
-                let (tx, rx) = smol::channel::bounded::<()>(1);
-                let service = svc.clone();
-                cx.background_executor()
-                    .spawn(async move {
-                        if rx.recv().await.is_ok() {
-                            service.door_gateway_reload_credentials();
-                        }
-                    })
-                    .detach();
-                tx
-            });
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    ensure!(
-                        svc.snapshot()
-                            .is_ok_and(|s| !s.locked && s.service_generation == generation),
-                        "Operation cancelled because the session changed."
-                    );
-                    let msg = match action {
-                        VaultAction::Export => {
-                            reject_symlink_path(&path).map_err(redacted_error)?;
-                            let sum = with_locked_credentials(&data_dir, |s| {
-                                s.export_cloakvault(pass.as_str(), &path)
-                            })?;
-                            format!(
-                                "{} (sha256:{}… · 0600 atomic write).",
-                                sum.summary, sum.sha256_prefix
-                            )
-                        }
-                        VaultAction::Import | VaultAction::Verify => {
-                            let bytes = EncryptedCredentialStore::read_cloakvault(&path)
-                                .map_err(redacted_error)?;
-                            if action == VaultAction::Verify {
-                                return Ok::<_, String>((
-                                    verify_cloakvault_bytes(&bytes, pass.as_str())?,
-                                    None,
-                                ));
-                            }
-                            let sum = with_locked_credentials(&data_dir, |s| {
-                                s.import_cloakvault_bytes(&bytes, pass.as_str())
-                            })?;
-                            if sum.imported_count > 0
-                                && let Some(tx) = reload_tx
-                            {
-                                let _ = tx.try_send(());
-                            }
-                            format!(
-                                "Imported {} ({} duplicate(s) skipped) into encrypted SecretStore.",
-                                Format::plural(sum.imported_count, "wallet", "wallets"),
-                                sum.skipped_duplicates
-                            )
-                        }
-                    };
-                    drop(pass);
-                    Ok((msg, Some(inspect_vault_and_backups_readonly(&data_dir))))
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                let unlocked = this
-                    .cloud_overview_session(cx)
-                    .is_some_and(|s| s.service_generation == generation);
-                let st = this.overview_ui_mut(cx);
-                if !st.vault_op.finish_if(op_gen) {
-                    return;
-                }
-                if !unlocked || (action.needs_terms() && !st.terms_accepted) {
-                    st.vault_status_note = None;
-                    return cx.notify();
-                }
-                let ok_import = action == VaultAction::Import && res.is_ok();
-                st.vault_status_note = Some(match res {
-                    Ok((msg, report)) => {
-                        if let Some(r) = report {
-                            st.vault_disk_report = Some(r);
-                        }
-                        msg
-                    }
-                    Err(err) => format!("{} failed: {err}", action.fail_label()),
-                });
-                cx.notify();
-                if ok_import {
-                    this.trigger_cloud_vault_scan(true, cx);
-                }
-            });
-        })
-        .detach();
     }
 
     pub(crate) fn on_cloud_break_ui_mode_changed(&self, cx: &mut Context<Self>) {
@@ -1560,16 +1354,133 @@ impl WorkspaceWindow {
                 accepted,
                 unavailable,
             ),
-            cx.listener(|this, checked, _, cx| {
+            cx.listener(|this, checked: &bool, window, cx| {
+                if !*checked {
+                    this.clear_vault_passphrase_inputs(window, cx);
+                }
                 this.update_cloud_ui(cx, |st| {
                     st.terms_accepted = *checked;
                     if !*checked {
+                        st.wallet_setup = None;
                         st.invalidate_bridge_quote();
                     }
                 });
             }),
             cx,
         )
+    }
+
+    fn wallet_actions_disabled(&self, ui: &CloudUiState, cx: &App) -> bool {
+        self.cloud_overview_session(cx).is_none()
+            || self.service.has_external_readonly_host()
+            || self.service.is_fixture_mode()
+            || ui.vault_op.busy
+            || ui.checking_keys()
+            || ui.vault_snapshot.vault_error.is_some()
+    }
+
+    pub(super) fn wallet_actions(
+        &self,
+        prefix: &'static str,
+        create: Option<WalletKind>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(ui) = self.cloud_state(cx) else {
+            return Vec::new();
+        };
+        let disabled = self.wallet_actions_disabled(ui, cx);
+        let primary = match create {
+            Some(kind) => (VaultAction::Create(kind), "create", "Create Wallet"),
+            None => (VaultAction::Export, "backup", "Back Up…"),
+        };
+        [primary, (VaultAction::Import, "restore", "Restore…")]
+            .map(|(action, id, label)| {
+                let active = ui.wallet_setup == Some(action);
+                Btn::v_win(
+                    format!("{prefix}-wallet-{id}"),
+                    label,
+                    Btn::active_kind(active || (ui.wallet_setup.is_none() && action == primary.0)),
+                    disabled,
+                    move |this, w, cx| {
+                        this.clear_vault_passphrase_inputs(w, cx);
+                        this.update_cloud_ui(cx, |st| {
+                            st.wallet_setup = (!active).then_some(action);
+                            st.vault_status_note = None;
+                        });
+                        if !active {
+                            this.focus_vault_passphrase(w, cx);
+                        }
+                    },
+                    cx,
+                )
+                .into_any_element()
+            })
+            .into()
+    }
+
+    pub(super) fn wallet_fields(
+        &self,
+        prefix: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.cloud_overview_session(cx)?;
+        let ui = self.cloud_state(cx)?;
+        let note = ui.vault_status_note.clone();
+        let Some(action) = ui.wallet_setup else {
+            return note.map(|text| UiSurface::quiet(&text, cx).into_any_element());
+        };
+        let (hint, submit) = match action {
+            VaultAction::Create(WalletKind::Tempo) => (
+                "One wallet for Base and Tempo. Keep a copy off this device.",
+                "Create & Back Up…",
+            ),
+            VaultAction::Create(kind) => (kind.title(), "Create & Back Up…"),
+            VaultAction::Export => (CLOUD_VAULT_SCOPE_COPY, "Save Backup…"),
+            VaultAction::Import => (
+                "Adds missing wallets. Your current wallets stay in place.",
+                "Choose Backup…",
+            ),
+            VaultAction::Verify | VaultAction::RestoreOne(_) => return None,
+        };
+        let disabled = self.wallet_actions_disabled(ui, cx) || !ui.terms_accepted;
+        let (fields, busy) = (ui.vault_inputs(), ui.vault_op.busy);
+        let mut body = UiSurface::col().gap_2();
+        if !ui.terms_accepted {
+            body = body.child(self.cloud_wallet_terms(false, cx));
+        }
+        let count = if action.writes_backup() { 2 } else { 1 };
+        Some(
+            body.child(UiSurface::quiet(hint, cx))
+                .children(
+                    fields
+                        .into_iter()
+                        .take(count)
+                        .flatten()
+                        .map(|field| Input::new(&field).mask_toggle().w_full()),
+                )
+                .child(Btn::v_win(
+                    format!("{prefix}-wallet-submit"),
+                    Format::pick(busy, "Working…", submit),
+                    Btn::Primary,
+                    disabled,
+                    move |this, w, cx| this.trigger_vault_picker(action, w, cx),
+                    cx,
+                ))
+                .children(note.map(|text| UiSurface::quiet(&text, cx)))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn tempo_wallet_setup(&self, cx: &mut Context<Self>) -> AnyElement {
+        UiSurface::col()
+            .gap_2()
+            .child(UiSurface::row_wrap().gap_1().children(self.wallet_actions(
+                "tempo",
+                Some(WalletKind::Tempo),
+                cx,
+            )))
+            .children(self.wallet_fields("tempo", cx))
+            .into_any_element()
     }
 
     fn render_terms_and_vault_card(
@@ -1581,21 +1492,22 @@ impl WorkspaceWindow {
         let mut page = FormPageBuilder::new("cloud-terms-vault-wrap")
             .section_sub(
                 "cloud-terms-vault-group",
-                "Terms Gate & .cloakvault Recovery",
-                "Portable PBKDF2-HMAC-SHA512 (600k) + ChaCha20-Poly1305 encrypted wallet backup.",
+                "Wallet recovery",
+                "Keep the encrypted file off this device and the passphrase somewhere separate.",
                 cx,
             )
             .row(self.cloud_wallet_terms(ui.terms_accepted, cx))
             .sub(
-                ".cloakvault Encrypted Backup & Recovery",
-                "Inspect disk archives, verify/decrypt backups, or export/import 0600 encrypted archives.",
+                "Wallet backup",
+                CLOUD_VAULT_SCOPE_COPY,
                 Btn::v_win_act(
                     "cloud-vault-toggle",
-                    Format::pick(ui.vault_panel_open, "Hide Recovery", "Manage .cloakvault…"),
+                    Format::pick(ui.vault_panel_open, "Close", "Back Up or Restore…"),
                     Btn::Ghost,
                     |this, w, cx| {
                         if this.overview_ui_mut(cx).vault_panel_open {
                             this.clear_vault_passphrase_inputs(w, cx);
+                            this.overview_ui_mut(cx).verified_archive = None;
                         }
                         this.update_cloud_ui(cx, |st| st.vault_panel_open = !st.vault_panel_open);
                     },
@@ -1622,7 +1534,8 @@ impl WorkspaceWindow {
                     .py_2p5()
                     .gap_2()
                     .child(UiSurface::quiet(
-                        "Format: regents-cloak-wallet-vault v1 · PBKDF2-HMAC-SHA512 (600,000 iters) + ChaCha20-Poly1305 + versioned AAD.",
+                        "Verify… decrypts and checks a .cloakvault file without changing any \
+                         wallets. Inspect checks Cloak’s local folder headers only.",
                         cx,
                     ))
                     .when(!unavailable, |el| {
@@ -1638,14 +1551,19 @@ impl WorkspaceWindow {
                     .child(
                         UiSurface::row_wrap()
                             .gap_1()
-                            .child(Btn::v_win(
-                                "cloud-vault-inspect-btn",
-                                Format::pick(ui.vault_op.busy, "Scanning…", "Inspect Disk & Keystore"),
-                                Btn::Ghost,
-                                disabled,
-                                |this, _, cx| this.trigger_vault_disk_inspect(cx),
-                                cx,
-                            ))
+                            .child(
+                                Btn::v_win(
+                                    "cloud-vault-inspect-btn",
+                                    Format::pick(ui.vault_op.busy, "Scanning…", "Inspect"),
+                                    Btn::Ghost,
+                                    disabled,
+                                    |this, _, cx| this.trigger_vault_disk_inspect(cx),
+                                    cx,
+                                )
+                                .tooltip(
+                                    "Inspect local file headers",
+                                ),
+                            )
                             .child(Btn::v_win(
                                 "cloud-vault-passphrase-btn",
                                 Format::pick(
@@ -1658,17 +1576,45 @@ impl WorkspaceWindow {
                                 |this, w, cx| this.focus_vault_passphrase(w, cx),
                                 cx,
                             ))
-                            .child(picker("cloud-vault-export-btn", "Export .cloakvault…", VaultAction::Export))
-                            .child(picker("cloud-vault-verify-btn", "Verify .cloakvault…", VaultAction::Verify))
-                            .child(picker("cloud-vault-import-btn", "Import .cloakvault…", VaultAction::Import)),
+                            .child(picker(
+                                "cloud-vault-export-btn",
+                                "Back Up…",
+                                VaultAction::Export,
+                            ))
+                            .child(picker(
+                                "cloud-vault-verify-btn",
+                                "Verify…",
+                                VaultAction::Verify,
+                            ))
+                            .child(picker(
+                                "cloud-vault-import-btn",
+                                "Restore…",
+                                VaultAction::Import,
+                            )),
                     )
+                    .when_some(ui.verified_archive.as_ref().filter(|_| !unavailable), |el, archive| {
+                        el.child(UiSurface::quiet("Enter the passphrase again to restore one account.", cx))
+                            .children(archive.labels.iter().enumerate().map(|(i, label)| {
+                                h_flex().justify_between().gap_2()
+                                    .child(div().text_sm().child(label.clone()))
+                                    .child(Btn::v_win(
+                                        ("cloud-restore-entry", i), "Restore", Btn::Ghost, disabled || !ui.terms_accepted,
+                                        move |this: &mut Self, w, cx| this.trigger_vault_picker(VaultAction::RestoreOne(i), w, cx), cx
+                                    ))
+                            }))
+                    })
                     .when_some(ui.vault_disk_report.as_ref(), |el, rep| {
                         let bad = rep.keystore_corrupt
                             || rep.corrupt_envelopes > 0
                             || rep.symlink_refused > 0;
+                        let headers = Format::plural(
+                            rep.valid_envelopes,
+                            "encrypted file header",
+                            "encrypted file headers",
+                        );
                         let detail = if rep.corrupt_details.is_empty() {
                             format!(
-                                "Scanned {} · Keystore: {} · {} · {}.",
+                                "Headers only · {} · {} · Store contains {} and {}. Use Verify to check a backup.",
                                 Format::middle_truncate(&rep.scanned_dir, 46),
                                 rep.keystore_status,
                                 Format::plural(rep.local_wallet_count, "wallet", "wallets"),
@@ -1676,22 +1622,30 @@ impl WorkspaceWindow {
                             )
                         } else {
                             format!(
-                                "Keystore: {} · Issues: {}",
+                                "Local file headers · {} · {}",
                                 rep.keystore_status,
                                 Format::end_truncate(&rep.corrupt_details.join("; "), 180)
                             )
                         };
                         el.child(PostureBanner::note(
-                            if bad { NoticeTone::ErrorRed } else { NoticeTone::LiveGreen },
+                            if bad {
+                                NoticeTone::ErrorRed
+                            } else {
+                                NoticeTone::Neutral
+                            },
                             format!(
-                                "Disk Inspect: {} valid · {} corrupt · {} symlink refused",
-                                rep.valid_envelopes, rep.corrupt_envelopes, rep.symlink_refused
+                                "Local folder · {headers} · {} unreadable · {} links skipped",
+                                rep.corrupt_envelopes, rep.symlink_refused
                             ),
                             detail,
                             cx,
                         ))
                     })
-                    .children(ui.vault_status_note.clone().map(|n| div().text_xs().child(n))),
+                    .children(
+                        ui.vault_status_note
+                            .clone()
+                            .map(|n| div().text_xs().child(n)),
+                    ),
             );
         }
         page.finish(cx)

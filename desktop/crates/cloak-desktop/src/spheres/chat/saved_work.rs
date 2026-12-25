@@ -49,6 +49,7 @@ impl QuestionEdit {
         inp.is_composing() || inp.value().as_ref() != self.item.text
     }
 }
+mod quill;
 mod submission;
 
 struct Submit {
@@ -260,6 +261,7 @@ pub(crate) struct SavedWork {
     submits: BTreeMap<String, Submit>,
     message: Option<String>,
     editing: BTreeMap<String, QuestionEdit>,
+    quill: quill::QuillState,
     temporary_only: bool,
     last_event: Option<u64>,
     window_key: Uuid,
@@ -336,6 +338,7 @@ impl SavedWork {
                 submits: BTreeMap::new(),
                 message: None,
                 editing: BTreeMap::new(),
+                quill: quill::QuillState::default(),
                 temporary_only,
                 last_event: None,
                 window_key: Uuid::new_v4(),
@@ -405,6 +408,7 @@ impl SavedWork {
                 self.view = None;
                 self.debounce = None;
                 self.cancel_pending_sends();
+                self.clear_quill_state();
                 self.closing = None;
                 if self.secondary {
                     super::popout::set_pending_dock(&self.thread_id, false, cx);
@@ -443,6 +447,7 @@ impl SavedWork {
             );
         }
         self.message = None;
+        self.clear_quill_state();
         self.closing = None;
         self.thread_id = id.to_owned();
         self.view = None;
@@ -468,6 +473,7 @@ impl SavedWork {
         self.refresh_after_ime = false;
         if self.locked {
             self.view = None;
+            self.clear_quill_state();
             self.show_text(w, cx);
             cx.notify();
             return;
@@ -489,6 +495,7 @@ impl SavedWork {
             self.forget(&old.thread_id.clone());
         }
         self.view = cur;
+        self.sync_quill_state();
         if let (Some(o), Some(n)) = (&prev, &self.view)
             && o.scope == n.scope
             && o.draft_rev == n.draft_rev
@@ -570,6 +577,7 @@ impl SavedWork {
         self.carets.remove(id);
         self.editing.remove(id);
         self.submits.remove(id);
+        self.clear_quill_for_thread(id);
         if self.thread_id == id {
             self.view = None;
             self.closing = None;
@@ -780,6 +788,7 @@ impl SavedWork {
 
     fn stop(&mut self, tid: &str, rg: u64, w: &mut Window, cx: &mut Context<Self>) {
         if self.thread_id == tid && !self.locked {
+            self.clear_quill_state();
             let _ = self.service.workspace_stop_thread_run(tid, Some(rg));
             self.refresh(w, cx);
         }
@@ -1517,28 +1526,6 @@ before requesting this action again."
         });
         Btn::ghost(id, lbl, cb).when(!ghost, |b| b.with_variant(ButtonVariant::Default))
     }
-
-    fn toggle_skycloak(
-        &mut self,
-        sc: &SaveAckScope,
-        tid: &str,
-        rg: u64,
-        paused: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.showing(sc, cx) || self.locked {
-            return;
-        }
-        let res = if paused {
-            self.service.skycloak_resume_thread(tid, Some(rg))
-        } else {
-            self.service
-                .skycloak_pause_thread(tid, Some(rg), "Paused from Chat")
-        };
-        self.message = res.err().map(|e| e.to_string());
-        self.refresh(w, cx);
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1910,22 +1897,6 @@ impl Render for SavedWork {
             .gap_1()
             .items_center();
         if can_stop {
-            if let Some(g) = self.service.skycloak_thread_pacing(&tid, rg) {
-                let paused = matches!(g.state, cloak_core::skycloak::PacingState::Paused { .. });
-                let (tp, sp) = (tid.clone(), sc.clone());
-                acts = acts.child(
-                    comp_btn(
-                        format!("chat-skycloak-pace-{}-{tid}-{rg}-{paused}", sc.service_gen),
-                        Format::pick(paused, "Resume", "Pause"),
-                        Btn::Ghost,
-                        tight,
-                        cx.listener(move |t, _, w, cx| {
-                            t.toggle_skycloak(&sp, &tp, rg, paused, w, cx)
-                        }),
-                    )
-                    .tooltip("Pause or resume Quill before the next model step"),
-                );
-            }
             acts = acts.child(comp_btn(
                 format!("chat-stop-run-{}-{tid}-{rg}", sc.service_gen),
                 "Stop",
@@ -2000,6 +1971,11 @@ impl Render for SavedWork {
                 w,
                 cx,
             ));
+        }
+        if let Some(v) = &self.view
+            && let Some(strip) = self.render_quill_strip(v, tight, quitting, cx)
+        {
+            root = root.child(strip);
         }
         let textarea = Textarea::new(&self.input)
             .readonly(quitting)
@@ -2130,6 +2106,9 @@ fn collect_editors(cx: &mut App, drain: bool) -> (bool, Unwritten) {
                 if clear_pending {
                     e.closing = None;
                     e.cancel_pending_sends();
+                }
+                if is_quitting(cx) {
+                    e.clear_quill_state();
                 }
                 if drain && !e.locked {
                     e.sync(w, cx);

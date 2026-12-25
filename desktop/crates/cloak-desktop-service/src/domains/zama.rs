@@ -15,7 +15,7 @@ use chrono::Utc;
 #[cfg(feature = "pack-private-crypto")]
 use cloak_core::TorSocksResolver;
 #[cfg(feature = "pack-private-crypto")]
-use cloak_core::integration_kit::{TypedStore, classify_tx_receipt_status, strip_0x};
+use cloak_core::integration_kit::{classify_tx_receipt_status, strip_0x};
 #[cfg(feature = "pack-private-crypto")]
 use cloak_core::security_profile::SecurityProfile;
 #[cfg(feature = "pack-private-crypto")]
@@ -45,8 +45,6 @@ use cloak_pack_private_crypto::zama::{
     extract_prepared_tx_fields, parse_endpoint_role, parse_rpc_hex_u128, zama_data_digest,
     zama_key_file,
 };
-#[cfg(feature = "pack-private-crypto")]
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "pack-private-crypto")]
 use serde_json::{Value, json};
@@ -70,29 +68,18 @@ use crate::domains::wallet_review::is_regular_non_symlink;
 use crate::service::DesktopService;
 
 #[cfg(feature = "pack-private-crypto")]
-const ZAMA_WALLET_KEY_FILE: &str = "zama/wallet-key.enc";
-#[cfg(feature = "pack-private-crypto")]
-const ZAMA_WALLET_KEY_AAD: &[u8] = b"regents-cloak/zama-wallet-key/v1";
+use cloak_core::zama::{
+    ZAMA_WALLET_KEY_AAD, ZAMA_WALLET_KEY_FILE,
+    signer::{ZamaWalletMeta, zama_meta_store},
+};
 #[cfg(feature = "pack-private-crypto")]
 const ZAMA_RELAYER_KEY_FILE: &str = "zama/relayer-key.enc";
 #[cfg(feature = "pack-private-crypto")]
 const ZAMA_RELAYER_KEY_AAD: &[u8] = b"regents-cloak/zama-relayer-key/v1";
 #[cfg(feature = "pack-private-crypto")]
-const ZAMA_WALLET_META_FILE: &str = "zama/wallet-meta.json";
-#[cfg(feature = "pack-private-crypto")]
 const MAX_WORKER_LINE_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(feature = "pack-private-crypto")]
 const MAX_SUBCALLS_PER_OP: usize = 24;
-
-#[cfg(feature = "pack-private-crypto")]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ZamaWalletMeta {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    wallet_address: Option<String>,
-    #[serde(default)]
-    is_watch_only: bool,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -184,11 +171,6 @@ fn locate_zama_worker_pair(data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
         }
     }
     None
-}
-
-#[cfg(feature = "pack-private-crypto")]
-fn zama_meta_store(data_dir: &Path) -> TypedStore<ZamaWalletMeta> {
-    TypedStore::new(data_dir.join(ZAMA_WALLET_META_FILE))
 }
 
 #[cfg(feature = "pack-private-crypto")]
@@ -426,13 +408,15 @@ impl DesktopService {
         Ok(self.zama_snapshot(ZamaNetwork::Sepolia))
     }
 
-    pub fn zama_create_wallet(&self) -> Result<ZamaServiceSnapshot, ServiceError> {
+    pub fn zama_create_wallet(
+        &self,
+        backup: cloak_core::credentials::NewWalletBackup,
+    ) -> Result<ZamaServiceSnapshot, ServiceError> {
         self.lock_inner().require_wallet_unlocked()?;
-        let mut raw = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut raw);
-        let key = ZeroizingText::new(format!("0x{}", hex::encode(raw)));
-        raw.fill(0);
-        self.zama_import_wallet(&key)
+        let key = backup
+            .create_signer_key(cloak_core::vault::VaultSigner::Zama)
+            .map_err(|e| ServiceError::Worker(e.to_string()))?;
+        self.zama_import_wallet(&key.private_key_hex)
     }
 
     pub fn zama_import_wallet(

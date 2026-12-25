@@ -362,6 +362,28 @@ pub(crate) fn load_or_create_sealed_32b_hex(
 }
 
 impl DesktopService {
+    pub(crate) fn verify_wallet_owner(&self, generation: u64, reason: &str) -> Result<(), String> {
+        {
+            let g = self.wallet_lock();
+            if g.meta.locked || g.meta.service_generation != generation {
+                return Err("Unlock Cloak and try again.".into());
+            }
+            if g.fixture_mode || g.has_external_readonly_host() {
+                return Err("Wallet changes require a writable profile.".into());
+            }
+        }
+        let proof = self
+            .request_owner_presence(reason, generation)
+            .map_err(|_| "Verification cancelled.")?;
+        let mut g = self.wallet_lock();
+        if g.meta.locked
+            || !g.is_presence_authorized(self.owner_principal_id, &self.device_id, &proof, true)
+        {
+            return Err("Verification expired. Try again.".into());
+        }
+        Ok(())
+    }
+
     fn wallet_lock(&self) -> std::sync::MutexGuard<'_, ServiceInner> {
         self.inner.lock().expect("service lock")
     }
@@ -3335,7 +3357,7 @@ pub mod seal_backend {
     use cloak_core::seal_exec::{
         SealExecuteRequest, SealExecuteResult, SealSignerStatus, SealVerifiedBinary,
         cancel_active_executions, cancel_work_dir_executions, execute_confined,
-        load_seal_signer_key, prepare_owner_only_dir, provision_seal_signer,
+        import_seal_signer_entry_in, load_seal_signer_key, prepare_owner_only_dir,
         seal_confinement_summary, seal_signer_status, verify_backup_file, verify_pinned_binary,
     };
     use cloak_core::security_profile::SecurityProfile;
@@ -3697,9 +3719,7 @@ pub mod seal_backend {
         }
     }
 
-    pub fn work_dir(dir: &Path) -> PathBuf {
-        dir.join("seal-sepolia")
-    }
+    pub use cloak_core::seal_exec::seal_work_dir as work_dir;
     fn disk_store(dir: &Path) -> TypedStore<SealRailDiskState> {
         TypedStore::new(work_dir(dir).join("rail-state.json"))
     }
@@ -4006,6 +4026,7 @@ pub mod seal_backend {
         fence_key: (u64, u64, bool),
         picked_new: Option<PathBuf>,
         picked_open: Option<PathBuf>,
+        backup: Option<cloak_core::credentials::NewWalletBackup>,
     ) -> Result<Option<SealJobOutcome>, String> {
         let (dir, dep, (_, is_net, needs_lease)) = (svc.data_dir(), deployment_id(), job.meta());
         let wdir = work_dir(&dir);
@@ -4073,13 +4094,24 @@ pub mod seal_backend {
                 }));
             }
             SealJob::ProvisionSigner => {
-                let status = provision_seal_signer(&dir, &wdir).map_err(|e| e.message)?;
-                let addr = status.address.clone().unwrap_or_default();
+                if seal_signer_status(&dir, &wdir)
+                    .map_err(|e| e.message)?
+                    .configured
+                {
+                    return Err(
+                        "SEAL already has a signer. Back it up in Cloud → Wallet recovery.".into(),
+                    );
+                }
+                let key = backup
+                    .ok_or("Choose an encrypted backup first.")?
+                    .create_signer_key(cloak_core::vault::VaultSigner::Seal)
+                    .map_err(|e| e.to_string())?;
+                seal_fence(&svc, fence_key).ok_or("Session changed. Keep your backup.")?;
+                import_seal_signer_entry_in(&dir, &key).map_err(|e| e.message)?;
+                let status = seal_signer_status(&dir, &wdir).map_err(|e| e.message)?;
                 return Ok(Some(SealJobOutcome {
                     signer: Some(status),
-                    status_msg: Some(format!(
-                        "Created dedicated SEAL Sepolia signer {addr}. Fund with Sepolia ETH/tokens to deposit."
-                    )),
+                    status_msg: Some("SEAL signer ready · Backup verified.".into()),
                     ..Default::default()
                 }));
             }

@@ -181,10 +181,7 @@ fn apply_seed_reply(s: &mut PrivateFundsUiState, reply: SeedReply) -> String {
             if r.imported_count > 0 {
                 clear_wallet_reviews(s);
             }
-            format!(
-                "Restored {} wallet(s) ({} duplicate skipped; {} total in store).",
-                r.imported_count, r.skipped_duplicates, r.total_wallets
-            )
+            r.summary
         }
     }
 }

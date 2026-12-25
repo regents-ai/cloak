@@ -13,6 +13,7 @@ mod enabled {
     use std::time::{Duration, Instant};
 
     use cloak_core::colony_e2e::{self as ce, ColonyPlan, ColonyWorkerKeys};
+    use cloak_core::credentials::NewWalletBackup;
     use cloak_door::colony_ws::{ColonyWsEvent, ColonyWsSender, connect_colony_ws};
     pub use cloak_pack_p2p_serving::colony::ColonyRuntimeSnapshot;
     use cloak_pack_p2p_serving::colony::{
@@ -120,6 +121,20 @@ mod enabled {
             import_join_text_into(self, raw)
         }
 
+        pub fn has_worker_identity(&self) -> Result<bool, String> {
+            ce::colony_worker_key_exists(&self.data_dir).map_err(|e| e.to_string())
+        }
+
+        pub fn provision_worker_identity(&self, backup: NewWalletBackup) -> Result<String, String> {
+            let entry = backup
+                .create_colony_key(&self.data_dir)
+                .map_err(|e| e.to_string())?;
+            ce::import_colony_worker_entry_in(&self.data_dir, &entry).map_err(|e| e.to_string())?;
+            let addr = entry.address.clone();
+            self.lock().proto.snap.worker_address = Some(addr.to_ascii_lowercase());
+            Ok(addr)
+        }
+
         pub fn start<FAcquire, FRelease>(
             &self,
             rt: &tokio::runtime::Handle,
@@ -152,8 +167,15 @@ mod enabled {
                 return Err("Colony start was interrupted before connecting.".into());
             }
             let keys = Arc::new(
-                ColonyWorkerKeys::load_or_create(&self.data_dir)
-                    .map_err(|e| self.fail_pending_start(start_gen, e.to_string()))?,
+                ColonyWorkerKeys::load_existing(&self.data_dir)
+                    .map_err(|e| self.fail_pending_start(start_gen, e.to_string()))?
+                    .ok_or_else(|| {
+                        self.fail_pending_start(
+                            start_gen,
+                            "Create and back up the Colony worker key before starting Colony."
+                                .into(),
+                        )
+                    })?,
             );
             if self.lock().proto.connection_gen != start_gen {
                 return Err("Colony start was interrupted before connecting.".into());
@@ -288,8 +310,12 @@ mod enabled {
             payout_wallet: &str,
         ) -> Result<String, String> {
             let (wallet, pool, plan) = prepare_payout_link(self, payout_wallet)?;
-            let keys =
-                ColonyWorkerKeys::load_or_create(&self.data_dir).map_err(|e| e.to_string())?;
+            let keys = ColonyWorkerKeys::load_existing(&self.data_dir)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| {
+                    "Create and back up the Colony worker key before signing a payout link."
+                        .to_owned()
+                })?;
             rt.block_on(complete_payout_link_async(
                 self, &keys, &wallet, &pool, &plan,
             ))

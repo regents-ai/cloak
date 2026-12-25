@@ -241,6 +241,7 @@ default_struct! {
     pub terms_accepted: bool,
 
     pub vault_panel_open: bool,
+    pub(super) wallet_setup: Option<super::overview::VaultAction>,
     pub vault_status_note: Option<String>,
     pub vault_snapshot: ProviderVaultSnapshot,
     pub vault_scan: AsyncSlot,
@@ -248,6 +249,7 @@ default_struct! {
     pub session_observer_bound: bool,
     pub last_observed_locked: Option<bool>,
     pub vault_disk_report: Option<VaultDiskReport>,
+    pub(super) verified_archive: Option<super::overview::VerifiedArchive>,
     pub vault_passphrase_input: Option<Entity<InputState>>,
     pub vault_confirm_input: Option<Entity<InputState>>,
     pub pending_vault_passphrase: Option<Arc<Mutex<Option<SecretBuf>>>>,
@@ -352,9 +354,20 @@ default_struct! {
 }
 
 impl CloudUiState {
+    pub(super) fn clear_idle_wallet_setup(&mut self) {
+        if !self.vault_op.busy {
+            self.wallet_setup = None;
+            self.vault_status_note = None;
+            self.verified_archive = None;
+            self.vault_passphrase_input = None;
+            self.vault_confirm_input = None;
+        }
+    }
+
     pub fn select_boundless_method(&mut self, method: BoundlessMethod) {
         if self.boundless_method != method {
             self.boundless_method = method;
+            self.clear_idle_wallet_setup();
             self.provider_health.remove(&CloudProviderKey::Boundless);
             self.status_notice = None;
         }
@@ -421,6 +434,9 @@ impl CloudUiState {
             self.pearl_section = CloudSubRoute::Pearl;
         }
         let tab_changed = self.active_tab != target;
+        if tab_changed {
+            self.clear_idle_wallet_setup();
+        }
         self.active_tab = target;
         self.providers_menu_open = false;
         if let Some(id) = item_id.filter(|s| !s.is_empty()) {
@@ -606,6 +622,7 @@ impl CloudUiState {
         self.status_notice = None;
         self.selected_item_id = None;
         self.vault_panel_open = false;
+        self.wallet_setup = None;
         self.terms_accepted = false;
         self.near_selected_trace_idx = 0;
         self.pearl_section = CloudSubRoute::Pearl;
@@ -639,6 +656,7 @@ impl CloudUiState {
             self.pearl_residency_verified_stamp,
             self.vault_status_note,
             self.vault_disk_report,
+            self.verified_archive,
             self.bridge_live_quote,
             self.bridge_status_note,
             self.bridge_journal_note,

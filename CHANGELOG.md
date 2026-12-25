@@ -4,6 +4,12 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Give a connected agent a task from Coding Agents. Use Quill to pause, step through a model call, change direction or stop. Check progress and activity in Agent Home.
+- Find available tools, inspect their permissions and ask for a second opinion. A reviewer gets a separate question without access to tools or project files.
+- Review the full text of a worker’s changes before applying them. Pending changes survive a restart and stay available when the recent worker list fills up.
+- Choose Ask about this page from Agents to start a local draft with help for the current page. Review it before sending.
+- Save an encrypted backup when setting up supported Cloud and Work wallets or Zama and SEAL Sepolia signers. Restore selected accounts without replacing existing keys.
+
 - Find agent controls in Local → Quill. With [Quill (Predict)](docs/quill.md), opt in to suggestions in a saved chat, confirm release forecasts and review, revise or erase them on this device. Try a fictional market example without an account.
 - Choose Connect Agents during setup to add Cloak tools to one or more supported coding agents without switching models.
 - Antigravity, Grok Build and Cursor now use their own MCP settings. Factory Droid, Gemini CLI, VS Code and T3 also support setup.

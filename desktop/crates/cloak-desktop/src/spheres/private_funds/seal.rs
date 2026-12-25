@@ -242,7 +242,12 @@ fn quote_ready_sub(q: &SealBoundQuote) -> String {
 }
 
 impl WorkspaceWindow {
-    fn run_seal_job(&self, job: SealJob, cx: &mut Context<Self>) {
+    fn run_seal_job(
+        &self,
+        job: SealJob,
+        backup: Option<cloak_core::credentials::NewWalletBackup>,
+        cx: &mut Context<Self>,
+    ) {
         let is_load = matches!(job, SealJob::LoadDisk { .. });
         if !is_load && (self.service.is_fixture_mode() || self.is_any_break_ui_active(cx)) {
             return self.pf_update(cx, |s| {
@@ -309,7 +314,7 @@ impl WorkspaceWindow {
                         },
                         None => None,
                     };
-                    execute_seal_job(svc, job, fence_key, p_new, p_open).await
+                    execute_seal_job(svc, job, fence_key, p_new, p_open, backup).await
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
@@ -348,7 +353,22 @@ impl WorkspaceWindow {
         job: SealJob,
         cx: &Context<Self>,
     ) -> Button {
-        let cb = cx.listener(move |t, _, _, cx| t.run_seal_job(job.clone(), cx));
+        let cb = cx.listener(move |t, _, w, cx| {
+            if matches!(job, SealJob::ProvisionSigner) {
+                crate::spheres::shared_integration::choose_new_wallet_backup(
+                    &t.service,
+                    &t.window_id,
+                    "SEAL signer",
+                    w,
+                    cx,
+                    |view, backup, cx| {
+                        view.run_seal_job(SealJob::ProvisionSigner, Some(backup), cx)
+                    },
+                );
+            } else {
+                t.run_seal_job(job.clone(), None, cx);
+            }
+        });
         Btn::of(
             id,
             lbl,
@@ -539,7 +559,7 @@ impl WorkspaceWindow {
                 }
                 if need_load {
                     update_window_state(cx, &wid, |s| s.seal.disk_load_started = true);
-                    this.run_seal_job(J::LoadDisk { manual: false }, cx);
+                    this.run_seal_job(J::LoadDisk { manual: false }, None, cx);
                 }
             });
         });

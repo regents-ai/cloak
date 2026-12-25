@@ -2496,6 +2496,7 @@ struct CompletedTurnReply {
 impl StreamTarget {
     fn local_ask_mcp(&self) -> LocalAskMcp<'_> {
         LocalAskMcp {
+            mode: super::ChatMode::Ask,
             thread_id: &self.thread_id,
             run: Some((self.run_gen, self.policy_epoch)),
         }
@@ -6436,7 +6437,7 @@ async fn execute_agent_inner(
         }
         svc
     } else {
-        let svc = Arc::new(AgentService::new(AgentServiceConfig::default()));
+        let svc = Arc::new(AgentService::workspace(AgentServiceConfig::default()));
         svc.set_worker_binary(task.prepared.worker_bin.clone());
         if peer_enabled_now && let Some(data_dir) = peer_data_dir {
             svc.set_peer_tool_handler(Some(Arc::new(
@@ -6510,7 +6511,14 @@ async fn execute_agent_inner(
     let pacing_gate = service
         .get()
         .skycloak_register_pacing_gate(&task.thread_id, task.run_gen);
-    agent_service.set_pacing_gate(Some(pacing_gate));
+    agent_service.set_pacing_gate(Some(pacing_gate.clone()));
+    let task_tools = crate::domains::nanocode::Task::workspace(
+        service.get(),
+        task,
+        &pinned_model,
+        pacing_gate,
+        transport.clone(),
+    );
     let prior_msg_count = agent_service.observe().messages.len();
 
     let inner_pol = task.inner.clone();
@@ -6592,7 +6600,9 @@ async fn execute_agent_inner(
                 };
                 AgentExecOutcome::Stopped(stop_res)
             }
-            r = agent_service.start_turn_with_tool_checkpoint(task.prompt.clone(), transport, policy_fn, checkpoint) => match r {
+            r = agent_service.run_turn(
+                task.prompt.clone(), transport, Some(policy_fn), Some(&task_tools), checkpoint,
+            ) => match r {
                 Ok(snap) => AgentExecOutcome::Completed(
                     Box::new(snap),
                     prior_msg_count,

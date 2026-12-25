@@ -24,6 +24,7 @@ pub mod local_runtime;
 pub mod model_share;
 pub mod monerium;
 pub mod muse_inference;
+pub(crate) mod nanocode;
 pub mod openrouter_credits;
 pub mod peer_bridge;
 pub mod preferences;

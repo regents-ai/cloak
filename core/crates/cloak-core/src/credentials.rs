@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use uuid::Uuid;
 use zeroize::Zeroize;
 
 use crate::storage::{self, SecretBacking, SecretBackingStatus, SecretStore, StorageError};
-use crate::vault::{VaultEntry, VaultError, WalletKind, WalletRecoveryVault};
+use crate::vault::{VaultSigner, VaultEntry, VaultError, WalletKind, WalletRecoveryVault};
 
 const CREDENTIALS_ENTROPY: &[u8] = b"regents-cloak-credentials-v1";
 const MAX_CREDENTIALS_BYTES: u64 = 4 * 1024 * 1024;
@@ -25,10 +25,68 @@ pub enum CredentialError {
     Storage(#[from] StorageError),
     #[error("{0}")]
     Vault(#[from] VaultError),
+    #[error("{0}")]
+    Backup(&'static str),
+    #[error("Couldn’t match {0} to this profile. Nothing restored. Keep the backup for a different profile.")]
+    ConflictingWallet(&'static str),
+    #[error("Couldn’t match {0} to this profile. Nothing restored. Use Verify to choose one account.")]
+    ConflictingWalletInArchive(&'static str),
     #[error("Cloak couldn't read or save your wallets. Check free space, then try again.")]
     Io(#[from] std::io::Error),
     #[error("Your saved wallets couldn't be read. Import a backup to restore them.")]
     CorruptedStore(String),
+}
+
+/// The destination and secret chosen for one new signer. A cancelled picker
+/// never creates this value. Signers are not exposed until the file reopens.
+pub struct NewWalletBackup {
+    pub destination: PathBuf,
+    pub passphrase: zeroize::Zeroizing<String>,
+}
+
+impl NewWalletBackup {
+    pub fn create_work_key(self, dir: &Path, kind: WalletKind) -> Result<VaultEntry, CredentialError> {
+        // Create runs from the CLI too. Only the owner’s backup action exports an existing key.
+        match EncryptedCredentialStore::work_wallet(dir, kind) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(CredentialError::Backup("Wallet already exists. Use Back Up in Cloud.")),
+            Err(()) => return Err(CredentialError::Backup("Cloak couldn’t read the existing wallet.")),
+        }
+        let (address, private_key_hex) = generate_secp256k1_evm_keypair();
+        let key = VaultEntry::new(kind, address, private_key_hex);
+        self.save(std::slice::from_ref(&key), &[])?;
+        Ok(key)
+    }
+
+    pub fn create_signer_key(self, kind: VaultSigner) -> Result<VaultEntry<VaultSigner>, CredentialError> {
+        let (address, private_key_hex) = generate_secp256k1_evm_keypair();
+        let key = VaultEntry { kind, address, private_key_hex, chain_id: kind.chain_id() };
+        self.save(&[], std::slice::from_ref(&key))?;
+        Ok(key)
+    }
+
+    pub fn create_colony_key(self, dir: &Path) -> Result<VaultEntry<VaultSigner>, CredentialError> {
+        if let Some(key) = crate::colony_e2e::export_colony_worker_entry_in(dir)
+            .map_err(|_| CredentialError::Backup("Cloak couldn’t read the existing Colony worker key."))?
+        {
+            self.save(&[], std::slice::from_ref(&key))?;
+            return Ok(key);
+        }
+        if crate::antseed_mcp::read_antseed_colony_ledger_readonly(dir)
+            .map_err(|_| CredentialError::Backup("Couldn’t check earlier Colony earnings."))?
+            .settlement.worker_address.is_some()
+        {
+            return Err(CredentialError::Backup("Restore your previous Colony worker key from a wallet backup."));
+        }
+        self.create_signer_key(VaultSigner::AntseedColony)
+    }
+
+    pub fn save(&self, wallets: &[VaultEntry], signers: &[VaultEntry<VaultSigner>]) -> Result<(), CredentialError> {
+        let file = WalletRecoveryVault::seal_all(
+            wallets, &[], signers, &self.passphrase, WalletRecoveryVault::DEFAULT_ROUNDS, Utc::now(),
+        )?;
+        EncryptedCredentialStore::save_verified_backup(&self.destination, &file, &self.passphrase)
+    }
 }
 
 /// Internal persisted self-custodial wallet record; redacts `private_key_hex` in `Debug` and zeroizes on `Drop`.
@@ -76,6 +134,12 @@ pub struct VaultWalletSummary {
     pub created_at: DateTime<Utc>,
 }
 
+impl VaultWalletSummary {
+    fn from_archive(e: &VaultEntry, created_at: DateTime<Utc>) -> Self {
+        Self { id: Uuid::new_v4(), kind: e.kind, address: e.address.clone(), label: e.kind.title().into(), created_at }
+    }
+}
+
 impl From<&StoredWallet> for VaultWalletSummary {
     fn from(w: &StoredWallet) -> Self {
         Self { id: w.id, kind: w.kind, address: w.address.clone(), label: w.label.clone(), created_at: w.created_at }
@@ -86,6 +150,8 @@ impl From<&StoredWallet> for VaultWalletSummary {
 #[serde(rename_all = "camelCase")]
 pub struct VaultExportSummary {
     pub path: String,
+    #[serde(default)]
+    pub partial: bool,
     pub entry_count: usize,
     pub sha256_prefix: String,
     pub summary: String,
@@ -97,6 +163,12 @@ pub struct VaultInspectSummary {
     pub version: u32,
     pub exported_at: DateTime<Utc>,
     pub entries: Vec<VaultWalletSummary>,
+    #[serde(default)]
+    pub identity_count: usize,
+    #[serde(skip)]
+    pub archive_digest: [u8; 32],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signers: Vec<(VaultSigner, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,7 +176,19 @@ pub struct VaultInspectSummary {
 pub struct VaultImportSummary {
     pub imported_count: usize,
     pub skipped_duplicates: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_restored: Vec<String>,
     pub wallets: Vec<VaultWalletSummary>,
+}
+
+impl VaultImportSummary {
+    pub fn summary(&self) -> String {
+        let mut text = format!("Restored {} · Already here {}", self.imported_count, self.skipped_duplicates);
+        if !self.not_restored.is_empty() {
+            text.push_str(&format!(" · Couldn’t restore {}. Keep your backup.", self.not_restored.join(", ")));
+        }
+        text
+    }
 }
 
 /// Non-secret provider key metadata inspected from provider APIs (e.g. OpenRouter `GET /api/v1/key`).
@@ -360,20 +444,48 @@ impl EncryptedCredentialStore {
     }
 
     pub fn create_wallet(&mut self, kind: WalletKind, label: impl Into<String>) -> Result<VaultWalletSummary, CredentialError> {
+        self.new_wallet(kind, label.into(), None)
+    }
+
+    /// Persist the new account only once its own portable backup can recover the same address.
+    pub fn create_wallet_with_backup(
+        &mut self,
+        kind: WalletKind,
+        label: impl Into<String>,
+        destination: &Path,
+        passphrase: &str,
+    ) -> Result<VaultWalletSummary, CredentialError> {
+        self.new_wallet(kind, label.into(), Some((destination, passphrase)))
+    }
+
+    fn new_wallet(
+        &mut self,
+        kind: WalletKind,
+        label: String,
+        backup: Option<(&Path, &str)>,
+    ) -> Result<VaultWalletSummary, CredentialError> {
         self.ensure_unlocked()?;
         let (address, private_key_hex) = generate_secp256k1_evm_keypair();
-        let clean = label.into().trim().to_string();
+        let clean = label.trim();
         let wallet = StoredWallet {
             id: Uuid::new_v4(),
             kind,
             address,
-            label: if clean.is_empty() { kind.title().into() } else { clean },
+            label: if clean.is_empty() { kind.title().into() } else { clean.into() },
             private_key_hex,
             created_at: Utc::now(),
         };
+        if let Some((path, pass)) = backup {
+            let entry = VaultEntry::new(kind, &wallet.address, &wallet.private_key_hex);
+            let bytes = WalletRecoveryVault::seal(&[entry], pass, WalletRecoveryVault::DEFAULT_ROUNDS, wallet.created_at)?;
+            Self::save_verified_backup(path, &bytes, pass)?;
+        }
         let summary = VaultWalletSummary::from(&wallet);
         self.payload.wallets.push(wallet);
-        self.persist()?;
+        if let Err(err) = self.persist() {
+            self.payload.wallets.pop();
+            return Err(err);
+        }
         Ok(summary)
     }
 
@@ -397,6 +509,35 @@ impl EncryptedCredentialStore {
         self.payload.wallets.iter().find(|w| w.id == id).map(|w| (w.address.as_str(), w.private_key_hex.as_str()))
     }
 
+    // A new backup must never replace the last recoverable copy or change its parent directory's permissions.
+    pub(crate) fn save_verified_backup(path: &Path, sealed: &[u8], passphrase: &str) -> Result<(), CredentialError> {
+        let saved = storage::save_new_encrypted_backup(path, sealed)?;
+        WalletRecoveryVault::open(&saved, passphrase)?;
+        Ok(())
+    }
+
+    fn work_wallet(dir: &Path, kind: WalletKind) -> Result<Option<VaultEntry>, ()> {
+        match kind {
+            WalletKind::Taskmarket => crate::taskmarket::TaskmarketController::export_wallet_entry_in(dir).map_err(|_| ()),
+            WalletKind::Imd => crate::imd::wallet::ImdWalletCustody::export_wallet_entry_in(dir).map_err(|_| ()),
+            WalletKind::Poidh => crate::poidh::export_poidh_wallet_entry(dir).map_err(|_| ()),
+            _ => Ok(None),
+        }
+    }
+
+    // Only called after the archive has verified every key and address.
+    fn restore_signer(dir: &Path, entry: &VaultEntry) -> Result<(), ()> {
+        match entry.kind {
+            WalletKind::Taskmarket => { crate::taskmarket::TaskmarketController::import_wallet_entry_in(dir, entry).map_err(|_| ())?; },
+            WalletKind::Poidh => { crate::poidh::import_poidh_wallet_entry(dir, entry).map_err(|_| ())?; },
+            WalletKind::Imd => { crate::imd::wallet::ImdWalletCustody::import_wallet_entry_in(dir, entry).map_err(|_| ())?; },
+            _ => return Err(()),
+        }
+        Self::work_wallet(dir, entry.kind)?
+            .filter(|w| w.address.eq_ignore_ascii_case(&entry.address))
+            .map(|_| ()).ok_or(())
+    }
+
     pub fn export_cloakvault(&self, passphrase: &str, destination: &Path) -> Result<VaultExportSummary, CredentialError> {
         self.export_cloakvault_with_rounds(passphrase, destination, WalletRecoveryVault::DEFAULT_ROUNDS)
     }
@@ -410,30 +551,56 @@ impl EncryptedCredentialStore {
             .map(|w| VaultEntry::new(w.kind, w.address.clone(), w.private_key_hex.clone()))
             .collect();
         let mut identities = Vec::new();
+        let mut signers = Vec::new();
+        let mut missing = Vec::new();
         if let Some(dir) = self.path.parent() {
-            let wallets = [
-                crate::taskmarket::TaskmarketController::export_wallet_entry_in(dir).ok().flatten(),
-                crate::imd::wallet::ImdWalletCustody::export_wallet_entry_in(dir).ok().flatten(),
-                crate::poidh::export_poidh_wallet_entry(dir).ok().flatten(),
-            ];
-            for wallet in wallets.into_iter().flatten() {
-                if !entries.iter().any(|e| e.kind == wallet.kind && e.address.eq_ignore_ascii_case(&wallet.address)) {
-                    entries.push(wallet);
+            // Prefer the active signer when older restores left another key for the same app.
+            // Preserve distinct older keys so an otherwise complete backup never discards funds.
+            for kind in [WalletKind::Taskmarket, WalletKind::Imd, WalletKind::Poidh] {
+                match Self::work_wallet(dir, kind) {
+                    Ok(Some(active)) => {
+                        entries.retain(|e| e.kind != kind || !e.address.eq_ignore_ascii_case(&active.address));
+                        entries.insert(0, active);
+                    }
+                    Ok(None) => {}
+                    Err(()) => missing.push(kind.title()),
                 }
             }
-            if let Ok(Some(id)) = crate::arkhai::identity::export_vault_identity(dir) { identities.push(id); }
+            match crate::seal_exec::export_seal_signer_entry_in(dir) {
+                Ok(signer) => signers.extend(signer),
+                Err(_) => missing.push(VaultSigner::Seal.title()),
+            }
+            let zama = crate::zama::export_zama_wallet_entries_in(dir);
+            if zama.unreadable_count > 0 {
+                missing.push(VaultSigner::Zama.title());
+            }
+            signers.extend(zama.entries);
+            match crate::colony_e2e::export_colony_worker_entry_in(dir) {
+                Ok(signer) => signers.extend(signer),
+                Err(_) => missing.push(VaultSigner::AntseedColony.title()),
+            }
+            match crate::arkhai::identity::export_vault_identity(dir) {
+                Ok(id) => identities.extend(id),
+                Err(_) => missing.push("Arkhai identity"),
+            }
         }
-        let sealed = WalletRecoveryVault::seal_with_identities(&entries, &identities, passphrase, rounds, Utc::now())?;
-        WalletRecoveryVault::write(&sealed, destination)?;
-        let count = entries.len() + identities.len();
+        let sealed = WalletRecoveryVault::seal_all(&entries, &identities, &signers, passphrase, rounds, Utc::now())?;
+        Self::save_verified_backup(destination, &sealed, passphrase)?;
+        let count = entries.len() + identities.len() + signers.len();
         let unit = match (identities.is_empty(), count) {
             (true, 1) => "wallet", (true, _) => "wallets", (false, 1) => "identity", (false, _) => "entries",
         };
+        let summary = if missing.is_empty() {
+            format!("Saved and verified {count} encrypted {unit} at {}. Keep a copy off this device.", destination.display())
+        } else {
+            format!("Partial backup at {}. Couldn’t read {}. Keep your earlier backups.", destination.display(), missing.join(", "))
+        };
         Ok(VaultExportSummary {
             path: destination.to_string_lossy().to_string(),
+            partial: !missing.is_empty(),
             entry_count: count,
             sha256_prefix: hex::encode(&Sha256::digest(&sealed)[..8]),
-            summary: format!("Exported {count} encrypted {unit} to {}", destination.display()),
+            summary,
         })
     }
 
@@ -451,15 +618,16 @@ impl EncryptedCredentialStore {
         let entries = payload
             .entries
             .iter()
-            .map(|e| VaultWalletSummary {
-                id: Uuid::new_v4(),
-                kind: e.kind,
-                address: e.address.clone(),
-                label: e.kind.title().into(),
-                created_at: payload.exported_at,
-            })
+            .map(|e| VaultWalletSummary::from_archive(e, payload.exported_at))
             .collect();
-        Ok(VaultInspectSummary { version: WalletRecoveryVault::CURRENT_VERSION, exported_at: payload.exported_at, entries })
+        Ok(VaultInspectSummary {
+            version: WalletRecoveryVault::CURRENT_VERSION,
+            exported_at: payload.exported_at,
+            identity_count: payload.identities.len(),
+            archive_digest: Sha256::digest(bytes).into(),
+            signers: payload.signers.iter().map(|s| (s.kind, s.address.clone())).collect(),
+            entries,
+        })
     }
 
     pub fn import_cloakvault(&mut self, source: &Path, passphrase: &str) -> Result<VaultImportSummary, CredentialError> {
@@ -468,29 +636,113 @@ impl EncryptedCredentialStore {
     }
 
     pub fn import_cloakvault_bytes(&mut self, bytes: &[u8], passphrase: &str) -> Result<VaultImportSummary, CredentialError> {
+        self.restore_cloakvault(bytes, passphrase, None)
+    }
+
+    /// A single selection uses the same order as Inspect. Bind it to the exact file
+    /// already verified, so replacing a backup cannot change the chosen account.
+    pub fn restore_cloakvault(
+        &mut self,
+        bytes: &[u8],
+        passphrase: &str,
+        selection: Option<([u8; 32], usize)>,
+    ) -> Result<VaultImportSummary, CredentialError> {
         self.ensure_unlocked()?;
-        let payload = WalletRecoveryVault::open(bytes, passphrase)?;
-        let mut existing: HashSet<(WalletKind, String)> = self
-            .payload
-            .wallets
-            .iter()
-            .map(|w| (w.kind, w.address.to_lowercase()))
-            .collect();
-        let (mut imported_count, mut skipped_duplicates) = (0usize, 0usize);
+        let mut payload = WalletRecoveryVault::open(bytes, passphrase)?;
+        if let Some((digest, index)) = selection {
+            if digest != <[u8; 32]>::from(Sha256::digest(bytes))
+                || index >= payload.entries.len() + payload.signers.len() + payload.identities.len()
+            {
+                return Err(CredentialError::Backup("This backup changed. Verify it again."));
+            }
+            let mut slots = 0..;
+            payload.entries.retain(|_| slots.next() == Some(index));
+            payload.signers.retain(|_| slots.next() == Some(index));
+            payload.identities.retain(|_| slots.next() == Some(index));
+        }
+        let mut skipped_duplicates = 0;
+        let mut not_restored = Vec::new();
+        let mut incoming = Vec::new();
+        let mut dedicated: Vec<(&VaultEntry, bool)> = Vec::new();
+        let dir = self.path.parent().unwrap_or(Path::new(".")).to_path_buf();
+
+        let multiple = payload.entries.len() + payload.identities.len() + payload.signers.len() > 1;
+        let conflict_for = |title| if multiple {
+            CredentialError::ConflictingWalletInArchive(title)
+        } else {
+            CredentialError::ConflictingWallet(title)
+        };
+        // Resolve conflicts across the archive before installing any of its keys.
+        // Each writer still checks its destination while it holds its own lock.
         for entry in &payload.entries {
-            if entry.kind == WalletKind::Taskmarket && let Some(dir) = self.path.parent() {
-                let _ = crate::taskmarket::TaskmarketController::import_wallet_entry_in(dir, entry);
-            }
-            if entry.kind == WalletKind::Poidh && let Some(dir) = self.path.parent() {
-                let _ = crate::poidh::import_poidh_wallet_entry(dir, entry);
-            }
-            if entry.kind == WalletKind::Imd && let Some(dir) = self.path.parent() {
-                let _ = crate::imd::wallet::ImdWalletCustody::import_wallet_entry_in(dir, entry);
-            }
-            if !existing.insert((entry.kind, entry.address.to_lowercase())) {
+            let kind = entry.kind;
+            let conflict = || conflict_for(kind.title());
+            if matches!(kind, WalletKind::Taskmarket | WalletKind::Poidh | WalletKind::Imd) {
+                let previous = if kind == WalletKind::Taskmarket {
+                    let (saved, configured) = crate::taskmarket::TaskmarketController::recovery_wallet(&dir)
+                        .map_err(|_| conflict())?;
+                    if configured.is_some_and(|a| !a.eq_ignore_ascii_case(&entry.address)) {
+                        return Err(conflict());
+                    }
+                    saved
+                } else {
+                    Self::work_wallet(&dir, kind).map_err(|_| conflict())?
+                };
+                if previous.as_ref().is_some_and(|w| !w.address.eq_ignore_ascii_case(&entry.address))
+                    || dedicated.iter().any(|(key, _)| key.kind == kind)
+                {
+                    return Err(conflict());
+                }
+                dedicated.push((entry, previous.is_some()));
+            } else if self.wallet_address_for_kind(kind).is_none() {
+                incoming.push(entry);
+            } else if self.payload.wallets.iter().any(|w| w.kind == kind && w.address.eq_ignore_ascii_case(&entry.address)) {
                 skipped_duplicates += 1;
-                continue;
+            } else {
+                return Err(conflict());
             }
+        }
+        let mut zama = Vec::new();
+        let mut signers: Vec<&VaultEntry<VaultSigner>> = Vec::new();
+        for entry in &payload.signers {
+            let conflict = || conflict_for(entry.kind.title());
+            let existing = match entry.kind {
+                VaultSigner::Zama => {
+                    zama.push(entry);
+                    continue;
+                }
+                VaultSigner::Seal => crate::seal_exec::export_seal_signer_entry_in(&dir).map_err(|_| conflict())?,
+                VaultSigner::AntseedColony => {
+                    crate::colony_e2e::verify_payout_address(&dir, &entry.address).map_err(|_| conflict())?;
+                    crate::colony_e2e::export_colony_worker_entry_in(&dir).map_err(|_| conflict())?
+                }
+            };
+            if let Some(saved) = existing {
+                if !saved.address.eq_ignore_ascii_case(&entry.address) {
+                    return Err(conflict());
+                }
+                skipped_duplicates += 1;
+            } else if signers.iter().any(|k| k.kind == entry.kind) {
+                return Err(conflict());
+            } else {
+                signers.push(entry);
+            }
+        }
+        if !zama.is_empty() {
+            let meta = crate::zama::signer::zama_meta_store(&dir).load_read_only()?;
+            crate::zama::signer::plan_zama_restore(&dir, &meta, &zama)
+                .map_err(|_| CredentialError::Backup("Couldn’t open a saved Zama account. Nothing restored."))?;
+        }
+        if let Some(identity) = payload.identities.first() {
+            let conflict = || conflict_for("Arkhai identity");
+            let current = crate::arkhai::identity::load_public_identity(&dir).map_err(|_| conflict())?;
+            if payload.identities.len() > 1 || current.is_some_and(|id| id.principal != identity.principal) {
+                return Err(conflict());
+            }
+        }
+
+        let original = self.payload.wallets.len();
+        for entry in incoming {
             self.payload.wallets.push(StoredWallet {
                 id: Uuid::new_v4(),
                 kind: entry.kind,
@@ -499,22 +751,56 @@ impl EncryptedCredentialStore {
                 private_key_hex: entry.private_key_hex.clone(),
                 created_at: payload.exported_at,
             });
-            imported_count += 1;
         }
-        if imported_count > 0 {
-            self.persist()?;
+        let mut imported_count = self.payload.wallets.len() - original;
+        if imported_count > 0 && let Err(err) = self.persist() {
+            self.payload.wallets.truncate(original);
+            return Err(err);
         }
-        if let Some(dir) = self.path.parent() {
-            for id in &payload.identities {
-                match crate::arkhai::identity::import_vault_identity(dir, id) {
-                    Ok(true) => imported_count += 1,
-                    Ok(false) => skipped_duplicates += 1,
-                    Err(crate::arkhai::ArkhaiError::Io(e)) => return Err(e.into()),
-                    Err(e) => return Err(VaultError::InvalidEntry(e.to_string()).into()),
+        let mut wallets = self.list_wallets();
+        for (entry, existed) in dedicated {
+            match Self::restore_signer(&dir, entry) {
+                Ok(()) if existed => skipped_duplicates += 1,
+                Ok(()) => imported_count += 1,
+                Err(()) => {
+                    not_restored.push(entry.kind.title().to_owned());
+                    continue;
                 }
             }
+            wallets.retain(|w| w.kind != entry.kind);
+            wallets.push(VaultWalletSummary::from_archive(entry, payload.exported_at));
         }
-        Ok(VaultImportSummary { imported_count, skipped_duplicates, wallets: self.list_wallets() })
+        match crate::zama::signer::restore_zama_signers(&dir, &zama) {
+            Ok(added) => {
+                imported_count += added;
+                skipped_duplicates += zama.len() - added;
+            }
+            Err(_) => not_restored.push(VaultSigner::Zama.title().into()),
+        }
+        for entry in signers {
+            let outcome = match entry.kind {
+                VaultSigner::Seal => crate::seal_exec::import_seal_signer_entry_in(&dir, entry).map_err(|_| ()),
+                VaultSigner::Zama => continue,
+                VaultSigner::AntseedColony => {
+                    crate::colony_e2e::import_colony_worker_entry_in(&dir, entry).map_err(|_| ())
+                }
+            };
+            match outcome {
+                Ok(true) => imported_count += 1,
+                Ok(false) => skipped_duplicates += 1,
+                Err(()) => not_restored.push(entry.kind.title().into()),
+            }
+        }
+        for id in &payload.identities {
+            match crate::arkhai::identity::import_vault_identity(&dir, id) {
+                Ok(true) => imported_count += 1,
+                Ok(false) => skipped_duplicates += 1,
+                Err(_) => not_restored.push("Arkhai identity".into()),
+            }
+        }
+        not_restored.sort_unstable();
+        not_restored.dedup();
+        Ok(VaultImportSummary { imported_count, skipped_duplicates, not_restored, wallets })
     }
 
     fn persist(&self) -> Result<(), CredentialError> {
@@ -627,11 +913,11 @@ pub(crate) struct SealedEvmWalletSpec<'a> {
 
 impl SealedEvmWalletSpec<'_> {
     /// Reads and unseals `wallet.seal` if present, opportunistically migrating `LocalKeyFile` to OS keyring.
-    /// Returns `Ok(Some((clean_hex, eip55_address, migrated_to_os)))`.
-    pub(crate) fn unseal(
-        &self,
-        remove_legacy_key_on_migrate: bool,
-    ) -> Result<Option<(WalletSigningKey, String, bool)>, SealedWalletError> {
+    pub(crate) fn unseal(&self) -> Result<Option<(WalletSigningKey, String)>, SealedWalletError> {
+        self.open_key(true)
+    }
+
+    fn open_key(&self, migrate: bool) -> Result<Option<(WalletSigningKey, String)>, SealedWalletError> {
         let Some(ct) = storage::read_bounded_regular_file_if_present(
             self.seal_path,
             self.max_bytes,
@@ -652,18 +938,13 @@ impl SealedEvmWalletSpec<'_> {
         );
         let (clean, addr) = normalize_secp256k1_key_hex(&text)
             .map_err(SealedWalletError::Corrupted)?;
-        let mut migrated = false;
-        if SecretStore::envelope_backing(&ct) == Some(SecretBacking::LocalKeyFile)
+        if migrate && SecretStore::envelope_backing(&ct) == Some(SecretBacking::LocalKeyFile)
             && self.store.backing().is_os_managed()
             && let Ok(re_sealed) = self.store.protect(clean.as_bytes(), self.aad)
-            && storage::write_owner_only_atomically(self.seal_path, &re_sealed).is_ok()
         {
-            migrated = true;
-            if remove_legacy_key_on_migrate {
-                let _ = fs::remove_file(self.store.legacy_local_key_path());
-            }
+            let _ = storage::write_owner_only_atomically(self.seal_path, &re_sealed);
         }
-        Ok(Some((clean, addr, migrated)))
+        Ok(Some((clean, addr)))
     }
 
     pub(crate) fn seal_clean(&self, clean_hex: &str) -> Result<(), SealedWalletError> {
@@ -676,7 +957,7 @@ impl SealedEvmWalletSpec<'_> {
     }
 
     pub(crate) fn create_idempotent(&self) -> Result<String, SealedWalletError> {
-        if let Some((_, existing_addr, _)) = self.unseal(false)? {
+        if let Some((_, existing_addr)) = self.unseal()? {
             return Ok(existing_addr);
         }
         let raw = zeroize::Zeroizing::new(SigningKey::random(&mut OsRng).to_bytes());
@@ -702,7 +983,7 @@ impl SealedEvmWalletSpec<'_> {
                 if !idempotent_same_addr {
                     return Err(SealedWalletError::AlreadyExists);
                 }
-                let (_, existing_addr, _) = self.unseal(false)?.ok_or_else(|| {
+                let (_, existing_addr) = self.unseal()?.ok_or_else(|| {
                     SealedWalletError::Corrupted("existing sealed wallet is unreadable".into())
                 })?;
                 if existing_addr.eq_ignore_ascii_case(&addr) {
@@ -718,12 +999,21 @@ impl SealedEvmWalletSpec<'_> {
         Ok(addr)
     }
 
-    pub(crate) fn export_vault_entry(
+    pub(crate) fn restore_if_absent(&self, key_hex: &str) -> Result<bool, SealedWalletError> {
+        let existed = self.seal_path.try_exists().map_err(|e| SealedWalletError::Storage(e.to_string()))?;
+        let address = self.import_key(key_hex, false, true)?;
+        if !existed && !self.open_key(false)?.is_some_and(|(_, saved)| saved.eq_ignore_ascii_case(&address)) {
+            return Err(SealedWalletError::Corrupted("Could not verify the restored signing key.".into()));
+        }
+        Ok(!existed)
+    }
+
+    pub(crate) fn export_vault_entry<K>(
         &self,
-        kind: WalletKind,
+        kind: K,
         chain_id: u64,
-    ) -> Result<Option<VaultEntry>, SealedWalletError> {
-        let Some((clean, address, _)) = self.unseal(false)? else {
+    ) -> Result<Option<VaultEntry<K>>, SealedWalletError> {
+        let Some((clean, address)) = self.open_key(false)? else {
             return Ok(None);
         };
         Ok(Some(VaultEntry {

@@ -2170,8 +2170,8 @@ impl WorkspaceWindow {
         let route_id = provider_vault_route_id(key, ui);
         let accepts_key = provider_accepts_api_key(key, panel.definition);
         let saved_mask = ui.vault_snapshot.configured_keys.get(route_id);
-        let wallet_addr = provider_wallet_kind(key, ui)
-            .and_then(|wk| ui.vault_snapshot.wallet_addresses.get(&wk));
+        let wallet_kind = provider_wallet_kind(key, ui);
+        let wallet_addr = wallet_kind.and_then(|wk| ui.vault_snapshot.wallet_addresses.get(&wk));
         let probe_busy = ui.provider_health_busy == Some(key);
         let available = state == Readiness::Ready && ui.provider_health_busy.is_none();
         let health = ui
@@ -2218,9 +2218,6 @@ impl WorkspaceWindow {
                     None => "No API key saved in encrypted SecretStore".into(),
                 });
             }
-            if let Some(addr) = wallet_addr {
-                parts.push(format!("Wallet {}", Format::middle_truncate(addr, 18)));
-            }
             if key == CloudProviderKey::OpenGradient && vault.opengradient_auth_present {
                 parts.push("OpenGradient CLI-auth session present".into());
             }
@@ -2229,9 +2226,7 @@ impl WorkspaceWindow {
                     match panel.definition.map(|d| d.auth_type) {
                         Some(ProviderAuthType::None) => "No API key required (loopback proxy)",
                         Some(ProviderAuthType::ZkTicket) => "One-time unlinkable ETH ticket pool",
-                        Some(ProviderAuthType::Wallet) => {
-                            "Self-custodial wallet (none created yet)"
-                        }
+                        Some(ProviderAuthType::Wallet) => "Self-custody",
                         _ => "Managed via local encrypted SecretStore",
                     }
                     .into(),
@@ -2256,6 +2251,41 @@ impl WorkspaceWindow {
             |this, cx| this.trigger_cloud_vault_scan(true, cx),
             cx,
         )];
+        if let Some(wk) = wallet_kind
+            && !live_disabled
+        {
+            let prefix = key.id();
+            let (w_sub, mut w_actions) = match wallet_addr.cloned() {
+                Some(addr) => {
+                    let short = Format::middle_truncate(&addr, 20);
+                    let copy = Btn::view(
+                        format!("cloud-wallet-copy-{prefix}"),
+                        "Copy Address",
+                        Btn::Ghost,
+                        false,
+                        move |this, cx| {
+                            if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
+                                cx.write_to_clipboard(ClipboardItem::new_string(addr.clone()));
+                            }
+                        },
+                        cx,
+                    )
+                    .accessibility_label("Copy wallet address")
+                    .tooltip("Copy address");
+                    (short.to_string(), UiSurface::row_wrap().gap_1().child(copy))
+                }
+                None => ("No wallet yet".into(), UiSurface::row_wrap().gap_1()),
+            };
+            w_actions = w_actions.children(self.wallet_actions(
+                prefix,
+                wallet_addr.is_none().then_some(wk),
+                cx,
+            ));
+            rows.push(Row::sub(wk.title(), w_sub, w_actions, cx));
+            if let Some(custody) = self.wallet_fields(prefix, cx) {
+                rows.push(custody);
+            }
+        }
         let existing = ui.provider_key_inputs.get(route_id).cloned();
         if accepts_key {
             let edit_lbl = Format::pick(

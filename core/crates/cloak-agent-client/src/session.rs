@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -488,8 +489,18 @@ pub trait PeerToolHandler: Send + Sync {
     ) -> Result<PeerToolOutcome, String>;
 }
 
+/// A turn borrows the host's tools. The worker receives data, never a credential.
+pub trait TaskTools: Send + Sync {
+    fn execute<'a>(
+        &'a self,
+        name: &'a str,
+        arguments: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Result<String, AgentClientError>> + Send + 'a>>;
+}
+
 /// Host-owned Cloak Agent service shared across CLI, Swift FFI, Tauri, and future GPUI.
 pub struct AgentService {
+    profile: WorkerProfile,
     config: AgentServiceConfig,
     worker_binary_override: Mutex<Option<PathBuf>>,
     pacing_gate: Mutex<Option<PredictionPacingGate>>,
@@ -506,6 +517,7 @@ impl AgentService {
     pub fn new(config: AgentServiceConfig) -> Self {
         let initial_worker = config.worker_binary.clone();
         Self {
+            profile: WorkerProfile::ProjectAgent,
             config,
             worker_binary_override: Mutex::new(initial_worker),
             pacing_gate: Mutex::new(None),
@@ -519,12 +531,45 @@ impl AgentService {
         }
     }
 
+    /// A workspace retains its folder grant and adds the desktop's per-turn tools.
+    pub fn workspace(config: AgentServiceConfig) -> Self {
+        Self {
+            profile: WorkerProfile::Workspace,
+            ..Self::new(config)
+        }
+    }
+
+    /// An isolated assignment has no folder. A consultation has no tools either.
+    pub fn assignment(
+        config: AgentServiceConfig,
+        model: &str,
+        consult: bool,
+    ) -> Result<Self, AgentClientError> {
+        if model.trim().is_empty() {
+            return Err(AgentClientError::NoModelSelected);
+        }
+        let mut service = Self::new(config);
+        service.profile = if consult {
+            WorkerProfile::Consult
+        } else {
+            WorkerProfile::Assistant
+        };
+        let st = service.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        st.phase = SessionPhase::Ready;
+        st.pinned_model = Some(model.to_owned());
+        Ok(service)
+    }
+
+    fn has_folder(&self) -> bool {
+        matches!(
+            self.profile,
+            WorkerProfile::ProjectAgent | WorkerProfile::Workspace
+        )
+    }
+
     /// Attaches an optional host Peer Bridge tool handler for opt-in project peer handoffs.
     pub fn set_peer_tool_handler(&self, handler: Option<Arc<dyn PeerToolHandler>>) {
-        *self
-            .peer_handler
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = handler;
+        *self.peer_handler.lock().unwrap_or_else(|e| e.into_inner()) = handler;
     }
 
     pub fn has_peer_tool_handler(&self) -> bool {
@@ -543,10 +588,7 @@ impl AgentService {
 
     /// Attaches an optional Skycloak Guide `before_prediction` pacing gate for this session.
     pub fn set_pacing_gate(&self, gate: Option<PredictionPacingGate>) {
-        *self
-            .pacing_gate
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = gate;
+        *self.pacing_gate.lock().unwrap_or_else(|e| e.into_inner()) = gate;
     }
 
     /// Pins the verified worker binary path resolved by the host shell so `capabilities`
@@ -1064,7 +1106,7 @@ impl AgentService {
                 "Could not locate verified cloak-agent worker binary.".into(),
             )
         })?;
-        let process = spawn_confined_worker(&binary, WorkerProfile::ProjectAgent)?;
+        let process = spawn_confined_worker(&binary, self.profile)?;
         // The desktop can drop the turn future at any await, even during startup.
         let live = slot.insert(LiveWorker {
             session_id: session_id.to_owned(),
@@ -1073,12 +1115,12 @@ impl AgentService {
             validator: FrameValidator::new(session_id.to_owned()),
         });
         let hello_id = format!("hello_{}", Uuid::new_v4().simple());
-        let peer_handoffs_enabled = self.current_peer_handler().is_some();
+        let peer_handoffs_enabled = self.has_folder() && self.has_peer_tool_handler();
         live.send(
             None,
             HostMessage::Hello {
                 request_id: hello_id.clone(),
-                profile: WorkerProfile::ProjectAgent,
+                profile: self.profile,
                 model_label: model_label.to_owned(),
                 max_tool_calls: self.config.max_tool_calls,
                 instructions_override: None,
@@ -1094,9 +1136,15 @@ impl AgentService {
         match ready.map(|env| env.body) {
             Some(WorkerMessage::Ready {
                 request_id,
-                profile: WorkerProfile::ProjectAgent,
+                profile,
                 capabilities,
-            }) if request_id == hello_id && capabilities.memory_only => Ok(()),
+            }) if request_id == hello_id
+                && capabilities.memory_only
+                && profile == self.profile
+                && capabilities.profile == self.profile =>
+            {
+                Ok(())
+            }
             other => Err(AgentClientError::Protocol(format!(
                 "Unexpected worker handshake response: {other:?}"
             ))),
@@ -1123,7 +1171,24 @@ impl AgentService {
         policy_provider: Arc<dyn Fn() -> PolicySnapshot + Send + Sync>,
         checkpoint: impl Fn(&str, &str, Option<&str>) -> Result<(), String> + Send + Sync,
     ) -> Result<AgentSessionSnapshot, AgentClientError> {
-        let prompt_text = prompt.into();
+        self.run_turn(
+            prompt.into(),
+            transport,
+            Some(policy_provider),
+            None,
+            checkpoint,
+        )
+        .await
+    }
+
+    pub async fn run_turn(
+        &self,
+        prompt_text: String,
+        transport: Arc<dyn HostModelTransport>,
+        policy_provider: Option<Arc<dyn Fn() -> PolicySnapshot + Send + Sync>>,
+        tools: Option<&dyn TaskTools>,
+        checkpoint: impl Fn(&str, &str, Option<&str>) -> Result<(), String> + Send + Sync,
+    ) -> Result<AgentSessionSnapshot, AgentClientError> {
         if prompt_text.trim().is_empty() {
             return Err(AgentClientError::Protocol("Prompt cannot be empty.".into()));
         }
@@ -1140,10 +1205,12 @@ impl AgentService {
                 SessionPhase::Empty => return Err(AgentClientError::NoProjectSelected),
                 SessionPhase::Ready | SessionPhase::Applied | SessionPhase::Failed => {}
             }
-            let Some(grant) = st.grant.as_ref() else {
-                return Err(AgentClientError::NoProjectSelected);
-            };
-            grant.ensure_valid(st.generation)?;
+            if self.has_folder() {
+                st.grant
+                    .as_ref()
+                    .ok_or(AgentClientError::NoProjectSelected)?
+                    .ensure_valid(st.generation)?;
+            }
             let Some(model) = st.pinned_model.clone() else {
                 return Err(AgentClientError::NoModelSelected);
             };
@@ -1186,6 +1253,8 @@ impl AgentService {
         let mut tool_calls_executed: u32 = 0;
         let mut cumulative_read_bytes: usize = 0;
         let mut turn_sources_read: Vec<String> = Vec::new();
+        let mut delegated = false;
+        let mut direction: Option<String> = None;
         let mut observed_batch: Vec<ObservedToolCall> = Vec::new();
         let mut used_call_ids: HashSet<String> = HashSet::new();
         let mut run_closed_for_review = false;
@@ -1196,6 +1265,12 @@ impl AgentService {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
 
+        let quill_stopped = || async {
+            match &pacing_gate {
+                Some(gate) => gate.stopped().await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         let mut worker_slot = self.turn_worker_slot(session_gen, &run_id).await?;
         if worker_slot
             .live
@@ -1274,6 +1349,11 @@ impl AgentService {
                 () = &mut cancel_fut => {
                     continue;
                 }
+                () = quill_stopped() => {
+                    cancel_worker = true;
+                    fatal_err = Some(AgentClientError::Cancelled);
+                    break;
+                }
                 res = worker.recv() => res,
             };
 
@@ -1323,6 +1403,17 @@ impl AgentService {
                         fatal_err = Some(err);
                         break;
                     }
+                    // A file-free task may only continue after an observed tool request.
+                    // A silent nudge from the model loop is not a new user request.
+                    if model_calls > self.config.max_tool_calls
+                        || (!self.has_folder() && model_calls > tool_calls_executed)
+                    {
+                        fatal_err = Some(AgentClientError::LimitExceeded(
+                            "Model step limit reached.".to_owned(),
+                        ));
+                        reset_worker = true;
+                        break;
+                    }
                     if let Some(gate) = pacing_gate.as_ref() {
                         let p_cancel = self.cancel_notify.notified();
                         tokio::pin!(p_cancel);
@@ -1333,20 +1424,20 @@ impl AgentService {
                             tokio::select! {
                                 biased;
                                 () = &mut p_cancel => PacingDecision::Stopped("host_cancelled".into()),
-                                d = gate.before_prediction() => d,
+                                d = gate.admit_prediction(self.profile != WorkerProfile::Consult) => d,
                             }
                         };
                         match decision {
                             PacingDecision::Proceed => {}
                             PacingDecision::ProceedWithRedirect(note) => {
-                                inject_redirect_into_responses_body(&mut body, &note);
+                                direction = Some(note);
                                 turn_evidence.record_observation(
                                     (
                                         ObservationSourceKind::LiveToolObservation,
                                         ToolMutationClass::ReadOnly,
                                     ),
                                     "skycloak_redirect",
-                                    format!("Applied owner redirect: {note}"),
+                                    "Applied task direction.".to_owned(),
                                     None,
                                     0,
                                     true,
@@ -1357,6 +1448,9 @@ impl AgentService {
                                 continue;
                             }
                         }
+                    }
+                    if let Some(note) = direction.as_deref() {
+                        inject_redirect_into_responses_body(&mut body, note);
                     }
                     model_calls = model_calls.saturating_add(1);
                     self.update_progress(session_gen, ProgressStage::WaitingForModel, None);
@@ -1377,6 +1471,7 @@ impl AgentService {
                         tokio::select! {
                             biased;
                             () = &mut t_cancel => Err(AgentClientError::Cancelled),
+                            () = quill_stopped() => Err(AgentClientError::Cancelled),
                             res = transport.responses(req) => res,
                         }
                     };
@@ -1408,10 +1503,29 @@ impl AgentService {
                                 break;
                             }
                             // Prevalidate observed tool batch: reject repeated call IDs or mixed batches.
-                            let allow_peer_tools = self.current_peer_handler().is_some();
-                            if let Err(err) =
-                                validate_observed_batch(&reply.observed_calls, allow_peer_tools)
-                            {
+                            let calls = &reply.observed_calls;
+                            let validation = if calls.iter().any(|c| is_task_tool(&c.name)) {
+                                if calls.len() == 1
+                                    && tools.is_some()
+                                    && matches!(
+                                        self.profile,
+                                        WorkerProfile::Workspace | WorkerProfile::Assistant
+                                    )
+                                {
+                                    Ok(())
+                                } else {
+                                    Err(AgentClientError::InvalidToolCall(
+                                        "Choose one available action at a time.".into(),
+                                    ))
+                                }
+                            } else if !self.has_folder() && !calls.is_empty() {
+                                Err(AgentClientError::InvalidToolCall(
+                                    "This task has no project tools.".into(),
+                                ))
+                            } else {
+                                validate_observed_batch(calls, self.has_peer_tool_handler())
+                            };
+                            if let Err(err) = validation {
                                 reset_worker = true;
                                 fatal_err = Some(err);
                                 break;
@@ -1505,7 +1619,8 @@ impl AgentService {
                             matched.name.as_str(),
                             "propose_patch" | "list_peers" | "peek_peer" | "propose_peer_message"
                         ))
-                    .then(|| policy_provider());
+                    .then(|| policy_provider.as_ref().map(|provide| provide()))
+                    .flatten();
                     worker_slot = self.turn_worker_slot(session_gen, &run_id).await?;
                     if let Err(err) = attempt {
                         reset_worker = true;
@@ -1549,7 +1664,10 @@ impl AgentService {
                                         turn_sources_read.push(rec.relative_path.clone());
                                     }
                                     turn_evidence.record_observation(
-                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        (
+                                            ObservationSourceKind::LiveToolObservation,
+                                            mutation_class,
+                                        ),
                                         "read_file",
                                         rec.relative_path.clone(),
                                         Some(rec.base_sha256.clone()),
@@ -1568,7 +1686,10 @@ impl AgentService {
                                 }
                                 Err(err) => {
                                     turn_evidence.record_observation(
-                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        (
+                                            ObservationSourceKind::LiveToolObservation,
+                                            mutation_class,
+                                        ),
                                         "read_file",
                                         err.to_string(),
                                         None,
@@ -1601,7 +1722,10 @@ impl AgentService {
                                 Ok(prop) => {
                                     run_closed_for_review = true;
                                     turn_evidence.record_observation(
-                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        (
+                                            ObservationSourceKind::LiveToolObservation,
+                                            mutation_class,
+                                        ),
                                         "propose_patch",
                                         format!(
                                             "{} (+{} / -{})",
@@ -1628,7 +1752,10 @@ impl AgentService {
                                 }
                                 Err(err) => {
                                     turn_evidence.record_observation(
-                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        (
+                                            ObservationSourceKind::LiveToolObservation,
+                                            mutation_class,
+                                        ),
                                         "propose_patch",
                                         err.to_string(),
                                         None,
@@ -1656,9 +1783,8 @@ impl AgentService {
                                 self.current_peer_handler(),
                                 self.snapshot_grant(session_gen),
                             ) {
-                                (Some(handler), Ok(grant)) => self
-                                    .ensure_grant_alive(session_gen)
-                                    .and_then(|_| {
+                                (Some(handler), Ok(grant)) => {
+                                    self.ensure_grant_alive(session_gen).and_then(|_| {
                                         handler
                                             .execute_peer_tool(
                                                 &grant.root,
@@ -1667,7 +1793,8 @@ impl AgentService {
                                                 &policy,
                                             )
                                             .map_err(AgentClientError::InvalidToolCall)
-                                    }),
+                                    })
+                                }
                                 (_, Err(err)) => Err(err),
                                 (None, Ok(_)) => Err(AgentClientError::InvalidToolCall(
                                     "Peer handoffs are disabled for this project.".into(),
@@ -1682,7 +1809,10 @@ impl AgentService {
                                         run_closed_for_review = true;
                                     }
                                     turn_evidence.record_observation(
-                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        (
+                                            ObservationSourceKind::LiveToolObservation,
+                                            mutation_class,
+                                        ),
                                         peer_tool,
                                         peer_out.summary.clone(),
                                         None,
@@ -1693,7 +1823,10 @@ impl AgentService {
                                 }
                                 Err(err) => {
                                     turn_evidence.record_observation(
-                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        (
+                                            ObservationSourceKind::LiveToolObservation,
+                                            mutation_class,
+                                        ),
                                         peer_tool,
                                         err.to_string(),
                                         None,
@@ -1703,6 +1836,57 @@ impl AgentService {
                                     Err(err)
                                 }
                             }
+                        }
+                        (name, _)
+                            if is_task_tool(name)
+                                && let Some(handler) = tools =>
+                        {
+                            let summary = match name {
+                                "find_integrations" => "Finding actions",
+                                "delegate_subtask" => "Asking a subagent",
+                                _ => "Using an integration",
+                            };
+                            self.update_progress(
+                                session_gen,
+                                ProgressStage::BridgingPeer,
+                                Some(summary.to_owned()),
+                            );
+                            // An approval, tool or child may take time. Let Stop own the worker while waiting.
+                            drop(worker_slot);
+                            let interrupted = self.cancel_notify.notified();
+                            tokio::pin!(interrupted);
+                            interrupted.as_mut().enable();
+                            let result = if self.cancel_requested.load(Ordering::Acquire) {
+                                Err(AgentClientError::Cancelled)
+                            } else if name == "delegate_subtask"
+                                && std::mem::replace(&mut delegated, true)
+                            {
+                                Err(AgentClientError::LimitExceeded(
+                                    "One independent review per turn.".into(),
+                                ))
+                            } else {
+                                tokio::select! {
+                                    biased;
+                                    () = &mut interrupted => Err(AgentClientError::Cancelled),
+                                    // A reviewer observes this same stop. Let it finish its own shutdown and journal.
+                                    () = quill_stopped(), if name != "delegate_subtask" => Err(AgentClientError::Cancelled),
+                                    out = handler.execute(name, &arguments) => out,
+                                }
+                            };
+                            worker_slot = self.turn_worker_slot(session_gen, &run_id).await?;
+                            turn_evidence.finish_in_flight_call(&call_id);
+                            turn_evidence.record_observation(
+                                (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                name,
+                                summary.to_owned(),
+                                arguments
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .map(|action| crate::files::sha256_hex(action.as_bytes())),
+                                u64::try_from(tool_started.elapsed().as_millis()).unwrap_or(0),
+                                result.is_ok(),
+                            );
+                            result.map(|out| (out, summary.to_owned()))
                         }
                         (other, _) => {
                             turn_evidence.finish_in_flight_call(&call_id);
@@ -1730,9 +1914,16 @@ impl AgentService {
                     }
                     let (ok, output) = match outcome {
                         Ok((body, _)) => (true, body),
-                        Err(
-                            err @ (AgentClientError::GrantRevoked | AgentClientError::Cancelled),
-                        ) => {
+                        // A model can correct malformed arguments. Never prompt or pay for a
+                        // follow-up after an action was denied or its one reviewer failed.
+                        Err(err)
+                            if matches!(
+                                err,
+                                AgentClientError::GrantRevoked | AgentClientError::Cancelled
+                            ) || matched.name == "delegate_subtask"
+                                || (is_task_tool(&matched.name)
+                                    && !matches!(err, AgentClientError::InvalidToolCall(_))) =>
+                        {
                             reset_worker = true;
                             fatal_err = Some(err);
                             break;
@@ -1828,6 +2019,21 @@ impl AgentService {
             buffered_sse,
         };
 
+        if !run_closed_for_review && fatal_err.is_none() {
+            // Prose cannot settle a failed action. A successful retry of that action can.
+            let mut seen = HashSet::new();
+            if turn_evidence
+                .steps()
+                .iter()
+                .rev()
+                .filter(|step| is_task_tool(&step.tool_name))
+                .any(|step| seen.insert((&step.tool_name, &step.target_sha256)) && !step.ok)
+            {
+                fatal_err = Some(AgentClientError::InvalidToolCall(
+                    "A requested action did not complete.".into(),
+                ));
+            }
+        }
         if let Some(err) = fatal_err {
             if killed_on_stop {
                 self.reset_after_forced_kill(session_gen);
@@ -1918,6 +2124,9 @@ impl AgentService {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.generation != expected_gen {
             return Err(AgentClientError::GrantRevoked);
+        }
+        if !self.has_folder() {
+            return Ok(());
         }
         let Some(grant) = st.grant.as_ref() else {
             return Err(AgentClientError::GrantRevoked);
@@ -2058,6 +2267,13 @@ impl AgentService {
         }
         st.bump();
     }
+}
+
+fn is_task_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "find_integrations" | "use_integration" | "delegate_subtask"
+    )
 }
 
 fn validate_observed_batch(
@@ -2373,20 +2589,17 @@ where
 }
 
 fn inject_redirect_into_responses_body(body: &mut Value, note: &str) {
-    let Some(obj) = body.as_object_mut() else {
-        return;
-    };
-    let redirect_line = format!(
-        "\n\n[Skycloak Guide owner redirect]: {note}"
-    );
-    match obj.get_mut("instructions") {
-        Some(Value::String(existing)) => existing.push_str(&redirect_line),
-        _ => {
-            obj.insert(
-                "instructions".into(),
-                Value::String(redirect_line.trim_start().to_owned()),
-            );
+    // A connected client can steer within its task. It cannot issue system or owner instructions.
+    // The worker rebuilds input from its own history each round, so keep the latest direction for
+    // this turn only and supply it at user priority on each remaining parent prediction.
+    let update = json!({"role":"user", "content":format!("Task update: {note}")});
+    match body.get_mut("input") {
+        Some(Value::Array(messages)) => messages.push(update),
+        Some(Value::String(prompt)) => {
+            let original = std::mem::take(prompt);
+            body["input"] = json!([{"role":"user", "content":original}, update]);
         }
+        _ => {}
     }
 }
 

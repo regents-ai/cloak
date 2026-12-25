@@ -427,9 +427,16 @@ mod enabled {
             )
         }
 
-        pub fn imd_create_wallet(&self) -> Result<ImdLocalWalletStatus, ServiceError> {
+        pub fn imd_create_wallet(
+            &self,
+            backup: cloak_core::credentials::NewWalletBackup,
+        ) -> Result<ImdLocalWalletStatus, ServiceError> {
             let c = self.live_imd_ctx(false, true)?;
-            Ok(Custody::create_dedicated_wallet(&c.dir, &c.store())?)
+            let entry = backup
+                .create_work_key(&c.dir, cloak_core::vault::WalletKind::Imd)
+                .map_err(|e| ServiceError::Worker(e.to_string()))?;
+            self.lock_inner().require_wallet_unlocked()?;
+            Ok(Custody::import_wallet_entry_in(&c.dir, &entry)?)
         }
 
         pub fn imd_save_spend_policy(

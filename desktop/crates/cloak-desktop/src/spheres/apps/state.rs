@@ -1,6 +1,7 @@
 //! Per-window Connected Apps UI state (`AppsSphereGlobal`), read-only symlink-checked loaders,
 //! one-time Remote MCP token wiping + clipboard auto-scrub, and service-owned tool/firewall ops.
 
+use super::agent_home::PeerPatchState;
 use super::break_ui::{ContextPackRow, JobRow, LiveActivityRow, UnifiedProposalRow};
 use super::mcp_hub::McpSetupDraft;
 use crate::integration_shell::{
@@ -82,6 +83,7 @@ pub enum Slot {
     AhAction = 9,
     McpSnap = 10,
     McpAction = 11,
+    AhPeerPatch = 12,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -518,7 +520,7 @@ pub struct AppsUiState {
     pub lifecycle_bound_window: Option<WindowId>,
     pub last_door_port: u16,
     pub last_stamp: Option<AppsPostureStamp>,
-    pub slots: [OpSlot; 12],
+    pub slots: [OpSlot; 13],
     pub wire_tool: Option<&'static str>,
     pub neural_pii_abort: Option<CancelHandle>,
     pub agent_home_presence_gen: Option<u64>,
@@ -541,6 +543,7 @@ pub struct AppsUiState {
     pub firewall_policy_error: Option<String>,
     pub agent_home: AgentHomeDiskSnapshot,
     pub draft_preview: Option<StagedHandoffPreview>,
+    pub peer_patch: PeerPatchState,
     pub selected_domain_filter: Option<String>,
     pub approval_binding_drawer_open: bool,
     pub activity_category_filter: &'static str,
@@ -618,12 +621,25 @@ impl AppsUiState {
         }
     }
 
+    pub fn clear_peer_patch(&mut self) {
+        self.peer_patch.clear();
+        self.slot_mut(Slot::AhPeerPatch).reset();
+    }
+
+    pub fn set_agent_home(&mut self, snap: AgentHomeDiskSnapshot) {
+        self.agent_home = snap;
+        if self.peer_patch.sync(&self.agent_home.peers.workers) {
+            self.slot_mut(Slot::AhPeerPatch).reset();
+        }
+    }
+
     pub fn wipe_sensitive_state(&mut self) -> LeaseClipboard {
         if let Some(b) = self.one_time_lease.take() {
             b.wipe();
         }
         self.hermes_cloud_audit = None;
         self.draft_preview = None;
+        self.peer_patch.clear();
         self.clear_request_inspection();
         self.cached_audit_key = None;
         self.cached_audit_rows.clear();
@@ -686,6 +702,7 @@ impl AppsUiState {
             self.selected_item_id = None;
         }
         if changed {
+            self.clear_peer_patch();
             self.clear_notice();
         }
     }
@@ -701,6 +718,7 @@ impl AppsUiState {
             || (stamp.locked
                 && (self.one_time_lease.is_some()
                     || self.draft_preview.is_some()
+                    || self.peer_patch.is_open()
                     || self.lease_clipboard.is_armed()))
             || self.audit_stale(stamp)
             || (self.neural_pii_abort.is_some() && (stamp.locked || stamp.clearnet_blocked()))
@@ -718,6 +736,13 @@ impl AppsUiState {
             let posture_changed = self.last_stamp.is_some_and(|p| {
                 p.effective_profile != stamp.effective_profile || p.offline != stamp.offline
             });
+            if posture_changed
+                || self
+                    .last_stamp
+                    .is_some_and(|p| p.policy_epoch != stamp.policy_epoch)
+            {
+                self.clear_peer_patch();
+            }
             if posture_changed
                 && (stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly)
             {
@@ -840,7 +865,7 @@ impl AppsUiState {
         if let Some(snap) = ah
             && seqs[5] == Some(self.slot(Slot::AhSnap).seq)
         {
-            self.agent_home = snap;
+            self.set_agent_home(snap);
         }
         if let Some(ext) = mcp
             && self.slot(Slot::McpSnap).is_ready(seqs[6])

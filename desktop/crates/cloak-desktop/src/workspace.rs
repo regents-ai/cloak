@@ -2335,8 +2335,8 @@ impl WorkspaceWindow {
                 lbl,
                 kind,
                 move |this, window, cx| {
-                    let from_lbl = this.active_sphere.rail_label().to_owned();
-                    let from_dest = Self::default_destination_for_sphere(this.active_sphere);
+                    let from_dest = this.current_destination(cx);
+                    let from_lbl = crate::router::destination_back_label(&from_dest, None);
                     this.navigate_with_return(from_lbl, from_dest, dest.clone(), window, cx);
                 },
                 cx,
@@ -2365,6 +2365,23 @@ impl WorkspaceWindow {
                 cx.notify();
             }),
         );
+        let page_help = (!self.session.read(cx).locked
+            && !self.is_any_break_ui_active(cx)
+            && !self.help_open
+            && !matches!(
+                self.active_sphere,
+                CloakSphere::Chat | CloakSphere::Settings
+            ))
+        .then(|| {
+            Btn::v_win_act(
+                "agents-ask-page",
+                "Ask about this page",
+                Btn::Ghost,
+                Self::ask_about_page,
+                cx,
+            )
+            .tooltip("Start a local draft")
+        });
         let crown_workers = self.render_crown_cli_workers(cx);
         let active_cli = if self.session.read(cx).locked {
             0
@@ -2407,6 +2424,7 @@ impl WorkspaceWindow {
             )
             .child(
                 UiSurface::row_wrap()
+                    .children(page_help)
                     .child(home_btn)
                     .child(regents_btn)
                     .child(close_btn),

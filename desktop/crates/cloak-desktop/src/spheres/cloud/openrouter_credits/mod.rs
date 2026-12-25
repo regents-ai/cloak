@@ -47,7 +47,6 @@ pub(crate) struct OpenRouterCreditsUi {
     selected_token: OpenRouterTempoToken,
     mgmt_key_input: Option<Entity<InputState>>,
     mgmt_key_busy: bool,
-    wallet_busy: bool,
     balances_busy: bool,
     balances: Option<(OpenRouterLiveBalances, CloudPostureStamp)>,
     quote_busy: bool,
@@ -68,7 +67,6 @@ impl Default for OpenRouterCreditsUi {
             selected_token: OpenRouterTempoToken::Ousd,
             mgmt_key_input: None,
             mgmt_key_busy: false,
-            wallet_busy: false,
             balances_busy: false,
             balances: None,
             quote_busy: false,
@@ -87,7 +85,6 @@ impl OpenRouterCreditsUi {
         self.op_gen = self.op_gen.saturating_add(1);
         self.mgmt_key_input = None;
         self.mgmt_key_busy = false;
-        self.wallet_busy = false;
         self.balances_busy = false;
         self.balances = None;
         self.quote_busy = false;
@@ -272,53 +269,6 @@ impl WorkspaceWindow {
                         w.openrouter_credits_ui.status_note = Some((
                             NoticeTone::Neutral,
                             "Removed OpenRouter Management Key from SecretStore.".into(),
-                            stamp,
-                        ));
-                        w.trigger_cloud_vault_scan(false, cx);
-                    }
-                    Err(err) => {
-                        w.openrouter_credits_ui.status_note =
-                            Some((NoticeTone::ErrorRed, err, stamp));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn ensure_openrouter_tempo_wallet(&mut self, cx: &mut Context<Self>) {
-        if self.openrouter_credits_ui.wallet_busy || self.session.read(cx).locked {
-            return;
-        }
-        let Some(stamp) = self.live_cloud_stamp(cx) else {
-            return;
-        };
-        let op_gen = self.openrouter_credits_ui.op_gen;
-        self.openrouter_credits_ui.wallet_busy = true;
-        let rx = self
-            .service
-            .ensure_tempo_wallet_async(stamp.service_generation);
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let res = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Wallet creation cancelled.".into()));
-            let _ = this.update(cx, |w, cx| {
-                w.openrouter_credits_ui.wallet_busy = false;
-                if w.openrouter_credits_ui.op_gen != op_gen || w.session.read(cx).locked {
-                    cx.notify();
-                    return;
-                }
-                match res {
-                    Ok(addr) => {
-                        w.openrouter_credits_ui.status_note = Some((
-                            NoticeTone::LiveGreen,
-                            format!(
-                                "Tempo wallet ready ({}). Fund with OUSD or USDC.e on Tempo (Chain 4217).",
-                                Format::middle_truncate(&addr, 20)
-                            ),
                             stamp,
                         ));
                         w.trigger_cloud_vault_scan(false, cx);

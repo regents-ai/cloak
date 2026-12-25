@@ -5,6 +5,7 @@ use crate::workspace::WorkspaceWindow;
 use cloak_core::skycloak::{
     CompletionVerdict, LiteStepStatus, PacingState, SkycloakMode, UncertainCallResolution,
 };
+use cloak_desktop_service::domains::agent_home::connected_task_id;
 use cloak_ui_kit::{
     ActionBar, Btn, FormPageBuilder, Format, MetricStrip, NoticeTone, PageHeader, PostureBanner,
     Row, ThemeTokens, UiSurface,
@@ -91,9 +92,13 @@ impl WorkspaceWindow {
     ) -> impl IntoElement {
         ensure_local_inputs(&self.window_id, window, cx);
         let locked = self.session.read(cx).locked;
-        let snap = self.service.skycloak_snapshot();
+        let mut snap = self.service.skycloak_snapshot();
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
         let (busy, notice) = (ui.skycloak_busy, ui.skycloak_notice.clone());
+        if let Some(focus) = ui.quill_focus_task {
+            snap.active_pacing_gates
+                .sort_by_key(|gate| connected_task_id(&gate.thread_id) != Some(focus));
+        }
         let header_actions = ActionBar::new("local-skycloak-header-actions")
             .danger(Btn::view(
                 "local-skycloak-emergency-stop",
@@ -253,9 +258,13 @@ impl WorkspaceWindow {
                 cx,
             );
         }
-        page.standalone(self.quill_panel(window, cx), cx)
-            .standalone(guide_card, cx)
-            .standalone(posture_card, cx)
+        let predict = self.quill_panel(window, cx);
+        let page = if snap.active_pacing_gates.is_empty() {
+            page.standalone(predict, cx).standalone(guide_card, cx)
+        } else {
+            page.standalone(guide_card, cx).standalone(predict, cx)
+        };
+        page.standalone(posture_card, cx)
             .standalone(lite_card, cx)
             .finish_scroll(cx)
     }
@@ -296,29 +305,31 @@ impl WorkspaceWindow {
                 let is_paused = matches!(gate.state, PacingState::Paused { .. });
                 let (t_p, t_s, t_r, t_x) = (tid.clone(), tid.clone(), tid.clone(), tid.clone());
                 let generation = self.session.read(cx).service_generation;
-                let input = window.use_keyed_state(
-                    format!("sky-redirect-{generation}-{tid}-{rgen}"),
-                    cx,
-                    |w, cx| {
-                        cloak_ui_kit::InputCap::capped_input(w, cx, "Redirect this task…", 1_024)
-                    },
+                let key = format!("{generation}-{tid}-{rgen}");
+                let task = connected_task_id(&tid).map(|id| id.to_string()[..8].to_owned());
+                let hint = task.as_ref().map_or_else(
+                    || "Redirect this task…".to_owned(),
+                    |id| format!("Redirect {id}…"),
                 );
+                let input = window.use_keyed_state(format!("sky-redirect-{key}"), cx, |w, cx| {
+                    cloak_ui_kit::InputCap::capped_input(w, cx, hint, 1_024)
+                });
                 let redir_slot = input.clone();
                 let title = self
                     .service
                     .workspace_thread_by_id(&tid)
                     .map(|t| t.title.clone())
                     .filter(|s| !s.trim().is_empty())
+                    .or_else(|| task.map(|id| format!("Connected task · {id}")))
                     .unwrap_or_else(|| format!("Task {}", idx + 1));
                 let stopped = matches!(gate.state, PacingState::Stopped { .. });
                 let controls = UiSurface::row_wrap()
-                    .id(format!("sky-controls-{generation}-{tid}-{rgen}"))
+                    .id(format!("sky-controls-{key}"))
                     .child(Btn::view(
-                        if is_paused {
-                            "skycloak-resume"
-                        } else {
-                            "skycloak-pause"
-                        },
+                        format!(
+                            "skycloak-{}-{key}",
+                            if is_paused { "resume" } else { "pause" }
+                        ),
                         Format::pick(is_paused, "Resume", "Pause"),
                         Btn::Primary,
                         stopped,
@@ -339,7 +350,7 @@ impl WorkspaceWindow {
                         cx,
                     ))
                     .child(Btn::view(
-                        "skycloak-pace-step",
+                        format!("skycloak-pace-step-{key}"),
                         "Step Once",
                         Btn::Ghost,
                         stopped,
@@ -352,7 +363,7 @@ impl WorkspaceWindow {
                         cx,
                     ))
                     .child(Btn::v_win(
-                        "skycloak-pace-redirect",
+                        format!("skycloak-pace-redirect-{key}"),
                         "Redirect",
                         Btn::Ghost,
                         stopped,
@@ -371,7 +382,7 @@ impl WorkspaceWindow {
                         cx,
                     ))
                     .child(Btn::view(
-                        "skycloak-pace-stop",
+                        format!("skycloak-pace-stop-{key}"),
                         "Stop",
                         Btn::Danger,
                         stopped,
@@ -382,7 +393,6 @@ impl WorkspaceWindow {
                         cx,
                     ));
                 card = card
-                    .child(Input::new(&input).small().w_full())
                     .child(Row::sub(
                         title,
                         format!(
@@ -393,7 +403,8 @@ impl WorkspaceWindow {
                         ),
                         controls,
                         cx,
-                    ));
+                    ))
+                    .child(Input::new(&input).small().w_full());
             }
         }
         let resolutions = [

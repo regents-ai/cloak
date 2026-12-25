@@ -254,8 +254,8 @@ impl WorkspaceWindow {
                     .into()
             }
         };
-        let wallet_actions = if let Some(addr) = snap.tempo_wallet_address.clone() {
-            UiSurface::row_wrap()
+        if let Some(addr) = snap.tempo_wallet_address.clone() {
+            let wallet_actions = UiSurface::row_wrap()
                 .gap_1()
                 .child(Btn::view(
                     "or-tempo-refresh-btn",
@@ -291,22 +291,14 @@ impl WorkspaceWindow {
                     },
                     cx,
                 ))
+                .children(self.wallet_actions("or-tempo", None, cx));
+            setup_rows.push(Row::sub("Tempo Wallet", wallet_sub, wallet_actions, cx));
+            if let Some(custody) = self.wallet_fields("or-tempo", cx) {
+                setup_rows.push(custody);
+            }
         } else {
-            UiSurface::row_wrap().gap_1().child(Btn::view(
-                "or-tempo-create-wallet",
-                Format::pick(ui.wallet_busy, "Creating…", "Create Tempo Wallet"),
-                Btn::Primary,
-                locked || ui.wallet_busy,
-                Self::ensure_openrouter_tempo_wallet,
-                cx,
-            ))
-        };
-        setup_rows.push(Row::sub(
-            "Cloak Tempo Wallet (OUSD / USDC.e)",
-            wallet_sub,
-            wallet_actions,
-            cx,
-        ));
+            setup_rows.push(self.tempo_wallet_setup(cx));
+        }
 
         // 4. Purchase controls row (Presets + Custom USD + Token selector + Preview Quote)
         let amount_buttons = UiSurface::row_wrap()

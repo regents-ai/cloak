@@ -5,8 +5,8 @@
 //!   directory (`0700`, symlink-rejected) so the user's main checkout stays untouched.
 //! - Every `git` invocation is non-shell (`Command::new("git")`) with bounded stdout/stderr
 //!   and hard wall-clock timeouts.
-//! - Applying a patch always runs `git apply --check --3way` first; on any conflict or drift
-//!   it leaves the main checkout untouched and keeps the worktree intact for manual review.
+//! - Only the complete text patch shown for review can be applied. A conflict leaves the
+//!   worktree available for another review.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use cloak_core::storage::{make_owner_only_dir, reject_symlink_path};
+use cloak_core::trust_bundle::sha256_hex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -22,7 +23,6 @@ use crate::shield::sanitize_inbound_preview;
 const GIT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_GIT_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DIFF_STAT_CHARS: usize = 2_000;
-const MAX_PATCH_PREVIEW_CHARS: usize = 12_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,25 +60,18 @@ pub struct IsolatedWorktree {
 pub struct WorktreeDiffSummary {
     pub changed_files: usize,
     pub diff_stat: String,
-    pub patch_preview: String,
 }
 
-fn read_bounded(mut reader: impl Read) -> Vec<u8> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        if buf.len() >= MAX_GIT_OUTPUT_BYTES {
-            break;
-        }
-        match reader.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let take = n.min(MAX_GIT_OUTPUT_BYTES - buf.len());
-                buf.extend_from_slice(&chunk[..take]);
-            }
-        }
+fn read_bounded(reader: impl Read) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_GIT_OUTPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_GIT_OUTPUT_BYTES {
+        return Err("This change is too large to review here. The isolated copy was kept.".into());
     }
-    buf
+    Ok(bytes)
 }
 
 fn run_git(
@@ -89,7 +82,12 @@ fn run_git(
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(cwd)
+        .arg("-c")
+        .arg("core.hooksPath=")
         .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -103,19 +101,18 @@ fn run_git(
         .spawn()
         .map_err(|e| format!("Could not launch git: {e}"))?;
 
-    if let Some(bytes) = stdin_bytes {
-        if let Some(mut stdin) = child.stdin.take() {
+    let writer = child
+        .stdin
+        .take()
+        .zip(stdin_bytes)
+        .map(|(mut input, bytes)| {
             let owned = bytes.to_vec();
-            std::thread::spawn(move || {
-                let _ = stdin.write_all(&owned);
-            });
-        }
-    }
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let out_h = std::thread::spawn(move || stdout_pipe.map(read_bounded).unwrap_or_default());
-    let err_h = std::thread::spawn(move || stderr_pipe.map(read_bounded).unwrap_or_default());
+            std::thread::spawn(move || input.write_all(&owned))
+        });
+    let out = child.stdout.take().ok_or("Missing git output.")?;
+    let err = child.stderr.take().ok_or("Missing git diagnostics.")?;
+    let out_h = std::thread::spawn(move || read_bounded(out));
+    let err_h = std::thread::spawn(move || read_bounded(err));
 
     let deadline = Instant::now() + GIT_TIMEOUT;
     let status = loop {
@@ -139,8 +136,16 @@ fn run_git(
         }
     };
 
-    let stdout = out_h.join().unwrap_or_default();
-    let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
+    if let Some(writer) = writer {
+        let written = writer.join().map_err(|_| "Git input interrupted.")?;
+        if status.success() {
+            written.map_err(|e| e.to_string())?;
+        }
+    }
+    let stdout = out_h.join().map_err(|_| "Git output interrupted.")??;
+    let stderr =
+        String::from_utf8_lossy(&err_h.join().map_err(|_| "Git diagnostics interrupted.")??)
+            .into_owned();
     Ok((status.code().unwrap_or(-1), stdout, stderr))
 }
 
@@ -181,8 +186,8 @@ pub fn create_isolated_worktree(
     let repo_root_raw = String::from_utf8_lossy(&top_out).trim().to_owned();
     let repo_root = std::fs::canonicalize(Path::new(&repo_root_raw))
         .map_err(|e| format!("Could not resolve git repository root: {e}"))?;
-    if !canon_work.starts_with(&repo_root) {
-        return Err("Requested working folder is outside the git repository root.".into());
+    if repo_root != canon_proj {
+        return Err("Choose the repository root for an isolated edit.".into());
     }
     let rel_subdir = canon_work
         .strip_prefix(&repo_root)
@@ -190,7 +195,7 @@ pub fn create_isolated_worktree(
         .to_path_buf();
 
     let (head_code, head_out, head_err) =
-        run_git(&repo_root, &["rev-parse", "--short=10", "HEAD"], None)?;
+        run_git(&repo_root, &["rev-parse", "--verify", "HEAD"], None)?;
     if head_code != 0 {
         return Err(format!(
             "Repository needs at least one commit before creating an isolated worktree: {}",
@@ -212,13 +217,13 @@ pub fn create_isolated_worktree(
     let wt_path = base_dir.join(&short[..12]);
     reject_symlink_path(&wt_path).map_err(|e| format!("Blocked symlink worktree path: {e}"))?;
     if wt_path.exists() {
-        let _ = std::fs::remove_dir_all(&wt_path);
+        return Err("A saved worktree already uses this location.".into());
     }
 
     let wt_str = wt_path.to_string_lossy().into_owned();
     let (add_code, _, add_err) = run_git(
         &repo_root,
-        &["worktree", "add", "--detach", &wt_str, "HEAD"],
+        &["worktree", "add", "--detach", &wt_str, &base_commit],
         None,
     )?;
     if add_code != 0 {
@@ -228,16 +233,14 @@ pub fn create_isolated_worktree(
         ));
     }
 
-    let worker_cwd = if rel_subdir.as_os_str().is_empty() {
-        wt_path.clone()
-    } else {
-        let joined = wt_path.join(&rel_subdir);
-        if joined.is_dir() {
-            joined
-        } else {
-            wt_path.clone()
-        }
-    };
+    let worker_cwd = wt_path.join(&rel_subdir);
+    if !worker_cwd
+        .canonicalize()
+        .is_ok_and(|p| p.starts_with(&wt_path))
+    {
+        let _ = run_git(&repo_root, &["worktree", "remove", &wt_str], None);
+        return Err("The working folder is unavailable in the isolated copy.".into());
+    }
 
     Ok(IsolatedWorktree {
         repo_root,
@@ -247,114 +250,143 @@ pub fn create_isolated_worktree(
     })
 }
 
-/// Captures modified and newly added files inside the isolated worktree relative to `HEAD`.
-pub fn collect_worktree_diff(wt: &IsolatedWorktree) -> Result<WorktreeDiffSummary, String> {
-    if !wt.worktree_root.is_dir() {
-        return Err("Isolated worktree directory no longer exists.".into());
-    }
-    // Mark untracked non-ignored files intent-to-add so `git diff HEAD` captures new files too.
-    let _ = run_git(&wt.worktree_root, &["add", "-N", "."], None);
-
-    let (st_code, st_out, st_err) = run_git(&wt.worktree_root, &["status", "--porcelain"], None)?;
-    if st_code != 0 {
+fn checked(cwd: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let (code, out, err) = run_git(cwd, args, stdin)?;
+    if code != 0 {
         return Err(format!(
-            "Could not inspect worktree status: {}",
-            truncate_chars(&st_err, 180)
+            "Git couldn't finish the change. {}",
+            truncate_chars(&err, 200)
         ));
     }
-    let status_text = String::from_utf8_lossy(&st_out);
-    let changed_files = status_text.lines().filter(|l| !l.trim().is_empty()).count();
-    if changed_files == 0 {
-        return Ok(WorktreeDiffSummary {
-            changed_files: 0,
-            diff_stat: String::new(),
-            patch_preview: String::new(),
-        });
+    Ok(out)
+}
+
+impl IsolatedWorktree {
+    /// Reconstruct from the live project list and the original ID, never a location supplied by a worker.
+    pub fn reopen(
+        dir: &Path,
+        roots: &[PathBuf],
+        slug: &str,
+        worker_id: Uuid,
+        base: &str,
+    ) -> Result<Self, String> {
+        let root = roots
+            .iter()
+            .find(|p| crate::channel::canonical_project_key(p).1 == slug)
+            .ok_or("This project is no longer approved.")?;
+        if !matches!(base.len(), 40 | 64) || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Missing worktree starting point.".into());
+        }
+        let path = dir
+            .join("peer-bridge")
+            .join("worktrees")
+            .join(slug)
+            .join(&worker_id.simple().to_string()[..12]);
+        reject_symlink_path(&path.join(".git")).map_err(|e| e.to_string())?;
+        let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        if !path.join(".git").is_file()
+            || checked(root, &common, None)? != checked(&path, &common, None)?
+        {
+            return Err("The isolated copy is missing or belongs to a different project.".into());
+        }
+        Ok(Self {
+            repo_root: root.clone(),
+            worktree_root: path.clone(),
+            worker_cwd: path,
+            base_commit: base.into(),
+        })
     }
 
-    let (_, stat_out, _) = run_git(&wt.worktree_root, &["diff", "--stat", "HEAD"], None)?;
-    let (_, diff_out, _) = run_git(&wt.worktree_root, &["diff", "HEAD"], None)?;
+    fn diff(&self, format: &str) -> Result<Vec<u8>, String> {
+        checked(
+            &self.worktree_root,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--full-index",
+                "--no-renames",
+                format,
+                &self.base_commit,
+                "--",
+            ],
+            None,
+        )
+    }
 
+    fn include_new_files(&self) -> Result<(), String> {
+        checked(&self.worktree_root, &["add", "-N", "--", "."], None).map(|_| ())
+    }
+
+    pub fn review(&self) -> Result<(String, String), String> {
+        self.include_new_files()?;
+        let bytes = self.diff("--binary")?;
+        let patch =
+            String::from_utf8(bytes).map_err(|_| "Only UTF-8 changes can be reviewed here.")?;
+        if patch.is_empty() {
+            return Err("There are no changes to apply.".into());
+        }
+        if patch
+            .lines()
+            .any(|line| line == "GIT binary patch" || line.starts_with("Binary files "))
+        {
+            return Err("Review binary changes in the isolated copy.".into());
+        }
+        let digest = sha256_hex(patch.as_bytes());
+        Ok((patch, digest))
+    }
+}
+
+/// Include committed and untracked changes relative to the original checkout.
+pub fn collect_worktree_diff(wt: &IsolatedWorktree) -> Result<WorktreeDiffSummary, String> {
+    wt.include_new_files()?;
+    let names = wt.diff("--name-only")?;
+    let stat = wt.diff("--stat")?;
     Ok(WorktreeDiffSummary {
-        changed_files,
-        diff_stat: truncate_chars(&String::from_utf8_lossy(&stat_out), MAX_DIFF_STAT_CHARS),
-        patch_preview: truncate_chars(&String::from_utf8_lossy(&diff_out), MAX_PATCH_PREVIEW_CHARS),
+        changed_files: names.iter().filter(|&&b| b == b'\n').count(),
+        diff_stat: truncate_chars(&String::from_utf8_lossy(&stat), MAX_DIFF_STAT_CHARS),
     })
 }
 
-/// Verifies with `git apply --check --3way` and applies the isolated worktree's patch to `repo_root`,
-/// then cleans up the temporary worktree on success.
-pub fn apply_worktree_patch(
-    wt: &IsolatedWorktree,
-    approved_roots: &[PathBuf],
-) -> Result<usize, String> {
-    let canon_repo = std::fs::canonicalize(&wt.repo_root)
-        .map_err(|e| format!("Repository root unavailable: {e}"))?;
-    let allowed = approved_roots.iter().any(|r| {
-        let canon = std::fs::canonicalize(r).unwrap_or_else(|_| r.clone());
-        canon_repo == canon || canon_repo.starts_with(&canon) || canon.starts_with(&canon_repo)
-    });
-    if !allowed {
-        return Err("Repository is no longer in your approved Cloak project folders.".into());
+/// Check and apply a single byte buffer. Never stage or merge changes on the owner's behalf.
+pub fn apply_worktree_patch(wt: &IsolatedWorktree, expected: &str) -> Result<usize, String> {
+    let (patch, digest) = wt.review()?;
+    if digest != expected {
+        return Err("The changes have moved on. Review them again.".into());
     }
-    if !wt.worktree_root.is_dir() {
-        return Err("Isolated worktree was already cleaned up.".into());
-    }
-
-    let _ = run_git(&wt.worktree_root, &["add", "-N", "."], None);
-    let (diff_code, patch_bytes, diff_err) =
-        run_git(&wt.worktree_root, &["diff", "--binary", "HEAD"], None)?;
-    if diff_code != 0 {
-        return Err(format!(
-            "Could not build patch from isolated worktree: {}",
-            truncate_chars(&diff_err, 220)
-        ));
-    }
-    if patch_bytes.is_empty() {
-        let _ = remove_worktree(wt);
-        return Ok(0);
-    }
-
-    let (chk_code, _, chk_err) = run_git(
-        &canon_repo,
-        &["apply", "--check", "--3way", "-"],
-        Some(&patch_bytes),
+    let input = Some(patch.as_bytes());
+    checked(
+        &wt.repo_root,
+        &["apply", "--check", "--whitespace=nowarn", "-"],
+        input,
     )?;
-    if chk_code != 0 {
-        return Err(format!(
-            "Patch conflicts with your current working tree (no files were modified): {}",
-            truncate_chars(&chk_err, 220)
-        ));
-    }
-
-    let (ap_code, _, ap_err) = run_git(&canon_repo, &["apply", "--3way", "-"], Some(&patch_bytes))?;
-    if ap_code != 0 {
-        return Err(format!(
-            "git apply failed: {}",
-            truncate_chars(&ap_err, 220)
-        ));
-    }
-
-    let (_, st_out, _) = run_git(&wt.worktree_root, &["status", "--porcelain"], None)?;
-    let changed = String::from_utf8_lossy(&st_out)
+    checked(&wt.repo_root, &["apply", "--whitespace=nowarn", "-"], input)?;
+    Ok(patch
         .lines()
-        .filter(|l| !l.trim().is_empty())
-        .count();
-    let _ = remove_worktree(wt);
-    Ok(changed)
+        .filter(|line| line.starts_with("diff --git "))
+        .count())
 }
 
-/// Removes the temporary detached worktree cleanly without touching the main checkout.
+/// Automatic cleanup lets Git refuse removal if fresh changes appeared after the diff.
 pub fn remove_worktree(wt: &IsolatedWorktree) -> Result<(), String> {
-    let wt_str = wt.worktree_root.to_string_lossy().into_owned();
-    let _ = run_git(
-        &wt.repo_root,
-        &["worktree", "remove", "--force", &wt_str],
-        None,
-    );
-    if wt.worktree_root.exists() {
-        let _ = std::fs::remove_dir_all(&wt.worktree_root);
+    remove(wt, false)
+}
+
+/// Only after the owner applied the reviewed bytes or chose Discard.
+pub fn remove_reviewed_worktree(wt: &IsolatedWorktree) -> Result<(), String> {
+    remove(wt, true)
+}
+
+fn remove(wt: &IsolatedWorktree, reviewed: bool) -> Result<(), String> {
+    let wt_str = wt
+        .worktree_root
+        .to_str()
+        .ok_or("Cannot locate the isolated copy.")?;
+    let mut args = vec!["worktree", "remove"];
+    if reviewed {
+        args.push("--force");
     }
-    let _ = run_git(&wt.repo_root, &["worktree", "prune"], None);
-    Ok(())
+    args.push(wt_str);
+    checked(&wt.repo_root, &args, None).map(|_| ())
 }

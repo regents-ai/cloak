@@ -457,6 +457,7 @@ local_ui_state! {
     pub quill_filter: Option<Entity<InputState>>,
     pub(super) quill_replay: Option<super::quill_replay::Replay>,
     pub quill_forget: Option<uuid::Uuid>,
+    pub quill_focus_task: Option<uuid::Uuid>,
     pub skycloak_gen: u64,
     pub skycloak_busy: bool,
     pub skycloak_notice: Option<String>,
@@ -675,6 +676,7 @@ impl LocalUiState {
         }
         self.notebook_launch_notice = None;
         self.skycloak_notice = None;
+        self.quill_focus_task = None;
         self.clear_quill();
         self.engines.cancel_all(true);
     }

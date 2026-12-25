@@ -253,52 +253,102 @@ impl DesktopService {
         Ok(hint)
     }
 
-    /// Creates Cloak's shared Tempo wallet (`WalletKind::Tempo`) if not yet present,
-    /// returning its EIP-55 address.
-    pub fn ensure_tempo_wallet_async(
+    pub fn import_cloud_wallets(
         &self,
         generation: u64,
-    ) -> smol::channel::Receiver<Result<String, String>> {
-        let (tx, rx) = smol::channel::bounded(1);
-        let svc = OffRuntimeServiceHandle::new(self.clone());
-        self.runtime_bridge().handle().spawn_blocking(move || {
-            let res = svc.get().ensure_tempo_wallet_blocking(generation);
-            let _ = tx.send_blocking(res);
-        });
-        rx
+        source: &Path,
+        passphrase: &str,
+        selection: Option<([u8; 32], usize)>,
+    ) -> Result<String, String> {
+        let reason = if selection.is_some() {
+            "Restore the selected account from your verified backup"
+        } else {
+            "Restore wallets from an encrypted backup"
+        };
+        self.verify_wallet_owner(generation, reason)?;
+        let restored = self
+            .import_verified_archive(source, passphrase, selection)
+            .map_err(|e| e.to_string())?;
+        if restored.imported_count > 0 {
+            self.emit_openrouter_credits_event();
+        }
+        Ok(restored.summary)
     }
 
-    fn ensure_tempo_wallet_blocking(&self, generation: u64) -> Result<String, String> {
-        let data_dir = self.data_dir();
-        {
-            let g = self.lock_inner();
-            if g.meta.locked || g.meta.service_generation != generation {
-                return Err("Unlock Cloak and try again.".into());
-            }
-            if g.fixture_mode
-                || g.readonly_host_dir
-                    .as_ref()
-                    .is_some_and(|host| *host != data_dir)
-            {
-                return Err("Creating a wallet requires a writable profile.".into());
-            }
+    #[cfg(feature = "pack-work-markets")]
+    pub fn create_arkhai_identity(
+        &self,
+        generation: u64,
+        prior: Option<&str>,
+        backup: cloak_core::credentials::NewWalletBackup,
+    ) -> Result<String, String> {
+        let reason = if prior.is_some() {
+            "Back up both identities and replace the Arkhai buyer ID"
+        } else {
+            "Create and back up the Arkhai buyer ID"
+        };
+        self.verify_wallet_owner(generation, reason)?;
+        cloak_core::arkhai::identity::create_identity_with_backup(
+            &self.data_dir(),
+            prior,
+            &backup.destination,
+            &backup.passphrase,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(if prior.is_some() {
+            "Both IDs backed up. The earlier file ends in -previous.cloakvault."
+        } else {
+            "Buyer ID ready · Backup verified."
         }
+        .into())
+    }
+
+    pub fn save_cloud_wallet_backup(
+        &self,
+        generation: u64,
+        destination: &Path,
+        passphrase: &str,
+        create: Option<WalletKind>,
+    ) -> Result<String, String> {
+        let reason = match create {
+            Some(WalletKind::Tempo) => {
+                "Create a wallet for Base and Tempo and save its encrypted backup"
+            }
+            Some(WalletKind::Arkhai) => "Create an Arkhai wallet and save its encrypted backup",
+            Some(WalletKind::Venice) => "Create and back up your Venice wallet",
+            Some(WalletKind::Surplus) => "Create and back up your Surplus wallet",
+            Some(WalletKind::OpenGradient) => "Create and back up your OpenGradient wallet",
+            Some(_) => return Err("Use this wallet’s own setup screen.".into()),
+            None => "Save an encrypted backup of your Cloud and Work wallets",
+        };
+        self.verify_wallet_owner(generation, reason)?;
+        let data_dir = self.data_dir();
         let cred_path = data_dir.join("credentials.enc");
-        let addr = with_file_lock(&cred_path, || {
+        let message = with_file_lock(&cred_path, || {
             let mut store = EncryptedCredentialStore::open(&cred_path, SecretStore::new(&data_dir))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
-            if let Some(existing) = store.wallet_address_for_kind(WalletKind::Tempo) {
-                return Ok(existing.to_owned());
+            let Some(kind) = create else {
+                return store
+                    .export_cloakvault(passphrase, destination)
+                    .map(|s| s.summary)
+                    .map_err(|e| std::io::Error::other(e.to_string()));
+            };
+            if store.wallet_address_for_kind(kind).is_some() {
+                return Err(std::io::Error::other(
+                    "A wallet already exists. Back it up from Cloud.",
+                ));
             }
-            let created = store
-                .create_wallet(WalletKind::Tempo, "Tempo Wallet")
+            store
+                .create_wallet_with_backup(kind, kind.title(), destination, passphrase)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
-            Ok(created.address)
+            Ok("Wallet created · Backup verified. Keep a copy off this device.".to_owned())
         })
-        .map_err(|e: std::io::Error| format!("Could not create Tempo wallet: {e}"))?;
-        self.door_gateway_reload_credentials();
-        self.emit_openrouter_credits_event();
-        Ok(addr)
+        .map_err(|e: std::io::Error| e.to_string())?;
+        if create.is_some() {
+            self.door_gateway_reload_credentials();
+            self.emit_openrouter_credits_event();
+        }
+        Ok(message)
     }
 
     /// Fetches Tempo Mainnet OUSD + USDC.e balances AND OpenRouter `/api/v1/credits` balance.

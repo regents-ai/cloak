@@ -275,7 +275,10 @@ pub fn spawn_confined_worker(
             AgentClientError::ConfinementFailed("Worker binary has no parent directory.".into())
         })?;
         let ac_profile = match profile {
-            WorkerProfile::ProjectAgent => AppContainerProfileId::CloakAgentWorker,
+            WorkerProfile::ProjectAgent
+            | WorkerProfile::Workspace
+            | WorkerProfile::Assistant
+            | WorkerProfile::Consult => AppContainerProfileId::CloakAgentWorker,
             WorkerProfile::SelectPassages => AppContainerProfileId::CloakPassageSelector,
         };
         let spec = AppContainerSpawnSpec {

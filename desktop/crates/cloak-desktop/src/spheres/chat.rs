@@ -1104,7 +1104,7 @@ fn render_top_workspace_bar(
             if det_open { Btn::Primary } else { Btn::Ghost },
             |u| u.details_open = !u.details_open,
         ))
-        .when(SHOW_BREAK_UI, |r| {
+        .when(SHOW_BREAK_UI && vc.ws.fixture_mode, |r| {
             r.child(
                 ctx.svc_act("chat-composer-demo-run", "Test Stop", Btn::Ghost, |s| {
                     s.workspace_begin_running_activity("Reading event notes")
@@ -1634,18 +1634,18 @@ fn render_empty_welcome_state(
         Btn::Ghost,
         |u| u.s.folder_picker_open = true,
     );
-    let actions = UiSurface::row_wrap()
-        .justify_center()
-        .child(folder)
-        .when(SHOW_BREAK_UI, |el| {
+    let actions = UiSurface::row_wrap().justify_center().child(folder).when(
+        SHOW_BREAK_UI && vc.ws.fixture_mode,
+        |el| {
             let missing = vc.ws.missing_local_model;
             el.child(ctx.svc_act(
                 "chat-toggle-missing-model-preview",
-                Format::pick(missing, "Restore local model", "Preview missing model"),
+                Format::pick(missing, "Simulate ready model", "Simulate missing model"),
                 Btn::Ghost,
                 move |s| s.workspace_set_missing_local_model(!missing),
             ))
-        });
+        },
+    );
     v_flex()
         .id("chat-empty-state")
         .w_full()

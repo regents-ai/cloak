@@ -1023,56 +1023,6 @@ impl WorkspaceWindow {
             .collect()
     }
 
-    fn create_boundless_wallet(&self, cx: &mut Context<Self>) {
-        let Some(stamp) = self
-            .live_cloud_stamp(cx)
-            .filter(|_| self.boundless_allowed(cx))
-        else {
-            return;
-        };
-        let st = self.cloud_state_mut(cx);
-        if !st.terms_accepted
-            || st.vault_op.busy
-            || st.checking_keys()
-            || st.vault_snapshot.vault_error.is_some()
-            || st
-                .vault_snapshot
-                .wallet_addresses
-                .contains_key(&WalletKind::Tempo)
-        {
-            return;
-        }
-        let op = st.vault_op.begin();
-        let rx = self
-            .service
-            .ensure_tempo_wallet_async(stamp.service_generation);
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Wallet creation cancelled.".into()));
-            let _ = this.update(cx, |w, cx| {
-                if !w.cloud_state_mut(cx).vault_op.finish_if(op) {
-                    return;
-                }
-                cx.notify();
-                let Some(now) = w.live_cloud_stamp(cx) else {
-                    return;
-                };
-                if now.service_generation != stamp.service_generation || !w.boundless_allowed(cx) {
-                    return;
-                }
-                if let Err(e) = result {
-                    w.cloud_state_mut(cx)
-                        .set_notice(crate::spheres::shared_integration::redacted_error(e), now);
-                }
-                w.trigger_cloud_vault_scan(true, cx);
-            });
-        })
-        .detach();
-    }
-
     fn boundless_wallet(&self, method: BoundlessMethod, cx: &mut Context<Self>) -> FormPageBuilder {
         let form = FormPageBuilder::new("boundless-wallet")
             .gap(12.)
@@ -1092,54 +1042,19 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        let title = match method {
-            BoundlessMethod::Base => "USDC on Base",
-            BoundlessMethod::Tempo => "USDC.e on Tempo",
-            BoundlessMethod::ApiKey => return form,
-        };
+        if method == BoundlessMethod::ApiKey {
+            return form;
+        }
         let Some(addr) = st
             .vault_snapshot
             .wallet_addresses
             .get(&WalletKind::Tempo)
             .cloned()
         else {
-            let busy = st.vault_op.busy;
-            let disabled = busy || !st.terms_accepted;
-            return form
-                .row(self.cloud_wallet_terms(st.terms_accepted, cx))
-                .sub(
-                    title,
-                    "One address for Base and Tempo. Each network has its own balance.",
-                    UiSurface::row_wrap()
-                        .gap_1()
-                        .child(Btn::v_win_act(
-                            "boundless-wallet-guide",
-                            "Guide",
-                            Btn::Ghost,
-                            |w, win, cx| {
-                                open_external_url_confirm_dialog(
-                                    &w.service,
-                                    w.window_id.clone(),
-                                    "boundless-wallet-docs",
-                                    "https://regents.sh/docs/cloak/wallets".into(),
-                                    win,
-                                    cx,
-                                );
-                            },
-                            cx,
-                        ))
-                        .child(Btn::view(
-                            "boundless-create-wallet",
-                            Format::pick(busy, "Creating…", "Create Wallet"),
-                            Btn::Primary,
-                            disabled,
-                            |this, cx| this.create_boundless_wallet(cx),
-                            cx,
-                        )),
-                    cx,
-                );
+            return form.row(self.tempo_wallet_setup(cx));
         };
-        let ui = &self.boundless_ui;
+        let export_busy = self.boundless_ui.export_busy;
+        let export_error = self.boundless_ui.export_error.clone();
         let short = format!(
             "0x{}",
             Format::middle_truncate(addr.trim_start_matches("0x"), 9)
@@ -1157,19 +1072,27 @@ impl WorkspaceWindow {
             cx,
         )
         .accessibility_label("Copy wallet address")
-        .tooltip("Copy the full address for Base and Tempo");
+        .tooltip("Copy address");
         let export = Btn::v_win(
             "boundless-export-key",
-            Format::pick(ui.export_busy, "Verifying…", "Export"),
-            Btn::Secondary,
-            ui.export_busy,
+            Format::pick(export_busy, "Verifying…", "Export"),
+            Btn::Ghost,
+            export_busy,
             Self::trigger_export_boundless_private_key,
             cx,
         )
-        .accessibility_label("Export private key")
-        .tooltip("Export private key after verification");
-        form.sub("Wallet Address", short, Btn::pair(copy, export), cx)
-            .when_some(ui.export_error.clone(), |f, err| {
+        .accessibility_label("Reveal raw private key")
+        .tooltip("Show private key");
+        let actions = UiSurface::row_wrap()
+            .gap_1()
+            .items_center()
+            .child(copy)
+            .children(self.wallet_actions("boundless", None, cx))
+            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
+            .child(export);
+        form.sub("Wallet Address", short, actions, cx)
+            .when_some(self.wallet_fields("boundless", cx), FormPageBuilder::row)
+            .when_some(export_error, |f, err| {
                 f.banner(NoticeTone::ErrorRed, "Wallet export", Some(err.into()), cx)
             })
     }

@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::domains::types::ServiceError;
+use crate::domains::workspace_agent::ChatMode;
 use crate::domains::workspace_agent::protocol::WorkerProfile;
 use crate::service::{
     DesktopService, ServiceInner, ServiceSlotMap, broadcast_workspace_update, wire_to_profile,
@@ -148,6 +149,7 @@ pub struct WorkspaceMcpTools {
 
 #[derive(Clone, Copy)]
 pub(crate) struct LocalAskMcp<'a> {
+    pub mode: ChatMode,
     pub thread_id: &'a str,
     pub run: Option<(u64, u64)>,
 }
@@ -162,7 +164,8 @@ impl LocalAskMcp<'_> {
             return false;
         };
         !ws.gate_store.is_tombstoned(self.thread_id)
-            && thread.allows_local_ask_tools(
+            && thread.allows_local_tools(
+                self.mode,
                 wire_to_profile(&g.meta.security_profile),
                 g.meta.offline_session_enforced,
             )
@@ -886,6 +889,7 @@ impl DesktopService {
     /// Local Ask needs the original conversation. A worker profile alone cannot select it.
     pub fn workspace_ask_mcp_tools(&self, thread_id: &str) -> WorkspaceMcpTools {
         self.workspace_mcp_tools(Some(LocalAskMcp {
+            mode: ChatMode::Ask,
             thread_id,
             run: None,
         }))
@@ -945,6 +949,8 @@ impl DesktopService {
             for tool in tools {
                 if !srv.is_tool_enabled(&tool.name)
                     || (srv.policy == ExternalMcpPolicyMode::ReadOnly && tool.likely_mutating)
+                    || (ask.is_some_and(|scope| scope.mode == ChatMode::Agent)
+                        && srv.policy != ExternalMcpPolicyMode::ReadOnly)
                 {
                     continue;
                 }
@@ -997,6 +1003,7 @@ impl DesktopService {
     ) -> Result<ExternalMcpCallResult, ServiceError> {
         self.execute_workspace_mcp_tool(
             thread_id.map(|thread_id| LocalAskMcp {
+                mode: ChatMode::Ask,
                 thread_id,
                 run: None,
             }),

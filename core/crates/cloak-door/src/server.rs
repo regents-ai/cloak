@@ -122,7 +122,12 @@ impl LoopbackUpstreamAdapter {
         ))
     }
     fn map_local_chat_err(err: LocalServerError) -> DoorFailure {
+        use crate::chat_stream::ChatStreamError;
         match err {
+            LocalServerError::Stream(ChatStreamError::EmptyReply) => DoorFailure::bad_gateway("empty_result", err.to_string()),
+            LocalServerError::Stream(ChatStreamError::ThinkingLimit | ChatStreamError::Unfinished) => {
+                DoorFailure::bad_gateway("incomplete_result", err.to_string())
+            }
             LocalServerError::NotConnected => DoorFailure::unavailable("local_unavailable", err.to_string()),
             LocalServerError::ClientError { status, message } => {
                 DoorFailure::from_u16(status, StatusCode::BAD_REQUEST, "local_request_error", message)
@@ -2298,7 +2303,7 @@ fn billing_meta(route: DoorRoute, venice_pays: VenicePays) -> (SpendFundingKind,
 
 /// Recorded by Cloak for this response, independent of the upstream model label.
 #[derive(Clone)]
-pub(crate) struct AppSelection {
+pub struct AppSelection {
     pub activity_id: Uuid,
     pub route: DoorRoute,
     pub model: String,

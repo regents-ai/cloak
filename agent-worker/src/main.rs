@@ -54,7 +54,9 @@ fn parse_launch_profile(args: &[String]) -> Result<WorkerProfile, String> {
             }
         }
     }
-    profile.ok_or_else(|| "Required --profile <project_agent|select_passages>.".to_owned())
+    profile.ok_or_else(|| {
+        "Required --profile <project_agent|select_passages|workspace|assistant|consult>.".to_owned()
+    })
 }
 
 fn format_turn_prompt(
@@ -71,7 +73,10 @@ fn format_turn_prompt(
         ));
     }
     match profile {
-        WorkerProfile::ProjectAgent => {
+        WorkerProfile::ProjectAgent
+        | WorkerProfile::Workspace
+        | WorkerProfile::Assistant
+        | WorkerProfile::Consult => {
             sections.push(prompt.to_owned());
         }
         WorkerProfile::SelectPassages => {
@@ -146,7 +151,11 @@ where
                 request_id.clone(),
                 first.session_id.clone(),
                 instructions_override.clone(),
-                *peer_handoffs_enabled,
+                *peer_handoffs_enabled
+                    && matches!(
+                        profile,
+                        WorkerProfile::ProjectAgent | WorkerProfile::Workspace
+                    ),
             )
         }
         _ => return Err("First frame must be `hello`.".into()),

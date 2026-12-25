@@ -11,7 +11,9 @@ use cloak_core::antseed_mcp::{
 };
 use cloak_core::colony_e2e::ColonyPlan;
 use cloak_core::colony_transport::AntseedTryAskOutcome;
-use cloak_pack_sdk::path_safety::{end_truncate, format_bytes, format_usd_micros, plural};
+use cloak_pack_sdk::path_safety::{
+    end_truncate, format_bytes, format_usd_micros, middle_truncate, plural,
+};
 use cloak_pack_sdk::view_model::{
     ViewAction, ViewBlock, ViewBtn, ViewControl, ViewPage, ViewRow, ViewRows, ViewTone,
 };
@@ -41,6 +43,8 @@ pub enum AntCmd {
     PickJoinFile,
     BindLocalModel(String),
     SetFreeQuota(u32),
+    ProvisionColonyWorker,
+    OpenColonyRecovery,
     PlainAct(&'static str),
     BuyerStart(bool),
     WithAmount(&'static str),
@@ -53,6 +57,8 @@ pub enum AntCmd {
 pub struct AntseedRuntimeView<'a> {
     pub colony_phase: &'a str,
     pub colony_plan_ready: bool,
+    pub colony_worker_ready: bool,
+    pub colony_worker_address: Option<&'a str>,
     pub colony_memory_lease_bytes: Option<u64>,
     pub colony_last_message: Option<&'a str>,
     pub colony_free_limit_needed: bool,
@@ -467,6 +473,33 @@ fn build_colony_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: boo
                 AntCmd::PlainAct("colony_start_paid"),
             )]
         };
+        let worker_ready = rt.is_some_and(|x| x.colony_worker_ready);
+        let worker_addr = rt
+            .and_then(|x| x.colony_worker_address)
+            .or(i.ledger.settlement.worker_address.as_deref());
+        let disabled = i.locked || busy;
+        if worker_ready {
+            let label = worker_addr.map_or_else(|| "Saved here".into(), |a| middle_truncate(a, 18));
+            r.act(
+                "Colony payout key",
+                label,
+                ViewAction::ghost("antseed-colony-backup-key", "Back Up…", disabled, AntCmd::ProvisionColonyWorker),
+            );
+        } else if rt.is_some() {
+            if worker_addr.is_some() {
+                r.act(
+                    "Colony payout key",
+                    "Open your backup in Wallet recovery.",
+                    ViewAction::ghost("antseed-colony-key-missing", "Open Cloud", disabled, AntCmd::OpenColonyRecovery),
+                );
+            } else {
+                r.act(
+                    "Colony payout key",
+                    "Required for payouts.",
+                    ViewAction::ghost("antseed-colony-create-key", "Create & Back Up…", disabled, AntCmd::ProvisionColonyWorker),
+                );
+            }
+        }
         let worker_det = if is_mac {
             "Serves encrypted requests from your local model and pauses if Cloak needs memory."
                 .into()

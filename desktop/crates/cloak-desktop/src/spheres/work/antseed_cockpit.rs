@@ -2,6 +2,9 @@
 //! 28-day Serving Fleet & Activity/Utilization Heatmap, backed by `cloak-pack-p2p-serving`.
 
 #[cfg(feature = "pack-p2p-serving")]
+mod worker_backup;
+
+#[cfg(feature = "pack-p2p-serving")]
 use super::pick;
 #[cfg(feature = "pack-p2p-serving")]
 use super::schema::{LiveLoadState, WorkTabId};
@@ -50,7 +53,9 @@ use cloak_pack_p2p_serving::antseed_view::{
 };
 #[cfg(feature = "pack-p2p-serving")]
 #[cfg(feature = "pack-p2p-serving")]
-use cloak_platform::chrome::{AppsSubRoute, CloakDestination, PrivateFundsSubRoute, WorkSubRoute};
+use cloak_platform::chrome::{
+    AppsSubRoute, CloakDestination, CloudSubRoute, PrivateFundsSubRoute, WorkSubRoute,
+};
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_ui_kit::Btn::{self, Ghost, Primary};
 #[cfg(feature = "pack-p2p-serving")]
@@ -491,18 +496,6 @@ impl WorkWorkbenchView {
         self.import_join(&raw, None, cx);
     }
 
-    fn sign_colony_payout(&mut self, cx: &mut Cx) {
-        let wallet = read_inp(&self.local.antseed_cockpit.payout_wallet_input, cx);
-        self.run_antseed_owner_action(
-            AntseedActionRequest {
-                action: "colony_link_payout".into(),
-                payout_wallet: Some(wallet),
-                ..Default::default()
-            },
-            cx,
-        );
-    }
-
     pub(crate) fn pick_colony_join_file(&mut self, cx: &mut Cx) {
         if self.active_tab != WorkTabId::Antseed {
             return;
@@ -707,6 +700,17 @@ impl WorkWorkbenchView {
                 cx,
             ),
             AntCmd::SetFreeQuota(r) => self.update_colony_plan_quick(|p| p.free_per_hour = r, cx),
+            AntCmd::ProvisionColonyWorker => self.prompt_colony_worker_backup(w, cx, None),
+            AntCmd::OpenColonyRecovery => self.open_worker_recovery(w, cx),
+            AntCmd::PlainAct(a @ ("colony_start_paid" | "colony_start")) => self
+                .ensure_colony_worker_then_run(
+                    AntseedActionRequest {
+                        action: a.into(),
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                ),
             AntCmd::PlainAct(a) => self.run_antseed_owner_action(
                 AntseedActionRequest {
                     action: a.into(),
@@ -1048,6 +1052,8 @@ impl WorkWorkbenchView {
             runtime: rt.map(|r| AntseedRuntimeView {
                 colony_phase: &r.colony.phase,
                 colony_plan_ready: r.colony.plan_ready,
+                colony_worker_ready: r.colony_worker_ready,
+                colony_worker_address: r.colony.worker_address.as_deref(),
                 colony_memory_lease_bytes: r.colony.memory_lease_bytes,
                 colony_last_message: r.colony.last_message.as_deref(),
                 colony_free_limit_needed: r.colony.free_limit_needed,
@@ -1107,7 +1113,7 @@ impl WorkWorkbenchView {
                         .into_any_element()
                 }),
                 SLOT_COLONY_PAYOUT_INPUT => payout_inp.as_ref().map(|inp| {
-                    let b = Btn::view(
+                    let b = Btn::v_win(
                         "antseed-colony-sign-payout",
                         "Sign Payout Link…",
                         Ghost,

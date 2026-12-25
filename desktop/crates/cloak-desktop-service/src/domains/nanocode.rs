@@ -1,0 +1,213 @@
+//! A Nanocode turn borrows the current host capabilities; authority never enters the worker.
+mod connected;
+pub(super) use connected::{ASSIGNMENT, CONSULT, assignment};
+
+use super::external_mcp::LocalAskMcp;
+use super::workspace_agent::{ChatMode, runtime::AgentTurnTask};
+use crate::service::DesktopService;
+use cloak_agent_client::{
+    AgentClientError as Error, AgentService, AgentServiceConfig, AgentSessionSnapshot,
+    HostModelTransport, SessionPhase, TaskTools,
+};
+use cloak_core::external_mcp::ExternalMcpPolicyDecision;
+use cloak_core::skycloak::PredictionPacingGate;
+use cloak_door::context_api::{context_mcp_tools, discovery};
+use cloak_door::delegate_mcp::assignment::Run;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+enum Access<'a> {
+    Workspace(&'a DesktopService, LocalAskMcp<'a>),
+    Connected(&'a Run),
+}
+
+pub(super) struct Task<'a> {
+    access: Access<'a>,
+    id: Uuid,
+    principal: Uuid,
+    dir: PathBuf,
+    worker: PathBuf,
+    model: &'a str,
+    gate: PredictionPacingGate,
+    transport: Arc<dyn HostModelTransport>,
+}
+
+fn invalid(message: &str) -> Error {
+    Error::InvalidToolCall(message.to_owned())
+}
+
+fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, Error> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Missing required text."))
+}
+
+fn result_text(snap: AgentSessionSnapshot) -> Result<String, Error> {
+    snap.messages
+        .into_iter()
+        .last()
+        .filter(|m| m.role == "assistant" && !m.text.trim().is_empty())
+        .map(|m| m.text)
+        .ok_or_else(|| Error::WorkerFailed("No answer was returned.".into()))
+}
+
+impl<'a> Task<'a> {
+    pub(super) fn workspace(
+        service: &'a DesktopService,
+        task: &'a AgentTurnTask,
+        model: &'a str,
+        gate: PredictionPacingGate,
+        transport: Arc<dyn HostModelTransport>,
+    ) -> Self {
+        let scope = LocalAskMcp {
+            thread_id: &task.thread_id,
+            run: Some((task.run_gen, task.policy_epoch)),
+            mode: ChatMode::Agent,
+        };
+        Self {
+            access: Access::Workspace(service, scope),
+            id: task.job_id,
+            principal: service.owner_principal_id,
+            dir: service.data_dir(),
+            worker: task.prepared.worker_bin.clone(),
+            model,
+            gate,
+            transport,
+        }
+    }
+
+    fn find(&self, query: &str, offset: usize) -> Value {
+        // A connector's own descriptions can contain local context. They never enter a cloud turn.
+        let mut tools = context_mcp_tools(true);
+        let available = match self.access {
+            Access::Connected(run) => run.allowed_tools().to_vec(),
+            Access::Workspace(service, scope) => {
+                let local = service.workspace_mcp_tools(Some(scope));
+                local.tools.into_iter().map(|t| {
+                    tools.push(json!({
+                        "name": t.namespaced_name, "description": t.description, "inputSchema": t.input_schema,
+                    }));
+                    t.namespaced_name
+                }).collect()
+            }
+        };
+        tools.retain(|t| t["name"] != "cloak_assign" && t["name"] != "cloak_find_integrations");
+        tools.sort_by_key(|t| !available.iter().any(|name| t["name"] == *name));
+        discovery::search(tools, query, offset, |tool| {
+            let name = tool["name"].as_str().unwrap_or("");
+            let enabled = available.iter().any(|n| n == name);
+            let state = if enabled { "callable" } else { "outsideTask" };
+            if name.starts_with("mcp__") {
+                let mut action = discovery::describe(tool, &[], state);
+                action["permissions"] = json!(["Read-only in MCP Hub"]);
+                action["disclosure"] = json!("Enabled local MCP process");
+                action
+            } else {
+                discovery::describe_action(tool, &Value::Null, state)
+            }
+        })
+    }
+
+    async fn use_integration(&self, args: &Value) -> Result<Value, Error> {
+        let name = text(args, "name")?;
+        // Local models send both a native object and its JSON string representation.
+        let input = match &args["arguments"] {
+            obj @ Value::Object(_) => Some(obj.clone()),
+            Value::String(raw) => serde_json::from_str(raw).ok().filter(Value::is_object),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            invalid("Pass arguments as a JSON object. Use {} when no inputs are needed.")
+        })?;
+        match self.access {
+            Access::Connected(run) => run
+                .read(name, &input)
+                .await
+                .map_err(|e| Error::ActionFailed(e.code)),
+            Access::Workspace(service, scope) => {
+                let result = service
+                    .execute_workspace_mcp_tool(Some(scope), Some(self.id), name, input, false)
+                    .await
+                    .map_err(|_| Error::ActionFailed("integration_unavailable"))?;
+                if result.is_error
+                    || !matches!(
+                        result.policy_decision,
+                        ExternalMcpPolicyDecision::Allowed
+                            | ExternalMcpPolicyDecision::AllowedRedacted
+                    )
+                {
+                    return Err(Error::ActionFailed("integration_failed"));
+                }
+                Ok(Value::String(result.content_text))
+            }
+        }
+    }
+
+    async fn consult(&self, prompt: &str) -> Result<Value, Error> {
+        if prompt.trim().is_empty() || prompt.chars().count() > 8_000 {
+            return Err(invalid(
+                "Give the reviewer a short, self-contained question.",
+            ));
+        }
+        let config = AgentServiceConfig {
+            worker_binary: Some(self.worker.clone()),
+            ..Default::default()
+        };
+        let child = AgentService::assignment(config, self.model, true)?;
+        child.set_pacing_gate(Some(self.gate.clone()));
+        let id = Uuid::new_v4();
+        let mut job = connected::Record::start(&self.dir, id, Some(self.id), self.principal, None)?;
+        let result = run_isolated(&child, self.transport.clone(), prompt.to_owned(), None).await;
+        job.finish(&result)?;
+        result.map(|text| json!({"review":text, "taskId":id}))
+    }
+}
+
+/// Keep tool-free reviews and connected requests on the same confined Pi loop.
+async fn run_isolated(
+    agent: &AgentService,
+    transport: Arc<dyn HostModelTransport>,
+    prompt: String,
+    tools: Option<&dyn TaskTools>,
+) -> Result<String, Error> {
+    let result = tokio::select! {
+        biased;
+        () = tokio::time::sleep(Duration::from_secs(600)) => Err(Error::LimitExceeded("Task timed out.".into())),
+        result = agent.run_turn(prompt, transport, None, tools, |_,_,_| Ok(())) => result.and_then(result_text),
+    };
+    if agent.clear().await.phase == SessionPhase::StopUnconfirmed {
+        return Err(Error::StopUnconfirmed);
+    }
+    result
+}
+
+impl TaskTools for Task<'_> {
+    fn execute<'a>(
+        &'a self,
+        name: &'a str,
+        args: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Result<String, Error>> + Send + 'a>> {
+        Box::pin(async move {
+            let result = match name {
+                "find_integrations" => {
+                    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                    self.find(text(args, "query")?, offset as usize)
+                }
+                "use_integration" => self.use_integration(args).await?,
+                "delegate_subtask" => self.consult(text(args, "prompt")?).await?,
+                _ => return Err(invalid("Unknown task tool.")),
+            };
+            let output = json!({"untrustedData": result}).to_string();
+            if output.len() > 24_000 {
+                return Err(Error::LimitExceeded(
+                    "Narrow the request to return less data.".into(),
+                ));
+            }
+            Ok(output)
+        })
+    }
+}

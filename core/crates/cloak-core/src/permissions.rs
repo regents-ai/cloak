@@ -166,6 +166,14 @@ impl PermissionCenter {
             .unwrap_or_else(|_| { self.grants.sync(); (slot.take().unwrap())(self) })
     }
 
+    /// Inspect only this caller's scopes. Discovery must never use up a one-time grant.
+    pub fn granted_scopes(&self, app_id: Uuid, now: DateTime<Utc>) -> Option<Vec<ContextPermissionScope>> {
+        let (grants, error) = self.grants.snapshot();
+        error.is_none().then(|| grants.into_iter()
+            .filter(|g| g.app_id == app_id && g.is_active(now))
+            .map(|g| g.scope).collect())
+    }
+
     pub fn list_active_grants(&mut self, now: DateTime<Utc>) -> Vec<PermissionGrant> {
         self.with_grants_lock(|s| {
             if s.grants.corrupt_error.is_some() { return Vec::new(); }

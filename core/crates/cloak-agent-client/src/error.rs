@@ -32,6 +32,8 @@ pub enum AgentClientError {
     GrantRevoked,
     #[error("The model emitted an invalid tool call: {0}")]
     InvalidToolCall(String),
+    #[error("A requested action could not run ({0}).")]
+    ActionFailed(&'static str),
     #[error("Limit exceeded: {0}")]
     LimitExceeded(String),
     #[error("The local model request failed ({code}): {message}")]
@@ -64,6 +66,7 @@ impl AgentClientError {
             Self::ApprovalRejected { .. } => "approval_rejected",
             Self::GrantRevoked => "grant_revoked",
             Self::InvalidToolCall(_) => "invalid_tool_call",
+            Self::ActionFailed(code) => code,
             Self::LimitExceeded(_) => "limit_exceeded",
             Self::ModelTransport { .. } => "model_transport_failed",
             Self::ConfinementFailed(_) => "confinement_failed",

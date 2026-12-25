@@ -879,7 +879,29 @@ impl PoidhPanelView {
                 }
             }
             WipeKey => wipe_opt_secret(&mut self.ui.exported_key),
-            CreateWallet => self.blocking(create_poidh_wallet, |v, _, cx| v.refresh(cx), cx),
+            CreateWallet => crate::spheres::shared_integration::choose_new_wallet_backup(
+                &self.service,
+                &self.window_id,
+                "POIDH wallet",
+                w,
+                cx,
+                |view, backup, cx| {
+                    view.blocking(
+                        move |dir| {
+                            let entry = backup
+                                .create_work_key(dir, cloak_core::vault::WalletKind::Poidh)
+                                .map_err(|e| PoidhError::Wallet(e.to_string()))?;
+                            import_poidh_wallet_entry(dir, &entry)
+                        },
+                        |v, _, cx| {
+                            v.refresh(cx);
+                            v.ui.notices
+                                .succeed("POIDH wallet ready · Backup verified.");
+                        },
+                        cx,
+                    );
+                },
+            ),
             ImportKey => self.import_key(w, cx),
             Balances(Some(a)) => self.check_balances(a, cx),
             Balances(None) => {}

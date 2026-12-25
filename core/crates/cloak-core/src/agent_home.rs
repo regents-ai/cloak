@@ -639,12 +639,24 @@ impl JobJournal {
 
     pub fn list(&self) -> Result<Vec<DurableJob>, AgentHomeError> { snapshot_or_err(&self.store) }
 
-    pub fn upsert(&mut self, mut job: DurableJob) -> Result<DurableJob, AgentHomeError> {
+    /// Claim a client-chosen task ID before starting work, under the same lock as recovery.
+    pub fn start_once(&mut self, job: DurableJob) -> Result<DurableJob, AgentHomeError> {
+        self.save(job, false)
+    }
+
+    pub fn upsert(&mut self, job: DurableJob) -> Result<DurableJob, AgentHomeError> {
+        self.save(job, true)
+    }
+
+    fn save(&mut self, mut job: DurableJob, replace: bool) -> Result<DurableJob, AgentHomeError> {
         if matches!(job.state, JobState::Queued | JobState::Running | JobState::StopRequested) && job.owner_session_id.is_none() {
             job.owner_session_id = Some(current_runtime_session_id().to_string());
         }
         self.store.mutate_locked(AgentHomeError::Storage, |jobs| {
             if let Some(existing) = jobs.iter_mut().find(|j| j.job_id == job.job_id) {
+                if !replace {
+                    return Err(AgentHomeError::Storage("That task ID is already in use. Check its status.".into()));
+                }
                 *existing = job.clone();
                 return Ok(job);
             }

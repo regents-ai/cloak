@@ -321,7 +321,7 @@ impl DesktopService {
             #[cfg(feature = "pack-p2p-serving")]
             antseed: AntseedRuntimeSlot::new(dir.to_path_buf()),
             #[cfg(feature = "pack-peer-bridge")]
-            peer_workers: cloak_pack_peer_bridge::workers::PeerWorkerManager::new(),
+            peer_workers: cloak_pack_peer_bridge::workers::PeerWorkerManager::open(dir),
             boundless: Default::default(),
             local_ipc: None,
         };

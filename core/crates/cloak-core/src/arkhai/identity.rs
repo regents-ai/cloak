@@ -9,7 +9,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{ArkhaiError, ensure};
-use crate::vault::VaultIdentityEntry;
+use crate::vault::{VaultIdentityEntry, WalletRecoveryVault};
 use crate::{colony_crypto::{personal_message_digest, recover_address_from_digest}, storage};
 
 pub const REQUEST_PROFILE: &str = "arkhai.market-request-signature.v3";
@@ -137,10 +137,9 @@ pub fn import_vault_identity(data_dir: &Path, entry: &VaultIdentityEntry) -> Res
     validate_vault_identity(entry)?;
     let path = data_dir.join(KEY_FILE);
     storage::with_file_lock(&path, || {
-        match path.symlink_metadata() {
-            Ok(_) => return Ok(false),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.into()),
+        if let Some(local) = load_public_identity(data_dir)? {
+            ensure(local.principal == entry.principal, "identity_conflict", "A different buyer identity is already present.")?;
+            return Ok(false);
         }
         storage::reject_symlink_path(&path)?;
         storage::write_owner_only_atomically(&path, entry.seed_base64url.as_bytes())?;
@@ -172,6 +171,59 @@ pub fn rotate_identity(data_dir: &Path) -> Result<(ScmBuyerIdentity, Option<Stri
     storage::with_file_lock(&path, || {
         let old = load_public_identity(data_dir)?.map(|id| id.principal);
         Ok((create_identity(&path)?, old))
+    })
+}
+
+fn save_verified_backup(dest: &Path, entry: &VaultIdentityEntry, passphrase: &str) -> Result<(), ArkhaiError> {
+    let sealed = WalletRecoveryVault::seal_with_identities(
+        &[], std::slice::from_ref(entry), passphrase, WalletRecoveryVault::DEFAULT_ROUNDS, chrono::Utc::now(),
+    ).map_err(|e| ArkhaiError::coded("backup_error", e.to_string()))?;
+    crate::credentials::EncryptedCredentialStore::save_verified_backup(dest, &sealed, passphrase)
+        .map_err(|e| ArkhaiError::coded("backup_error", e.to_string()))
+}
+
+/// Creates or rotates the active SCM Ed25519 identity behind verified `.cloakvault` backup(s).
+/// Rotation requires an exact `expected_prior` match and saves `<stem>-previous.cloakvault`.
+pub fn create_identity_with_backup(
+    data_dir: &Path,
+    expected_prior: Option<&str>,
+    destination: &Path,
+    passphrase: &str,
+) -> Result<ScmBuyerIdentity, ArkhaiError> {
+    let key_path = data_dir.join(KEY_FILE);
+    storage::reject_symlink_path(&key_path)?;
+    let reserved = destination.file_name().and_then(|name| name.to_str()).is_none_or(|name| {
+        name.eq_ignore_ascii_case(KEY_FILE) || name.eq_ignore_ascii_case(".arkhai_identity.key.lock")
+    });
+    ensure(!reserved, "backup_path_invalid", "Choose a different backup filename.")?;
+    let prior = export_vault_identity(data_dir)?;
+    let conflict = || ArkhaiError::coded("identity_conflict", "Arkhai identity changed. Refresh and try again.");
+    if prior.as_ref().map(|e| e.principal.as_str()) != expected_prior { return Err(conflict()); }
+    let (signer, seed) = ScmEd25519Signer::generate()?;
+    let public = signer.public_identity();
+    let new_entry = VaultIdentityEntry {
+        kind: VAULT_IDENTITY_KIND.into(),
+        principal: public.principal.clone(),
+        seed_base64url: seed.as_str().to_owned(),
+    };
+    if let Some(entry) = prior {
+        let mut name = destination
+            .file_stem()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ArkhaiError::coded("backup_path_invalid", "Invalid filename."))?
+            .to_os_string();
+        name.push("-previous.cloakvault");
+        let prior_path = destination.with_file_name(name);
+        save_verified_backup(&prior_path, &entry, passphrase)?;
+    }
+    save_verified_backup(destination, &new_entry, passphrase)?;
+
+    storage::with_file_lock(&key_path, || {
+        storage::reject_symlink_path(&key_path)?;
+        let live = load_public_identity(data_dir)?.map(|id| id.principal);
+        if live.as_deref() != expected_prior { return Err(conflict()); }
+        storage::write_owner_only_atomically(&key_path, seed.as_bytes())?;
+        Ok(public)
     })
 }
 

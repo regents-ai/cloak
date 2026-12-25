@@ -19,6 +19,8 @@ use crate::context_api::{ContextBackend, authorize_scope};
 use crate::error::DoorFailure;
 use crate::server::{AppSelection, CONTEXT_CALL, check_context_request, is_local_model_alias};
 
+pub mod assignment;
+
 pub const TOOL_NAME: &str = "cloak_delegate";
 pub const MAX_PROMPT_CHARS: usize = 64_000;
 pub const MAX_SYSTEM_CHARS: usize = 16_000;
@@ -61,6 +63,9 @@ const KNOWN_DOOR_ERROR_CODES: &[&str] = &[
     "model_override_forbidden",
     "model_not_found",
     "local_model_not_found",
+    "empty_result",
+    "incomplete_result",
+    "model_refused",
     "route_override_forbidden",
     "invalid_api_key",
     "permission_denied",
@@ -384,6 +389,25 @@ pub async fn dispatch(
     check_context_request(app_id)?;
     let (profile, offline) = live_posture(backend);
     let prepared = prepare_delegation(args, profile, offline)?;
+    authorize_prediction(backend, app_id, app_name, &prepared).await?;
+    let (status, body, selection) = invoke_completion(backend, app_id, &prepared).await?;
+    check_context_request(app_id)?;
+
+    let mut result = parse_delegation_response(&prepared, status, &body)?;
+    if let Some(selection) = selection {
+        result["selectedRoute"] = json!(selection.route.as_str());
+        result["selectedModel"] = Value::String(selection.model);
+        result["activityId"] = json!(selection.activity_id);
+    }
+    Ok(result)
+}
+
+async fn authorize_prediction(
+    backend: &Arc<dyn ContextBackend>,
+    app_id: Uuid,
+    app_name: &str,
+    prepared: &PreparedDelegation,
+) -> Result<(), DoorFailure> {
     let (scope, destination, disclosure) = match prepared.target {
         DelegateTarget::Local => (
             ContextPermissionScope::DelegateLocal,
@@ -423,17 +447,7 @@ pub async fn dispatch(
         .route_header
         .as_deref()
         .and_then(DoorRoute::from_cli_slug);
-    enforce_posture(prepared.target, route, profile, offline)?;
-    let (status, body, selection) = invoke_completion(backend, app_id, &prepared).await?;
-    check_context_request(app_id)?;
-
-    let mut result = parse_delegation_response(&prepared, status, &body)?;
-    if let Some(selection) = selection {
-        result["selectedRoute"] = json!(selection.route.as_str());
-        result["selectedModel"] = Value::String(selection.model);
-        result["activityId"] = json!(selection.activity_id);
-    }
-    Ok(result)
+    enforce_posture(prepared.target, route, profile, offline)
 }
 
 async fn invoke_completion(
@@ -462,7 +476,7 @@ async fn invoke_completion(
         .map(|(status, bytes)| (status, bytes, None))
 }
 
-fn live_posture(backend: &Arc<dyn ContextBackend>) -> (SecurityProfile, bool) {
+pub(crate) fn live_posture(backend: &Arc<dyn ContextBackend>) -> (SecurityProfile, bool) {
     let offline = backend.offline_session_enforced();
     let app_local_only = CONTEXT_CALL
         .try_with(|(state, id, rev)| rev.is_some() && state.app_local_only(*id))
@@ -534,7 +548,7 @@ fn parse_target(obj: &Map<String, Value>) -> Result<DelegateTarget, DoorFailure>
     }
 }
 
-fn parse_provider(
+pub(crate) fn parse_provider(
     obj: &Map<String, Value>,
     target: DelegateTarget,
 ) -> Result<Option<DoorRoute>, DoorFailure> {
@@ -758,13 +772,14 @@ fn sanitize_error_message(raw: &str) -> String {
     redact_and_truncate_line(single_line.trim(), 400)
 }
 
+/// Only Cloak-defined failure codes may be kept in a task record.
+pub fn known_error_code(code: &str) -> Option<&'static str> {
+    KNOWN_DOOR_ERROR_CODES.iter().copied().find(|&c| c == code)
+}
+
 fn map_error_code(raw: Option<&str>, status: StatusCode) -> &'static str {
     if let Some(trimmed) = raw.map(str::trim) {
-        if let Some(known) = KNOWN_DOOR_ERROR_CODES
-            .iter()
-            .copied()
-            .find(|&c| c == trimmed)
-        {
+        if let Some(known) = known_error_code(trimmed) {
             return known;
         }
         match trimmed {

@@ -267,7 +267,7 @@ struct McpBridgeArgs {
 }
 
 #[derive(Debug, Args)]
-struct DelegateArgs {
+struct AgentConnection {
     /// Connected coding tool, e.g. codex. Otherwise supply a named key variable or CLOAK_API_KEY.
     #[arg(long, conflicts_with = "api_key_env")]
     app: Option<String>,
@@ -278,9 +278,15 @@ struct DelegateArgs {
     data_dir: Option<PathBuf>,
     #[arg(long)]
     port: Option<u16>,
-    /// local, cloud or waterfall. Uses the same owner approvals as cloak_delegate.
-    #[arg(long, default_value = "local")]
-    target: String,
+}
+
+#[derive(Debug, Args)]
+struct DelegateArgs {
+    #[command(flatten)]
+    connection: AgentConnection,
+    /// Local by default. Cloud requires approval. Waterfall is only available with delegate.
+    #[arg(long)]
+    target: Option<String>,
     /// Provider slug for --target cloud.
     #[arg(long)]
     provider: Option<String>,
@@ -294,6 +300,28 @@ struct DelegateArgs {
 enum AgentsAction {
     /// Send one task from stdin through the connected app's existing Cloak permissions.
     Delegate(DelegateArgs),
+    /// Inspect what a connected app can use, without starting any work.
+    Find {
+        #[command(flatten)]
+        connection: AgentConnection,
+        #[arg(default_value = "")]
+        query: String,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
+    /// Start or steer a Nanocode task. Provide a prompt on stdin for start and redirect.
+    Assign {
+        #[command(flatten)]
+        args: DelegateArgs,
+        #[arg(default_value = "start", value_parser = ["start", "status", "pause", "step", "resume", "redirect", "stop"])]
+        action: String,
+        /// Fresh UUID to start. Supply the same UUID for subsequent commands.
+        #[arg(long)]
+        id: uuid::Uuid,
+        /// Repeat to permit specific read actions for a local task.
+        #[arg(long)]
+        allow_tool: Vec<String>,
+    },
     Detect { #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16 },
     Wire {
         tool_id: String,
@@ -534,7 +562,18 @@ enum TaskmarketAction {
 }
 
 #[derive(Debug, Subcommand)]
-enum TaskmarketWalletAction { Status, Create }
+enum TaskmarketWalletAction {
+    Status,
+    /// Back up the wallet before its address can receive funds.
+    Create {
+        /// New .cloakvault file. Keep a copy off this device.
+        #[arg(long, value_name = "FILE")]
+        backup: Option<PathBuf>,
+        /// Name of the environment variable containing the passphrase. Defaults to piped stdin.
+        #[arg(long, value_name = "NAME")]
+        passphrase_env: Option<String>,
+    },
+}
 
 #[derive(Debug, Subcommand)]
 enum HomeAction {
@@ -1526,20 +1565,27 @@ fn mcp_key(
     })
 }
 
-// Keep approval, model selection, spending and receipts in the existing MCP handler.
-fn run_delegate(args: DelegateArgs, json_out: bool) -> CliRes {
-    let port = match args.port {
-        Some(port) => port,
-        None => match desktop_ipc::query_status(args.data_dir).map_err(CliErr::fail)? {
-            Some(st) => st.door_port.ok_or_else(|| CliErr::fail("Open Connected Apps and start the listener."))?,
-            None => DEFAULT_DOOR_PORT,
-        },
+fn run_delegate(args: DelegateArgs, assignment: Option<(String, uuid::Uuid, Vec<String>)>, json_out: bool) -> CliRes {
+    let mut task = json!({});
+    let tool = if let Some((action, id, allowed)) = assignment {
+        task["taskId"] = json!(id);
+        task["action"] = json!(action);
+        if !allowed.is_empty() {
+            task["allowedTools"] = json!(allowed);
+        }
+        "cloak_assign"
+    } else {
+        cloak_door::delegate_mcp::TOOL_NAME
     };
-    let key = mcp_key(None, args.api_key_env, args.app, true)?;
-    let mut prompt = String::new();
-    io::stdin().take((4 * cloak_door::delegate_mcp::MAX_PROMPT_CHARS + 1) as u64)
-        .read_to_string(&mut prompt).ctx("Read the task from stdin")?;
-    let mut task = json!({"target": args.target, "prompt": prompt});
+    if matches!(task["action"].as_str(), None | Some("start" | "redirect")) {
+        let mut prompt = String::new();
+        io::stdin().take((4 * cloak_door::delegate_mcp::MAX_PROMPT_CHARS + 1) as u64)
+            .read_to_string(&mut prompt).ctx("Read the task from stdin")?;
+        task["prompt"] = json!(prompt);
+    }
+    if let Some(target) = args.target {
+        task["target"] = json!(target);
+    }
     if let Some(provider) = args.provider {
         task["provider"] = json!(provider);
     }
@@ -1549,9 +1595,22 @@ fn run_delegate(args: DelegateArgs, json_out: bool) -> CliRes {
     if let Some(limit) = args.max_tokens {
         task["maxTokens"] = json!(limit);
     }
+    run_agent_call(args.connection, tool, task, json_out)
+}
+
+// Keep approval, model selection, spending and receipts in the existing MCP handler.
+fn run_agent_call(args: AgentConnection, tool: &str, task: serde_json::Value, json_out: bool) -> CliRes {
+    let port = match args.port {
+        Some(port) => port,
+        None => match desktop_ipc::query_status(args.data_dir).map_err(CliErr::fail)? {
+            Some(st) => st.door_port.ok_or_else(|| CliErr::fail("Open Connected Apps and start the listener."))?,
+            None => DEFAULT_DOOR_PORT,
+        },
+    };
+    let key = mcp_key(None, args.api_key_env, args.app, true)?;
     let request = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": cloak_door::delegate_mcp::TOOL_NAME, "arguments": task }
+        "params": { "name": tool, "arguments": task }
     });
     let url = format!("http://127.0.0.1:{port}/v1/context/mcp");
     let task_id = std::env::var("CLOAK_TASK_ID").ok();
@@ -1568,11 +1627,23 @@ fn run_delegate(args: DelegateArgs, json_out: bool) -> CliRes {
         return Err(CliErr::fail(err["message"].as_str().unwrap_or("Delegation failed.")));
     }
     let data = &result["result"]["structuredContent"];
-    let reply = data["reply"].as_str().ok_or_else(|| CliErr::fail("Missing delegated response."))?;
-    Ok(emit_json_or(json_out, data, |_| {
-        let printable: String = reply.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
-        println!("{printable}");
-    }))
+    if !data.is_object() {
+        return Err(CliErr::fail("Missing response from Cloak."));
+    }
+    let text = match tool {
+        "cloak_assign" => data["answer"].as_str(),
+        "cloak_find_integrations" => None,
+        _ => Some(data["reply"].as_str().ok_or_else(|| CliErr::fail("Missing delegated response."))?),
+    };
+    let code = emit_json_or(json_out, data, |result| {
+        if let Some(reply) = text {
+            let printable: String = reply.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+            println!("{printable}");
+        } else {
+            println!("{result:#}");
+        }
+    });
+    Ok(if data.get("error").is_some() { ExitCode::FAILURE } else { code })
 }
 
 fn run_mcp_bridge(args: McpBridgeArgs) -> CliRes {
@@ -1587,23 +1658,56 @@ fn run_mcp_bridge(args: McpBridgeArgs) -> CliRes {
     let grant_id = args.grant.or_else(|| std::env::var("CLOAK_GRANT_ID").ok());
     let rt = new_current_thread_rt("cloak mcp-bridge: runtime")?;
     let (stdin, stdout) = (io::stdin(), io::stdout());
-    pump_lines(stdin.lock(), 5 * 1024 * 1024, |line| {
+    let forward = |line: &[u8]| {
+        let result = rt.block_on(cloak_core::forward_mcp_jsonrpc_http(
+            &url, &token, line, task_id.as_deref(), grant_id.as_deref(), args.allow_remote_url,
+        ));
         let mut out = stdout.lock();
-        match rt.block_on(cloak_core::forward_mcp_jsonrpc_http(&url, &token, line, task_id.as_deref(), grant_id.as_deref(), args.allow_remote_url)) {
-            Ok(Some(resp)) => { let _ = out.write_all(&resp); if !resp.ends_with(b"\n") { let _ = out.write_all(b"\n"); } let _ = out.flush(); }
-            Ok(None) => {}
+        match result {
+            Ok(Some(resp)) => {
+                let _ = out.write_all(&resp);
+                if !resp.ends_with(b"\n") { let _ = out.write_all(b"\n"); }
+            }
+            Ok(None) => return,
             Err(msg) => {
-                let id = serde_json::from_slice::<serde_json::Value>(line).ok().and_then(|v| v.get("id").cloned()).unwrap_or(serde_json::Value::Null);
-                let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": msg}}));
-                let _ = out.flush();
+                let id = serde_json::from_slice::<serde_json::Value>(line).ok().and_then(|v| v.get("id").cloned());
+                let _ = writeln!(out, "{}", json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":msg}}));
             }
         }
-        true
-    }, || {
-        let mut out = stdout.lock();
-        let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": serde_json::Value::Null, "error": {"code": -32600, "message": "MCP JSON-RPC line exceeded 5 MiB limit"}}));
         let _ = out.flush();
-        true
+    };
+    // Keep this client's input open for steering while its assignment is running.
+    // Reply IDs preserve correlation. Only hold stdout while writing a complete line.
+    std::thread::scope(|scope| {
+        let mut active: Option<std::thread::ScopedJoinHandle<'_, ()>> = None;
+        pump_lines(stdin.lock(), 5 * 1024 * 1024, |line| {
+            let start = serde_json::from_slice::<serde_json::Value>(line).ok().filter(|req| {
+                is_loopback && req["method"] == "tools/call" && req["params"]["name"] == "cloak_assign"
+                    && req["params"]["arguments"]["action"] == "start"
+            });
+            if let Some(req) = start {
+                if active.as_ref().is_some_and(|h| !h.is_finished()) {
+                    let error = json!({"code":-32000,"message":"This bridge has a running task. Check status or stop it first."});
+                    let mut out = stdout.lock();
+                    let _ = writeln!(out, "{}", json!({"jsonrpc":"2.0","id":req["id"],"error":error}));
+                    let _ = out.flush();
+                    return true;
+                }
+                if let Some(prev) = active.take() { let _ = prev.join(); }
+                let body = line.to_owned();
+                let send = &forward;
+                active = Some(scope.spawn(move || send(&body)));
+            } else {
+                forward(line);
+            }
+            true
+        }, || {
+            let mut out = stdout.lock();
+            let error = json!({"code":-32600,"message":"MCP JSON-RPC line exceeded 5 MiB limit"});
+            let _ = writeln!(out, "{}", json!({"jsonrpc":"2.0","id":null,"error":error}));
+            let _ = out.flush();
+            true
+        });
     });
     Ok(ExitCode::SUCCESS)
 }
@@ -1626,7 +1730,11 @@ fn pump_lines<R: BufRead>(mut reader: R, max_bytes: usize, mut on_line: impl FnM
 fn run_agents(action: AgentsAction, json: bool) -> CliRes {
     let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
     match action {
-        AgentsAction::Delegate(args) => run_delegate(args, json),
+        AgentsAction::Delegate(args) => run_delegate(args, None, json),
+        AgentsAction::Find { connection, query, offset } => {
+            run_agent_call(connection, "cloak_find_integrations", json!({"query":query,"offset":offset}), json)
+        }
+        AgentsAction::Assign { args, action, id, allow_tool } => run_delegate(args, Some((action, id, allow_tool)), json),
         AgentsAction::Detect { port } => {
             let base = format!("http://127.0.0.1:{port}");
             let mut tools = LocalToolDetector::detect_installed(&home, &base, &format!("{base}/v1"), None, true);
@@ -2877,7 +2985,24 @@ fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
         TaskmarketAction::ExportLora { output } => emit(json!({ "outputPath": output, "exportedCount": c.export_lora_training_jsonl(&output).ctx("export-lora")? })),
         TaskmarketAction::Wallet { action } => match action {
             TaskmarketWalletAction::Status => emit(val(&c.wallet_status())?),
-            TaskmarketWalletAction::Create => emit(val(&c.create_dedicated_wallet().ctx("wallet create")?)?),
+            TaskmarketWalletAction::Create { backup, passphrase_env } => {
+                use std::io::IsTerminal;
+                let Some(destination) = backup else {
+                    let current = c.wallet_status();
+                    if current.address_matches_vault {
+                        return emit(val(&current)?);
+                    }
+                    return Err(CliErr::invalid("Choose --backup <FILE.cloakvault> before creating a wallet."));
+                };
+                if passphrase_env.is_none() && io::stdin().is_terminal() {
+                    return Err(CliErr::invalid("Pipe the backup passphrase or specify --passphrase-env <NAME>."));
+                }
+                let backup = cloak_core::credentials::NewWalletBackup {
+                    destination,
+                    passphrase: read_passphrase(passphrase_env.as_deref()).ctx("wallet backup")?.into(),
+                };
+                emit(val(&c.create_wallet_with_backup(backup).ctx("wallet create")?)?)
+            }
         },
         TaskmarketAction::Submissions { task_id, manifest } => {
             let out = match manifest {

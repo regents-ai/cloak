@@ -368,9 +368,14 @@ impl ConversationThread {
             .unwrap_or(self.selected_route_id.as_str())
     }
 
-    pub(crate) fn allows_local_ask_tools(&self, profile: SecurityProfile, offline: bool) -> bool {
+    pub(crate) fn allows_local_tools(
+        &self,
+        mode: ChatMode,
+        profile: SecurityProfile,
+        offline: bool,
+    ) -> bool {
         let route = self.effective_route_id();
-        self.mode == ChatMode::Ask
+        self.mode == mode
             && !self.exclude_personal_context
             && self.return_destination.is_none()
             && matches!(route, "local" | "external_local")
@@ -526,6 +531,7 @@ impl ConversationThread {
 /// Cheap snapshot of the multi-conversation workspace for GPUI rendering (`O(1)` for active thread).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceAgentSnapshot {
+    pub fixture_mode: bool,
     pub save_history_enabled: bool,
     pub active_thread_id: String,
     pub previous_active_thread_id: Option<String>,
@@ -1821,6 +1827,7 @@ impl WorkspaceAgentState {
             .gate_store
             .status_for(&self.active_thread_id, active_saved);
         WorkspaceAgentSnapshot {
+            fixture_mode: self.fixture_mode,
             save_history_enabled: self.save_history_enabled,
             active_thread_id: self.active_thread_id.clone(),
             previous_active_thread_id: self.previous_active_thread_id.clone(),
@@ -2755,6 +2762,17 @@ pub(crate) fn stop_thread_run_locked(
     thread_id: &str,
     expected_run_gen: Option<u64>,
 ) -> Result<(), String> {
+    // Quill and Agent Home address the same connected task, even without a chat thread.
+    if super::agent_home::connected_task_id(thread_id).is_some() {
+        let gate = g
+            .skycloak
+            .pacing_gates
+            .get(thread_id)
+            .filter(|gate| Some(gate.run_gen()) == expected_run_gen)
+            .ok_or("This task has already ended.")?;
+        gate.stop("Stopped in Cloak");
+        return Ok(());
+    }
     let wa = &mut g.workspace_agent;
     if wa.gate_store.is_tombstoned(thread_id) {
         return Err(format!("Thread '{thread_id}' was deleted."));

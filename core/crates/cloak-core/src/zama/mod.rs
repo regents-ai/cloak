@@ -40,11 +40,13 @@ pub use registry::{
     verify_wrapper_registry_lookup,
 };
 pub use signer::{
-    ZamaPreparedTxBundleBinding, ZamaPreparedTxSpec, ZamaSignEip1559Request, ZamaSignedTxOutcome,
-    ZamaSignedTypedDataOutcome, ZamaSigningPosture, ZamaUserDecryptSignRequest,
+    ZAMA_WALLET_DIR, ZAMA_WALLET_KEY_AAD, ZAMA_WALLET_KEY_FILE, ZamaPreparedTxBundleBinding,
+    ZamaPreparedTxSpec, ZamaSignEip1559Request, ZamaSignedTxOutcome, ZamaSignedTypedDataOutcome,
+    ZamaSigningPosture, ZamaUserDecryptSignRequest, ZamaVaultExport,
     compute_zama_prepared_tx_bundle_digest, compute_zama_user_decrypt_eip712_digest,
     encode_exact_erc20_approve_calldata, encode_zama_acl_delegate_calldata,
-    encode_zama_acl_revoke_calldata, encode_zama_set_operator_calldata, sign_zama_eip1559_tx,
+    encode_zama_acl_revoke_calldata, encode_zama_set_operator_calldata,
+    export_zama_wallet_entries_in, sign_zama_eip1559_tx,
     sign_zama_eip1559_tx_bundled, sign_zama_user_decrypt_eip712,
-    sign_zama_user_decrypt_eip712_verified,
+    sign_zama_user_decrypt_eip712_verified, zama_wallet_key_rel_path,
 };

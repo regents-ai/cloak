@@ -3220,7 +3220,7 @@
       "language": "en",
       "applicableVersion": "GPUI",
       "supplement": true,
-      "sha256": "24243c60c5688ddc219a53dbd10cf865848319b96fdaa4a861c235490512a6e0",
+      "sha256": "0e3953259ee794394b469965c4681850f294317f012f698a90b1ea9ea22988c2",
       "aliases": [
         "/docs/cloak/desktop-workflow",
         "cloak/desktop-workflow",
@@ -3257,6 +3257,14 @@
         {
           "anchor": "delegate-a-task",
           "title": "Delegate one task from a local agent"
+        },
+        {
+          "anchor": "assign-a-task",
+          "title": "Give an agent a task"
+        },
+        {
+          "anchor": "wallet-recovery",
+          "title": "Keep a wallet backup"
         },
         {
           "anchor": "saved-chats",

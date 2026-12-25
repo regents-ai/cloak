@@ -496,6 +496,28 @@ fn read_note(path: PathBuf, limit: usize) -> Option<String> {
 }
 
 impl ContextBackend for DesktopContextBackend {
+    fn granted_scopes(&self, app: Uuid) -> Option<Vec<ContextPermissionScope>> {
+        self.with_app_permission(app, |center| center.granted_scopes(app, Utc::now()))
+            .ok()
+            .flatten()
+    }
+
+    fn supports_assignments(&self) -> bool {
+        !self.read_only() && cloak_agent_client::locate_agent_worker_binary().is_some()
+    }
+
+    fn assignment(
+        &self,
+        request: cloak_door::delegate_mcp::assignment::Request,
+    ) -> BoxFuture<'_, Result<Value, DoorFailure>> {
+        Box::pin(super::nanocode::assignment(
+            self.inner_weak.clone(),
+            &self.data_dir,
+            self.read_only(),
+            request,
+        ))
+    }
+
     fn check_permission(
         &self,
         app_id: Uuid,

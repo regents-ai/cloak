@@ -10,9 +10,8 @@ pub use cloak_pack_work_markets::taskmarket::{
 };
 
 #[cfg(not(feature = "pack-work-markets"))]
-#[derive(Debug, Clone)]
 pub enum TaskmarketWalletSetup {
-    CreateDedicated,
+    CreateDedicated(cloak_core::credentials::NewWalletBackup),
     ReuseCloak(cloak_core::vault::WalletKind),
     ImportHex(String),
 }

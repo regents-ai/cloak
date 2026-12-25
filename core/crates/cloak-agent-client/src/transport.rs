@@ -219,6 +219,51 @@ pub fn parse_observed_tool_calls(
     content_type: &str,
     body: &str,
 ) -> Result<Vec<ObservedToolCall>, AgentClientError> {
+    response_calls(content_type, body, false)
+}
+
+/// A connected task can be billed per prediction. End it on an unusable answer
+/// before the agent's automatic retry or continuation can start another call.
+pub fn assignment_calls(
+    content_type: &str,
+    body: &str,
+) -> Result<Vec<ObservedToolCall>, AgentClientError> {
+    response_calls(content_type, body, true)
+}
+
+fn check_assignment_reply(response: &Value, mut has_calls: bool) -> Result<(), AgentClientError> {
+    let mut text = false;
+    let mut refused = response
+        .pointer("/incomplete_details/reason")
+        .and_then(Value::as_str)
+        == Some("content_filter");
+    for item in response["output"].as_array().into_iter().flatten() {
+        has_calls |= item["type"] == "function_call";
+        for part in item["content"].as_array().into_iter().flatten() {
+            refused |= part["type"] == "refusal";
+            text |= part["text"].as_str().is_some_and(|s| !s.trim().is_empty());
+        }
+    }
+    let (code, message) = if refused {
+        ("model_refused", "The model declined this task.")
+    } else if response["status"] != "completed" {
+        ("incomplete_result", "The model stopped before finishing.")
+    } else if !text && !has_calls {
+        ("empty_result", "The model returned no answer.")
+    } else {
+        return Ok(());
+    };
+    Err(AgentClientError::ModelTransport {
+        code: code.into(),
+        message: message.into(),
+    })
+}
+
+fn response_calls(
+    content_type: &str,
+    body: &str,
+    assigned: bool,
+) -> Result<Vec<ObservedToolCall>, AgentClientError> {
     let mut calls = Vec::new();
     let is_sse = content_type
         .to_ascii_lowercase()
@@ -257,6 +302,9 @@ pub fn parse_observed_tool_calls(
                     }
                 }
                 "response.completed" | "response.done" | "response.incomplete" => {
+                    if assigned {
+                        check_assignment_reply(&val["response"], !calls.is_empty())?;
+                    }
                     if let Some(arr) = val.pointer("/response/output").and_then(Value::as_array) {
                         completed_output = Some(arr.clone());
                     }
@@ -285,6 +333,9 @@ pub fn parse_observed_tool_calls(
                 calls.push(call);
             }
         }
+    }
+    if assigned {
+        check_assignment_reply(&root, !calls.is_empty())?;
     }
     Ok(calls)
 }

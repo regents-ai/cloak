@@ -33,6 +33,9 @@ pub const DEFAULT_MODEL_DEADLINE_SECS: u64 = 120;
 pub enum WorkerProfile {
     ProjectAgent,
     SelectPassages,
+    Workspace,
+    Assistant,
+    Consult,
 }
 
 impl WorkerProfile {
@@ -40,6 +43,9 @@ impl WorkerProfile {
         match self {
             Self::ProjectAgent => "project_agent",
             Self::SelectPassages => "select_passages",
+            Self::Workspace => "workspace",
+            Self::Assistant => "assistant",
+            Self::Consult => "consult",
         }
     }
 
@@ -47,6 +53,9 @@ impl WorkerProfile {
         match raw.trim() {
             "project_agent" => Some(Self::ProjectAgent),
             "select_passages" => Some(Self::SelectPassages),
+            "workspace" => Some(Self::Workspace),
+            "assistant" => Some(Self::Assistant),
+            "consult" => Some(Self::Consult),
             _ => None,
         }
     }

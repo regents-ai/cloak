@@ -502,7 +502,14 @@ impl ImdPanelView {
                     .update(cx, |wk, cx| wk.open_global_settings(a, w, cx));
             }
             GoMine => self.mine(cx),
-            CreateWallet => self.create_wallet(cx),
+            CreateWallet => crate::spheres::shared_integration::choose_new_wallet_backup(
+                &self.service,
+                &self.window_id,
+                "IMD wallet",
+                w,
+                cx,
+                |view, backup, cx| view.create_wallet(backup, cx),
+            ),
             ApplyPreset => {
                 let Some(i) = &self.ui.inputs else { return };
                 i.set(F::Recip, IMD_CANONICAL_PAY_TO, w, cx);
@@ -834,14 +841,13 @@ impl ImdPanelView {
         }
     }
 
-    fn create_wallet(&mut self, cx: &mut Cx) {
+    fn create_wallet(&mut self, backup: cloak_core::credentials::NewWalletBackup, cx: &mut Cx) {
         self.local(
             Lane::Wallet,
             cx,
-            |svc| svc.imd_create_wallet(),
+            move |svc| svc.imd_create_wallet(backup),
             |v, _, cx| {
-                v.ui.notices
-                    .succeed("Dedicated IMD wallet created. Save a new .cloakvault backup.");
+                v.ui.notices.succeed("IMD wallet ready · Backup verified.");
                 v.reload(false, cx);
             },
         );

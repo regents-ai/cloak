@@ -5,6 +5,19 @@
 //! - All async tasks carry monotonic generation tokens, abort handles, and session lock/epoch fences.
 //! - Sensitive clipboard writes use salted digests + automatic timer/teardown scrub.
 
+#[cfg(any(
+    feature = "pack-private-crypto",
+    feature = "pack-work-markets",
+    feature = "pack-p2p-serving"
+))]
+mod wallet_backup;
+#[cfg(any(
+    feature = "pack-private-crypto",
+    feature = "pack-work-markets",
+    feature = "pack-p2p-serving"
+))]
+pub(crate) use wallet_backup::choose_new_wallet_backup;
+
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
@@ -38,6 +51,33 @@ pub(crate) const PRIVATE_FUNDS_TOR_BADGE: (&str, PrivacyBadgeTone) =
 #[cfg(feature = "pack-regents-network")]
 pub(crate) const REGENTS_ONLINE_BADGE: (&str, PrivacyBadgeTone) =
     ("Regents Online", PrivacyBadgeTone::Neutral);
+
+/// Both wallet screens use the native picker. A cancelled prompt returns no path.
+pub(crate) fn choose_backup_file(
+    cx: &mut App,
+    suggested: Option<&str>,
+    prompt: &'static str,
+) -> Task<Result<Option<std::path::PathBuf>, &'static str>> {
+    const FAILED: &str = "Could not open the file picker. Try again.";
+    if let Some(name) = suggested {
+        let Some(dir) = cloak_core::storage::user_home_dir() else {
+            return Task::ready(Err(FAILED));
+        };
+        let rx = cx.prompt_for_new_path(&dir, Some(name));
+        cx.spawn(async move |_| rx.await.ok().and_then(Result::ok).ok_or(FAILED))
+    } else {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn(async move |_| {
+            let files = rx.await.ok().and_then(Result::ok).ok_or(FAILED)?;
+            Ok(files.and_then(|mut v| v.pop()))
+        })
+    }
+}
 
 pub(crate) type ClipboardDigest = ([u8; 16], [u8; 32]);
 

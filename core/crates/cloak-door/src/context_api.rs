@@ -1,4 +1,6 @@
 //! Host-side Local Context API (`/v1/context/*`) & Streamable HTTP MCP (`/v1/context/mcp`).
+pub mod discovery;
+
 use std::{path::PathBuf, sync::Arc};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -118,6 +120,13 @@ pub trait ContextBackend: Send + Sync {
         &self, name: &str, _args: &Value, _ctx: &DomainMcpCallContext,
     ) -> Result<(Value, bool), (u16, &'static str, String)> {
         Err((501, "peer_bridge_unavailable", format!("Cloak Peer Bridge MCP tool '{name}' is not attached to this backend.")))
+    }
+    fn granted_scopes(&self, _app: Uuid) -> Option<Vec<ContextPermissionScope>> { None }
+    fn supports_assignments(&self) -> bool { false }
+    fn assignment<'a>(
+        &'a self, _request: crate::delegate_mcp::assignment::Request,
+    ) -> BoxFuture<'a, Result<Value, DoorFailure>> {
+        Box::pin(async { Err(DoorFailure::unavailable("assignment_unavailable", "Open Cloak Desktop to run tasks.")) })
     }
     fn invoke_delegate_completion<'a>(
         &'a self,
@@ -265,6 +274,8 @@ fn core_mcp_tools() -> Vec<Value> {
 fn local_only_mcp_tools() -> Vec<Value> {
     vec![
         crate::delegate_mcp::tool_definition(),
+        crate::delegate_mcp::assignment::tool_definition(),
+        discovery::tool_definition(),
         mcp_tool_def("cloak_tacit_review",
             "Save an offline Tacit/STARFISH/Prove/PQ review checklist in Private Inbox with draft permission. No wallet access.",
             props_map(&[], &[("path", enum_prop(&["Pay", "STARFISH", "Prove", "PQ"]))]), &["path"], false),
@@ -318,9 +329,8 @@ pub fn context_mcp_tools(include_local_only: bool) -> Vec<Value> {
 pub fn capabilities_json() -> Value {
     let (blocked, grantable): (Vec<_>, Vec<_>) =
         ContextPermissionScope::ALL.into_iter().partition(|s| s.is_hard_blocked());
-    let names = |defs: Vec<Value>| defs.into_iter().filter_map(|d| d.get("name")?.as_str().map(str::to_string));
-    let mcp_tools: Vec<String> = names(core_mcp_tools())
-        .chain(names(all_domain_mcp_tool_definitions())).chain(names(local_only_mcp_tools())).collect();
+    let mcp_tools: Vec<String> = context_mcp_tools(true).into_iter()
+        .filter_map(|d| d.get("name")?.as_str().map(str::to_string)).collect();
     json!({
         "schema": "regents-cloak.context-api.v1", "timestamp": Utc::now().to_rfc3339(),
         "endpoints": {
@@ -387,11 +397,30 @@ const SCIENCE_READ_ONLY_TOOLS: &[&str] = &[
     "cloak_notebook_list", "cloak_notebook_get", "cloak_notebook_get_cells", "cloak_notebook_get_outputs",
 ];
 
-fn domain_required_scopes(name: &str, args: &Value, is_remote: bool) -> &'static [ContextPermissionScope] {
+pub(crate) fn domain_required_scopes(name: &str, args: &Value, is_remote: bool) -> &'static [ContextPermissionScope] {
     use ContextPermissionScope as S;
     let action = args.get("action").and_then(Value::as_str);
     match name {
-        "cloak_regents_describe" | "cloak_regents_prepare" => &[],
+        "cloak_regents_describe" | "cloak_regents_prepare" | "cloak_find_integrations" => &[],
+        "cloak_get_profile" => &[S::ReadAiProfile],
+        "cloak_get_memory" => &[S::ReadMemory],
+        "cloak_search_library" | "cloak_swarm_dedupe_scan" => &[S::ReadLibraryFiles],
+        "cloak_assign" if matches!(action, Some("status" | "pause" | "step" | "resume" | "redirect" | "stop")) => &[],
+        "cloak_delegate" | "cloak_assign" if args.get("target").and_then(Value::as_str)
+            .is_some_and(|t| matches!(t, "cloud" | "waterfall")) => &[S::DelegateCloud],
+        "cloak_delegate" | "cloak_assign" => &[S::DelegateLocal],
+        "cloak_write_draft" | "cloak_wallet_propose_tx" | "cloak_tacit_review" | "cloak_seal_draft_review"
+        | "cloak_imd_draft_request" | "cloak_imd_propose_request" | "cloak_swarm_propose_download"
+        | "cloak_swarm_export_hf_cache" | "cloak_peer_send" | "cloak_peer_spawn" | "cloak_peer_stop"
+        | "cloak_regents_propose_action" | "cloak_pearl_propose_run" | "cloak_pack_rehearse_handoff"
+        | "cloak_poidh_propose_tx" => &[S::WriteDrafts],
+        "cloak_tm_stage_and_check" if is_remote && args.get("inlineContent").is_some() => &[S::WriteDrafts],
+        "cloak_tm_stage_and_check" => &[S::ReadLibraryFiles],
+        "cloak_tm_abstract_task" | "cloak_tm_draft_task_request" | "cloak_tm_register_holdout_suite"
+        | "cloak_tm_deabstract_submission" | "cloak_tm_propose_action" | "cloak_tm_record_dead_end" => &[S::WriteDrafts],
+        "cloak_tm_get_task" if args.get("createWorkspace").and_then(Value::as_bool).unwrap_or(false) => &[S::WriteDrafts],
+        "cloak_poidh_preflight_proof" if args.get("filePath").and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty()) => &[S::ReadLibraryFiles],
         "cloak_mol_stage_upload" if is_remote && args.get("inlineContent").is_some() => &[S::WriteDrafts],
         "cloak_mol_stage_upload" | "cloak_notebook_attach_file" | "cloak_yukon_inspect_checkout" => &[S::ReadLibraryFiles],
         n if DOMAIN_WRITE_TOOLS.contains(&n) => &[S::WriteDrafts],
@@ -415,7 +444,7 @@ fn is_science_mutation_tool(n: &str) -> bool {
         && !SCIENCE_READ_ONLY_TOOLS.contains(&n)
 }
 
-async fn dispatch_mcp_tool_call(
+pub(crate) async fn dispatch_mcp_tool_call(
     backend: &Arc<dyn ContextBackend>, app_id: Uuid, app_name: &str, name: &str, args: &Value, is_remote: bool,
 ) -> Result<Option<Value>, DoorFailure> {
     use ContextPermissionScope as S;
@@ -452,6 +481,10 @@ async fn dispatch_mcp_tool_call(
                 backend, app_id, app_name, S::WriteDrafts, &format!("MCP tool cloak_write_draft ({})", draft_req.title.trim()),
             ).await?;
             json_val(validate_and_write_draft(backend, app_id, app_name, &draft_req, grant.allowed_output_folder.as_deref())?)
+        }
+        "cloak_find_integrations" if !is_remote => discovery::dispatch(backend, app_id, args),
+        "cloak_assign" if !is_remote => {
+            crate::delegate_mcp::assignment::dispatch(backend, app_id, app_name, args).await
         }
         "cloak_delegate" => {
             crate::delegate_mcp::dispatch(backend, app_id, app_name, args, is_remote).await
@@ -508,7 +541,7 @@ async fn dispatch_mcp_tool_call(
         n if n.starts_with("cloak_imd_") => {
             validate_remote_mcp(n, is_remote, eff_profile, offline)?;
             let is_draft = matches!(n, "cloak_imd_draft_request" | "cloak_imd_propose_request");
-            auth(if is_draft { S::WriteDrafts } else { S::ReadProjects }).await?;
+            for &scope in domain_required_scopes(n, args, is_remote) { auth(scope).await?; }
             let (corpus, terms, tor_proxy) = (
                 if is_draft { collect_private_corpus(backend) } else { Vec::new() },
                 backend.private_terms(), tor_proxy_url(tor_port, tor_unix),
@@ -523,15 +556,7 @@ async fn dispatch_mcp_tool_call(
         }
         n if n.starts_with("cloak_tm_") => {
             validate_remote_mcp(n, is_remote, eff_profile, offline)?;
-            let scope = match n {
-                "cloak_tm_stage_and_check" if is_remote && args.get("inlineContent").is_some() => S::WriteDrafts,
-                "cloak_tm_stage_and_check" => S::ReadLibraryFiles,
-                "cloak_tm_abstract_task" | "cloak_tm_draft_task_request" | "cloak_tm_register_holdout_suite"
-                | "cloak_tm_deabstract_submission" | "cloak_tm_propose_action" | "cloak_tm_record_dead_end" => S::WriteDrafts,
-                "cloak_tm_get_task" if args.get("createWorkspace").and_then(Value::as_bool).unwrap_or(false) => S::WriteDrafts,
-                _ => S::ReadProjects,
-            };
-            auth(scope).await?;
+            for &scope in domain_required_scopes(n, args, is_remote) { auth(scope).await?; }
             let gate = backend.taskmarket_gate();
             let _guard = match gate { Some(ref g) => Some(g.lock().await), None => None };
             let ctx = cloak_core::TaskmarketMcpContext {
@@ -549,12 +574,7 @@ async fn dispatch_mcp_tool_call(
         }
         n if n.starts_with("cloak_poidh_") => {
             validate_remote_mcp(n, is_remote, Some(eff_p), offline)?;
-            let scope = match n {
-                "cloak_poidh_propose_tx" => S::WriteDrafts,
-                "cloak_poidh_preflight_proof" if str_arg("filePath").is_some_and(|s| !s.trim().is_empty()) => S::ReadLibraryFiles,
-                _ => S::ReadProjects,
-            };
-            auth(scope).await?;
+            for &scope in domain_required_scopes(n, args, is_remote) { auth(scope).await?; }
             let needs = domain_needs_private_corpus(n);
             let (corpus, terms, tor_proxy) = (
                 if needs { collect_private_corpus(backend) } else { Vec::new() },
@@ -576,24 +596,14 @@ async fn dispatch_mcp_tool_call(
         }
         n if n.starts_with("cloak_swarm_") => {
             validate_remote_mcp(n, is_remote, eff_profile, offline)?;
-            let scope = match n {
-                "cloak_swarm_dedupe_scan" => S::ReadLibraryFiles,
-                "cloak_swarm_propose_download" | "cloak_swarm_export_hf_cache" => S::WriteDrafts,
-                _ => S::ReadProjects,
-            };
-            auth(scope).await?;
+            for &scope in domain_required_scopes(n, args, is_remote) { auth(scope).await?; }
             let ctx = build_domain_mcp_ctx(backend, app_name, is_remote, offline, &rt, backend.private_terms(), Vec::new());
             let (b, tn, ao) = (Arc::clone(backend), n.to_string(), args.clone());
             spawn_mcp_blocking("swarm_mcp_join", move || b.dispatch_swarm_mcp_tool(&tn, &ao, &ctx)).await
         }
         n if n.starts_with("cloak_peer_") => {
             validate_remote_mcp(n, is_remote, eff_profile, offline)?;
-            let scope = if matches!(n, "cloak_peer_send" | "cloak_peer_spawn" | "cloak_peer_stop") {
-                S::WriteDrafts
-            } else {
-                S::ReadProjects
-            };
-            auth(scope).await?;
+            for &scope in domain_required_scopes(n, args, is_remote) { auth(scope).await?; }
             let app_offline = offline
                 || CONTEXT_CALL
                     .try_with(|(state, id, rev)| rev.is_some() && state.app_local_only(*id))
@@ -614,15 +624,7 @@ async fn dispatch_mcp_tool_call(
         }
         n if n.starts_with("cloak_regents_") => {
             validate_remote_mcp(n, is_remote, Some(eff_p), offline)?;
-            match n {
-                "cloak_regents_describe" | "cloak_regents_prepare" => {}
-                "cloak_regents_propose_action" => {
-                    auth(S::WriteDrafts).await?;
-                }
-                _ => {
-                    auth(S::ReadProjects).await?;
-                }
-            }
+            for &scope in domain_required_scopes(n, args, is_remote) { auth(scope).await?; }
             let live_offline = backend.offline_session_enforced()
                 || CONTEXT_CALL.try_with(|(state, id, rev)| rev.is_some() && state.app_local_only(*id)).unwrap_or(false);
             let (live_rt_prof, live_tor_port, live_tor_unix) =
@@ -683,7 +685,7 @@ async fn dispatch_mcp_tool_call(
         }
         n if n.starts_with("cloak_pack_") => {
             validate_remote_mcp(n, is_remote, eff_profile, offline)?;
-            auth(if n == "cloak_pack_rehearse_handoff" { S::WriteDrafts } else { S::ReadProjects }).await?;
+            for &scope in domain_required_scopes(n, args, is_remote) { auth(scope).await?; }
             let (tn, ao) = (n.to_string(), args.clone());
             let ctx = cloak_core::AgentHomeMcpContext {
                 principal_id: Some(app_id), caller_label: app_name.to_string(), harness_id: None, is_remote,
@@ -697,7 +699,7 @@ async fn dispatch_mcp_tool_call(
             res
         }
         n if n.starts_with("cloak_pearl_") => {
-            auth(if n == "cloak_pearl_propose_run" { S::WriteDrafts } else { S::ReadProjects }).await?;
+            for &scope in domain_required_scopes(n, args, is_remote) { auth(scope).await?; }
             validate_remote_mcp(n, is_remote, Some(eff_p), offline)?;
             if offline && (is_remote || n == "cloak_pearl_propose_run") {
                 return Err(DoorFailure::forbidden(
@@ -719,7 +721,7 @@ async fn dispatch_mcp_tool_call(
     Ok(Some(out?))
 }
 
-fn redact_remote_mcp_value(data: Value) -> Result<(Value, usize), String> {
+pub(crate) fn redact_remote_mcp_value(data: Value) -> Result<(Value, usize), String> {
     let raw = serde_json::to_vec(&data)
         .map_err(|_| "Blocked Remote MCP response: payload serialization failed before redaction.".to_string())?;
     let (clean, n) = cloak_core::redact_remote_mcp_json_secrets_strict(&raw)?;
@@ -736,7 +738,6 @@ pub async fn handle_mcp_jsonrpc_scoped(
     let Ok(req) = serde_json::from_slice::<Value>(body) else { return (rpc_err(Value::Null, -32700, "Parse error", None), 0); };
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-    let all_tools = context_mcp_tools(allowed_tools.is_none());
     match method {
         "initialize" => (rpc_ok(id, json!({
             "protocolVersion": "2025-03-26",
@@ -746,6 +747,7 @@ pub async fn handle_mcp_jsonrpc_scoped(
         "notifications/initialized" => (StatusCode::ACCEPTED.into_response(), 0),
         "ping" => (rpc_ok(id, json!({})), 0),
         "tools/list" => {
+            let all_tools = context_mcp_tools(allowed_tools.is_none());
             let tools: Vec<Value> = match allowed_tools {
                 Some(allow) => all_tools.into_iter().filter(|t| {
                     let n = t["name"].as_str().unwrap_or("");

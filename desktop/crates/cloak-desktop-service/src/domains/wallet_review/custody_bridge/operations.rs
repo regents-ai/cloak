@@ -1195,8 +1195,15 @@ impl DesktopService {
         self.authorize_recovery(presence, &format!("EVM wallet import on chain {chain_id}"))?;
         let rpc = default_https_rpc_for_chain(chain_id)?;
         let slot = custody_slot_for_service(self);
-        let state_dir = slot.data_dir.join("shielded-wallet");
-        let _ = make_owner_only_dir(&state_dir);
+        let state_dir = cloak_core::storage::shielded_wallet_dir(&slot.data_dir).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                super::blocked(e.to_string())
+            } else {
+                super::blocked("Could not read wallet storage. Keep the original files.")
+            }
+        })?;
+        make_owner_only_dir(&state_dir)
+            .map_err(|_| super::blocked("Could not open the wallet folder."))?;
 
         *slot.wallet_opened.lock().expect("wallet session") = None;
         let (val, instance_id) = self.call_wallet_json_with_id(
@@ -1545,19 +1552,36 @@ impl DesktopService {
         reject_symlink_path(source_path)
             .map_err(|e| blocked(format!("Refused unsafe backup path: {e}")))?;
         self.authorize_recovery(presence, ".cloakvault backup restore")?;
+        self.import_verified_archive(source_path, passphrase, None)
+    }
+
+    pub(crate) fn import_verified_archive(
+        &self,
+        source_path: &Path,
+        passphrase: &str,
+        selection: Option<([u8; 32], usize)>,
+    ) -> Result<VaultRestoreResult, ServiceError> {
         let bytes = EncryptedCredentialStore::read_cloakvault(source_path)
             .map_err(|e| worker_err(e.to_string()))?;
-        let imported = self
-            .open_verified_credential_store()?
-            .import_cloakvault_bytes(&bytes, passphrase)
-            .map_err(|e| worker_err(e.to_string()))?;
-        self.record_custody_success(
-            "cloakvault_restore",
-            "Restored encrypted .cloakvault recovery backup into local credential store.",
-        );
+        let path = self.data_dir().join("credentials.enc");
+        let imported = cloak_core::storage::with_file_lock(&path, || {
+            Ok::<_, std::io::Error>(self.open_verified_credential_store().and_then(|mut store| {
+                store
+                    .restore_cloakvault(&bytes, passphrase, selection)
+                    .map_err(|e| worker_err(e.to_string()))
+            }))
+        })
+        .map_err(|e| worker_err(e.to_string()))??;
+        if imported.imported_count > 0 {
+            self.door_gateway_reload_credentials();
+        }
+        if imported.not_restored.is_empty() {
+            self.record_custody_success("cloakvault_restore", "Restored encrypted wallet backup.");
+        }
         Ok(VaultRestoreResult {
             imported_count: imported.imported_count,
             skipped_duplicates: imported.skipped_duplicates,
+            summary: imported.summary(),
             total_wallets: imported.wallets.len(),
             addresses: imported.wallets.into_iter().map(|w| w.address).collect(),
         })

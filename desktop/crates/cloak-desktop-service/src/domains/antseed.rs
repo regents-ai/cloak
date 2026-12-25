@@ -23,6 +23,8 @@ pub struct AntseedRuntimeStatus {
     pub seller_state: String,
     pub seller_owned: bool,
     pub colony: ColonyRuntimeSnapshot,
+    #[serde(default)]
+    pub colony_worker_ready: bool,
     pub last_error: Option<String>,
     pub recent_logs: Vec<String>,
 }
@@ -390,6 +392,7 @@ mod enabled {
                 seller_state,
                 seller_owned,
                 colony: col,
+                colony_worker_ready: colony.has_worker_identity().unwrap_or(false),
                 last_error,
                 recent_logs,
             }
@@ -461,6 +464,36 @@ mod enabled {
             let saved = self.antseed_slot().1.save_plan(plan)?;
             let _ = self.antseed_sync_runtime_health(false);
             Ok(saved)
+        }
+
+        pub fn antseed_colony_provision_worker(
+            &self,
+            generation: u64,
+            backup: cloak_core::credentials::NewWalletBackup,
+        ) -> Result<AntseedActionOutcome, String> {
+            self.verify_wallet_owner(generation, "Back up the Antseed Colony payout key")?;
+            let dir = self.data_dir();
+            let colony = self.antseed_slot().1;
+            let existed = colony.has_worker_identity()?;
+            let addr = colony.provision_worker_identity(backup)?;
+            let summary = if existed {
+                "Colony worker key backed up and verified."
+            } else {
+                "Colony worker key ready · Backup verified."
+            };
+            self.record_antseed_outcome(
+                &dir,
+                None,
+                true,
+                "antseed_colony_worker_backup",
+                &format!("Antseed Colony worker backup verified ({addr})."),
+            );
+            Ok(AntseedActionOutcome {
+                action: "colony_provision_worker".into(),
+                summary: summary.into(),
+                detail: Some(addr),
+                payout_code: None,
+            })
         }
 
         fn authorize_antseed_effect(
@@ -768,6 +801,19 @@ mod enabled {
                 let _ = self.antseed_sync_runtime_health(false);
                 let msg = res?;
                 return Ok(outcome(msg));
+            }
+
+            if matches!(
+                act,
+                "colony_start_paid" | "colony_start" | "colony_link_payout"
+            ) {
+                self.require_private_cloud_unlocked(&format!("running Antseed {act}"))?;
+                if !self.antseed_slot().1.has_worker_identity()? {
+                    return Err(
+                        "Create and back up the Colony worker key in Work → Antseed → Colony first."
+                            .into(),
+                    );
+                }
             }
 
             let stage = match act {

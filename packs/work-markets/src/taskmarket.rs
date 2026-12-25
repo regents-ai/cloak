@@ -32,9 +32,8 @@ pub const REUSABLE_CLOAK_WALLETS: &[WalletKind] = &[
     WalletKind::OpenGradient,
 ];
 
-#[derive(Debug, Clone)]
 pub enum TaskmarketWalletSetup {
-    CreateDedicated,
+    CreateDedicated(cloak_core::credentials::NewWalletBackup),
     ReuseCloak(WalletKind),
     ImportHex(String),
 }
@@ -161,7 +160,7 @@ pub fn setup_wallet_in(
     enable_taskmarket: bool,
 ) -> Result<TaskmarketSnapshot, String> {
     match setup {
-        TaskmarketWalletSetup::CreateDedicated => s_err(ctrl.create_dedicated_wallet())?,
+        TaskmarketWalletSetup::CreateDedicated(backup) => s_err(ctrl.create_wallet_with_backup(backup))?,
         TaskmarketWalletSetup::ReuseCloak(kind) => {
             let p = data_dir.join("credentials.enc");
             let store = s_err(EncryptedCredentialStore::open(
@@ -335,7 +334,9 @@ pub async fn reconcile_all_ops_on(
     }
     if out.len() != total {
         let missed = total - out.len();
-        return Err(format!("Couldn’t check {missed} of {total} operations. Review Activity before trying again."));
+        return Err(format!(
+            "Couldn’t check {missed} of {total} operations. Review Activity before trying again."
+        ));
     }
     Ok(out)
 }

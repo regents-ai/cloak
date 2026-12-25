@@ -2936,37 +2936,68 @@ impl TaskmarketController {
         &mut self,
         key_hex: Zeroizing<String>,
         dedicated: bool,
+        archived_address: Option<&str>,
     ) -> Result<TaskmarketWalletStatus, TaskmarketError> {
-        let signer = EvmSecp256k1Signer::from_private_key_hex(key_hex.to_string())?; let clean = Zeroizing::new(key_hex.trim().trim_start_matches("0x").trim_start_matches("0X").to_ascii_lowercase(),); let sealed = storage::SecretStore::new(&self.dir).protect(clean.as_bytes(), WALLET_SEAL_AAD).map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("seal wallet: {e}")))?;
-        with_taskmarket_lock(&self.dir, || {
-            storage::write_owner_only_atomically(&self.wallet_seal_path(), &sealed)
-                .map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("write wallet seal: {e}")))
+        let (_, expected) = crate::credentials::normalize_secp256k1_key_hex(&key_hex)
+            .map_err(TaskmarketError::InvalidState)?;
+        if archived_address.is_some_and(|addr| !addr.eq_ignore_ascii_case(&expected)) {
+            return Err(TaskmarketError::InvalidState("The Taskmarket backup address does not match its key.".into()));
+        }
+        self.config = with_taskmarket_lock(&self.dir, || {
+            let path = self.dir.join("config.json");
+            let mut config: TaskmarketConfig = load_json_or_default(&path)?;
+            if config.wallet.wallet_address.as_ref().is_some_and(|old| !old.eq_ignore_ascii_case(&expected)) {
+                return Err(TaskmarketError::InvalidState("A different Taskmarket wallet is already configured.".into()));
+            }
+            let spec = crate::credentials::SealedEvmWalletSpec {
+                seal_path: &self.wallet_seal_path(),
+                store: &storage::SecretStore::new(&self.dir),
+                aad: WALLET_SEAL_AAD,
+                max_bytes: 64 * 1024,
+            };
+            let address = spec.import_key(&key_hex, false, true)
+                .map_err(|_| TaskmarketError::InvalidState("Could not save the wallet without replacing an existing key.".into()))?;
+            if config.wallet.wallet_address.is_none() {
+                config.wallet.wallet_address = Some(address);
+                config.wallet.dedicated_taskmarket_wallet = dedicated;
+                write_json(&path, &config)?;
+            }
+            Ok(config)
         })?;
-        self.config.wallet.wallet_address = Some(signer.payer_address().to_string());
-        self.config.wallet.dedicated_taskmarket_wallet = dedicated;
         self.invalidate_cache();
-        self.save_config()?;
         Ok(self.wallet_status())
     }
+    /// The desktop and CLI both verify a portable copy before publishing an address.
+    pub fn create_wallet_with_backup(
+        &mut self,
+        backup: crate::credentials::NewWalletBackup,
+    ) -> Result<TaskmarketWalletStatus, TaskmarketError> {
+        let root = self.dir.parent().unwrap_or(&self.dir);
+        let mut key = backup.create_work_key(root, WalletKind::Taskmarket)
+            .map_err(|e| TaskmarketError::InvalidState(e.to_string()))?;
+        let secret = Zeroizing::new(std::mem::take(&mut key.private_key_hex));
+        self.seal_wallet_key(secret, true, Some(&key.address))
+    }
+
     /// Bug 29.5 & Formal invariant `NoOverwriteExistingSealedWallet`:
     /// Idempotent — if `wallet.seal` already exists, returns existing wallet status WITHOUT
     /// overwriting the sealed private key (syncing `config.wallet.wallet_address` from the sealed key).
     pub fn create_dedicated_wallet(&mut self) -> Result<TaskmarketWalletStatus, TaskmarketError> {
         if self.wallet_seal_path().is_file() { if let Some(existing) = self.load_vault_signer()? { let addr = existing.payer_address().to_string(); if self.config.wallet.wallet_address.as_deref() != Some(addr.as_str()) { self.config.wallet.wallet_address = Some(addr); self.save_config()?; } return Ok(self.wallet_status()); } return Err(TaskmarketError::InvalidState("An unreadable sealed Taskmarket wallet already exists; refusing to overwrite existing wallet.seal.".into(),)); }
         let raw = Zeroizing::new(SigningKey::random(&mut rand::rngs::OsRng).to_bytes());
-        self.seal_wallet_key(Zeroizing::new(hex::encode(*raw)), true)
+        self.seal_wallet_key(Zeroizing::new(hex::encode(*raw)), true, None)
     }
     pub fn import_dedicated_wallet(
         &mut self,
         private_key_hex: String,
     ) -> Result<TaskmarketWalletStatus, TaskmarketError> {
-        self.seal_wallet_key(Zeroizing::new(private_key_hex), true)
+        self.seal_wallet_key(Zeroizing::new(private_key_hex), true, None)
     }
     pub fn reuse_cloak_wallet(
         &mut self,
         private_key_hex: String,
     ) -> Result<TaskmarketWalletStatus, TaskmarketError> {
-        self.seal_wallet_key(Zeroizing::new(private_key_hex), false)
+        self.seal_wallet_key(Zeroizing::new(private_key_hex), false, None)
     }
     pub fn load_vault_signer(&self) -> Result<Option<EvmSecp256k1Signer>, TaskmarketError> {
         let p = self.wallet_seal_path();
@@ -2981,11 +3012,13 @@ impl TaskmarketController {
             && storage::write_owner_only_atomically(&p, &re_sealed).is_ok()
         {
             let lp = self.legal_seal_path();
-            let legal_ok = !lp.exists() || std::fs::read(&lp).ok()
-                .and_then(|b| store.unprotect(&b, LEGAL_RECEIPTS_AAD).ok())
-                .and_then(|lpt| store.protect(&lpt, LEGAL_RECEIPTS_AAD).ok())
-                .is_some_and(|lct| storage::write_owner_only_atomically(&lp, &lct).is_ok());
-            if legal_ok { let _ = std::fs::remove_file(store.legacy_local_key_path()); }
+            if let Ok(blob) = std::fs::read(&lp)
+                && storage::SecretStore::envelope_backing(&blob) == Some(storage::SecretBacking::LocalKeyFile)
+                && let Ok(plain) = store.unprotect(&blob, LEGAL_RECEIPTS_AAD)
+                && let Ok(sealed) = store.protect(&Zeroizing::new(plain), LEGAL_RECEIPTS_AAD)
+            {
+                let _ = storage::write_owner_only_atomically(&lp, &sealed);
+            }
         }
         let key_hex = Zeroizing::new(String::from_utf8(pt.to_vec()).map_err(|e| TaskmarketError::InvalidState(format!("invalid wallet key utf8: {e}")))?,);
         EvmSecp256k1Signer::from_private_key_hex(key_hex.to_string()).map(Some)
@@ -2996,16 +3029,37 @@ impl TaskmarketController {
         let pk = format!("0x{}", signer.private_key_hex.trim().trim_start_matches("0x").trim_start_matches("0X"));
         Ok(Some(VaultEntry { kind: WalletKind::Taskmarket, address: signer.payer_address().to_string(), private_key_hex: pk, chain_id: self.config.chain_id }))
     }
+    pub(crate) fn recovery_wallet(
+        data_dir: &Path,
+    ) -> Result<(Option<VaultEntry>, Option<String>), TaskmarketError> {
+        let dir = data_dir.join("taskmarket");
+        let config: TaskmarketConfig = load_json_or_default(&dir.join("config.json"))?;
+        let entry = crate::credentials::SealedEvmWalletSpec {
+            seal_path: &dir.join(WALLET_SEAL_FILE),
+            store: &storage::SecretStore::new(&dir),
+            aad: WALLET_SEAL_AAD,
+            max_bytes: 64 * 1024,
+        }.export_vault_entry(WalletKind::Taskmarket, config.chain_id)
+            .map_err(|_| TaskmarketError::InvalidState("Could not read the saved Taskmarket signer.".into()))?;
+        Ok((entry, config.wallet.wallet_address))
+    }
+
     pub fn export_wallet_entry_in(data_dir: &Path) -> Result<Option<VaultEntry>, TaskmarketError> {
-        if !data_dir.join("taskmarket").join(WALLET_SEAL_FILE).is_file() { return Ok(None); }
-        Self::open(data_dir.to_path_buf())?.export_wallet_vault_entry()
+        let (entry, configured) = Self::recovery_wallet(data_dir)?;
+        if let Some(expected) = configured
+            && !entry.as_ref().is_some_and(|key| key.address.eq_ignore_ascii_case(&expected))
+        {
+            return Err(TaskmarketError::InvalidState("Restore the original Taskmarket wallet first.".into()));
+        }
+        Ok(entry)
     }
     pub fn import_wallet_entry_in(data_dir: &Path, entry: &VaultEntry) -> Result<TaskmarketWalletStatus, TaskmarketError> {
-        let mut ctrl = Self::open(data_dir.to_path_buf())?;
-        if ctrl.wallet_seal_path().is_file() && let Some(ex) = ctrl.load_vault_signer()? && ex.payer_address().eq_ignore_ascii_case(&entry.address) {
-            return Ok(ctrl.wallet_status());
+        if entry.kind != WalletKind::Taskmarket {
+            return Err(TaskmarketError::InvalidState("Expected a Taskmarket wallet.".into()));
         }
-        ctrl.import_dedicated_wallet(entry.private_key_hex.clone())
+        Self::open_readonly(data_dir.to_path_buf())?.seal_wallet_key(
+            Zeroizing::new(entry.private_key_hex.clone()), true, Some(&entry.address),
+        )
     }
     pub fn wallet_status(&self) -> TaskmarketWalletStatus {
         let addr = self.config.wallet.wallet_address.clone().filter(|a| is_valid_evm_address(a)); let key_stored = self.wallet_seal_path().is_file(); let vault_addr = if key_stored { self.load_vault_signer() .ok() .flatten() .map(|s| s.payer_address().to_string()) } else { None }; let address_matches_vault = match (&addr, &vault_addr) { (Some(a), Some(v)) => a.eq_ignore_ascii_case(v), _ => false };

@@ -77,6 +77,18 @@
       "inputSchema": {
         "properties": {
           "checks": {
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "description": "Check type, e.g. jsonValid, nonEmptyText or jsonRequiredKeys with keys."
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
             "type": "array"
           },
           "submissionId": {
@@ -108,12 +120,45 @@
             "type": "string"
           },
           "customAliases": {
+            "items": {
+              "type": "object",
+              "properties": {
+                "original": {
+                  "type": "string"
+                },
+                "alias": {
+                  "type": "string"
+                },
+                "category": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "original",
+                "alias"
+              ]
+            },
             "type": "array"
           },
           "draftId": {
             "type": "string"
           },
           "files": {
+            "items": {
+              "type": "object",
+              "properties": {
+                "fileName": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "fileName",
+                "content"
+              ]
+            },
             "type": "array"
           },
           "includeConfigPrivateTerms": {
@@ -138,12 +183,47 @@
       "inputSchema": {
         "properties": {
           "attachments": {
+            "items": {
+              "type": "object",
+              "properties": {
+                "fileName": {
+                  "type": "string"
+                },
+                "mimeType": {
+                  "type": "string"
+                },
+                "sourcePath": {
+                  "type": "string"
+                },
+                "inlineContent": {
+                  "type": "string"
+                },
+                "inlineEncoding": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "fileName"
+              ]
+            },
             "type": "array"
           },
           "chainId": {
             "type": "integer"
           },
           "checks": {
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "description": "Check type, e.g. jsonValid, nonEmptyText or jsonRequiredKeys with keys."
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
             "type": "array"
           },
           "cleanRoomId": {
@@ -162,6 +242,40 @@
             "type": "string"
           },
           "privateHoldoutChecks": {
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "weight": {
+                  "type": "integer"
+                },
+                "fileGlob": {
+                  "type": "string"
+                },
+                "spec": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "description": "Holdout type, e.g. containsText with needle or jsonPointerEquals with pointer and expected."
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "spec"
+              ]
+            },
             "type": "array"
           },
           "rewardMicroUsd": {
@@ -195,6 +309,40 @@
       "inputSchema": {
         "properties": {
           "checks": {
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "weight": {
+                  "type": "integer"
+                },
+                "fileGlob": {
+                  "type": "string"
+                },
+                "spec": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "description": "Holdout type, e.g. containsText with needle or jsonPointerEquals with pointer and expected."
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "spec"
+              ]
+            },
             "type": "array"
           },
           "draftId": {
@@ -222,6 +370,21 @@
             "type": "string"
           },
           "files": {
+            "items": {
+              "type": "object",
+              "properties": {
+                "fileName": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "fileName",
+                "content"
+              ]
+            },
             "type": "array"
           },
           "projectRoot": {
@@ -249,6 +412,18 @@
       "inputSchema": {
         "properties": {
           "checks": {
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "description": "Check type, e.g. jsonValid, nonEmptyText or jsonRequiredKeys with keys."
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
             "type": "array"
           },
           "fileName": {

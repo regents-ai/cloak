@@ -15,7 +15,7 @@ use crate::state::AppSession;
 #[cfg(feature = "pack-work-markets")]
 use chrono::Utc;
 #[cfg(feature = "pack-work-markets")]
-use cloak_core::arkhai::identity::{ensure_identity, load_signer, rotate_identity};
+use cloak_core::arkhai::identity::load_signer;
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::arkhai::registry::clear_live_orderbook_cache;
 #[cfg(feature = "pack-work-markets")]
@@ -226,9 +226,48 @@ impl WorkWorkbenchView {
             }
             Refresh => self.load_arkhai_snapshot(cx),
             ReconcileTab => self.batch_reconcile_active_tab(cx),
-            ManageId(rot) => self.manage_id(rot, cx),
+            ManageId(rot) => {
+                let prior = self
+                    .arkhai
+                    .snapshot
+                    .loaded()
+                    .and_then(|s| s.buyer_identity.as_ref())
+                    .map(|id| id.principal.clone());
+                if rot != prior.is_some() {
+                    return self.fail("Refresh Arkhai before changing the buyer ID.", cx);
+                }
+                crate::spheres::shared_integration::choose_new_wallet_backup(
+                    &self.service,
+                    &self.window_id,
+                    if rot { "Rotate Arkhai ID" } else { "Arkhai ID" },
+                    _w,
+                    cx,
+                    move |view, backup, cx| {
+                        let prior = prior.clone();
+                        view.run_arkhai_setup(cx, move |svc, generation| {
+                            svc.create_arkhai_identity(generation, prior.as_deref(), backup)
+                        });
+                    },
+                )
+            }
             Balances => self.check_balances(cx),
-            CreateWallet => self.create_wallet(cx),
+            CreateWallet => crate::spheres::shared_integration::choose_new_wallet_backup(
+                &self.service,
+                &self.window_id,
+                "Arkhai wallet",
+                _w,
+                cx,
+                |view, backup, cx| {
+                    view.run_arkhai_setup(cx, move |svc, generation| {
+                        svc.save_cloud_wallet_backup(
+                            generation,
+                            &backup.destination,
+                            &backup.passphrase,
+                            Some(WalletKind::Arkhai),
+                        )
+                    });
+                },
+            ),
             SetDomain(d) => {
                 self.arkhai.domain_filter = d;
                 cx.notify();
@@ -561,26 +600,6 @@ impl WorkWorkbenchView {
         self.arkhai.orderbook = LiveLoadState::NotLoaded;
     }
 
-    fn manage_id(&mut self, rot: bool, cx: &mut Cx) {
-        let lk = "Unlock Cloak before managing Arkhai identity.";
-        let Some(dir) = self.unlocked_data_dir(lk, cx) else {
-            return;
-        };
-        let res = if rot {
-            rotate_identity(&dir).map(|(id, _)| id)
-        } else {
-            ensure_identity(&dir).map(|(id, _)| id)
-        };
-        match res {
-            Ok(id) => {
-                self.load_arkhai_snapshot(cx);
-                let p = Format::end_truncate(&id.principal, 34);
-                self.succeed(format!("Arkhai identity ready · {p}"), cx);
-            }
-            Err(e) => self.fail(e.to_string(), cx),
-        }
-    }
-
     fn fetch_listings(&mut self, cx: &mut Cx) {
         let Some(snap) = self.arkhai.snapshot.loaded() else {
             return;
@@ -614,27 +633,38 @@ impl WorkWorkbenchView {
         self.spawn_net("Fetching listings…", (true, true), go, done, cx);
     }
 
-    fn create_wallet(&mut self, cx: &mut Cx) {
-        let Some(dir) = self.unlocked_data_dir("Unlock Cloak to create a wallet.", cx) else {
+    fn run_arkhai_setup(
+        &mut self,
+        cx: &mut Cx,
+        run: impl FnOnce(cloak_desktop_service::DesktopService, u64) -> Result<String, String>
+        + Send
+        + 'static,
+    ) {
+        let Ok(session) = self.service.snapshot() else {
             return;
         };
-        let res = open_vault(&dir, false, |st| {
-            if let Some(a) = st.wallet_address_for_kind(WalletKind::Arkhai) {
-                return Ok(a.to_owned());
-            }
-            st.create_wallet(WalletKind::Arkhai, "Arkhai Wallet")
-                .map(|w| w.address)
-                .map_err(|e| e.to_string())
-        });
-        let Ok(addr) = res else {
-            let m = "Could not create the Arkhai wallet. Unlock the credential store.";
-            return self.fail(m, cx);
-        };
-        self.arkhai.wallet_address = Some(addr);
-        self.load_arkhai_snapshot(cx);
-        let m =
-            "Wallet ready. Your next .cloakvault export includes the wallet and any Ed25519 ID.";
-        self.succeed(m, cx);
+        let generation = session.service_generation;
+        let svc = self.service.clone();
+        crate::spheres::shared_integration::spawn_bg_ui(
+            cx,
+            move || run(svc, generation),
+            move |view, result, cx| {
+                if !view
+                    .service
+                    .snapshot()
+                    .is_ok_and(|s| !s.locked && s.service_generation == generation)
+                {
+                    return;
+                }
+                match result {
+                    Ok(message) => {
+                        view.load_arkhai_snapshot(cx);
+                        view.succeed(message, cx);
+                    }
+                    Err(message) => view.fail(message, cx),
+                }
+            },
+        );
     }
 
     fn check_balances(&mut self, cx: &mut Cx) {

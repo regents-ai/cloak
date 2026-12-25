@@ -3,7 +3,11 @@
 //! re-rehearsal, `PolicyEpoch` & hard-blocked scopes, Project Context Packs, Job Journal,
 //! and Ed25519 receipts.
 
+mod jobs;
+mod patch;
 mod peer;
+
+pub(super) use patch::PeerPatchState;
 
 use super::break_ui::{
     ContextPackRow, JobRow, UnifiedProposalRow, build_context_packs, build_job_journal_rows,
@@ -22,7 +26,7 @@ use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use chrono::{DateTime, Utc};
 use cloak_core::agent_home::{
-    CapabilityScope, DurableJob, JobState, Proposal, ProposalStatus, StagedHandoffPreview,
+    CapabilityScope, JobState, Proposal, ProposalStatus, StagedHandoffPreview,
     current_runtime_session_id,
 };
 use cloak_core::app_platform::{PendingProposalItem, PendingProposalStatus, compute_posture_hash};
@@ -32,11 +36,13 @@ use cloak_core::approval_contract::{
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::siwa_identity::{SiwaGrantProposal, SiwaGrantProposalStatus};
 use cloak_core::task_grant::ShieldedReservation;
-use cloak_desktop_service::domains::agent_home::{AGENT_TURN_OP_ID, agent_run};
+use cloak_desktop_service::domains::agent_home::{
+    AGENT_TURN_OP_ID, ASSIGNMENT_OP_ID, CONSULT_OP_ID, agent_run,
+};
 use cloak_desktop_service::{AgentHomeOp, AgentHomePosture, DesktopService, VerifiedAgentHomeOp};
 use cloak_platform::chrome::{
-    CloakDestination, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute, RegentsSubRoute,
-    WorkSubRoute,
+    AppsSubRoute, CloakDestination, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute,
+    RegentsSubRoute, WorkSubRoute,
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, ConfirmSheet, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader,
@@ -311,44 +317,6 @@ fn wallet_entry(it: &InboxProposalRef) -> AgentHomeProposalEntry {
     )
 }
 
-fn summarize_job(job: &DurableJob) -> String {
-    if let Some(r) = job
-        .stop_unconfirmed_reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return r.to_owned();
-    }
-    let mut parts = Vec::new();
-    if let Some(pid) = job.proposal_id {
-        let s: String = pid.to_string().chars().take(8).collect();
-        parts.push(format!("Proposal {s}"));
-    }
-    if job.checkpoint_json.is_some() {
-        parts.push("checkpoint saved".into());
-    }
-    if !job.output_resource_ids.is_empty() {
-        parts.push(Format::plural(
-            job.output_resource_ids.len(),
-            "output artifact",
-            "output artifacts",
-        ));
-    }
-    if !job.spend_reservation_ids.is_empty() {
-        parts.push(Format::plural(
-            job.spend_reservation_ids.len(),
-            "spend reservation",
-            "spend reservations",
-        ));
-    }
-    if parts.is_empty() {
-        "Recorded in durable job journal (read-only view).".into()
-    } else {
-        parts.join(" · ")
-    }
-}
-
 pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnapshot {
     let Some(snap) = service.load_agent_home_disk_snapshot() else {
         return AgentHomeDiskSnapshot::default();
@@ -440,59 +408,71 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
         proposals.push(AgentHomeProposalEntry { row, action });
     }
     let (sid, mut abandoned) = (current_runtime_session_id(), 0usize);
-    let jobs = snap
-        .jobs
-        .into_iter()
-        .map(|job| {
-            if job.owner_session_id.as_deref() != Some(sid)
-                && matches!(job.state, JobState::Running | JobState::StopRequested)
-            {
-                abandoned += 1;
-            }
-            let jid = job.job_id;
-            let short: String = jid.to_string().chars().take(8).collect();
-            let stop_op = match (job.op_id.as_str(), job.state) {
-                (AGENT_TURN_OP_ID, JobState::Running) => {
-                    agent_run(&job).map(|(_, g)| AgentHomeOp::StopAgentTurn {
-                        job_id: jid,
-                        run_generation: g,
-                    })
+    let mut callers = BTreeMap::new();
+    if snap.jobs.iter().any(|job| job.op_id == ASSIGNMENT_OP_ID) {
+        let (apps, error) = service.connected_app_snapshot();
+        if error.is_none() {
+            callers.extend(apps.into_iter().map(|app| (app.saved.id, app.saved.name)));
+        }
+    }
+    let jobs =
+        snap.jobs
+            .into_iter()
+            .map(|job| {
+                if job.owner_session_id.as_deref() != Some(sid)
+                    && matches!(job.state, JobState::Running | JobState::StopRequested)
+                {
+                    abandoned += 1;
                 }
-                (AGENT_TURN_OP_ID, _) => None,
-                (
-                    _,
-                    JobState::Running
-                    | JobState::Queued
-                    | JobState::Reconciling
-                    | JobState::SuspendedOnSleep,
-                ) => Some(AgentHomeOp::RequestJobStop { job_id: jid }),
-                (_, JobState::StopRequested | JobState::StopUnconfirmed) => {
-                    Some(AgentHomeOp::ConfirmJobStop { job_id: jid })
+                let jid = job.job_id;
+                let stop_op = match (job.op_id.as_str(), job.state) {
+                    (AGENT_TURN_OP_ID | ASSIGNMENT_OP_ID, JobState::Running) => agent_run(&job)
+                        .map(|(_, g)| AgentHomeOp::StopAgentTurn {
+                            job_id: jid,
+                            run_generation: g,
+                        }),
+                    (AGENT_TURN_OP_ID | ASSIGNMENT_OP_ID | CONSULT_OP_ID, _) => None,
+                    (
+                        _,
+                        JobState::Running
+                        | JobState::Queued
+                        | JobState::Reconciling
+                        | JobState::SuspendedOnSleep,
+                    ) => Some(AgentHomeOp::RequestJobStop { job_id: jid }),
+                    (_, JobState::StopRequested | JobState::StopUnconfirmed) => {
+                        Some(AgentHomeOp::ConfirmJobStop { job_id: jid })
+                    }
+                    _ => None,
+                };
+                let app = job.proposal_id.is_some_and(|id| approved.contains(&id));
+                JobRow {
+                    job_id: jid.to_string(),
+                    summary: if job.op_id == AGENT_TURN_OP_ID
+                        && job.state == JobState::Running
+                        && stop_op.is_none()
+                    {
+                        "This run needs review in Chat.".into()
+                    } else if job.op_id == ASSIGNMENT_OP_ID
+                        && let Some(caller) = callers.get(&job.principal_id)
+                    {
+                        format!("{caller} · {}", jobs::summary(&job))
+                    } else {
+                        jobs::summary(&job)
+                    },
+                    updated_label: format_relative_age(job.updated_at, now),
+                    can_recover_handoff: is_recoverable_handoff_job(
+                        &job.op_id,
+                        job.state,
+                        app,
+                        job.checkpoint_json.is_some(),
+                    ),
+                    stop_op,
+                    op_id: job.op_id,
+                    state: job.state,
+                    proposal_id: job.proposal_id,
                 }
-                _ => None,
-            };
-            let app = job.proposal_id.is_some_and(|id| approved.contains(&id));
-            JobRow {
-                job_id: format!("job-{short}"),
-                summary: if job.state == JobState::Running && stop_op.is_none() {
-                    "This run needs review in Chat.".into()
-                } else {
-                    summarize_job(&job)
-                },
-                updated_label: format_relative_age(job.updated_at, now),
-                can_recover_handoff: is_recoverable_handoff_job(
-                    &job.op_id,
-                    job.state,
-                    app,
-                    job.checkpoint_json.is_some(),
-                ),
-                stop_op,
-                op_id: job.op_id,
-                state: job.state,
-                proposal_id: job.proposal_id,
-            }
-        })
-        .collect();
+            })
+            .collect();
     AgentHomeDiskSnapshot {
         peers: snap.peers,
         persisted_policy_epoch: persisted,
@@ -560,7 +540,7 @@ impl WorkspaceWindow {
                         st.slot(Slot::AhSnap).seq == seq && !st.slot(Slot::AhAction).busy
                     })
             },
-            |t, snap, cx| t.update_apps_ui(cx, |st| st.agent_home = snap),
+            |t, snap, cx| t.update_apps_ui(cx, |st| st.set_agent_home(snap)),
         );
     }
 
@@ -602,6 +582,21 @@ impl WorkspaceWindow {
         else {
             return;
         };
+        if matches!(&op, VerifiedAgentHomeOp::ApplyPeerWorkerPatch { .. })
+            && !self
+                .apps_ui(cx)
+                .is_some_and(|st| st.peer_patch.matches_op(&op))
+        {
+            self.update_apps_ui(cx, |st| {
+                st.slot_mut(Slot::AhAction).finish(seq);
+                st.clear_peer_patch();
+                st.set_notice(
+                    NoticeTone::SecurityOrange,
+                    "Review the exact patch before applying.",
+                );
+            });
+            return;
+        }
         if let VerifiedAgentHomeOp::ApprovePeerHandoff {
             expected_policy_epoch,
             ..
@@ -670,12 +665,20 @@ impl WorkspaceWindow {
             let st = t.apps_ui_mut(cx);
             if st.slot(Slot::AhAction).seq != seq { return; }
             st.agent_home_presence_gen = None;
+            let patch_ok = st.peer_patch.matches_op(&op);
             let reject = |msg: String, cx: &mut Context<Self>| t.update_apps_ui(cx, |st| {
                 st.slot_mut(Slot::AhAction).busy = false;
                 st.set_notice(NoticeTone::SecurityOrange, msg);
             });
             if live.locked || service_posture(live, live_s.apps_paused) != expected {
                 return reject("Session or security posture changed during owner confirmation; action was not executed.".into(), cx);
+            }
+            if !patch_ok {
+                return reject(
+                    "Patch review changed or closed during owner confirmation; patch was not applied."
+                        .into(),
+                    cx,
+                );
             }
             let pres = match res {
                 Ok(Ok(p)) if p.is_verified() && p.auth_generation() == live.service_generation => p,
@@ -700,6 +703,10 @@ impl WorkspaceWindow {
         else {
             return;
         };
+        let st = self.apps_ui_mut(cx);
+        if st.peer_patch.clear_for_op(&op) {
+            st.slot_mut(Slot::AhPeerPatch).reset();
+        }
         cx.notify();
         self.run_ah_op(
             sess.service_generation,
@@ -734,9 +741,15 @@ impl WorkspaceWindow {
                     match res {
                         Ok(msg) => {
                             st.draft_preview = None;
+                            st.clear_peer_patch();
                             st.set_notice(ok_tone, msg);
                         }
-                        Err(err) => st.set_notice(NoticeTone::SecurityOrange, err),
+                        Err(err) => {
+                            if matches!(ok_tone, NoticeTone::LiveGreen) {
+                                st.clear_peer_patch();
+                            }
+                            st.set_notice(NoticeTone::SecurityOrange, err);
+                        }
                     }
                 });
                 if applied {
@@ -933,6 +946,13 @@ impl WorkspaceWindow {
                 )
             })
             .collect();
+        let (active, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|job| {
+            matches!(
+                job.state,
+                JobState::Queued | JobState::Running | JobState::StopRequested
+            )
+        });
+        let active_rows = self.job_journal_rows(&active, can_mut, mode, cx);
         let job_rows = self.job_journal_rows(&jobs, can_mut, mode, cx);
         let draft_el = ui
             .draft_preview
@@ -979,6 +999,10 @@ impl WorkspaceWindow {
             .when_some(store_notice(&snap.siwa_error, normal, cx), |b, n| {
                 b.standalone(n, cx)
             })
+            .when(!active_rows.is_empty(), |b| {
+                b.section("agent-home-active", "Active tasks", cx)
+                    .rows(active_rows)
+            })
             .standalone(prop_hdr, cx)
             .when(show_filters, |b| b.standalone(chips, cx))
             .when_some(draft_el, |b, el| b.standalone(el, cx))
@@ -988,7 +1012,7 @@ impl WorkspaceWindow {
         peer::render_section(
             page,
             &snap.peers,
-            sess.policy_epoch,
+            (&ui.peer_patch, sess.policy_epoch),
             (locked, can_mut, normal, cloud_online),
             (
                 |op, t: &mut Self, cx| t.dispatch_simple_ah_op(op, cx),
@@ -1001,6 +1025,7 @@ impl WorkspaceWindow {
                         cx,
                     );
                 },
+                |wid, t: &mut Self, cx| t.review_peer_patch(wid, cx),
             ),
             cx,
         )
@@ -1021,14 +1046,15 @@ impl WorkspaceWindow {
         .when(normal && snap.abandoned_job_count > 0, |b| {
             b.banner(NoticeTone::SecurityOrange, abandoned_msg, None, cx)
         })
-        .section_sub(
-            "agent-home-job-journal",
-            grp("Tasks and recovery", jobs.len(), "job", "jobs"),
-            "Cloak checks for interrupted jobs at startup.",
-            cx,
-        )
-        .empty_fallback("No tasks yet.")
-        .rows(job_rows)
+        .when(!jobs.is_empty() || active.is_empty(), |b| {
+            b.section(
+                "agent-home-job-journal",
+                grp("History and recovery", jobs.len(), "job", "jobs"),
+                cx,
+            )
+            .empty_fallback("No tasks yet.")
+            .rows(job_rows)
+        })
         .when_some(store_notice(&snap.receipts_error, normal, cx), |b, n| {
             b.standalone(n, cx)
         })
@@ -1057,17 +1083,71 @@ impl WorkspaceWindow {
     ) -> Vec<AnyElement> {
         jobs.iter()
             .map(|job| {
-                let status = format!("{} · {}", job_state_label(job.state), job.updated_label);
+                let mut label = jobs::label(job.state);
+                if job.op_id == ASSIGNMENT_OP_ID
+                    && let Some(AgentHomeOp::StopAgentTurn {
+                        job_id,
+                        run_generation,
+                    }) = &job.stop_op
+                {
+                    let thread =
+                        cloak_desktop_service::domains::agent_home::connected_task_thread(*job_id);
+                    if let Some(pacing) = self
+                        .service
+                        .skycloak_thread_pacing(&thread, *run_generation)
+                    {
+                        label = crate::spheres::task_pacing_label(&pacing, label);
+                    }
+                }
+                let status = format!("{label} · {}", job.updated_label);
                 let mut right = UiSurface::row_wrap()
                     .gap_1()
                     .child(UiSurface::quiet(status, cx));
                 if mode == BreakUiMode::Normal {
+                    if job.op_id == ASSIGNMENT_OP_ID
+                        && (job.stop_op.is_some() || job.state == JobState::Reconciling)
+                    {
+                        let (label, target) = if job.stop_op.is_some() {
+                            (
+                                "Guide",
+                                CloakDestination::Local {
+                                    sub: LocalSubRoute::Skycloak,
+                                },
+                            )
+                        } else {
+                            (
+                                "Activity",
+                                CloakDestination::Apps {
+                                    sub: AppsSubRoute::LiveActivity,
+                                },
+                            )
+                        };
+                        let focused = job.job_id.parse().ok();
+                        right = right.child(Btn::v_win_act(
+                            format!("ah-open-{}", job.job_id),
+                            label,
+                            Btn::Ghost,
+                            move |t, w, cx| {
+                                t.update_local_ui(cx, |ui| ui.quill_focus_task = focused);
+                                t.navigate_with_return(
+                                    "Agent Home",
+                                    CloakDestination::Apps {
+                                        sub: AppsSubRoute::AgentHome,
+                                    },
+                                    target.clone(),
+                                    w,
+                                    cx,
+                                );
+                            },
+                            cx,
+                        ));
+                    }
                     if job.can_recover_handoff
                         && let Some(pid) = job.proposal_id
                     {
                         let op = VerifiedAgentHomeOp::RecoverHandoff {
                             proposal_id: pid,
-                            job_short: job.job_id.clone(),
+                            job_short: jobs::short_id(job).into(),
                         };
                         right = right.child(v_btn(
                             format!("ah-recover-{}", job.job_id),
@@ -1093,12 +1173,7 @@ impl WorkspaceWindow {
                         ));
                     }
                 }
-                Row::sub(
-                    format!("{} · {}", job.job_id, job.op_id),
-                    job.summary.clone(),
-                    right,
-                    cx,
-                )
+                Row::sub(jobs::title(job), job.summary.clone(), right, cx)
             })
             .collect()
     }
@@ -1390,23 +1465,4 @@ fn render_proposal_row(
         cx,
     )
     .into_any_element()
-}
-
-fn job_state_label(state: JobState) -> &'static str {
-    match state {
-        JobState::Drafted => "Drafted",
-        JobState::Rehearsing => "Rehearsing",
-        JobState::AwaitingApproval => "Awaiting approval",
-        JobState::Queued => "Queued",
-        JobState::Running => "Running",
-        JobState::StopRequested => "Stopping",
-        JobState::Stopped => "Stopped",
-        JobState::StopUnconfirmed => "Needs review",
-        JobState::SuspendedOnSleep => "Suspended on sleep",
-        JobState::Reconciling => "Needs recovery",
-        JobState::Completed => "Completed",
-        JobState::PartialCompleted => "Partial (recoverable)",
-        JobState::Failed => "Failed",
-        JobState::Cancelled => "Cancelled",
-    }
 }

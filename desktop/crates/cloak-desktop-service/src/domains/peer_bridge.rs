@@ -24,8 +24,6 @@ use cloak_pack_peer_bridge::cli_usage::{
 use cloak_pack_peer_bridge::workers::{
     CliWorkerState, MAX_CONCURRENT_CLI_WORKERS, PeerWorkerManager, SpawnProposalStatus,
 };
-#[cfg(feature = "pack-peer-bridge")]
-use cloak_pack_peer_bridge::worktree::WorktreeReviewState;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -467,18 +465,11 @@ pub(super) fn summarize_live_workers(
     let active_count = live_workers.iter().filter(|w| w.state.is_active()).count();
     let summaries = live_workers
         .into_iter()
-        .take(MAX_WORKER_SUMMARY_ITEMS)
+        .enumerate()
+        .filter_map(|(i, w)| (i < MAX_WORKER_SUMMARY_ITEMS || w.reviewable()).then_some(w))
         .map(|w| {
-            let can_apply = !w.state.is_active()
-                && matches!(
-                    w.worktree_status,
-                    Some(WorktreeReviewState::ReadyForReview | WorktreeReviewState::ApplyFailed)
-                );
-            let can_discard = !w.state.is_active()
-                && matches!(
-                    w.worktree_status,
-                    Some(WorktreeReviewState::ReadyForReview | WorktreeReviewState::ApplyFailed)
-                );
+            let can_apply = w.reviewable();
+            let can_discard = can_apply;
             PeerCliWorkerSummary {
                 worker_id: w.worker_id,
                 runtime: w.runtime,

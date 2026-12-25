@@ -368,12 +368,18 @@ fn with_poidh_wallet_spec<T>(
 ) -> Result<T, PoidhError> {
     let seal_path = wallet_seal_path(data_dir);
     let store = SecretStore::new(poidh_dir(data_dir));
-    f(SealedEvmWalletSpec { seal_path: &seal_path, store: &store, aad: WALLET_SEAL_AAD, max_bytes: MAX_WALLET_SEAL_BYTES })
-        .map_err(map_poidh_wallet_err)
+    storage::with_file_lock::<_, std::io::Error>(&seal_path, || {
+        Ok(f(SealedEvmWalletSpec {
+            seal_path: &seal_path, store: &store, aad: WALLET_SEAL_AAD, max_bytes: MAX_WALLET_SEAL_BYTES,
+        }))
+    })
+    .map_err(|e| PoidhError::Wallet(format!("Could not lock the POIDH wallet: {e}")))?
+    .map_err(map_poidh_wallet_err)
 }
 
 fn load_poidh_signer(data_dir: &Path) -> Result<Option<EvmSecp256k1Signer>, PoidhError> {
-    let Some((key_hex, _, _)) = with_poidh_wallet_spec(data_dir, |s| s.unseal(true))? else {
+    if !poidh_wallet_exists(data_dir)? { return Ok(None); }
+    let Some((key_hex, _)) = with_poidh_wallet_spec(data_dir, |s| s.unseal())? else {
         return Ok(None);
     };
     EvmSecp256k1Signer::from_private_key_hex(key_hex.to_string())
@@ -427,7 +433,14 @@ pub fn import_poidh_wallet(data_dir: &Path, private_key_hex: &str) -> Result<Poi
     })
 }
 
+fn poidh_wallet_exists(data_dir: &Path) -> Result<bool, PoidhError> {
+    let path = wallet_seal_path(data_dir);
+    storage::reject_symlink_path(&path).and_then(|()| path.try_exists())
+        .map_err(|e| PoidhError::Wallet(format!("Could not inspect the POIDH wallet: {e}")))
+}
+
 pub fn export_poidh_wallet_entry(data_dir: &Path) -> Result<Option<VaultEntry>, PoidhError> {
+    if !poidh_wallet_exists(data_dir)? { return Ok(None); }
     with_poidh_wallet_spec(data_dir, |s| s.export_vault_entry(WalletKind::Poidh, WalletKind::Poidh.chain_id()))
 }
 

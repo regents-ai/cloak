@@ -149,31 +149,63 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
             return Err("Main window is unavailable.");
         };
         ws.update(cx, |ws, cx| {
-            if ws.is_any_break_ui_active(cx) {
-                return Err("Exit preview mode first.");
-            }
-            ws.saved_work.update(cx, |e, cx| e.sync(w, cx));
-            let new_id = ws
-                .service
-                .workspace_open_local_draft(&thread_title, &draft)
-                .ok_or("Unlock Cloak to start a chat.")?;
-            ws.bind_chat_thread(&new_id, w, cx);
-            if !ws.navigate_destination(
-                CloakDestination::Chat {
-                    item_id: Some(new_id),
-                },
-                w,
-                cx,
-            ) {
-                return Err("Your draft is in Chat.");
-            }
-            ws.return_link = Some((thread_title, return_dest));
-            Ok(())
+            ws.open_page_draft(thread_title, draft, return_dest, w, cx)
         })
     }
 }
 
 impl WorkspaceWindow {
+    fn open_page_draft(
+        &mut self,
+        thread_title: String,
+        draft: String,
+        return_dest: CloakDestination,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if self.is_any_break_ui_active(cx) {
+            return Err("Exit preview mode first.");
+        }
+        self.saved_work.update(cx, |e, cx| e.sync(w, cx));
+        let new_id = self
+            .service
+            .workspace_open_local_draft(&thread_title, &draft)
+            .ok_or("Unlock Cloak to start a chat.")?;
+        self.bind_chat_thread(&new_id, w, cx);
+        if !self.navigate_destination(
+            CloakDestination::Chat {
+                item_id: Some(new_id),
+            },
+            w,
+            cx,
+        ) {
+            return Err("Your draft is in Chat.");
+        }
+        self.return_link = Some((thread_title, return_dest));
+        Ok(())
+    }
+
+    /// Only the public page label and bundled guide copy go into this unsent draft.
+    pub(super) fn ask_about_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let dest = self.current_destination(cx);
+        let label = crate::router::destination_back_label(&dest, None);
+        let subject = label.rsplit(" · ").next().unwrap_or(&label);
+        let mut draft = format!(
+            "How do I get started with {label} in Cloak? Mention any costs or data sharing. Flag anything you can’t verify."
+        );
+        if let Some(hit) = self.help_catalog.search(subject).first()
+            && let Some(excerpt) = hit.matched_snippet.as_deref()
+            && excerpt.to_lowercase().contains(&subject.to_lowercase())
+        {
+            draft.push_str("\n\nFrom the Cloak Guide\n");
+            draft.push_str(excerpt);
+        }
+        self.agents_popover_open = false;
+        if let Err(reason) = self.open_page_draft(label, draft, dest, w, cx) {
+            self.push_session_notice(reason.into(), cx);
+        }
+    }
+
     pub(crate) fn shell_handle(&self, cx: &Context<Self>) -> ShellHandle {
         Rc::new(cx.weak_entity())
     }

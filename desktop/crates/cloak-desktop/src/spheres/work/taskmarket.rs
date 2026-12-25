@@ -92,7 +92,16 @@ impl WorkWorkbenchView {
                 self.tm.wb.import_key_input = None;
                 cx.notify();
             }
-            CreateWallet => self.tm_setup_wallet(TaskmarketWalletSetup::CreateDedicated, cx),
+            CreateWallet => crate::spheres::shared_integration::choose_new_wallet_backup(
+                &self.service,
+                &self.window_id,
+                "Taskmarket wallet",
+                w,
+                cx,
+                |view, backup, cx| {
+                    view.tm_setup_wallet(TaskmarketWalletSetup::CreateDedicated(backup), cx)
+                },
+            ),
             ReuseWallet(k) => self.tm_setup_wallet(TaskmarketWalletSetup::ReuseCloak(k), cx),
             ToggleImportKey => self.tm_toggle_import_key(w, cx),
             SelectChain(cid) => self.tm_update_config(

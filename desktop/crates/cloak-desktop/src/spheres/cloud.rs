@@ -236,8 +236,12 @@ impl WorkspaceWindow {
     pub(super) fn select_cloud_tab(&mut self, tab: CloudTab, cx: &mut Context<Self>) {
         let prev = self.current_cloud_destination(cx);
         self.update_cloud_ui(cx, |ui| {
-            if ui.active_tab != tab || !matches!(tab, CloudTab::Provider(_)) {
+            let tab_changed = ui.active_tab != tab;
+            if tab_changed || !matches!(tab, CloudTab::Provider(_)) {
                 ui.selected_item_id = None;
+            }
+            if tab_changed {
+                ui.clear_idle_wallet_setup();
             }
             ui.pearl_section = CloudSubRoute::Pearl;
             ui.active_tab = tab;

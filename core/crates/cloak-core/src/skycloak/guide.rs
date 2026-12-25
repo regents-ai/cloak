@@ -112,8 +112,24 @@ impl PredictionPacingGate {
         }
     }
 
+    /// Stop can interrupt a host call as well as the wait for a prediction.
+    pub async fn stopped(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if matches!(self.snapshot().state, PacingState::Stopped { .. }) { return; }
+            notified.await;
+        }
+    }
+
     /// Awaits host pacing clearance immediately before dispatching a model prediction.
     pub async fn before_prediction(&self) -> PacingDecision {
+        self.admit_prediction(true).await
+    }
+
+    /// A separate reviewer shares the pace, but cannot consume instructions meant for its parent.
+    pub async fn admit_prediction(&self, accept_direction: bool) -> PacingDecision {
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
@@ -131,8 +147,8 @@ impl PredictionPacingGate {
                         if matches!(g.state, PacingState::StepOnce) {
                             g.state = PacingState::Paused { reason: "Paused after single step.".into() };
                         }
-                        Some(g.pending_redirect.take()
-                            .map_or(PacingDecision::Proceed, PacingDecision::ProceedWithRedirect))
+                        let direction = if accept_direction { g.pending_redirect.take() } else { None };
+                        Some(direction.map_or(PacingDecision::Proceed, PacingDecision::ProceedWithRedirect))
                     }
                     PacingState::Paused { .. } => { g.waiting_before_prediction = true; None }
                 }
@@ -153,7 +169,7 @@ pub enum ToolMutationClass {
 
 const READONLY_TOOLS: &[&str] = &[
     "read_file", "list_files", "search_files", "vcs_status_readonly", "read_passages",
-    "observe_screen", "read_observation", "highlight_guide", "recall_context", "step_details",
+    "observe_screen", "read_observation", "highlight_guide", "recall_context", "step_details", "find_integrations",
 ];
 
 /// Classifies a tool invocation conservatively: unknown tools default to `PossiblyMutating`.

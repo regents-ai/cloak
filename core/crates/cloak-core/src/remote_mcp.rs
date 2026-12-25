@@ -337,8 +337,8 @@ pub async fn forward_mcp_jsonrpc_http(
     }
     let request = serde_json::from_slice::<serde_json::Value>(line).unwrap_or_default();
     // Delegation includes time for the owner to review the request and for local inference.
-    let delegate =
-        request["method"] == "tools/call" && request["params"]["name"] == "cloak_delegate";
+    let delegate = request["method"] == "tools/call"
+        && matches!(request["params"]["name"].as_str(), Some("cloak_delegate" | "cloak_assign"));
     let timeout = std::time::Duration::from_secs(if delegate { 660 } else { 60 });
     let client = crate::integration_kit::IntegrationHttp::loopback(None, timeout, None)
         .map_err(|e| format!("http client: {e}"))?;

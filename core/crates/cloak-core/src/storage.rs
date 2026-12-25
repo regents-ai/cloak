@@ -106,7 +106,7 @@ pub fn open_verified_regular_file(
     let mut opts = OpenOptions::new();
     match access {
         FileAccess::Read => opts.read(true),
-        FileAccess::WriteForRemoval => opts.write(true),
+        FileAccess::WriteForRemoval => opts.read(cfg!(unix)).write(true),
         FileAccess::Lock => opts.read(true).write(true).create(true).truncate(false),
     };
     #[cfg(unix)]
@@ -241,6 +241,26 @@ pub fn create_new_owner_only_file(path: &Path) -> io::Result<fs::File> {
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     opts.open(path)
+}
+
+/// A user-selected backup must never replace an existing file or change directory permissions.
+pub fn save_new_encrypted_backup(path: &Path, bytes: &[u8]) -> io::Result<Vec<u8>> {
+    reject_symlink_path(path)?;
+    let parent = parent_or_dot(path);
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    set_owner_only_file_permissions(file.path())?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    // Make the finished copy visible only after the encrypted data reaches disk.
+    file.persist_noclobber(path).map_err(|err| match err.error.kind() {
+        io::ErrorKind::AlreadyExists => io::Error::new(err.error.kind(), "Choose a new filename to keep your earlier backup."),
+        _ => err.error,
+    })?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
+    read_bounded_regular_file_if_present(path, bytes.len() as u64, "wallet backup")?
+        .filter(|saved| saved == bytes)
+        .ok_or_else(|| io::Error::other("Could not verify the saved backup. Choose another location."))
 }
 
 /// Removes `path` if it exists, treating `NotFound` as success.
@@ -420,6 +440,44 @@ pub fn default_config_dir() -> PathBuf {
 pub fn default_runtime_dir() -> PathBuf {
     #[cfg(all(unix, not(target_os = "macos")))] { env_path("XDG_RUNTIME_DIR").map(|p| p.join("regents-cloak")).unwrap_or_else(|| default_data_dir().join("run")) }
     #[cfg(any(windows, target_os = "macos"))] { default_data_dir().join("run") } }
+/// 0.11 used “Shielded Wallet”. Reuse its encrypted journals in place. An empty
+/// directory, a cached proof or a test-chain rehearsal is not a second wallet.
+pub fn shielded_wallet_dir(data_dir: &Path) -> io::Result<PathBuf> {
+    fn has_journals(dir: &Path) -> io::Result<bool> {
+        reject_symlink_path(dir)?;
+        let entries = match fs::read_dir(dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            result => result?,
+        };
+        let mut saved = false;
+        for item in entries {
+            let entry = item?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if (name.ends_with(".state2") && !name.starts_with("tc-"))
+                || (name.ends_with(".state") && !name.contains("-31337-"))
+            {
+                if !entry.file_type()?.is_file() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid wallet journal"));
+                }
+                saved = true;
+            }
+        }
+        Ok(saved)
+    }
+
+    let current = data_dir.join("shielded-wallet");
+    let earlier = data_dir.join("Shielded Wallet");
+    match (has_journals(&current)?, has_journals(&earlier)?) {
+        (true, true) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Both Shielded Wallet and shielded-wallet contain wallet history. Preserve both copies.",
+        )),
+        (false, true) => Ok(earlier),
+        (_, false) => Ok(current),
+    }
+}
+
 /// Relative paths inside `default_data_dir()` holding user wallets, ledgers, or custody journals
 /// that uninstallers and cleanups MUST preserve (WIN-3).
 pub const FINANCIAL_STATE_REL_PATHS: &[&str] = &["credentials.enc", "spend-ledger.json", "bridge-journal.json", "arc-bridge-journal.json",
@@ -428,7 +486,8 @@ pub const FINANCIAL_STATE_REL_PATHS: &[&str] = &["credentials.enc", "spend-ledge
     "monerium/config.json", "monerium/journal-sandbox.json",
     "monerium/journal-production.json", "monerium/accounting.json",
     "poidh/wallet.seal", "poidh/ops.json", "imd/wallet.seal", "imd/journal.json", "imd/proposals.json",
-    "tacit/starfish-journal.json", "wallet/spend-receipts.json", "wallet/shielded-grants.json",];
+    "tacit/starfish-journal.json", "wallet/spend-receipts.json", "wallet/shielded-grants.json",
+    "shielded-wallet", "Shielded Wallet", "zcash", "Zcash Wallet",];
 /// Relative paths inside `default_data_dir()` holding non-financial settings/caches safe to reset.
 pub const NON_FINANCIAL_DATA_REL_PATHS: &[&str] = &["config.json", "connected-apps.json", "ai-profile.json", "private-inbox.json",
     "permissions", "knowledge-history", "rag.sqlite", "chat-history.sqlite3", "models", "tor-data", "run",];
@@ -671,16 +730,28 @@ impl SecretStore { pub const DEFAULT_PASSPHRASE_ROUNDS: u32 = 600_000; pub const
     #[cfg(not(windows))] const UNIX_MAGIC_PASSPHRASE: &'static [u8; 8] = b"CLKSEC03";
     #[cfg(not(windows))] const UNIX_MAGIC_MACOS_KEYCHAIN: &'static [u8; 8] = b"CLKSEC04";
     #[cfg(not(windows))]
-    fn load_or_create_unix_key(&self) -> Result<[u8; 32], StorageError> { let path = self.key_dir.join(".cloak-secret-key"); with_file_lock::<[u8; 32], StorageError>(&path, || {
-            let mut key = [0u8; 32]; if path.exists() { let bytes = fs::read(&path)?;
-                if bytes.len() != 32 { return Err(StorageError::Crypto("local secret master key has invalid length".into())); } key.copy_from_slice(&bytes);
-            } else { OsRng.fill_bytes(&mut key); write_owner_only_atomically(&path, &key)?; } Ok(key) }) }
+    fn load_or_create_unix_key(&self) -> Result<[u8; 32], StorageError> {
+        let path = self.key_dir.join(".cloak-secret-key");
+        with_file_lock(&path, || {
+            if let Some(key) = read_local_key(&path)? {
+                return Ok(key);
+            }
+            let mut key = Zeroizing::new([0u8; 32]);
+            OsRng.fill_bytes(&mut *key);
+            write_owner_only_atomically(&path, &*key)?;
+            Ok(*key)
+        })
+    }
     #[cfg(not(windows))]
     fn load_secret_service_key(&self, create: bool) -> Result<[u8; 32], StorageError> {
-        #[cfg(all(target_os = "linux", feature = "linux-keyring"))]
-        { linux_keyring_impl::load_master_key(&self.key_dir, create) }
-        #[cfg(all(target_os = "linux", not(feature = "linux-keyring")))]
-        { linux_secret_tool_impl::load_master_key(&self.key_dir, create) }
+        #[cfg(target_os = "linux")]
+        {
+            #[cfg(feature = "linux-keyring")]
+            use linux_keyring_impl as keyring;
+            #[cfg(not(feature = "linux-keyring"))]
+            use linux_secret_tool_impl as keyring;
+            with_file_lock(&self.legacy_local_key_path(), || keyring::load_master_key(&self.key_dir, create))
+        }
         #[cfg(not(target_os = "linux"))]
         {
             let _ = create;
@@ -711,7 +782,8 @@ impl SecretStore { pub const DEFAULT_PASSPHRASE_ROUNDS: u32 = 600_000; pub const
             UnixSecretMode::LocalKeyFile => Self::seal_envelope(Self::UNIX_MAGIC_LOCAL, &mut self.load_or_create_unix_key()?, plaintext, entropy),
             UnixSecretMode::RequireSecretService => Self::seal_envelope(Self::UNIX_MAGIC_SECRET_SERVICE, &mut self.load_secret_service_key(true)?, plaintext, entropy),
             UnixSecretMode::Auto => {
-                if Self::is_macos_keychain_available_for(&self.key_dir) && let Ok(mut key) = self.load_or_create_macos_keychain_key(true) {
+                if Self::is_macos_keychain_available_for(&self.key_dir) {
+                    let mut key = self.load_or_create_macos_keychain_key(true)?;
                     return Self::seal_envelope(Self::UNIX_MAGIC_MACOS_KEYCHAIN, &mut key, plaintext, entropy);
                 }
                 #[cfg(target_os = "linux")]
@@ -739,16 +811,16 @@ impl SecretStore { pub const DEFAULT_PASSPHRASE_ROUNDS: u32 = 600_000; pub const
                 if ciphertext.len() < 36 { return Err(invalid()); }
                 let mut key = if m == Self::UNIX_MAGIC_LOCAL {
                     let legacy_path = self.key_dir.join(".cloak-secret-key");
-                    if legacy_path.exists() {
-                        let k = self.load_or_create_unix_key()?;
+                    let legacy = with_file_lock(&legacy_path, || read_local_key(&legacy_path))?;
+                    if let Some(k) = legacy {
                         // Automatically migrate legacy plaintext key into OS keyring when available.
                         #[cfg(target_os = "macos")]
                         if Self::is_macos_keychain_available_for(&self.key_dir) {
-                            let _ = macos_keychain_impl::migrate_legacy_key_if_present(&self.key_dir);
+                            let _ = self.load_or_create_macos_keychain_key(false).map(Zeroizing::new);
                         }
                         #[cfg(target_os = "linux")]
                         if Self::is_secret_service_available() {
-                            let _ = self.load_secret_service_key(true);
+                            let _ = self.load_secret_service_key(true).map(Zeroizing::new);
                         }
                         k
                     } else if Self::is_macos_keychain_available_for(&self.key_dir) {
@@ -809,29 +881,58 @@ pub fn unix_socket_owned_by_self(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == unsafe { libc::geteuid() })
 }
+#[cfg(not(windows))]
+fn read_local_key(path: &Path) -> Result<Option<[u8; 32]>, StorageError> {
+    let Some(raw) = read_bounded_regular_file_if_present(path, 32, "local secret master key")? else {
+        return Ok(None);
+    };
+    Zeroizing::new(raw).as_slice().try_into().map(Some)
+        .map_err(|_| StorageError::Crypto("local secret master key has invalid length".into()))
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn cleanup_matching_legacy_key(legacy_path: &Path, key: &[u8; 32]) {
-    if legacy_path.is_file() && let Ok(raw) = fs::read(legacy_path) {
-        let raw = Zeroizing::new(raw);
-        if raw.len() == 32 && crate::state::constant_time_eq(&raw, key) { scrub_and_remove_legacy_file(legacy_path); }
+    // This key can protect several wallets. Only unlink the file we compared to
+    // the keyring readback. Wiping before unlink could leave a zero key on disk.
+    use std::os::unix::fs::FileExt;
+    let Ok(Some(mut file)) = open_verified_regular_file(legacy_path, FileAccess::WriteForRemoval, "local secret master key") else {
+        return;
+    };
+    let mut raw = Zeroizing::new([0u8; 32]);
+    if file.metadata().is_ok_and(|m| m.len() == 32)
+        && file.read_exact(&mut *raw).is_ok()
+        && crate::state::constant_time_eq(&*raw, key)
+        && let Ok(wipe) = file.try_clone()
+        && remove_verified_file(legacy_path, file).is_ok()
+    {
+        let _ = wipe.write_all_at(&[0u8; 32], 0);
+        let _ = wipe.sync_all();
     }
 }
+
 #[cfg(target_os = "linux")]
-fn read_legacy_or_generate_key(legacy_path: &Path) -> Result<([u8; 32], bool), StorageError> {
-    let mut key = [0u8; 32];
-    if legacy_path.is_file() {
-        let raw = Zeroizing::new(fs::read(legacy_path)?);
-        if raw.len() != 32 { return Err(StorageError::Crypto("legacy .cloak-secret-key has invalid length".into())); }
-        key.copy_from_slice(&raw);
-        Ok((key, true))
-    } else {
-        OsRng.fill_bytes(&mut key);
-        Ok((key, false))
+fn read_legacy_or_generate_key(legacy_path: &Path) -> Result<Zeroizing<[u8; 32]>, StorageError> {
+    if let Some(key) = read_local_key(legacy_path)? {
+        return Ok(Zeroizing::new(key));
     }
+    let mut key = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(&mut *key);
+    Ok(key)
 }
 #[cfg(target_os = "macos")]
-mod macos_keychain_impl { use std::fs; use std::io::Write; use std::path::{Path, PathBuf}; use std::process::{Command, Stdio}; use chacha20poly1305::aead::OsRng; use rand::RngCore;
-    use zeroize::{Zeroize, Zeroizing}; use super::{StorageError, cleanup_matching_legacy_key, decode_hex_key_32, key_dir_fingerprint, scrub_and_remove_legacy_file}; const SERVICE: &str = "sh.regents.cloak.secret-store";
+mod macos_keychain_impl {
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use chacha20poly1305::aead::OsRng;
+    use rand::RngCore;
+    use zeroize::Zeroizing;
+    use super::{StorageError, cleanup_matching_legacy_key, decode_hex_key_32, key_dir_fingerprint, read_local_key, with_file_lock};
+
+    const SERVICE: &str = "sh.regents.cloak.secret-store";
+    // security(1) returns the low byte of the Keychain OSStatus.
+    const ITEM_NOT_FOUND: i32 = -25300i32 & 0xff;
+
     fn custom_keychain() -> Option<PathBuf> { std::env::var_os("CLOAK_MACOS_KEYCHAIN_PATH").filter(|v| !v.is_empty()).map(PathBuf::from) }
     pub(super) fn is_temp_dir(dir: &Path) -> bool { let tmp = std::env::temp_dir(); let tmp_canon = tmp.canonicalize().unwrap_or_else(|_| tmp.clone());
         let dir_canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
@@ -839,78 +940,88 @@ mod macos_keychain_impl { use std::fs; use std::io::Write; use std::path::{Path,
     pub fn is_available(key_dir: Option<&Path>) -> bool { if std::env::var_os("CLOAK_DISABLE_MACOS_KEYCHAIN").is_some() || std::env::var("CLOAK_DEV_NO_KEYCHAIN").ok().as_deref() == Some("1") { return false; }
         // Never touch the developer's live login Keychain during tests or temp-dir operations unless a test keychain is provided.
         if custom_keychain().is_none() && (cfg!(test) || key_dir.is_some_and(is_temp_dir)) { return false; } Path::new("/usr/bin/security").is_file() }
-    fn find_keychain_key(account: &str, kc: Option<&PathBuf>) -> Option<[u8; 32]> {
-        let mut find = Command::new("/usr/bin/security"); find.args(["find-generic-password", "-s", SERVICE, "-a", account, "-w"]);
-        if let Some(p) = kc { find.arg(p); }
-        let out = find.output().ok()?;
-        out.status.success().then(|| decode_hex_key_32(&out.stdout)).flatten()
+    fn find_keychain_key(account: &str, kc: Option<&PathBuf>) -> Result<Option<[u8; 32]>, StorageError> {
+        let mut find = Command::new("/usr/bin/security");
+        find.args(["find-generic-password", "-s", SERVICE, "-a", account, "-w"]);
+        if let Some(p) = kc {
+            find.arg(p);
+        }
+        let out = find.output()?;
+        let bytes = Zeroizing::new(out.stdout);
+        match out.status.code() {
+            Some(0) => decode_hex_key_32(&bytes).map(Some)
+                .ok_or_else(|| StorageError::Crypto("The stored Keychain key is unreadable.".into())),
+            Some(ITEM_NOT_FOUND) => Ok(None),
+            _ => Err(StorageError::Crypto("Unlock Keychain and allow Cloak access, then try again.".into())),
+        }
     }
+
     fn store_keychain_key(account: &str, kc: Option<&PathBuf>, key: &[u8; 32]) -> Result<(), StorageError> {
         let key_hex = Zeroizing::new(hex::encode(key));
         // Pass secret via `security -i` stdin (never argv) and restrict ACL with `-T /usr/bin/security`.
-        let mut child = Command::new("/usr/bin/security").arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
-            .map_err(|e| StorageError::Crypto(format!("macOS security CLI spawn failed: {e}")))?;
-        let kc_arg = kc.as_ref().map(|p| format!(" \"{}\"", p.to_string_lossy().replace('"', "\\\""))).unwrap_or_default();
-        let line = Zeroizing::new(format!("add-generic-password -U -s {SERVICE} -a {account} -w {} -T /usr/bin/security{kc_arg}\n", key_hex.as_str()));
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(line.as_bytes()).map_err(|e| StorageError::Crypto(format!("keychain stdin write: {e}")))?;
+        let kc_arg = match kc {
+            Some(path) => {
+                let path = path.to_str().filter(|s| !s.contains(['\n', '\r']))
+                    .ok_or_else(|| StorageError::Crypto("Invalid Keychain path.".into()))?;
+                format!(" \"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+            }
+            None => String::new(),
+        };
+        // Never update a matching item, even if two processes race to create it.
+        let line = Zeroizing::new(format!(
+            "add-generic-password -s {SERVICE} -a {account} -w {} -T /usr/bin/security{kc_arg}\n",
+            key_hex.as_str()
+        ));
+        let mut child = Command::new("/usr/bin/security").arg("-i")
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        let written = child.stdin.take().expect("piped stdin").write_all(line.as_bytes());
+        let status = child.wait()?;
+        written?;
+        if !status.success() {
+            return Err(StorageError::Crypto("Cloak couldn’t save the key in Keychain.".into()));
         }
-        let out = child.wait_with_output().map_err(|e| StorageError::Crypto(format!("keychain wait: {e}")))?;
-        if !out.status.success() {
-            return Err(StorageError::Crypto(format!("macOS Keychain write failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        let verified = find_keychain_key(account, kc)?.map(Zeroizing::new);
+        if !verified.is_some_and(|saved| crate::state::constant_time_eq(&*saved, key)) {
+            return Err(StorageError::Crypto("Cloak couldn’t verify the saved Keychain key.".into()));
         }
         Ok(())
     }
-    pub fn migrate_legacy_key_if_present(key_dir: &Path) -> Result<Option<[u8; 32]>, StorageError> {
-        migrate_legacy_key_in(key_dir, custom_keychain().as_ref())
-    }
-    pub(super) fn migrate_legacy_key_in(key_dir: &Path, kc: Option<&PathBuf>) -> Result<Option<[u8; 32]>, StorageError> {
-        let legacy_path = key_dir.join(".cloak-secret-key");
-        if !legacy_path.is_file() { return Ok(None); }
-        let account = key_dir_fingerprint(key_dir, true);
-        if let Some(existing) = find_keychain_key(&account, kc) {
-            cleanup_matching_legacy_key(&legacy_path, &existing);
-            return Ok(Some(existing));
-        }
-        let raw = Zeroizing::new(fs::read(&legacy_path)?);
-        if raw.len() != 32 { return Err(StorageError::Crypto("legacy .cloak-secret-key has invalid length".into())); }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&raw);
-        store_keychain_key(&account, kc, &key)?;
-        // Verify readback from Keychain BEFORE deleting the legacy plaintext key file!
-        let verified = find_keychain_key(&account, kc)
-            .filter(|readback| crate::state::constant_time_eq(readback, &key));
-        if verified.is_none() {
-            key.zeroize();
-            return Err(StorageError::Crypto("macOS Keychain migration readback verification failed".into()));
-        }
-        scrub_and_remove_legacy_file(&legacy_path);
-        Ok(Some(key))
-    }
+
     pub fn load_master_key(key_dir: &Path, create: bool) -> Result<[u8; 32], StorageError> {
         load_master_key_in(key_dir, create, custom_keychain().as_ref())
     }
+
     pub(super) fn load_master_key_in(key_dir: &Path, create: bool, kc: Option<&PathBuf>) -> Result<[u8; 32], StorageError> {
         let account = key_dir_fingerprint(key_dir, create);
-        if let Some(key) = find_keychain_key(&account, kc) {
-            cleanup_matching_legacy_key(&key_dir.join(".cloak-secret-key"), &key);
+        let legacy_path = key_dir.join(".cloak-secret-key");
+        if let Some(key) = find_keychain_key(&account, kc)? {
+            if legacy_path.try_exists()? {
+                with_file_lock::<_, StorageError>(&legacy_path, || {
+                    cleanup_matching_legacy_key(&legacy_path, &key);
+                    Ok(())
+                })?;
+            }
             return Ok(key);
         }
-        if let Some(migrated) = migrate_legacy_key_in(key_dir, kc)? {
-            return Ok(migrated);
-        }
-        if !create { return Err(StorageError::Crypto("macOS Keychain master key not found".into())); }
-        let mut key = [0u8; 32]; OsRng.fill_bytes(&mut key);
-        store_keychain_key(&account, kc, &key)?;
-        Ok(key)
-    } }
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn scrub_and_remove_legacy_file(path: &Path) {
-    if let Ok(mut f) = fs::OpenOptions::new().write(true).open(path) {
-        let _ = f.write_all(&[0u8; 32]);
-        let _ = f.sync_all();
+        with_file_lock(&legacy_path, || {
+            // A different writer may have migrated or created the item while we waited.
+            if let Some(key) = find_keychain_key(&account, kc)? {
+                cleanup_matching_legacy_key(&legacy_path, &key);
+                return Ok(key);
+            }
+            let mut key = Zeroizing::new([0u8; 32]);
+            if let Some(old) = read_local_key(&legacy_path)? {
+                *key = old;
+            } else if create {
+                OsRng.fill_bytes(&mut *key);
+            } else {
+                return Err(StorageError::Crypto("macOS Keychain master key not found".into()));
+            }
+            store_keychain_key(&account, kc, &key)?;
+            cleanup_matching_legacy_key(&legacy_path, &key);
+            Ok(*key)
+        })
     }
-    let _ = fs::remove_file(path);
 }
 #[cfg(any(all(target_os = "linux", not(feature = "linux-keyring")), test))]
 fn parse_gdbus_locked_property(stdout: &str) -> Option<bool> {
@@ -929,13 +1040,12 @@ fn ensure_secret_service_unlocked_for_create(locked_state: Option<bool>) -> Resu
 #[cfg(any(all(target_os = "linux", not(feature = "linux-keyring")), test))]
 fn classify_secret_tool_lookup(code: Option<i32>, stdout: &[u8], stderr: &str) -> Result<Option<[u8; 32]>, StorageError> {
     if code == Some(0) {
-        if stdout.iter().all(u8::is_ascii_whitespace) { return Ok(None); }
         return decode_secret_service_master_key(stdout).map(Some).ok_or_else(|| {
             StorageError::Crypto("Linux Secret Service returned an unreadable Cloak master key; refusing to overwrite it.".into())
         });
     }
     let err = stderr.trim();
-    if code == Some(1) && err.is_empty() { return Ok(None); }
+    if code == Some(1) && err.is_empty() && stdout.is_empty() { return Ok(None); }
     Err(StorageError::Crypto(format!(
         "Linux Secret Service lookup failed (keyring may be locked): {}",
         if err.is_empty() { format!("exit {code:?}") } else { err.into() }
@@ -947,11 +1057,11 @@ mod linux_secret_tool_impl {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output, Stdio};
     use std::time::{Duration, Instant};
-    use zeroize::{Zeroize, Zeroizing};
+    use zeroize::Zeroizing;
     use super::{
         StorageError, classify_secret_tool_lookup, cleanup_matching_legacy_key, configure_child_death_signal,
         ensure_secret_service_unlocked_for_create, key_dir_fingerprint, parse_gdbus_locked_property,
-        read_legacy_or_generate_key, scrub_and_remove_legacy_file,
+        read_legacy_or_generate_key,
     };
     const APP_ID: &str = "sh.regents.cloak";
     const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1029,24 +1139,24 @@ mod linux_secret_tool_impl {
             ));
         }
         ensure_secret_service_unlocked_for_create(default_collection_locked())?;
-        let (mut key, migrating) = read_legacy_or_generate_key(&legacy_path)?;
+        let key = read_legacy_or_generate_key(&legacy_path)?;
         store(&bin, &id, &key)?;
-        if migrating {
-            if lookup(&bin, &id)?.filter(|rb| crate::state::constant_time_eq(rb, &key)).is_none() {
-                key.zeroize();
-                return Err(StorageError::Crypto("Linux Secret Service migration readback verification failed".into()));
-            }
-            scrub_and_remove_legacy_file(&legacy_path);
+        let saved = lookup(&bin, &id)?.map(Zeroizing::new);
+        if !saved.is_some_and(|rb| crate::state::constant_time_eq(&*rb, &*key)) {
+            return Err(StorageError::Crypto("Could not verify the saved Linux keyring key.".into()));
         }
-        Ok(key)
+        cleanup_matching_legacy_key(&legacy_path, &key);
+        Ok(*key)
     }
 }
 #[cfg(all(target_os = "linux", feature = "linux-keyring"))]
 mod linux_keyring_impl {
     use std::path::Path;
     use std::time::Duration;
-    use zeroize::{Zeroize, Zeroizing};
-    use super::{StorageError, cleanup_matching_legacy_key, decode_secret_service_master_key, key_dir_fingerprint, read_legacy_or_generate_key, scrub_and_remove_legacy_file};
+    use zeroize::Zeroizing;
+    use super::{
+        StorageError, cleanup_matching_legacy_key, decode_secret_service_master_key, key_dir_fingerprint, read_legacy_or_generate_key,
+    };
     const APP_ID: &str = "sh.regents.cloak";
     const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
     const OP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -1091,33 +1201,43 @@ mod linux_keyring_impl {
         run_async(OP_TIMEOUT, async move {
             let kr = open_unlocked_keyring().await?;
             let attrs: Vec<(String, String)> = vec![("application".into(), APP_ID.into()), ("purpose".into(), "master-key".into()), ("store_id".into(), id)];
-            let items = kr.search_items(&attrs).await.map_err(|e| StorageError::Crypto(format!("Secret Service lookup failed: {e}")))?;
-            for item in &items {
-                let secret = item.secret().await.map_err(|e| StorageError::Crypto(format!("Secret Service read failed: {e}")))?;
-                if let Some(key) = decode_secret_service_master_key(secret.as_bytes()) { cleanup_matching_legacy_key(&legacy_path, &key); return Ok(key); }
-            }
-            if !items.is_empty() {
-                return Err(StorageError::Crypto("Linux Secret Service contains an unreadable Cloak master key; refusing to overwrite it.".into()));
+            if let Some(key) = lookup(&kr, &attrs).await? {
+                cleanup_matching_legacy_key(&legacy_path, &key);
+                return Ok(key);
             }
             if !create {
                 return Err(StorageError::Crypto(
                     "Linux Secret Service master key not found in the unlocked keyring; unlock the keyring holding your Cloak master key or restore from a .cloakvault backup.".into(),
                 ));
             }
-            let (mut key, migrating) = read_legacy_or_generate_key(&legacy_path)?;
-            let key_hex = Zeroizing::new(hex::encode(key));
-            kr.create_item("Regents Cloak Master Key", &attrs, key_hex.as_bytes(), false).await.map_err(|e| StorageError::Crypto(format!("Secret Service write failed: {e}")))?;
-            if migrating {
-                let mut verified = false;
-                for item in kr.search_items(&attrs).await.map_err(|e| StorageError::Crypto(format!("Secret Service lookup failed: {e}")))? {
-                    let secret = item.secret().await.map_err(|e| StorageError::Crypto(format!("Secret Service read failed: {e}")))?;
-                    if decode_secret_service_master_key(secret.as_bytes()).is_some_and(|rb| crate::state::constant_time_eq(&rb, &key)) { verified = true; break; }
-                }
-                if !verified { key.zeroize(); return Err(StorageError::Crypto("Linux Secret Service migration readback verification failed".into())); }
-                scrub_and_remove_legacy_file(&legacy_path);
+            let key = read_legacy_or_generate_key(&legacy_path)?;
+            let key_hex = Zeroizing::new(hex::encode(*key));
+            kr.create_item("Regents Cloak Master Key", &attrs, key_hex.as_bytes(), false).await
+                .map_err(|e| StorageError::Crypto(format!("Secret Service write failed: {e}")))?;
+            let saved = lookup(&kr, &attrs).await?.map(Zeroizing::new);
+            if !saved.is_some_and(|rb| crate::state::constant_time_eq(&*rb, &*key)) {
+                return Err(StorageError::Crypto("Could not verify the saved Linux keyring key.".into()));
             }
-            Ok(key)
+            cleanup_matching_legacy_key(&legacy_path, &key);
+            Ok(*key)
         })
+    }
+
+    async fn lookup(kr: &oo7::Keyring, attrs: &impl oo7::AsAttributes) -> Result<Option<[u8; 32]>, StorageError> {
+        let items = kr.search_items(attrs).await
+            .map_err(|e| StorageError::Crypto(format!("Secret Service lookup failed: {e}")))?;
+        let mut found: Option<Zeroizing<[u8; 32]>> = None;
+        for item in items {
+            let secret = item.secret().await
+                .map_err(|e| StorageError::Crypto(format!("Secret Service read failed: {e}")))?;
+            let key = decode_secret_service_master_key(secret.as_bytes()).map(Zeroizing::new)
+                .ok_or_else(|| StorageError::Crypto("The Cloak master key in the Linux keyring is unreadable.".into()))?;
+            if found.as_ref().is_some_and(|previous| !crate::state::constant_time_eq(&**previous, &*key)) {
+                return Err(StorageError::Crypto("The Linux keyring has conflicting Cloak master keys.".into()));
+            }
+            found = Some(key);
+        }
+        Ok(found.map(|key| *key))
     }
 }
 #[cfg(windows)] pub(crate) use windows_impl::{current_user_sid_string, runs_as_this_account};

@@ -28,6 +28,8 @@ use crate::domains::types::{PresenceEvidence, ServiceEvent, ServiceEventKind};
 use crate::domains::workspace_agent::{AgentRunState, stop_thread_run_locked};
 use crate::service::{DesktopService, ServiceInner, broadcast_event, wire_to_profile};
 
+pub const ASSIGNMENT_OP_ID: &str = super::nanocode::ASSIGNMENT;
+pub const CONSULT_OP_ID: &str = super::nanocode::CONSULT;
 pub const AGENT_TURN_OP_ID: &str = "cloak_agent_turn";
 
 #[derive(Debug, Default, Deserialize)]
@@ -124,6 +126,7 @@ pub enum VerifiedAgentHomeOp {
     ApplyPeerWorkerPatch {
         worker_id: Uuid,
         title: String,
+        expected_sha256: String,
     },
 }
 
@@ -297,14 +300,28 @@ fn check_siwa_safe(dir: &Path) -> Result<(), String> {
     .map(|_| ())
 }
 
+const ASSIGNMENT_PREFIX: &str = "assignment/";
+
+pub fn connected_task_thread(id: Uuid) -> String {
+    format!("{ASSIGNMENT_PREFIX}{id}")
+}
+
+pub fn connected_task_id(thread_id: &str) -> Option<Uuid> {
+    thread_id.strip_prefix(ASSIGNMENT_PREFIX)?.parse().ok()
+}
+
 pub fn agent_run(job: &DurableJob) -> Option<(&str, u64)> {
-    if job.op_id != AGENT_TURN_OP_ID
+    if !matches!(job.op_id.as_str(), AGENT_TURN_OP_ID | ASSIGNMENT_OP_ID)
         || job.owner_session_id.as_deref() != Some(current_runtime_session_id())
     {
         return None;
     }
     let cp = job.checkpoint_json.as_ref()?;
-    Some((cp["threadId"].as_str()?, cp["runGeneration"].as_u64()?))
+    let thread = cp["threadId"].as_str()?;
+    if job.op_id == ASSIGNMENT_OP_ID && connected_task_id(thread) != Some(job.job_id) {
+        return None;
+    }
+    Some((thread, cp["runGeneration"].as_u64()?))
 }
 
 pub(super) fn save_agent_job(dir: &Path, mut job: DurableJob) -> Result<DurableJob, String> {
@@ -439,7 +456,40 @@ fn short_id(id: Uuid) -> String {
     id.to_string().chars().take(8).collect()
 }
 
+#[derive(Clone, Debug)]
+pub struct PeerPatch {
+    pub worker_id: Uuid,
+    pub title: String,
+    pub diff: String,
+    pub sha256: String,
+}
+
 impl DesktopService {
+    pub fn review_peer_patch(&self, worker_id: Uuid) -> Result<PeerPatch, String> {
+        #[cfg(feature = "pack-peer-bridge")]
+        {
+            let (dir, live) =
+                self.with_inner(|g| mutation_context(g, "Unlock Cloak to review changes."))?;
+            let roots = self.approved_peer_roots(&dir, live)?;
+            let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
+            let (diff, sha256, title) = workers.review_worker_worktree(worker_id, &roots)?;
+            if self.approved_peer_roots(&dir, live)? != roots {
+                return Err("Project access changed.".into());
+            }
+            Ok(PeerPatch {
+                worker_id,
+                title,
+                diff,
+                sha256,
+            })
+        }
+        #[cfg(not(feature = "pack-peer-bridge"))]
+        {
+            let _ = worker_id;
+            Err("Peer Bridge is unavailable.".into())
+        }
+    }
+
     pub fn with_agent_home_gate<T>(&self, f: impl FnOnce(&Path) -> T) -> T {
         let _gate = self.agent_home_gate.lock().expect("agent_home_gate");
         f(&self.data_dir())
@@ -506,6 +556,9 @@ impl DesktopService {
                 }
             };
             let (mut jobs, jobs_error) = split_res(read_jobs(dir));
+            // The peer panel owns review and stop for CLI workers, including recovered copies.
+            #[cfg(feature = "pack-peer-bridge")]
+            jobs.retain(|job| job.op_id != cloak_pack_peer_bridge::workers::PEER_WORKER_OP_ID);
             let (receipts, receipts_error) = split_res(
                 storage::reject_symlink_path(&dir.join("job-records"))
                     .map_err(|e| format!("Refused symlink execution receipts directory: {e}"))
@@ -519,12 +572,27 @@ impl DesktopService {
                 return None;
             }
             for job in &mut jobs {
-                if job.state == JobState::Running
-                    && let Some((id, gen_id)) = agent_run(job)
-                    && let Some(t) = g.workspace_agent.thread_by_id(id)
-                    && t.active_run_generation == gen_id
-                    && t.run_state == AgentRunState::Stopping
-                {
+                if job.state != JobState::Running {
+                    continue;
+                }
+                let Some((id, generation)) = agent_run(job) else {
+                    continue;
+                };
+                let stopping = if job.op_id == ASSIGNMENT_OP_ID {
+                    g.skycloak.pacing_gates.get(id).is_some_and(|gate| {
+                        gate.run_gen() == generation
+                            && matches!(
+                                gate.snapshot().state,
+                                cloak_core::skycloak::PacingState::Stopped { .. }
+                            )
+                    })
+                } else {
+                    g.workspace_agent.thread_by_id(id).is_some_and(|t| {
+                        t.active_run_generation == generation
+                            && t.run_state == AgentRunState::Stopping
+                    })
+                };
+                if stopping {
                     job.state = JobState::StopRequested;
                 }
             }
@@ -880,18 +948,24 @@ impl DesktopService {
                 let _ = (project_root, project_name);
                 return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
             }
-        } else if let V::ApplyPeerWorkerPatch { worker_id, title } = op {
+        } else if let V::ApplyPeerWorkerPatch {
+            worker_id,
+            title,
+            expected_sha256,
+        } = op
+        {
             #[cfg(feature = "pack-peer-bridge")]
             {
                 let approved = self.approved_peer_roots(&dir, live)?;
                 let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
                 drop(_gate);
-                let (_, changed) = workers.apply_worker_worktree(worker_id, &approved)?;
+                let changed =
+                    workers.apply_worker_worktree(worker_id, &approved, &expected_sha256)?;
                 format!("Applied isolated patch from '{title}' ({changed} file(s) updated).")
             }
             #[cfg(not(feature = "pack-peer-bridge"))]
             {
-                let _ = (worker_id, title);
+                let _ = (worker_id, title, expected_sha256);
                 return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
             }
         } else {
@@ -1027,6 +1101,9 @@ impl DesktopService {
                     return Err("Reopen Agent Home before stopping this run.".into());
                 }
                 stop_thread_run_locked(&mut g, thread, Some(run_gen))?;
+                if connected_task_id(thread).is_some() {
+                    return Ok("Stopping…".into());
+                }
                 return g
                     .workspace_agent
                     .thread_by_id(thread)
@@ -1034,10 +1111,19 @@ impl DesktopService {
                     .ok_or_else(|| "Refresh Agent Home.".into());
             }
             O::RequestJobStop { job_id } | O::ConfirmJobStop { job_id } => {
-                if read_jobs(&dir)?
-                    .iter()
-                    .any(|j| j.job_id == job_id && j.op_id == AGENT_TURN_OP_ID)
-                {
+                if read_jobs(&dir)?.iter().any(|j| {
+                    if j.job_id != job_id {
+                        return false;
+                    }
+                    #[cfg(feature = "pack-peer-bridge")]
+                    if j.op_id == cloak_pack_peer_bridge::workers::PEER_WORKER_OP_ID {
+                        return true;
+                    }
+                    matches!(
+                        j.op_id.as_str(),
+                        AGENT_TURN_OP_ID | ASSIGNMENT_OP_ID | CONSULT_OP_ID
+                    )
+                }) {
                     return Err("Use Stop on the current Agent run.".into());
                 }
                 let is_req = matches!(op, O::RequestJobStop { .. });
@@ -1239,7 +1325,8 @@ impl DesktopService {
                 {
                     let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
                     drop(_gate);
-                    let snap = workers.discard_worker_worktree(worker_id)?;
+                    let approved = self.approved_peer_roots(&dir, live)?;
+                    let snap = workers.discard_worker_worktree(worker_id, &approved)?;
                     format!("Discarded isolated worktree diff from '{}'.", snap.title)
                 }
                 #[cfg(not(feature = "pack-peer-bridge"))]

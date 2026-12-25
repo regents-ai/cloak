@@ -31,8 +31,8 @@ use crate::credentials::{
 };
 use crate::integration_kit::IntegrationHttp;
 use crate::seal::{
-    MAX_BACKUP_BYTES, MAX_CLI_OUTPUT_BYTES, SealAction, SealBackupReceipt, SealBalanceSnapshot,
-    SealError, SealProverMemoryStatus, build_cli_invocation,
+    MAX_BACKUP_BYTES, MAX_CLI_OUTPUT_BYTES, SEPOLIA_CHAIN_ID, SealAction, SealBackupReceipt,
+    SealBalanceSnapshot, SealError, SealProverMemoryStatus, build_cli_invocation,
     build_loopback_rpc_seatbelt_profile, canonical_sepolia_config_json, canonicalize_seatbelt_path,
     check_prover_memory_with_reserved, ensure, err, parse_balance_envelope, parse_cli_envelope,
     redact_seal_secrets, reject_http_redirect_status, validate_encrypted_backup_bytes,
@@ -41,11 +41,13 @@ use crate::seal::{
 use crate::security_profile::SecurityProfile;
 use crate::storage::{
     PathKeyedCache, SecretBackingStatus, SecretStore, read_bounded_regular_file_if_present,
-    with_file_lock,
+    reject_symlink_path, with_file_lock,
 };
+use crate::vault::{VaultSigner, VaultEntry};
 use crate::TorSocksResolver;
 
 pub const MAX_SEAL_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+pub const SEAL_WORK_DIR_NAME: &str = "seal-sepolia";
 pub const SEAL_SIGNER_AAD: &[u8] = b"cloak-seal-sepolia-signer-v1";
 const MAX_SEAL_SIGNER_BYTES: u64 = 64 * 1024;
 const MAX_RPC_HEADER_BYTES: usize = 16 * 1024;
@@ -82,7 +84,21 @@ pub struct SealSignerStatus {
     pub backing: SecretBackingStatus,
 }
 
+pub fn seal_work_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(SEAL_WORK_DIR_NAME)
+}
+
 pub fn seal_signer_path(work_dir: &Path) -> PathBuf { work_dir.join("signer-wallet.seal") }
+
+fn account_path(work_dir: &Path) -> PathBuf {
+    work_dir.join("state").join(format!("seal-wallet-{}.json", crate::seal::pins().deployment_id))
+}
+
+pub fn seal_account_exists(work_dir: &Path) -> Result<bool, SealError> {
+    let path = account_path(work_dir);
+    reject_symlink_path(&path).map_err(map_err("seal_symlink_rejected", "Unsafe SEAL account path"))?;
+    path.try_exists().map_err(map_err("seal_io_error", "Cannot check SEAL account"))
+}
 
 fn map_sealed_wallet_err(e: SealedWalletError) -> SealError {
     match e {
@@ -135,8 +151,48 @@ pub fn provision_seal_signer(data_dir: &Path, work_dir: &Path) -> Result<SealSig
 /// Unseals the dedicated SEAL Sepolia signer key for confined worker execution.
 pub fn load_seal_signer_key(data_dir: &Path, work_dir: &Path) -> Result<Option<(String, WalletSigningKey)>, SealError> {
     let (store, path) = (SecretStore::new(data_dir), seal_signer_path(work_dir));
-    with_seal_signer_spec(&store, &path, |s| s.unseal(false))
-        .map(|opt| opt.map(|(clean, addr, _)| (addr, Zeroizing::new(format!("0x{}", clean.as_str())))))
+    with_seal_signer_spec(&store, &path, |s| s.unseal())
+        .map(|opt| opt.map(|(clean, addr)| (addr, Zeroizing::new(format!("0x{}", clean.as_str())))))
+}
+
+/// Exports `<data_dir>/seal-sepolia/signer-wallet.seal` as a `.cloakvault` `VaultSigner::Seal` entry.
+/// Strictly side-effect free when absent (never creates directories or lock files).
+pub fn export_seal_signer_entry_in(data_dir: &Path) -> Result<Option<VaultEntry<VaultSigner>>, SealError> {
+    let path = seal_signer_path(&seal_work_dir(data_dir));
+    reject_symlink_path(&path)
+        .map_err(map_err("seal_symlink_rejected", "Unsafe SEAL signer path"))?;
+    if !path.try_exists().map_err(map_err("seal_io_error", "Cannot inspect the SEAL signer"))? {
+        return Ok(None);
+    }
+    let store = SecretStore::new(data_dir);
+    with_seal_signer_spec(&store, &path, |s| {
+        s.export_vault_entry(VaultSigner::Seal, SEPOLIA_CHAIN_ID)
+    })
+}
+
+/// Restores a `.cloakvault` `VaultSigner::Seal` entry into `<data_dir>/seal-sepolia/signer-wallet.seal`
+/// without overwriting a different existing signer. Returns `Ok(true)` if newly written or `Ok(false)`
+/// if the same signer address was already present.
+pub fn import_seal_signer_entry_in(data_dir: &Path, entry: &VaultEntry<VaultSigner>) -> Result<bool, SealError> {
+    if entry.kind != VaultSigner::Seal || entry.chain_id != SEPOLIA_CHAIN_ID {
+        return Err(SealError::new(
+            "seal_invalid_signer_key",
+            "Vault entry is not a SEAL Sepolia signer.",
+        ));
+    }
+    let (_, derived) = normalize_secp256k1_key_hex(&entry.private_key_hex)
+        .map_err(|m| SealError::new("seal_invalid_signer_key", m))?;
+    if !derived.eq_ignore_ascii_case(&entry.address) {
+        return Err(SealError::new(
+            "seal_invalid_signer_key",
+            "SEAL signer key does not match its address.",
+        ));
+    }
+    let path = seal_signer_path(&seal_work_dir(data_dir));
+    reject_symlink_path(&path)
+        .map_err(map_err("seal_symlink_rejected", "Unsafe SEAL signer path"))?;
+    let store = SecretStore::new(data_dir);
+    with_seal_signer_spec(&store, &path, |s| s.restore_if_absent(&entry.private_key_hex))
 }
 
 /// Reports the honest active process confinement posture for `seal` on this host OS.

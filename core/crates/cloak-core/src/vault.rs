@@ -40,14 +40,21 @@ impl WalletRecoveryVault {
     pub fn seal_with_identities(
         entries: &[VaultEntry], identities: &[VaultIdentityEntry], passphrase: &str, rounds: u32, exported_at: DateTime<Utc>,
     ) -> Result<Vec<u8>, VaultError> {
-        validate_count(entries.len() + identities.len())?;
+        Self::seal_all(entries, identities, &[], passphrase, rounds, exported_at)
+    }
+
+    pub(crate) fn seal_all(
+        entries: &[VaultEntry], identities: &[VaultIdentityEntry], signers: &[VaultEntry<VaultSigner>],
+        passphrase: &str, rounds: u32, exported_at: DateTime<Utc>,
+    ) -> Result<Vec<u8>, VaultError> {
+        validate_count(entries.len() + identities.len() + signers.len())?;
         if passphrase.trim().chars().count() < Self::MINIMUM_PASSPHRASE_LENGTH {
             return Err(VaultError::PassphraseTooShort { minimum: Self::MINIMUM_PASSPHRASE_LENGTH });
         }
         if !(Self::MIN_ROUNDS..=Self::MAX_ROUNDS).contains(&rounds) {
             return Err(VaultError::InvalidEnvelope("KDF rounds out of allowed range".into()));
         }
-        validate_entries(entries)?;
+        validate_entries(entries, signers)?;
         validate_identities(identities)?;
 
         let (mut salt, mut nonce_bytes) = ([0u8; 32], [0u8; 12]);
@@ -56,14 +63,15 @@ impl WalletRecoveryVault {
         let salt_base64 = BASE64.encode(salt);
         let aad = additional_authenticated_data(Self::FORMAT_NAME, Self::CURRENT_VERSION, Self::KDF_NAME, rounds, &salt_base64);
 
+        let cipher = derive_cipher(passphrase, &salt, rounds)?;
         let mut plaintext = serde_json::to_vec(&WirePayload {
             exported_at: exported_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-            entries: entries.to_vec(),
-            identities: identities.to_vec(),
+            entries,
+            identities,
+            signers,
         })
         .map_err(|_| VaultError::InvalidEntry("Could not encode wallet payload.".into()))?;
 
-        let cipher = derive_cipher(passphrase, &salt, rounds)?;
         let encrypted = cipher
             .encrypt(Nonce::from_slice(&nonce_bytes), Payload { msg: &plaintext, aad: aad.as_bytes() })
             .map_err(|_| VaultError::KdfFailed);
@@ -117,8 +125,8 @@ impl WalletRecoveryVault {
         let decoded = serde_json::from_slice::<VaultPayload>(&plaintext);
         plaintext.zeroize();
         let payload = decoded.map_err(|_| VaultError::InvalidEnvelope("Decrypted payload format was unreadable.".into()))?;
-        validate_count(payload.entries.len() + payload.identities.len())?;
-        validate_entries(&payload.entries)?;
+        validate_count(payload.entries.len() + payload.identities.len() + payload.signers.len())?;
+        validate_entries(&payload.entries, &payload.signers)?;
         validate_identities(&payload.identities)?;
         Ok(payload)
     }
@@ -135,6 +143,7 @@ pub enum WalletKind {
     Tempo,
     Arc,
     Surplus,
+    #[serde(rename = "opengradient", alias = "openGradient")]
     OpenGradient,
     Taskmarket,
     Poidh,
@@ -189,13 +198,47 @@ impl WalletKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// Keep the original wallet list readable by existing Cloak clients. Dedicated
+// gas and worker signers have separate custody and belong in an optional extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct VaultEntry {
+pub enum VaultSigner {
+    Seal,
+    Zama,
+    AntseedColony,
+}
+
+impl VaultSigner {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Seal => "SEAL Sepolia Signer",
+            Self::Zama => "Zama Sepolia Wallet",
+            Self::AntseedColony => "Antseed Colony Worker",
+        }
+    }
+
+    pub const fn chain_id(self) -> u64 {
+        match self {
+            Self::Seal | Self::Zama => crate::seal::SEPOLIA_CHAIN_ID,
+            Self::AntseedColony => 8453,
+        }
+    }
+
+    pub const fn accepts_chain_id(self, cid: u64) -> bool {
+        match self {
+            Self::Seal | Self::Zama => cid == crate::seal::SEPOLIA_CHAIN_ID,
+            Self::AntseedColony => matches!(cid, 8453 | 84532),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultEntry<K = WalletKind> {
     pub address: String,
     #[serde(rename = "chainID")]
     pub chain_id: u64,
-    pub kind: WalletKind,
+    pub kind: K,
     pub private_key_hex: String,
 }
 
@@ -203,25 +246,41 @@ impl VaultEntry {
     pub fn new(kind: WalletKind, address: impl Into<String>, private_key_hex: impl Into<String>) -> Self {
         Self { address: address.into(), chain_id: kind.chain_id(), kind, private_key_hex: private_key_hex.into() }
     }
+}
 
+impl<K> VaultEntry<K> {
     pub fn key_bytes(&self) -> Option<[u8; 32]> {
         let trimmed = self.private_key_hex.strip_prefix("0x").or_else(|| self.private_key_hex.strip_prefix("0X")).unwrap_or(&self.private_key_hex);
-        (trimmed.len() == 64).then(|| hex::decode(trimmed).ok()?.try_into().ok()).flatten()
+        let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+        hex::decode_to_slice(trimmed, &mut *bytes).ok()?;
+        Some(*bytes)
     }
 }
 
-impl Drop for VaultEntry {
+impl<K: std::fmt::Debug> std::fmt::Debug for VaultEntry<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultEntry").field("kind", &self.kind).finish_non_exhaustive()
+    }
+}
+
+impl<K> Drop for VaultEntry<K> {
     fn drop(&mut self) {
         self.private_key_hex.zeroize();
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultIdentityEntry {
     pub kind: String,
     pub principal: String,
     pub seed_base64url: String,
+}
+
+impl std::fmt::Debug for VaultIdentityEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultIdentityEntry").field("kind", &self.kind).finish_non_exhaustive()
+    }
 }
 
 impl Drop for VaultIdentityEntry {
@@ -235,15 +294,19 @@ pub struct VaultPayload {
     pub entries: Vec<VaultEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub identities: Vec<VaultIdentityEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signers: Vec<VaultEntry<VaultSigner>>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WirePayload {
-    entries: Vec<VaultEntry>,
+struct WirePayload<'a> {
+    entries: &'a [VaultEntry],
     exported_at: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub identities: Vec<VaultIdentityEntry>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    identities: &'a [VaultIdentityEntry],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    signers: &'a [VaultEntry<VaultSigner>],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,14 +363,21 @@ fn validate_identities(identities: &[VaultIdentityEntry]) -> Result<(), VaultErr
     Ok(())
 }
 
-fn validate_entries(entries: &[VaultEntry]) -> Result<(), VaultError> {
+fn validate_entries(entries: &[VaultEntry], signers: &[VaultEntry<VaultSigner>]) -> Result<(), VaultError> {
+    validate_keys(entries, |e| (e.kind.title(), e.kind.accepts_chain_id(e.chain_id)))?;
+    validate_keys(signers, |e| (e.kind.title(), e.kind.accepts_chain_id(e.chain_id)))
+}
+
+fn validate_keys<K: Copy + Eq + std::hash::Hash>(
+    entries: &[VaultEntry<K>], describe: impl Fn(&VaultEntry<K>) -> (&'static str, bool),
+) -> Result<(), VaultError> {
     let mut seen = HashSet::new();
     for e in entries {
-        let title = e.kind.title();
+        let (title, correct_chain) = describe(e);
         if !seen.insert((e.kind, e.address.to_ascii_lowercase())) {
             return Err(VaultError::InvalidEntry(format!("Duplicate {title} entry for {} in backup.", e.address)));
         }
-        if !e.kind.accepts_chain_id(e.chain_id) { return Err(VaultError::InvalidEntry(format!("{title} chain ID mismatch."))); }
+        if !correct_chain { return Err(VaultError::InvalidEntry(format!("{title} chain ID mismatch."))); }
         if !is_valid_evm_address(&e.address) { return Err(VaultError::InvalidEntry(format!("{title} has an invalid EVM address."))); }
         let mut bytes = e.key_bytes().filter(|b| b.iter().any(|&x| x != 0))
             .ok_or_else(|| VaultError::InvalidEntry(format!("{title} key must be a non-zero 32-byte key.")))?;

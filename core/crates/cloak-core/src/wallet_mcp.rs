@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -154,6 +154,16 @@ fn dir_has_matching_file(dir: &Path, pred: impl Fn(&str) -> bool) -> bool {
         }
     }
     false
+}
+
+fn shielded_wallet_dir(data_dir: &Path) -> Result<PathBuf, McpErr> {
+    crate::storage::shielded_wallet_dir(data_dir).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            (409, "wallet_history_conflict", e.to_string())
+        } else {
+            (500, "wallet_storage_unavailable", "Could not read wallet storage.".into())
+        }
+    })
 }
 
 /// Strictly side-effect-free per-rail scope & pending-proposal counts from `shielded-grants.json`.
@@ -440,14 +450,15 @@ pub fn dispatch_wallet_mcp_tool(
             }
         }
         "cloak_wallet_privacy_pools_status" => {
-            let vault_store_exists = dir_has_matching_file(&data_dir.join("shielded-wallet"), |n| {
+            let dir = shielded_wallet_dir(data_dir)?;
+            let vault_store_exists = dir_has_matching_file(&dir, |n| {
                 n.starts_with("pp-") && n.ends_with(".state2")
             }) || dir_has_matching_file(&data_dir.join("wallet"), |n| {
                 n.starts_with("pp-") && n.ends_with(".state2")
             });
             let grant_journal_exists = has_regular_file(&path);
             let artifacts_cache_exists =
-                has_non_symlink_dir(&data_dir.join("shielded-wallet").join("pp-artifacts"));
+                has_non_symlink_dir(&dir.join("pp-artifacts"));
             let runtime_pack_exists =
                 has_non_symlink_dir(&data_dir.join("runtime-packs").join("anon_funds_ppv2"));
             let (active_scopes, pending_proposals, ledger_corrupt) =
@@ -481,8 +492,8 @@ pub fn dispatch_wallet_mcp_tool(
             }))
         }
         "cloak_wallet_railgun_status" => {
-            let vault_state_exists = dir_has_matching_file(&data_dir.join("shielded-wallet"), |n| {
-                n.ends_with(".state2") && !n.starts_with("pp-") && !n.starts_with("tc-")
+            let vault_state_exists = dir_has_matching_file(&shielded_wallet_dir(data_dir)?, |n| {
+                n.ends_with(".state2") && !n.contains('-')
             }) || dir_has_matching_file(&data_dir.join("railgun"), |n| n.ends_with(".state2"));
             let (active_scopes, pending_proposals, ledger_corrupt) =
                 read_only_rail_grant_counts(&path, &["railgun"]);

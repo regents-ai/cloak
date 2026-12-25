@@ -140,7 +140,7 @@ impl ImdWalletCustody {
         data_dir: &Path,
         store: &SecretStore,
     ) -> Result<Option<(String, WalletSigningKey)>, ImdWalletError> {
-        Self::with_wallet(data_dir, |p| Ok(Self::spec(p, store).unseal(false)?.map(|(clean, addr, _)| (addr, clean))))
+        Self::with_wallet(data_dir, |p| Ok(Self::spec(p, store).unseal()?.map(|(clean, addr)| (addr, clean))))
     }
 
     pub fn wallet_status(data_dir: &Path, store: &SecretStore) -> Result<ImdLocalWalletStatus, ImdWalletError> {
@@ -149,9 +149,9 @@ impl ImdWalletCustody {
 
     /// Exports `<data_dir>/imd/wallet.seal` as a `.cloakvault` `WalletKind::Imd` entry when present.
     pub fn export_wallet_entry_in(data_dir: &Path) -> Result<Option<VaultEntry>, ImdWalletError> {
-        if !Self::wallet_seal_path(data_dir).is_file() { return Ok(None); }
+        let path = Self::wallet_seal_path(data_dir);
         let store = SecretStore::new(data_dir);
-        Self::with_wallet(data_dir, |p| Ok(Self::spec(p, &store).export_vault_entry(WalletKind::Imd, IMD_MAINNET_CHAIN_ID)?))
+        Ok(Self::spec(&path, &store).export_vault_entry(WalletKind::Imd, IMD_MAINNET_CHAIN_ID)?)
     }
 
     /// Restores a `.cloakvault` `WalletKind::Imd` entry without overwriting an existing sealed wallet.
@@ -159,7 +159,11 @@ impl ImdWalletCustody {
         if entry.kind != WalletKind::Imd {
             return Err(ImdWalletError::InvalidPrivateKey("vault entry kind is not imd".into()));
         }
-        Self::import_dedicated_wallet(data_dir, &SecretStore::new(data_dir), &entry.private_key_hex, false)
+        let store = SecretStore::new(data_dir);
+        Self::with_wallet(data_dir, |path| {
+            let addr = Self::spec(path, &store).import_key(&entry.private_key_hex, false, true)?;
+            Ok(Self::status_for(Some(addr), &store))
+        })
     }
 }
 

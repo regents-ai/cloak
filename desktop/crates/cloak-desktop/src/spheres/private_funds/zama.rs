@@ -311,7 +311,7 @@ impl WorkspaceWindow {
         );
     }
 
-    fn run_zama(&self, cmd: ZamaCmd, cx: &mut Context<Self>) {
+    fn run_zama(&self, cmd: ZamaCmd, w: &mut Window, cx: &mut Context<Self>) {
         use ZamaCmd as C;
         let Ok(live) = self.service.snapshot() else {
             return;
@@ -333,10 +333,20 @@ impl WorkspaceWindow {
                 let m = "Verified Zama Sepolia wrapper & observer policy onchain.";
                 self.z_bg(m, |s, n| s.zama_verify_wrapper_onchain(n), cx);
             }
-            C::Create => {
-                let r = self.service.zama_create_wallet();
-                self.z_snap(r, "Created host-managed Sepolia Zama wallet.", cx);
-            }
+            C::Create => crate::spheres::shared_integration::choose_new_wallet_backup(
+                &self.service,
+                &self.window_id,
+                "Zama wallet",
+                w,
+                cx,
+                |view, backup, cx| {
+                    view.z_bg(
+                        "Zama wallet ready · Backup verified.",
+                        move |svc, _| svc.zama_create_wallet(backup),
+                        cx,
+                    )
+                },
+            ),
             C::Select(a) => {
                 let r = self.service.zama_select_signing_wallet(a.as_deref());
                 self.z_snap(r, "Selected the saved Zama account.", cx);
@@ -532,7 +542,7 @@ impl WorkspaceWindow {
             Row::field_strip(items.iter().map(|&(id, w, ix)| z_in(id, w, &ins[ix])))
         };
         let mk = |id: String, l: &'static str, k: Btn, d: bool, cmd: C| {
-            let cb = cx.listener(move |t, _, _, cx| t.run_zama(cmd.clone(), cx));
+            let cb = cx.listener(move |t, _, w, cx| t.run_zama(cmd.clone(), w, cx));
             Btn::of(id, l, k, d, cb)
         };
         let pri = |id: &str, l, d, c| mk(id.into(), l, Btn::Primary, d, c);

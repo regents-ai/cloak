@@ -558,6 +558,7 @@ pub struct VaultBackupResult {
 pub struct VaultRestoreResult {
     pub imported_count: usize,
     pub skipped_duplicates: usize,
+    pub summary: String,
     pub total_wallets: usize,
     pub addresses: Vec<String>,
 }

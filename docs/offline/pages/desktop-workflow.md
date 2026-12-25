@@ -31,6 +31,33 @@ The default is local. For a cloud-enabled connection, add `--target cloud --prov
 
 Use `--data-dir` to choose a running profile. Check it with `cloak capabilities --data-dir PATH --json`. A supported provider still needs permission. To stop new requests, pause the app. Disconnect it to revoke its key.
 
+## Give an agent a task {#assign-a-task}
+
+For an app with Cloak tools connected, open **Coding Agents → … → Copy task prompt**. Paste it into your agent and add a short task. This keeps the agent’s own model and asks Cloak to work locally. Copying the prompt changes no permissions.
+
+For more control, use `cloak_find_integrations` to check inputs, permissions and costs, then `cloak_assign`. Give each task a fresh ID. The same connection can check or stop it from a second terminal.
+
+```sh
+task=$(uuidgen)
+echo "$task"
+echo "Give two ways to check a monthly total." | cloak agents assign --id "$task" --app codex --json
+```
+
+- **Check** with `cloak agents assign status --id "$task" --app codex --json`. If your session ended, use the printed ID. Check activity before retrying an interrupted task.
+- **Steer** with `pause`, `step` or `resume`. Pause takes effect before the next model call. Pipe new instructions into `redirect` to continue. Use `stop` to cancel remaining work. A request already sent may still cost money.
+- **Guide** a running task from **Apps → Agent Home**. Quill shows the same task ID and controls. If Cloak closed during a task, check **Activity** before asking again. Save the answer in your agent if you need it later. History keeps the status and activity references.
+- **Review** worker changes before applying them. Reopen the review if the files change. Unreviewed changes stay available after a restart. A separate Nanocode reviewer receives a question without access to tools or your project folder.
+
+Local tasks can use specific read actions you name with `--allow-tool`. Each still needs permission. For cloud tasks choose an exact provider and model. The provider receives the prompt and any follow-ups, including a review question. Each model call can incur a separate charge. Boundless on Base requires a separate payment review in Connected Apps. Use its chat endpoint instead of assigning a task. A task cannot grant itself wallet access or approve a payment.
+
+## Keep a wallet backup {#wallet-recovery}
+
+Before funding a new wallet, save its encrypted `.cloakvault` file off this device. Keep the passphrase separately. A copy inside the app’s data folder can disappear with the app.
+
+Open **Cloud → Wallet recovery → Back Up or Restore**. Choose **Verify** to check the file and confirm the accounts it includes. To recover one account, select it from that list. Cloak keeps existing keys in place if the addresses conflict.
+
+Check the account list before relying on a backup. It can include Zama and SEAL Sepolia signing keys. Keep separate recovery words for shielded accounts, including SEAL and Zcash. Never send recovery words or a passphrase to an agent.
+
 ## Keep a draft or a question {#saved-chats}
 
 Open [Chat](cloak://chat) and check whether the conversation is saved or temporary. A draft stays in the message field. A waiting question has its own row. Review both before you send. If you see **Swap**, it exchanges the two texts and leaves the attachments in place.
