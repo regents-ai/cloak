@@ -641,14 +641,24 @@ impl JobJournal {
 
     /// Claim a client-chosen task ID before starting work, under the same lock as recovery.
     pub fn start_once(&mut self, job: DurableJob) -> Result<DurableJob, AgentHomeError> {
-        self.save(job, false)
+        self.save(job, false, |_, _| {})
     }
 
     pub fn upsert(&mut self, job: DurableJob) -> Result<DurableJob, AgentHomeError> {
-        self.save(job, true)
+        self.save(job, true, |_, _| {})
     }
 
-    fn save(&mut self, mut job: DurableJob, replace: bool) -> Result<DurableJob, AgentHomeError> {
+    /// Choose a checkpoint from earlier reservations while claiming this ID. No lock crosses dispatch.
+    pub fn start_once_with_checkpoint(
+        &mut self, job: DurableJob, choose: impl FnOnce(&[DurableJob]) -> Value,
+    ) -> Result<DurableJob, AgentHomeError> {
+        self.save(job, false, |prior, checkpoint| *checkpoint = Some(choose(prior)))
+    }
+
+    fn save(
+        &mut self, mut job: DurableJob, replace: bool,
+        prepare: impl FnOnce(&[DurableJob], &mut Option<Value>),
+    ) -> Result<DurableJob, AgentHomeError> {
         if matches!(job.state, JobState::Queued | JobState::Running | JobState::StopRequested) && job.owner_session_id.is_none() {
             job.owner_session_id = Some(current_runtime_session_id().to_string());
         }
@@ -660,6 +670,7 @@ impl JobJournal {
                 *existing = job.clone();
                 return Ok(job);
             }
+            prepare(jobs, &mut job.checkpoint_json);
             while jobs.len() >= MAX_JOB_JOURNAL_ENTRIES {
                 let Some(idx) = jobs.iter().rposition(|j| j.state.is_terminal_prunable()) else {
                     return Err(AgentHomeError::Storage(format!(
@@ -673,7 +684,8 @@ impl JobJournal {
         })
     }
 
-    fn mutate_job(
+    /// Edit one existing receipt under the same file lock as start, stop and recovery.
+    pub fn mutate_job(
         &mut self, job_id: Uuid, f: impl FnOnce(&mut DurableJob) -> Result<(), AgentHomeError>,
     ) -> Result<DurableJob, AgentHomeError> {
         self.store.mutate_locked(AgentHomeError::Storage, |jobs| {

@@ -196,6 +196,44 @@ mod fixtures {
                     },
                     synth_huge_message(1),
                 ]);
+                use cloak_core::agent_home::JobState;
+                use cloak_desktop_service::domains::workspace_agent::{
+                    WorkTraceStep, WorkTraceStepKind, WorkTraceVerdict,
+                };
+                b.work_traces.clear();
+                let trace = b.work_traces.entry(2).or_default();
+                trace.elapsed_ms = 485_321;
+                for (i, (name, state, label)) in [
+                    (H::WORST_EMAIL, JobState::Running, "Working"),
+                    (H::WORST_CJK_RTL, JobState::Completed, "Ready"),
+                    (H::WORST_SHORT_NAME, JobState::Failed, "No result"),
+                    (
+                        H::WORST_ZWJ_EMOJI,
+                        JobState::AwaitingApproval,
+                        "Pending approval",
+                    ),
+                    (
+                        H::WORST_NAME,
+                        JobState::StopUnconfirmed,
+                        "Can’t recall message",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    trace.steps.push(WorkTraceStep {
+                        kind: WorkTraceStepKind::Child {
+                            id: uuid::Uuid::from_u128(1 + i as u128),
+                            state,
+                            delivered: false,
+                        },
+                        tool_name: name.to_string(),
+                        summary: label.into(),
+                        elapsed_ms: 121_100 * i as u64,
+                        verdict: WorkTraceVerdict::Allowed,
+                        redaction_count: 0,
+                    });
+                }
                 let mut p = build_huge_patch();
                 if let Some(f) = p.edits.first_mut() {
                     f.status = StagedFileStatus::ConflictStale;

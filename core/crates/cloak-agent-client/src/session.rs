@@ -136,6 +136,8 @@ pub struct AgentSessionSnapshot {
     pub sources_read: Vec<String>,
     pub source_excerpts: Vec<SourceExcerpt>,
     pub staged_proposal: Option<StagedProposal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_request: Option<Uuid>,
     pub last_apply: Option<ApplyOutcome>,
     pub last_error: Option<String>,
     pub last_error_code: Option<String>,
@@ -386,6 +388,7 @@ struct SessionState {
     source_excerpts: Vec<SourceExcerpt>,
     file_refs: HashMap<String, ReadFileRecord>,
     staged_proposal: Option<StagedProposal>,
+    pending_request: Option<Uuid>,
     last_apply: Option<ApplyOutcome>,
     pending_context_notes: Vec<String>,
     last_error: Option<String>,
@@ -419,6 +422,7 @@ impl SessionState {
             source_excerpts: Vec::new(),
             file_refs: HashMap::new(),
             staged_proposal: None,
+            pending_request: None,
             last_apply: None,
             pending_context_notes: Vec::new(),
             last_error: None,
@@ -458,6 +462,7 @@ impl SessionState {
             sources_read: self.sources_read.clone(),
             source_excerpts: self.source_excerpts.clone(),
             staged_proposal: self.staged_proposal.clone(),
+            pending_request: self.pending_request,
             last_apply: self.last_apply.clone(),
             last_error: self.last_error.clone(),
             last_error_code: self.last_error_code.clone(),
@@ -475,7 +480,12 @@ impl SessionState {
 pub struct PeerToolOutcome {
     pub output_json: String,
     pub summary: String,
-    pub staged_proposal: bool,
+    pub proposal_id: Option<Uuid>,
+}
+
+pub struct TaskToolOutcome {
+    pub output_json: String,
+    pub pending_request: Option<Uuid>,
 }
 
 /// Optional host callback that executes Nanocode's project-scoped Peer Bridge tools.
@@ -493,9 +503,10 @@ pub trait PeerToolHandler: Send + Sync {
 pub trait TaskTools: Send + Sync {
     fn execute<'a>(
         &'a self,
+        call_id: &'a str,
         name: &'a str,
         arguments: &'a Value,
-    ) -> Pin<Box<dyn Future<Output = Result<String, AgentClientError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<TaskToolOutcome, AgentClientError>> + Send + 'a>>;
 }
 
 /// Host-owned Cloak Agent service shared across CLI, Swift FFI, Tauri, and future GPUI.
@@ -1227,6 +1238,7 @@ impl AgentService {
             st.last_error = None;
             st.last_error_code = None;
             st.staged_proposal = None;
+            st.pending_request = None;
             st.messages.push(AgentMessage {
                 id: Uuid::new_v4(),
                 role: "user".into(),
@@ -1258,6 +1270,7 @@ impl AgentService {
         let mut observed_batch: Vec<ObservedToolCall> = Vec::new();
         let mut used_call_ids: HashSet<String> = HashSet::new();
         let mut run_closed_for_review = false;
+        let mut pending_request = None;
         let mut turn_evidence = EvidenceLedger::default();
         let pacing_gate = self
             .pacing_gate
@@ -1769,7 +1782,7 @@ impl AgentService {
                         (
                             peer_tool @ ("list_peers" | "peek_peer" | "propose_peer_message"),
                             Some(policy),
-                        ) => {
+                        ) if peer_tool != "propose_peer_message" || tools.is_none() => {
                             let target_detail = arguments
                                 .get("target")
                                 .and_then(Value::as_str)
@@ -1805,7 +1818,8 @@ impl AgentService {
                                 u64::try_from(tool_started.elapsed().as_millis()).unwrap_or(0);
                             match res {
                                 Ok(peer_out) => {
-                                    if peer_out.staged_proposal {
+                                    if peer_out.proposal_id.is_some() {
+                                        pending_request = peer_out.proposal_id;
                                         run_closed_for_review = true;
                                     }
                                     turn_evidence.record_observation(
@@ -1838,7 +1852,7 @@ impl AgentService {
                             }
                         }
                         (name, _)
-                            if is_task_tool(name)
+                            if (is_task_tool(name) || name == "propose_peer_message")
                                 && let Some(handler) = tools =>
                         {
                             let summary = match name {
@@ -1870,7 +1884,7 @@ impl AgentService {
                                     () = &mut interrupted => Err(AgentClientError::Cancelled),
                                     // A reviewer observes this same stop. Let it finish its own shutdown and journal.
                                     () = quill_stopped(), if name != "delegate_subtask" => Err(AgentClientError::Cancelled),
-                                    out = handler.execute(name, &arguments) => out,
+                                    out = handler.execute(&matched.call_id, name, &arguments) => out,
                                 }
                             };
                             worker_slot = self.turn_worker_slot(session_gen, &run_id).await?;
@@ -1886,7 +1900,13 @@ impl AgentService {
                                 u64::try_from(tool_started.elapsed().as_millis()).unwrap_or(0),
                                 result.is_ok(),
                             );
-                            result.map(|out| (out, summary.to_owned()))
+                            result.map(|out| {
+                                if out.pending_request.is_some() {
+                                    pending_request = out.pending_request;
+                                    run_closed_for_review = true;
+                                }
+                                (out.output_json, summary.to_owned())
+                            })
                         }
                         (other, _) => {
                             turn_evidence.finish_in_flight_call(&call_id);
@@ -2063,6 +2083,11 @@ impl AgentService {
         let assessment = assess_completion(&turn_evidence, &[], &st.uncertain_calls);
         st.evidence_ledger = turn_evidence;
         st.completion_assessment = Some(assessment);
+        st.pending_request = pending_request;
+        if pending_request.is_some() {
+            // The request belongs to the host journal. There is no file patch to apply.
+            final_answer = Some("Waiting for your review.".into());
+        }
         if run_closed_for_review && st.staged_proposal.is_some() {
             st.phase = SessionPhase::Review;
             let path = st

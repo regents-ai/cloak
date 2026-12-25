@@ -259,6 +259,20 @@ pub(super) fn make_worker_update_cb(
     })
 }
 
+pub(super) fn private_terms(dir: &Path) -> Vec<String> {
+    let cfg = cloak_core::CloakConfig::load_or_default(&dir.join("config.json"));
+    let mut terms =
+        cloak_core::PrivacyShieldPolicy::parse_private_terms(&cfg.effective_private_words(None));
+    for p in &cfg.project_profiles {
+        for term in cloak_core::PrivacyShieldPolicy::parse_private_terms(&p.private_terms) {
+            if !terms.iter().any(|x| x.eq_ignore_ascii_case(&term)) {
+                terms.push(term);
+            }
+        }
+    }
+    terms
+}
+
 /// Checks whether Nanocode Peer Handoffs are explicitly enabled for `project_root`.
 pub(crate) fn is_project_handoffs_enabled(data_dir: &Path, project_root: &Path) -> bool {
     #[cfg(feature = "pack-peer-bridge")]
@@ -339,7 +353,7 @@ impl PeerToolHandler for DesktopPeerToolHandler {
             Ok(PeerToolOutcome {
                 output_json: out.output_json,
                 summary: out.summary,
-                staged_proposal: out.staged_proposal,
+                proposal_id: out.proposal_id.filter(|_| out.staged_proposal),
             })
         }
         #[cfg(not(feature = "pack-peer-bridge"))]
@@ -360,6 +374,7 @@ impl PeerToolHandler for DesktopPeerToolHandler {
 
 /// Dispatches `cloak_peer_*` MCP tools from `DesktopContextBackend`.
 pub(crate) fn dispatch_peer_mcp_tool(
+    app_id: Uuid,
     data_dir: &Path,
     inner_weak: &Weak<Mutex<ServiceInner>>,
     name: &str,
@@ -390,21 +405,30 @@ pub(crate) fn dispatch_peer_mcp_tool(
             && ctx.security_profile == Some(SecurityProfile::PrivateCloud);
         let caller = ctx.caller_label.as_deref().unwrap_or("external-mcp");
         let on_update = make_worker_update_cb(inner_weak.clone());
-        cloak_pack_peer_bridge::PeerBridge::open(data_dir).dispatch_mcp_tool(
+        let result = cloak_pack_peer_bridge::PeerBridge::open(data_dir).dispatch_mcp_tool(
             name,
             args,
             caller,
+            (!app_id.is_nil() && !ctx.is_remote).then_some(app_id),
             &ctx.private_terms,
             &allowed_roots,
             live_epoch,
             private_cloud_online,
             Some(&workers),
             Some(on_update),
-        )
+        )?;
+        if name == "cloak_peer_send"
+            && !app_id.is_nil()
+            && !ctx.is_remote
+            && result.0["replyTo"].is_u64()
+        {
+            super::nanocode::delegation::reply_received(inner_weak, data_dir, app_id, &result.0);
+        }
+        Ok(result)
     }
     #[cfg(not(feature = "pack-peer-bridge"))]
     {
-        let _ = (data_dir, inner_weak, args, ctx);
+        let _ = (app_id, data_dir, inner_weak, args, ctx);
         Err((
             501,
             "peer_bridge_unavailable",

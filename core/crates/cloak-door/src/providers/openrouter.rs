@@ -61,7 +61,21 @@ impl OpenAiCompatHooks for OpenRouterHooks {
         let hosts: Vec<String> = self.allowed_hosts.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         if !hosts.is_empty() || self.require_zdr {
             let mut prov = obj.get("provider").and_then(Value::as_object).cloned().unwrap_or_default();
-            if !hosts.is_empty() { prov.insert("only".into(), json!(hosts)); }
+            if !hosts.is_empty() {
+                // A task can narrow the user's list, never widen it or substitute a different host.
+                let permitted = match prov.get("only") {
+                    None => hosts,
+                    Some(only) => hosts.into_iter().filter(|host| {
+                        only.as_array().is_some_and(|names| names.iter().any(|v| {
+                            v.as_str().is_some_and(|name| name.eq_ignore_ascii_case(host))
+                        }))
+                    }).collect(),
+                };
+                if permitted.is_empty() {
+                    return Err(DoorFailure::forbidden("host_not_allowed", "Choose a permitted OpenRouter host."));
+                }
+                prov.insert("only".into(), json!(permitted));
+            }
             prov.insert("require_parameters".into(), json!(true));
             prov.insert("allow_fallbacks".into(), json!(false));
             if self.require_zdr { prov.insert("zdr".into(), json!(true)); }

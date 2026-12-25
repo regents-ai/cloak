@@ -932,7 +932,8 @@ impl ExternalMcpClient {
             "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {},
             "clientInfo": { "name": "regents-cloak", "version": env!("CARGO_PKG_VERSION") }
         });
-        client.server_info = client.request_raw("initialize", Some(init_params)).await?.get("result").cloned();
+        let initialized = client.request_raw("initialize", Some(init_params)).await?;
+        client.server_info = Some(extract_jsonrpc_result(&initialized)?.clone());
         client.notify_raw("notifications/initialized", None).await?;
         Ok(client)
     }
@@ -1078,10 +1079,7 @@ impl ExternalMcpClient {
                     // Skip server-initiated notifications until the matching response ID arrives.
                     for _ in 0..64 {
                         let line = read_bounded_line(&mut session.stdout, EXTERNAL_MCP_MAX_PAYLOAD_BYTES).await?;
-                        let matched = !line.is_empty()
-                            && serde_json::from_slice::<Value>(&line).ok().and_then(|v| v.get("id").and_then(Value::as_u64))
-                                == Some(expected_id);
-                        if matched { return Ok(line); }
+                        if matches_response(&line, expected_id)? { return Ok(line); }
                     }
                     Err(proto_err("MCP stdio server did not return a matching JSON-RPC response ID."))
                 }).await.map_err(|_| ExternalMcpError::Timeout(timeout.as_secs()))?
@@ -1089,11 +1087,8 @@ impl ExternalMcpClient {
             ClientTransport::Http(http) => {
                 let mut resp = post_http_frame(http, self.timeout, payload.to_vec()).await?;
                 let status = resp.status();
-                if let Some(sid) = resp.headers().get("mcp-session-id")
-                    .and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty())
-                {
-                    http.session_id = Some(sid.to_owned());
-                }
+                let session_id = resp.headers().get("mcp-session-id")
+                    .and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
                 let is_sse = resp.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok())
                     .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
                 let bytes = IntegrationHttp::read_bounded(&mut resp, EXTERNAL_MCP_MAX_PAYLOAD_BYTES).await.map_err(|err| match err {
@@ -1101,7 +1096,15 @@ impl ExternalMcpClient {
                     BoundedHttpError::Transport => transport_err("Error reading MCP HTTP response"),
                 })?;
                 if !status.is_success() { return Err(transport_err(format!("MCP HTTP server returned status {}.", status.as_u16()))); }
-                if is_sse { extract_sse_jsonrpc_frame(&bytes, expected_id) } else { Ok(bytes) }
+                let response = if is_sse {
+                    extract_sse_jsonrpc_frame(&bytes, expected_id)?
+                } else if matches_response(&bytes, expected_id)? {
+                    bytes
+                } else {
+                    return Err(proto_err("MCP response does not match the request."));
+                };
+                if session_id.is_some() { http.session_id = session_id; }
+                Ok(response)
             }
         }
     }
@@ -1189,16 +1192,34 @@ async fn read_bounded_line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>, max_
     }
 }
 
+// Notifications and other requests can share a stream. Only a response to our own call can resolve it.
+fn matches_response(frame: &[u8], expected_id: u64) -> Result<bool, ExternalMcpError> {
+    let Ok(v) = serde_json::from_slice::<Value>(frame) else { return Ok(false) };
+    if v.get("id").and_then(Value::as_u64) != Some(expected_id) { return Ok(false); }
+    let valid = match (v.get("result"), v.get("error")) {
+        (Some(result), None) => result.is_object(),
+        (None, Some(error)) => error["code"].is_i64() && error["message"].is_string(),
+        _ => false,
+    };
+    if !valid || v["jsonrpc"] != "2.0" || v.get("method").is_some() {
+        return Err(proto_err("Invalid MCP response envelope."));
+    }
+    Ok(true)
+}
+
 fn extract_sse_jsonrpc_frame(bytes: &[u8], expected_id: u64) -> Result<Vec<u8>, ExternalMcpError> {
     let text = std::str::from_utf8(bytes).map_err(|_| proto_err("Non-UTF8 SSE response from MCP server."))?;
-    let mut fallback = None;
-    for data in text.lines().filter_map(|l| l.strip_prefix("data:").map(str::trim)).filter(|d| !d.is_empty() && *d != "[DONE]") {
-        if let Ok(val) = serde_json::from_str::<Value>(data) {
-            if val.get("id").and_then(Value::as_u64) == Some(expected_id) { return Ok(data.as_bytes().to_vec()); }
-            fallback.get_or_insert_with(|| data.as_bytes().to_vec());
+    let mut data = String::new();
+    for line in text.lines().chain(std::iter::once("")) {
+        if line.is_empty() {
+            if !data.is_empty() && matches_response(data.as_bytes(), expected_id)? { return Ok(data.into_bytes()); }
+            data.clear();
+        } else if let Some(part) = line.strip_prefix("data:") {
+            if !data.is_empty() { data.push('\n'); }
+            data.push_str(part.trim_start());
         }
     }
-    fallback.ok_or_else(|| proto_err("No JSON-RPC data event found in MCP SSE stream."))
+    Err(proto_err("No matching JSON-RPC response in MCP stream."))
 }
 
 fn extract_jsonrpc_result(resp: &Value) -> Result<&Value, ExternalMcpError> {

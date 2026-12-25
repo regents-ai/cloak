@@ -118,7 +118,7 @@ pub trait ContextBackend: Send + Sync {
         Err((501, "swarm_mcp_unavailable", format!("OpenFace Swarm MCP tool '{name}' is not attached to this backend.")))
     }
     fn dispatch_peer_mcp_tool(
-        &self, name: &str, _args: &Value, _ctx: &DomainMcpCallContext,
+        &self, _app_id: Uuid, name: &str, _args: &Value, _ctx: &DomainMcpCallContext,
     ) -> Result<(Value, bool), (u16, &'static str, String)> {
         Err((501, "peer_bridge_unavailable", format!("Cloak Peer Bridge MCP tool '{name}' is not attached to this backend.")))
     }
@@ -617,7 +617,7 @@ pub(crate) async fn dispatch_mcp_tool_call(
             let (b, tn, ao) = (Arc::clone(backend), n.to_string(), args.clone());
             let notify_backend = Arc::clone(backend);
             let val = spawn_mcp_blocking("peer_mcp_join", move || {
-                b.dispatch_peer_mcp_tool(&tn, &ao, &ctx).map(|(v, staged)| {
+                b.dispatch_peer_mcp_tool(app_id, &tn, &ao, &ctx).map(|(v, staged)| {
                     if staged {
                         notify_backend.on_agent_home_proposal();
                     }

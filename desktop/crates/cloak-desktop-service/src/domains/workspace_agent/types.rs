@@ -125,6 +125,12 @@ pub enum WorkTraceStepKind {
     Route,
     Onefold,
     McpTool,
+    Child {
+        id: uuid::Uuid,
+        state: cloak_core::agent_home::JobState,
+        #[serde(default)]
+        delivered: bool,
+    },
     #[default]
     Nanocode,
     Skycloak,
@@ -137,6 +143,7 @@ impl WorkTraceStepKind {
             Self::Route => "Route",
             Self::Onefold => "Onefold",
             Self::McpTool => "MCP",
+            Self::Child { .. } => "Agent",
             Self::Nanocode => "Workspace",
             Self::Skycloak => "Quill",
             Self::Decode => "Decode",

@@ -1515,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-desktop"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1541,7 +1541,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-desktop-service"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "cap-std",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-platform"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-starfish-native"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "hex",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-ui-kit"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "gpui-kit",
  "image",

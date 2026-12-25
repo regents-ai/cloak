@@ -324,6 +324,7 @@ fn step_visual(v: WorkTraceVerdict, k: WorkTraceStepKind, cx: &App) -> (LucideIc
                 WorkTraceStepKind::Route => LucideIcon::Shield,
                 WorkTraceStepKind::Onefold => LucideIcon::SlidersHorizontal,
                 WorkTraceStepKind::McpTool => LucideIcon::Plug,
+                WorkTraceStepKind::Child { .. } => LucideIcon::Users,
                 WorkTraceStepKind::Nanocode => LucideIcon::CircleCheck,
                 WorkTraceStepKind::Skycloak => LucideIcon::Monitor,
                 WorkTraceStepKind::Decode => LucideIcon::Cpu,
@@ -333,11 +334,12 @@ fn step_visual(v: WorkTraceVerdict, k: WorkTraceStepKind, cx: &App) -> (LucideIc
     }
 }
 
-pub(crate) fn render_work_trace_section(
+pub(super) fn render_work_trace_section(
     prefix: &str,
     mid: u64,
     trace: &WorkTraceSummary,
     expanded: bool,
+    #[cfg(feature = "pack-peer-bridge")] children: &super::children::ChildControls,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
@@ -373,46 +375,63 @@ pub(crate) fn render_work_trace_section(
         .min_w_0()
         .gap_1()
         .child(h_flex().w_full().min_w_0().child(trig));
+    #[cfg(feature = "pack-peer-bridge")]
+    {
+        wrap = wrap.children(
+            trace
+                .steps
+                .iter()
+                .filter_map(|step| children.row(mid, step, cx)),
+        );
+    }
     if expanded {
-        let rows = trace.steps.iter().enumerate().map(|(ix, st)| {
-            let (ic, acc) = step_visual(st.verdict, st.kind, cx);
-            let left = h_flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap_1p5()
-                .child(BrandMark::icon(ic, 12.).text_color(acc))
-                .child(meta_chip(st.kind.label(), t.muted_foreground, cx))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(t.foreground)
-                        .child(st.tool_name.clone()),
-                )
-                .child(
-                    UiSurface::quiet(Format::middle_truncate(&st.summary, 46), cx)
-                        .flex_1()
-                        .min_w_0(),
-                );
-            let mut right = h_flex().flex_shrink_0().items_center().gap_1p5();
-            if let Some(d) = format_step_duration_ms(st.elapsed_ms) {
-                right = right.child(UiSurface::quiet(d, cx).font_features(tnum.clone()));
-            }
-            right = right.child(meta_chip(st.verdict.label(), acc, cx));
-            if st.redaction_count > 0 {
-                right = right.child(
-                    meta_chip(format!("{} scrubbed", st.redaction_count), t.primary, cx)
-                        .font_medium()
-                        .font_features(tnum.clone()),
-                );
-            }
-            UiSurface::bar()
-                .id(format!("{prefix}-work-trace-step-{mid}-{ix}"))
-                .justify_between()
-                .child(left)
-                .child(right)
-        });
+        let rows = trace
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, st)| {
+                !cfg!(feature = "pack-peer-bridge")
+                    || !matches!(st.kind, WorkTraceStepKind::Child { .. })
+            })
+            .map(|(ix, st)| {
+                let (ic, acc) = step_visual(st.verdict, st.kind, cx);
+                let left = h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1p5()
+                    .child(BrandMark::icon(ic, 12.).text_color(acc))
+                    .child(meta_chip(st.kind.label(), t.muted_foreground, cx))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(t.foreground)
+                            .child(st.tool_name.clone()),
+                    )
+                    .child(
+                        UiSurface::quiet(Format::middle_truncate(&st.summary, 46), cx)
+                            .flex_1()
+                            .min_w_0(),
+                    );
+                let mut right = h_flex().flex_shrink_0().items_center().gap_1p5();
+                if let Some(d) = format_step_duration_ms(st.elapsed_ms) {
+                    right = right.child(UiSurface::quiet(d, cx).font_features(tnum.clone()));
+                }
+                right = right.child(meta_chip(st.verdict.label(), acc, cx));
+                if st.redaction_count > 0 {
+                    right = right.child(
+                        meta_chip(format!("{} scrubbed", st.redaction_count), t.primary, cx)
+                            .font_medium()
+                            .font_features(tnum.clone()),
+                    );
+                }
+                UiSurface::bar()
+                    .id(format!("{prefix}-work-trace-step-{mid}-{ix}"))
+                    .justify_between()
+                    .child(left)
+                    .child(right)
+            });
         wrap = wrap.child(
             inset_box(cx)
                 .id(format!("{prefix}-work-trace-steps-{mid}"))

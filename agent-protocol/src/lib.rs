@@ -38,6 +38,65 @@ pub enum WorkerProfile {
     Consult,
 }
 
+#[derive(Clone, Copy)]
+pub enum WorkerTool {
+    ReadFile,
+    ProposePatch,
+    ListPeers,
+    PeekPeer,
+    ProposePeerMessage,
+    FindIntegrations,
+    UseIntegration,
+    DelegateSubtask,
+    ReadPassages,
+}
+
+impl WorkerTool {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ReadFile => "read_file",
+            Self::ProposePatch => "propose_patch",
+            Self::ListPeers => "list_peers",
+            Self::PeekPeer => "peek_peer",
+            Self::ProposePeerMessage => "propose_peer_message",
+            Self::FindIntegrations => "find_integrations",
+            Self::UseIntegration => "use_integration",
+            Self::DelegateSubtask => "delegate_subtask",
+            Self::ReadPassages => "read_passages",
+        }
+    }
+}
+
+pub fn profile_tools(profile: WorkerProfile, peer_handoffs_enabled: bool) -> Vec<WorkerTool> {
+    match profile {
+        WorkerProfile::ProjectAgent | WorkerProfile::Workspace => {
+            let mut tools = vec![WorkerTool::ReadFile, WorkerTool::ProposePatch];
+            if peer_handoffs_enabled {
+                tools.extend([
+                    WorkerTool::ListPeers,
+                    WorkerTool::PeekPeer,
+                    WorkerTool::ProposePeerMessage,
+                ]);
+            }
+            if profile == WorkerProfile::Workspace {
+                tools.extend([
+                    WorkerTool::FindIntegrations,
+                    WorkerTool::UseIntegration,
+                    WorkerTool::DelegateSubtask,
+                ]);
+            }
+            tools
+        }
+        WorkerProfile::Assistant => vec![
+            WorkerTool::FindIntegrations,
+            WorkerTool::UseIntegration,
+            WorkerTool::DelegateSubtask,
+        ],
+        WorkerProfile::Consult => Vec::new(),
+        WorkerProfile::SelectPassages => vec![WorkerTool::ReadPassages],
+    }
+}
+
 impl WorkerProfile {
     pub const fn as_str(self) -> &'static str {
         match self {

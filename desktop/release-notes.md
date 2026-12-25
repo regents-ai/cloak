@@ -1,5 +1,5 @@
-Cloak 0.12.0-beta.1 for Mac
+Cloak 0.12.1-beta.1 for Mac
 
-- Compare models side by side in Chat. See which connected app made a request in Apps.
-- Pause a local agent in Skycloak, step through its work and review edits before saving.
-- Moving from 0.11.x? Choose Local → Archive → Import chats. Keep the originals until you check the copies.
+- In Apps → Coding Agents, copy a prompt to give your agent a local or cloud task.
+- Choose a single provider or rotate new tasks through an approved list. Keep a task and its review on the same model.
+- Follow subagents in Chat. Open a result, review a request or stop one worker without stopping the others.

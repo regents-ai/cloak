@@ -53,6 +53,8 @@ pub struct PeerMessageRecord {
     pub project_root: String,
     pub project_slug: String,
     pub from_peer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<Uuid>,
     pub to_peer: String,
     pub body_masked: String,
     pub masked_count: usize,
@@ -65,23 +67,43 @@ pub struct PeerMessageRecord {
     pub ocs_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_id: Option<Uuid>,
     #[serde(default)]
     pub notify_when_idle: bool,
+}
+
+impl PeerMessageRecord {
+    pub(super) fn visible_to(&self, reader: Option<Uuid>) -> bool {
+        if let Ok(id) = self.to_peer.parse::<Uuid>() {
+            return reader == Some(id);
+        }
+        if self.to_peer == crate::NANOCODE_PEER_ID && self.reply_to.is_some() {
+            return reader.is_some() && reader == self.sender_id;
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerHandoffProposal {
     pub proposal_id: Uuid,
+    #[serde(default)]
+    pub delegated: bool,
     pub created_at: DateTime<Utc>,
     pub project_root: String,
     pub project_slug: String,
     pub from_peer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<Uuid>,
     pub to_peer: String,
     pub masked_text: String,
     pub masked_count: usize,
     pub payload_sha256: String,
     pub policy_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<u64>,
     pub notify_when_idle: bool,
     pub status: ProposalStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +184,13 @@ pub fn canonical_project_key(project_root: &Path) -> (String, String) {
 pub fn payload_digest(project_slug: &str, to_peer: &str, masked_text: &str) -> String {
     let input = format!("{project_slug}\n{to_peer}\n{masked_text}");
     sha256_hex(input.as_bytes())
+}
+
+fn is_safe_project_slug(project_slug: &str) -> bool {
+    !project_slug.is_empty()
+        && !project_slug.contains('/')
+        && !project_slug.contains('\\')
+        && !project_slug.contains("..")
 }
 
 #[derive(Debug, Clone)]
@@ -268,6 +297,13 @@ impl ChannelStore {
         let path = self.channel_path(&record.project_slug);
         reject_symlink_path(&path).map_err(|e| format!("Blocked symlink channel file: {e}"))?;
         let existing = self.list_messages(&record.project_slug)?;
+        if let Some(proposal_id) = record.proposal_id
+            && existing.iter().any(|r| r.proposal_id == Some(proposal_id))
+        {
+            return Err(format!(
+                "Peer channel already recorded proposal '{proposal_id}'."
+            ));
+        }
         let next_seq = existing.last().map_or(1, |r| r.seq.saturating_add(1));
         record.seq = next_seq;
         let line = serde_json::to_vec(&record)
@@ -307,7 +343,7 @@ impl ChannelStore {
         let max_items = limit.clamp(1, 100);
         let filtered: Vec<PeerMessageRecord> = all
             .into_iter()
-            .filter(|r| r.seq > start_seq)
+            .filter(|r| r.seq > start_seq && r.visible_to(reader_id.parse().ok()))
             .take(max_items)
             .collect();
         let new_cursor = filtered.last().map_or(start_seq, |r| r.seq);
@@ -316,6 +352,74 @@ impl ChannelStore {
             self.write_json(&self.cursors_path(), "peer cursors", &cursors)?;
         }
         Ok((filtered, new_cursor, head_seq))
+    }
+
+    /// Side-effect-free lookup of the channel record dispatched for `proposal_id`.
+    pub fn message_for_sequence(&self, project_slug: &str, seq:u64) -> Result<Option<PeerMessageRecord>,String> {
+        if !is_safe_project_slug(project_slug) {return Ok(None);}
+        Ok(self.list_messages(project_slug)?.into_iter().find(|m|m.seq==seq && m.project_slug==project_slug))
+    }
+
+    pub fn message_for_proposal(
+        &self,
+        project_slug: &str,
+        proposal_id: Uuid,
+    ) -> Result<Option<PeerMessageRecord>, String> {
+        if !is_safe_project_slug(project_slug) {
+            return Ok(None);
+        }
+        let messages = self.list_messages(project_slug)?;
+        Ok(messages
+            .into_iter()
+            .find(|r| r.project_slug == project_slug && r.proposal_id == Some(proposal_id)))
+    }
+
+    /// Side-effect-free lookup of an authenticated inbound reply to `outbound_seq`.
+    ///
+    /// Requires an original request from `NANOCODE_PEER_ID` targeting `expected_sender.to_string()`
+    /// in `project_slug`, and an inbound record strictly after `outbound_seq` in the same project
+    /// with authenticated `sender_id == Some(expected_sender)`, recipient `NANOCODE_PEER_ID`, and
+    /// explicit `reply_to == Some(outbound_seq)`. Legacy or unidentifiable replies remain in the
+    /// channel for manual review only.
+    pub fn matched_reply(
+        &self,
+        project_slug: &str,
+        outbound_seq: u64,
+        expected_sender: Uuid,
+    ) -> Result<Option<PeerMessageRecord>, String> {
+        if !is_safe_project_slug(project_slug) || outbound_seq == 0 {
+            return Ok(None);
+        }
+        let messages = self.list_messages(project_slug)?;
+        let expected_target = expected_sender.to_string();
+        let mut outbound_matches = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.seq == outbound_seq);
+        let Some((outbound_idx, outbound)) = outbound_matches.next() else {
+            return Ok(None);
+        };
+        if outbound_matches.next().is_some()
+            || outbound.project_slug != project_slug
+            || outbound.from_peer != crate::NANOCODE_PEER_ID
+            || outbound.sender_id.is_some()
+            || outbound.to_peer != expected_target
+            || outbound.delivery_status == DeliveryStatus::Staged
+        {
+            return Ok(None);
+        }
+        Ok(messages[outbound_idx + 1..]
+            .iter()
+            .filter(|r| {
+                r.project_slug == project_slug
+                    && r.seq > outbound_seq
+                    && r.sender_id == Some(expected_sender)
+                    && r.to_peer == crate::NANOCODE_PEER_ID
+                    && r.reply_to == Some(outbound_seq)
+                    && r.delivery_status != DeliveryStatus::Staged
+            })
+            .min_by_key(|r| r.seq)
+            .cloned())
     }
 
     /// Strictly side-effect-free list of handoff proposals (optionally filtered to one project).
@@ -344,6 +448,16 @@ impl ChannelStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut state: ProposalsState =
             self.read_json_or_default(&self.proposals_path(), "peer proposals")?;
+        if state
+            .proposals
+            .iter()
+            .any(|p| p.proposal_id == proposal.proposal_id)
+        {
+            return Err(format!(
+                "Peer handoff proposal '{}' already exists.",
+                proposal.proposal_id
+            ));
+        }
         state.proposals.push(proposal.clone());
         if state.proposals.len() > MAX_PROPOSALS_RETAINED {
             let completed = state

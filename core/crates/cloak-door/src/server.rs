@@ -292,6 +292,12 @@ pub(crate) fn is_local_model_alias(requested_model: &str) -> bool {
         || model.eq_ignore_ascii_case("cloak/cloak-local-only")
 }
 
+pub(crate) fn is_concrete_model(model: &str) -> bool {
+    !is_local_model_alias(model) && !cloak_core::is_economy_auto_model(model)
+        && !["cloak", "cloak/cloak", "cloak-auto", "cloak/cloak-auto"].iter()
+            .any(|alias| model.trim().eq_ignore_ascii_case(alias))
+}
+
 fn requests_local_only(headers: &HeaderMap, requested_model: &str) -> bool {
     header_str(headers, "x-cloak-route").is_some_and(|v| v.eq_ignore_ascii_case("local"))
         || is_local_model_alias(requested_model)
@@ -2517,9 +2523,7 @@ async fn run_completion_admitted(
     // A named route and concrete model are one selection, including for HTTP clients.
     // Anthropic clients send their own model names for translation.
     let explicit_model = (delegated || (!anthropic && matches!(route_header, RouteHeader::Route(_))))
-        && !is_local_model_alias(&requested_model)
-        && !cloak_core::is_economy_auto_model(&requested_model)
-        && !matches!(requested_model.as_str(), "cloak" | "cloak/cloak" | "cloak-auto" | "cloak/cloak-auto");
+        && is_concrete_model(&requested_model);
     let (route, list, model) = match state.resolve_route_and_model(
         RouteResolveArgs {
             app: &admitted,

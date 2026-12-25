@@ -7,7 +7,7 @@
 #   - Never overwrites /Applications/Cloak.app and never publishes to GitHub automatically.
 #
 # Usage:
-#   ./desktop/scripts/release_macos_gpui.sh --beta [--version 0.12.0-beta.1] [--dry-run] [--no-notarize]
+#   ./desktop/scripts/release_macos_gpui.sh --beta [--version 0.12.1-beta.1] [--dry-run] [--no-notarize]
 #   ./desktop/scripts/release_macos_gpui.sh --stable [--version 0.12.0] [--dry-run]
 set -euo pipefail
 
@@ -75,7 +75,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "$VERSION" ]; then
-  VERSION=$([ "$CHANNEL" = "beta" ] && echo "0.12.0-beta.1" || echo "0.12.0")
+  VERSION=$([ "$CHANNEL" = "beta" ] && echo "0.12.1-beta.1" || echo "0.12.0")
 fi
 
 if [ "$DRY_RUN" -eq 0 ] && git status --porcelain | grep -qvx '?? app/.DS_Store'; then

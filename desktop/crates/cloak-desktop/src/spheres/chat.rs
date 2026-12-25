@@ -1,6 +1,8 @@
 //! Unified Chat & Nanocode Desktop Agent workspace (`PRD §1.2, §4, §6-§11`, `WP-2A`).
 
 mod break_ui;
+#[cfg(feature = "pack-peer-bridge")]
+mod children;
 mod details;
 mod picker;
 pub(crate) mod popout;
@@ -11,6 +13,7 @@ pub use popout::{
 mod project_rail;
 mod review;
 pub mod saved_work;
+mod shield;
 mod sidebar;
 mod state;
 mod welcome;
@@ -30,6 +33,7 @@ use self::review::{
     render_guest_check_comparison_card, render_review_card, render_uncertain_recovery_banner,
 };
 use self::saved_work::SavedWork;
+use self::shield::{ShieldMcpCache, ShieldMcpKey, render_shield_mcp_popover};
 use self::sidebar::render_thread_sidebar;
 use self::state::{
     ChatUiState, CompactPane, MessageLinks, banner, chat_activity_label, h_between, info_box,
@@ -173,6 +177,7 @@ impl ChatCtx {
 pub(crate) struct ChatViewCtx<'a> {
     route: &'a str,
     model: String,
+    shield_mcp: WorkspaceMcpTools,
     pub ws: &'a WorkspaceAgentSnapshot,
     pub voice: &'a VoiceDomainSnapshot,
     pub sess: &'a AppSession,
@@ -542,6 +547,9 @@ impl RenderOnce for ChatSphereSurface {
                 InputCap::NAME,
             )
         });
+        let shield_cache = w.use_keyed_state("cloak-chat-shield-mcp", cx, |_, _| {
+            ShieldMcpCache::default()
+        });
         let (ws, voice, sess) = (
             self.service.workspace_agent_snapshot(),
             self.service.voice_snapshot(),
@@ -549,6 +557,7 @@ impl RenderOnce for ChatSphereSurface {
         );
         let prev_gen = ui.read(cx).last_service_generation;
         if sess.locked || (prev_gen != 0 && prev_gen != sess.service_generation) {
+            shield_cache.update(cx, |c, _| c.clear());
             ui.update(cx, |u, cx| {
                 u.reset_for_lock(&self.service, &find_inp, w, cx);
                 u.last_service_generation = sess.service_generation;
@@ -627,9 +636,32 @@ impl RenderOnce for ChatSphereSurface {
         let (route, model) = self
             .service
             .workspace_chat_destination(active_t, &ws.local_models);
+        let key = active_t
+            .filter(|t| {
+                bmode == BreakUiMode::Normal
+                    && !sess.locked
+                    && !sess.apps_paused
+                    && !t.exclude_personal_context
+                    && t.return_destination.is_none()
+                    && matches!(route, "local" | "external_local")
+                    && !self.service.door_gateway_snapshot().paranoid.enabled
+            })
+            .map(|t| ShieldMcpKey {
+                session: sess.service_generation,
+                policy: sess.policy_epoch,
+                revision: self.service.workspace_tool_revision(),
+                thread: t.id.clone(),
+                mode: t.mode,
+                route: route.to_owned(),
+                grant: active_g
+                    .filter(|g| !g.revoked)
+                    .map(|g| (g.id.clone(), g.generation)),
+            });
+        let shield_mcp = self.sync_shield_mcp(&shield_cache, key, w, cx);
         let vc = ChatViewCtx {
             route,
             model,
+            shield_mcp,
             ws: &ws,
             voice: &voice,
             sess: &sess,
@@ -1731,6 +1763,27 @@ fn render_virtualized_transcript(
         vc.ws.active_thread.clone().filter(|t| t.id == tid),
         vc.ctx(),
     );
+    #[cfg(feature = "pack-peer-bridge")]
+    let children = {
+        let c = ctx.clone();
+        children::ChildControls::new(
+            &ctx.service,
+            t,
+            &vc.ws.grants,
+            &ctx.saved_work,
+            move |w, cx| {
+                if c.is_live_unlocked_normal(cx) {
+                    c.navigate(
+                        Dest::Apps {
+                            sub: AppsSubRoute::AgentHome,
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            },
+        )
+    };
     let (dl, inst, s_ok) = (
         matches!(vc.voice.pack_state, VoicePackState::Downloading { .. }),
         vc.voice.pack_installed,
@@ -1796,7 +1849,9 @@ fn render_virtualized_transcript(
                 .filter(|tr| tr.has_visible_work())
                 .map(|tr| {
                     let (key, uc) = ((tid.clone(), mid), ui_tr.clone());
-                    render_work_trace_section("chat", mid, tr, exp.contains(&key), move |_, _, cx| {
+                    render_work_trace_section("chat", mid, tr, exp.contains(&key),
+                        #[cfg(feature = "pack-peer-bridge")]
+                        &children, move |_, _, cx| {
                         uc.update(cx, |u, cx| {
                             if !u.s.expanded_work_traces.remove(&key) {
                                 u.s.expanded_work_traces.insert(key.clone());
@@ -1924,133 +1979,6 @@ fn compact_icon_btn(
         }
     });
     if pri { b.primary() } else { b.ghost() }
-}
-
-fn render_shield_mcp_popover(
-    t: Option<&ConversationThread>,
-    tools: &WorkspaceMcpTools,
-    tight: bool,
-    vc: &ChatViewCtx<'_>,
-    cx: &App,
-) -> Popover {
-    let (ctx, door) = (vc.ctx(), vc.service.door_gateway_snapshot());
-    let builtin = if t.is_some_and(|t| t.mode == ChatMode::Agent) {
-        vc.ws.worker_contract.allowed_tools.len()
-    } else {
-        0
-    };
-    let (total, p) = (
-        builtin.saturating_add(tools.tools.len()),
-        &door.active_policy,
-    );
-    let prof = if door.paranoid.enabled {
-        "Paranoid Mode"
-    } else if vc.sess.offline_session_enforced {
-        "Strict Offline"
-    } else {
-        match vc.sess.security_profile {
-            SecurityProfile::LocalOnly => "Local only",
-            SecurityProfile::AnonCloud => "Anonymous cloud",
-            SecurityProfile::PrivateCloud => "Private cloud",
-        }
-    };
-    let route = route_by_id(vc.route).privacy_label;
-    let on = p.block_secrets || p.mask_entities || door.paranoid.enabled;
-    let trig_txt = if total > 0 {
-        format!("Shield · {}", Format::plural(total, "tool", "tools"))
-    } else if p.mask_entities {
-        "Shield · PII Mask".into()
-    } else {
-        "Shield".into()
-    };
-    let (ic, fg) = if on {
-        (LucideIcon::ShieldCheck, cx.theme().primary)
-    } else {
-        (LucideIcon::Shield, cx.theme().muted_foreground)
-    };
-    let trig = Button::new("chat-composer-shield-mcp-btn")
-        .xsmall()
-        .ghost()
-        .accessibility_label(trig_txt.clone())
-        .tooltip("Privacy posture, PII mask status, and active MCP tools")
-        .child(
-            h_flex()
-                .items_center()
-                .gap_1()
-                .child(BrandMark::icon(ic, 13.).text_color(fg))
-                .when(!tight, |r| r.child(div().text_xs().child(trig_txt))),
-        );
-    let sub = format!("{prof} · {route}");
-    let prot = vec![
-        format!(
-            "Secret blocking: {} · Entity PII mask: {}",
-            Format::pick(p.block_secrets, "Active", "Off"),
-            Format::pick(p.mask_entities, "Active", "Off")
-        ),
-        format!(
-            "Neural PII masking: {}",
-            Format::pick(p.neural_pii_enabled, "Active", "Off (opt-in)")
-        ),
-    ];
-    let mut mcp_lines = vec![
-        if builtin > 0 {
-            format!("Confined workspace tools: {builtin} active (Agent mode)")
-        } else {
-            "No workspace tools available".into()
-        },
-        if tools.store_unavailable {
-            "Cloak couldn’t read tool settings. Check MCP Hub.".into()
-        } else if tools.server_count > 0 {
-            format!(
-                "{} available from {}",
-                Format::plural(tools.tools.len(), "tool", "tools"),
-                Format::plural(tools.server_count, "local MCP server", "local MCP servers")
-            )
-        } else {
-            "No MCP tools available in this chat".into()
-        },
-    ];
-    if tools.approval_unavailable {
-        mcp_lines.push("Tools set to Ask Each Time are unavailable in Ask.".into());
-    }
-    Popover::new("chat-shield-mcp-popover")
-        .trigger(trig)
-        .content(move |_, w, cx| {
-            let mcp = ctx.act(
-                "chat-popover-manage-mcp-hub",
-                "Manage MCP Hub",
-                Btn::Primary,
-                |c, w, cx| {
-                    c.navigate(
-                        Dest::Apps {
-                            sub: AppsSubRoute::McpHub,
-                        },
-                        w,
-                        cx,
-                    )
-                },
-            );
-            let sec = ctx.nav_btn(
-                "chat-popover-security-settings",
-                "Security",
-                Dest::Settings {
-                    sub: SettingsSubRoute::General,
-                },
-            );
-            v_flex()
-                .id("chat-shield-mcp-popover-body")
-                .w((w.viewport_size().width - px(32.)).min(px(300.)))
-                .gap_2()
-                .child(
-                    UiSurface::col()
-                        .gap_0p5()
-                        .child(UiSurface::heading_xs("Privacy Shield & MCP Tools"))
-                        .child(UiSurface::quiet(sub.clone(), cx)),
-                )
-                .child(info_box("Protection", &prot, cx))
-                .child(info_box("Active Tools & MCP Hub", &mcp_lines, cx))
-                .child(Btn::pair(mcp, sec))
-        })
 }
 
 fn render_reasoning_effort_popover(
@@ -2331,9 +2259,6 @@ fn render_unified_composer(
         })
     };
     let (ctx_f, ctx_a) = (ctx.clone(), ctx.clone());
-    let mcp = t
-        .map(|t| vc.service.workspace_ask_mcp_tools(&t.id))
-        .unwrap_or_default();
     let att_b = compact_icon_btn(
         (
             "chat-composer-attach-btn",
@@ -2384,7 +2309,14 @@ fn render_unified_composer(
         .child(mode_btn("chat-mode-ask", "Ask", ChatMode::Ask))
         .child(mode_btn("chat-mode-agent", "Agent", ChatMode::Agent))
         .child(fld_b)
-        .child(render_shield_mcp_popover(t, &mcp, tight, vc, cx))
+        .child(render_shield_mcp_popover(
+            t,
+            g,
+            &vc.shield_mcp,
+            tight,
+            vc,
+            cx,
+        ))
         .child(dic_b);
     if let Some(g) = g.filter(|g| !g.revoked) {
         let gid = g.id.clone();
@@ -2422,7 +2354,11 @@ fn render_unified_composer(
         .child(editor)
         .child(render_composer_footer_bar(
             t,
-            mcp.schema_tokens,
+            if mode == ChatMode::Ask {
+                vc.shield_mcp.schema_tokens
+            } else {
+                0
+            },
             tight,
             in_break,
             vc,

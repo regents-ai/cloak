@@ -74,6 +74,8 @@
         { "url": "https://www.orbio.so/*" },
         { "url": "https://openrouter.ai" },
         { "url": "https://openrouter.ai/*" },
+        { "url": "https://inference.fluence.cloud/docs" },
+        { "url": "https://docs.offrouter.org/" },
         { "url": "https://www.primeintellect.ai" },
         { "url": "https://docs.primeintellect.ai" },
         { "url": "https://akashml.com" },
