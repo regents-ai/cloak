@@ -1,0 +1,348 @@
+//! Today's read-only event list and paper budgets.
+use super::state::local_ui_entity;
+use crate::workspace::WorkspaceWindow;
+use cloak_desktop_service::domains::quill::{
+    QuillAction::Markets,
+    daily::{BANKROLLS, Board, Change, GRADES, Lane, Limit, Row, SIZES},
+};
+use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute};
+use cloak_ui_kit::{Btn, UiSurface};
+use gpui_kit::*;
+
+fn money(cents: u32) -> String {
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+fn size(bps: u32) -> String {
+    if bps == 0 {
+        "Watch".into()
+    } else {
+        format!("{}.{:02}%", bps / 100, bps % 100)
+    }
+}
+
+impl WorkspaceWindow {
+    fn refresh_quill(&self, cx: &mut Context<Self>) {
+        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+            return;
+        }
+        let service = self.service.clone();
+        let Some(req) = service.quill_begin_refresh() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move { service.quill_refresh_markets(req) })
+                .await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    fn sizing_chart(board: &Board, lane: Lane, cx: &mut Context<Self>) -> Div {
+        let selected = board.limits[lane as usize];
+        let mut bank = UiSurface::row_wrap().child(UiSurface::heading_xs("Shared paper bankroll"));
+        for n in BANKROLLS {
+            bank = bank.child(Self::quill_control(
+                format!("paper-{n}"),
+                format!("${n}"),
+                Btn::active_kind(n == board.bankroll),
+                Markets(Change::Bankroll(n)),
+                cx,
+            ));
+        }
+        let mut chart = UiSurface::col()
+            .child(bank)
+            .child(UiSurface::heading_sm(format!(
+                "{}  ·  {} per event",
+                lane.name(),
+                money(board.bankroll * selected.bps / 100)
+            )))
+            .child(UiSurface::quiet(
+                "↑ Share per event    → Minimum match score",
+                cx,
+            ));
+        for bps in SIZES {
+            let mut line = UiSurface::row_wrap().child(UiSurface::heading_xs(size(bps)).w(px(56.)));
+            for grade in GRADES {
+                let sel = selected.grade == grade && selected.bps == bps;
+                let point = Limit { grade, bps };
+                line = line.child(Self::quill_control(
+                    format!("match-{grade}-{bps}"),
+                    format!("{grade}"),
+                    if sel { Btn::Primary } else { Btn::Secondary },
+                    Markets(Change::Limit(lane, point)),
+                    cx,
+                ));
+            }
+            chart = chart.child(line);
+        }
+        chart.child(UiSurface::quiet(concat!(
+            "95 includes “likely”. 98 accepts projections and equivalent release wording. ",
+            "100 needs a direct forecast with matching terms. Scores measure wording, never the chance of winning."
+        ),cx))
+    }
+
+    fn market_row(row: Row, cx: &mut Context<Self>) -> Div {
+        let mut card = UiSurface::col()
+            .child(UiSurface::divider(cx))
+            .child(UiSurface::selectable_text(
+                format!("event-{}", row.id),
+                row.title,
+                cx,
+            ))
+            .child(UiSurface::quiet(
+                format!(
+                    "{}  ·  Closes {}",
+                    row.id,
+                    row.closes.format("%b %e, %Y %H:%M %Z")
+                ),
+                cx,
+            ));
+        if row.evidence.is_empty() {
+            return card.child(UiSurface::quiet(
+                if row.binary {
+                    "No matching forecast"
+                } else {
+                    "Browse only · no clear Yes or No question"
+                },
+                cx,
+            ));
+        }
+        let status = if let Some(reason) = row.reason {
+            format!("{reason} · No allocation")
+        } else {
+            format!(
+                "Paper {}  ·  {}",
+                if row.evidence[0].yes { "Yes" } else { "No" },
+                money(row.cents)
+            )
+        };
+        card = card.child(UiSurface::heading_sm(status.clone()));
+        if row.cents > 0 {
+            let summary = format!("{} · {status} · Simulation only", row.id);
+            card = card.child(UiSurface::row_wrap().child(Btn::ghost(
+                format!("copy-{}", row.id),
+                "Copy paper summary",
+                cx.listener(move |this, _, _, cx| {
+                    if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(summary.clone()));
+                        this.update_local_ui(cx, |ui| {
+                            ui.skycloak_notice =
+                                Some("Copied the event ID, side and paper amount.".into())
+                        });
+                    }
+                }),
+            )));
+        }
+        for (i, e) in row.evidence.into_iter().enumerate() {
+            let id = format!("evidence-{}-{i}", row.id);
+            let ignore = Markets(Change::Ignore(e.thread.clone(), e.message));
+            let thread = e.thread;
+            card = card
+                .child(
+                    UiSurface::row_wrap()
+                        .child(UiSurface::heading_xs(format!(
+                            "{}  ·  {}  ·  Match {}",
+                            e.lane.name(),
+                            if e.yes { "Yes" } else { "No" },
+                            e.grade
+                        )))
+                        .child(UiSurface::quiet(e.attribution, cx))
+                        .child(Btn::ghost(
+                            format!("source-{id}"),
+                            "Open chat",
+                            cx.listener(move |this, _, w, cx| {
+                                if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx)
+                                {
+                                    this.navigate_destination(
+                                        CloakDestination::Chat {
+                                            item_id: Some(thread.clone()),
+                                        },
+                                        w,
+                                        cx,
+                                    );
+                                }
+                            }),
+                        ))
+                        .child(Self::quill_control(
+                            format!("ignore-{id}"),
+                            "Ignore message",
+                            Btn::Ghost,
+                            ignore,
+                            cx,
+                        )),
+                )
+                .child(UiSurface::selectable_text(id, format!("“{}”", e.quote), cx));
+        }
+        card
+    }
+
+    pub(super) fn quill_markets(&self, b: Board, paused: bool, cx: &mut Context<Self>) -> Div {
+        let state = local_ui_entity(&self.window_id, cx);
+        let selected = state.read(cx).quill_sizing;
+        let all = state.read(cx).quill_show_all;
+        let mut panel = UiSurface::col()
+            .child(UiSurface::divider(cx))
+            .child(UiSurface::heading_sm("Today’s markets"));
+        if paused {
+            return panel.child(UiSurface::quiet(
+                "Discovery and daily refresh are paused.",
+                cx,
+            ));
+        }
+        let blocked = b.blocked.as_deref().or_else(|| {
+            cloak_core::coinbase_cli::locate_coinbase_binary()
+                .is_none()
+                .then_some("Install the Coinbase CLI to load markets. Samples work offline.")
+        });
+        let due = b.refresh_due && blocked.is_none();
+        if due {
+            self.refresh_quill(cx);
+        }
+        let mut controls = UiSurface::row_wrap();
+        if b.busy || due {
+            controls = controls.child(UiSurface::quiet("Loading Coinbase events…", cx));
+        } else {
+            controls = controls.child(Btn::view(
+                "load-markets",
+                if b.loaded.is_some() && !b.samples {
+                    "Refresh Coinbase"
+                } else {
+                    "Load Coinbase markets"
+                },
+                Btn::Secondary,
+                blocked.is_some(),
+                |this: &mut Self, cx| {
+                    this.refresh_quill(cx);
+                    cx.notify();
+                },
+                cx,
+            ));
+            if !b.samples {
+                controls = controls.child(Self::quill_control(
+                    "sample-list",
+                    "Try sample markets",
+                    Btn::Ghost,
+                    Markets(Change::Samples),
+                    cx,
+                ));
+            }
+        }
+        if b.loaded.is_some() || b.busy || b.error.is_some() {
+            controls = controls.child(Self::quill_control(
+                "stop-list",
+                "Clear list and matches",
+                Btn::Ghost,
+                Markets(Change::Clear),
+                cx,
+            ));
+        }
+        panel=panel.child(controls).child(UiSurface::quiet(concat!(
+            "Loading requests up to 100 open events once a day when you visit Quill, until cleared or locked. ",
+            "Coinbase receives no chat text or search terms."
+        ),cx));
+        if let Some(reason) = blocked {
+            panel = panel.child(UiSurface::quiet(reason.to_string(), cx));
+        }
+        if let Some(err) = &b.error {
+            panel = panel.child(UiSurface::quiet(format!("Paper amounts paused. {err}"), cx));
+        }
+        let mut options = UiSurface::row_wrap();
+        for lane in [Lane::Conviction, Lane::Research] {
+            let limit = b.limits[lane as usize];
+            let active = selected == Some(lane);
+            options = options.child(Btn::view(
+                format!("size-{}", lane.name()),
+                format!(
+                    "{}  ·  {}+  ·  {}  {}",
+                    lane.name(),
+                    limit.grade,
+                    size(limit.bps),
+                    if active { "−" } else { "+" }
+                ),
+                Btn::Secondary,
+                false,
+                move |this: &mut Self, cx| {
+                    this.update_local_ui(cx, |ui| ui.quill_sizing = (!active).then_some(lane));
+                },
+                cx,
+            ));
+        }
+        panel = panel
+            .child(UiSurface::heading_xs(
+                "Paper sizing  ·  Match score and share of bankroll",
+            ))
+            .child(options);
+        if let Some(lane) = selected {
+            panel = panel.child(Self::sizing_chart(&b, lane, cx));
+        }
+        let Some(loaded) = b.loaded else {
+            return panel;
+        };
+        let matched = b.rows.iter().filter(|r| !r.evidence.is_empty()).count();
+        let total = b.rows.iter().map(|r| r.cents).sum::<u32>();
+        panel = panel
+            .child(UiSurface::heading_sm(format!(
+                "{}  ·  {}  ·  {matched} of {} matched",
+                if b.samples {
+                    "Fictional samples"
+                } else {
+                    "Coinbase"
+                },
+                loaded.format("%b %e, %H:%M"),
+                b.rows.len()
+            )))
+            .child(UiSurface::quiet(
+                format!(
+                    "{} of ${} assigned on paper · No price or fill assumed.",
+                    money(total),
+                    b.bankroll
+                ),
+                cx,
+            ));
+        if !b.samples && matched > 0 {
+            panel = panel.child(
+                UiSurface::row_wrap()
+                    .child(Btn::ghost(
+                        "quill-coinbase",
+                        "Open Coinbase",
+                        cx.listener(|this, _, w, cx| {
+                            if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
+                                this.navigate_destination(
+                                    CloakDestination::PrivateFunds {
+                                        sub: PrivateFundsSubRoute::Coinbase,
+                                    },
+                                    w,
+                                    cx,
+                                );
+                            }
+                        }),
+                    ))
+                    .child(UiSurface::quiet(
+                        "Review rules, prices and fees separately. No order is sent.",
+                        cx,
+                    )),
+            );
+        }
+        let count = b.rows.len();
+        let visible = if all { count } else { count.min(5) };
+        for row in b.rows.into_iter().take(visible) {
+            panel = panel.child(Self::market_row(row, cx));
+        }
+        if count > 5 {
+            panel = panel.child(Btn::view(
+                "all-markets",
+                if all {
+                    "Show fewer".to_owned()
+                } else {
+                    format!("Show all {count} events")
+                },
+                Btn::Ghost,
+                false,
+                move |this: &mut Self, cx| this.update_local_ui(cx, |ui| ui.quill_show_all = !all),
+                cx,
+            ));
+        }
+        panel
+    }
+}

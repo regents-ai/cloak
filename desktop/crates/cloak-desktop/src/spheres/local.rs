@@ -13,6 +13,7 @@ mod models_swarm_tools;
 mod notebooks;
 mod profile_security;
 mod quill;
+mod quill_markets;
 mod quill_replay;
 mod recipes;
 mod registry;

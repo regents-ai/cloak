@@ -454,6 +454,8 @@ local_ui_state! {
     pub capture_review: Option<CaptureReview>,
 
     // Skycloak Guide & Computer Controller
+    pub quill_sizing: Option<cloak_desktop_service::domains::quill::daily::Lane>,
+    pub quill_show_all: bool,
     pub quill_filter: Option<Entity<InputState>>,
     pub(super) quill_replay: Option<super::quill_replay::Replay>,
     pub quill_forget: Option<uuid::Uuid>,
@@ -649,6 +651,8 @@ impl LocalUiState {
     }
 
     pub(super) fn clear_quill(&mut self) {
+        self.quill_sizing = None;
+        self.quill_show_all = false;
         self.quill_replay = None;
         self.quill_filter = None;
         self.quill_forget = None;

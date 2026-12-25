@@ -20,9 +20,9 @@ impl WorkspaceWindow {
         }
     }
 
-    fn quill_control(
+    pub(super) fn quill_control(
         id: impl Into<ElementId>,
-        label: &'static str,
+        label: impl Into<SharedString>,
         kind: Btn,
         action: QuillAction,
         cx: &mut Context<Self>,
@@ -58,7 +58,7 @@ impl WorkspaceWindow {
         let card = UiSurface::card("quill-predict", cx).child(UiSurface::section_header(
             "Quill (Predict)",
             Some(
-                "Keep a record of your forecasts on this device. No trades or market requests."
+                "Match today’s conversations on this device. Paper bets only. No money moves."
                     .into(),
             ),
             cx,
@@ -80,42 +80,50 @@ impl WorkspaceWindow {
         if view.eligible {
             let status = if view.paused {
                 "Paused"
-            } else if view.discover {
-                "Discover on"
+            } else if view.discover || view.research {
+                "Discovery on"
             } else {
                 "Off"
             };
             let detail = concat!(
-                "Discover looks for public release dates in new messages until you lock or quit. ",
-                "You decide what to save. Your chat keeps its current model and network settings."
+                "Conviction uses your sent text and voice transcripts. External Research uses completed model replies. ",
+                "Choose either or both for new turns in this chat until lock or quit."
             );
             card = card
                 .child(UiSurface::heading_sm(format!("{}  ·  {status}", view.chat)))
                 .child(UiSurface::quiet(detail, cx));
             if !view.paused {
-                bar = bar.child(Self::quill_control(
-                    "quill-opt-in",
-                    if view.discover {
-                        "Turn off for this chat"
-                    } else {
-                        "Discover in this chat"
-                    },
-                    if view.discover {
-                        Btn::Secondary
-                    } else {
-                        Btn::Primary
-                    },
-                    QuillAction::Discover(view.thread, !view.discover),
-                    cx,
-                ));
+                bar = bar
+                    .child(Self::quill_control(
+                        "quill-opt-in",
+                        if view.discover {
+                            "Conviction · on"
+                        } else {
+                            "Enable Conviction"
+                        },
+                        Btn::active_kind(view.discover),
+                        QuillAction::Discover(view.thread.clone(), !view.discover),
+                        cx,
+                    ))
+                    .child(Self::quill_control(
+                        "quill-research",
+                        if view.research {
+                            "External Research · on"
+                        } else {
+                            "Enable External Research"
+                        },
+                        Btn::active_kind(view.research),
+                        QuillAction::Research(view.thread, !view.research),
+                        cx,
+                    ));
             }
         } else {
             card = card.child(UiSurface::quiet(
-                "Select a saved personal chat to turn on Discover.",
+                "Select a saved personal chat to enable predictions.",
                 cx,
             ));
         }
-        if view.paused || view.enabled_chats > 0 {
+        if view.paused || view.enabled_chats > 0 || view.board.loaded.is_some() || view.board.busy {
             bar = bar.child(Self::quill_control(
                 "quill-pause",
                 if view.paused {
@@ -143,14 +151,17 @@ impl WorkspaceWindow {
             },
             cx,
         ));
-        card = card.child(bar).child(self.replay_controls(cx));
+        card = card
+            .child(bar)
+            .child(self.quill_markets(view.board, view.paused, cx))
+            .child(self.replay_controls(cx));
         if !view.open {
             return card;
         }
         if view.records.is_empty() {
             return card.child(UiSurface::quiet(
                 concat!(
-                    "No saved predictions. With Discover on, try “I think Atlas 4 will be public by January 31, 2030.” ",
+                    "No saved predictions. With Conviction on, try “I think Atlas 4 will be public by January 31, 2030.” ",
                     "Then choose Save my call in Chat."
                 ),
                 cx,

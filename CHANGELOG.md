@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- In Quill (Predict), match your messages and model replies to daily markets separately. Review source quotes and set independent paper limits for Conviction and External Research. Try samples offline or load Coinbase events without sending chat text.
+
 - Give a connected agent a task from Coding Agents. In Quill, see the app and route, pause, step through a model call, change direction or stop. Check progress and activity in Agent Home.
 - Find available tools, inspect their permissions and ask for a second opinion. A reviewer gets a separate question without access to tools or project files.
 - Review the full text of a worker’s changes before applying them. Cloak stops stalled workers at their time limit. Pending changes survive restarts and stay available when the recent list fills up.

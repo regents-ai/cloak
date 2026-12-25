@@ -96,7 +96,7 @@ pub(crate) fn probe_coinbase_runtime_summary(data_dir: &Path) -> (bool, bool, St
     (installed, authed, detail)
 }
 
-fn check_posture(
+pub(super) fn check_posture(
     meta: &ServiceMeta,
     scope: Option<CoinbaseScope>,
     require_online: bool,

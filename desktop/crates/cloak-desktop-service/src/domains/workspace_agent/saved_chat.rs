@@ -1503,6 +1503,7 @@ pub(crate) fn on_run_terminal_locked(
         g,
         thread_id,
         run_gen,
+        asst_msg_id,
         matches!(
             kind,
             RunTerminalKind::Completed {

@@ -1,34 +1,49 @@
 # Quill
 
-Quill lives in **Local → Quill** in the development version of Cloak. It brings together agent supervision and **Quill (Predict)**, a record of your own forecasts. You can still pause an agent or let it take one more step without enabling memory.
+Open **Local → Quill** in the development version of Cloak, or choose **Predictions** beside a saved personal chat. Agent supervision works independently of predictions.
 
-## Try your first forecast
+## Choose what Quill can read
 
-1. Open a saved personal chat. Select **Predictions** beside your chat history or open **Local → Quill**.
-2. Check the chat name. Choose **Discover in this chat**. Discovery starts with your next message and ends when you lock or quit Cloak. It never searches old messages.
-3. Return to Chat. Try “I don’t think Atlas 4 will be generally available by January 31, 2030.” Atlas 4 is fictional.
-4. After the reply, read the proposed date and the Yes or No answer. Choose **Save my call** if those words express your own view. Otherwise choose **Dismiss**. A dismissed suggestion leaves the original chat intact.
-5. Quit and reopen Cloak. Choose **Local → Quill → Open memory**. Search for Atlas. You can see your words, the chat name and when you sent the message. **Open source chat** takes you back to the discussion.
+Check the chat name. Turn on either or both sources for that chat. The chat status shows which sources are on.
 
-## Review or erase a call
+- **Conviction** looks for forecasts in your sent messages, including voice transcripts you send as text. It can mistake pasted text for your opinion. Check the quote.
+- **External Research** looks at completed model replies. The source shows the model selected for the turn. A reply can echo your words, make a mistake or repeat someone else’s forecast. It never enters your personal journal.
 
-- **Mark reviewed** clears the new indicator. Looking at a forecast leaves it new.
-- **I changed my mind** switches Yes to No or No to Yes. The history keeps the first answer and dates each change.
-- **I didn’t mean that** withdraws a misreading. You can leave it withdrawn or choose **Correct to Yes** or **Correct to No**. The history labels the correction separately.
-- **Forget** asks for confirmation and erases the forecast and its history. Your chat stays. Deleting the chat or making it temporary removes the linked predictions too.
+Only new turns in selected chats qualify. Quill skips drafts, failed turns, temporary or isolated chats, Work tasks and messages with attachments. It uses the saved reply, so text removed before saving is excluded. Each chat keeps its existing model and network settings.
 
-**Pause discovery** clears suggestions across selected chats. Messages sent during the pause stay excluded. You can still review or forget existing forecasts. Turning off Discover for a chat keeps the calls you chose to save. Locking Cloak, switching to Paranoid Mode or stopping all tasks closes the journal and clears discovery permissions.
+## Try the daily list offline
 
-## Explore a fictional market
+1. Enable both sources, then select **Try sample markets**. This loads three fictional events and replaces any Coinbase list.
+2. Return to chat. Send “I think Atlas 4 will be public by January 31, 2030.” Wait for the reply. Reopen **Predictions**. The Atlas 4 row should say **Conviction**, **Yes** and **Match 100**. Use **Open chat** to check the sentence.
+3. In **Paper sizing**, open Conviction. Choose a $1,000 paper bankroll, the 98 column and the 0.50% row. The direct match now assigns $5 on paper. Leave External Research on **Watch** or choose its own threshold and size.
+4. Send “Atlas 4 will not be public by January 31, 2030.” Both sides appear and the amount drops to zero. **Ignore message** removes that message from all daily matches, leaving the original chat intact.
 
-Choose **Try a fictional forecast** in Quill (Predict). No chat or market account is required. Compare public access with a private preview. Switch between a 60-second quote, a 61-second quote and one that arrived after the forecast. Follow the invitation announcement the next morning and choose a fictional outcome. An accurate forecast can have no usable price. A disputed or void outcome stays out of the score.
+The two axes are minimum match score and share of a simulated bankroll. Both sources start at **98, Watch**. A score describes a wording rule. It gives no odds of winning or assurance that a model is correct.
 
-The example has no connection to your predictions. **Close example** discards your choices.
+| Minimum score | What can qualify |
+| --- | --- |
+| 100 | A direct Yes or No forecast with matching terms |
+| 98 | Also explicit projections and equivalent public release phrases with the same deadline |
+| 95 | Also matching statements with “likely” or “unlikely” |
 
-## What stays on this device
+The matcher looks for explicit English claims about questions beginning with “Will”. A question, mere topic overlap or a changed number is insufficient. It examines up to 128 short sentences per message, with a 64 KiB message limit. It can miss paraphrases and misread context. For each source and side, the list shows the strongest matching quote. Repeated mentions never add size. Agreement uses the smaller qualifying nonzero amount. Disagreement blocks both sides. Events use the shared budget in closing order.
 
-Discover looks for a narrow set of English phrases about future public releases, including a versioned product name and deadline. If you leave out the year, check the proposed date before saving. Short text copied from someone else can look like your own words. Only confirm your own forecasts.
+These are paper amounts that update with the settings and evidence. No price, fill, profit or settlement is assumed. **Copy paper summary** copies only the event ID, side, simulated amount and simulation label.
 
-Quill adds no model or network request. Your original chat still uses the model and connection you chose. For an offline chat, use a local model. A prediction supplies no instructions or spending authority. This version has no market feed, simulated orders or live trades.
+## Load Coinbase events
 
-Cloak saves confirmed predictions as encrypted records in a separate local database. Each record points to its source message. The journal keeps no second copy of the conversation. It stays out of shared notes, agent prompts and new transcripts. Record counts, sizes, order and links between revisions remain visible in the database. Forget removes entries from the active journal. Independent backups and recovery from physical storage are outside its reach.
+**Load Coinbase markets** requests the first page of up to 100 open events using the Coinbase CLI and its selected environment. It requires Normal Web, an online session and market access. The request contains no chat text or topic filters. Once loaded, the list refreshes on the next day you visit Quill during that session. You can refresh manually. Only open events with a usable closing time are shown. A failed refresh suspends paper sizing until a successful refresh or an explicit switch to samples.
+
+**Open Coinbase** opens Cloak’s existing Coinbase panel. Quill sends no order. To evaluate a real position, check the actual contract, settlement rules, price and fees separately. [Coinbase requires approval before a prediction trade](https://www.coinbase.com/blog/coinbase-for-agents-prediction-markets).
+
+**Clear list and matches** stops daily refresh and clears today’s evidence. The source switches still apply to new turns. **Pause all discovery** clears pending suggestions and evidence across chats. Messages sent while paused stay excluded. Turning off a source removes its daily evidence for that chat. Locking or quitting Cloak clears permissions, daily data and sizing choices. Paranoid Mode and emergency stop also clear Quill state.
+
+## Keep a personal forecast
+
+With Conviction on, send “I don’t think Atlas 4 will be generally available by January 31, 2030.” After the reply, choose **Save my call** if the suggested date and side reflect your own view. This journal recognizes a narrow set of release phrases with a versioned product name and a deadline. You can use it without any market list.
+
+Choose **Open memory** after restarting Cloak. Filter by subject, date, chat or status. **Mark reviewed** clears the new indicator. **I changed my mind** reverses the call and preserves the original. **I didn’t mean that** withdraws the forecast, with a separate option to correct it. Dismissing or revising a call removes the original message from daily sizing.
+
+**Forget** erases the saved forecast and its history after confirmation. Your chat stays. Deleting the chat or making it temporary removes linked predictions. The journal stores confirmed calls as encrypted records with references to the original messages. It stays out of shared notes, agent prompts and new transcripts. Record counts, sizes, order and revision links remain visible in the database. Forget does not erase independent backups.
+
+For a separate pricing walkthrough, choose **Try a fictional forecast**. Compare public access with a private preview, a 60-second quote with an older one and a disputed outcome with a settled one. **Close example** discards that walkthrough.

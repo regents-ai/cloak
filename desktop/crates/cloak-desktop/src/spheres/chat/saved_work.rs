@@ -1812,8 +1812,9 @@ impl Render for SavedWork {
         };
         if conflict && failed {
             status.push_str(" · Save failed");
-        } else if self.service.quill_discovering(&self.thread_id) {
-            status.push_str(" · Quill Discover");
+        } else if let Some(lanes) = self.service.quill_chat_status(&self.thread_id) {
+            status.push_str(" · Quill · ");
+            status.push_str(lanes);
         }
         let (count, sc, text, rev, tool_review) = (
             v.waiting_items.len(),
