@@ -19,7 +19,7 @@ dev-private-funds = []
 base64.workspace = true
 cap-primitives = "3"
 cap-std = "3"
-fips204 = "0.4.6"
+fips204 = "0.5.2"
 flate2 = "1"
 lopdf = { version = "0.42", default-features = false }
 newmean-pii = "1.7.2"
