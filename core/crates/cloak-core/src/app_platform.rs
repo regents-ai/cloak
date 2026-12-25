@@ -437,8 +437,8 @@ const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
          &["cloak_wallet_propose_private_pay"]), (false, false, true)),
     dom(("peer_bridge", "Cloak Peer Bridge", "connectedApps", "agentHome", "localFirst"),
         (&["cloak_peer_"],
-         &["cloak_peer_list", "cloak_peer_peek", "cloak_peer_read"],
-         &["cloak_peer_send"], &[]), (false, false, false)),
+         &["cloak_peer_list", "cloak_peer_peek", "cloak_peer_read", "cloak_peer_usage", "cloak_peer_workers"],
+         &["cloak_peer_send", "cloak_peer_spawn", "cloak_peer_stop"], &[]), (false, false, false)),
 ];
 
 pub fn domain_mcp_registry() -> &'static [DomainMcpDescriptor] { DOMAIN_REGISTRY }
@@ -593,6 +593,61 @@ pub fn peer_mcp_tool_definitions() -> Vec<Value> {
                 P::str("projectPath", "Optional approved Cloak project folder path."),
             ],
             &["message"],
+        ),
+        S::strict(
+            "cloak_peer_usage",
+            "Inspect installed local CLIs (`agy`, `codex`, `claude`, `pi`, `ocs`), live Gemini quota remaining \
+             (`agy usage` in Normal Web), quota-aware tier recommendations, active worker slots, and a ready Astra prompt.",
+            &[
+                P::bool_plain("refresh"),
+                P::bool_plain("includeModels"),
+                P::str("projectPath", "Optional approved Cloak project folder path to check active CLI link."),
+            ],
+            &[],
+        ),
+        S::strict(
+            "cloak_peer_workers",
+            "Inspect active and recent governed CLI subagent workers spawned in the approved project folder \
+             (status, model, live step, token usage, and redacted output preview wrapped as untrusted data).",
+            &[
+                P::str("workerId", "Optional worker UUID to inspect a single worker's preview and usage."),
+                P::str("projectPath", "Optional approved Cloak project folder path."),
+            ],
+            &[],
+        ),
+        S::strict(
+            "cloak_peer_spawn",
+            "Launch a sandboxed, Privacy-Shield-checked Gemini CLI (`agy`) subagent in an approved project folder \
+             (requires Normal Web + online; stages a 1-click Agent Home approval unless the project has an active 4h Gemini link).",
+            &[
+                P::str("prompt", "Task prompt for the subagent (raw secrets are blocked; PII/private terms are masked)."),
+                P::str("title", "Optional short task title displayed in Agent Home."),
+                P::enum_str("runtime", &["agy"], Some("Managed CLI runtime (default `agy`).")),
+                P::enum_str("tier", &["deep", "standard", "fast"], Some("Quota-aware Gemini tier when `model` is omitted.")),
+                P::str("model", "Optional explicit `agy` model ID (e.g. `gemini-4-neon-xhigh`, `gemini-4-carbon-high`)."),
+                P::enum_str("effort", &["none", "low", "medium", "high", "xhigh", "max"], None),
+                P::enum_str(
+                    "accessMode",
+                    &["read_only", "scoped_edits"],
+                    Some("`read_only` (default, --mode plan) or `scoped_edits` (--mode accept-edits)."),
+                ),
+                P::int_range("timeoutSeconds", 30, 1800, Some("Hard print-timeout in seconds (default 600).")),
+                P::str("resumeConversationId", "Optional `agy` conversation UUID from a prior worker run."),
+                P::str("jsonSchema", "Optional JSON schema string to structure final output."),
+                P::str("subdir", "Optional subdirectory or worktree path strictly inside `projectPath`."),
+                P::str("projectPath", "Optional approved Cloak project folder path."),
+            ],
+            &["prompt"],
+        ),
+        S::strict(
+            "cloak_peer_stop",
+            "Cleanly stop one running CLI subagent (`workerId`) or all active workers in the project (`stopAll: true`).",
+            &[
+                P::str("workerId", "Worker UUID to stop (omit when `stopAll` is true)."),
+                P::bool_plain("stopAll"),
+                P::str("projectPath", "Optional approved Cloak project folder path."),
+            ],
+            &[],
         ),
     ])
 }

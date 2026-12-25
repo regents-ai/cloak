@@ -1,0 +1,1267 @@
+//! Stage 2: Governed local CLI subagent lifecycle (`agy`), owner-verified spawn
+//! proposals, Privacy-Shield prompt screening, ephemeral `0600` `--settings`
+//! scoping, live NDJSON `stream-json` progress parsing, concurrency caps, and
+//! unconditional process-group teardown.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use cloak_core::storage::{
+    make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path,
+    write_owner_only_atomically,
+};
+use cloak_core::trust_bundle::sha256_hex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::channel::canonical_project_key;
+use crate::cli_usage::{
+    CLI_AGY_ID, CliUsageReport, TaskTier, is_safe_model_id, locate_cli_binary,
+    recommend_gemini_tiers,
+};
+use crate::shield::{sanitize_inbound_preview, sanitize_outbound_message};
+
+pub const MAX_CONCURRENT_CLI_WORKERS: usize = 6;
+const MAX_RETAINED_WORKERS: usize = 24;
+const MAX_SPAWN_PROPOSALS_RETAINED: usize = 100;
+const MAX_SPAWN_PROPOSALS_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_WORKER_STDOUT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_WORKER_STDERR_BYTES: usize = 64 * 1024;
+const MAX_RESPONSE_PREVIEW_CHARS: usize = 8_000;
+const MAX_JSON_SCHEMA_BYTES: usize = 16 * 1024;
+const DEFAULT_PRINT_TIMEOUT_SECS: u64 = 600;
+const MIN_PRINT_TIMEOUT_SECS: u64 = 30;
+const MAX_PRINT_TIMEOUT_SECS: u64 = 1800;
+
+static SPAWN_PROPOSAL_WRITES: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerAccessMode {
+    ReadOnly,
+    ScopedEdits,
+}
+
+impl WorkerAccessMode {
+    pub fn parse(raw: Option<&str>) -> Result<Self, String> {
+        match raw.map(str::trim).unwrap_or("read_only") {
+            "" | "read_only" | "read-only" | "plan" => Ok(Self::ReadOnly),
+            "scoped_edits" | "scoped-edits" | "accept_edits" | "accept-edits" | "edit" => {
+                Ok(Self::ScopedEdits)
+            }
+            other => Err(format!(
+                "Unsupported accessMode '{other}'. Use 'read_only' or 'scoped_edits'."
+            )),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "Read-only",
+            Self::ScopedEdits => "Scoped edits",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliWorkerState {
+    Running,
+    Stopping,
+    Completed,
+    Stopped,
+    QuotaExhausted,
+    TimedOut,
+    Failed,
+}
+
+impl CliWorkerState {
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::Stopping)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "Running",
+            Self::Stopping => "Stopping",
+            Self::Completed => "Completed",
+            Self::Stopped => "Stopped",
+            Self::QuotaExhausted => "Quota full",
+            Self::TimedOut => "Timed out",
+            Self::Failed => "Failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpawnProposalStatus {
+    Pending,
+    Approved,
+    Spawned,
+    Rejected,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerSpawnProposal {
+    pub proposal_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub project_root: String,
+    pub project_slug: String,
+    pub workdir: String,
+    pub caller_label: String,
+    pub runtime: String,
+    pub title: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub access_mode: WorkerAccessMode,
+    pub timeout_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_schema: Option<String>,
+    pub masked_prompt: String,
+    pub masked_count: usize,
+    pub payload_sha256: String,
+    pub policy_epoch: u64,
+    pub status: SpawnProposalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpawnProposalsState {
+    #[serde(default)]
+    proposals: Vec<PeerSpawnProposal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliWorkerUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub thinking_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub total_tokens: u64,
+}
+
+impl Default for CliWorkerUsage {
+    fn default() -> Self {
+        Self {
+            input_tokens: 0,
+            output_tokens: 0,
+            thinking_tokens: 0,
+            cache_read_tokens: 0,
+            total_tokens: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliWorkerSnapshot {
+    pub worker_id: Uuid,
+    pub runtime: String,
+    pub title: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub access_mode: WorkerAccessMode,
+    pub project_slug: String,
+    pub project_name: String,
+    pub caller_label: String,
+    pub state: CliWorkerState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_step: Option<String>,
+    pub step_count: u32,
+    pub masked_count: usize,
+    pub usage: CliWorkerUsage,
+    pub started_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<DateTime<Utc>>,
+    pub elapsed_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_summary: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ValidatedSpawnSpec {
+    pub project_root: PathBuf,
+    pub canonical_root: String,
+    pub project_slug: String,
+    pub workdir: PathBuf,
+    pub caller_label: String,
+    pub runtime: String,
+    pub title: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub access_mode: WorkerAccessMode,
+    pub timeout_seconds: u64,
+    pub resume_conversation_id: Option<String>,
+    pub json_schema: Option<String>,
+    pub masked_prompt: String,
+    pub masked_count: usize,
+}
+
+impl ValidatedSpawnSpec {
+    pub fn digest(&self) -> String {
+        let input = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            self.project_slug,
+            self.workdir.to_string_lossy(),
+            self.runtime,
+            self.model,
+            self.effort.as_deref().unwrap_or(""),
+            self.access_mode.label(),
+            self.timeout_seconds,
+            self.resume_conversation_id.as_deref().unwrap_or(""),
+            self.json_schema.as_deref().unwrap_or(""),
+            self.masked_prompt,
+        );
+        sha256_hex(input.as_bytes())
+    }
+}
+
+pub fn spawn_proposal_digest(p: &PeerSpawnProposal) -> String {
+    let input = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        p.project_slug,
+        p.workdir,
+        p.runtime,
+        p.model,
+        p.effort.as_deref().unwrap_or(""),
+        p.access_mode.label(),
+        p.timeout_seconds,
+        p.resume_conversation_id.as_deref().unwrap_or(""),
+        p.json_schema.as_deref().unwrap_or(""),
+        p.masked_prompt,
+    );
+    sha256_hex(input.as_bytes())
+}
+
+fn clean_short_text(raw: &str, max: usize, fallback: &str) -> String {
+    let s: String = raw
+        .split(|c: char| c.is_control() || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max)
+        .collect();
+    if s.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        s.trim().to_owned()
+    }
+}
+
+fn validate_effort(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = s.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "none" | "low" | "medium" | "high" | "xhigh" | "max"
+    ) {
+        Ok(Some(lower))
+    } else {
+        Err(format!(
+            "Unsupported effort '{s}'. Use none, low, medium, high, xhigh, or max."
+        ))
+    }
+}
+
+fn validate_resume_id(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let parsed = Uuid::parse_str(s)
+        .map_err(|_| "resumeConversationId must be a valid conversation UUID.".to_owned())?;
+    Ok(Some(parsed.to_string()))
+}
+
+fn validate_json_schema(raw: Option<&Value>) -> Result<Option<String>, String> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let text = match val {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let parsed: Value = serde_json::from_str(trimmed)
+                .map_err(|e| format!("jsonSchema string must be valid JSON: {e}"))?;
+            if !parsed.is_object() {
+                return Err("jsonSchema must be a JSON object.".into());
+            }
+            serde_json::to_string(&parsed).map_err(|e| format!("Invalid jsonSchema: {e}"))?
+        }
+        Value::Object(_) => {
+            serde_json::to_string(val).map_err(|e| format!("Invalid jsonSchema: {e}"))?
+        }
+        _ => return Err("jsonSchema must be a JSON object or JSON schema string.".into()),
+    };
+    if text.len() > MAX_JSON_SCHEMA_BYTES {
+        return Err(format!(
+            "jsonSchema exceeds {MAX_JSON_SCHEMA_BYTES} byte limit."
+        ));
+    }
+    Ok(Some(text))
+}
+
+fn resolve_scoped_workdir(project_root: &Path, subdir: Option<&str>) -> Result<PathBuf, String> {
+    let canon_root = std::fs::canonicalize(project_root)
+        .map_err(|e| format!("Approved project folder is unavailable: {e}"))?;
+    let Some(sub) = subdir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(canon_root);
+    };
+    let candidate = Path::new(sub);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        canon_root.join(candidate)
+    };
+    let canon_sub = std::fs::canonicalize(&joined)
+        .map_err(|e| format!("Requested workdir/subdir does not exist: {e}"))?;
+    if !canon_sub.is_dir() {
+        return Err("Requested workdir/subdir is not a directory.".into());
+    }
+    if !canon_sub.starts_with(&canon_root) {
+        return Err("Requested workdir/subdir escapes the approved Cloak project folder.".into());
+    }
+    Ok(canon_sub)
+}
+
+/// Validates and Privacy-Shield-screens a `cloak_peer_spawn` MCP request.
+pub fn validate_spawn_request(
+    project_root: &Path,
+    args: &Value,
+    caller_label: &str,
+    private_terms: &[String],
+    cached_usage: Option<&CliUsageReport>,
+) -> Result<ValidatedSpawnSpec, String> {
+    let runtime = args
+        .get("runtime")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(CLI_AGY_ID);
+    if !runtime.eq_ignore_ascii_case(CLI_AGY_ID) {
+        return Err(format!(
+            "Unsupported managed CLI runtime '{runtime}'. Currently supported: 'agy'."
+        ));
+    }
+    let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("");
+    let sanitized = sanitize_outbound_message(prompt, private_terms).map_err(|e| e.to_string())?;
+    let access_mode = WorkerAccessMode::parse(
+        args.get("accessMode")
+            .or_else(|| args.get("access_mode"))
+            .and_then(Value::as_str),
+    )?;
+    let timeout_seconds = args
+        .get("timeoutSeconds")
+        .or_else(|| args.get("timeout_seconds"))
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_PRINT_TIMEOUT_SECS)
+        .clamp(MIN_PRINT_TIMEOUT_SECS, MAX_PRINT_TIMEOUT_SECS);
+    let effort = validate_effort(args.get("effort").and_then(Value::as_str))?;
+    let resume_conversation_id = validate_resume_id(
+        args.get("resumeConversationId")
+            .or_else(|| args.get("resume_conversation_id"))
+            .and_then(Value::as_str),
+    )?;
+    let json_schema =
+        validate_json_schema(args.get("jsonSchema").or_else(|| args.get("json_schema")))?;
+    let subdir = args
+        .get("subdir")
+        .or_else(|| args.get("workdir"))
+        .and_then(Value::as_str);
+    let workdir = resolve_scoped_workdir(project_root, subdir)?;
+
+    let model = if let Some(explicit) = args
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !is_safe_model_id(explicit) {
+            return Err(format!("Invalid model identifier '{explicit}'."));
+        }
+        explicit.to_owned()
+    } else {
+        let tier = args
+            .get("tier")
+            .and_then(Value::as_str)
+            .and_then(TaskTier::parse)
+            .unwrap_or(TaskTier::Standard);
+        let rec = cached_usage
+            .map(|r| r.recommended_tiers.clone())
+            .unwrap_or_else(|| recommend_gemini_tiers(None, None, &[]));
+        match tier {
+            TaskTier::Deep => rec.deep,
+            TaskTier::Standard => rec.standard,
+            TaskTier::Fast => rec.fast,
+        }
+    };
+
+    let (canonical_root, project_slug) = canonical_project_key(project_root);
+    let fallback_title = format!("{} task", model);
+    let raw_title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or(&fallback_title);
+    let title = clean_short_text(raw_title, 72, &fallback_title);
+
+    Ok(ValidatedSpawnSpec {
+        project_root: project_root.to_path_buf(),
+        canonical_root,
+        project_slug,
+        workdir,
+        caller_label: clean_short_text(caller_label, 32, "external-mcp"),
+        runtime: CLI_AGY_ID.to_owned(),
+        title,
+        model,
+        effort,
+        access_mode,
+        timeout_seconds,
+        resume_conversation_id,
+        json_schema,
+        masked_prompt: sanitized.masked_text,
+        masked_count: sanitized.masked_count,
+    })
+}
+
+/// Owner-only disk store for staged CLI spawn proposals (`peer-bridge/spawn-proposals.json`).
+#[derive(Debug, Clone)]
+pub struct SpawnProposalStore {
+    root: PathBuf,
+}
+
+impl SpawnProposalStore {
+    pub fn open(data_dir: &Path) -> Self {
+        Self {
+            root: data_dir.join("peer-bridge"),
+        }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.root.join("spawn-proposals.json")
+    }
+
+    fn read_all(&self) -> Result<SpawnProposalsState, String> {
+        let p = self.path();
+        reject_symlink_path(&p).map_err(|e| format!("Blocked symlink spawn proposals: {e}"))?;
+        let Some(bytes) = read_bounded_regular_file_if_present(
+            &p,
+            MAX_SPAWN_PROPOSALS_FILE_BYTES,
+            "spawn proposals",
+        )
+        .map_err(|e| format!("Failed reading spawn proposals: {e}"))?
+        else {
+            return Ok(SpawnProposalsState::default());
+        };
+        serde_json::from_slice(&bytes).map_err(|e| format!("Corrupt spawn proposals: {e}"))
+    }
+
+    fn write_all(&self, state: &SpawnProposalsState) -> Result<(), String> {
+        reject_symlink_path(&self.root)
+            .map_err(|e| format!("Blocked symlink peer-bridge dir: {e}"))?;
+        make_owner_only_dir(&self.root)
+            .map_err(|e| format!("Failed creating peer-bridge dir: {e}"))?;
+        let p = self.path();
+        reject_symlink_path(&p).map_err(|e| format!("Blocked symlink spawn proposals: {e}"))?;
+        let bytes = serde_json::to_vec_pretty(state)
+            .map_err(|e| format!("Failed encoding spawn proposals: {e}"))?;
+        if bytes.len() as u64 > MAX_SPAWN_PROPOSALS_FILE_BYTES {
+            return Err("Spawn proposal storage limit reached.".into());
+        }
+        write_owner_only_atomically(&p, &bytes)
+            .map_err(|e| format!("Failed writing spawn proposals: {e}"))
+    }
+
+    /// Side-effect-free list of all spawn proposals.
+    pub fn list(&self) -> Result<Vec<PeerSpawnProposal>, String> {
+        Ok(self.read_all()?.proposals)
+    }
+
+    pub fn stage(&self, proposal: PeerSpawnProposal) -> Result<PeerSpawnProposal, String> {
+        let _w = SPAWN_PROPOSAL_WRITES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.read_all()?;
+        state.proposals.push(proposal.clone());
+        if state.proposals.len() > MAX_SPAWN_PROPOSALS_RETAINED {
+            let terminal = state
+                .proposals
+                .iter()
+                .position(|p| {
+                    matches!(
+                        p.status,
+                        SpawnProposalStatus::Spawned
+                            | SpawnProposalStatus::Rejected
+                            | SpawnProposalStatus::Failed
+                    )
+                })
+                .ok_or("Review outstanding CLI worker proposals before adding more.")?;
+            state.proposals.remove(terminal);
+        }
+        self.write_all(&state)?;
+        Ok(proposal)
+    }
+
+    pub fn update<F>(&self, proposal_id: Uuid, mutate: F) -> Result<PeerSpawnProposal, String>
+    where
+        F: FnOnce(&mut PeerSpawnProposal) -> Result<(), String>,
+    {
+        let _w = SPAWN_PROPOSAL_WRITES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.read_all()?;
+        let Some(entry) = state
+            .proposals
+            .iter_mut()
+            .find(|p| p.proposal_id == proposal_id)
+        else {
+            return Err(format!("Spawn proposal '{proposal_id}' not found."));
+        };
+        mutate(entry)?;
+        let out = entry.clone();
+        self.write_all(&state)?;
+        Ok(out)
+    }
+}
+
+/// Ephemeral `0600` `--settings` JSON file automatically deleted when the worker exits.
+struct EphemeralSettingsFile {
+    path: PathBuf,
+}
+
+impl EphemeralSettingsFile {
+    fn create_scoped_edits(data_dir: &Path, worker_id: Uuid) -> Result<Self, String> {
+        let dir = data_dir.join("peer-bridge").join("run-settings");
+        reject_symlink_path(&dir).map_err(|e| format!("Blocked symlink run-settings dir: {e}"))?;
+        make_owner_only_dir(&dir).map_err(|e| format!("Failed creating run-settings dir: {e}"))?;
+        let path = dir.join(format!("{worker_id}.json"));
+        reject_symlink_path(&path).map_err(|e| format!("Blocked symlink settings file: {e}"))?;
+        // Scoped edit-only allowlist (never auto-approves arbitrary shell commands,
+        // never passes --dangerously-skip-permissions, never mutates ~/.gemini/settings.json).
+        let payload = json!({
+            "permissions": {
+                "allow": [
+                    "write_to_file",
+                    "replace_file_content",
+                    "multi_replace_file_content",
+                    "write_file",
+                    "edit_file"
+                ]
+            }
+        });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|e| format!("Failed encoding ephemeral worker settings: {e}"))?;
+        write_owner_only_atomically(&path, &bytes)
+            .map_err(|e| format!("Failed writing ephemeral worker settings: {e}"))?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for EphemeralSettingsFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn kill_process_tree(pid: u32) {
+    #[cfg(unix)]
+    {
+        let pgid = format!("-{pid}");
+        let _ = Command::new("/bin/kill")
+            .args(["-TERM", &pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        std::thread::sleep(Duration::from_millis(80));
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", &pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+struct LiveWorkerEntry {
+    snap: CliWorkerSnapshot,
+    started_monotonic: Instant,
+    pid: Option<u32>,
+    stop_requested: bool,
+}
+
+#[derive(Default)]
+struct ManagerInner {
+    workers: VecDeque<LiveWorkerEntry>,
+    cached_usage: Option<CliUsageReport>,
+}
+
+/// Single-owner in-process manager for live governed CLI subagent workers (`agy`).
+#[derive(Default)]
+pub struct PeerWorkerManager {
+    inner: Mutex<ManagerInner>,
+}
+
+impl PeerWorkerManager {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Side-effect-free read of the cached `agy usage` report (populated only on explicit refresh).
+    pub fn cached_usage(&self) -> Option<CliUsageReport> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cached_usage
+            .clone()
+    }
+
+    pub fn store_usage(&self, report: CliUsageReport) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cached_usage = Some(report);
+    }
+
+    /// Side-effect-free list of active and recent CLI workers (newest first).
+    pub fn list_workers(&self, project_slug: Option<&str>) -> Vec<CliWorkerSnapshot> {
+        let g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.workers
+            .iter()
+            .rev()
+            .filter(|w| project_slug.is_none_or(|slug| w.snap.project_slug == slug))
+            .map(|w| {
+                let mut snap = w.snap.clone();
+                if snap.state.is_active() {
+                    snap.elapsed_secs = w.started_monotonic.elapsed().as_secs();
+                }
+                snap
+            })
+            .collect()
+    }
+
+    pub fn get_worker(&self, worker_id: Uuid) -> Option<CliWorkerSnapshot> {
+        let g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.workers
+            .iter()
+            .find(|w| w.snap.worker_id == worker_id)
+            .map(|w| {
+                let mut snap = w.snap.clone();
+                if snap.state.is_active() {
+                    snap.elapsed_secs = w.started_monotonic.elapsed().as_secs();
+                }
+                snap
+            })
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .workers
+            .iter()
+            .filter(|w| w.snap.state.is_active())
+            .count()
+    }
+
+    /// Launches a validated, Privacy-Shield-screened, sandboxed `agy` worker subprocess.
+    pub fn spawn_worker(
+        self: &Arc<Self>,
+        data_dir: &Path,
+        spec: ValidatedSpawnSpec,
+        on_update: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Result<CliWorkerSnapshot, String> {
+        let bin = locate_cli_binary(&spec.runtime).ok_or_else(|| {
+            format!(
+                "CLI runtime '{}' is not installed on this device.",
+                spec.runtime
+            )
+        })?;
+        let worker_id = Uuid::new_v4();
+        let ephemeral_settings = if spec.access_mode == WorkerAccessMode::ScopedEdits {
+            Some(EphemeralSettingsFile::create_scoped_edits(
+                data_dir, worker_id,
+            )?)
+        } else {
+            None
+        };
+
+        let mut cmd = Command::new(&bin);
+        cmd.current_dir(&spec.workdir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .arg("-p")
+            .arg(&spec.masked_prompt)
+            .arg("--model")
+            .arg(&spec.model)
+            .arg("--sandbox")
+            .arg("--output-format")
+            .arg("stream-json")
+            .arg("--disable-slash-commands")
+            .arg("--print-timeout")
+            .arg(format!("{}s", spec.timeout_seconds));
+
+        match spec.access_mode {
+            WorkerAccessMode::ReadOnly => {
+                cmd.arg("--mode").arg("plan");
+            }
+            WorkerAccessMode::ScopedEdits => {
+                cmd.arg("--mode").arg("accept-edits");
+                if let Some(ref f) = ephemeral_settings {
+                    cmd.arg("--settings").arg(&f.path);
+                }
+            }
+        }
+        if let Some(ref eff) = spec.effort {
+            cmd.arg("--effort").arg(eff);
+        }
+        if let Some(ref conv) = spec.resume_conversation_id {
+            cmd.arg("--resume").arg(conv);
+        }
+        if let Some(ref schema) = spec.json_schema {
+            cmd.arg("--json-schema").arg(schema);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+
+        // Reserve concurrency slot atomically before spawning child.
+        let project_name = clean_short_text(
+            spec.project_root
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(""),
+            32,
+            "project",
+        );
+        let initial_snap = CliWorkerSnapshot {
+            worker_id,
+            runtime: spec.runtime.clone(),
+            title: spec.title.clone(),
+            model: spec.model.clone(),
+            effort: spec.effort.clone(),
+            access_mode: spec.access_mode,
+            project_slug: spec.project_slug.clone(),
+            project_name,
+            caller_label: spec.caller_label.clone(),
+            state: CliWorkerState::Running,
+            conversation_id: spec.resume_conversation_id.clone(),
+            active_step: Some("Starting".into()),
+            step_count: 0,
+            masked_count: spec.masked_count,
+            usage: CliWorkerUsage::default(),
+            started_at: Utc::now(),
+            finished_at: None,
+            elapsed_secs: 0,
+            exit_code: None,
+            response_preview: None,
+            error_summary: None,
+        };
+
+        {
+            let mut g = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let active = g
+                .workers
+                .iter()
+                .filter(|w| w.snap.state.is_active())
+                .count();
+            if active >= MAX_CONCURRENT_CLI_WORKERS {
+                return Err(format!(
+                    "Concurrency limit reached ({active}/{MAX_CONCURRENT_CLI_WORKERS} active \
+                     CLI subagents). Wait or stop a running worker first."
+                ));
+            }
+            evict_oldest_terminal(&mut g.workers);
+            g.workers.push_back(LiveWorkerEntry {
+                snap: initial_snap.clone(),
+                started_monotonic: Instant::now(),
+                pid: None,
+                stop_requested: false,
+            });
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                let mut g = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                g.workers.retain(|w| w.snap.worker_id != worker_id);
+                return Err(format!("Could not spawn '{}': {err}", spec.runtime));
+            }
+        };
+        let pid = child.id();
+        {
+            let mut g = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) {
+                entry.pid = Some(pid);
+                if entry.stop_requested {
+                    kill_process_tree(pid);
+                    let _ = child.kill();
+                }
+            }
+        }
+
+        on_update(&format!("Started Gemini subagent ({}).", spec.model));
+
+        let manager = Arc::clone(self);
+        let notify = Arc::clone(&on_update);
+        std::thread::Builder::new()
+            .name(format!("cloak-peer-worker-{}", &worker_id.to_string()[..8]))
+            .spawn(move || {
+                drive_worker_process(manager, worker_id, child, ephemeral_settings, notify);
+            })
+            .map_err(|e| {
+                kill_process_tree(pid);
+                format!("Failed starting worker monitor thread: {e}")
+            })?;
+
+        Ok(initial_snap)
+    }
+
+    pub fn stop_worker(&self, worker_id: Uuid, reason: &str) -> Result<CliWorkerSnapshot, String> {
+        let (pid, snap) = {
+            let mut g = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) else {
+                return Err(format!("CLI worker '{worker_id}' not found."));
+            };
+            if !entry.snap.state.is_active() {
+                return Ok(entry.snap.clone());
+            }
+            entry.stop_requested = true;
+            entry.snap.state = CliWorkerState::Stopping;
+            entry.snap.active_step = Some("Stopping".into());
+            entry.snap.error_summary = Some(reason.to_owned());
+            (entry.pid, entry.snap.clone())
+        };
+        if let Some(pid) = pid {
+            kill_process_tree(pid);
+        }
+        Ok(snap)
+    }
+
+    pub fn stop_project_workers(&self, project_slug: &str, reason: &str) -> usize {
+        let pids: Vec<u32> = {
+            let mut g = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut out = Vec::new();
+            for entry in &mut g.workers {
+                if entry.snap.project_slug == project_slug && entry.snap.state.is_active() {
+                    entry.stop_requested = true;
+                    entry.snap.state = CliWorkerState::Stopping;
+                    entry.snap.active_step = Some("Stopping".into());
+                    entry.snap.error_summary = Some(reason.to_owned());
+                    if let Some(pid) = entry.pid {
+                        out.push(pid);
+                    }
+                }
+            }
+            out
+        };
+        let count = pids.len();
+        for pid in pids {
+            kill_process_tree(pid);
+        }
+        count
+    }
+
+    /// Unconditionally stops every active CLI worker (Lock, Offline, LocalOnly/AnonCloud, Quit).
+    pub fn stop_all(&self, reason: &str) -> usize {
+        let pids: Vec<u32> = {
+            let mut g = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut out = Vec::new();
+            for entry in &mut g.workers {
+                if entry.snap.state.is_active() {
+                    entry.stop_requested = true;
+                    entry.snap.state = CliWorkerState::Stopping;
+                    entry.snap.active_step = Some("Stopping".into());
+                    entry.snap.error_summary = Some(reason.to_owned());
+                    if let Some(pid) = entry.pid {
+                        out.push(pid);
+                    }
+                }
+            }
+            out
+        };
+        let count = pids.len();
+        for pid in pids {
+            kill_process_tree(pid);
+        }
+        count
+    }
+}
+
+impl Drop for PeerWorkerManager {
+    fn drop(&mut self) {
+        let _ = self.stop_all("Cloak shut down.");
+    }
+}
+
+fn evict_oldest_terminal(workers: &mut VecDeque<LiveWorkerEntry>) {
+    while workers.len() >= MAX_RETAINED_WORKERS {
+        if let Some(pos) = workers.iter().position(|w| !w.snap.state.is_active()) {
+            workers.remove(pos);
+        } else {
+            break;
+        }
+    }
+}
+
+fn looks_like_quota_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("resource_exhausted")
+        || lower.contains("429")
+        || lower.contains("quota exceeded")
+        || lower.contains("quota exhausted")
+        || lower.contains("rate limit")
+}
+
+fn looks_like_timeout(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("timed out")
+        || lower.contains("print-timeout")
+        || lower.contains("deadline exceeded")
+}
+
+fn parse_usage_obj(val: &Value) -> Option<CliWorkerUsage> {
+    let u = val.as_object()?;
+    Some(CliWorkerUsage {
+        input_tokens: u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
+        output_tokens: u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+        thinking_tokens: u
+            .get("thinking_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        cache_read_tokens: u
+            .get("cache_read_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        total_tokens: u.get("total_tokens").and_then(Value::as_u64).unwrap_or(0),
+    })
+}
+
+fn bounded_preview(text: &str) -> String {
+    let cleaned = sanitize_inbound_preview(text);
+    let mut chars = cleaned.chars();
+    let head: String = chars.by_ref().take(MAX_RESPONSE_PREVIEW_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{head}… [truncated]")
+    } else {
+        head
+    }
+}
+
+fn drive_worker_process(
+    manager: Arc<PeerWorkerManager>,
+    worker_id: Uuid,
+    mut child: Child,
+    _ephemeral_settings: Option<EphemeralSettingsFile>,
+    on_update: Arc<dyn Fn(&str) + Send + Sync>,
+) {
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut err) = stderr_pipe {
+            let mut chunk = [0u8; 4096];
+            while buf.len() < MAX_WORKER_STDERR_BYTES {
+                match err.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let take = n.min(MAX_WORKER_STDERR_BYTES - buf.len());
+                        buf.extend_from_slice(&chunk[..take]);
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    let mut result_status: Option<String> = None;
+    let mut result_error: Option<String> = None;
+    let mut streamed_text = String::new();
+    let mut last_notify = Instant::now();
+
+    if let Some(out) = stdout_pipe {
+        let mut reader = BufReader::new(out);
+        let mut line = String::new();
+        let mut total_bytes = 0usize;
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    total_bytes = total_bytes.saturating_add(n);
+                    if total_bytes > MAX_WORKER_STDOUT_BYTES {
+                        continue;
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() || !trimmed.starts_with('{') {
+                        continue;
+                    }
+                    let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
+                        continue;
+                    };
+                    apply_stream_event(
+                        &manager,
+                        worker_id,
+                        &ev,
+                        &mut streamed_text,
+                        &mut result_status,
+                        &mut result_error,
+                    );
+                    if last_notify.elapsed() >= Duration::from_secs(1) {
+                        last_notify = Instant::now();
+                        on_update("Updated Gemini subagent progress.");
+                    }
+                }
+            }
+        }
+    }
+
+    let exit_code = child.wait().ok().and_then(|s| s.code());
+    let stderr = stderr_handle.join().unwrap_or_default();
+
+    let announcement = {
+        let mut g = manager
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) {
+            entry.pid = None;
+            entry.snap.finished_at = Some(Utc::now());
+            entry.snap.elapsed_secs = entry.started_monotonic.elapsed().as_secs();
+            entry.snap.exit_code = exit_code;
+            entry.snap.active_step = None;
+
+            if entry.snap.response_preview.is_none() && !streamed_text.trim().is_empty() {
+                entry.snap.response_preview = Some(bounded_preview(&streamed_text));
+            }
+
+            let combined_err = format!(
+                "{} {}",
+                result_error.as_deref().unwrap_or(""),
+                stderr.trim()
+            );
+            let final_state = if entry.stop_requested {
+                CliWorkerState::Stopped
+            } else if looks_like_quota_error(&combined_err) {
+                CliWorkerState::QuotaExhausted
+            } else if looks_like_timeout(&combined_err) {
+                CliWorkerState::TimedOut
+            } else if exit_code == Some(0)
+                && result_status
+                    .as_deref()
+                    .is_none_or(|s| s.eq_ignore_ascii_case("SUCCESS"))
+            {
+                CliWorkerState::Completed
+            } else {
+                CliWorkerState::Failed
+            };
+
+            entry.snap.state = final_state;
+            if final_state != CliWorkerState::Completed
+                && entry.snap.error_summary.is_none()
+                && !combined_err.trim().is_empty()
+            {
+                entry.snap.error_summary = Some(clean_short_text(
+                    &sanitize_inbound_preview(&combined_err),
+                    240,
+                    "Worker exited with an error.",
+                ));
+            }
+            Some(format!(
+                "Gemini subagent ({}) {}.",
+                entry.snap.model,
+                final_state.label().to_ascii_lowercase()
+            ))
+        } else {
+            None
+        }
+    };
+
+    if let Some(msg) = announcement {
+        on_update(&msg);
+    }
+}
+
+fn apply_stream_event(
+    manager: &PeerWorkerManager,
+    worker_id: Uuid,
+    ev: &Value,
+    streamed_text: &mut String,
+    result_status: &mut Option<String>,
+    result_error: &mut Option<String>,
+) {
+    let kind = ev.get("event").and_then(Value::as_str).unwrap_or("");
+    let mut g = manager
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) else {
+        return;
+    };
+    entry.snap.elapsed_secs = entry.started_monotonic.elapsed().as_secs();
+
+    match kind {
+        "init" => {
+            if let Some(cid) = ev.get("conversation_id").and_then(Value::as_str) {
+                entry.snap.conversation_id = Some(cid.to_owned());
+            }
+            if let Some(m) = ev
+                .get("init")
+                .and_then(|i| i.get("model"))
+                .and_then(Value::as_str)
+                .filter(|m| is_safe_model_id(m))
+            {
+                entry.snap.model = m.to_owned();
+            }
+            entry.snap.active_step = Some("Initialized".into());
+        }
+        "step_update" => {
+            let Some(su) = ev.get("step_update") else {
+                return;
+            };
+            if let Some(cid) = su.get("conversation_id").and_then(Value::as_str) {
+                entry.snap.conversation_id = Some(cid.to_owned());
+            }
+            if let Some(idx) = su.get("step_index").and_then(Value::as_u64) {
+                let step = (idx + 1).min(u64::from(u32::MAX)) as u32;
+                if step > entry.snap.step_count {
+                    entry.snap.step_count = step;
+                }
+            }
+            let step_type = su.get("step_type").and_then(Value::as_str).unwrap_or("");
+            let tool_name = su.get("tool_name").and_then(Value::as_str);
+            entry.snap.active_step = Some(match (step_type, tool_name) {
+                ("tool", Some(t)) => format!("Tool: {}", clean_short_text(t, 32, "tool")),
+                ("agent_response", _) => "Responding".into(),
+                ("user_input", _) => "Prompting".into(),
+                (other, _) if !other.is_empty() => clean_short_text(other, 32, "Working"),
+                _ => "Working".into(),
+            });
+            if let Some(delta) = su.get("text_delta").and_then(Value::as_str)
+                && streamed_text.len() < MAX_RESPONSE_PREVIEW_CHARS * 2
+            {
+                streamed_text.push_str(delta);
+            }
+            if let Some(u) = su.get("usage").and_then(parse_usage_obj) {
+                entry.snap.usage.input_tokens =
+                    entry.snap.usage.input_tokens.saturating_add(u.input_tokens);
+                entry.snap.usage.output_tokens = entry
+                    .snap
+                    .usage
+                    .output_tokens
+                    .saturating_add(u.output_tokens);
+                entry.snap.usage.thinking_tokens = entry
+                    .snap
+                    .usage
+                    .thinking_tokens
+                    .saturating_add(u.thinking_tokens);
+                entry.snap.usage.cache_read_tokens = entry
+                    .snap
+                    .usage
+                    .cache_read_tokens
+                    .saturating_add(u.cache_read_tokens);
+                entry.snap.usage.total_tokens =
+                    entry.snap.usage.total_tokens.saturating_add(u.total_tokens);
+            }
+        }
+        "result" => {
+            let Some(res) = ev.get("result") else {
+                return;
+            };
+            if let Some(cid) = res.get("conversation_id").and_then(Value::as_str) {
+                entry.snap.conversation_id = Some(cid.to_owned());
+            }
+            if let Some(st) = res.get("status").and_then(Value::as_str) {
+                *result_status = Some(st.to_owned());
+            }
+            if let Some(err) = res.get("error").and_then(Value::as_str) {
+                *result_error = Some(err.to_owned());
+            }
+            if let Some(resp) = res.get("response").and_then(Value::as_str) {
+                entry.snap.response_preview = Some(bounded_preview(resp));
+            }
+            // Authoritative aggregate usage from `result` replaces incremental sums.
+            if let Some(u) = res.get("usage").and_then(parse_usage_obj) {
+                entry.snap.usage = u;
+            }
+        }
+        "error" => {
+            let msg = ev
+                .get("error")
+                .and_then(|e| {
+                    e.as_str()
+                        .or_else(|| e.get("message").and_then(Value::as_str))
+                })
+                .unwrap_or("Worker reported an error.");
+            *result_error = Some(msg.to_owned());
+        }
+        _ => {}
+    }
+}

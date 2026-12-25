@@ -402,6 +402,14 @@ impl WorkspaceWindow {
                             move |config, t, cx| {
                                 t.dispatch_tool_change(tid, ToolChange::Subagents(config), reg, cx)
                             },
+                            |prompt, t, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(prompt));
+                                t.apps_note(
+                                    NoticeTone::LiveGreen,
+                                    "Copied Astra + Gemini delegation prompt.",
+                                    cx,
+                                );
+                            },
                             window,
                             cx,
                         )),

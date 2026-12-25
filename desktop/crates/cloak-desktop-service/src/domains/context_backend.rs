@@ -839,17 +839,12 @@ impl ContextBackend for DesktopContextBackend {
         args: &Value,
         ctx: &DomainMcpCallContext,
     ) -> Result<(Value, bool), (u16, &'static str, String)> {
-        let (live_epoch, allowed_roots) =
-            super::peer_bridge::with_live_policy(&self.inner_weak, |g| {
-                (g.meta.policy_epoch, super::peer_bridge::project_roots(g))
-            })?;
         super::peer_bridge::dispatch_peer_mcp_tool(
             &self.data_dir,
+            &self.inner_weak,
             name,
             args,
             ctx,
-            &allowed_roots,
-            live_epoch,
         )
     }
 

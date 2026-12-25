@@ -110,6 +110,17 @@ pub enum VerifiedAgentHomeOp {
         expected_policy_epoch: u64,
         route: String,
     },
+    ApprovePeerSpawn {
+        proposal_id: Uuid,
+        expected_payload_sha256: String,
+        expected_policy_epoch: u64,
+        title: String,
+    },
+    GrantPeerCliLink {
+        project_root: PathBuf,
+        expected_policy_epoch: u64,
+        project_name: String,
+    },
 }
 
 impl VerifiedAgentHomeOp {
@@ -128,6 +139,14 @@ impl VerifiedAgentHomeOp {
                 ..
             }
             | Self::ApprovePeerHandoff {
+                expected_policy_epoch: e,
+                ..
+            }
+            | Self::ApprovePeerSpawn {
+                expected_policy_epoch: e,
+                ..
+            }
+            | Self::GrantPeerCliLink {
                 expected_policy_epoch: e,
                 ..
             } => Some(e),
@@ -167,6 +186,18 @@ pub enum AgentHomeOp {
     RejectPeerHandoff {
         proposal_id: Uuid,
     },
+    RefreshPeerCliUsage,
+    RejectPeerSpawn {
+        proposal_id: Uuid,
+    },
+    RevokePeerCliLink {
+        project_root: PathBuf,
+        link_id: Uuid,
+    },
+    StopPeerWorker {
+        worker_id: Uuid,
+    },
+    StopAllPeerWorkers,
 }
 
 fn s_err<T, E: Display>(r: Result<T, E>) -> Result<T, String> {
@@ -445,12 +476,28 @@ impl DesktopService {
             let shielded_proposals = checked_shielded_path(dir)
                 .map(|p| ShieldedGrantLedger::read_only_pending_proposals(&p))
                 .unwrap_or_default();
-            let peers = super::peer_bridge::handoff_summary(
-                dir,
-                live.policy_epoch,
-                &known_projects,
-                policy_epoch_error.as_deref(),
-            );
+            let peers = {
+                #[cfg(feature = "pack-peer-bridge")]
+                {
+                    let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
+                    super::peer_bridge::handoff_summary(
+                        dir,
+                        live.policy_epoch,
+                        &known_projects,
+                        policy_epoch_error.as_deref(),
+                        &workers,
+                    )
+                }
+                #[cfg(not(feature = "pack-peer-bridge"))]
+                {
+                    super::peer_bridge::handoff_summary(
+                        dir,
+                        live.policy_epoch,
+                        &known_projects,
+                        policy_epoch_error.as_deref(),
+                    )
+                }
+            };
             let (mut jobs, jobs_error) = split_res(read_jobs(dir));
             let (receipts, receipts_error) = split_res(
                 storage::reject_symlink_path(&dir.join("job-records"))
@@ -625,7 +672,9 @@ impl DesktopService {
             V::ApproveShieldedProposal { .. } => {
                 checked_shielded_path(&dir)?;
             }
-            V::ApprovePeerHandoff { .. } => {}
+            V::ApprovePeerHandoff { .. }
+            | V::ApprovePeerSpawn { .. }
+            | V::GrantPeerCliLink { .. } => {}
         }
         let msg = if let V::ApprovePeerHandoff {
             proposal_id,
@@ -660,6 +709,93 @@ impl DesktopService {
             #[cfg(not(feature = "pack-peer-bridge"))]
             {
                 let _ = (proposal_id, expected_payload_sha256, route);
+                return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+            }
+        } else if let V::ApprovePeerSpawn {
+            proposal_id,
+            expected_payload_sha256,
+            expected_policy_epoch,
+            title,
+        } = op
+        {
+            if live.policy_epoch != expected_policy_epoch {
+                return Err(format!(
+                    "Security posture changed before commit (expected Epoch \
+                     #{expected_policy_epoch}, live Epoch #{}). Request a fresh CLI subagent.",
+                    live.policy_epoch
+                ));
+            }
+            #[cfg(feature = "pack-peer-bridge")]
+            {
+                let online =
+                    !live.offline && live.effective_profile == SecurityProfile::PrivateCloud;
+                let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
+                let cb = super::peer_bridge::make_worker_update_cb(std::sync::Arc::downgrade(
+                    &self.inner,
+                ));
+                let (_, snap) = cloak_pack_peer_bridge::PeerBridge::open(&dir)
+                    .approve_spawn_proposal(
+                        proposal_id,
+                        &expected_payload_sha256,
+                        live.policy_epoch,
+                        &self.approved_peer_roots(&dir, live)?,
+                        online,
+                        &workers,
+                        || drop(_gate),
+                        cb,
+                    )?;
+                format!("Started Gemini subagent '{}' ({}).", title, snap.model)
+            }
+            #[cfg(not(feature = "pack-peer-bridge"))]
+            {
+                let _ = (proposal_id, expected_payload_sha256, title);
+                return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+            }
+        } else if let V::GrantPeerCliLink {
+            project_root,
+            expected_policy_epoch,
+            project_name,
+        } = op
+        {
+            if live.policy_epoch != expected_policy_epoch {
+                return Err(format!(
+                    "Security posture changed before commit (expected Epoch \
+                     #{expected_policy_epoch}, live Epoch #{}). Refresh Agent Home.",
+                    live.policy_epoch
+                ));
+            }
+            if live.offline || live.effective_profile != SecurityProfile::PrivateCloud {
+                return Err(
+                    "Allowing Gemini CLI subagents requires Normal Web (cloud) with Offline Session off."
+                        .into(),
+                );
+            }
+            #[cfg(feature = "pack-peer-bridge")]
+            {
+                let approved = self.approved_peer_roots(&dir, live)?;
+                let canon = std::fs::canonicalize(&project_root).unwrap_or(project_root.clone());
+                if !approved.contains(&canon) {
+                    return Err("Refresh Agent Home and choose an approved project folder.".into());
+                }
+                let bridge = cloak_pack_peer_bridge::PeerBridge::open(&dir);
+                if !bridge.is_project_enabled(&canon)? {
+                    return Err("Enable Peer Bridge for this project first.".into());
+                }
+                let _ = bridge.store().grant_peer_link(
+                    &canon,
+                    cloak_pack_peer_bridge::cli_usage::CLI_AGY_LINK_TARGET,
+                    240,
+                    live.policy_epoch,
+                    now,
+                )?;
+                format!(
+                    "Allowed sandboxed Gemini CLI subagents for '{project_name}' for 4 hours (pinned to Epoch #{}).",
+                    live.policy_epoch
+                )
+            }
+            #[cfg(not(feature = "pack-peer-bridge"))]
+            {
+                let _ = (project_root, project_name);
                 return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
             }
         } else {
@@ -761,7 +897,9 @@ impl DesktopService {
                         }
                     }
                 }
-                V::ApprovePeerHandoff { .. } => unreachable!(),
+                V::ApprovePeerHandoff { .. }
+                | V::ApprovePeerSpawn { .. }
+                | V::GrantPeerCliLink { .. } => unreachable!(),
             }
         };
         self.emit_agent_home_updated(live.service_generation, msg.clone());
@@ -875,6 +1013,14 @@ impl DesktopService {
                     }
                     cloak_pack_peer_bridge::PeerBridge::open(&dir)
                         .set_project_enabled(&project_root, enabled)?;
+                    if !enabled {
+                        let (_, slug) =
+                            cloak_pack_peer_bridge::channel::canonical_project_key(&project_root);
+                        let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
+                        drop(_gate);
+                        let _ = workers
+                            .stop_project_workers(&slug, "Peer Bridge disabled for this project.");
+                    }
                     let name = project_root
                         .file_name()
                         .and_then(|s| s.to_str())
@@ -901,6 +1047,93 @@ impl DesktopService {
                 #[cfg(not(feature = "pack-peer-bridge"))]
                 {
                     let _ = proposal_id;
+                    return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+                }
+            }
+            O::RefreshPeerCliUsage => {
+                #[cfg(feature = "pack-peer-bridge")]
+                {
+                    let online =
+                        !live.offline && live.effective_profile == SecurityProfile::PrivateCloud;
+                    let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
+                    drop(_gate);
+                    super::peer_bridge::refresh_agy_usage(&workers, online)?
+                }
+                #[cfg(not(feature = "pack-peer-bridge"))]
+                {
+                    return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+                }
+            }
+            O::RejectPeerSpawn { proposal_id } => {
+                #[cfg(feature = "pack-peer-bridge")]
+                {
+                    cloak_pack_peer_bridge::PeerBridge::open(&dir).reject_spawn_proposal(
+                        proposal_id,
+                        Some("Declined in Agent Home.".into()),
+                    )?;
+                    "Declined CLI subagent request with zero execution.".into()
+                }
+                #[cfg(not(feature = "pack-peer-bridge"))]
+                {
+                    let _ = proposal_id;
+                    return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+                }
+            }
+            O::RevokePeerCliLink {
+                project_root,
+                link_id,
+            } => {
+                #[cfg(feature = "pack-peer-bridge")]
+                {
+                    let _ = cloak_pack_peer_bridge::PeerBridge::open(&dir)
+                        .store()
+                        .revoke_peer_link(link_id)?;
+                    let (_, slug) =
+                        cloak_pack_peer_bridge::channel::canonical_project_key(&project_root);
+                    let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
+                    drop(_gate);
+                    let stopped = workers
+                        .stop_project_workers(&slug, "Gemini CLI link revoked in Agent Home.");
+                    if stopped > 0 {
+                        format!("Revoked Gemini CLI link and stopped {stopped} active worker(s).")
+                    } else {
+                        "Revoked Gemini CLI subagent link.".into()
+                    }
+                }
+                #[cfg(not(feature = "pack-peer-bridge"))]
+                {
+                    let _ = (project_root, link_id);
+                    return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+                }
+            }
+            O::StopPeerWorker { worker_id } => {
+                #[cfg(feature = "pack-peer-bridge")]
+                {
+                    let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
+                    drop(_gate);
+                    let snap = workers.stop_worker(worker_id, "Stopped in Agent Home.")?;
+                    format!("Stopped Gemini subagent '{}' ({}).", snap.title, snap.model)
+                }
+                #[cfg(not(feature = "pack-peer-bridge"))]
+                {
+                    let _ = worker_id;
+                    return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+                }
+            }
+            O::StopAllPeerWorkers => {
+                #[cfg(feature = "pack-peer-bridge")]
+                {
+                    let workers = self.with_inner(|g| std::sync::Arc::clone(&g.peer_workers));
+                    drop(_gate);
+                    let count = workers.stop_all("Stopped all CLI subagents in Agent Home.");
+                    if count > 0 {
+                        format!("Stopped {count} active Gemini CLI subagent(s).")
+                    } else {
+                        "No active CLI subagents were running.".into()
+                    }
+                }
+                #[cfg(not(feature = "pack-peer-bridge"))]
+                {
                     return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
                 }
             }

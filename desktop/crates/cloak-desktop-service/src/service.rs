@@ -85,6 +85,8 @@ pub(crate) struct ServiceInner {
     pub(crate) blackthorn_bridge: Arc<crate::domains::blackthorn::ManagedBlackthornBridge>,
     #[cfg(feature = "pack-p2p-serving")]
     pub(crate) antseed: AntseedRuntimeSlot,
+    #[cfg(feature = "pack-peer-bridge")]
+    pub(crate) peer_workers: Arc<cloak_pack_peer_bridge::workers::PeerWorkerManager>,
     pub(crate) boundless: crate::domains::boundless_sessions::BoundlessRuntimeState,
     pub(crate) local_ipc: Option<crate::ipc::LocalIpcServer>,
 }
@@ -318,6 +320,8 @@ impl DesktopService {
             ),
             #[cfg(feature = "pack-p2p-serving")]
             antseed: AntseedRuntimeSlot::new(dir.to_path_buf()),
+            #[cfg(feature = "pack-peer-bridge")]
+            peer_workers: cloak_pack_peer_bridge::workers::PeerWorkerManager::new(),
             boundless: Default::default(),
             local_ipc: None,
         };
@@ -413,7 +417,21 @@ impl DesktopService {
 
     /// Explicitly stops the local IPC listener and removes its socket/descriptor files.
     pub fn shutdown_local_ipc(&self) {
+        self.teardown_peer_workers("Cloak service shut down.");
         let _ = self.inner.lock().expect("service lock").local_ipc.take();
+    }
+
+    /// Unconditionally stops every active governed CLI subagent without holding the service mutex.
+    pub fn teardown_peer_workers(&self, reason: &str) {
+        #[cfg(feature = "pack-peer-bridge")]
+        {
+            let mgr = Arc::clone(&self.inner.lock().expect("service lock").peer_workers);
+            let _ = mgr.stop_all(reason);
+        }
+        #[cfg(not(feature = "pack-peer-bridge"))]
+        {
+            let _ = reason;
+        }
     }
 
     #[cfg(any(test, feature = "fixture-pilot"))]

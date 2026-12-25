@@ -584,6 +584,14 @@ impl WorkspaceWindow {
         if let VerifiedAgentHomeOp::ApprovePeerHandoff {
             expected_policy_epoch,
             ..
+        }
+        | VerifiedAgentHomeOp::ApprovePeerSpawn {
+            expected_policy_epoch,
+            ..
+        }
+        | VerifiedAgentHomeOp::GrantPeerCliLink {
+            expected_policy_epoch,
+            ..
         } = &op
             && (*expected_policy_epoch == 0 || *expected_policy_epoch != sess.policy_epoch)
         {
@@ -621,6 +629,13 @@ impl WorkspaceWindow {
             VerifiedAgentHomeOp::ApprovePeerHandoff { route, .. } => format!(
                 "Confirm it is you to send masked peer handoff: {}",
                 Format::end_truncate(route, 60)
+            ),
+            VerifiedAgentHomeOp::ApprovePeerSpawn { title, .. } => format!(
+                "Confirm it is you to start sandboxed Gemini subagent: {}",
+                Format::end_truncate(title, 60)
+            ),
+            VerifiedAgentHomeOp::GrantPeerCliLink { project_name, .. } => format!(
+                "Confirm it is you to allow Gemini CLI subagents for {project_name} (4 hours)"
             ),
         };
         let pgen = self.start_owner_presence_task(prompt, stamp.service_generation, None, move |t, res, cx| {
@@ -943,14 +958,24 @@ impl WorkspaceWindow {
             .when(show_filters, |b| b.standalone(chips, cx))
             .when_some(draft_el, |b, el| b.standalone(el, cx))
             .standalone(prop_list, cx);
+        let cloud_online = !sess.offline_session_enforced
+            && sess.security_profile == SecurityProfile::PrivateCloud;
         peer::render_section(
             page,
             &snap.peers,
             sess.policy_epoch,
-            (locked, can_mut, normal),
+            (locked, can_mut, normal, cloud_online),
             (
                 |op, t: &mut Self, cx| t.dispatch_simple_ah_op(op, cx),
                 |op, t: &mut Self, cx| t.start_verified_ah_op(op, cx),
+                |prompt: String, t: &mut Self, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(prompt));
+                    t.apps_note(
+                        NoticeTone::LiveGreen,
+                        "Copied Astra + Gemini delegation prompt.",
+                        cx,
+                    );
+                },
             ),
             cx,
         )

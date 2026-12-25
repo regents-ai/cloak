@@ -929,6 +929,15 @@ impl DesktopService {
             ) {
                 self.external_mcp_teardown_all();
             }
+            if locked
+                || cur_profile != SecurityProfile::PrivateCloud
+                || cur_offline
+                || wait_agent_exit
+            {
+                self.teardown_peer_workers(
+                    "Stopped Gemini CLI subagents because security posture changed or Cloak locked.",
+                );
+            }
             if locked || cur_profile != SecurityProfile::PrivateCloud || cur_offline {
                 let _ = self.voice_enforce_policy_teardown();
                 cloak_core::visa::stop();

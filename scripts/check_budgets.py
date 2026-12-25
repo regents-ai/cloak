@@ -48,8 +48,8 @@ BASELINE_PROD_LOC = 324_016
 # scripts/check_cloak_guards.py. Tests, formal specs, and Dev harnesses remain
 # uncapped; MIN_TLA_MODELS and MIN_TLA_CONFIGS remain strict.
 MAX_LEGACY_PROD_LOC = 510_000
-MAX_DESKTOP_PROD_LOC = 250_000
-MAX_PROD_LOC = 760_000
+MAX_DESKTOP_PROD_LOC = 295_000
+MAX_PROD_LOC = 805_000
 
 MIN_TLA_MODELS = 19
 MIN_TLA_CONFIGS = 89
@@ -57,6 +57,7 @@ MIN_TLA_CONFIGS = 89
 DESKTOP_PROD_PREFIXES = (
     "desktop/",
     "desktop-gpui/",
+    "packs/",
 )
 
 CODE_EXTS = {

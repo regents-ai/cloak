@@ -3,6 +3,7 @@
 
 use cloak_core::agents::{SubagentDelegationConfig, SubagentDelegationStatus};
 use cloak_core::privacy_shield::PrivacyShield;
+use cloak_desktop_service::domains::peer_bridge::default_astra_gemini_prompt;
 use cloak_ui_kit::{Btn, Format, InputCap, NoticeTone, SectionTabs, StatusPill, UiSurface};
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
@@ -44,15 +45,57 @@ fn pick_row<V: 'static, T: Copy + PartialEq + 'static>(
     bar().child(UiSurface::quiet(lbl, cx)).child(tabs)
 }
 
+fn gemini_cli_subagent_bar<V: 'static>(
+    tid: &'static str,
+    on_copy: impl Fn(String, &mut V, &mut Context<V>) + Clone + 'static,
+    cx: &mut Context<V>,
+) -> Option<AnyElement> {
+    if !cfg!(feature = "pack-peer-bridge") || !matches!(tid, "codex" | "antigravity") {
+        return None;
+    }
+    let prompt = default_astra_gemini_prompt();
+    if prompt.is_empty() {
+        return None;
+    }
+    let btn = Btn::view(
+        format!("subagent-copy-gemini-{tid}"),
+        "Copy Astra + Gemini prompt",
+        Btn::Ghost,
+        false,
+        move |t, cx| on_copy(prompt.clone(), t, cx),
+        cx,
+    );
+    let hint = concat!(
+        "Spawns sandboxed `agy` workers via Cloak MCP (`cloak_peer_usage` / `cloak_peer_spawn`); ",
+        "monitor & stop in Agent Home -> Peer Bridge."
+    );
+    Some(
+        UiSurface::sub(cx)
+            .id(format!("subagent-gemini-cli-{tid}"))
+            .gap_1()
+            .child(
+                bar()
+                    .child(UiSurface::quiet("Gemini CLI (agy) subagents", cx))
+                    .child(btn),
+            )
+            .child(UiSurface::quiet(hint, cx))
+            .into_any_element(),
+    )
+}
+
 /// Renders per-tool subagent delegation controls (`Some(cfg)` = Apply, `None` = Restore).
 pub(super) fn subagent_delegation_panel<V: 'static>(
     tid: &'static str,
     status: Option<&SubagentDelegationStatus>,
     (gen_id, dis): (u64, bool),
     on_action: impl Fn(Option<SubagentDelegationConfig>, &mut V, &mut Context<V>) + Clone + 'static,
+    on_copy_gemini: impl Fn(String, &mut V, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Option<AnyElement> {
+    if tid == "antigravity" {
+        return gemini_cli_subagent_bar(tid, on_copy_gemini, cx);
+    }
     if !matches!(tid, "codex" | "claude-code") {
         return None;
     }
@@ -167,7 +210,10 @@ pub(super) fn subagent_delegation_panel<V: 'static>(
             "Writes ~/.codex/cloak_local.config.toml & cloak_cloud.config.toml \
              (`codex exec -p cloak_local` / `-p cloak_cloud`).",
         );
-        panel = panel.child(er).child(UiSurface::quiet(hint, cx));
+        panel = panel
+            .child(er)
+            .child(UiSurface::quiet(hint, cx))
+            .children(gemini_cli_subagent_bar(tid, on_copy_gemini, cx));
     }
     Some(panel.into_any_element())
 }

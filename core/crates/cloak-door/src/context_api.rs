@@ -587,10 +587,18 @@ async fn dispatch_mcp_tool_call(
         }
         n if n.starts_with("cloak_peer_") => {
             validate_remote_mcp(n, is_remote, eff_profile, offline)?;
-            let scope = if n == "cloak_peer_send" { S::WriteDrafts } else { S::ReadProjects };
+            let scope = if matches!(n, "cloak_peer_send" | "cloak_peer_spawn" | "cloak_peer_stop") {
+                S::WriteDrafts
+            } else {
+                S::ReadProjects
+            };
             auth(scope).await?;
+            let app_offline = offline
+                || CONTEXT_CALL
+                    .try_with(|(state, id, rev)| rev.is_some() && state.app_local_only(*id))
+                    .unwrap_or(false);
             let terms = collect_project_private_terms(backend, true);
-            let ctx = build_domain_mcp_ctx(backend, app_name, is_remote, offline, &rt, terms, Vec::new());
+            let ctx = build_domain_mcp_ctx(backend, app_name, is_remote, app_offline, &rt, terms, Vec::new());
             let (b, tn, ao) = (Arc::clone(backend), n.to_string(), args.clone());
             let notify_backend = Arc::clone(backend);
             let val = spawn_mcp_blocking("peer_mcp_join", move || {

@@ -9,10 +9,13 @@
 //!    the user granted an explicit, PolicyEpoch-pinned project peer link.
 
 pub mod channel;
+pub mod cli_usage;
 pub mod ocs_adapter;
 pub mod shield;
+pub mod workers;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::Utc;
 use cloak_pack_sdk::{
@@ -27,11 +30,20 @@ use crate::channel::{
     ChannelStore, DeliveryStatus, PeerHandoffProposal, PeerLink, PeerMessageRecord, ProposalStatus,
     canonical_project_key, payload_digest,
 };
+use crate::cli_usage::{
+    CLI_AGY_LINK_TARGET, build_astra_gemini_prompt, detect_installed_clis,
+    fetch_agy_usage_and_models, offline_agy_usage_report,
+};
 use crate::ocs_adapter::{
     PeerPeekResult, PeerSession, deliver_via_ocs, list_project_peers, peek_project_peer,
     subscribe_notify_when_idle,
 };
 use crate::shield::{sanitize_outbound_message, wrap_untrusted_peer_payload};
+use crate::workers::{
+    CliWorkerSnapshot, MAX_CONCURRENT_CLI_WORKERS, PeerSpawnProposal, PeerWorkerManager,
+    SpawnProposalStatus, SpawnProposalStore, ValidatedSpawnSpec, spawn_proposal_digest,
+    validate_spawn_request,
+};
 
 pub const PEER_BRIDGE_PACK_ID: &str = "peer-bridge";
 pub const NANOCODE_PEER_ID: &str = "cloak-nanocode";
@@ -62,6 +74,13 @@ pub const PACK_MANIFEST: PackManifestV1 = PackManifestV1 {
             blocked_in_offline: false,
             requires_tor_in_anon_cloud: false,
         },
+        PackPermissionSpec {
+            id: "peer.cli_spawn",
+            summary: "Spawn a sandboxed local Gemini CLI (`agy`) subagent in an approved project folder.",
+            requires_owner_approval: true,
+            blocked_in_offline: true,
+            requires_tor_in_anon_cloud: false,
+        },
     ],
     actions: &[
         PackActionSpec {
@@ -77,6 +96,13 @@ pub const PACK_MANIFEST: PackManifestV1 = PackManifestV1 {
             summary: "Grant a time-bounded, PolicyEpoch-pinned masked handoff link for one local harness.",
             mutates_disk: true,
             uses_network: false,
+        },
+        PackActionSpec {
+            id: "peer.approve_spawn",
+            label: "Approve CLI subagent",
+            summary: "Launch a sandboxed, Privacy-Shield-checked local CLI worker in an approved folder.",
+            mutates_disk: true,
+            uses_network: true,
         },
     ],
     mcp_domains: &[PackMcpDomainSpec {
@@ -95,6 +121,7 @@ pub const PACK_MANIFEST: PackManifestV1 = PackManifestV1 {
         data_subdirs: &["peer-bridge"],
         journal_files: &[
             "peer-bridge/proposals.json",
+            "peer-bridge/spawn-proposals.json",
             "peer-bridge/links.json",
             "peer-bridge/cursors.json",
         ],
@@ -135,18 +162,26 @@ struct OutboundDelivery<'a> {
 /// Host facade over the Peer Bridge pack.
 #[derive(Debug, Clone)]
 pub struct PeerBridge {
+    data_dir: PathBuf,
     store: ChannelStore,
+    spawn_store: SpawnProposalStore,
 }
 
 impl PeerBridge {
     pub fn open(data_dir: &Path) -> Self {
         Self {
+            data_dir: data_dir.to_path_buf(),
             store: ChannelStore::open(data_dir),
+            spawn_store: SpawnProposalStore::open(data_dir),
         }
     }
 
     pub fn store(&self) -> &ChannelStore {
         &self.store
+    }
+
+    pub fn spawn_store(&self) -> &SpawnProposalStore {
+        &self.spawn_store
     }
 
     pub fn is_project_enabled(&self, project_root: &Path) -> Result<bool, String> {
@@ -491,6 +526,112 @@ impl PeerBridge {
         })
     }
 
+    /// Owner approves a staged CLI subagent spawn proposal (verified against digest, PolicyEpoch,
+    /// approved project root, and live Normal Web + online posture).
+    #[allow(clippy::too_many_arguments)]
+    pub fn approve_spawn_proposal(
+        &self,
+        proposal_id: Uuid,
+        expected_sha256: &str,
+        live_policy_epoch: u64,
+        approved_roots: &[PathBuf],
+        private_cloud_online: bool,
+        workers: &Arc<PeerWorkerManager>,
+        on_claimed: impl FnOnce(),
+        on_update: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Result<(PeerSpawnProposal, CliWorkerSnapshot), String> {
+        if live_policy_epoch == 0 {
+            return Err("A live PolicyEpoch is required before approving CLI subagents.".into());
+        }
+        if !private_cloud_online {
+            return Err(
+                "Gemini CLI subagents require Normal Web (cloud) with Offline Session off.".into(),
+            );
+        }
+        let claimed = self.spawn_store.update(proposal_id, |p| {
+            if p.status != SpawnProposalStatus::Pending {
+                return Err("This CLI worker request has already been reviewed.".into());
+            }
+            if p.payload_sha256 != expected_sha256 || spawn_proposal_digest(p) != expected_sha256 {
+                return Err("The CLI worker request changed. Review it again.".into());
+            }
+            if p.policy_epoch != live_policy_epoch {
+                return Err("Security settings changed. Request a fresh CLI subagent.".into());
+            }
+            let root = Path::new(&p.project_root);
+            let canon_root = std::fs::canonicalize(root)
+                .map_err(|_| "Approved project folder is no longer available.".to_owned())?;
+            let canon_work = std::fs::canonicalize(Path::new(&p.workdir))
+                .map_err(|_| "Requested working folder is no longer available.".to_owned())?;
+            if !canon_work.starts_with(&canon_root) {
+                return Err("Working folder escapes the approved project root.".into());
+            }
+            if !approved_roots.iter().any(|a| a == &canon_root)
+                || canonical_project_key(&canon_root).1 != p.project_slug
+                || !self.store.is_project_handoffs_enabled(&p.project_slug)?
+            {
+                return Err("Peer Bridge is off for this project.".into());
+            }
+            p.status = SpawnProposalStatus::Approved;
+            Ok(())
+        })?;
+        on_claimed();
+        let spec = ValidatedSpawnSpec {
+            project_root: PathBuf::from(&claimed.project_root),
+            canonical_root: claimed.project_root.clone(),
+            project_slug: claimed.project_slug.clone(),
+            workdir: PathBuf::from(&claimed.workdir),
+            caller_label: claimed.caller_label.clone(),
+            runtime: claimed.runtime.clone(),
+            title: claimed.title.clone(),
+            model: claimed.model.clone(),
+            effort: claimed.effort.clone(),
+            access_mode: claimed.access_mode,
+            timeout_seconds: claimed.timeout_seconds,
+            resume_conversation_id: claimed.resume_conversation_id.clone(),
+            json_schema: claimed.json_schema.clone(),
+            masked_prompt: claimed.masked_prompt.clone(),
+            masked_count: claimed.masked_count,
+        };
+        match workers.spawn_worker(&self.data_dir, spec, on_update) {
+            Ok(snap) => {
+                let saved = self.spawn_store.update(proposal_id, |p| {
+                    p.status = SpawnProposalStatus::Spawned;
+                    p.worker_id = Some(snap.worker_id);
+                    p.resolution_note = Some(format!("Spawned {} ({}).", snap.runtime, snap.model));
+                    Ok(())
+                })?;
+                Ok((saved, snap))
+            }
+            Err(err) => {
+                let _ = self.spawn_store.update(proposal_id, |p| {
+                    p.status = SpawnProposalStatus::Failed;
+                    p.resolution_note = Some(err.clone());
+                    Ok(())
+                });
+                Err(err)
+            }
+        }
+    }
+
+    pub fn reject_spawn_proposal(
+        &self,
+        proposal_id: Uuid,
+        reason: Option<String>,
+    ) -> Result<PeerSpawnProposal, String> {
+        self.spawn_store.update(proposal_id, |p| {
+            if p.status != SpawnProposalStatus::Pending {
+                return Err(format!(
+                    "Spawn proposal '{proposal_id}' is already {:?}.",
+                    p.status
+                ));
+            }
+            p.status = SpawnProposalStatus::Rejected;
+            p.resolution_note = reason.or_else(|| Some("Declined by owner.".into()));
+            Ok(())
+        })
+    }
+
     fn deliver_masked_to_peer(
         &self,
         req: OutboundDelivery<'_>,
@@ -548,7 +689,8 @@ impl PeerBridge {
         self.store.append_message(record)
     }
 
-    /// Dispatches the 4 native MCP tools (`cloak_peer_list`, `cloak_peer_peek`, `cloak_peer_read`, `cloak_peer_send`).
+    /// Dispatches all `cloak_peer_*` MCP tools (bus + governed CLI subagents).
+    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_mcp_tool(
         &self,
         tool_name: &str,
@@ -557,6 +699,9 @@ impl PeerBridge {
         private_terms: &[String],
         allowed_project_roots: &[PathBuf],
         policy_epoch: u64,
+        private_cloud_online: bool,
+        workers: Option<&Arc<PeerWorkerManager>>,
+        on_worker_update: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     ) -> Result<(Value, bool), (u16, &'static str, String)> {
         if policy_epoch == 0 {
             return Err((
@@ -565,6 +710,57 @@ impl PeerBridge {
                 "A live PolicyEpoch is required for Peer Bridge tools.".into(),
             ));
         }
+        if tool_name == "cloak_peer_usage" {
+            let include_models = args
+                .get("includeModels")
+                .or_else(|| args.get("include_models"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let refresh = args.get("refresh").and_then(Value::as_bool).unwrap_or(true);
+            let installed_clis = detect_installed_clis();
+            let cached = workers.and_then(|m| m.cached_usage());
+            let agy_usage = if !refresh && let Some(prev) = cached {
+                prev
+            } else if private_cloud_online {
+                let report = fetch_agy_usage_and_models(include_models);
+                if let Some(m) = workers {
+                    m.store_usage(report.clone());
+                }
+                report
+            } else {
+                cached.unwrap_or_else(|| {
+                    offline_agy_usage_report(Some(
+                        "Live quota refresh requires Normal Web (cloud) with Offline Session off."
+                            .into(),
+                    ))
+                })
+            };
+            let project_linked = resolve_authorized_project_root(args, allowed_project_roots)
+                .ok()
+                .and_then(|root| {
+                    let (_, slug) = canonical_project_key(&root);
+                    self.store
+                        .find_active_link(&slug, CLI_AGY_LINK_TARGET, policy_epoch, Utc::now())
+                        .ok()
+                        .flatten()
+                })
+                .is_some();
+            let active_count = workers.map_or(0, |m| m.active_count());
+            let prompt = build_astra_gemini_prompt(Some(&agy_usage));
+            return Ok((
+                json!({
+                    "installedClis": installed_clis,
+                    "agyUsage": agy_usage,
+                    "privateCloudOnline": private_cloud_online,
+                    "activeWorkerCount": active_count,
+                    "maxConcurrentWorkers": MAX_CONCURRENT_CLI_WORKERS,
+                    "projectLinkedForAgy": project_linked,
+                    "astraPrompt": prompt,
+                }),
+                false,
+            ));
+        }
+
         let project_root = resolve_authorized_project_root(args, allowed_project_roots)?;
         if !self
             .is_project_enabled(&project_root)
@@ -577,6 +773,218 @@ impl PeerBridge {
             ));
         }
         match tool_name {
+            "cloak_peer_workers" => {
+                let Some(mgr) = workers else {
+                    return Err((
+                        501,
+                        "peer_workers_unavailable",
+                        "CLI subagent manager is unavailable in this host.".into(),
+                    ));
+                };
+                let (_, slug) = canonical_project_key(&project_root);
+                if let Some(raw_id) = args
+                    .get("workerId")
+                    .or_else(|| args.get("worker_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let id = Uuid::parse_str(raw_id).map_err(|_| {
+                        (
+                            400,
+                            "invalid_worker_id",
+                            "workerId must be a valid UUID.".into(),
+                        )
+                    })?;
+                    let Some(w) = mgr.get_worker(id).filter(|w| w.project_slug == slug) else {
+                        return Err((
+                            404,
+                            "worker_not_found",
+                            "CLI worker was not found in this project.".into(),
+                        ));
+                    };
+                    let val = serde_json::to_value(w).unwrap_or_else(|_| json!({}));
+                    return Ok((
+                        wrap_untrusted_peer_payload("cloak_cli_subagent_worker", val),
+                        false,
+                    ));
+                }
+                let list = mgr.list_workers(Some(&slug));
+                let active_count = list.iter().filter(|w| w.state.is_active()).count();
+                let payload = json!({
+                    "projectSlug": slug,
+                    "activeCount": active_count,
+                    "maxConcurrent": MAX_CONCURRENT_CLI_WORKERS,
+                    "workers": list,
+                });
+                Ok((
+                    wrap_untrusted_peer_payload("cloak_cli_subagent_list", payload),
+                    false,
+                ))
+            }
+            "cloak_peer_spawn" => {
+                if !private_cloud_online {
+                    return Err((
+                        403,
+                        "network_gate_blocked",
+                        "Spawning Gemini CLI (`agy`) subagents requires Normal Web (cloud) with Offline Session off."
+                            .into(),
+                    ));
+                }
+                let Some(mgr) = workers else {
+                    return Err((
+                        501,
+                        "peer_workers_unavailable",
+                        "CLI subagent manager is unavailable in this host.".into(),
+                    ));
+                };
+                let cached = mgr.cached_usage();
+                let spec = validate_spawn_request(
+                    &project_root,
+                    args,
+                    caller_label,
+                    private_terms,
+                    cached.as_ref(),
+                )
+                .map_err(|m| (400, "invalid_spawn_request", m))?;
+                let now = Utc::now();
+                if self
+                    .store
+                    .find_active_link(&spec.project_slug, CLI_AGY_LINK_TARGET, policy_epoch, now)
+                    .map_err(|m| (500, "peer_store_failed", m))?
+                    .is_some()
+                {
+                    let cb = on_worker_update.unwrap_or_else(|| Arc::new(|_| {}));
+                    let snap = mgr
+                        .spawn_worker(&self.data_dir, spec, cb)
+                        .map_err(|m| (429, "peer_spawn_failed", m))?;
+                    return Ok((
+                        json!({
+                            "status": "running",
+                            "worker": snap,
+                            "activeCount": mgr.active_count(),
+                            "maxConcurrent": MAX_CONCURRENT_CLI_WORKERS,
+                        }),
+                        false,
+                    ));
+                }
+
+                let digest = spec.digest();
+                let proposal = PeerSpawnProposal {
+                    proposal_id: Uuid::new_v4(),
+                    created_at: now,
+                    project_root: spec.canonical_root,
+                    project_slug: spec.project_slug,
+                    workdir: spec.workdir.to_string_lossy().into_owned(),
+                    caller_label: spec.caller_label,
+                    runtime: spec.runtime,
+                    title: spec.title,
+                    model: spec.model,
+                    effort: spec.effort,
+                    access_mode: spec.access_mode,
+                    timeout_seconds: spec.timeout_seconds,
+                    resume_conversation_id: spec.resume_conversation_id,
+                    json_schema: spec.json_schema,
+                    masked_prompt: spec.masked_prompt,
+                    masked_count: spec.masked_count,
+                    payload_sha256: digest,
+                    policy_epoch,
+                    status: SpawnProposalStatus::Pending,
+                    worker_id: None,
+                    resolution_note: None,
+                };
+                let saved = self
+                    .spawn_store
+                    .stage(proposal)
+                    .map_err(|m| (500, "peer_stage_failed", m))?;
+                Ok((
+                    json!({
+                        "status": "staged_for_review",
+                        "proposalId": saved.proposal_id,
+                        "runtime": saved.runtime,
+                        "model": saved.model,
+                        "accessMode": saved.access_mode,
+                        "maskedCount": saved.masked_count,
+                        "message": concat!(
+                            "CLI subagent spawn staged in Cloak Agent Home for 1-click approval ",
+                            "(or click Allow Gemini 4h on the project)."
+                        ),
+                    }),
+                    true,
+                ))
+            }
+            "cloak_peer_stop" => {
+                let Some(mgr) = workers else {
+                    return Err((
+                        501,
+                        "peer_workers_unavailable",
+                        "CLI subagent manager is unavailable in this host.".into(),
+                    ));
+                };
+                let (_, slug) = canonical_project_key(&project_root);
+                let stop_all = args
+                    .get("stopAll")
+                    .or_else(|| args.get("stop_all"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if stop_all {
+                    let stopped =
+                        mgr.stop_project_workers(&slug, "Stopped via cloak_peer_stop MCP tool.");
+                    if stopped > 0
+                        && let Some(ref cb) = on_worker_update
+                    {
+                        cb(&format!("Stopped {stopped} active Gemini subagent(s)."));
+                    }
+                    return Ok((
+                        json!({
+                            "status": "stopping_all",
+                            "stoppedCount": stopped,
+                            "projectSlug": slug,
+                        }),
+                        false,
+                    ));
+                }
+                let raw_id = args
+                    .get("workerId")
+                    .or_else(|| args.get("worker_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if raw_id.is_empty() {
+                    return Err((
+                        400,
+                        "worker_id_required",
+                        "Pass workerId or set stopAll: true.".into(),
+                    ));
+                }
+                let id = Uuid::parse_str(raw_id).map_err(|_| {
+                    (
+                        400,
+                        "invalid_worker_id",
+                        "workerId must be a valid UUID.".into(),
+                    )
+                })?;
+                if !mgr.get_worker(id).is_some_and(|w| w.project_slug == slug) {
+                    return Err((
+                        404,
+                        "worker_not_found",
+                        "CLI worker was not found in this project.".into(),
+                    ));
+                }
+                let snap = mgr
+                    .stop_worker(id, "Stopped via cloak_peer_stop MCP tool.")
+                    .map_err(|m| (404, "worker_not_found", m))?;
+                if let Some(ref cb) = on_worker_update {
+                    cb(&format!("Stopped Gemini subagent ({}).", snap.model));
+                }
+                Ok((
+                    json!({
+                        "status": "stopping",
+                        "worker": snap,
+                    }),
+                    false,
+                ))
+            }
             "cloak_peer_list" => {
                 let val = self
                     .list_peers_for_project(&project_root, policy_epoch)
