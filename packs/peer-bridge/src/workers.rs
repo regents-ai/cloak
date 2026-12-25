@@ -749,12 +749,77 @@ fn kill_process_tree(pid: u32) {
     }
 }
 
+/// Stop and expiry share the same child. Never signal a saved PID after it has been reaped.
+struct WorkerProcess(Mutex<Option<Child>>);
+
+impl WorkerProcess {
+    fn stop(&self) {
+        if let Some(mut child) = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            kill_process_tree(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn wait(
+        &self,
+        deadline: Instant,
+        drained: std::sync::mpsc::Receiver<()>,
+    ) -> (Option<i32>, bool) {
+        // Some CLI versions ignore --print-timeout during startup. Bound both a blocked
+        // pipe and a process that closes its output but keeps running.
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut expired = matches!(
+            drained.recv_timeout(left),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        while !expired {
+            let mut slot = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(child) = slot.as_mut() else {
+                return (None, false);
+            };
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    *slot = None;
+                    return (status.code(), false);
+                }
+                Err(_) => break,
+                Ok(None) => {}
+            }
+            drop(slot);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            expired = remaining.is_zero();
+            std::thread::sleep(remaining.min(Duration::from_millis(25)));
+        }
+        self.stop();
+        (None, expired)
+    }
+}
+
 struct LiveWorkerEntry {
     snap: CliWorkerSnapshot,
     started_monotonic: Instant,
-    pid: Option<u32>,
+    process: Option<Arc<WorkerProcess>>,
     stop_requested: bool,
     worktree_busy: bool,
+}
+
+impl LiveWorkerEntry {
+    fn request_stop(&mut self, reason: &str) -> Option<Arc<WorkerProcess>> {
+        self.stop_requested = true;
+        self.snap.state = CliWorkerState::Stopping;
+        self.snap.active_step = Some("Stopping".into());
+        self.snap.error_summary = Some(reason.to_owned());
+        self.process.clone()
+    }
 }
 
 #[derive(Default)]
@@ -1086,7 +1151,7 @@ impl PeerWorkerManager {
             g.workers.push_back(LiveWorkerEntry {
                 snap: initial_snap.clone(),
                 started_monotonic: Instant::now(),
-                pid: None,
+                process: None,
                 stop_requested: false,
                 worktree_busy: false,
             });
@@ -1126,19 +1191,24 @@ impl PeerWorkerManager {
                 return Err(format!("Could not spawn '{}': {err}", spec.runtime));
             }
         };
-        let pid = child.id();
-        {
+        let deadline = Instant::now() + Duration::from_secs(spec.timeout_seconds);
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let process = Arc::new(WorkerProcess(Mutex::new(Some(child))));
+        let stop = {
             let mut g = self
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) {
-                entry.pid = Some(pid);
-                if entry.stop_requested {
-                    kill_process_tree(pid);
-                    let _ = child.kill();
-                }
+                entry.process = Some(process.clone());
+                entry.stop_requested
+            } else {
+                true
             }
+        };
+        if stop {
+            process.stop();
         }
 
         on_update(&format!("Started Gemini subagent ({}).", spec.model));
@@ -1146,6 +1216,10 @@ impl PeerWorkerManager {
         let manager = Arc::clone(self);
         let notify = Arc::clone(&on_update);
         let completion_ctx = WorkerCompletionContext {
+            deadline,
+            stdout,
+            stderr,
+            process: process.clone(),
             data_dir: data_dir.to_path_buf(),
             project_root: spec.project_root,
             canonical_root: spec.canonical_root,
@@ -1159,14 +1233,32 @@ impl PeerWorkerManager {
                 drive_worker_process(
                     manager,
                     worker_id,
-                    child,
                     ephemeral_settings,
                     completion_ctx,
                     notify,
                 );
             })
             .map_err(|e| {
-                kill_process_tree(pid);
+                process.stop();
+                let mut failed = initial_snap.clone();
+                failed.state = CliWorkerState::Failed;
+                failed.finished_at = Some(Utc::now());
+                failed.worktree_status = failed
+                    .isolated_worktree
+                    .then_some(WorktreeReviewState::ReadyForReview);
+                let _ = history::save(data_dir, &failed);
+                if let Some(entry) = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .workers
+                    .iter_mut()
+                    .find(|w| w.snap.worker_id == worker_id)
+                {
+                    entry.process = None;
+                    entry.snap = failed;
+                }
+                self.status_changed.notify_all();
                 format!("Failed starting worker monitor thread: {e}")
             })?;
 
@@ -1277,7 +1369,7 @@ impl PeerWorkerManager {
     }
 
     pub fn stop_worker(&self, worker_id: Uuid, reason: &str) -> Result<CliWorkerSnapshot, String> {
-        let (pid, snap) = {
+        let (process, snap) = {
             let mut g = self
                 .inner
                 .lock()
@@ -1288,71 +1380,41 @@ impl PeerWorkerManager {
             if !entry.snap.state.is_active() {
                 return Ok(entry.snap.clone());
             }
-            entry.stop_requested = true;
-            entry.snap.state = CliWorkerState::Stopping;
-            entry.snap.active_step = Some("Stopping".into());
-            entry.snap.error_summary = Some(reason.to_owned());
-            (entry.pid, entry.snap.clone())
+            (entry.request_stop(reason), entry.snap.clone())
         };
-        if let Some(pid) = pid {
-            kill_process_tree(pid);
+        if let Some(process) = process {
+            process.stop();
         }
         Ok(snap)
     }
 
     pub fn stop_project_workers(&self, project_slug: &str, reason: &str) -> usize {
-        let pids: Vec<u32> = {
-            let mut g = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut out = Vec::new();
-            for entry in &mut g.workers {
-                if entry.snap.project_slug == project_slug && entry.snap.state.is_active() {
-                    entry.stop_requested = true;
-                    entry.snap.state = CliWorkerState::Stopping;
-                    entry.snap.active_step = Some("Stopping".into());
-                    entry.snap.error_summary = Some(reason.to_owned());
-                    if let Some(pid) = entry.pid {
-                        out.push(pid);
-                    }
-                }
-            }
-            out
-        };
-        let count = pids.len();
-        for pid in pids {
-            kill_process_tree(pid);
-        }
-        count
+        self.stop_matching(Some(project_slug), reason)
     }
 
-    /// Unconditionally stops every active CLI worker (Lock, Offline, LocalOnly/AnonCloud, Quit).
     pub fn stop_all(&self, reason: &str) -> usize {
-        let pids: Vec<u32> = {
+        self.stop_matching(None, reason)
+    }
+
+    fn stop_matching(&self, project: Option<&str>, reason: &str) -> usize {
+        let processes: Vec<_> = {
             let mut g = self
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut out = Vec::new();
-            for entry in &mut g.workers {
-                if entry.snap.state.is_active() {
-                    entry.stop_requested = true;
-                    entry.snap.state = CliWorkerState::Stopping;
-                    entry.snap.active_step = Some("Stopping".into());
-                    entry.snap.error_summary = Some(reason.to_owned());
-                    if let Some(pid) = entry.pid {
-                        out.push(pid);
-                    }
-                }
-            }
-            out
+            g.workers
+                .iter_mut()
+                .filter(|entry| {
+                    entry.snap.state.is_active()
+                        && project.is_none_or(|s| entry.snap.project_slug == s)
+                })
+                .filter_map(|entry| entry.request_stop(reason))
+                .collect()
         };
-        let count = pids.len();
-        for pid in pids {
-            kill_process_tree(pid);
+        for process in &processes {
+            process.stop();
         }
-        count
+        processes.len()
     }
 }
 
@@ -1429,6 +1491,10 @@ fn bounded_preview(text: &str) -> String {
 }
 
 struct WorkerCompletionContext {
+    deadline: Instant,
+    process: Arc<WorkerProcess>,
+    stdout: Option<std::process::ChildStdout>,
+    stderr: Option<std::process::ChildStderr>,
     data_dir: PathBuf,
     project_root: PathBuf,
     canonical_root: String,
@@ -1440,54 +1506,48 @@ struct WorkerCompletionContext {
 fn drive_worker_process(
     manager: Arc<PeerWorkerManager>,
     worker_id: Uuid,
-    mut child: Child,
     _ephemeral_settings: Option<EphemeralSettingsFile>,
-    ctx: WorkerCompletionContext,
+    mut ctx: WorkerCompletionContext,
     on_update: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
+    let stdout_pipe = ctx.stdout.take();
+    let stderr_pipe = ctx.stderr.take();
+    // Dropping both senders wakes the monitor without polling during inference.
+    let (out_done, drained) = std::sync::mpsc::channel::<()>();
+    let err_done = out_done.clone();
     let stderr_handle = std::thread::spawn(move || {
+        let _done = err_done;
         let mut buf = Vec::new();
         if let Some(mut err) = stderr_pipe {
-            let mut chunk = [0u8; 4096];
-            while buf.len() < MAX_WORKER_STDERR_BYTES {
-                match err.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let take = n.min(MAX_WORKER_STDERR_BYTES - buf.len());
-                        buf.extend_from_slice(&chunk[..take]);
-                    }
-                }
-            }
+            let _ = err
+                .by_ref()
+                .take(MAX_WORKER_STDERR_BYTES as u64)
+                .read_to_end(&mut buf);
+            let _ = std::io::copy(&mut err, &mut std::io::sink());
         }
         String::from_utf8_lossy(&buf).into_owned()
     });
 
-    let mut result_status: Option<String> = None;
-    let mut result_error: Option<String> = None;
-    let mut streamed_text = String::new();
-    let mut last_notify = Instant::now();
+    let stdout_handle = std::thread::spawn({
+        let manager = Arc::clone(&manager);
+        let on_update = Arc::clone(&on_update);
+        move || {
+            let _done = out_done;
+            let mut result_status: Option<String> = None;
+            let mut result_error: Option<String> = None;
+            let mut streamed_text = String::new();
+            let mut last_notify = Instant::now();
 
-    if let Some(out) = stdout_pipe {
-        let mut reader = BufReader::new(out);
-        let mut line = String::new();
-        let mut total_bytes = 0usize;
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    total_bytes = total_bytes.saturating_add(n);
-                    if total_bytes > MAX_WORKER_STDOUT_BYTES {
-                        continue;
-                    }
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() || !trimmed.starts_with('{') {
-                        continue;
-                    }
-                    let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
+            if let Some(mut out) = stdout_pipe {
+                // Bound a single unterminated line as well as the sum of all events.
+                let stream = out.by_ref().take(MAX_WORKER_STDOUT_BYTES as u64 + 1);
+                let mut remaining = MAX_WORKER_STDOUT_BYTES;
+                for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    let Some(left) = remaining.checked_sub(line.len()) else {
+                        break;
+                    };
+                    remaining = left.saturating_sub(1);
+                    let Ok(ev) = serde_json::from_str::<Value>(line.trim()) else {
                         continue;
                     };
                     apply_stream_event(
@@ -1503,11 +1563,13 @@ fn drive_worker_process(
                         on_update("Updated Gemini subagent progress.");
                     }
                 }
+                let _ = std::io::copy(&mut out, &mut std::io::sink());
             }
+            (streamed_text, result_status, result_error)
         }
-    }
-
-    let exit_code = child.wait().ok().and_then(|s| s.code());
+    });
+    let (exit_code, expired) = ctx.process.wait(ctx.deadline, drained);
+    let (streamed_text, result_status, result_error) = stdout_handle.join().unwrap_or_default();
     let stderr = stderr_handle.join().unwrap_or_default();
 
     let wt_outcome = ctx
@@ -1535,7 +1597,7 @@ fn drive_worker_process(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = g.workers.iter_mut().find(|w| w.snap.worker_id == worker_id) {
-            entry.pid = None;
+            entry.process = None;
             entry.snap.finished_at = Some(Utc::now());
             entry.snap.elapsed_secs = entry.started_monotonic.elapsed().as_secs();
             entry.snap.exit_code = exit_code;
@@ -1558,6 +1620,11 @@ fn drive_worker_process(
             );
             let final_state = if entry.stop_requested {
                 CliWorkerState::Stopped
+            } else if expired {
+                entry.snap.error_summary = Some(
+                    "Time limit reached. Check any pending changes before trying again.".into(),
+                );
+                CliWorkerState::TimedOut
             } else if looks_like_quota_error(&combined_err) {
                 CliWorkerState::QuotaExhausted
             } else if looks_like_timeout(&combined_err) {

@@ -85,7 +85,7 @@ pub(super) fn load(dir: &Path) -> VecDeque<LiveWorkerEntry> {
         entries.push_front(LiveWorkerEntry {
             snap,
             started_monotonic: Instant::now(),
-            pid: None,
+            process: None,
             stop_requested: false,
             worktree_busy: false,
         });
