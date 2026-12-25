@@ -12,8 +12,8 @@ mod spending;
 use super::break_ui::preview_remote_leases;
 use super::state::{
     AppsPostureStamp, AppsUiState, CancelHandle, CodingToolUiRow, KeyTarget, LeaseResult,
-    OneTimeLeaseBanner, Slot, ToolChange, check_remote_mcp_store_safe, download_neural_pii,
-    execute_batch_cloud_connect, execute_tool_change, format_lease_scope_note,
+    OneTimeLeaseBanner, Slot, ToolChange, add_mcp_to_agents, check_remote_mcp_store_safe,
+    download_neural_pii, execute_batch_cloud_connect, execute_tool_change, format_lease_scope_note,
     inspect_neural_pii_readonly, load_remote_leases_readonly, patch_gateway_firewall,
     remove_neural_pii_blocking, stamp_from_session, store_notice, unscanned_tools,
 };
@@ -584,7 +584,10 @@ impl WorkspaceWindow {
         let wired_n = if mode == BreakUiMode::Empty {
             0
         } else {
-            tools.iter().filter(|t| t.wired).count()
+            tools
+                .iter()
+                .filter(|t| t.wired || t.context_mcp_wired)
+                .count()
         };
         let leases = if normal {
             ui.remote_leases.clone()
@@ -681,10 +684,60 @@ impl WorkspaceWindow {
         let batch_route = cloud.selected_route;
         let batch_lbl = cloud.route_label.clone();
         let batch_dis = !can_mut || ui.slot(Slot::Wire).busy;
+        let available: Vec<_> = tools.iter().filter(|t| t.can_add_mcp()).collect();
         let mut page = FormPageBuilder::new("apps-rules-scroll")
             .gap(12.)
             .bare_section("apps-incognito-hero", cx)
             .sub("Connected Apps", hero_sub, Btn::pair(add, hero_sw), cx)
+            .when(
+                normal && ui.tools_scanned && !stamp.locked && !available.is_empty(),
+                |b| {
+                    let names = available
+                        .iter()
+                        .map(|t| t.name)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let selected: Vec<_> = available
+                        .iter()
+                        .filter_map(|t| Some((t.id, t.config_revision?)))
+                        .collect();
+                    let label = if selected.len() == 1 {
+                        "Add MCP".to_owned()
+                    } else {
+                        format!("Add to all {}", selected.len())
+                    };
+                    let disabled = !can_add
+                        || door.suspended
+                        || door.offline_session_enforced
+                        || scan_busy
+                        || ui.slot(Slot::Wire).busy
+                        || ui.scan_snap.apps_error.is_some();
+                    b.view_action(
+                        "Add Cloak tools · MCP",
+                        if paused {
+                            "Resume Connected Apps to add tools.".into()
+                        } else if door.offline_session_enforced {
+                            "Unavailable during an offline session.".into()
+                        } else {
+                            names
+                        },
+                        ("apps-add-agent-tools", label, Btn::Primary, disabled),
+                        move |t, cx| {
+                            let selected = selected.clone();
+                            t.run_wire_op(
+                                "adding Cloak tools",
+                                None,
+                                true,
+                                move |svc, g, p, port| {
+                                    add_mcp_to_agents(&svc, g, selected, &p, port)
+                                },
+                                cx,
+                            );
+                        },
+                        cx,
+                    )
+                },
+            )
             .when(normal && !stamp.locked, |b| {
                 let rows = if ui.tools_scanned && registrations.1.is_none() {
                     registrations.0.as_slice()

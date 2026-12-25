@@ -29,7 +29,9 @@ fn mcp_managed_field(id: &str) -> &'static str {
     match id {
         "opencode" => "mcp.cloak-context",
         "zed" => "context_servers.cloak-context",
+        "vscode" => "servers.cloak-context",
         "codex" => "[mcp_servers.cloak_context] block",
+        "grok-build" => "[mcp_servers.cloak-context] block",
         "hermes" => "mcp_servers.cloak-context block",
         "goose" => "extensions.cloak-context block",
         "continue" => "mcpServers cloak-context block",
@@ -111,6 +113,9 @@ fn describe_preflight(
     let mcp_field = AgentAutoWirer::supports_native_context_mcp(id).then(|| mcp_managed_field(id));
     let main = describe(primary, wired, primary_bk, primary_field);
     let context = describe(mcp, mcp_wired, mcp_bk, mcp_field);
+    if AgentAutoWirer::mcp_only(id) {
+        return format!("MCP · {context}\n{base}/v1/context/mcp");
+    }
     let mut lines = vec![format!("Model · {main}")];
     if id == "claude-desktop" {
         lines.push("Code tab · ~/.claude/settings.json".to_owned());
@@ -136,6 +141,13 @@ pub fn scan_installed_tools_blocking(
     let openai = format!("{base}/v1");
     let mcp_url = format!("{base}/v1/context/mcp");
     let shell = TargetShell::current();
+    let env = WireEnv {
+        base: &base,
+        openai: &openai,
+        home,
+        data_dir,
+        shell,
+    };
     let (apps, apps_error) = service.connected_app_rules();
     let mut found = LocalToolDetector::detect_installed(home, &base, &openai, None, true);
     found.extend(LocalToolDetector::detect_wsl_tools());
@@ -165,6 +177,15 @@ pub fn scan_installed_tools_blocking(
                 }
                 None => (false, "Not detected on PATH".into(), false),
             };
+            // A preferences folder can outlive an uninstall. Keep it out of bulk setup.
+            let profile_only = detected
+                && !wsl
+                && (path.starts_with("~/")
+                    || spec
+                        .config_rel_paths
+                        .iter()
+                        .chain(spec.linux_config_rel_paths)
+                        .any(|dir| Path::new(&path).ends_with(dir)));
             let (pp, mp) = tool_target_paths(spec.id, home, shell, profile);
             let (primary, mcp) = (inspect_target(&pp, home), inspect_target(&mp, home));
             let hermes = chosen.filter(|_| spec.id == "hermes");
@@ -202,13 +223,20 @@ pub fn scan_installed_tools_blocking(
                 && has_backup_record(data_dir, home, &backup_file_name(spec.id, profile, false));
             let mcp_backup = AgentAutoWirer::supports_native_context_mcp(spec.id)
                 && has_backup_record(data_dir, home, &backup_file_name(spec.id, profile, true));
-            let key = can_read
-                .then(|| wired_tool_key(spec.id, profile, home, false))
-                .flatten();
-            let matched = key
-                .as_ref()
-                .and_then(|k| apps.iter().find(|a| a.saved.matches_key(k.as_str())))
-                .or_else(|| apps.iter().find(|a| a.saved.name == spec.name));
+            let mcp_entry_present =
+                !wsl && !mcp.symlink_blocked && AgentAutoWirer::has_context_mcp_entry(spec.id, &mp);
+            let matched = [
+                can_read
+                    .then(|| wired_tool_key(spec.id, profile, home, false))
+                    .flatten(),
+                context_mcp_wired
+                    .then(|| wired_mcp_api_key(spec.id, profile, &env))
+                    .flatten(),
+            ]
+            .into_iter()
+            .flatten()
+            .find_map(|k| apps.iter().find(|a| a.saved.matches_key(k.as_str())))
+            .or_else(|| apps.iter().find(|a| a.saved.name == spec.name));
             let pol = matched.and_then(|a| a.effective.as_ref());
             let preflight_summary = describe_preflight(
                 spec.id,
@@ -221,11 +249,17 @@ pub fn scan_installed_tools_blocking(
             );
             CodingToolUiRow {
                 id: spec.id,
-                name: spec.name,
+                name: if spec.id == "codex" {
+                    "Codex"
+                } else {
+                    spec.name
+                },
                 detected,
+                profile_only,
                 path,
                 wired,
                 context_mcp_wired,
+                mcp_entry_present,
                 wsl,
                 per_app_local_only: pol.is_some_and(|p| p.local_only),
                 per_app_paused: pol.is_some_and(|p| p.is_paused),
@@ -244,7 +278,10 @@ pub fn scan_installed_tools_blocking(
         })
         .collect();
     ToolScanSnapshot {
-        detected_count: rows.iter().filter(|r| r.detected).count(),
+        detected_count: rows
+            .iter()
+            .filter(|r| r.detected && !r.profile_only)
+            .count(),
         hermes_profile: profile.to_owned(),
         hermes_provider_wired: chosen.map_or_else(
             || rows.iter().any(|r| r.id == "hermes" && r.wired),

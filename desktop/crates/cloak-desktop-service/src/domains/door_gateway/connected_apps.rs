@@ -102,6 +102,18 @@ impl DesktopService {
         self.change_registration(generation, |rt| rt.door_state.add_local_file_app(name, key))
     }
 
+    /// Adding tools alone never opts a new coding agent into the global cloud route.
+    pub fn register_local_mcp_app(
+        &self,
+        generation: u64,
+        name: &str,
+        key: &str,
+    ) -> Result<(), String> {
+        self.change_registration(generation, |rt| {
+            rt.door_state.add_local_file_app(name, key).map(drop)
+        })
+    }
+
     pub fn register_connected_app(
         &self,
         generation: u64,

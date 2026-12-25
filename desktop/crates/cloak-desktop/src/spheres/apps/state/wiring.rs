@@ -3,7 +3,6 @@
 use super::*;
 use cloak_core::credentials::WalletSigningKey as ZeroizingSecret;
 use cloak_desktop_service::domains::door_gateway::connected_apps::AppRuleEdit;
-use cloak_platform::HostOs;
 
 mod scan;
 pub use scan::{ToolConfigRevision, scan_installed_tools_blocking};
@@ -22,6 +21,11 @@ fn tool_target_paths(
     shell: TargetShell,
     profile: &str,
 ) -> (PathBuf, PathBuf) {
+    if AgentAutoWirer::mcp_only(id)
+        && let Some(path) = AgentAutoWirer::context_mcp_path(id, home)
+    {
+        return (path.clone(), path);
+    }
     let primary = match id {
         "hermes" => hermes_home_for_profile(home, Some(profile)).join("config.yaml"),
         "goose" if matches!(shell, TargetShell::Windows) => {
@@ -44,25 +48,11 @@ fn tool_target_paths(
             home.join(format!(".cloak/agents/{id}.{ext}"))
         }
     };
-    let mcp = match id {
-        "claude-desktop" => home.join(match shell {
-            TargetShell::Windows => "AppData/Roaming/Claude/claude_desktop_config.json",
-            _ if HostOs::current() == HostOs::MacOs => {
-                "Library/Application Support/Claude/claude_desktop_config.json"
-            }
-            _ => ".config/Claude/claude_desktop_config.json",
-        }),
-        "opencode" | "goose" | "codex" | "hermes" => primary.clone(),
-        "claude-code" => home.join(".claude.json"),
-        "pi" => home.join(".pi/agent/mcp.json"),
-        "omp" => home.join(".omp/agent/mcp.json"),
-        "prime-agent" => home.join(".prime/agent/mcp.json"),
-        "antigravity" => home.join(".gemini/config/mcp_config.json"),
-        "grok-build" => home.join(".cursor/mcp.json"),
-        "cline" => home.join(".cline/mcp_settings.json"),
-        "zed" => home.join(".config/zed/settings.json"),
-        "continue" => home.join(".continue/config.yaml"),
-        _ => home.join(format!(".cloak/agents/{id}-mcp.json")),
+    let mcp = if id == "hermes" {
+        primary.clone()
+    } else {
+        AgentAutoWirer::context_mcp_path(id, home)
+            .unwrap_or_else(|| home.join(format!(".cloak/agents/{id}-mcp.json")))
     };
     (primary, mcp)
 }
@@ -71,7 +61,7 @@ fn backup_file_name(id: &str, profile: &str, mcp: bool) -> String {
     if id == "hermes" {
         format!("hermes-{profile}.json")
     } else if mcp {
-        format!("{id}-mcp.json")
+        AgentAutoWirer::context_mcp_backup_name(id)
     } else if id == "claude-desktop" {
         "claude-desktop-code.json".into()
     } else {
@@ -199,6 +189,19 @@ fn wired_mcp_api_key(id: &str, profile: &str, env: &WireEnv<'_>) -> Option<Zeroi
             .lines()
             .find_map(|line| extract_bearer(line.trim().strip_prefix("Authorization:")?))
             .map(ZeroizingSecret::new);
+    }
+    if matches!(
+        id,
+        "vscode"
+            | "t3-desktop"
+            | "claude-desktop"
+            | "zed"
+            | "goose"
+            | "continue"
+            | "codex"
+            | "grok-build"
+    ) {
+        return AgentAutoWirer::context_mcp_key(id, env.home).map(ZeroizingSecret::new);
     }
     let (_, mcp_path) = tool_target_paths(id, env.home, env.shell, profile);
     if mcp_path.extension().and_then(|ext| ext.to_str()) != Some("json") {
@@ -347,16 +350,44 @@ pub fn execute_tool_change(
         .into_iter()
         .flatten()
         .find(|k| {
-            apps.iter()
-                .any(|a| a.effective.is_some() && a.saved.matches_key(k.as_str()))
+            apps.iter().any(|a| {
+                a.effective.is_some()
+                    && a.saved.matches_key(k.as_str())
+                    && (!mcp
+                        || (a.saved.name == spec.name
+                            && registration == Some((a.saved.id, a.revision))))
+            })
         });
+        if mcp
+            && apps.iter().any(|a| {
+                a.saved.name == spec.name
+                    && (existing.is_none()
+                        || a.effective
+                            .as_ref()
+                            .is_none_or(|p| p.is_paused || p != &a.saved.policy))
+            })
+        {
+            return Err(format!(
+                "Review the existing {} connection before adding tools.",
+                spec.name
+            ));
+        }
         let minted = existing.is_none();
         let key = existing.unwrap_or_else(|| ZeroizingSecret::new(generate_app_api_key()));
         let summary = write(key.as_str())?;
         if minted
-            && let Err(err) = service.register_connected_app(generation, spec.name, key.as_str())
+            && let Err(err) = if mcp {
+                service.register_local_mcp_app(generation, spec.name, key.as_str())
+            } else {
+                service.register_connected_app(generation, spec.name, key.as_str())
+            }
         {
-            let _ = unwire(dir, mcp);
+            if !matches!(unwire(dir, mcp), Ok(true)) {
+                return Err(format!(
+                    "{err} Review {} settings before retrying.",
+                    spec.name
+                ));
+            }
             let what = if mcp {
                 "Context MCP change".into()
             } else {
@@ -512,19 +543,38 @@ pub fn execute_tool_change(
         ToolChange::ContextMcp(enable) => {
             let dir = backup_dir(true)?;
             if !enable {
-                let native = AgentAutoWirer::supports_native_context_mcp(spec.id);
-                let had_mcp_bk = native
-                    && has_backup_record(data_dir, home, &backup_file_name(spec.id, profile, true));
-                let msg = if !unwire(&dir, true)? {
-                    "No Context MCP entry found"
-                } else if !native {
-                    "Removed Cloak-owned Context MCP file"
-                } else if had_mcp_bk {
-                    "Removed Context MCP entry using saved backup"
-                } else {
-                    "Removed Context MCP entry (no backup record found)"
-                };
-                return Ok(format!("{msg} for {}.", spec.name));
+                let old_key = wired_mcp_api_key(spec.id, profile, &env);
+                if !unwire(&dir, true)? {
+                    return Err(format!("No managed MCP entry to remove for {}.", spec.name));
+                }
+                // The provider may still use this key. After removal a TOML reader can no longer
+                // mistake a tools-only key for a provider credential in the same file.
+                if let (Some((id, rev)), Some(key)) = (registration, old_key)
+                    && wired_tool_key(spec.id, profile, home, false)
+                        .is_none_or(|k| k.as_str() != key.as_str())
+                {
+                    let (apps, error) = service.connected_app_rules();
+                    if let Some(error) = error {
+                        return Err(error);
+                    }
+                    if apps.iter().any(|a| {
+                        a.saved.id == id
+                            && a.saved.name == spec.name
+                            && a.saved.matches_key(key.as_str())
+                    }) {
+                        service.edit_connected_app(generation, id, rev, AppRuleEdit::Unwire)?;
+                    }
+                }
+                return Ok(format!("Removed Cloak tools from {}.", spec.name));
+            }
+            let door = service.door_gateway_snapshot();
+            if !door.running
+                || door.paused
+                || door.suspended
+                || door.offline_session_enforced
+                || door.bound_port != Some(door_port)
+            {
+                return Err("Resume Connected Apps before adding tools.".into());
             }
             with_key(&dir, true, &|key| {
                 if is_hermes {
@@ -546,6 +596,57 @@ pub fn execute_tool_change(
             })
             .map(|(summary, _)| summary)
         }
+    }
+}
+
+pub fn add_mcp_to_agents(
+    service: &DesktopService,
+    generation: u64,
+    selected: Vec<(&'static str, ToolConfigRevision)>,
+    profile: &str,
+    port: u16,
+) -> Result<String, String> {
+    service.check_wiring_session(generation)?;
+    let home = storage::user_home_dir().ok_or("Home folder unavailable.")?;
+    let scan =
+        scan_installed_tools_blocking(service, &home, &service.data_dir(), port, Some(profile));
+    if let Some(err) = scan.apps_error {
+        return Err(err);
+    }
+    let mut added = 0;
+    let mut review = Vec::new();
+    for (id, revision) in selected {
+        let Some(tool) = scan.tools.iter().find(|tool| tool.id == id) else {
+            review.push(id);
+            continue;
+        };
+        if !tool.can_add_mcp()
+            || (id == "hermes" && scan.hermes_profile != profile)
+            || revision.check(id, profile).is_err()
+        {
+            review.push(tool.name);
+            continue;
+        }
+        match execute_tool_change(
+            service,
+            generation,
+            id,
+            ToolChange::ContextMcp(true),
+            tool.registration,
+            profile,
+            port,
+        ) {
+            Ok(_) => added += 1,
+            Err(_) => review.push(tool.name),
+        }
+    }
+    if review.is_empty() {
+        Ok(format!(
+            "Added Cloak to {}. Restart open agents to pick up the tools.",
+            Format::plural(added, "agent", "agents")
+        ))
+    } else {
+        Err(format!("Added to {added}. Review {}.", review.join(", ")))
     }
 }
 

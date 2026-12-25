@@ -26,12 +26,18 @@ impl LocalToolDetector {
             &["/Applications/Antigravity.app", "/Applications/Antigravity IDE.app"],
             &[r"AppData\Local\Programs\Antigravity\Antigravity.exe", r"AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe"],
             &[".gemini/antigravity", ".config/Antigravity"], &[".gemini/antigravity"]),
-        cli_tool("opencode", "OpenCode", &["opencode"]),
-        tool_spec("goose", "Goose", &["goose"], &[], &[], &[".config/goose"], &[]),
-        tool_spec("grok-build", "Grok Build", &["grok", "grok-build", "cursor"],
-            &["/Applications/Grok Build.app", "/Applications/Cursor.app"],
-            &[r"AppData\Local\Programs\cursor\Cursor.exe", r"AppData\Local\Programs\Grok Build\Grok Build.exe"],
-            &[".config/Cursor", ".config/Windsurf"], &[]),
+        cli_tool("droid", "Factory Droid", &["droid"]),
+        cli_tool("gemini-cli", "Gemini CLI", &["gemini"]),
+        tool_spec("vscode", "VS Code", &["code"], &["/Applications/Visual Studio Code.app"],
+            &[r"AppData\Local\Programs\Microsoft VS Code\Code.exe"], &[], &[]),
+        tool_spec("opencode", "OpenCode", &["opencode"], &["/Applications/OpenCode.app"],
+            &[r"AppData\Local\Programs\OpenCode\OpenCode.exe"], &[], &[]),
+        tool_spec("goose", "Goose", &["goose"], &["/Applications/Goose.app"], &[], &[".config/goose"], &[]),
+        tool_spec("grok-build", "Grok Build", &["grok", "grok-build"],
+            &["/Applications/Grok Build.app"], &[r"AppData\Local\Programs\Grok Build\Grok Build.exe"],
+            &[".grok"], &[]),
+        tool_spec("cursor", "Cursor", &["cursor", "cursor-agent"], &["/Applications/Cursor.app"],
+            &[r"AppData\Local\Programs\cursor\Cursor.exe"], &[".config/Cursor"], &[]),
         tool_spec("codex", "ChatGPT", &["codex"], &["/Applications/ChatGPT.app", "/Applications/Codex.app"],
             &[r"AppData\Local\Programs\Codex\Codex.exe"], &[".codex"], &[".codex"]),
         tool_spec("pi", "Pi", &["pi"], &[], &[], &[".pi/agent"], &[".pi/agent"]),
@@ -67,7 +73,7 @@ impl LocalToolDetector {
             PathBuf::from("/var/lib/flatpak/exports/bin"),]); candidates }
     pub fn spec_by_id(id: &str) -> Option<&'static ToolSpec> { Self::KNOWN_SPECS.iter().find(|s| s.id == id) }
     pub fn default_search_directories(home: &Path) -> Vec<PathBuf> { let mut candidates = vec![home.join(".local/bin"), home.join(".npm-global/bin"), home.join(".bun/bin"),
-            home.join(".cargo/bin"), home.join(".gemini/antigravity/bin"),];
+            home.join(".cargo/bin"), home.join(".gemini/antigravity/bin"), home.join(".opencode/bin"),];
         #[cfg(windows)] { if let Ok(appdata) = std::env::var("APPDATA") && !appdata.trim().is_empty() { candidates.push(PathBuf::from(appdata).join("npm")); }
             if let Ok(local) = std::env::var("LOCALAPPDATA") && !local.trim().is_empty() { candidates.push(PathBuf::from(&local).join("Programs"));
                 candidates.push(PathBuf::from(&local).join("Microsoft/WinGet/Links")); } candidates.push(home.join("scoop/shims")); }
@@ -221,7 +227,7 @@ pub fn build_harness_launch_plan(
     }
     let bin = if tool.path.trim().is_empty() { tool.id.as_str() } else { tool.path.as_str() };
     let is_gui = bin.ends_with(".app") || (bin.to_ascii_lowercase().ends_with(".exe")
-        && matches!(tool.id.as_str(), "grok-build" | "antigravity" | "zed" | "claude-desktop" | "t3-desktop"));
+        && matches!(tool.id.as_str(), "grok-build" | "cursor" | "antigravity" | "zed" | "claude-desktop" | "t3-desktop"));
     if is_gui {
         let (cmd, args, shell) = if cfg!(target_os = "macos") {
             ("open".into(), vec!["-a".into(), bin.into(), ws.clone()], format!("open -a {} {}", quote(bin), quote(&ws)))
@@ -372,7 +378,17 @@ const JSON_PROVIDER_WIRINGS: &[JsonProviderWiring] = &[
 ];
 
 #[derive(Clone, Copy)]
-enum JsonMcpKind { HttpTyped, HttpPlain, OpenCodeRemote, StdioClaudeDesktop, StdioZed }
+enum JsonMcpKind {
+    HttpTyped,
+    Antigravity,
+    GeminiCli,
+    Droid,
+    Cline,
+    OpenCodeRemote,
+    StdioClaudeDesktop,
+    StdioZed,
+    LocalBridge,
+}
 struct JsonMcpSpec { id: &'static str, rel_path: &'static str, section: &'static str, kind: JsonMcpKind }
 const fn jmcp(id: &'static str, rel_path: &'static str, section: &'static str, kind: JsonMcpKind) -> JsonMcpSpec {
     JsonMcpSpec { id, rel_path, section, kind }
@@ -381,19 +397,47 @@ const JSON_MCP_SPECS: &[JsonMcpSpec] = &[
     jmcp("claude-code", ".claude.json", "mcpServers", JsonMcpKind::HttpTyped),
     jmcp("claude-desktop", "", "mcpServers", JsonMcpKind::StdioClaudeDesktop),
     jmcp("omp", ".omp/agent/mcp.json", "mcpServers", JsonMcpKind::HttpTyped),
-    jmcp("antigravity", ".gemini/config/mcp_config.json", "mcpServers", JsonMcpKind::HttpPlain),
+    jmcp("antigravity", ".gemini/config/mcp_config.json", "mcpServers", JsonMcpKind::Antigravity),
+    jmcp("gemini-cli", ".gemini/settings.json", "mcpServers", JsonMcpKind::GeminiCli),
+    jmcp("droid", ".factory/mcp.json", "mcpServers", JsonMcpKind::Droid),
+    jmcp("vscode", "", "servers", JsonMcpKind::LocalBridge),
     jmcp("opencode", ".config/opencode/opencode.json", "mcp", JsonMcpKind::OpenCodeRemote),
-    jmcp("grok-build", ".cursor/mcp.json", "mcpServers", JsonMcpKind::HttpTyped),
-    jmcp("cline", ".cline/mcp_settings.json", "mcpServers", JsonMcpKind::HttpTyped),
+    jmcp("cursor", ".cursor/mcp.json", "mcpServers", JsonMcpKind::HttpTyped),
+    jmcp("cline", ".cline/data/settings/cline_mcp_settings.json", "mcpServers", JsonMcpKind::Cline),
+    jmcp("t3-desktop", ".t3/userdata/settings.json", "mcpServers", JsonMcpKind::LocalBridge),
     jmcp("pi", ".pi/agent/mcp.json", "mcpServers", JsonMcpKind::HttpTyped),
     jmcp("prime-agent", ".prime/agent/mcp.json", "mcpServers", JsonMcpKind::HttpTyped),
     jmcp("zed", ".config/zed/settings.json", "context_servers", JsonMcpKind::StdioZed),
 ];
 
+fn editor_data_dir(home: &Path) -> PathBuf {
+    let dir = if cfg!(target_os = "macos") {
+        "Library/Application Support"
+    } else if cfg!(windows) {
+        "AppData/Roaming"
+    } else {
+        ".config"
+    };
+    home.join(dir)
+}
+
 impl JsonMcpSpec {
     fn find(id: &str) -> Option<&'static Self> { JSON_MCP_SPECS.iter().find(|s| s.id == id) }
     fn target_path(&self, home: &Path) -> PathBuf {
-        if matches!(self.kind, JsonMcpKind::StdioClaudeDesktop) { claude_desktop_config_path(home) } else { home.join(self.rel_path) }
+        match self.id {
+            "claude-desktop" => claude_desktop_config_path(home),
+            "vscode" => editor_data_dir(home).join("Code/User/mcp.json"),
+            "cline" => {
+                let cli = home.join(self.rel_path);
+                if cli.is_file() { return cli; }
+                ["Code", "Cursor", "Windsurf"].iter()
+                    .map(|app| editor_data_dir(home).join(app).join("User/globalStorage/saoudrizwan.claude-dev"))
+                    .find(|p| p.is_dir())
+                    .map(|p| p.join("settings/cline_mcp_settings.json"))
+                    .unwrap_or(cli)
+            }
+            _ => home.join(self.rel_path),
+        }
     }
 }
 
@@ -423,14 +467,14 @@ impl AgentAutoWirer {
     const MCP_MANAGED_END: &'static str = "# <<< cloak-context-mcp <<<";
 
     pub fn is_wired(tool_id: &str, base_url: &str, openai_base_url: &str, home: &Path) -> bool {
+        if Self::mcp_only(tool_id) { return false; }
         if let Some(spec) = JSON_PROVIDER_WIRINGS.iter().find(|s| s.id == tool_id) {
             return json_str_at(&home.join(spec.rel_path), spec.url_keys).as_deref() == Some(openai_base_url);
         }
         match tool_id {
             "claude-code" => json_str_at(&home.join(".claude/settings.json"), &["env", "ANTHROPIC_BASE_URL"]).as_deref() == Some(base_url),
             "omp" => file_has_marked_url(&home.join(".omp/agent/models.yml"), Self::MANAGED_START, openai_base_url),
-            "claude-desktop" => has_env_profile_url("claude-desktop", base_url, openai_base_url, home)
-                || Self::is_context_mcp_wired("claude-desktop", &format!("{}/v1/context/mcp", base_url.trim_end_matches('/')), home),
+            "claude-desktop" => has_env_profile_url("claude-desktop", base_url, openai_base_url, home),
             "goose" => file_has_marked_url(&goose_config_path(home, TargetShell::current()), Self::MANAGED_START, base_url),
             "codex" => codex_block_has_url(
                 &home.join(".codex/config.toml"),
@@ -446,6 +490,7 @@ impl AgentAutoWirer {
     }
 
     pub fn wired_api_key(tool_id: &str, home: &Path) -> Option<String> {
+        if Self::mcp_only(tool_id) { return None; }
         let non_empty = |o: Option<String>| o.filter(|s| !s.is_empty());
         let env_key = |id: &str| AGENT_EXTS.iter().find_map(|ext| {
             extract_api_key_from_env_text(&fs::read_to_string(home.join(format!(".cloak/agents/{id}.{ext}"))).ok()?)
@@ -464,8 +509,11 @@ impl AgentAutoWirer {
                 let target = home.join(".codex/config.toml");
                 extract_codex_api_key(&target)
                     .or_else(|| env_key("codex"))
-                    .or_else(|| extract_codex_mcp_api_key(&target))
+                    .or_else(|| Self::context_mcp_key(tool_id, home))
             }
+            "t3-desktop-mcp" => Self::context_mcp_key("t3-desktop", home),
+            "vscode-mcp" => Self::context_mcp_key("vscode", home),
+            "grok-build" => env_key(tool_id).or_else(|| Self::context_mcp_key(tool_id, home)),
             "hermes" => crate::hermes::wired_hermes_api_key(home).or_else(|| env_key("hermes")),
             _ => env_key(tool_id),
         }
@@ -686,9 +734,13 @@ impl AgentAutoWirer {
                             shell_source_cmd(shell, "antigravity", "agy")
                         },
                     ),
+                    "cursor" => (
+                        format!("Saved owner-only Cloak credentials to {disp}."),
+                        format!("In Cursor Settings → Models, use {openai_base_url} and your Cloak API key."),
+                    ),
                     "grok-build" => (
                         format!("Saved owner-only Cloak credentials to {disp}."),
-                        if is_gui_tool_path(&tool.path, &["cursor.exe", "grok build.exe"], &[".config/Cursor", ".config/Windsurf"]) {
+                        if is_gui_tool_path(&tool.path, &["grok build.exe"], &[".grok"]) {
                             format!(concat!(
                                 "In Grok Build Settings → Models → Override OpenAI Base URL, ",
                                 "paste {} and your Cloak API key (or load {})."
@@ -781,8 +833,75 @@ impl AgentAutoWirer {
         Ok(changed)
     }
 
+    // Synced settings must only identify the local bridge. Keep its key on this device.
+    fn bridge_key_path(home: &Path, spec: &JsonMcpSpec) -> PathBuf {
+        home.join(".cloak/agents").join(format!("{}-mcp.key", spec.id))
+    }
+
+    pub fn mcp_only(id: &str) -> bool {
+        matches!(id, "droid" | "gemini-cli" | "vscode")
+    }
+
+    /// Read the key for the MCP entry independently of the agent's model provider.
+    pub fn context_mcp_key(id: &str, home: &Path) -> Option<String> {
+        let path = Self::context_mcp_path(id, home)?;
+        if let Some(spec) = JsonMcpSpec::find(id).filter(|s| matches!(s.kind, JsonMcpKind::LocalBridge)) {
+            let key = Self::bridge_key_path(home, spec);
+            storage::reject_symlink_path(&key).ok()?;
+            return fs::read_to_string(key).ok().filter(|s| !s.is_empty());
+        }
+        storage::reject_symlink_path(&path).ok()?;
+        match id {
+            "codex" | "grok-build" => toml_mcp_api_key(&fs::read_to_string(path).ok()?, id),
+            "claude-desktop" => json_str_at(&path, &["mcpServers", Self::CONTEXT_MCP_SERVER_NAME, "env", "CLOAK_CONTEXT_MCP_KEY"]),
+            "zed" => json_str_at(&path, &["context_servers", Self::CONTEXT_MCP_SERVER_NAME, "command", "env", "CLOAK_CONTEXT_MCP_KEY"]),
+            "continue" | "goose" => {
+                let raw = fs::read_to_string(path).ok()?;
+                let body = raw.split_once(Self::MCP_MANAGED_START)?.1.split_once(Self::MCP_MANAGED_END)?.0;
+                body.lines().find_map(|line| line.trim().strip_prefix("CLOAK_CONTEXT_MCP_KEY:")?.trim().parse::<Value>()
+                    .ok()?.as_str().map(str::to_owned))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn context_mcp_path(tool_id: &str, home: &Path) -> Option<PathBuf> {
+        match tool_id {
+            "codex" => Some(home.join(".codex/config.toml")),
+            "grok-build" => Some(home.join(".grok/config.toml")),
+            "goose" => Some(goose_config_path(home, TargetShell::current())),
+            "continue" => Some(home.join(".continue/config.yaml")),
+            "hermes" => Some(crate::hermes::hermes_home_for_profile(home, None).join("config.yaml")),
+            _ => Some(JsonMcpSpec::find(tool_id)?.target_path(home)),
+        }
+    }
+
+    // Older versions called the Cursor slot "grok-build". Its restore data belongs to Cursor.
+    pub fn context_mcp_backup_name(tool_id: &str) -> String {
+        match tool_id {
+            "cursor" => "grok-build-mcp.json".into(),
+            "grok-build" => "grok-cli-mcp.json".into(),
+            _ => format!("{tool_id}-mcp.json"),
+        }
+    }
+
+    /// A disabled entry or one belonging to another profile is not a vacant slot.
+    pub fn has_context_mcp_entry(tool_id: &str, target: &Path) -> bool {
+        if let Some(spec) = JsonMcpSpec::find(tool_id) {
+            return read_json_object(target)
+                .is_some_and(|doc| doc.get(spec.section).is_some_and(|s| s.get(Self::CONTEXT_MCP_SERVER_NAME).is_some()));
+        }
+        fs::read_to_string(target).is_ok_and(|text| {
+            text.contains(Self::MCP_MANAGED_START) || text.lines().any(|line| {
+                let t = line.trim();
+                t.starts_with("[mcp_servers.cloak_context") || t.starts_with("[mcp_servers.cloak-context")
+                    || t.starts_with("cloak-context:") || t.starts_with("- name: cloak-context")
+            })
+        })
+    }
+
     pub fn supports_native_context_mcp(tool_id: &str) -> bool {
-        JsonMcpSpec::find(tool_id).is_some() || matches!(tool_id, "codex" | "hermes" | "goose" | "continue")
+        JsonMcpSpec::find(tool_id).is_some() || matches!(tool_id, "codex" | "grok-build" | "hermes" | "goose" | "continue")
     }
 
     pub fn is_context_mcp_wired(tool_id: &str, context_mcp_url: &str, home: &Path) -> bool {
@@ -790,22 +909,36 @@ impl AgentAutoWirer {
         if let Some(spec) = JsonMcpSpec::find(tool_id) {
             let target = spec.target_path(home);
             return match spec.kind {
-                JsonMcpKind::StdioClaudeDesktop => read_json_object(&target)
-                    .and_then(|r| r.get(spec.section)?.get(srv)?.get("args")?.as_array().cloned())
-                    .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(context_mcp_url))),
+                JsonMcpKind::StdioClaudeDesktop | JsonMcpKind::LocalBridge => read_json_object(&target)
+                    .is_some_and(|doc| {
+                        let Some(entry) = doc.get(spec.section).and_then(|s| s.get(srv)) else { return false };
+                        entry["disabled"] != true && entry["enabled"] != false
+                            && entry["args"].as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(context_mcp_url)))
+                            && Self::context_mcp_key(tool_id, home).is_some()
+                    }),
                 JsonMcpKind::StdioZed => read_json_object(&target)
                     .and_then(|r| r.get(spec.section)?.get(srv)?.get("command")?.get("args")?.as_array().cloned())
                     .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(context_mcp_url))),
-                _ => json_str_at(&target, &[spec.section, srv, "url"]).as_deref() == Some(context_mcp_url),
+                _ => read_json_object(&target).is_some_and(|doc| {
+                    let Some(entry) = doc.get(spec.section).and_then(|servers| servers.get(srv)) else { return false };
+                    let url = entry.get("serverUrl").or_else(|| entry.get("httpUrl")).or_else(|| entry.get("url"));
+                    url.and_then(Value::as_str) == Some(context_mcp_url)
+                        && entry["disabled"] != true && entry["enabled"] != false
+                        && entry["headers"]["Authorization"].as_str().is_some_and(|v| v.starts_with("Bearer ") && v.len() > 7)
+                }),
             };
         }
         match tool_id {
-            "codex" => codex_block_has_url(
-                &home.join(".codex/config.toml"),
-                Self::MCP_MANAGED_START,
-                Self::MCP_MANAGED_END,
-                context_mcp_url,
-            ),
+            "codex" | "grok-build" => {
+                let Some(target) = Self::context_mcp_path(tool_id, home) else { return false };
+                let (table, _) = toml_mcp_fields(tool_id);
+                storage::reject_symlink_path(&target).is_ok() && fs::read_to_string(&target).is_ok_and(|text| {
+                    let section = parse_toml_section(&text, table);
+                    section.get("url").and_then(|s| parse_toml_string(s)).as_deref() == Some(context_mcp_url)
+                        && section.get("enabled").is_none_or(|s| s != "false")
+                        && toml_mcp_api_key(&text, tool_id).is_some()
+                })
+            }
             "hermes" => crate::hermes::is_hermes_context_mcp_wired(context_mcp_url, home),
             "goose" => file_has_marked_url(&goose_config_path(home, TargetShell::current()), Self::MCP_MANAGED_START, context_mcp_url),
             "continue" => file_has_marked_url(&home.join(".continue/config.yaml"), Self::MCP_MANAGED_START, context_mcp_url),
@@ -832,41 +965,86 @@ impl AgentAutoWirer {
             let bridge = cloak_bridge_executable();
             let (entry, summary) = match spec.kind {
                 JsonMcpKind::HttpTyped => (http_entry, format!("Added `{srv}` Streamable HTTP MCP server to {disp} (0600).")),
-                JsonMcpKind::HttpPlain => (
-                    json!({"url": context_mcp_url, "headers": {"Authorization": bearer}}),
+                JsonMcpKind::GeminiCli => (
+                    json!({"httpUrl": context_mcp_url, "headers": {"Authorization": bearer}}),
+                    format!("Added `{srv}` to {disp}."),
+                ),
+                JsonMcpKind::Droid => (
+                    json!({"type":"http","url":context_mcp_url,"headers":{"Authorization":bearer},"oauth":false,"disabled":false}),
+                    format!("Added `{srv}` to {disp}."),
+                ),
+                JsonMcpKind::Cline => (
+                    json!({"type":"streamableHttp","url":context_mcp_url,"headers":{"Authorization":bearer}}),
+                    format!("Added `{srv}` to {}.", target.display()),
+                ),
+                JsonMcpKind::Antigravity => (
+                    json!({"serverUrl": context_mcp_url, "headers": {"Authorization": bearer}, "disabled": false}),
                     format!("Added `{srv}` Streamable HTTP MCP server to {disp} (0600)."),
                 ),
                 JsonMcpKind::OpenCodeRemote => (
                     json!({"type": "remote", "url": context_mcp_url, "headers": {"Authorization": bearer}, "enabled": true}),
                     format!("Added `{srv}` remote MCP server to {disp} (0600)."),
                 ),
+                JsonMcpKind::LocalBridge => {
+                    let mut entry = json!({
+                        "command": bridge,
+                        "args": ["mcp-bridge", "--app", format!("{tool_id}-mcp"), "--url", context_mcp_url]
+                    });
+                    if tool_id == "vscode" { entry["type"] = json!("stdio"); }
+                    (entry, format!("Added `{srv}` to {}.", target.display()))
+                }
                 JsonMcpKind::StdioClaudeDesktop => (
-                    json!({ "command": bridge, "args": ["mcp-bridge", "--app", "claude-desktop", "--url", context_mcp_url] }),
+                    json!({
+                        "command": bridge, "args": ["mcp-bridge", "--api-key-env", "CLOAK_CONTEXT_MCP_KEY", "--url", context_mcp_url],
+                        "env": { "CLOAK_CONTEXT_MCP_KEY": api_key }
+                    }),
                     format!("Added `{srv}` stdio MCP bridge (`cloak mcp-bridge`) to {}.", target.display()),
                 ),
                 JsonMcpKind::StdioZed => (
-                    json!({ "command": { "path": bridge, "args": ["mcp-bridge", "--app", "zed", "--url", context_mcp_url] } }),
+                    json!({ "command": {
+                        "path": bridge, "args": ["mcp-bridge", "--api-key-env", "CLOAK_CONTEXT_MCP_KEY", "--url", context_mcp_url],
+                        "env": { "CLOAK_CONTEXT_MCP_KEY": api_key }
+                    }}),
                     format!("Added `{srv}` stdio MCP bridge (`cloak mcp-bridge`) to {disp}."),
                 ),
             };
-            merge_named_entry(&target, spec.section, srv, entry, &backups.join(format!("{}-mcp.json", spec.id)))?;
+            let backup = backups.join(Self::context_mcp_backup_name(spec.id));
+            if matches!(spec.kind, JsonMcpKind::LocalBridge) {
+                use std::io::Write;
+                let path = Self::bridge_key_path(home, spec);
+                storage::reject_symlink_path(&path)?;
+                storage::make_owner_only_dir(&home.join(".cloak/agents"))?;
+                let mut file = storage::create_new_owner_only_file(&path)?;
+                let result = file.write_all(api_key.as_bytes()).and_then(|_| file.sync_all());
+                drop(file);
+                if let Err(err) = result.map_err(AgentError::from)
+                    .and_then(|_| merge_named_entry(&target, spec.section, srv, entry, &backup))
+                {
+                    let _ = fs::remove_file(&path);
+                    return Err(err);
+                }
+            } else {
+                merge_named_entry(&target, spec.section, srv, entry, &backup)?;
+            }
             return Ok(make(&target, summary));
         }
         match tool_id {
-            "codex" => {
-                let target = home.join(".codex/config.toml");
+            "codex" | "grok-build" => {
+                let target = Self::context_mcp_path(tool_id, home).expect("known TOML target");
                 storage::reject_symlink_path(&target)?;
+                let (table, headers) = toml_mcp_fields(tool_id);
+                let existing = if target.try_exists()? { fs::read_to_string(&target)? } else { String::new() };
+                let outside = strip_marked_block(&existing, ms, me, "\n");
+                if outside.lines().any(|line| line.trim().starts_with(&format!("[{table}]"))) {
+                    return Err(AgentError::Policy(format!("Review the existing {tool_name} MCP entry first.")));
+                }
                 let block = format!(
-                    "{ms}\n[mcp_servers.cloak_context]\nurl = {}\n\
-                     http_headers = {{ \"Authorization\" = {} }}\n{me}",
+                    "{ms}\n[{table}]\nurl = {}\n{headers} = {{ \"Authorization\" = {} }}\n{me}",
                     toml_quote(context_mcp_url),
                     toml_quote(&bearer),
                 );
-                merge_managed_block_with_markers(&target, ms, me, &block, &backups.join("codex-mcp.json"))?;
-                Ok(make(
-                    &target,
-                    "Added `[mcp_servers.cloak_context]` to ~/.codex/config.toml (0600, direct bearer auth).".into(),
-                ))
+                merge_managed_block_with_markers(&target, ms, me, &block, &backups.join(Self::context_mcp_backup_name(tool_id)))?;
+                Ok(make(&target, format!("Added Cloak to {tool_name}.")))
             }
             "hermes" => crate::hermes::wire_hermes_context_mcp(None, context_mcp_url, api_key, home, Some(&backups)),
             "goose" => {
@@ -874,7 +1052,9 @@ impl AgentAutoWirer {
                 let (cmd, url) = (yaml_escape_dq(&cloak_bridge_executable()), yaml_escape_dq(context_mcp_url));
                 let block = format!(
                     "  {ms}\n  {srv}:\n    name: Regents Cloak\n    type: stdio\n    cmd: \"{cmd}\"\n\
-                     \x20   args: [\"mcp-bridge\", \"--app\", \"goose\", \"--url\", \"{url}\"]\n    enabled: true\n  {me}"
+                     \x20   args: [\"mcp-bridge\", \"--api-key-env\", \"CLOAK_CONTEXT_MCP_KEY\", \"--url\", \"{url}\"]\n\
+                     \x20   envs:\n      CLOAK_CONTEXT_MCP_KEY: \"{}\"\n    enabled: true\n  {me}",
+                    yaml_escape_dq(api_key)
                 );
                 upsert_yaml_mcp_mapping(&target, "extensions", srv, ms, me, &block, &backups.join("goose-mcp.json"))?;
                 Ok(make(&target, format!("Added `{srv}` stdio MCP bridge (`cloak mcp-bridge`) to {}.", target.display())))
@@ -884,7 +1064,9 @@ impl AgentAutoWirer {
                 let (cmd, url) = (yaml_escape_dq(&cloak_bridge_executable()), yaml_escape_dq(context_mcp_url));
                 let block = format!(
                     "  {ms}\n  - name: {srv}\n    command: \"{cmd}\"\n\
-                     \x20   args: [\"mcp-bridge\", \"--app\", \"continue\", \"--url\", \"{url}\"]\n  {me}"
+                     \x20   args: [\"mcp-bridge\", \"--api-key-env\", \"CLOAK_CONTEXT_MCP_KEY\", \"--url\", \"{url}\"]\n\
+                     \x20   env:\n      CLOAK_CONTEXT_MCP_KEY: \"{}\"\n  {me}",
+                    yaml_escape_dq(api_key)
                 );
                 upsert_yaml_mcp_sequence(&target, "mcpServers", ms, me, &block, &backups.join("continue-mcp.json"))?;
                 Ok(make(&target, format!("Added `{srv}` stdio MCP bridge (`cloak mcp-bridge`) to ~/.continue/config.yaml.")))
@@ -905,13 +1087,20 @@ impl AgentAutoWirer {
         let backups = resolve_backups(home, backup_dir);
         let (srv, ms, me) = (Self::CONTEXT_MCP_SERVER_NAME, Self::MCP_MANAGED_START, Self::MCP_MANAGED_END);
         if let Some(spec) = JsonMcpSpec::find(tool_id) {
-            return restore_provider_entry(&spec.target_path(home), spec.section, srv, &backups.join(format!("{}-mcp.json", spec.id)));
+            let backup = backups.join(Self::context_mcp_backup_name(spec.id));
+            let restored = restore_provider_entry(&spec.target_path(home), spec.section, srv, &backup)?;
+            if restored && matches!(spec.kind, JsonMcpKind::LocalBridge) {
+                let path = Self::bridge_key_path(home, spec);
+                storage::reject_symlink_path(&path)?;
+                if path.try_exists()? { fs::remove_file(path)?; }
+            }
+            return Ok(restored);
         }
         match tool_id {
-            "codex" => {
-                let target = home.join(".codex/config.toml");
+            "codex" | "grok-build" => {
+                let target = Self::context_mcp_path(tool_id, home).expect("known TOML target");
                 storage::reject_symlink_path(&target)?;
-                remove_managed_block_with_markers(&target, ms, me, &backups.join("codex-mcp.json"))
+                remove_managed_block_with_markers(&target, ms, me, &backups.join(Self::context_mcp_backup_name(tool_id)))
             }
             "hermes" => crate::hermes::unwire_hermes_context_mcp(None, home, Some(&backups)),
             "goose" => {
@@ -1247,7 +1436,7 @@ fn read_json_object_strict(path: &Path) -> Result<Map<String, Value>, AgentError
 fn json_str_at(path: &Path, keys: &[&str]) -> Option<String> { let mut cur = Value::Object(read_json_object(path)?); for key in keys { cur = cur.get(*key)?.clone(); }
     cur.as_str().map(str::to_string) }
 fn write_json_pretty(path: &Path, obj: &Map<String, Value>) -> Result<(), AgentError> { let mut bytes = serde_json::to_vec_pretty(&Value::Object(obj.clone()))?; bytes.push(b'\n');
-    storage::write_owner_only_atomically(path, &bytes)?; Ok(()) }
+    storage::write_private_file_at_user_path(path, &bytes)?; Ok(()) }
 fn load_backup<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
@@ -1299,7 +1488,7 @@ fn object_section(root: &Map<String, Value>, key: &str) -> Result<Map<String, Va
 
 fn write_or_remove_if_empty(target: &Path, content: &str, config_existed: bool) -> Result<(), AgentError> {
     if content.trim().is_empty() && !config_existed { fs::remove_file(target)?; }
-    else { storage::write_owner_only_atomically(target, content.as_bytes())?; }
+    else { storage::write_private_file_at_user_path(target, content.as_bytes())?; }
     Ok(())
 }
 
@@ -1405,7 +1594,7 @@ fn merge_named_entry(target: &Path, section_key: &str, entry_key: &str, value: V
 
 fn restore_json_or_original(target: &Path, root: &Map<String, Value>, backup: Option<&TextBackup>) -> Result<(), AgentError> {
     if let Some(orig) = backup.and_then(|b| b.previous_content.as_deref()) && parse_jsonc_object(orig).ok().as_ref() == Some(root) {
-        storage::write_owner_only_atomically(target, orig.as_bytes())?;
+        storage::write_private_file_at_user_path(target, orig.as_bytes())?;
     } else {
         write_json_pretty(target, root)?;
     }
@@ -1465,7 +1654,7 @@ fn merge_managed_block_with_markers(target: &Path, start: &str, end: &str, block
     let sep = if cleaned.is_empty() { "" } else { "\n\n" };
     backup.written_digest = Some(config_digest(&managed_block(block, start, end)?)?);
     save_backup(backup_file, &backup)?;
-    storage::write_owner_only_atomically(target, format!("{cleaned}{sep}{block}\n").as_bytes())?;
+    storage::write_private_file_at_user_path(target, format!("{cleaned}{sep}{block}\n").as_bytes())?;
     Ok(())
 }
 
@@ -1554,7 +1743,7 @@ fn upsert_yaml_mcp_mapping(
     write_backup_once(backup_file, || YamlMcpBackup {
         config_existed: target.exists(), created_section, previous_entry: displaced.get(entry_key).cloned(),
     })?;
-    storage::write_owner_only_atomically(target, updated.as_bytes())?;
+    storage::write_private_file_at_user_path(target, updated.as_bytes())?;
     Ok(())
 }
 
@@ -1599,7 +1788,7 @@ fn upsert_yaml_mcp_sequence(
         (out, true)
     };
     write_backup_once(backup_file, || YamlMcpBackup { config_existed: target.exists(), created_section, previous_entry: None })?;
-    storage::write_owner_only_atomically(target, updated.as_bytes())?;
+    storage::write_private_file_at_user_path(target, updated.as_bytes())?;
     Ok(())
 }
 
@@ -1714,26 +1903,21 @@ fn extract_toml_inline_table_value(raw: &str, target_key: &str) -> Option<String
     None
 }
 
-fn extract_codex_mcp_api_key(path: &Path) -> Option<String> {
-    storage::reject_symlink_path(path).ok()?;
-    let text = fs::read_to_string(path).ok()?;
-    let managed = managed_block(&text, AgentAutoWirer::MCP_MANAGED_START, AgentAutoWirer::MCP_MANAGED_END)
-        .ok()
-        .flatten();
-    for source in [managed, Some(text.as_str())].into_iter().flatten() {
-        let map = parse_toml_section(source, "mcp_servers.cloak_context");
-        let Some(headers_raw) = map.get("http_headers") else { continue };
-        let Some(auth) = extract_toml_inline_table_value(headers_raw, "Authorization") else { continue };
-        let token = auth
-            .trim()
-            .strip_prefix("Bearer ")
-            .or_else(|| auth.trim().strip_prefix("bearer "))
-            .map(str::trim)?;
-        if !token.is_empty() {
-            return Some(token.to_string());
-        }
+fn toml_mcp_fields(tool_id: &str) -> (&'static str, &'static str) {
+    if tool_id == "grok-build" {
+        ("mcp_servers.cloak-context", "headers")
+    } else {
+        ("mcp_servers.cloak_context", "http_headers")
     }
-    None
+}
+
+fn toml_mcp_api_key(text: &str, tool_id: &str) -> Option<String> {
+    let (table, headers) = toml_mcp_fields(tool_id);
+    let map = parse_toml_section(text, table);
+    let auth = map.get(headers).and_then(|raw| extract_toml_inline_table_value(raw, "Authorization"))
+        .or_else(|| parse_toml_string(parse_toml_section(text, &format!("{table}.{headers}")).get("Authorization")?))?;
+    let token = auth.trim().strip_prefix("Bearer ").or_else(|| auth.trim().strip_prefix("bearer "))?.trim();
+    (!token.is_empty()).then(|| token.to_owned())
 }
 
 fn extract_env_var_from_tool(tool_id: &str, key: &str, home: &Path) -> Option<String> {

@@ -507,7 +507,17 @@ pub fn set_owner_only_file_permissions(path: &Path) -> io::Result<()> {
     #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(path, fs::Permissions::from_mode(0o600))?; }
     #[cfg(windows)] windows_impl::set_owner_only_dacl(path, false)?; Ok(()) }
 /// Atomically writes `data` to `path` with owner-only permissions (`sync_all` + atomic replace).
-pub fn write_owner_only_atomically(path: &Path, data: &[u8]) -> io::Result<()> { let parent = parent_or_dot(path); make_owner_only_dir(parent)?;
+pub fn write_owner_only_atomically(path: &Path, data: &[u8]) -> io::Result<()> {
+    make_owner_only_dir(parent_or_dot(path))?;
+    write_private_file_at_user_path(path, data)
+}
+
+/// Keep the file private without changing permissions on an existing user or agent directory.
+pub fn write_private_file_at_user_path(path: &Path, data: &[u8]) -> io::Result<()> {
+    let parent = parent_or_dot(path);
+    if !parent.try_exists()? {
+        make_owner_only_dir(parent)?;
+    }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("cloak-data"); let tmp = parent.join(format!(".{name}.{}.tmp", Uuid::new_v4()));
     let res = (|| -> io::Result<()> { let mut f = create_new_owner_only_file(&tmp)?; f.write_all(data)?; f.sync_all()?; drop(f);
         set_owner_only_file_permissions(&tmp)?; atomic_replace(&tmp, path)?;

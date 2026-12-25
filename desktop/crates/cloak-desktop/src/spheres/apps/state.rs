@@ -54,8 +54,8 @@ mod wiring;
 #[cfg(feature = "pack-work-markets")]
 pub use wiring::wire_coding_tool_for_door;
 pub use wiring::{
-    ToolChange, ToolConfigRevision, execute_batch_cloud_connect, execute_tool_change,
-    scan_installed_tools_blocking,
+    ToolChange, ToolConfigRevision, add_mcp_to_agents, execute_batch_cloud_connect,
+    execute_tool_change, scan_installed_tools_blocking,
 };
 
 const REMOTE_MCP_FILES: [&str; 2] = ["remote_mcp_leases.json", "hermes_remote_mcp_leases.json"];
@@ -337,9 +337,11 @@ pub struct CodingToolUiRow {
     pub id: &'static str,
     pub name: &'static str,
     pub detected: bool,
+    pub profile_only: bool,
     pub path: String,
     pub wired: bool,
     pub context_mcp_wired: bool,
+    pub mcp_entry_present: bool,
     pub wsl: bool,
     pub per_app_local_only: bool,
     pub per_app_paused: bool,
@@ -357,6 +359,21 @@ pub struct CodingToolUiRow {
 }
 
 impl CodingToolUiRow {
+    pub fn can_add_mcp(&self) -> bool {
+        self.detected
+            && !self.profile_only
+            && !self.context_mcp_wired
+            && !self.mcp_entry_present
+            && !self.wsl
+            && !self.primary_symlink_blocked
+            && !self.mcp_symlink_blocked
+            && !self.per_app_paused
+            && !self.removed
+            && !self.unsaved
+            && self.config_revision.is_some()
+            && AgentAutoWirer::supports_native_context_mcp(self.id)
+    }
+
     pub fn detail_parts(&self, worst_first: bool, expanded: bool) -> Vec<String> {
         const WORST_PATH: &str = concat!(
             "/Users/alex.mercer/Engineering/monorepo-workspace-with-very-long-unbreakable-path/",

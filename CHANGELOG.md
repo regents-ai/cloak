@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Choose Connect Agents during setup to add Cloak tools to one or more supported coding agents without switching models.
+- Antigravity, Grok Build and Cursor now use their own MCP settings. Removing a tools-only connection revokes its key.
 - See a short animation on each integration card, Local guide and Local AI walkthrough page in either theme. Reduce Motion keeps the artwork still.
 - Open ⓘ on a Local, Cloud, Private, Work or Regents card for a short introduction and an example in either theme. The same guide is available on the integration page, including Lutheos, Morph and Signer & DeFi.
 - Choose a provider by logo in Connected Apps. Search by name and pick a payment method before changing routes.

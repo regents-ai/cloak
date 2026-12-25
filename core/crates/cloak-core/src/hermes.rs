@@ -274,16 +274,20 @@ fn save_backup(path: &Path, backup: &HermesBackup) -> Result<(), AgentError> { s
         active_model_switched: opts.switch_active_model, local_aux_enabled: opts.local_aux_enabled, }) }
 pub fn wire_hermes_context_mcp(profile_name: Option<&str>, context_mcp_url: &str, api_key: &str, home: &Path, backup_dir: Option<&Path>,
 ) -> Result<ContextMcpWireOutcome, AgentError> { let pname = sanitize_profile_name(profile_name, home); let profile_dir = hermes_home_for_profile(home, Some(&pname));
-    storage::make_owner_only_dir(&profile_dir)?; let default_backups = home.join(".cloak/agent-backups"); let backups = backup_dir.unwrap_or(&default_backups);
+    let default_backups = home.join(".cloak/agent-backups"); let backups = backup_dir.unwrap_or(&default_backups);
     storage::make_owner_only_dir(backups)?; let backup_path = backup_file_for_profile(backups, &pname); let config_path = profile_dir.join("config.yaml");
     let mut backup = load_backup(&backup_path).unwrap_or_else(|| HermesBackup { config_existed: config_path.exists(),..Default::default() });
-    let text = fs::read_to_string(&config_path).unwrap_or_default(); let mcp_block = [format!("  {HERMES_MCP_START}"), format!("  {}:", AgentAutoWirer::CONTEXT_MCP_SERVER_NAME),
+    let text = if config_path.try_exists()? { fs::read_to_string(&config_path)? } else { String::new() };
+    let mcp_block = [format!("  {HERMES_MCP_START}"), format!("  {}:", AgentAutoWirer::CONTEXT_MCP_SERVER_NAME),
         format!("    url: \"{}\"", yaml_escape(context_mcp_url)), "    headers:".into(), format!("      Authorization: \"Bearer {}\"", yaml_escape(api_key)),
         format!("  {HERMES_MCP_END}"),].join("\n"); let (next_text, created_mcp, displaced_mcp) = upsert_yaml_mapping_child(
         &text, "mcp_servers", &[AgentAutoWirer::CONTEXT_MCP_SERVER_NAME], HERMES_MCP_START, HERMES_MCP_END, &mcp_block,);
     if !backup.created_mcp_section && created_mcp { backup.created_mcp_section = true; }
     if let Some(prev) = displaced_mcp.get(AgentAutoWirer::CONTEXT_MCP_SERVER_NAME) && backup.previous_cloak_mcp.is_none() { backup.previous_cloak_mcp = Some(prev.clone()); }
-    save_backup(&backup_path, &backup)?; storage::write_owner_only_atomically(&config_path, next_text.as_bytes())?; Ok(ContextMcpWireOutcome { tool_id: "hermes".into(),
+    save_backup(&backup_path, &backup)?;
+    storage::write_private_file_at_user_path(&config_path, next_text.as_bytes())?;
+    Ok(ContextMcpWireOutcome {
+        tool_id: "hermes".into(),
         tool_name: "Hermes".into(), config_path: config_path.to_string_lossy().into_owned(),
         summary: format!("Added `{}` Streamable HTTP MCP server to {}.", AgentAutoWirer::CONTEXT_MCP_SERVER_NAME, config_path.display()), }) }
 pub fn unwire_hermes_context_mcp(profile_name: Option<&str>, home: &Path, backup_dir: Option<&Path>,) -> Result<bool, AgentError> {
@@ -292,7 +296,11 @@ pub fn unwire_hermes_context_mcp(profile_name: Option<&str>, home: &Path, backup
     let default_backups = home.join(".cloak/agent-backups"); let backup = load_backup(&backup_file_for_profile(backup_dir.unwrap_or(&default_backups), &pname)).unwrap_or_default();
     let mut restore = BTreeMap::new(); if let Some(prev) = backup.previous_cloak_mcp { restore.insert(AgentAutoWirer::CONTEXT_MCP_SERVER_NAME.into(), prev); }
     let next = remove_yaml_mapping_child(&text, "mcp_servers", HERMES_MCP_START, HERMES_MCP_END, &restore, backup.created_mcp_section);
-    if next.trim().is_empty() && !backup.config_existed { let _ = fs::remove_file(&config_path); } else { storage::write_owner_only_atomically(&config_path, next.as_bytes())?; }
+    if next.trim().is_empty() && !backup.config_existed {
+        fs::remove_file(&config_path)?;
+    } else {
+        storage::write_private_file_at_user_path(&config_path, next.as_bytes())?;
+    }
     Ok(true) }
 pub fn unwire_hermes(profile_name: Option<&str>, home: &Path, backup_dir: Option<&Path>,) -> Result<bool, AgentError> { let pname = sanitize_profile_name(profile_name, home);
     let profile_dir = hermes_home_for_profile(home, Some(&pname)); let config_path = profile_dir.join("config.yaml"); let default_backups = home.join(".cloak/agent-backups");

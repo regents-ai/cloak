@@ -1,6 +1,7 @@
 //! Coding agent connection rows, details and the per-tool actions they expose.
 
 use super::*;
+use cloak_core::agents::AgentAutoWirer;
 use cloak_desktop_service::domains::types::DoorGatewaySnapshot;
 
 const PRIORITY_TOOL_IDS: &[&str] = &[
@@ -13,7 +14,7 @@ const PRIORITY_TOOL_IDS: &[&str] = &[
     "antigravity",
 ];
 fn tool_sort_key(tool: &CodingToolUiRow, orig_idx: usize) -> (u8, usize, usize) {
-    let bucket = if tool.wired {
+    let bucket = if tool.wired || tool.context_mcp_wired {
         0
     } else if tool.detected {
         1
@@ -61,6 +62,8 @@ impl WorkspaceWindow {
             .iter()
             .filter(|t| {
                 t.detected
+                    && !t.profile_only
+                    && !AgentAutoWirer::mcp_only(t.id)
                     && !t.wired
                     && !t.wsl
                     && !t.per_app_local_only
@@ -100,6 +103,14 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (tid, reg, route) = (tool.id, tool.registration, cloud.selected_route);
+        let native = AgentAutoWirer::supports_native_context_mcp(tid);
+        let mcp_only = AgentAutoWirer::mcp_only(tid);
+        let mcp_label = match (native, tool.context_mcp_wired) {
+            (true, true) => "Remove MCP",
+            (true, false) => "Add MCP",
+            (false, true) => "Remove export",
+            (false, false) => "Export MCP",
+        };
         let sym_blocked = tool.primary_symlink_blocked || tool.mcp_symlink_blocked;
         let sym_tip = sym_blocked.then_some("Linked configuration files are read-only.");
         let scan_busy = ui.slot(Slot::Scan).busy;
@@ -117,6 +128,14 @@ impl WorkspaceWindow {
             ui.expanded_tool_preflight == Some(tid),
         );
         let dis_cfg = dis_w || sym_blocked || needs_scan;
+        let add_tools_disabled = paused
+            || !door.running
+            || door.suspended
+            || door.offline_session_enforced
+            || tool.per_app_paused
+            || tool.removed
+            || tool.unsaved
+            || tool.mcp_entry_present;
         let compat = cloud_route_compatibility_for_app(tid, route);
         let alt = compat.suggested_alternatives.first().copied();
         let target = if compat.compatible {
@@ -125,7 +144,8 @@ impl WorkspaceWindow {
             alt.unwrap_or(route)
         };
         let t_lbl = cloud_route_short_label(target);
-        let cloud_ready = tid != "hermes"
+        let cloud_ready = !mcp_only
+            && tid != "hermes"
             && cloud.enabled
             && !cloud.blocked
             && !tool.per_app_local_only
@@ -156,18 +176,25 @@ impl WorkspaceWindow {
                 None => ("Configured", NoticeTone::Neutral),
             }
         } else if tool.context_mcp_wired {
-            ("MCP configured", NoticeTone::Neutral)
+            (Format::pick(native, "MCP", "Exported"), NoticeTone::Neutral)
         } else if !ui.tools_scanned {
             (
                 Format::pick(scan_busy, "Scanning…", "Not scanned"),
                 NoticeTone::Neutral,
             )
+        } else if tool.profile_only {
+            ("Settings only", NoticeTone::Neutral)
         } else if tool.detected {
             ("Detected", NoticeTone::Neutral)
         } else {
             ("Not detected", NoticeTone::Neutral)
         };
         let mut parts = tool.detail_parts(worst_first, exp);
+        if tool.mcp_entry_present && !tool.context_mcp_wired {
+            parts.push("Review existing MCP settings".into());
+        } else if tool.context_mcp_wired && tool.wired {
+            parts.push(Format::pick(native, "MCP", "MCP exported").into());
+        }
         if let Some(count) = reg.and_then(|(id, _)| door.app_requests.get(&id)) {
             parts.push(Format::plural(*count as usize, "request", "requests"));
         }
@@ -203,7 +230,11 @@ impl WorkspaceWindow {
             let lbl = Format::pick(
                 busy_this,
                 "Working…",
-                Format::pick(tool.detected, "Connect", "Configure…"),
+                if tool.context_mcp_wired {
+                    "Connect models"
+                } else {
+                    Format::pick(tool.detected, "Connect", "Configure…")
+                },
             );
             (
                 ToolPrimary::Wire,
@@ -276,7 +307,23 @@ impl WorkspaceWindow {
             .when(pill_lbl != "Configured" && pill_lbl != "Detected", |row| {
                 row.child(StatusPill::label(pill_lbl, pill_tone, cx))
             })
-            .child(primary_btn)
+            .when(!exp && tool.can_add_mcp(), |row| {
+                row.child(
+                    Btn::view(
+                        format!("tool-add-mcp-{tid}"),
+                        "Add MCP",
+                        Btn::Secondary,
+                        dis_cfg || add_tools_disabled,
+                        move |t, cx| {
+                            t.dispatch_tool_change(tid, ToolChange::ContextMcp(true), reg, cx)
+                        },
+                        cx,
+                    )
+                    .accessibility_label(format!("Add Cloak tools to {}", tool.name))
+                    .tooltip("Add tools without changing models"),
+                )
+            })
+            .when(!mcp_only, |row| row.child(primary_btn))
             .when(tool.unsaved, |r| {
                 r.child(Btn::v_primary(
                     format!("app-save-retry-{tid}"),
@@ -322,7 +369,7 @@ impl WorkspaceWindow {
             .when(exp, |el| {
                 let needs_reg = reg.is_none() || tool.removed;
                 let secondary = [
-                    (primary_kind != ToolPrimary::Wire).then(|| {
+                    (!mcp_only && primary_kind != ToolPrimary::Wire).then(|| {
                         let lbl = Format::pick(
                             busy_this,
                             "Working…",
@@ -338,8 +385,10 @@ impl WorkspaceWindow {
                     }),
                     Some((
                         "mcp-wire",
-                        Format::pick(tool.context_mcp_wired, "MCP On", "MCP Off"),
-                        sym_blocked || needs_scan,
+                        mcp_label,
+                        sym_blocked
+                            || needs_scan
+                            || (!tool.context_mcp_wired && add_tools_disabled),
                         ToolChange::ContextMcp(!tool.context_mcp_wired),
                         cfg_tip,
                     )),

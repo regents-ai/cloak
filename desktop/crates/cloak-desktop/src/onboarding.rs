@@ -40,6 +40,7 @@ pub(crate) struct OnboardingInit {
 enum PendingOnboardingResume {
     Tour(usize),
     ResumeTour,
+    Sphere(CloakSphere),
     PairPhone,
 }
 
@@ -106,6 +107,7 @@ impl OnboardingState {
             PendingOnboardingResume::Tour(_) | PendingOnboardingResume::ResumeTour => {
                 Some("Unlock to continue the Route Tour.")
             }
+            PendingOnboardingResume::Sphere(_) => Some("Unlock to continue setup."),
             PendingOnboardingResume::PairPhone => Some("Unlock to continue to Phone Pairing."),
         }
     }
@@ -165,8 +167,8 @@ const TOUR_ROUTES: &[TourRouteSpec] = &[
     },
     TourRouteSpec {
         sphere: CloakSphere::Apps,
-        name: "Agent Assistance",
-        example: "Connect your coding tools through Cloak on port {port} with automatic secret blocking.",
+        name: "Connect Agents",
+        example: "Add Cloak tools to your coding agents over MCP. Keep your current models.",
     },
     TourRouteSpec {
         sphere: CloakSphere::PrivateFunds,
@@ -286,7 +288,7 @@ const GALLERY_CARDS: &[GalleryCard] = &[
     GalleryCard {
         sphere: CloakSphere::Apps,
         id: "onboarding-card-apps",
-        title: "Agent Assistance",
+        title: "Connect Agents",
         top_hex: 0xf97316,
         bot_hex: 0xea580c,
         icon: Some(LucideIcon::Plug),
@@ -464,7 +466,8 @@ impl WorkspaceWindow {
                 locked_now.then_some(PendingOnboardingResume::Tour(idx))
             }
             Finish::PairPhone => locked_now.then_some(PendingOnboardingResume::PairPhone),
-            Finish::Sphere(_) | Finish::GetStarted => None,
+            Finish::Sphere(sphere) => locked_now.then_some(PendingOnboardingResume::Sphere(sphere)),
+            Finish::GetStarted => None,
         };
         self.persist_onboarding_flags_inner(Some(true), Some(dismiss_tour), staged.is_some(), cx);
         match finish {
@@ -509,6 +512,14 @@ impl WorkspaceWindow {
                 if !self.onboarding.modal_open {
                     self.onboarding.clamp_tour_to_visible(&hidden);
                     self.onboarding.tour_open = true;
+                }
+            }
+            PendingOnboardingResume::Sphere(sphere) => {
+                if !hidden.contains(sphere.id()) {
+                    self.return_link = None;
+                    self.close_transient_popovers();
+                    let dest = Self::default_destination_for_sphere(sphere);
+                    let _ = self.navigate_destination(dest, window, cx);
                 }
             }
             PendingOnboardingResume::PairPhone => {
