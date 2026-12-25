@@ -543,8 +543,11 @@ impl ChatCtx {
         }
     }
     pub fn toggle_picker(&self, group: &'static str, w: &mut Window, cx: &mut App) {
-        let open = !self.ui.read(cx).s.picker_open;
-        let load = open.then(|| {
+        if self.ui.read(cx).s.picker_open {
+            self.close_picker(w, cx);
+            return;
+        }
+        let load = {
             self.service.workspace_refresh_local_models_async();
             let dir = self.service.data_dir();
             let ui = self.ui.downgrade();
@@ -561,24 +564,47 @@ impl ChatCtx {
                     }
                 });
             })
-        });
+        };
         self.ui.update(cx, |u, cx| {
+            u.s.picker_return_focus = w.focused(cx);
             u.picker_group = group;
             u.picker_search_input
                 .update(cx, |s, cx| s.set_value("", w, cx));
-            u.s.picker_load = load;
+            w.focus(&u.picker_search_input.focus_handle(cx), cx);
+            u.s.picker_load = Some(load);
             u.s.picker_pearl = None;
-            u.s.picker_open = open;
+            u.s.picker_open = true;
             u.s.show_model_catalog = false;
             u.s.compact_controls_open = false;
             cx.notify();
         });
     }
-    pub fn pick_route(&self, r: &str, mid: &str, name: &str, cloud: bool, cx: &mut App) {
+    pub fn close_picker(&self, w: &mut Window, cx: &mut App) {
+        let previous = self.ui.update(cx, |u, cx| {
+            u.s.picker_open = false;
+            u.s.picker_load = None;
+            u.s.picker_pearl = None;
+            cx.notify();
+            u.s.picker_return_focus.take()
+        });
+        let target = previous
+            .filter(|focus| focus.is_rendered(w))
+            .unwrap_or_else(|| self.parent.read(cx).window_focus.clone());
+        w.focus(&target, cx);
+    }
+    pub fn pick_route(
+        &self,
+        r: &str,
+        mid: &str,
+        name: &str,
+        cloud: bool,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
         let _ = self
             .service
             .workspace_request_route_change_with_id(r, Some(mid), name, cloud);
-        self.ui_set(cx, |u| u.s.picker_open = false);
+        self.close_picker(w, cx);
         self.notify(cx);
     }
     pub fn btn(
@@ -883,6 +909,7 @@ pub(crate) struct ChatSessionUi {
     pub compact_controls_open: bool,
     pub picker_open: bool,
     picker_load: Option<Task<()>>,
+    picker_return_focus: Option<FocusHandle>,
     pub picker_pearl: Option<Arc<[cloak_core::pearl::PearlModelRecord]>>,
     pub picker_compare_open: bool,
     pub picker_compare: Vec<(String, String)>,

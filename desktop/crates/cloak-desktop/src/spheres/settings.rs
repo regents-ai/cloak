@@ -39,7 +39,9 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    scroll::ScrollableElement as _,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -597,8 +599,14 @@ impl WorkspaceWindow {
 
         let (sid, sph, _) = SettingsInputField::Search.spec();
         let search_box = match inputs.as_ref() {
-            Some(arr) => SearchInput::field(sid, &arr[SettingsInputField::Search.idx()], None, cx)
-                .flex_shrink_0(),
+            Some(arr) => SearchInput::labeled(
+                sid,
+                &arr[SettingsInputField::Search.idx()],
+                "Search Settings",
+                None,
+                cx,
+            )
+            .flex_shrink_0(),
             None => UiSurface::quiet(sph, cx).px(px(9.)).py(px(4.)),
         };
         let detail_body = if !query.trim().is_empty() {
@@ -624,8 +632,13 @@ impl WorkspaceWindow {
         }
 
         let meta = tab_meta(active_tab);
+        // Keep padding off the viewport so its full-width scrollbar adds no horizontal overflow.
+        let inset = px(if narrow { 12. } else { 20. });
         let detail_inner = col(12.)
-            .max_w(px(704.))
+            .max_w(px(704.) + inset * 2.)
+            .px(inset)
+            .pt(px(if narrow { 16. } else { 28. }))
+            .pb(px(24.))
             .mx_auto()
             .flex_shrink_0()
             .when(break_mode != BreakUiMode::Normal, |el| {
@@ -732,6 +745,14 @@ impl WorkspaceWindow {
                     .flex_shrink_0()
             };
         let has_notice = pending_ext.is_some() || save_error.is_some() || status_banner.is_some();
+        let detail_scroll = if query.trim().is_empty() {
+            sections.scroll
+        } else {
+            window
+                .use_keyed_state("settings-search-scroll", cx, |_, _| ScrollHandle::new())
+                .read(cx)
+                .clone()
+        };
         let detail_pane = v_flex()
             .flex_1()
             .min_w_0()
@@ -794,14 +815,10 @@ impl WorkspaceWindow {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .px(px(if narrow { 12. } else { 20. }))
-                    .pt(px(if narrow { 16. } else { 28. }))
-                    .pb(px(24.))
                     .overflow_y_scroll()
-                    .when(query.trim().is_empty(), |el| {
-                        el.track_scroll(&sections.scroll)
-                    })
-                    .child(detail_inner),
+                    .track_scroll(&detail_scroll)
+                    .child(detail_inner)
+                    .vertical_scrollbar(&detail_scroll),
             );
 
         let root = div()

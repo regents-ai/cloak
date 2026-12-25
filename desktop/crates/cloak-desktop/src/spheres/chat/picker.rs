@@ -380,29 +380,11 @@ pub(crate) fn render_two_part_route_picker(
     let has_local = !vc.ws.missing_local_model;
     let esc_inp = search_inp.clone();
     let esc_ctx = ctx.clone();
-    let search_box = SearchInput::field("chat-picker-search", &search_inp, None, cx)
-        .id("chat-picker-search-wrap")
-        .flex_1()
-        .min_w(px(160.))
-        .capture_key_down(move |ev: &KeyDownEvent, w, cx| {
-            let k = &ev.keystroke;
-            if k.key == "escape"
-                && !k.modifiers.platform
-                && !k.modifiers.control
-                && !k.modifiers.alt
-                && !k.modifiers.shift
-                && !esc_inp.read(cx).is_composing()
-            {
-                if esc_inp.read(cx).value().is_empty() {
-                    esc_ctx.toggle_picker(grp, w, cx);
-                    let focus = esc_ctx.parent.read(cx).window_focus.clone();
-                    w.focus(&focus, cx);
-                } else {
-                    esc_inp.update(cx, |s, cx| s.set_value("", w, cx));
-                }
-                cx.stop_propagation();
-            }
-        });
+    let search_box =
+        SearchInput::labeled("chat-picker-search", &search_inp, "Search models", None, cx)
+            .id("chat-picker-search-wrap")
+            .flex_1()
+            .min_w(px(160.));
     let mk_clear = |id: &'static str, lbl: &'static str| {
         let inp = search_inp.clone();
         ctx.act(id, lbl, Btn::Ghost, move |_, w, cx| {
@@ -428,7 +410,7 @@ pub(crate) fn render_two_part_route_picker(
         })
     });
     let done = ctx.act("chat-picker-close", "Done", Btn::Ghost, move |c, w, cx| {
-        c.toggle_picker(grp, w, cx);
+        c.close_picker(w, cx);
     });
     let mut cards: Vec<AnyElement> = Vec::new();
     for (r_ref, specs) in &all_by_route {
@@ -541,6 +523,23 @@ pub(crate) fn render_two_part_route_picker(
         Some(done.into_any_element()),
         cx,
     )
+    .capture_key_down(move |ev: &KeyDownEvent, w, cx| {
+        let k = &ev.keystroke;
+        if k.key == "escape"
+            && !k.modifiers.platform
+            && !k.modifiers.control
+            && !k.modifiers.alt
+            && !k.modifiers.shift
+            && !esc_inp.read(cx).is_composing()
+        {
+            if esc_inp.read(cx).value().is_empty() {
+                esc_ctx.close_picker(w, cx);
+            } else {
+                esc_inp.update(cx, |s, cx| s.set_value("", w, cx));
+            }
+            cx.stop_propagation();
+        }
+    })
     .child(
         UiSurface::bar()
             .gap_1p5()
@@ -914,14 +913,15 @@ impl RenderOnce for MissingModelCard {
                 let fits = hw.ram_gib >= r.min_ram_gib;
                 let label = Format::pick(r.pinned_catalog_id.is_some(), "Download source", "Model repo (manual import)");
                 let summary = format!(
-                    "{} · {:.1} GB · {}",
+                    "{} · {:.1} GB download · {:.1} GB memory to run · {}",
                     r.display_name,
                     r.download_gb,
+                    r.working_memory_gb,
                     Format::pick(fits, "Fits this machine", "Needs more RAM")
                 );
                 (summary, label, &r.download_url)
             } else {
-                let summary = format!("{} · {}", self.guidance.display_name, Format::bytes(self.guidance.size_bytes));
+                let summary = format!("{} · {} download", self.guidance.display_name, Format::bytes(self.guidance.size_bytes));
                 (summary, "Download source", &self.guidance.download_url)
             };
             card = card.child(UiSurface::row_wrap()
@@ -1052,11 +1052,11 @@ impl RenderOnce for MissingModelCard {
                 let avail = Format::bytes(self.guidance.available_disk_bytes);
                 let detail = match rec.as_ref() {
                     Some(r) => format!(
-                        "{} · {} · {} · {} GB RAM ({}) · {} available",
+                        "{} · {} · {} · {} GB RAM on this device ({}) · {} free on disk",
                         r.id, r.license, model_requirements(r), hw.ram_gib, hw.gpu_backend, avail
                     ),
                     None => format!(
-                        "{} · {} · {} available",
+                        "{} · {} · {} free on disk",
                         self.guidance.model_id, self.guidance.quant_label, avail
                     ),
                 };

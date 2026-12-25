@@ -730,7 +730,7 @@ impl WorkspaceWindow {
                 } else if snap.synthesis_available {
                     "Play Sample"
                 } else {
-                    "Audio Backend Missing"
+                    "Playback unavailable"
                 };
                 let sample = Btn::v_primary(
                     "voice-supertonic-sample",
@@ -753,11 +753,7 @@ impl WorkspaceWindow {
                     Self::remove_voice_pack,
                     cx,
                 );
-                let status = Format::pick(
-                    *loaded,
-                    "Resident in Memory Governor",
-                    "Verified before playback",
-                );
+                let status = Format::pick(*loaded, "Loaded in memory", "Verified before playback");
                 (
                     Format::pick(*loaded, "Ready · Loaded", "Installed · Files present").into(),
                     if *loaded {
@@ -816,12 +812,12 @@ impl WorkspaceWindow {
                 "Built-in ONNX Runtime ready; no local audio player detected",
             )
         } else {
-            "Offline synthesis runtime unavailable"
+            "Offline speech unavailable"
         };
         let rows = [
             Row::sub("Supertonic 3 Voice Pack", detail, controls, cx),
             Row::kv_sub(
-                "Audio Backend & Synthesis Runtime",
+                "Speech and audio output",
                 format!(
                     "Revision {} · Audio output: {audio}",
                     &SUPERTONIC_REVISION[..10]
@@ -850,7 +846,7 @@ impl WorkspaceWindow {
             });
             sec = sec.child(PostureBanner::note(
                 NoticeTone::Neutral,
-                "Local Audio Output Unavailable",
+                "Playback unavailable · Check your audio player and verify the voice pack",
                 msg,
                 cx,
             ));
@@ -915,9 +911,13 @@ impl WorkspaceWindow {
         } else if snap.live_mic_available {
             "Dictate Note"
         } else if in_composer {
-            Format::pick(linux, "Dictate (Linux N/A)", "Dictate (Runtime N/A)")
+            Format::pick(
+                linux,
+                "Dictation unavailable on Linux",
+                "Dictation unavailable",
+            )
         } else {
-            Format::pick(linux, "Unavailable on Linux", "Runtime not bundled")
+            Format::pick(linux, "Unavailable on Linux", "Dictation unavailable")
         };
         let click = cx
             .listener(move |t, _, w, cx| t.toggle_dictation(stop, owned, in_composer, &tr, w, cx));
@@ -949,7 +949,7 @@ impl WorkspaceWindow {
         } else if cap.os == "linux" {
             ("Unavailable on Linux", NoticeTone::SecurityOrange)
         } else {
-            ("Runtime not bundled", NoticeTone::Neutral)
+            ("Dictation unavailable", NoticeTone::Neutral)
         };
         let controls = UiSurface::row_wrap()
             .flex_shrink_0()
@@ -965,7 +965,11 @@ impl WorkspaceWindow {
                 let click = cx.listener(move |t, _, w, cx| t.cancel_dictation(owned, &tr, w, cx));
                 c.child(Btn::ghost("voice-dictation-cancel", "Cancel", click))
             });
-        let desc = "Captures your draft before listening so dictated text appends cleanly.";
+        let desc = if snap.live_mic_available {
+            "Dictated text is added to the end of your draft."
+        } else {
+            "On-device dictation is unavailable. Type or paste a transcript into a new voice note."
+        };
         let group = FormPageBuilder::group_section(
             "voice-dictation-group",
             "2. On-Device Dictation · Chat Composer & Voice Notes",
@@ -1040,7 +1044,7 @@ impl WorkspaceWindow {
         );
         let open_btn = Btn::view(
             format!("voice-note-open-{nid}"),
-            Format::pick(is_sel, "Reopened", "Open"),
+            Format::pick(is_sel, "Viewing", "Open"),
             Btn::active_kind(is_sel),
             false,
             move |t, cx| t.open_voice_note(nid, prev.as_ref(), cx),
@@ -1224,9 +1228,9 @@ impl WorkspaceWindow {
         } else if snap.local_wav_import_available {
             "Import Local WAV"
         } else if snap.dictation_capability.os == "linux" {
-            "WAV Import (Linux N/A)"
+            "WAV import unavailable on Linux"
         } else {
-            "WAV Import (Runtime N/A)"
+            "WAV transcription unavailable"
         };
         let browse = Btn::of(
             "voice-note-browse-wav-btn",

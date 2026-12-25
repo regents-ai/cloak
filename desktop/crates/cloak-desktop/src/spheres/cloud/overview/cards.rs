@@ -138,7 +138,11 @@ pub(super) fn render_card_type_dots<V: 'static>(
             let dimmed = !selected.is_empty() && !selected.contains(&tag);
             let mut color = Hsla::from(rgb(tag_accent_hex(meta, dark)));
             color.a = if dimmed { 0.28 } else { 0.95 };
-            let a11y = format!("{}{mode_note}", meta.label);
+            let a11y = format!(
+                "Filter by {} · {}{mode_note}",
+                meta.label,
+                key.short_label()
+            );
             let tip = if key == CloudProviderKey::Boundless && tag == CloudPrivacyTag::Zdr {
                 "ZDR at Boundless · Hosts vary".to_owned()
             } else {
@@ -150,8 +154,8 @@ pub(super) fn render_card_type_dots<V: 'static>(
                     .ghost()
                     .xsmall()
                     .p_0()
-                    .w(px(16.))
-                    .h(px(14.))
+                    .size(px(24.))
+                    .active(|s| s.opacity(0.88))
                     .rounded(px(4.))
                     .accessibility_label(a11y)
                     .tooltip(tip)
@@ -179,10 +183,13 @@ pub(super) fn render_card_type_dots<V: 'static>(
                     .ghost()
                     .xsmall()
                     .p_0()
-                    .w(px(16.))
-                    .h(px(14.))
+                    .size(px(24.))
+                    .active(|s| s.opacity(0.88))
                     .rounded(px(4.))
-                    .accessibility_label("Abliterated models available")
+                    .accessibility_label(format!(
+                        "Filter by abliterated models · {}",
+                        key.short_label()
+                    ))
                     .tooltip("Abliterated models")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -223,7 +230,7 @@ fn filter_pill(
         .child(
             div()
                 .text_xs()
-                .when_else(active, |d| d.font_semibold(), |d| d.font_medium())
+                .font_medium()
                 .text_color(if active {
                     cx.theme().foreground
                 } else {
@@ -235,6 +242,8 @@ fn filter_pill(
         .xsmall()
         .ghost()
         .toggled(active)
+        .min_h(px(24.))
+        .active(|s| s.opacity(0.88))
         .rounded(px(7.))
         .border_1()
         .border_color(if active {

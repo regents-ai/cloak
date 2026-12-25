@@ -3959,7 +3959,7 @@ pub(crate) fn model_download_details(
 
 pub(crate) fn model_requirements(model: &LocalModelEntry) -> String {
     format!(
-        "{} · {:.1} GB download · {:.1} GB RAM",
+        "{} · {:.1} GB download · {:.1} GB memory to run",
         model.engine, model.download_gb, model.working_memory_gb
     )
 }

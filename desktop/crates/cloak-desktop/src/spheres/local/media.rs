@@ -76,7 +76,14 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        UiSurface::input_bar("media-query", input.as_ref(), buttons)
+        UiSurface::col()
+            .child(UiSurface::input_bar("media-query", input.as_ref(), buttons))
+            .when(!ready, |col| {
+                col.child(UiSurface::quiet(
+                    "Choose an offline media pack to search your approved folders.",
+                    cx,
+                ))
+            })
     }
 
     fn media_job(&self, grant: Option<ProjectGrant>, cx: &mut Context<Self>) {

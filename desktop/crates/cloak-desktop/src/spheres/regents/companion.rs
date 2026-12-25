@@ -1636,7 +1636,7 @@ impl RegentsWorkbenchView {
                 (
                     format!("phone-unpair-{did:.8}"),
                     "Unpair",
-                    Btn::Ghost,
+                    Btn::Danger,
                     !can_pair,
                 ),
                 move |t, cx| t.unpair_companion_device(Some(did.clone()), cx),
@@ -1653,8 +1653,8 @@ impl RegentsWorkbenchView {
             };
             let btn = Btn::view(
                 "phone-unpair-all",
-                "Unpair",
-                Btn::Ghost,
+                "Unpair all phones",
+                Btn::Danger,
                 unpair_dis,
                 |t, cx| t.unpair_companion_device(None, cx),
                 cx,

@@ -11,8 +11,8 @@ use cloak_desktop_service::{
 use cloak_ui_kit::Row;
 use cloak_ui_kit::{
     BrandLogo, BrandMark, BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, LucideIcon,
-    NavRow, NoticeTone, PageHeader, PrivacyBadgeTone, SearchInput, SectionTabs, SidebarShell,
-    StatusPill, ThemeTokens, UiSurface, VirtualList,
+    NavRow, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, SearchInput, SectionTabs,
+    SidebarShell, StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -385,13 +385,14 @@ impl WorkspaceWindow {
         sess: &AppSession,
         posture: &PrivateFundsPostureDecision,
         show_sidebar: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         use {PrivacyBadgeTone as T, PrivateTransportPolicy as P};
         let (pill_text, pill_tone) = if sess.offline_session_enforced {
             ("Offline Session", T::LocalOnly)
         } else if sess.security_profile == SecurityProfile::LocalOnly {
-            ("Local Only", T::LocalOnly)
+            ("Local only", T::LocalOnly)
         } else if sess.private_locked() {
             ("Locked", T::Caution)
         } else {
@@ -559,6 +560,8 @@ impl WorkspaceWindow {
                     move |r, w, cx| {
                         let _ = weak.update(cx, |this, cx| this.select_private_rail(r, w, cx));
                     },
+                    window,
+                    cx,
                 ))
             })
             .child(self.render_posture_banner(st, sess, posture, cx))
@@ -680,9 +683,21 @@ impl WorkspaceWindow {
         } else {
             None
         };
-        UiSurface::col()
-            .gap_1p5()
-            .child(integration_posture_banner(
+        let banner = if matches!(
+            posture.status_code,
+            "offline_session_enforced" | "local_only_profile"
+        ) {
+            let title = if posture.requires_hard_teardown {
+                "Private Funds network access paused"
+            } else {
+                "Offline preview available"
+            };
+            PostureBanner::new(NoticeTone::Neutral, title)
+                .body(posture.detail.clone())
+                .maybe_action(action.map(IntoElement::into_any_element))
+                .render(cx)
+        } else {
+            integration_posture_banner(
                 if posture.uses_private_funds_tor {
                     PRIVATE_FUNDS_TOR_BADGE
                 } else {
@@ -696,7 +711,11 @@ impl WorkspaceWindow {
                 posture.detail.clone(),
                 action,
                 cx,
-            ))
+            )
+        };
+        UiSurface::col()
+            .gap_1p5()
+            .child(banner)
             .when(sess.private_locked(), |c| {
                 c.child(UiSurface::quiet(
                     "Read-only specs stay visible while keys remain sealed.",
@@ -739,10 +758,11 @@ impl WorkspaceWindow {
         } else {
             "Open a wallet in Vault & Seed or refresh status.".into()
         };
+        let row_height = (f32::from(cx.theme().font_size) * 5.).max(72.);
         let list_body = VirtualList::uniform_or_empty(
             format!("private-vlist-{}", active_rail.key()),
             cx.entity(),
-            (total, 66.0, 264.0),
+            (total, row_height, row_height * 4.),
             Some(&st.rail_list_scroll),
             EmptyState::new(
                 format!("private-vempty-{}", active_rail.key()),
@@ -750,15 +770,22 @@ impl WorkspaceWindow {
                 empty_sub,
             ),
             move |_, i, _, cx| {
-                rail_list_row(&rows[i], i, active_rail, &weak_self, cx).into_any_element()
+                rail_list_row(&rows[i], i, active_rail, row_height, &weak_self, cx)
+                    .into_any_element()
             },
             cx,
         );
         let filter_ctrl = (total > 5 || !st.filter_query.is_empty()).then(|| {
             let field = match st.inputs.as_ref() {
-                Some(inp) => SearchInput::field("pf-row-filter-input", &inp.filter, None, cx)
-                    .w(px(196.))
-                    .into_any_element(),
+                Some(inp) => SearchInput::labeled(
+                    "pf-row-filter-input",
+                    &inp.filter,
+                    "Filter private activity",
+                    None,
+                    cx,
+                )
+                .w(px(196.))
+                .into_any_element(),
                 None => self.edit_inputs("pf-init-filter", "Filter…", cx),
             };
             UiSurface::row_wrap()
@@ -801,17 +828,22 @@ fn rail_list_row(
     row: &PrivateListRow,
     idx: usize,
     rail: PrivateFundsRailId,
+    row_height: f32,
     window_view: &WeakEntity<WorkspaceWindow>,
     cx: &App,
 ) -> Stateful<Div> {
     let details = v_flex()
-        .max_w(px(156.))
-        .overflow_hidden()
+        .max_w(rems(15.))
         .items_end()
         .gap_0p5()
         .child(
-            UiSurface::heading_xs(Format::end_truncate(&row.trailing_value, 22))
-                .whitespace_nowrap()
+            UiSurface::heading_xs(row.trailing_value.clone())
+                .id(format!("pf-amount-{}-{idx}", row.id))
+                .max_w_full()
+                .max_h(rems(2.6))
+                .overflow_y_scroll()
+                .text_right()
+                .line_height(rems(1.2))
                 .font_features(ThemeTokens::tabular_nums()),
         )
         .child(StatusPill::label(
@@ -844,7 +876,7 @@ fn rail_list_row(
         });
     VirtualList::row(
         format!("pf-vrow-{}-{idx}", row.id),
-        66.0,
+        row_height,
         cx.theme().border,
         Format::end_truncate(&row.primary, 36),
         Some(Format::end_truncate(&row.secondary, 58).into()),

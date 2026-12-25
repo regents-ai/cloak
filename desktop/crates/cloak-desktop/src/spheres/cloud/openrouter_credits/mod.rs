@@ -22,7 +22,8 @@ use cloak_ui_kit::{
     ActionBar, BrandLogo, BrandMark, Btn, ConfirmSheet, Format, NoticeTone, PostureBanner, Row,
     StatusPill, UiSurface,
 };
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, input::InputState, v_flex};
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, input::InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::time::Duration;
@@ -115,6 +116,17 @@ fn token_amount(micro_usd: u64, token: OpenRouterTempoToken) -> String {
         format_micro_usd(micro_usd).trim_start_matches('$'),
         token.symbol()
     )
+}
+
+fn quote_total(offer: &OpenRouterTempoOffer) -> Div {
+    div()
+        .text_lg()
+        .font_semibold()
+        .font_features(cloak_ui_kit::ThemeTokens::tabular_nums())
+        .child(format!(
+            "Total to pay · {}",
+            token_amount(offer.total_micro_usd, offer.token)
+        ))
 }
 
 fn quote_remaining_label(quote: &OpenRouterCreditQuote) -> String {
@@ -470,7 +482,7 @@ impl WorkspaceWindow {
             "Gas sponsored by Tempo (0x78)",
             "Gas paid in token on Tempo (0x76)",
         );
-        let _ = ConfirmSheet::view_dialog("", 500.0, window, cx, move |dialog, owner, _, cx| {
+        let _ = ConfirmSheet::view_dialog("", 500.0, window, cx, move |dialog, owner, w, cx| {
             let busy = owner.read(cx).openrouter_credits_ui.pay_busy;
             let expired = quote.is_expired(Utc::now());
             let pay_owner = owner.clone();
@@ -490,8 +502,17 @@ impl WorkspaceWindow {
                         .child("Review OpenRouter Credit Purchase"),
                 )
                 .child(
-                    v_flex()
+                    ConfirmSheet::clamped_scroll("or-pay-review", w)
                         .gap_2()
+                        .child(quote_total(&offer))
+                        .when(expired, |el| {
+                            el.child(PostureBanner::note(
+                                NoticeTone::ErrorRed,
+                                "Quote expired",
+                                "Close this dialog and click Preview Quote for a fresh 10-minute quote.",
+                                cx,
+                            ))
+                        })
                         .child(PostureBanner::note(
                             NoticeTone::SecurityOrange,
                             "One-shot Tempo MPP payment",
@@ -504,12 +525,6 @@ impl WorkspaceWindow {
                             [
                                 Row::kv("Credits added", None, format_micro_usd(offer.credit_micro_usd), cx),
                                 Row::kv("Platform fee", None, format_micro_usd(offer.fee_micro_usd), cx),
-                                Row::kv(
-                                    "Total to pay",
-                                    None,
-                                    token_amount(offer.total_micro_usd, offer.token),
-                                    cx,
-                                ),
                                 Row::kv("Network", None, format!("Tempo Mainnet (Chain {}) · {gas_label}", offer.chain_id), cx),
                                 Row::kv("Transport", None, net_label, cx),
                                 Row::kv(
@@ -526,15 +541,7 @@ impl WorkspaceWindow {
                                 ),
                             ],
                             cx,
-                        ))
-                        .when(expired, |el| {
-                            el.child(PostureBanner::note(
-                                NoticeTone::ErrorRed,
-                                "Quote expired",
-                                "Close this dialog and click Preview Quote for a fresh 10-minute quote.",
-                                cx,
-                            ))
-                        }),
+                        )),
                 )
                 .footer(
                     ActionBar::new("or-pay-confirm-footer")

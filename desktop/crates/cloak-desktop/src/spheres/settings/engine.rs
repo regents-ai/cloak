@@ -61,10 +61,9 @@ pub(super) fn info_btn(
         .ghost()
         .xsmall()
         .p_0()
-        .w(px(26.))
-        .h(px(24.))
-        .mx(px(-6.))
-        .my(px(-2.))
+        .size(px(24.))
+        .flex_shrink_0()
+        .active(|s| s.opacity(0.88))
         .accessibility_id(hid)
         .accessibility_label(format!("About {title}"))
         .child(BrandMark::icon(LucideIcon::Info, 11.).text_color(cx.theme().muted_foreground));
@@ -453,8 +452,8 @@ impl<'a, 'b, A: Copy + 'static> Page<'a, 'b, A> {
             .child(
                 div()
                     .min_w_0()
-                    .text_size(px(13.))
-                    .line_height(px(18.))
+                    .text_sm()
+                    .line_height(relative(1.35))
                     .font_medium()
                     .child(title),
             )
@@ -879,6 +878,14 @@ impl WorkspaceWindow {
             Some(arr) => Input::new(&arr[f.idx()])
                 .id(id)
                 .accessibility_id(id)
+                .aria_label(match f {
+                    SettingsInputField::Search | SettingsInputField::RemoteHostFilter => ph,
+                    SettingsInputField::DeviceLabel => "Device name",
+                    SettingsInputField::RemoteHostName => "Remote host name",
+                    SettingsInputField::RemoteHostAddr => "Remote host URL",
+                    SettingsInputField::DoorPort => "Connected Apps port",
+                    SettingsInputField::DailySpendUsd => "Daily spending limit in USD",
+                })
                 .when(f == SettingsInputField::Search, |i| {
                     i.appearance(false).bordered(false)
                 })

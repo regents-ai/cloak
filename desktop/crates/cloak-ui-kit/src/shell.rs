@@ -9,6 +9,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
+    scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -193,7 +194,9 @@ impl SidebarShell {
             .scroll_id
             .unwrap_or_else(|| format!("{}-scroll", self.id).into());
         let nav_list = scroll_col(scroll_id, 3.0, self.items)
-            .when_some(self.scroll_handle, |el, h| el.track_scroll(&h));
+            .when_some(self.scroll_handle, |el, h| {
+                el.track_scroll(&h).vertical_scrollbar(&h)
+            });
         let (bg, border) = (tokens.sidebar_surface, tokens.border_subtle);
         side_pane(
             self.id,
@@ -499,7 +502,7 @@ impl SectionTabs {
         };
         let size = window.rem_size() * (12. / 14.);
         let mut style = window.text_style();
-        style.font_weight = FontWeight::SEMIBOLD;
+        style.font_weight = FontWeight::MEDIUM;
         let labels = tabs.iter().fold(px(8.), |tot, (_, _, t, _)| {
             let run = [style.to_run(t.len())];
             let line = window.text_system().shape_line(t.clone(), size, &run, None);
@@ -517,6 +520,7 @@ impl SectionTabs {
                     (*id, l.clone())
                 });
             return Button::new(id)
+                .active(|s| s.opacity(0.88))
                 .small()
                 .wrap_safe()
                 .accessibility_id(id)
@@ -554,7 +558,7 @@ impl SectionTabs {
             .border_color(fg.opacity(0.08))
             .children(tabs.into_iter().map(|(tab, id, label, _)| {
                 let active = Some(tab) == selected;
-                Button::new(id)
+                Btn::interactive(id, on_tab(tab, active))
                     .ghost()
                     .rounded(px(ThemeTokens::RADIUS_INPUT))
                     .h(size + px(12.))
@@ -574,12 +578,28 @@ impl SectionTabs {
                             .text_size(size)
                             .whitespace_nowrap()
                             .text_color(if active { fg } else { tokens.nav_muted_fg })
-                            .when_else(active, |d| d.font_semibold(), |d| d.font_medium())
+                            .font_medium()
                             .child(label),
                     )
-                    .on_click(on_tab(tab, active))
             }))
             .into_any_element()
+    }
+
+    pub fn tab_position(
+        id: &'static str,
+        index: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> ScrollHandle {
+        let nav = window.use_keyed_state(format!("{id}-position"), cx, |_, _| {
+            (ScrollHandle::new(), std::cell::Cell::new(None))
+        });
+        let (tabs, last) = nav.read(cx);
+        let position = Some((index, window.viewport_size(), window.rem_size()));
+        if last.replace(position) != position {
+            tabs.scroll_to_item(index);
+        }
+        tabs.clone()
     }
 
     pub fn compact<T: Copy + PartialEq + 'static>(
@@ -588,10 +608,17 @@ impl SectionTabs {
         items: &[(T, &'static str)],
         active: T,
         on_select: impl Fn(T, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Stateful<Div> {
+        let index = items
+            .iter()
+            .position(|(item, _)| *item == active)
+            .unwrap_or_default();
         Self::horizontal_scroll(
             h_row(4.)
                 .id(id)
+                .track_scroll(&Self::tab_position(id, index, window, cx))
                 .min_h(rems(2.1))
                 .py_1()
                 .flex_shrink_0()

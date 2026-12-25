@@ -21,7 +21,9 @@ use cloak_ui_kit::{
     UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{Disableable as _, h_flex, input::InputState, switch::Switch, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, h_flex, input::InputState, switch::Switch, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -91,10 +93,7 @@ fn server_status_summary(s: &ExternalMcpServerView) -> (NoticeTone, String) {
         return (NoticeTone::LiveGreen, lbl);
     }
     if let Some(e) = &s.last_error {
-        return (
-            NoticeTone::SecurityOrange,
-            format!("Not connected · {}", Format::end_truncate(e, 72)),
-        );
+        return (NoticeTone::SecurityOrange, format!("Not connected · {e}"));
     }
     let msg = if s.tool_count > 0 {
         format!(
@@ -674,11 +673,7 @@ impl WorkspaceWindow {
                         s.redactions_applied
                     )
                 } else {
-                    format!(
-                        "{} · {}",
-                        s.policy.label(),
-                        Format::end_truncate(&s.transport_label, 52)
-                    )
+                    format!("{} · {}", s.policy.label(), s.transport_label)
                 };
                 let ref_dis = locked || busy || !s.enabled || s.blocked_reason.is_some();
                 let sw_id = format!("mcp-toggle-{}", s.id);
@@ -698,32 +693,38 @@ impl WorkspaceWindow {
                     }));
                 let ctrl = UiSurface::row_wrap()
                     .flex_shrink_0()
-                    .child(Btn::view(
-                        format!("mcp-refresh-{}", s.id),
-                        "Refresh",
-                        Btn::Ghost,
-                        ref_dis,
-                        move |t, cx| t.mcp_refresh_one(id_r.clone(), Some(nm_r.clone()), cx),
-                        cx,
-                    ))
-                    .child(Btn::v_win(
-                        format!("mcp-configure-{}", s.id),
-                        "Configure",
-                        Btn::Ghost,
-                        locked,
-                        move |t, w, cx| {
-                            let id = id_c.clone();
-                            let open = t
-                                .apps_ui(cx)
-                                .and_then(|st| st.mcp_config_server_id.as_deref())
-                                == Some(&id);
-                            t.clear_mcp_overlays(w, cx);
-                            if !open {
-                                t.update_apps_ui(cx, |st| st.mcp_config_server_id = Some(id));
-                            }
-                        },
-                        cx,
-                    ))
+                    .child(
+                        Btn::view(
+                            format!("mcp-refresh-{}", s.id),
+                            "Refresh",
+                            Btn::Ghost,
+                            ref_dis,
+                            move |t, cx| t.mcp_refresh_one(id_r.clone(), Some(nm_r.clone()), cx),
+                            cx,
+                        )
+                        .accessibility_label(format!("Refresh {}", s.name)),
+                    )
+                    .child(
+                        Btn::v_win(
+                            format!("mcp-configure-{}", s.id),
+                            "Configure",
+                            Btn::Ghost,
+                            locked,
+                            move |t, w, cx| {
+                                let id = id_c.clone();
+                                let open = t
+                                    .apps_ui(cx)
+                                    .and_then(|st| st.mcp_config_server_id.as_deref())
+                                    == Some(&id);
+                                t.clear_mcp_overlays(w, cx);
+                                if !open {
+                                    t.update_apps_ui(cx, |st| st.mcp_config_server_id = Some(id));
+                                }
+                            },
+                            cx,
+                        )
+                        .accessibility_label(format!("Configure {}", s.name)),
+                    )
                     .child(sw);
                 let info = v_flex()
                     .flex_1()
@@ -736,8 +737,21 @@ impl WorkspaceWindow {
                             .truncate()
                             .child(s.name.clone()),
                     )
-                    .child(StatusPill::label(st_txt, tone, cx))
-                    .child(UiSurface::quiet(meta, cx).min_w_0().truncate());
+                    .when_else(
+                        tone == NoticeTone::SecurityOrange,
+                        |col| {
+                            col.child(
+                                UiSurface::selectable_text(
+                                    format!("mcp-failure-{}", s.id),
+                                    st_txt.clone(),
+                                    cx,
+                                )
+                                .text_color(cx.theme().warning),
+                            )
+                        },
+                        |col| col.child(StatusPill::label(st_txt.clone(), tone, cx)),
+                    )
+                    .child(UiSurface::quiet(meta, cx).min_w_0().max_w_full());
                 UiSurface::bar()
                     .id(format!("mcp-server-row-{}", s.id))
                     .px_3()
@@ -1043,6 +1057,7 @@ impl WorkspaceWindow {
                     ))
                     .child(UiSurface::masked_input(
                         "mcp-setup-secret-val",
+                        "Secret value",
                         &d.fields[5],
                         false,
                     )),

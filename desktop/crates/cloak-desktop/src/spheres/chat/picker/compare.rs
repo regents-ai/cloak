@@ -179,12 +179,12 @@ pub(super) fn pick_spec(
                 ctx.saved_work
                     .update(cx, |ed, cx| ed.set_draft(draft, w, cx));
             }
-            ctx.ui_set(cx, |u| u.s.picker_open = false);
+            ctx.close_picker(w, cx);
             ctx.notify(cx);
             return;
         }
     }
-    ctx.pick_route(route_id, mid, name, route.is_cloud, cx);
+    ctx.pick_route(route_id, mid, name, route.is_cloud, w, cx);
 }
 
 fn route_location(r: &RouteCatalogDef, port: u16) -> String {

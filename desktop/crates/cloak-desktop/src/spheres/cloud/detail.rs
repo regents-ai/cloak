@@ -820,7 +820,7 @@ async fn probe_provider_health_inner(
                 )?;
                 let count = count_models_in_json(&bytes).map_or_else(
                     || format!("HTTP {code}"),
-                    |n| format!("{n} online model(s)"),
+                    |n| Format::plural(n, "online model", "online models"),
                 );
                 let detail = if pool_detail.is_empty() {
                     Some(models_url)
@@ -1846,9 +1846,7 @@ impl WorkspaceWindow {
                     result.unwrap_or_else(|e| format!("Orbio token exchange failed: {e}"))
                 }
                 CloudProviderKey::OpenRouter => match result {
-                    Ok(m) => format!(
-                        "OpenRouter PKCE complete: saved key ({m}) to encrypted SecretStore."
-                    ),
+                    Ok(m) => format!("OpenRouter connected. API key saved ({m})."),
                     Err(e) => format!("OpenRouter PKCE exchange failed: {e}"),
                 },
                 _ => unreachable!(),
@@ -2233,11 +2231,11 @@ impl WorkspaceWindow {
                 parts.extend(saved_mask.map(|m| format!("Gateway key {m}")));
             } else if accepts_key {
                 parts.push(match saved_mask {
-                    Some(m) => format!("API key {m} (shared with Chat & Agent runtime)"),
+                    Some(m) => format!("API key saved · {m} · Used by Chat and Agent"),
                     None if key == CloudProviderKey::Blackthorn => {
                         "API key optional with a signed-in bridge".into()
                     }
-                    None => "No API key saved in encrypted SecretStore".into(),
+                    None => "No API key saved".into(),
                 });
             }
             if let Some(addr) = wallet_addr {
@@ -2254,36 +2252,56 @@ impl WorkspaceWindow {
                         Some(ProviderAuthType::Wallet) => {
                             "Self-custodial wallet (none created yet)"
                         }
-                        _ => "Managed via local encrypted SecretStore",
+                        _ => "Managed on this device",
                     }
                     .into(),
                 );
             }
-            parts.push(format!("Backing: {}", vault.backing_label));
             parts.join(" · ")
         };
-        let mut rows = vec![Row::view_action(
-            format!("Encrypted SecretStore · route '{route_id}'"),
-            vault_sub,
-            (
-                format!("cloud-vault-refresh-{}", key.id()),
-                Format::pick(
-                    checking,
-                    "Checking…",
-                    Format::pick(denied, "Retry access", "Refresh Vault"),
-                ),
-                Btn::Ghost,
-                hidden || ui.provider_key.busy || ui.vault_scan.busy,
+        let refresh = Btn::view(
+            format!("cloud-vault-refresh-{}", key.id()),
+            Format::pick(
+                checking,
+                "Checking…",
+                Format::pick(denied, "Retry access", "Refresh"),
             ),
+            Btn::Ghost,
+            hidden || ui.provider_key.busy || ui.vault_scan.busy,
             |this, cx| this.trigger_cloud_vault_scan(true, cx),
             cx,
+        );
+        let mut rows = vec![Row::sub(
+            "Provider access",
+            vault_sub,
+            refresh.tooltip("Check saved access on this device"),
+            cx,
         )];
+        if !live_disabled && self.settings_show_agent_tooltips(cx) {
+            let storage = format!(
+                "Encrypted storage · {} · Route {route_id}{}",
+                ui.vault_snapshot.backing_label,
+                Format::pick(
+                    accepts_key,
+                    " · Inference reads saved keys from credentials.enc",
+                    ""
+                ),
+            );
+            rows.push(
+                UiSurface::padded(UiSurface::selectable_text(
+                    format!("cloud-vault-storage-{}", key.id()),
+                    storage,
+                    cx,
+                ))
+                .into_any_element(),
+            );
+        }
         let existing = ui.provider_key_inputs.get(route_id).cloned();
         if accepts_key {
             let edit_lbl = Format::pick(
                 existing.is_some(),
-                "Focus Key Field",
-                Format::pick(saved_mask.is_some(), "Rotate API Key…", "Add API Key…"),
+                "Edit key",
+                Format::pick(saved_mask.is_some(), "Replace API Key…", "Add API Key…"),
             );
             let portal = match key {
                 CloudProviderKey::Fluence => Some("https://inference.fluence.cloud/app/keys"),
@@ -2327,13 +2345,8 @@ impl WorkspaceWindow {
                             .cloned()
                             .unwrap_or_else(|| {
                                 let created = cx.new(|cx| {
-                                    InputCap::capped_input(
-                                        w,
-                                        cx,
-                                        format!("Paste {route_id} API key…"),
-                                        512,
-                                    )
-                                    .masked(true)
+                                    InputCap::capped_input(w, cx, "Paste API key…", 512)
+                                        .masked(true)
                                 });
                                 this.cloud_state_mut(cx)
                                     .provider_key_inputs
@@ -2362,11 +2375,11 @@ impl WorkspaceWindow {
                     ))
                 });
             rows.push(Row::sub(
-                "Provider API Key (Masked)",
+                "API key",
                 Format::pick(
                     sess_locked,
                     "Unlock Cloak to save or remove provider API keys.",
-                    "Stored encrypted in credentials.enc (exact store read by live inference). Raw keys are never logged or displayed.",
+                    "Cloak encrypts saved keys on this device, masks them and never logs them.",
                 ),
                 controls,
                 cx,
@@ -2375,7 +2388,7 @@ impl WorkspaceWindow {
                 let save_inp = inp.clone();
                 let save_btn = Btn::of(
                     format!("cloud-key-save-{}", key.id()),
-                    Format::pick(ui.provider_key.busy, "Saving…", "Save to SecretStore"),
+                    Format::pick(ui.provider_key.busy, "Saving…", "Save API key"),
                     Btn::Primary,
                     sess_locked || ui.provider_key.busy,
                     cx.listener(move |this, _, w, cx| {
@@ -2406,6 +2419,7 @@ impl WorkspaceWindow {
                         .child(
                             Input::new(&inp)
                                 .id(format!("cloud-key-input-{}", key.id()))
+                                .aria_label(format!("{} API key", key.short_label()))
                                 .mask_toggle()
                                 .w_full(),
                         )
@@ -2582,16 +2596,6 @@ impl WorkspaceWindow {
             ui,
             stamp,
         };
-        let header_sub = match def_opt {
-            Some(d) => format!(
-                "{} · Active route: {} ({})",
-                schema.subtitle, d.display_name, d.id
-            ),
-            None => format!(
-                "{} · Route '{active_id}' unavailable in registry",
-                schema.subtitle
-            ),
-        };
         let cooldowns = self.door_cooldowns_for_posture(stamp, cx);
         let (cooldown_pill, busy_models) = super::overview::resolve_detail_cooldown(
             schema,
@@ -2620,7 +2624,7 @@ impl WorkspaceWindow {
                     el.child(
                         PageHeader::new(schema.display_name.clone())
                             .compact()
-                            .subtitle(header_sub)
+                            .subtitle(schema.subtitle)
                             .right(UiSurface::row_wrap().gap_2().child(cooldown_pill.pill(cx)).children(guide()))
                             .render(cx),
                     )
@@ -2659,8 +2663,8 @@ impl WorkspaceWindow {
             .when(def_opt.is_none(), |el| {
                 el.child(PostureBanner::note(
                     NoticeTone::SecurityOrange,
-                    format!("Route '{active_id}' unavailable"),
-                    "This provider route is not present in the bundled registry. Cloak refuses to substitute another provider.",
+                    "Provider route unavailable",
+                    format!("Route '{active_id}' is missing from the bundled registry. Cloak won’t substitute another provider."),
                     cx,
                 ))
             });
@@ -2722,10 +2726,11 @@ impl WorkspaceWindow {
                         format!("cloud-endpoint-{}", def.id),
                         "Billing & endpoint",
                         format!(
-                            "{} ({} origin(s)) · {}",
+                            "{} · {} · {} · Route {}",
                             panel.base_url(),
-                            def.allowed_origins.len(),
-                            Format::end_truncate(&payment, 96)
+                            Format::plural(def.allowed_origins.len(), "origin", "origins"),
+                            payment,
+                            def.id
                         ),
                         "Selectable URL",
                         cx,
@@ -2797,14 +2802,14 @@ impl WorkspaceWindow {
                 | CloudProviderKey::Fireworks => {
                     Format::pick(mode.runnable, "Configured", "Not selected")
                 }
-                _ => Format::pick(mode.runnable, "Active", "Unavailable / Toggle off"),
+                _ => Format::pick(mode.runnable, "Supported", "Off or unavailable"),
             };
             let sub = match (&mode.non_privacy_badge, &mode.caveat) {
-                (Some(b), Some(c)) => format!("{b} — {c}"),
-                (None, Some(t)) | (Some(t), None) => t.clone(),
-                (None, None) => st.to_owned(),
+                (Some(b), Some(c)) => Some(format!("{b} — {c}").into()),
+                (None, Some(t)) | (Some(t), None) => Some(t.clone().into()),
+                (None, None) => None,
             };
-            Row::sub(format!("{} · {st}", mode.label), sub, chips, cx)
+            Row::custom(format!("{} · {st}", mode.label), sub, chips, cx).into_any_element()
         });
         UiSurface::group_rows(format!("modes-{}", schema.key.id()), rows, cx)
     }
@@ -2881,7 +2886,7 @@ impl WorkspaceWindow {
                 let row = self.cloud_sw(
                     "chutes-e2ee-switch",
                     "Require Attested ML-KEM-768 E2EE",
-                    "Standard HTTPS is active by default (selecting a TEE model over HTTPS does not add client-side E2EE).",
+                    "Standard HTTPS is the default. Selecting a TEE model over HTTPS does not add client-side E2EE.",
                     ui.chutes_e2ee_enabled,
                     |st, v| {
                         st.chutes_e2ee_enabled = v;
@@ -3138,7 +3143,7 @@ impl WorkspaceWindow {
         } else {
             (
                 "OAuth PKCE key handoff",
-                "Exchanges single-use PKCE S256 callback directly into encrypted SecretStore.",
+                "Sign in to save your OpenRouter key encrypted on this device.",
                 ui.openrouter_pending_pkce
                     .as_ref()
                     .map(|p| p.auth_url.as_str()),
@@ -3889,7 +3894,12 @@ impl WorkspaceWindow {
                     )),
             )
             .when_some(ui.pearl_url_input.clone(), |el, inp| {
-                el.child(Input::new(&inp).id("pearl-custom-url-input").w_full())
+                el.child(
+                    Input::new(&inp)
+                        .id("pearl-custom-url-input")
+                        .aria_label("Pearl server URL")
+                        .w_full(),
+                )
             })
             .child(
                 ActionBar::new("pearl-custom-url-actions")

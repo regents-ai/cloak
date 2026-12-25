@@ -946,11 +946,11 @@ impl SavedWork {
                     .child(b_close("draft-cancel", "Cancel", true))
                     .child(b_def(
                         "draft-other",
-                        Format::pick(same, "Use current draft", "Use other"),
+                        Format::pick(same, "Use current draft", "Use other window’s draft"),
                         pick(false),
                     ))
                     .when(!same, |f| {
-                        f.child(b_def("draft-mine", "Keep mine", pick(true)))
+                        f.child(b_def("draft-mine", "Keep this window’s draft", pick(true)))
                     });
                 dlg_shell(
                     d,

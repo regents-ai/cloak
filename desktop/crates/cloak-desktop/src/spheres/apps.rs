@@ -54,6 +54,16 @@ const fn apps_sub_route_for_tab(tab: AppsSubTab) -> AppsSubRoute {
     }
 }
 
+fn wallet_review_status(state: &str) -> &str {
+    match state {
+        "awaiting_review" => "Awaiting review",
+        "authorized" => "Authorized",
+        "declined" => "Declined",
+        "outcome_unknown" => "Outcome unknown",
+        other => other,
+    }
+}
+
 fn review_line(text: impl Into<SharedString>) -> Div {
     div().text_xs().child(text.into())
 }
@@ -937,10 +947,14 @@ impl WorkspaceWindow {
         let dis = sess.locked || sess.os_auth_in_progress;
         let rows = items.into_iter().map(|it| {
             let pid = it.proposal_id.clone();
-            let title = format!("{pid} · {}", Format::end_truncate(&it.summary_label, 34));
+            let title = format!(
+                "Proposal ID {pid} · {}",
+                Format::end_truncate(&it.summary_label, 34)
+            );
+            let status = wallet_review_status(&it.state);
             let sub = format!(
-                "rev {} · {} · {}",
-                it.revision, it.state, it.environment_badge
+                "Revision {} · {status} · {}",
+                it.revision, it.environment_badge
             );
             review_box(cx.theme().border, None)
                 .id(format!("inbox-item-{pid}"))
@@ -957,7 +971,7 @@ impl WorkspaceWindow {
         cards.push(
             UiSurface::card("agent-home-inbox-card", cx)
                 .child(UiSurface::quiet(
-                    "Redacted references only; detail loads on open.",
+                    "Redacted references only. Open a review for details.",
                     cx,
                 ))
                 .children(rows)
@@ -1207,7 +1221,7 @@ impl WorkspaceWindow {
             )
         });
         let meta = format!(
-            "{} · rev {} · {} · {}",
+            "Proposal ID {} · Revision {} · {} · {}",
             plan.proposal_id,
             plan.revision,
             chain.chain_name,

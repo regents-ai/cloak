@@ -207,13 +207,14 @@ impl WorkspaceWindow {
                 .child(
                     Input::new(&inp)
                         .id("or-mgmt-key-input")
+                        .aria_label("OpenRouter management key for billing")
                         .mask_toggle()
                         .w_full(),
                 )
                 .child(Btn::pair(
                     Btn::of(
                         "or-mgmt-key-save",
-                        Format::pick(ui.mgmt_key_busy, "Saving…", "Save to SecretStore"),
+                        Format::pick(ui.mgmt_key_busy, "Saving…", "Save management key"),
                         Btn::Primary,
                         ui.mgmt_key_busy,
                         cx.listener(move |this, _, w, cx| {
@@ -401,7 +402,12 @@ impl WorkspaceWindow {
             )
             .when(ui.amount_choice == AmountChoice::Custom, |el| {
                 el.when_some(ui.custom_amount_input.clone(), |inner, inp| {
-                    inner.child(Input::new(&inp).id("or-custom-usd-input").w_full())
+                    inner.child(
+                        Input::new(&inp)
+                            .id("or-custom-usd-input")
+                            .aria_label("Credit amount in USD")
+                            .w_full(),
+                    )
                 })
             })
             .child(
@@ -434,10 +440,9 @@ impl WorkspaceWindow {
                 let quote_for_dlg = quote.clone();
                 let offer_for_dlg = offer.clone();
                 let summary = format!(
-                    "Buy {} credits · Fee {} · Total {} · {countdown}",
+                    "Buy {} credits · Fee {} · {countdown}",
                     format_micro_usd(offer.credit_micro_usd),
                     format_micro_usd(offer.fee_micro_usd),
-                    token_amount(offer.total_micro_usd, offer.token),
                 );
                 let detail = if insufficient {
                     format!(
@@ -485,7 +490,13 @@ impl WorkspaceWindow {
                         },
                         cx,
                     ));
-                setup_rows.push(Row::sub(summary, detail, quote_actions, cx));
+                setup_rows.push(
+                    v_flex()
+                        .gap_1()
+                        .child(div().px_3().pt_2().child(super::quote_total(&offer)))
+                        .child(Row::sub(summary, detail, quote_actions, cx))
+                        .into_any_element(),
+                );
             }
             if let Some(ref stripe) = quote.stripe_offer {
                 let card_total = stripe

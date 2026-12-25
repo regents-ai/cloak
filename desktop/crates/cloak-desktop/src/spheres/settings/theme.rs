@@ -8,14 +8,14 @@ use gpui_kit::{App, HighlightStyle, Hsla, StyleRefinement, Styled as _, WindowAp
 impl SurfaceTheme {
     pub(super) fn swatch(self, dark: bool) -> (Hsla, Hsla) {
         let (paper, accent) = match (self, dark) {
-            (Self::WarmPaper, false) => (0xfaf2e3, 0xd16330),
-            (Self::CoastalLinen, false) => (0xf0f5f7, 0x148f9e),
-            (Self::HighContrast, false) => (0xffffff, 0x1f6beb),
+            (Self::WarmPaper, false) => (0xfaf2e3, 0x963a15),
+            (Self::CoastalLinen, false) => (0xf0f5f7, 0x005e6a),
+            (Self::HighContrast, false) => (0xffffff, 0x124bbd),
             (Self::AbyssalSlate, true) => (0x121c29, 0x29c79e),
             (Self::WarmCharcoal, true) => (0x211c1a, 0xeb9938),
-            (Self::OledMidnight, true) => (0x0a0a0d, 0x5c9eff),
-            (_, false) => (0xf5f5f7, 0x147dfa),
-            (_, true) => (0x1c1f24, 0x147dfa),
+            (Self::OledMidnight, true) => (0x0a0a0d, 0x71b8ff),
+            (_, false) => (0xf5f5f7, 0x0051b7),
+            (_, true) => (0x1c1f24, 0x73baff),
         };
         (rgb(paper).into(), rgb(accent).into())
     }
@@ -90,12 +90,12 @@ impl Appearance {
         let acc = if self.tint && !neutral {
             swatch
         } else {
-            rgb(0x007aff).into()
+            SurfaceTheme::Neutral.swatch(dark).1
         };
         let (blk, wht) = (Hsla::from(rgb(0x000000)), Hsla::from(rgb(0xffffff)));
         let ink = if dark { wht } else { blk };
         let layer = |a| bg.blend(ink.opacity(a));
-        let (fg, quiet) = (layer(0.85), layer(if dark { 0.55 } else { 0.51 }));
+        let (fg, quiet) = (layer(0.85), layer(if dark { 0.68 } else { 0.66 }));
         let card = layer(if dark { 0.045 } else { 0.024 });
         let def_l = self.glass && neutral && !dark;
         let sep = if def_l {
@@ -108,20 +108,15 @@ impl Appearance {
         let sel = if def_l {
             rgb(0xe3edff).into()
         } else {
-            bg.blend(acc.opacity(if dark { 0.25 } else { 0.11 }))
+            bg.blend(acc.opacity(if dark { 0.21 } else { 0.11 }))
         };
         let rail = if self.glass && neutral {
             pair(0xeeeef0, 0x242426)
         } else {
             layer(0.066)
         };
-        let over = if dark && !neutral && self.tint {
-            blk
-        } else {
-            wht
-        };
-        let (ah, ap) = (acc.blend(ink.opacity(0.08)), acc.blend(blk.opacity(0.18)));
-        let sfg = if dark { blk } else { wht };
+        let over = if dark { blk } else { wht };
+        let (ah, ap) = (acc.blend(ink.opacity(0.08)), acc.blend(ink.opacity(0.15)));
         let tone = |l, n| {
             let b = pair(l, n);
             (b, b.blend(ink.opacity(0.08)), b.blend(ink.opacity(0.15)))
@@ -147,27 +142,23 @@ impl Appearance {
             set_c!(ap => primary_active, button_primary_active, link_active);
             set_c!(sel => accent, list_active, table_active);
             set_c!(quiet => muted_foreground, tab_foreground, table_foot_foreground);
-            set_c!(sfg => danger_foreground, warning_foreground, success_foreground);
-            (c.danger, c.danger_hover, c.danger_active) = tone(0xd92d20, 0xff453a);
-            (c.warning, c.warning_hover, c.warning_active) = tone(0xff9500, 0xff9f0a);
-            (c.success, c.success_hover, c.success_active) = tone(0x146b2c, 0x30d158);
+            set_c!(over => danger_foreground, warning_foreground, success_foreground);
+            (c.danger, c.danger_hover, c.danger_active) = tone(0xa61e16, 0xff9387);
+            (c.warning, c.warning_hover, c.warning_active) = tone(0x884000, 0xffac33);
+            (c.success, c.success_hover, c.success_active) = tone(0x11632a, 0x30d158);
             c.green = c.success;
             c.overlay = blk.opacity(if dark { 0.46 } else { 0.22 });
             c.button = if dark { prs } else { base };
             c.selection = acc.opacity(0.28);
             c.switch = layer(0.16);
             c.switch_thumb = wht;
-            c.link = if self.tint && !neutral {
-                acc
-            } else {
-                pair(0x0068da, 0x419cff)
-            };
+            c.link = acc;
             c.sidebar = rail;
-            c.sidebar_foreground = rail.blend(ink.opacity(if dark { 0.68 } else { 0.62 }));
+            c.sidebar_foreground = rail.blend(ink.opacity(if dark { 0.68 } else { 0.66 }));
             c.sidebar_accent = if def_l {
                 rgb(0xcddbf3).into()
             } else {
-                rail.blend(acc.opacity(0.16))
+                rail.blend(acc.opacity(0.11))
             };
             c.scrollbar_thumb = ink.opacity(0.27);
             c.scrollbar_thumb_hover = ink.opacity(0.42);

@@ -229,7 +229,11 @@ impl WorkspaceWindow {
         page.action_bar(top_bar, cx)
             .section_sub("pearl-models", "Models", shown, cx)
             .when_some(b.inputs.as_ref(), |p, i| {
-                p.row(Input::new(&i[0]).id("pearl-model-filter"))
+                p.row(
+                    Input::new(&i[0])
+                        .id("pearl-model-filter")
+                        .aria_label("Filter Pearl models"),
+                )
             })
             .rows(rows)
     }
@@ -583,7 +587,7 @@ impl WorkspaceWindow {
                 let lbl = Format::pick(
                     b.wiring_tool_id == Some(id),
                     "Updating…",
-                    Format::pick(wire, "Wire", "Unwire"),
+                    Format::pick(wire, "Connect", "Disconnect"),
                 );
                 let btn = Btn::of(
                     format!("pearl-{id}"),
@@ -594,7 +598,11 @@ impl WorkspaceWindow {
                 );
                 Row::sub(
                     name,
-                    format!("{} · {}", Format::pick(wire, "Installed", "Wired"), t.path),
+                    format!(
+                        "{} · {}",
+                        Format::pick(wire, "Installed", "Connected"),
+                        t.path
+                    ),
                     btn,
                     cx,
                 )
@@ -649,7 +657,11 @@ impl WorkspaceWindow {
             .section_sub("pearl-receipts", "Receipts", subtitle, cx)
             .row(tabs)
             .when_some(b.inputs.as_ref(), |p, i| {
-                p.row(Input::new(&i[3]).id("pearl-receipt-search"))
+                p.row(
+                    Input::new(&i[3])
+                        .id("pearl-receipt-search")
+                        .aria_label("Search Pearl receipts"),
+                )
             });
         if rows.is_empty() {
             let message = Format::pick(

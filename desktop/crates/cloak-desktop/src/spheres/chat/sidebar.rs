@@ -149,9 +149,10 @@ pub(crate) fn render_thread_sidebar(
         .full_width(fw)
         .title("Chats")
         .header_action(new_btn)
-        .search(SearchInput::field(
+        .search(SearchInput::labeled(
             "chat-sidebar-search",
             &ui.search_input,
+            "Search chats",
             None,
             cx,
         ))

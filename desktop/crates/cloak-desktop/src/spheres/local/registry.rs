@@ -565,7 +565,7 @@ pub(super) fn vrow_line(
             if bounds.size.width >= px(400.0 * scale)
                 && let Some(button) = primary.take()
             {
-                actions = actions.child(button.max_w(px(96.)).min_w_0().overflow_hidden());
+                actions = actions.child(button.flex_shrink_0());
             }
             let trigger = Button::new("more")
                 .ghost()

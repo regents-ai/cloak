@@ -243,7 +243,7 @@ fn rail_item_button(
                     .py(px(0.5))
                     .rounded_full()
                     .bg(col)
-                    .text_color(rgb(0xFFFFFF))
+                    .text_color(cx.theme().warning_foreground)
                     .text_size(px(9.))
                     .font_semibold()
                     .font_features(ThemeTokens::tabular_nums())
@@ -1531,6 +1531,7 @@ impl WorkspaceWindow {
                 !self.help_open && self.active_sphere == CloakSphere::Chat,
                 |r| {
                     let narrow = crate::spheres::chat::is_chat_narrow_320(&self.window_id, cx);
+                    let missing = self.service.workspace_agent_snapshot().missing_local_model;
                     r.child(Btn::toggle(
                         "break-ui-320px",
                         "320px",
@@ -1541,6 +1542,14 @@ impl WorkspaceWindow {
                                 window,
                                 cx,
                             );
+                            cx.notify();
+                        }),
+                    ))
+                    .child(Btn::ghost(
+                        "chat-toggle-missing-model-preview",
+                        Format::pick(missing, "Restore local model", "Preview missing model"),
+                        cx.listener(move |this, _, _, cx| {
+                            this.service.workspace_set_missing_local_model(!missing);
                             cx.notify();
                         }),
                     ))
@@ -1800,7 +1809,7 @@ impl WorkspaceWindow {
                         compact,
                         layout,
                         badge: (sphere == CloakSphere::Apps && pending > 0)
-                            .then_some((pending, orange)),
+                            .then_some((pending, cx.theme().warning)),
                         unread_dot: sphere == CloakSphere::Chat && self.has_unread_answer,
                     },
                     cx.listener(move |this, ev: &ClickEvent, window, cx| {

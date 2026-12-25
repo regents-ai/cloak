@@ -328,15 +328,23 @@ impl WorkspaceWindow {
             })
             .when(!mcp_only, |row| row.child(primary_btn))
             .when(tool.unsaved, |r| {
-                r.child(Btn::v_primary(
-                    format!("app-save-retry-{tid}"),
-                    "Retry",
-                    dis_w,
-                    move |t, cx| {
-                        t.dispatch_tool_change(tid, ToolChange::Rule(AppRuleEdit::Retry), reg, cx)
-                    },
-                    cx,
-                ))
+                r.child(
+                    Btn::v_primary(
+                        format!("app-save-retry-{tid}"),
+                        "Retry",
+                        dis_w,
+                        move |t, cx| {
+                            t.dispatch_tool_change(
+                                tid,
+                                ToolChange::Rule(AppRuleEdit::Retry),
+                                reg,
+                                cx,
+                            )
+                        },
+                        cx,
+                    )
+                    .accessibility_label(format!("Retry saving {}", tool.name)),
+                )
             })
             .child(
                 Btn::symbol(
@@ -427,6 +435,7 @@ impl WorkspaceWindow {
                                     move |t, cx| t.dispatch_tool_change(tid, ch.clone(), reg, cx),
                                     cx,
                                 )
+                                .accessibility_label(format!("{lbl} · {}", tool.name))
                                 .when_some(tip, |b, msg| b.tooltip(msg))
                             },
                         ));

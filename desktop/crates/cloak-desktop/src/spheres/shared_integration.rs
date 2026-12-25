@@ -35,9 +35,6 @@ use crate::state::AbortSlot;
 /// Explicit domain posture badges so Private Funds never substitutes Cloud `token_tor`.
 pub(crate) const PRIVATE_FUNDS_TOR_BADGE: (&str, PrivacyBadgeTone) =
     ("Tor Mandatory", PrivacyBadgeTone::AnonymousTor);
-#[cfg(feature = "pack-regents-network")]
-pub(crate) const REGENTS_ONLINE_BADGE: (&str, PrivacyBadgeTone) =
-    ("Regents Online", PrivacyBadgeTone::Neutral);
 
 pub(crate) type ClipboardDigest = ([u8; 16], [u8; 32]);
 
@@ -527,7 +524,7 @@ pub(crate) fn open_external_url_confirm_dialog(
         .filter(|s| browser_ok(s) && !in_break_ui && !service.is_fixture_mode())
         .map(|s| (s.service_generation, s.policy_epoch));
     let svc = service.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, w, cx| {
         let copy_url = url.clone();
         let copy_svc = svc.clone();
         let copy_win = window_id.clone();
@@ -582,13 +579,18 @@ pub(crate) fn open_external_url_confirm_dialog(
         dialog
             .title("Open external link?")
             .centered()
-            .w(px(440.))
+            .width(px(440.).min(w.viewport_size().width - px(32.)))
             .child(UiSurface::quiet(msg, cx))
-            .child(UiSurface::selectable_text(
-                format!("{id_prefix}-url"),
-                url.clone(),
-                cx,
-            ))
-            .footer(h_flex().gap_2().child(copy).child(Btn::pair(cancel, open)))
+            .child(
+                cloak_ui_kit::ConfirmSheet::clamped_scroll(format!("{id_prefix}-scroll"), w).child(
+                    UiSurface::selectable_text(format!("{id_prefix}-url"), url.clone(), cx),
+                ),
+            )
+            .footer(
+                UiSurface::row_wrap()
+                    .gap_2()
+                    .child(copy)
+                    .child(Btn::pair(cancel, open)),
+            )
     });
 }

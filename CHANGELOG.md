@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Type as soon as the model picker opens. Escape clears the search, then closes the picker and returns focus to Chat.
+- Dragging across the edge of Quick Bar keeps your draft. A separate click outside closes it.
+- Selected tabs stay in view in narrow windows. Help lists every heading, and controls are easier to read in light and dark themes.
+- Cloud distinguishes supported payment methods from connection status. OpenRouter shows the full total before approval.
 - Choose Connect Agents during setup to add Cloak tools to one or more supported coding agents without switching models.
 - Antigravity, Grok Build and Cursor now use their own MCP settings. Factory Droid, Gemini CLI, VS Code and T3 also support setup.
 - Removing a tools-only connection revokes its key. Existing model connections keep their settings.
