@@ -3,6 +3,8 @@
 
 #[cfg(feature = "pack-p2p-serving")]
 mod worker_backup;
+#[cfg(feature = "pack-p2p-serving")]
+mod x402_funding;
 
 #[cfg(feature = "pack-p2p-serving")]
 use super::pick;
@@ -48,8 +50,9 @@ pub(crate) use cloak_pack_p2p_serving::antseed::{
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_pack_p2p_serving::antseed_view::{
     AntCmd, AntseedRuntimeView, AntseedViewInput, AntseedWalletView, SLOT_ANTS_AMOUNT_BAR,
-    SLOT_COLONY_JOIN_INPUT, SLOT_COLONY_PAYOUT_INPUT, SLOT_HANDOFFS, SLOT_TRY_ASK_INPUT,
-    antseed_overview_summary, build_antseed_cockpit_blocks,
+    SLOT_BASE_USDC_QR, SLOT_COLONY_JOIN_INPUT, SLOT_COLONY_PAYOUT_INPUT, SLOT_HANDOFFS,
+    SLOT_TRY_ASK_INPUT, SLOT_X402_TOPUP_BAR, antseed_overview_summary,
+    build_antseed_cockpit_blocks,
 };
 #[cfg(feature = "pack-p2p-serving")]
 #[cfg(feature = "pack-p2p-serving")]
@@ -62,6 +65,8 @@ use cloak_ui_kit::Btn::{self, Ghost, Primary};
 use cloak_ui_kit::NoticeTone::LiveGreen;
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_ui_kit::{BreakUiMode, Format, PageHeader, StatusPill, UiSurface};
+#[cfg(feature = "pack-p2p-serving")]
+use cloak_ui_kit::{QrCard, QrMatrix};
 #[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::base::StyledExt as _;
 #[cfg(feature = "pack-p2p-serving")]
@@ -109,6 +114,12 @@ pub(crate) struct AntseedCockpitState {
     pub colony_join_input: Option<Entity<InputState>>,
     pub payout_wallet_input: Option<Entity<InputState>>,
     pub ants_amount_input: Option<Entity<InputState>>,
+    pub x402_amount_input: Option<Entity<InputState>>,
+    pub selected_x402_wallet: Option<String>,
+    pub show_deposit_qr: bool,
+    pub deposit_qr_matrix: Option<std::sync::Arc<QrMatrix>>,
+    pub deposit_qr_uri_cached: Option<String>,
+    pub last_console_url: Option<String>,
     pub show_diagnostics: bool,
 }
 
@@ -134,6 +145,11 @@ impl AntseedCockpitState {
         (self.try_ask_outcome, self.action_note) = (None, None);
         if locked {
             self.show_diagnostics = false;
+            self.show_deposit_qr = false;
+            self.deposit_qr_matrix = None;
+            self.deposit_qr_uri_cached = None;
+            self.selected_x402_wallet = None;
+            self.last_console_url = None;
             self.ledger = LiveLoadState::NotLoaded;
             self.heatmap = LiveLoadState::NotLoaded;
             self.runtime = LiveLoadState::NotLoaded;
@@ -234,6 +250,7 @@ impl WorkWorkbenchView {
                 "0x… Base payout wallet address",
             ),
             (&mut st.ants_amount_input, "Amount (optional, e.g. 10.0)"),
+            (&mut st.x402_amount_input, "Top-up USD ($2–$500, e.g. 5)"),
         ] {
             if slot.is_none() {
                 *slot = Some(cx.new(|cx| InputState::new(w, cx).placeholder(ph)));
@@ -357,57 +374,6 @@ impl WorkWorkbenchView {
             },
             cx,
         );
-    }
-
-    pub(crate) fn load_antseed_wallet_async(&mut self, cx: &mut Cx) {
-        let (svc, lk) = (self.service.clone(), self.session.read(cx).locked);
-        self.spawn_slot(
-            |c| &mut c.wallet_slot,
-            (None, true, Some(lk)),
-            move || svc.antseed_read_desktop_wallet_status(),
-            |t, w, _| t.local.antseed_cockpit.wallet = LiveLoadState::Loaded(w),
-            cx,
-        );
-        cx.notify();
-    }
-
-    pub(crate) fn run_antseed_owner_action(&mut self, req: AntseedActionRequest, cx: &mut Cx) {
-        if !self.is_visible || self.break_ui_mode(cx) != BreakUiMode::Normal {
-            return;
-        }
-        let svc = self.service.clone();
-        self.spawn_slot(
-            |c| &mut c.action_slot,
-            (None, true, Some(self.session.read(cx).locked)),
-            move || svc.antseed_execute_owner_action(req),
-            move |t, res, cx| {
-                match res {
-                    Ok(AntseedActionOutcome {
-                        summary,
-                        detail,
-                        payout_code,
-                        ..
-                    }) => {
-                        let msg = detail
-                            .filter(|d| !d.is_empty())
-                            .map_or(summary.clone(), |d| format!("{summary} ({d})"));
-                        if let Some(code) = payout_code {
-                            t.local.antseed_cockpit.last_payout_code = Some(code);
-                        }
-                        t.local.antseed_cockpit.action_note = Some((true, msg));
-                    }
-                    Err(e) => t.local.antseed_cockpit.action_note = Some((false, e)),
-                }
-                let live = t.session.read(cx).clone();
-                t.refresh_antseed_runtime_async(&live, true, false, cx);
-                t.refresh_antseed_cockpit_async(&live, true, cx);
-            },
-            cx,
-        );
-        if self.local.antseed_cockpit.action_slot.busy {
-            self.local.antseed_cockpit.action_note = None;
-        }
-        cx.notify();
     }
 
     pub(crate) fn run_antseed_try_ask(&mut self, cx: &mut Cx) {
@@ -750,6 +716,33 @@ impl WorkWorkbenchView {
                     Some((true, format!("Copied `{cmd}` to clipboard.")));
                 cx.notify();
             }
+            AntCmd::CopyText(label, val) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(val));
+                self.local.antseed_cockpit.action_note =
+                    Some((true, format!("Copied {label} to clipboard.")));
+                cx.notify();
+            }
+            AntCmd::ToggleDepositQr => {
+                self.local.antseed_cockpit.show_deposit_qr =
+                    !self.local.antseed_cockpit.show_deposit_qr;
+                if self.local.antseed_cockpit.show_deposit_qr
+                    && self.local.antseed_cockpit.deposit_qr_matrix.is_none()
+                {
+                    self.load_antseed_wallet_async(cx);
+                }
+                cx.notify();
+            }
+            AntCmd::SelectX402Wallet(kind) => {
+                self.local.antseed_cockpit.selected_x402_wallet = Some(kind);
+                cx.notify();
+            }
+            AntCmd::OpenPrivateFunds => self.nav_to(
+                CloakDestination::PrivateFunds {
+                    sub: PrivateFundsSubRoute::Overview,
+                },
+                w,
+                cx,
+            ),
             AntCmd::RefreshRuntime => {
                 let live = self.session.read(cx).clone();
                 self.local.antseed_cockpit.action_note = None;
@@ -1052,6 +1045,8 @@ impl WorkWorkbenchView {
                 && s.security_profile != SecurityProfile::LocalOnly,
             os_name: self.service.platform_capabilities().os,
             show_diagnostics: ck.show_diagnostics,
+            show_deposit_qr: ck.show_deposit_qr,
+            selected_x402_wallet: ck.selected_x402_wallet.as_deref(),
             via_tor: self.antseed_via_tor(s),
             tor_required: s.security_profile == SecurityProfile::AnonCloud,
             tor_available: s.tor_available,
@@ -1087,13 +1082,24 @@ impl WorkWorkbenchView {
                 buyer_state: &r.buyer_state,
                 seller_owned: r.seller_owned,
                 seller_state: &r.seller_state,
+                gateway_owned: r.gateway_owned,
+                gateway_state: &r.gateway_state,
+                gateway_key_configured: r.gateway_key_configured,
+                gateway_key_hint: r.gateway_key_hint.as_deref(),
+                pending_x402_topup: r.pending_x402_topup.as_ref(),
             }),
             wallet: ck.wallet.loaded().map(|w| AntseedWalletView {
                 error: w.error.as_deref(),
                 wallet_address: w.wallet_address.as_deref(),
                 usdc_balance: w.usdc_balance.as_deref(),
+                deposits_available: w.deposits_available.as_deref(),
+                deposits_reserved: w.deposits_reserved.as_deref(),
                 eth_gas_balance: w.eth_gas_balance.as_deref(),
                 deposit_summary: w.deposit_summary.as_deref(),
+                deposit_qr_uri: w.deposit_qr_uri.as_deref(),
+                gateway: w.gateway.as_ref(),
+                cloak_evm_wallets: &w.cloak_evm_wallets,
+                pending_x402_topup: w.pending_x402_topup.as_ref(),
                 ants_summary: w.ants_summary.as_deref(),
             }),
             buyer_probe: ck.buyer_probe.loaded(),
@@ -1113,6 +1119,23 @@ impl WorkWorkbenchView {
         let payout_inp = ck.payout_wallet_input.clone();
         let try_inp = ck.try_prompt_input.clone();
         let ants_inp = ck.ants_amount_input.clone();
+        let x402_inp = ck.x402_amount_input.clone();
+        let evm_wallets = ck
+            .wallet
+            .loaded()
+            .map(|w| w.cloak_evm_wallets.clone())
+            .unwrap_or_default();
+        let sel_wallet = ck.selected_x402_wallet.clone();
+        let qr_matrix = ck.deposit_qr_matrix.clone();
+        let qr_uri = ck.deposit_qr_uri_cached.clone();
+        let console_url = ck.last_console_url.clone();
+        let buyer_addr = ck.wallet.loaded().and_then(|w| w.wallet_address.clone());
+        let has_pending_topup = ck
+            .wallet
+            .loaded()
+            .and_then(|w| w.pending_x402_topup.as_ref())
+            .or_else(|| rt.and_then(|r| r.pending_x402_topup.as_ref()))
+            .is_some();
         let mut handoffs_opt = Some(self.render_handoffs(&view_input, wpos, cx));
         render_view_blocks_with_slots(
             blocks,
@@ -1184,6 +1207,26 @@ impl WorkWorkbenchView {
                         .children(btns)
                         .into_any_element()
                 }),
+                SLOT_X402_TOPUP_BAR => x402_inp.as_ref().map(|inp| {
+                    Self::render_x402_topup_slot(
+                        x402_funding::X402SlotCtx {
+                            inp,
+                            evm_wallets: &evm_wallets,
+                            sel_wallet: sel_wallet.as_deref(),
+                            disabled,
+                            busy,
+                            has_pending_topup,
+                            console_url: console_url.as_deref(),
+                        },
+                        cx,
+                    )
+                }),
+                SLOT_BASE_USDC_QR => Some(Self::render_base_usdc_qr_slot(
+                    qr_matrix.clone(),
+                    qr_uri.clone(),
+                    buyer_addr.as_deref(),
+                    cx,
+                )),
                 _ => None,
             },
             cx,

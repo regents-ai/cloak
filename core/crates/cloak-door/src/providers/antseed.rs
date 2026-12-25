@@ -84,16 +84,38 @@ impl OpenAiCompatHooks for AntseedHooks {
         let (st, code, msg) = match status {
             400 => (StatusCode::BAD_REQUEST, "antseed_invalid_request",
                 format!("Antseed rejected the request.{suf}")),
-            402 => (StatusCode::PAYMENT_REQUIRED, "antseed_deposit_exhausted",
-                format!("Antseed Base USDC buyer deposit is empty or too low. Top up your buyer deposit in Work → Antseed → Use.{suf}")),
+            402 if low.contains("spend_limit_reached") => (StatusCode::PAYMENT_REQUIRED, "antseed_spend_limit_reached",
+                format!("Antseed gateway spend limit reached. Top-ups only add credits and never raise spend limits.{suf}")),
+            402 => (
+                StatusCode::PAYMENT_REQUIRED,
+                "antseed_deposit_exhausted",
+                format!(
+                    "Antseed Base USDC buyer deposit is empty or too low. \
+                     Top up with x402, Base USDC QR, or Card in Work → Antseed → Use.{suf}"
+                ),
+            ),
+            403 if low.contains("topup_not_allowed") => (StatusCode::FORBIDDEN, "antseed_topup_not_allowed",
+                format!("x402 top-ups are disabled on this Antseed gateway API key.{suf}")),
+            403 if low.contains("model_not_allowed") => (StatusCode::FORBIDDEN, "antseed_model_not_allowed",
+                format!("Antseed gateway routing policy does not allow the requested model.{suf}")),
             404 => (StatusCode::NOT_FOUND, "antseed_model_not_found",
                 format!("No connected Antseed peer currently serves the requested model.{suf}")),
             408 | 504 => (StatusCode::GATEWAY_TIMEOUT, "antseed_peer_timeout",
                 format!("Antseed serving peer timed out before completing the reply.{suf}")),
+            429 if low.contains("free_tier_exhausted") => (StatusCode::TOO_MANY_REQUESTS, "antseed_free_tier_exhausted",
+                format!("Free Antseed seller rate limit reached. Try another free model or add USDC funds.{suf}")),
             429 => (StatusCode::TOO_MANY_REQUESTS, "antseed_peer_at_capacity",
                 format!("Pinned Antseed peer is at full concurrency. Pick another offer with spare capacity.{suf}")),
-            502 | 503 => (StatusCode::SERVICE_UNAVAILABLE, "antseed_buyer_unavailable",
-                format!("Antseed local buyer (127.0.0.1:8377) is unavailable. Start the buyer in Work → Antseed → Use.{suf}")),
+            501 if low.contains("topup_unavailable") => (StatusCode::NOT_IMPLEMENTED, "antseed_topup_unavailable",
+                format!("Antseed gateway x402 top-ups are off or require @antseed/cli 0.1.289+.{suf}")),
+            502 | 503 => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "antseed_buyer_unavailable",
+                format!(
+                    "Antseed local buyer (127.0.0.1:8377) is unavailable. \
+                     Start the buyer or gateway in Work → Antseed → Use.{suf}"
+                ),
+            ),
             _ => (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), "antseed_upstream_error",
                 format!("Antseed buyer returned HTTP {status}.{suf}")),
         };

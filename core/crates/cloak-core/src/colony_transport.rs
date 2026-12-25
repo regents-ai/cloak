@@ -592,12 +592,22 @@ pub async fn try_ask_antseed_buyer(
                 };
             }
         }
+        let low = err_msg.to_ascii_lowercase();
         if status == 402 {
+            let detail = if low.contains("spend_limit_reached") {
+                "Gateway spend limit reached. Top-ups only add credits and never raise spend limits."
+            } else {
+                "Base USDC buyer deposit is empty or too low. Top up via x402, Base USDC QR, or Card below."
+            };
             return AntseedTryAskOutcome::DepositRequired {
-                detail: "Base USDC buyer deposit is empty or too low for this peer.".into(),
+                detail: detail.into(),
             };
         }
-        let low = err_msg.to_ascii_lowercase();
+        if status == 429 && low.contains("free_tier_exhausted") {
+            return AntseedTryAskOutcome::Failed {
+                detail: "Free Antseed seller rate limit reached. Try another free model or add funds.".into(),
+            };
+        }
         if status == 400
             && (low.contains("context_length")
                 || low.contains("context length")
