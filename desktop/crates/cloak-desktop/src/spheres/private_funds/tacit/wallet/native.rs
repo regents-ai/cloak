@@ -110,21 +110,26 @@ impl WorkspaceWindow {
         let service = self.service.clone();
         let opening = match &kind {
             JobKind::Setup(Mode::Restore, ..) => Some("Open encrypted Starfish backup"),
-            JobKind::Quote(_, p, _) if p.action == "emergencyExit" => Some("Open recovery evidence"),
+            JobKind::Quote(_, p, _) if p.action == "emergencyExit" => {
+                Some("Open recovery evidence")
+            }
             _ => None,
         };
-        let picker = opening.map(|label| cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(label.into()),
-        }));
+        let picker = opening.map(|label| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(label.into()),
+            })
+        });
         let saving = match &kind {
             JobKind::Setup(Mode::Create, ..) => Some("wallet.cloakstar"),
             JobKind::Export(_) => Some("starfish-private.json"),
             _ => None,
         };
-        let destination = saving.map(|name| cx.prompt_for_new_path(&service.data_dir(), Some(name)));
+        let destination =
+            saving.map(|name| cx.prompt_for_new_path(&service.data_dir(), Some(name)));
         let token = ticket.clone();
         let work = async move {
             let path = if let Some(open) = picker {
@@ -147,16 +152,26 @@ impl WorkspaceWindow {
                 JobKind::Check => Action::Check,
                 JobKind::Receive => Action::Receive,
                 JobKind::Scan => Action::Scan(run.id.clone()),
-                JobKind::Quote(source, proposal, address) => Action::Quote(source, proposal, address, path),
+                JobKind::Quote(source, proposal, address) => {
+                    Action::Quote(source, proposal, address, path)
+                }
                 JobKind::Export(quote) => Action::Approve(quote, path.ok_or("Choose a new file.")?),
-                JobKind::Setup(Mode::Create, a, b) => Action::Create(a, b, path.ok_or("Choose a backup file.")?),
-                JobKind::Setup(Mode::Restore, pass, _) => Action::Restore(pass, path.ok_or("Choose a backup.")?),
+                JobKind::Setup(Mode::Create, a, b) => {
+                    Action::Create(a, b, path.ok_or("Choose a backup file.")?)
+                }
+                JobKind::Setup(Mode::Restore, pass, _) => {
+                    Action::Restore(pass, path.ok_or("Choose a backup.")?)
+                }
                 JobKind::Setup(Mode::Import, root, _) => Action::Import(root),
             };
             drop(run);
-            service.starfish_wallet(action, (generation, epoch), || {
-                token.upgrade().is_some_and(|j| !j.stopped.load(Ordering::Acquire))
-            }).map(Some)
+            service
+                .starfish_wallet(action, (generation, epoch), || {
+                    token
+                        .upgrade()
+                        .is_some_and(|j| !j.stopped.load(Ordering::Acquire))
+                })
+                .map(Some)
         };
         cx.spawn(async move |weak, cx| {
             let result = cx.background_executor().spawn(work).await;
@@ -205,11 +220,15 @@ impl WorkspaceWindow {
             _ => "Backup passphrase · at least 12 characters",
         };
         let first = cx.new(|cx| InputCap::capped_input(window, cx, label, 256).masked(true));
-        let repeat = (mode == Mode::Create).then(|| cx.new(|cx| {
-            InputCap::capped_input(window, cx, "Repeat passphrase", 256).masked(true)
-        }));
+        let repeat = (mode == Mode::Create).then(|| {
+            cx.new(|cx| InputCap::capped_input(window, cx, "Repeat passphrase", 256).masked(true))
+        });
         self.pf_update(cx, |s| {
-            s.tacit.wallet.local.setup = Some(Setup { mode, first, repeat });
+            s.tacit.wallet.local.setup = Some(Setup {
+                mode,
+                first,
+                repeat,
+            });
         });
     }
 
@@ -253,11 +272,19 @@ impl WorkspaceWindow {
             rows.push(Row::sub(
                 "Starfish wallet",
                 job.label,
-                self.state_button("native-stop", "Cancel", false, |s| {
-                    s.tacit.wallet.local.reset();
-                    s.tacit.wallet = WalletPanel::default();
-                    s.set_status("Stopped. Check any saved backup or reserved notes before retrying.");
-                }, cx),
+                self.state_button(
+                    "native-stop",
+                    "Cancel",
+                    false,
+                    |s| {
+                        s.tacit.wallet.local.reset();
+                        s.tacit.wallet = WalletPanel::default();
+                        s.set_status(
+                            "Stopped. Check any saved backup or reserved notes before retrying.",
+                        );
+                    },
+                    cx,
+                ),
                 cx,
             ));
             return true;
@@ -265,10 +292,22 @@ impl WorkspaceWindow {
         if let Some(review) = &local.quote {
             let approval = review.clone();
             let approve = Btn::view(
-                "native-approve", "Approve and save…", Btn::Primary, disabled,
-                move |w: &mut WorkspaceWindow, cx| w.native_job(JobKind::Export(approval.clone()), cx), cx,
+                "native-approve",
+                "Approve and save…",
+                Btn::Primary,
+                disabled,
+                move |w: &mut WorkspaceWindow, cx| {
+                    w.native_job(JobKind::Export(approval.clone()), cx)
+                },
+                cx,
             );
-            let back = self.state_button("native-back", "Cancel", false, |s| s.tacit.wallet.local.quote = None, cx);
+            let back = self.state_button(
+                "native-back",
+                "Cancel",
+                false,
+                |s| s.tacit.wallet.local.quote = None,
+                cx,
+            );
             rows.push(Row::selectable(
                 "native-review", "Check before approving",
                 format!("{}\nApprove only if every detail matches. Interrupted proofs can leave notes reserved.", review.text()),
@@ -278,38 +317,84 @@ impl WorkspaceWindow {
         }
         if let Some(form) = &local.setup {
             let (advice, label) = match form.mode {
-                Mode::Create => ("Keep the encrypted backup and passphrase separately. Use test funds only.", "Save backup…"),
-                Mode::Restore => ("Restore your .cloakstar file. Reconcile pending spends before using a restored wallet.", "Open backup…"),
-                Mode::Import => ("Use your original Tacit V2 root. Never enter an Ethereum private key or a derived seed.", "Import root"),
+                Mode::Create => (
+                    "Keep the encrypted backup and passphrase separately. Use test funds only.",
+                    "Save backup…",
+                ),
+                Mode::Restore => (
+                    "Restore your .cloakstar file. Reconcile pending spends before using a restored wallet.",
+                    "Open backup…",
+                ),
+                Mode::Import => (
+                    "Use your original Tacit V2 root. Never enter an Ethereum private key or a derived seed.",
+                    "Import root",
+                ),
             };
             let button = |id: &'static str, label: &'static str, accept| {
-                Btn::of(id, label, Btn::Ghost, disabled && accept,
-                    cx.listener(move |t, _, w, cx| t.finish_starfish_setup(accept, w, cx)))
+                Btn::of(
+                    id,
+                    label,
+                    Btn::Ghost,
+                    disabled && accept,
+                    cx.listener(move |t, _, w, cx| t.finish_starfish_setup(accept, w, cx)),
+                )
             };
             rows.push(Row::sub(
-                "Starfish wallet", advice,
-                UiSurface::bar().child(button("native-close", "Cancel", false))
-                    .child(button("native-setup", label, true)), cx,
+                "Starfish wallet",
+                advice,
+                UiSurface::bar()
+                    .child(button("native-close", "Cancel", false))
+                    .child(button("native-setup", label, true)),
+                cx,
             ));
-            rows.push(Row::field_strip([UiSurface::flex_input("native-secret", 320., &form.first, disabled).into_any_element()]));
+            rows.push(Row::field_strip([UiSurface::flex_input(
+                "native-secret",
+                320.,
+                &form.first,
+                disabled,
+            )
+            .into_any_element()]));
             if let Some(confirm) = &form.repeat {
-                rows.push(Row::field_strip([UiSurface::flex_input("native-repeat", 320., confirm, disabled).into_any_element()]));
+                rows.push(Row::field_strip([UiSurface::flex_input(
+                    "native-repeat",
+                    320.,
+                    confirm,
+                    disabled,
+                )
+                .into_any_element()]));
             }
             return true;
         }
         match local.exists {
             None => {
                 if !local.attempted && !disabled {
-                    super::super::super::shell::defer_pf(cx, |w, cx| w.native_job(JobKind::Check, cx));
+                    super::super::super::shell::defer_pf(cx, |w, cx| {
+                        w.native_job(JobKind::Check, cx)
+                    });
                 }
-                rows.push(Row::sub("My Starfish wallet", "Check for a wallet in this profile.",
-                    Btn::view("native-check", "Check", Btn::Ghost, disabled,
-                        |w: &mut WorkspaceWindow, cx| w.native_job(JobKind::Check, cx), cx), cx));
+                rows.push(Row::sub(
+                    "My Starfish wallet",
+                    "Check for a wallet in this profile.",
+                    Btn::view(
+                        "native-check",
+                        "Check",
+                        Btn::Ghost,
+                        disabled,
+                        |w: &mut WorkspaceWindow, cx| w.native_job(JobKind::Check, cx),
+                        cx,
+                    ),
+                    cx,
+                ));
             }
             Some(false) => {
                 let button = |id: &'static str, label: &'static str, mode| {
-                    Btn::of(id, label, Btn::Ghost, disabled,
-                        cx.listener(move |t, _, window, cx| t.setup_starfish(mode, window, cx)))
+                    Btn::of(
+                        id,
+                        label,
+                        Btn::Ghost,
+                        disabled,
+                        cx.listener(move |t, _, window, cx| t.setup_starfish(mode, window, cx)),
+                    )
                 };
                 rows.push(Row::sub(
                     "My Starfish wallet",
@@ -320,15 +405,31 @@ impl WorkspaceWindow {
                 ));
             }
             Some(true) => {
-                let receive = Btn::view("native-receive", "Receive", Btn::Ghost, disabled,
-                    |w: &mut WorkspaceWindow, cx| w.native_job(JobKind::Receive, cx), cx);
-                let scan = Btn::view("native-scan", "Scan notes", Btn::Primary, disabled || blocked,
-                    |w: &mut WorkspaceWindow, cx| w.native_job(JobKind::Scan, cx), cx);
+                let receive = Btn::view(
+                    "native-receive",
+                    "Receive",
+                    Btn::Ghost,
+                    disabled,
+                    |w: &mut WorkspaceWindow, cx| w.native_job(JobKind::Receive, cx),
+                    cx,
+                );
+                let scan = Btn::view(
+                    "native-scan",
+                    "Scan notes",
+                    Btn::Primary,
+                    disabled || blocked,
+                    |w: &mut WorkspaceWindow, cx| w.native_job(JobKind::Scan, cx),
+                    cx,
+                );
                 rows.push(Row::sub(
                     "My Starfish wallet",
-                    Format::pick(blocked, "Connect Tor and allow network reads to scan.",
-                        "Scan public history over Tor. Keys and proof generation stay in Cloak."),
-                    UiSurface::bar().child(receive).child(scan), cx,
+                    Format::pick(
+                        blocked,
+                        "Connect Tor and allow network reads to scan.",
+                        "Scan public history over Tor. Keys and proof generation stay in Cloak.",
+                    ),
+                    UiSurface::bar().child(receive).child(scan),
+                    cx,
                 ));
             }
         }
@@ -347,24 +448,42 @@ impl WorkspaceWindow {
         let source = panel.local.history.clone();
         let hint = match &source {
             None => "Scan your wallet for an up-to-date balance first.",
-            Some(cp) if cp.frozen != exit => "A frozen pool requires emergency recovery. Payments require an active pool.",
-            Some(_) if exit => "Copy your lowercase payout address and select recovery evidence for this checkpoint.",
-            Some(_) if needs_address => "Copy your Ethereum refund address before checking the deposit.",
-            Some(_) => "Check the actual payout, destination and fees in your wallet before approving.",
+            Some(cp) if cp.frozen != exit => {
+                "A frozen pool requires emergency recovery. Payments require an active pool."
+            }
+            Some(_) if exit => {
+                "Copy your lowercase payout address and select recovery evidence for this checkpoint."
+            }
+            Some(_) if needs_address => {
+                "Copy your Ethereum refund address before checking the deposit."
+            }
+            Some(_) => {
+                "Check the actual payout, destination and fees in your wallet before approving."
+            }
         };
         let disabled = busy || source.as_ref().is_none_or(|cp| cp.frozen != exit);
         let proposal = draft.clone();
-        let button = Btn::view("native-quote", "Check details", Btn::Primary, disabled,
+        let button = Btn::view(
+            "native-quote",
+            "Check details",
+            Btn::Primary,
+            disabled,
             move |w: &mut WorkspaceWindow, cx| {
                 if let Some(cp) = source.clone() {
                     let dest = if needs_address {
-                        cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default().trim().to_owned()
+                        cx.read_from_clipboard()
+                            .and_then(|i| i.text())
+                            .unwrap_or_default()
+                            .trim()
+                            .to_owned()
                     } else {
                         String::new()
                     };
                     w.native_job(JobKind::Quote(cp, proposal.clone(), dest), cx);
                 }
-            }, cx);
+            },
+            cx,
+        );
         Row::sub("Review in Cloak", hint, button, cx)
     }
 }

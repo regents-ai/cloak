@@ -127,7 +127,11 @@ impl WorkspaceWindow {
                 cx,
             );
             rows.push(Row::sub(
-                Format::pick(panel.local.local_view, "My receive address", "Imported · Unverified"),
+                Format::pick(
+                    panel.local.local_view,
+                    "My receive address",
+                    "Imported · Unverified",
+                ),
                 format!("{}\n{}", v.fingerprint, v.summary),
                 UiSurface::bar().child(copy).child(close),
                 cx,
@@ -214,7 +218,14 @@ impl WorkspaceWindow {
             rows.push(Row::sub(
                 "Offline reports",
                 "Optional. Imported addresses and balances cannot authorize a payment.",
-                tacit_btn("starfish-open-wallet", "Open report…", Btn::Ghost, busy, Job::Wallet, cx),
+                tacit_btn(
+                    "starfish-open-wallet",
+                    "Open report…",
+                    Btn::Ghost,
+                    busy,
+                    Job::Wallet,
+                    cx,
+                ),
                 cx,
             ));
         }

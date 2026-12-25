@@ -1,11 +1,10 @@
 name: Starfish native wallet
 on:
-  push:
-    branches: [feat/starfish-native-012]
   pull_request:
     paths:
       - "desktop/crates/cloak-starfish-native/**"
       - "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish*.rs"
+      - "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_wallet/**"
       - "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit/**"
       - "desktop/Cargo.lock"
       - ".github/workflows/starfish-native.yml"

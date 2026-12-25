@@ -115,7 +115,7 @@ fn scan_view(wallet: &WalletState) -> Result<WalletView, String> {
         snap.height, snap.ethereum_block
     );
     if snap.frozen {
-        summary.push_str(" · Frozen");
+        summary.push_str(&format!(" · Frozen · Checkpoint time {}", snap.timestamp));
     }
     for (asset, (shares, notes, estimate)) in ASSETS
         .into_iter()
