@@ -14,6 +14,8 @@ workspace = true
 default = []
 linux-keyring = ["dep:oo7"]
 dev-private-funds = []
+# The production Swift staticlib must omit the optional GPUI Aztec integration.
+swift-production = []
 
 [dependencies]
 base64.workspace = true

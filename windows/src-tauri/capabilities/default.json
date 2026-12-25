@@ -89,6 +89,8 @@
         { "url": "https://fireworks.ai/blog/what-zero-data-retention-means-at-fireworks" },
         { "url": "https://lutheos.com/en/privacy" },
         { "url": "https://docs.morphllm.com/quickstart" },
+        { "url": "https://inference.fluence.cloud/docs" },
+        { "url": "https://docs.offrouter.org/" },
         { "url": "mailto:build@regents.sh?subject=*" }
       ]
     },
