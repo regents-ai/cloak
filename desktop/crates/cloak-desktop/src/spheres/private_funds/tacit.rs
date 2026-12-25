@@ -226,8 +226,9 @@ impl WorkspaceWindow {
                         ))
                         .map_err(|e| e.message)?;
                     valid().ok_or("Session changed.")?;
-                    wallet::save_history(&path, &bytes, || valid().is_some())
-                        .map_err(|_| "History not saved. Check the session and choose a new file.")?;
+                    wallet::save_history(&path, &bytes, || valid().is_some()).map_err(
+                        |_| "History not saved. Check the session and choose a new file.",
+                    )?;
                     Reply::History(digest)
                 }
                 Job::Import | Job::Wallet => {

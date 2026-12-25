@@ -107,9 +107,12 @@ impl WorkspaceWindow {
                 Ok(path) => {
                     smol::unblock(move || {
                         service
-                            .starfish_prover(action, path.as_deref(), (generation, epoch), |phase| {
-                                progress.upgrade().is_some_and(|run| run.update(phase))
-                            })
+                            .starfish_prover(
+                                action,
+                                path.as_deref(),
+                                (generation, epoch),
+                                |phase| progress.upgrade().is_some_and(|run| run.update(phase)),
+                            )
                             .map(Some)
                     })
                     .await
@@ -186,7 +189,10 @@ impl WorkspaceWindow {
             super::super::shell::defer_pf(cx, |w, cx| w.run_starfish_prover(Action::Check, cx));
         }
         let (mut text, next) = match &p.status {
-            _ if hidden => ("Unlock and show Private Funds to check this prover.".into(), None),
+            _ if hidden => (
+                "Unlock and show Private Funds to check this prover.".into(),
+                None,
+            ),
             None => ("Check for a trusted local prover.".to_owned(), None),
             Some(Status::Unavailable) => (
                 "This build lacks a trusted Ziren prover hash. Installation is unavailable.".into(),

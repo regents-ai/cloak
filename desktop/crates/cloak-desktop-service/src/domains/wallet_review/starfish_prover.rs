@@ -289,7 +289,9 @@ impl DesktopService {
             return Some("Wait for the active prover to stop.");
         }
         let mem = g.governor.snapshot();
-        let free = mem.memory_budget_bytes?.saturating_sub(mem.total_estimated_bytes);
+        let free = mem
+            .memory_budget_bytes?
+            .saturating_sub(mem.total_estimated_bytes);
         (free < MEMORY_RESERVATION).then_some("Ziren needs 54 GiB of available memory.")
     }
 
@@ -505,7 +507,10 @@ mod tests {
         assert!(!host.path.exists());
         host.install(&source, || Ok(())).unwrap();
         fs::write(&source, b"incorrect").unwrap();
-        assert!(host.install(&source, || panic!("unexpected approval")).is_err());
+        assert!(
+            host.install(&source, || panic!("unexpected approval"))
+                .is_err()
+        );
         assert_eq!(fs::read(&host.path).unwrap(), expected);
         fs::write(&host.path, b"changed after install").unwrap();
         assert!(host.verify(&host.path).is_err());

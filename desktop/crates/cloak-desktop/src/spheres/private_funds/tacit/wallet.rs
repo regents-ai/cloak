@@ -14,7 +14,10 @@ impl WorkspaceWindow {
     fn wallet_visible(&self, cx: &mut Context<Self>) -> bool {
         !self.is_any_break_ui_active(cx)
             && !self.session.read(cx).private_locked()
-            && self.service.snapshot().is_ok_and(|s| !s.locked && s.private_unlocked)
+            && self
+                .service
+                .snapshot()
+                .is_ok_and(|s| !s.locked && s.private_unlocked)
             && with_window_state(cx, &self.window_id, |s| {
                 s.active_rail == PrivateFundsRailId::Tacit && !s.privacy_shield_hidden
             })
@@ -115,7 +118,10 @@ impl WorkspaceWindow {
             );
             rows.push(Row::sub(
                 "Receive · Imported data",
-                format!("{}\n{}\nOwnership and freshness unverified.", v.fingerprint, v.summary),
+                format!(
+                    "{}\n{}\nOwnership and freshness unverified.",
+                    v.fingerprint, v.summary
+                ),
                 UiSurface::bar().child(copy).child(close),
                 cx,
             ));
@@ -153,8 +159,9 @@ impl WorkspaceWindow {
             cx,
         ));
         rows.push(Row::field_strip([match &st.inputs {
-            Some(i) => UiSurface::flex_input("starfish-amount", 200., &i.amount, false)
-                .into_any_element(),
+            Some(i) => {
+                UiSurface::flex_input("starfish-amount", 200., &i.amount, false).into_any_element()
+            }
             None => self.edit_inputs("starfish-edit", "Enter amount…", cx),
         }]));
         rows.push(Row::sub(
