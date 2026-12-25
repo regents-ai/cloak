@@ -606,7 +606,7 @@
       "source": "manifest",
       "line": 1,
       "origin": "live-a2edf4582",
-      "destinationOwner": "desktop/crates/cloak-starfish-native + cloak-desktop-service + Private Funds",
+      "destinationOwner": "wallet/starfish-native + cloak-desktop-service + Private Funds",
       "platforms": {
         "macos": {
           "status": "unverified",

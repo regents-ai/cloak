@@ -21,7 +21,7 @@ fn key(pass: &str, salt: &[u8]) -> Result<ChaCha20Poly1305, String> {
     Ok(ChaCha20Poly1305::new((&*derived).into()))
 }
 
-pub(super) fn seal(root: &[u8; 32], pass: &str) -> Result<Vec<u8>, String> {
+pub fn seal(root: &[u8; 32], pass: &str) -> Result<Vec<u8>, String> {
     let mut bytes = vec![0; HEADER];
     bytes[..8].copy_from_slice(MAGIC);
     OsRng.try_fill_bytes(&mut bytes[8..]).map_err(|_| BAD)?;
@@ -39,7 +39,7 @@ pub(super) fn seal(root: &[u8; 32], pass: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-pub(super) fn open(data: &[u8], pass: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+pub fn open(data: &[u8], pass: &str) -> Result<Zeroizing<[u8; 32]>, String> {
     if data.len() != HEADER + 32 + 16 || !data.starts_with(MAGIC) {
         return Err(BAD.into());
     }

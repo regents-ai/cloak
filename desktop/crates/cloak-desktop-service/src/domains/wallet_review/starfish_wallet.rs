@@ -1,8 +1,7 @@
 //! Local, owner-present wallet operations. No agent entry point or broadcast path.
 //! A scan retains public bytes in memory. Root, notes, witnesses and proving state
 //! are reconstructed only inside the service and dropped at each operation.
-mod backup;
-use super::{DesktopService, starfish_vault::Vault};
+use super::DesktopService;
 use cloak_core::starfish_live::{format_value_units, history};
 use cloak_core::starfish_proposal::{ASSETS, StarfishProposal};
 use cloak_core::starfish_view::WalletView;
@@ -14,6 +13,7 @@ use cloak_starfish_native::{
     recovery::prepare_recovery,
     replay::WalletState,
     spend::{self, SpendRequest, SpendReview},
+    vault::Vault,
 };
 use rand::{RngCore, rngs::OsRng};
 use serde_json::Value;
@@ -289,10 +289,10 @@ impl DesktopService {
                     .try_fill_bytes(&mut *root)
                     .map_err(|_| "Randomness unavailable.")?;
                 let view = address_card(&root)?;
-                let bytes = backup::seal(&root, &pass)?;
+                let bytes = native::backup::seal(&root, &pass)?;
                 save(&path, &bytes, &check)?;
                 let saved = read_file(&path, 1024)?;
-                if backup::open(&saved, &pass)? != root {
+                if native::backup::open(&saved, &pass)? != root {
                     return Err("Could not verify the backup.".into());
                 }
                 check()?;
@@ -300,7 +300,7 @@ impl DesktopService {
                 Ok(Outcome::Open(view, None))
             }
             Action::Restore(pass, path) => {
-                let root = backup::open(&read_file(&path, 1024)?, &pass)?;
+                let root = native::backup::open(&read_file(&path, 1024)?, &pass)?;
                 let view = address_card(&root)?;
                 check()?;
                 vault.create(&root)?;

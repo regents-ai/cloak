@@ -372,16 +372,16 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         records,
     )
 
-    sf_crate = "desktop/crates/cloak-starfish-native/src"
+    sf_crate = "wallet/starfish-native/src"
     sf_service = "desktop/crates/cloak-desktop-service/src/domains/wallet_review"
     sf_panel = "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit"
     sf_files = [
         "desktop/Cargo.lock",
-        "desktop/crates/cloak-starfish-native/Cargo.toml",
+        "wallet/starfish-native/Cargo.toml",
         *(f"{sf_crate}/{name}.rs" for name in ("lib", "replay", "spend", "recovery")),
         f"{sf_service}/starfish_wallet.rs",
-        f"{sf_service}/starfish_wallet/backup.rs",
-        f"{sf_service}/starfish_vault.rs",
+        f"{sf_crate}/backup.rs",
+        f"{sf_crate}/vault.rs",
         f"{sf_panel}/wallet.rs",
         f"{sf_panel}/wallet/native.rs",
         "core/crates/cloak-core/src/starfish_live/history.rs",

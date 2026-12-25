@@ -11,7 +11,7 @@ description = "UI-agnostic Regents Cloak desktop application service, SQLite WAL
 default = []
 pack-p2p-serving = ["dep:cloak-pack-p2p-serving"]
 pack-peer-bridge = ["dep:cloak-pack-peer-bridge"]
-pack-private-crypto = ["dep:cloak-pack-private-crypto", "dep:cloak-starfish-native", "dep:pbkdf2"]
+pack-private-crypto = ["dep:cloak-pack-private-crypto", "dep:cloak-starfish-native"]
 pack-work-markets = ["dep:cloak-pack-work-markets"]
 # Dev-only fixture seeder and isolated fake custody worker. Never enabled in production builds.
 fixture-pilot = []
@@ -21,8 +21,7 @@ serde_json.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-pbkdf2 = { optional = true, version = "0.12", default-features = false, features = ["hmac"] }
-cloak-starfish-native = { path = "../cloak-starfish-native", optional = true }
+cloak-starfish-native = { path = "../../../wallet/starfish-native", optional = true }
 zeroize = "1"
 cap-std.workspace = true
 chacha20poly1305.workspace = true

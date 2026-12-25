@@ -1565,7 +1565,6 @@ dependencies = [
  "hex",
  "libc",
  "ort",
- "pbkdf2 0.12.2",
  "rand 0.8.8",
  "rusqlite",
  "rustix",
@@ -1767,7 +1766,11 @@ name = "cloak-starfish-native"
 version = "0.12.1"
 dependencies = [
  "anyhow",
+ "chacha20poly1305",
+ "cloak-core",
  "hex",
+ "pbkdf2 0.12.2",
+ "rand 0.8.8",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1775,6 +1778,8 @@ dependencies = [
  "tacit-block-v2",
  "tacit-spend-v2",
  "tacit-wallet-v2",
+ "tempfile",
+ "windows-sys 0.59.0",
  "zeroize",
 ]
 

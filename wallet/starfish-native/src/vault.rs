@@ -1,11 +1,11 @@
 //! One authenticated record for the Starfish root, spend reservations and recovery calls.
 //! Hold the vault from load through durable reservation, before releasing any prepared bytes.
+use crate::spend::Reservations;
 use cloak_core::state::{constant_time_eq, sha256};
 use cloak_core::storage::{
     FileAccess, SecretStore, make_owner_only_dir, open_verified_regular_file,
     read_bounded_regular_file_if_present, reject_symlink_path, set_owner_only_file_permissions,
 };
-use cloak_starfish_native::spend::Reservations;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -72,7 +72,7 @@ impl Envelope for SecretStore {
     }
 }
 
-pub(super) struct Vault {
+pub struct Vault {
     dir: PathBuf,
     path: PathBuf,
     // Never unlink or replace the lock file. Renaming the wallet must not release this lock.
@@ -83,7 +83,7 @@ pub(super) struct Vault {
 }
 
 impl Vault {
-    pub(super) fn open(data_dir: &Path) -> Result<Self, String> {
+    pub fn open(data_dir: &Path) -> Result<Self, String> {
         let dir = data_dir.join("tacit");
         let path = dir.join("starfish-wallet.seal");
         let lock_path = dir.join(".starfish-wallet.seal.lock");
@@ -156,18 +156,18 @@ impl Vault {
         Ok(data)
     }
 
-    pub(super) fn exists(&self) -> Result<bool, String> {
+    pub fn exists(&self) -> Result<bool, String> {
         Ok(self.read()?.is_some())
     }
 
-    pub(super) fn create(&self, root: &[u8; 32]) -> Result<(), String> {
+    pub fn create(&self, root: &[u8; 32]) -> Result<(), String> {
         if self.exists()? {
             return Err("A Starfish wallet already exists in this profile.".into());
         }
         self.persist(root, &Reservations::default(), &[])
     }
 
-    pub(super) fn load(&self) -> Result<Contents, String> {
+    pub fn load(&self) -> Result<Contents, String> {
         let sealed = self
             .read()?
             .ok_or("Create or restore a Starfish wallet first.")?;
@@ -182,7 +182,7 @@ impl Vault {
         Ok((root, reservations, hashes))
     }
 
-    pub(super) fn update(
+    pub fn update(
         &self,
         root: &[u8; 32],
         reservations: &Reservations,

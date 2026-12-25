@@ -2,9 +2,10 @@ name: Starfish native wallet
 on:
   pull_request:
     paths:
-      - "desktop/crates/cloak-starfish-native/**"
+      - "wallet/starfish-native/**"
       - "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish*.rs"
-      - "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_wallet/**"
+      - "desktop/crates/cloak-desktop-service/Cargo.toml"
+      - "desktop/Cargo.toml"
       - "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit/**"
       - "desktop/Cargo.lock"
       - ".github/workflows/starfish-native.yml"
@@ -30,7 +31,7 @@ jobs:
       - run: cargo fmt --manifest-path desktop/Cargo.toml -p cloak-starfish-native -p cloak-desktop -p cloak-desktop-service -- --check
 
   native:
-    name: Native wallet and spend proofs
+    name: Native wallet, sealed storage and spend proofs
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults:
@@ -60,10 +61,10 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked --profile verify -p cloak-starfish-native -- --test-threads=1 | tee "$RUNNER_TEMP/native.log"
-          python3 ../scripts/assert_tests_ran.py "$RUNNER_TEMP/native.log"
+          python3 ../scripts/assert_tests_ran.py --min 17 "$RUNNER_TEMP/native.log"
 
   storage:
-    name: Desktop wallet and sealed storage
+    name: Desktop owner checks and prover management
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -82,4 +83,4 @@ jobs:
         run: |
           set -o pipefail
           cargo test --manifest-path desktop/Cargo.toml --locked -p cloak-desktop-service --features pack-private-crypto starfish_ | tee "$RUNNER_TEMP/vault.log"
-          python3 scripts/assert_tests_ran.py --min 1 "$RUNNER_TEMP/vault.log"
+          python3 scripts/assert_tests_ran.py --min 5 "$RUNNER_TEMP/vault.log"

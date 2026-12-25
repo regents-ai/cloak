@@ -21,6 +21,10 @@ Private → Tacit uses [Tacit’s Rust wallet](https://github.com/z0r0z/tacit/tr
 
 Scan a frozen pool and choose **Review exit**. Copy the original lowercase payout address and choose **Check details**. Select a JSON file with just the [recovery evidence object](../wallet/starfish-worker/RECOVERY.md) for the exact scan timestamp. Independently verify its reads at the displayed Ethereum block. The app checks commitment and binding delays, prepares batches of up to five notes and can prepare credit withdrawals. It never constructs a binding that exposes private keys. Binding and submission remain external.
 
+### Integration
+
+The [Rust wallet library](../wallet/starfish-native) contains replay, proof construction, recovery, encrypted backups and sealed storage. The desktop workspace pins its dependencies. Cloak’s desktop service handles the Tor read, session checks, owner prompt, proof lease and export. The engine can be tested independently of the graphical application.
+
 ### Scope
 
 Cloak adds an agent Inbox with separate permissions, a local owner check and OS-backed reservations. Compared with the upstream web wallet, setup and proving require no extra runtime, but direct settlement, live leader checks and automatic recovery evidence collection are unavailable. OS keychain availability, full UI interaction and settlement on release hardware remain unqualified. On Mac, Windows and Linux this is **implemented in source**, unreleased and inactive until setup. Production enforcement remains unverified.

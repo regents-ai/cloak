@@ -4,9 +4,11 @@ use sha3::{Digest, Keccak256};
 use tacit_wallet_v2::{Lander, Wallet, seed_from_root};
 use zeroize::Zeroizing;
 
+pub mod backup;
 pub mod recovery;
 pub mod replay;
 pub mod spend;
+pub mod vault;
 
 pub const LANDER: &str = "0x000000000000001a8f86d612db457d7c0252a282";
 pub const DAI: &str = "0x6b175474e89094c44da98b954eedeac495271d0f";
@@ -106,7 +108,7 @@ mod tests {
         assert_eq!(
             full,
             include_str!(
-                "../../../../core/crates/cloak-core/tests/fixtures/starfish-beta-address.txt"
+                "../../../core/crates/cloak-core/tests/fixtures/starfish-beta-address.txt"
             )
             .trim()
         );
