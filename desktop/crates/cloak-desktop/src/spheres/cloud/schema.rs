@@ -43,6 +43,8 @@ pub enum CloudProviderKey {
     Fireworks,
     Lutheos,
     Morph,
+    Fluence,
+    OffRouter,
 }
 
 const PROVIDER_META: &[(&str, &str, &str)] = &[
@@ -153,6 +155,16 @@ const PROVIDER_META: &[(&str, &str, &str)] = &[
         "Morph",
         "Fast open-weight coding models and organization-approved uncensored/abliterated models.",
     ),
+    (
+        "fluence",
+        "Fluence",
+        "Chat and coding with zero retention required.",
+    ),
+    (
+        "offrouter",
+        "OffRouter",
+        "Prepaid chat. OffRouter can read your messages.",
+    ),
 ];
 
 impl CloudProviderKey {
@@ -180,6 +192,8 @@ impl CloudProviderKey {
         Self::Fireworks,
         Self::Lutheos,
         Self::Morph,
+        Self::Fluence,
+        Self::OffRouter,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -255,6 +269,8 @@ impl CloudProviderKey {
             Self::Fireworks => &[DoorRoute::Fireworks],
             Self::Lutheos => &[DoorRoute::Lutheos],
             Self::Morph => &[DoorRoute::Morph],
+            Self::Fluence => &[DoorRoute::Fluence],
+            Self::OffRouter => &[DoorRoute::OffRouter],
         }
     }
 

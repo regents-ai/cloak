@@ -8,10 +8,12 @@ pub mod deepinfra;
 pub mod dolphin;
 pub mod engy;
 pub mod fireworks;
+mod fluence;
 pub mod gray;
 pub mod lutheos;
 pub mod malibu;
 pub mod morph;
+mod offrouter;
 pub mod opengradient;
 pub mod openrouter;
 pub mod orbio;
@@ -56,6 +58,38 @@ pub(crate) fn set_default_model_if_missing(obj: &mut Map<String, Value>, default
         obj.insert("model".into(), json!(default_model));
     }
 }
+fn prepare_keyed_chat(body: &mut Value) -> Result<&mut Map<String, Value>, DoorFailure> {
+    let obj = require_json_object(body, "Expected a chat request.")?;
+    if obj.get("model").and_then(Value::as_str).is_none_or(|m| m.trim().is_empty() || m == "cloak-local") {
+        return Err(DoorFailure::bad_request("chat_model_required", "Choose a chat model first."));
+    }
+    if obj.get("store").is_some_and(|v| v != false) {
+        return Err(DoorFailure::bad_request("chat_storage_disabled", "Message storage is off for this route."));
+    }
+    if obj.get("stream") == Some(&Value::Bool(false)) {
+        obj.remove("stream_options");
+    }
+    obj.remove("store");
+    Ok(obj)
+}
+
+fn keyed_chat_error(provider: &str, status: u16) -> DoorFailure {
+    // Error bodies can repeat a user message or a credential.
+    match status {
+        400 | 422 => DoorFailure::bad_request(
+            "chat_request_declined", format!("{provider} declined this request. Check the model and token limit."),
+        ),
+        _ => crate::openai_compat::default_http_error(provider, status, &[]),
+    }
+}
+
+fn chat_models_only(body: &[u8], keep: impl Fn(&mut Value) -> bool) -> Result<Vec<u8>, DoorFailure> {
+    let mut root: Value = serde_json::from_slice(body).map_err(|_| DoorFailure::invalid_upstream())?;
+    let rows = root.get_mut("data").and_then(Value::as_array_mut).ok_or_else(DoorFailure::invalid_upstream)?;
+    rows.retain_mut(|row| row["id"].as_str().is_some_and(|id| !id.trim().is_empty()) && keep(row));
+    serde_json::to_vec(&root).map_err(|_| DoorFailure::invalid_upstream())
+}
+
 pub(crate) fn validate_models_json(body: Vec<u8>, provider: &str, require_data: bool) -> Result<Vec<u8>, DoorFailure> {
     let val: Value = serde_json::from_slice(&body)
         .map_err(|_| DoorFailure::bad_gateway("invalid_upstream_response", format!("{provider} returned unreadable /v1/models JSON.")))?;
@@ -102,6 +136,7 @@ pub use fireworks::{
     FIREWORKS_ZDR_POLICY_URL, FireworksHooks, FireworksResidency, is_fireworks_first_party_model,
     resolve_fireworks_model_for_residency,
 };
+use fluence::FluenceHooks;
 pub use gray::{GrayHooks, extract_gray_receipt_evidence};
 pub use lutheos::{
     LUTHEOS_API_BASE, LUTHEOS_DEFAULT_MODEL, LUTHEOS_DOCS_URL, LUTHEOS_PRIVACY_URL,
@@ -112,6 +147,7 @@ pub use morph::{
     MORPH_API_BASE, MORPH_DASHBOARD_URL, MORPH_DEFAULT_MODEL, MORPH_DOCS_URL,
     MORPH_PRIVILEGED_ACCESS_URL, MORPH_PUBLIC_MODELS_URL, MorphHooks,
 };
+use offrouter::OffRouterHooks;
 pub use opengradient::{
     map_opengradient_error, opengradient_models_openai_json, shared_opengradient_service, shared_opengradient_service_existing_tor,
 };
@@ -142,8 +178,10 @@ fn hooks_for_route(route: DoorRoute, s: &CloudRouteSettings, for_inference: bool
         DoorRoute::Fireworks => Box::new(FireworksHooks {
             residency: s.fireworks_residency,
         }),
+        DoorRoute::Fluence => Box::new(FluenceHooks),
         DoorRoute::Lutheos => Box::new(LutheosHooks),
         DoorRoute::Morph => Box::new(MorphHooks),
+        DoorRoute::OffRouter => Box::new(OffRouterHooks),
         DoorRoute::Malibu => Box::new(MalibuHooks {
             attribution_opt_in: s.malibu_attribution, security_profile: s.security_profile, conversation_id: None,
         }),
@@ -181,7 +219,12 @@ pub fn compat_prepare_request(
 ) -> Result<PreparedCompatRequest, DoorFailure> {
     let is_inf = method.eq_ignore_ascii_case("POST");
     let hooks = hooks_for_route(route, s, is_inf)?;
-    let url = format!("{}{suffix}", hooks.base_url());
+    let eff_suffix = if !is_inf && suffix == "/models" {
+        hooks.models_path()
+    } else {
+        suffix
+    };
+    let url = format!("{}{eff_suffix}", hooks.base_url().trim_end_matches('/'));
     hooks.validate_url(&url)?;
     if is_inf && let Some(ref mut v) = body { hooks.prepare_chat_body(v)?; }
     Ok(PreparedCompatRequest { url, headers: hooks.extra_headers(), body })
@@ -203,7 +246,11 @@ pub fn compat_postprocess_with_evidence(
         return Err(DoorFailure::bad_gateway("redirect_refused", "Provider HTTP redirect refused (origin-pinned transport)."));
     }
     if !(200..300).contains(&status) { return Err(hooks.map_http_error(status, resp_body)); }
-    let out = if is_models { hooks.normalize_models(resp_body.to_vec())? } else { resp_body.to_vec() };
+    let out = if is_models {
+        hooks.normalize_models(resp_body.to_vec())?
+    } else {
+        hooks.inspect_completion(status, resp_headers, resp_body.to_vec())?
+    };
     let evidence = match (!is_models, route) {
         (true, DoorRoute::Engy) => extract_toploc_evidence(resp_headers, &out),
         (true, DoorRoute::Gray) => extract_gray_receipt_evidence(resp_headers),
@@ -217,10 +264,26 @@ pub async fn compat_list_models(
 ) -> Result<Vec<u8>, DoorFailure> {
     OpenAiCompatAdapter::new(hooks_for_route(route, s, false)?, transport).discover_models(api_key).await.map_err(DoorFailure::from)
 }
+// Only these catalog routes promise a concrete model ID on each call.
+fn requested_model(route: DoorRoute, body: &[u8]) -> Option<String> {
+    if !matches!(route, DoorRoute::Fluence | DoorRoute::OffRouter) { return None; }
+    let request = serde_json::from_slice::<Value>(body).ok()?;
+    request["model"].as_str().map(str::to_owned)
+}
+
 pub async fn compat_complete(
     route: DoorRoute, s: &CloudRouteSettings, api_key: &str, body: &[u8], transport: CompatTransport,
 ) -> Result<Vec<u8>, DoorFailure> {
-    OpenAiCompatAdapter::new(hooks_for_route(route, s, true)?, transport).complete_once(api_key, body).await.map_err(DoorFailure::from)
+    let adapter = OpenAiCompatAdapter::new(hooks_for_route(route, s, true)?, transport);
+    let reply = adapter.complete_once(api_key, body).await?;
+    if let Some(model) = requested_model(route, body) {
+        let envelope = serde_json::from_slice(&reply).map_err(|_| DoorFailure::invalid_upstream())?;
+        crate::chat_stream::check_envelope(&envelope, Some(&model)).map_err(|e| match e {
+            crate::ChatStreamError::OtherModel => DoorFailure::bad_gateway("other_model", e.to_string()),
+            _ => DoorFailure::invalid_upstream(),
+        })?;
+    }
+    Ok(reply)
 }
 pub async fn compat_stream(
     route: DoorRoute, s: &CloudRouteSettings, api_key: &str, body: Vec<u8>,
@@ -229,10 +292,11 @@ pub async fn compat_stream(
     let (hooks, (tx, rx), key) = (hooks_for_route(route, s, true)?, mpsc::channel(32), api_key.to_string());
     tokio::spawn(async move {
         let adapter = OpenAiCompatAdapter::new(hooks, transport);
+        let model = requested_model(route, &body);
         tokio::select! {
             biased;
             () = tx.closed() => {}
-            _ = adapter.stream_completion(&key, &body, None, redaction_map, tx.clone()) => {}
+            _ = adapter.stream_completion(&key, &body, model, redaction_map, tx.clone()) => {}
         }
     });
     Ok(rx)

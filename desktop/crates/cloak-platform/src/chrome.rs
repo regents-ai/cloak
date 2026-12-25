@@ -270,6 +270,10 @@ sub_route_enum! {
         Fireworks => "fireworks" | ["fireworks-ai", "fireworks_ai", "fireworksai"],
         Lutheos => "lutheos" | ["lutheos-ai", "lutheos_ai", "lutheosai"],
         Morph => "morph" | ["morphllm", "morph-llm", "morph_llm", "morph_ai"],
+        Fluence => "fluence" | [
+            "fluence-inference", "fluence_inference", "fluence-cloud", "fluence_cloud"
+        ],
+        OffRouter => "offrouter" | ["off-router", "off_router"],
         Malibu => "malibu",
         Antseed => "antseed" | ["antseed_buyer", "antseed-buyer"],
         Chutes => "chutes" | ["sn64"],

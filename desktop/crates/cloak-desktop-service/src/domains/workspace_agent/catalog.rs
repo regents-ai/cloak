@@ -33,6 +33,17 @@ pub fn cached_pearl_models(
     Some(cat.models.into())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveProviderModel {
+    pub id: String,
+    pub display_name: String,
+    pub context_window: Option<u64>,
+    pub input_usd_per_mtok: Option<String>,
+    pub output_usd_per_mtok: Option<String>,
+    pub tools: Option<bool>,
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouteModelDef {
     pub id: &'static str,
@@ -412,6 +423,25 @@ route_catalog! {
         | "Supports ZDR pinning (allow_fallbacks: false); check account settings."
         | ["ZDR", "Standard"]
         | [("openrouter:anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5 (OpenRouter)", 200, 3_000, 15_000)];
+    "fluence" / "Private Cloud" => "Fluence" | "Zero retention" | "api.fluence.cloud"
+        | "Cloak requires zero retention. Fluence and the selected host process the request."
+        | ["ZDR"]
+        | [
+            ("fluence:openai/gpt-oss-120b", "GPT-OSS 120B (Fluence)", 131, 50, 282),
+            ("fluence:deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash (Fluence)", 1_048, 79, 313),
+            ("fluence:qwen/qwen3.6-35b-a3b", "Qwen 3.6 35B A3B (Fluence)", 262, 100, 597),
+            ("fluence:anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6 (Fluence)", 1_000, 2_201, 11_001),
+        ];
+    "offrouter" / "Private Cloud" => "OffRouter" | "Prepaid API key" | "offrouter.org"
+        | "OffRouter can read requests. Privacy varies by model."
+        | ["Standard"]
+        | [
+            ("offrouter:gpt-oss-120b", "GPT-OSS 120B (OffRouter)", 131, 144, 576),
+            ("offrouter:deepseek-v4.1-flash", "DeepSeek V4.1 Flash (OffRouter)", 200, 288, 1_152),
+            ("offrouter:qwen3.6-35b-a3b", "Qwen 3.6 35B A3B (OffRouter)", 200, 192, 1_220),
+            ("offrouter:glm-5.3-flash", "GLM 5.3 Flash (OffRouter)", 200, 144, 480),
+            ("offrouter:kimi-k3.1-pro", "Kimi K3.1 Pro (OffRouter)", 200, 1_920, 9_600),
+        ];
     "engy" / "Private Cloud" => "Engy (SN53 · Certified ZDR)" | "Certified ZDR" | "api.engy.ai"
         | "Certified ZDR (strict 503 if unavailable) + TOPLOC math proof."
         | ["ZDR"]

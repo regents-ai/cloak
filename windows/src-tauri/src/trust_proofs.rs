@@ -190,6 +190,7 @@ pub fn build_turn_usage(route: DoorRoute, venice_pays: VenicePays, venice_cost: 
         | DoorRoute::Fireworks
         | DoorRoute::Lutheos
         | DoorRoute::Morph
+        | DoorRoute::Fluence | DoorRoute::OffRouter
         | DoorRoute::Malibu
         | DoorRoute::Chutes
         | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway =>

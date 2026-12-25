@@ -166,6 +166,8 @@ impl Parity070State {
                 Some("Abliterated and standard open-weight models with contract ZDR (lutheos.com)".into()),
                 false,
             ),
+            DoorRoute::Fluence => ("Fluence credits", Some("Zero retention required.".into()), false),
+            DoorRoute::OffRouter => ("OffRouter prepaid credits", Some("Retention varies by host.".into()), false),
             DoorRoute::Morph => (
                 "Morph prepaid USD credits",
                 Some("Fast open-weight coding models and approval-gated uncensored models (api.morphllm.com)".into()),

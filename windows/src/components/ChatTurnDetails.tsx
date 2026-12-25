@@ -54,6 +54,8 @@ const CONTINUE_DETAILS: Record<CloudRoute, string> = {
   fireworks: "Fireworks AI — Zero Data Retention serverless inference with your API key.",
   lutheos: "Lutheos — OpenAI-compatible inference with your API key.",
   morph: "Morph — fast coding & apply inference with your API key.",
+  fluence: "Fluence requires zero retention. Uses your API key.",
+  offrouter: "Uses your prepaid OffRouter key. Retention varies by host.",
 };
 const formatPaymentScheme = (scheme: string | null | undefined) => humanizeSlug(scheme, { api_key: "API key" }, "API key");
 

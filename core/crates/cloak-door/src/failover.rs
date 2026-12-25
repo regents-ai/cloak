@@ -6,10 +6,10 @@ use cloak_core::{CloakConfig, ConnectedAppPolicy, DoorRoute, SecurityProfile, Sm
 use serde::{Deserialize, Serialize};
 use crate::decisions::{DecisionEngine, SmartRouteDecision};
 
-const EXTENDED_ROUTES: [DoorRoute; 14] = [
+const EXTENDED_ROUTES: [DoorRoute; 16] = [
     DoorRoute::Surplus, DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy,
-    DoorRoute::Fireworks, DoorRoute::Lutheos, DoorRoute::Morph, DoorRoute::DeepInfra,
-    DoorRoute::AkashMl, DoorRoute::Dolphin,
+    DoorRoute::Fireworks, DoorRoute::Fluence, DoorRoute::Lutheos, DoorRoute::Morph,
+    DoorRoute::OffRouter, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Dolphin,
     DoorRoute::Malibu, DoorRoute::Gray, DoorRoute::Chutes, DoorRoute::Phala,
 ];
 

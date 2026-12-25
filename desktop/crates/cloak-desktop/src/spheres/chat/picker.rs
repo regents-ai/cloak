@@ -12,6 +12,7 @@ use super::state::{
     is_chat_model_importing, marked_btn,
 };
 use super::{ChatCtx, ChatViewCtx, chat_route_brand_mark};
+use crate::spheres::cloud::{CloudProviderKey, live_models_for_provider};
 use crate::spheres::local::{
     ActiveModelDownload, blocked_download_reason, build_local_model_catalog, detect_host_hardware,
     direct_downloads_allowed, ensure_local_inputs, local_ui_entity, model_download_details,
@@ -24,7 +25,7 @@ use cloak_desktop_service::domains::workspace_agent::catalog::{
     MissingModelRecommendation, ROUTE_CATALOG, RouteCatalogDef,
 };
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
-use cloak_desktop_service::{ConversationThread, LocalPickerModel};
+use cloak_desktop_service::{ChatMode, ConversationThread, LocalPickerModel};
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute, LocalSubRoute};
 use cloak_ui_kit::{Btn, Format, NoticeTone, SearchInput, SectionTabs, ThemeTokens, UiSurface};
 use gpui_kit::component::{
@@ -192,6 +193,32 @@ fn route_models_el(
                 .child(refresh)
                 .into_any_element()
         }
+        "fluence" | "offrouter" => {
+            let rid = r.route_id;
+            let sub = if rid == "fluence" {
+                CloudSubRoute::Fluence
+            } else {
+                CloudSubRoute::OffRouter
+            };
+            let shown: Vec<_> = specs
+                .iter()
+                .copied()
+                .filter(|s| p.searching || s.visible_collapsed)
+                .collect();
+            spec_bar(&shown, blocked, p, ctx, cx)
+                .child(ctx.btn(
+                    format!("chat-picker-{rid}-models"),
+                    if p.live.keyed_models(rid).is_empty() {
+                        "Set up"
+                    } else {
+                        "All models"
+                    },
+                    Btn::Ghost,
+                    !ok || p.locked_or_break,
+                    move |c, w, cx| c.navigate(CloakDestination::Cloud { sub }, w, cx),
+                ))
+                .into_any_element()
+        }
         "tempo" | "boundless_x402" | "boundless_key"
             if specs.is_empty() || !(p.compare_open || p.searching) =>
         {
@@ -237,6 +264,12 @@ pub(crate) fn render_picker_brand_strip(
         .filter(|r| r.provider_group == group)
         .map(|r| {
             let ok = r.is_allowed(vc.sess.security_profile, vc.sess.offline_session_enforced);
+            let catalog = match r.route_id {
+                "fluence" => Some(CloudProviderKey::Fluence),
+                "offrouter" => Some(CloudProviderKey::OffRouter),
+                _ => None,
+            }
+            .map(|key| live_models_for_provider(&vc.parent.read(cx).window_id, key, vc.sess, cx));
             let target = if matches!(r.route_id, "tempo" | "boundless_x402" | "boundless_key") {
                 vc.parent
                     .read(cx)
@@ -250,6 +283,11 @@ pub(crate) fn render_picker_brand_strip(
                 && let Some(m) = vc.service.blackthorn_live_models().into_iter().next()
             {
                 Some(blackthorn_model_choice(&m))
+            } else if let Some(models) = catalog.as_deref().filter(|list| !list.is_empty()) {
+                models
+                    .iter()
+                    .find(|m| t.mode != ChatMode::Agent || m.tools != Some(false))
+                    .map(|m| (format!("{}:{}", r.route_id, m.id), m.display_name.clone()))
             } else {
                 r.models
                     .first()
@@ -258,6 +296,9 @@ pub(crate) fn render_picker_brand_strip(
             let c = ctx.clone();
             let rid = r.route_id;
             let setup_local = rid == "local" && first_local.is_none();
+            let setup_cloud = catalog
+                .filter(|_| target.is_none())
+                .and_then(|_| CloudSubRoute::from_alias(rid));
             let mark = div()
                 .when(!ok, |d| d.opacity(0.45))
                 .child(chat_route_brand_mark(rid, 14.0, cx));
@@ -266,10 +307,12 @@ pub(crate) fn render_picker_brand_strip(
                 mark,
                 r.display_name,
                 rid == active,
-                !(ok && (setup_local || target.is_some())),
+                !(ok && (setup_local || setup_cloud.is_some() || target.is_some())),
                 move |_, w, cx| {
                     if setup_local {
                         open_local_from_chat(LocalSubRoute::Models, &c, w, cx);
+                    } else if let Some(sub) = setup_cloud {
+                        c.navigate(CloakDestination::Cloud { sub }, w, cx);
                     } else if let Some((mid, nm)) = target.as_ref() {
                         pick_spec(&c, rid, mid, nm, w, cx);
                     }

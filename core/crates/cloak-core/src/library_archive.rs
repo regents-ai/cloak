@@ -138,6 +138,8 @@ fn map_route_to_mac(route: ProjectRoutePreference) -> &'static str {
         ProjectRoutePreference::Fireworks => "fireworks",
         ProjectRoutePreference::Lutheos => "lutheos",
         ProjectRoutePreference::Morph => "morph",
+        ProjectRoutePreference::Fluence => "fluence",
+        ProjectRoutePreference::OffRouter => "offrouter",
     }
 }
 
@@ -173,6 +175,12 @@ fn parse_route_flexible(raw: Option<&str>) -> ProjectRoutePreference {
         "lutheos" | "lutheos_ai" | "lutheos-ai" | "lutheosai" => ProjectRoutePreference::Lutheos,
         "morph" | "morphllm" | "morph-llm" | "morph_llm" | "morph_ai" => {
             ProjectRoutePreference::Morph
+        }
+        "fluence" | "fluence_inference" | "fluence-inference" | "fluence_ai" | "fluenceai" => {
+            ProjectRoutePreference::Fluence
+        }
+        "offrouter" | "offRouter" | "off_router" | "off-router" => {
+            ProjectRoutePreference::OffRouter
         }
         _ => ProjectRoutePreference::KeepCurrent,
     }

@@ -787,6 +787,8 @@ pub(super) fn chat_route_brand_mark(route_id: &str, size_px: f32, cx: &App) -> A
     let logo = match route_id {
         "zkapi" => return BrandMark::zk_api_circle(size_px, cx),
         "gray" => return super::cloud::gray_brand_mark(size_px, cx),
+        "fluence" => Some(BrandLogo::Fluence),
+        "offrouter" => Some(BrandLogo::OffRouter),
         "near" => Some(BrandLogo::Near),
         "phala" => Some(BrandLogo::Phala),
         "venice" => Some(BrandLogo::Venice),

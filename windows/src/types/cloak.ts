@@ -7,7 +7,8 @@ export type DoorRoute =
   | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml"
   | "malibu" | "antseed" | "chutes" | "phala" | "pearl"
   | "orbio_incognito" | "orbio_gateway"
-  | "opengradient_private" | "opengradient_verified" | "blackthorn" | "gray" | "dolphin" | "fireworks" | "lutheos" | "morph";
+  | "opengradient_private" | "opengradient_verified" | "blackthorn" | "gray" | "dolphin" | "fireworks" | "lutheos" | "morph"
+  | "fluence" | "offrouter";
 export type TripwireDecision = "block" | "scrubAndSend" | "rerouteLocal";
 export type ProjectRoutePreference = "keepCurrent" | DoorRoute;
 export type ChatAttachmentKind = "text" | "pdf" | "document" | "image" | "audio" | "video";
@@ -761,6 +762,8 @@ export const DOOR_ROUTE_META: Record<DoorRoute, { label: string; shortLabel: str
   fireworks: { label: "Fireworks AI", shortLabel: "Fireworks" },
   lutheos: { label: "Lutheos", shortLabel: "Lutheos" },
   morph: { label: "Morph", shortLabel: "Morph" },
+  fluence: { label: "Fluence Inference", shortLabel: "Fluence" },
+  offrouter: { label: "OffRouter", shortLabel: "OffRouter" },
 };
 export const AI_PROFILE_CATEGORIES: Array<{ id: AiProfileCategory; title: string; hint: string }> = (
   [["about_me", "About Me", "Role, background, and domain expertise."], ["how_i_work", "How I Work", "Communication style, tools, and formatting preferences."], ["my_projects", "My Projects", "Active workstreams, repos, and long-term goals."], ["what_ive_learned", "What I've Learned", "Notes, principles, and reusable references."], ["my_instructions", "My Instructions", "Standing rules for Local AI responses."]] as const

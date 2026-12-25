@@ -44,6 +44,8 @@ pub const COMPILED_ALLOWED_ORIGINS: &[(&str, &[&str])] = &[
     ("fireworks", &["https://api.fireworks.ai", "https://us.api.fireworks.ai"]),
     ("lutheos", &["https://lutheos.com"]),
     ("morph", &["https://api.morphllm.com", "https://www.morphllm.com"]),
+    ("fluence", &["https://api.fluence.cloud"]),
+    ("offrouter", &["https://offrouter.org"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -53,7 +55,9 @@ pub enum ProviderId {
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Malibu, Antseed, Chutes,
     OrbioIncognito, OrbioGateway,
     OpenGradientPrivate, OpenGradientVerified, Phala, Pearl, Blackthorn, Gray, Dolphin, Fireworks,
-    Lutheos, Morph,
+    Lutheos, Morph, Fluence,
+    #[serde(rename = "offrouter", alias = "off_router", alias = "offRouter")]
+    OffRouter,
     #[serde(untagged)] Custom(String),
 }
 
@@ -77,6 +81,8 @@ impl ProviderId {
             Self::Fireworks => "fireworks",
             Self::Lutheos => "lutheos",
             Self::Morph => "morph",
+            Self::Fluence => "fluence",
+            Self::OffRouter => "offrouter",
             Self::Custom(s) => s.as_str(),
         }
     }
@@ -102,6 +108,8 @@ impl ProviderId {
             DoorRoute::Fireworks => Self::Fireworks,
             DoorRoute::Lutheos => Self::Lutheos,
             DoorRoute::Morph => Self::Morph,
+            DoorRoute::Fluence => Self::Fluence,
+            DoorRoute::OffRouter => Self::OffRouter,
         }
     }
     pub fn door_route(&self) -> Option<DoorRoute> {
@@ -126,6 +134,8 @@ impl ProviderId {
             Self::Fireworks => DoorRoute::Fireworks,
             Self::Lutheos => DoorRoute::Lutheos,
             Self::Morph => DoorRoute::Morph,
+            Self::Fluence => DoorRoute::Fluence,
+            Self::OffRouter => DoorRoute::OffRouter,
             Self::Custom(_) => return None,
         })
     }
@@ -150,6 +160,10 @@ impl ProviderId {
             "fireworks" | "fireworks_ai" | "fireworks-ai" | "fireworksai" => Self::Fireworks,
             "lutheos" | "lutheos_ai" | "lutheos-ai" | "lutheosai" => Self::Lutheos,
             "morph" | "morphllm" | "morph-llm" | "morph_llm" | "morph_ai" => Self::Morph,
+            "fluence" | "fluence_inference" | "fluence-inference" | "fluence_ai" | "fluenceai" => {
+                Self::Fluence
+            }
+            "offrouter" | "off_router" | "off-router" => Self::OffRouter,
             other => Self::Custom(other.to_string()),
         }
     }
@@ -702,7 +716,14 @@ impl ProviderRegistry {
             if p == "/" { return url.path() == "/"; }
             if p.ends_with('/') { url.path().starts_with(p) } else { url.path() == p || url.path().strip_prefix(p).is_some_and(|r| r.starts_with('/')) }
         });
-        if origin_ok && path_ok { Ok(url) } else { Err(RegistryError::DisallowedUrl(raw_url.into())) }
+        let endpoint_ok = match def.id.as_str() {
+            "fluence" => matches!(
+                (url.path(), url.query()), ("/v1/models", Some("zdr=true")) | ("/v1/chat/completions", None)
+            ),
+            "offrouter" => matches!(url.path(), "/v1/models" | "/v1/chat/completions") && url.query().is_none(),
+            _ => true,
+        };
+        if origin_ok && path_ok && endpoint_ok { Ok(url) } else { Err(RegistryError::DisallowedUrl(raw_url.into())) }
     }
     pub fn apply_overlay(&mut self, overlay: &SignedCatalogOverlay) -> Result<(), RegistryError> {
         for entry in &overlay.providers {

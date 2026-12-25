@@ -127,6 +127,8 @@ export const PROVIDER_CATALOG_REGISTRY: readonly ProviderCatalogBinding[] = [
   { catalogId: "fireworks", doorRoute: "fireworks", cloudTab: null, clientPlatforms: ALL_OS, desktopUiStatus: "pending_workspace" },
   { catalogId: "lutheos", doorRoute: "lutheos", cloudTab: null, clientPlatforms: ALL_OS, desktopUiStatus: "pending_workspace" },
   { catalogId: "morph", doorRoute: "morph", cloudTab: null, clientPlatforms: ALL_OS, desktopUiStatus: "pending_workspace" },
+  { catalogId: "fluence", doorRoute: "fluence", cloudTab: null, clientPlatforms: ALL_OS, desktopUiStatus: "pending_workspace" },
+  { catalogId: "offrouter", doorRoute: "offrouter", cloudTab: null, clientPlatforms: ALL_OS, desktopUiStatus: "pending_workspace" },
 ];
 const CLOUD_PROVIDERS: ReadonlyArray<readonly [CloudProviderId, string, string]> = [
   ["near", "NEAR AI", "https://cloud.near.ai"], ["phala", "Phala", "https://phala.com"],
