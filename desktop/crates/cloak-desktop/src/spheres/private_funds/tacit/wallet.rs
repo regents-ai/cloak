@@ -1,13 +1,30 @@
-//! Address cards, offline scan reports and unsigned reviews. No secret input.
+//! In-app wallet, optional offline reports and proposal review.
+mod native;
 use super::*;
 use cloak_core::starfish_proposal::{self, ASSETS, StarfishProposal};
 use cloak_core::starfish_view::WalletView;
 
 #[derive(Clone, Default)]
 pub(super) struct WalletPanel {
+    local: native::Local,
     pub(super) view: Option<Arc<WalletView>>,
     asset: usize,
     review: Option<StarfishProposal>,
+}
+
+impl WalletPanel {
+    pub(super) fn reset(&mut self) {
+        self.local.reset();
+        *self = Self::default();
+    }
+
+    pub(super) fn discard_review(&mut self) {
+        self.review = None;
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.local.busy()
+    }
 }
 
 impl WorkspaceWindow {
@@ -80,24 +97,17 @@ impl WorkspaceWindow {
         &self,
         st: &PrivateFundsUiState,
         busy: bool,
+        blocked: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let panel = &st.tacit.wallet;
         let hidden = st.privacy_shield_hidden || self.session.read(cx).private_locked();
-        let mut rows = vec![Row::sub(
-            "My Starfish wallet",
-            "Open an offline worker report. Verify its fingerprint independently before receiving funds.",
-            tacit_btn(
-                "starfish-open-wallet",
-                "Open report…",
-                Btn::Ghost,
-                busy || hidden,
-                Job::Wallet,
-                cx,
-            ),
-            cx,
-        )];
+        let mut rows = Vec::new();
         if hidden {
+            return rows;
+        }
+        let busy = busy || self.session.read(cx).apps_paused;
+        if self.native_rows(&mut rows, panel, busy, blocked, cx) {
             return rows;
         }
         if let Some(v) = &panel.view {
@@ -117,11 +127,12 @@ impl WorkspaceWindow {
                 cx,
             );
             rows.push(Row::sub(
-                "Receive · Imported data",
-                format!(
-                    "{}\n{}\nOwnership and freshness unverified.",
-                    v.fingerprint, v.summary
+                Format::pick(
+                    panel.local.local_view,
+                    "My receive address",
+                    "Imported · Unverified",
                 ),
+                format!("{}\n{}", v.fingerprint, v.summary),
                 UiSurface::bar().child(copy).child(close),
                 cx,
             ));
@@ -196,9 +207,25 @@ impl WorkspaceWindow {
                 cx,
             );
             rows.push(Row::sub(
-                "Selected proposal · Check in the offline worker",
+                "Selected proposal · Unsigned",
                 p.review_text(),
                 UiSurface::bar().child(copy).child(clear),
+                cx,
+            ));
+            rows.push(self.prepare_row(panel, p, busy, cx));
+        }
+        if !panel.local.local_view {
+            rows.push(Row::sub(
+                "Offline reports",
+                "Optional. Imported addresses and balances cannot authorize a payment.",
+                tacit_btn(
+                    "starfish-open-wallet",
+                    "Open report…",
+                    Btn::Ghost,
+                    busy,
+                    Job::Wallet,
+                    cx,
+                ),
                 cx,
             ));
         }

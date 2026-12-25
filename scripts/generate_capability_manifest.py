@@ -372,7 +372,51 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         records,
     )
 
+    sf_crate = "wallet/starfish-native/src"
+    sf_service = "desktop/crates/cloak-desktop-service/src/domains/wallet_review"
+    sf_panel = "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit"
+    sf_files = [
+        "desktop/Cargo.lock",
+        "wallet/starfish-native/Cargo.toml",
+        *(f"{sf_crate}/{name}.rs" for name in ("lib", "replay", "spend", "recovery")),
+        f"{sf_service}/starfish_wallet.rs",
+        f"{sf_crate}/backup.rs",
+        f"{sf_crate}/vault.rs",
+        f"{sf_panel}/wallet.rs",
+        f"{sf_panel}/wallet/native.rs",
+        "core/crates/cloak-core/src/starfish_live/history.rs",
+    ]
+    sf_present = all(_read(path) for path in sf_files) and ".prove(" in _read(f"{sf_crate}/spend.rs")
+    sf_wired = sf_present and all((
+        "service.starfish_wallet(" in "".join(_read(f"{sf_panel}/wallet/native.rs").split()),
+        "spend::prove(" in _read(f"{sf_service}/starfish_wallet.rs"),
+        "self.verify_wallet_owner(" in _read(f"{sf_service}/starfish_wallet.rs"),
+    ))
+    sf_ok, sf_behav = evaluate_behavioral_verification(
+        "starfish_native_wallet", ["macos", "windows", "linux"], sf_files, records
+    )
+
     capabilities = [
+        {
+            "id": "starfish_native_wallet",
+            "pillar": "Private Funds",
+            "platform": "cross_platform_desktop",
+            "release": "source",
+            "featureGate": "pack-private-crypto",
+            "runtimePackDependency": None,
+            "defaultState": "owner_setup_required",
+            "enforcementSite": f"{sf_service}/starfish_wallet.rs:starfish_wallet",
+            "sourceImplementation": "present" if sf_present else "absent",
+            "callerWiring": {
+                platform: "wired" if sf_wired else "pending"
+                for platform in ("rustCore", "macos", "windows", "linux")
+            },
+            "behavioralVerification": sf_behav,
+            "releasedArtifactAvailability": _unreleased_artifact_note(),
+            "verificationEvidence": sf_files,
+            "statusTier": status_tier(sf_present, sf_wired, sf_ok),
+            "releaseDeltaNote": "Source only. Native note scans, spend proofs and recovery preparation require user setup. No submission.",
+        },
         {
             "id": "strict_offline_pauses_updates",
             "pillar": "Security & Updates",

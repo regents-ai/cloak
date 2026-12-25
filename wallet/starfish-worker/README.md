@@ -1,4 +1,6 @@
-# Starfish Beta for Cloak 0.12
+# Optional Starfish offline worker for Cloak 0.12
+
+For the native wallet, see [Private → Tacit](../../docs/tacit.md). The following steps are only for a separate offline machine. Do not share a root between active wallets.
 
 This development integration prepares spends offline for the Ethereum Starfish Beta pool. The desktop collects public history and reviews unsigned proposals. A separate Node.js process handles the wallet and its proofs. Neither component submits anything. **Use disposable test material while this code is under review.** No production wallet, hardware-backed key import or live settlement has been qualified.
 

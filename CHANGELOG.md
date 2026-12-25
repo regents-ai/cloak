@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Create or restore a Starfish wallet in Private → Tacit. Scan balances and prepare private proofs in Cloak with a separate owner check. Save an encrypted backup when creating a new wallet. Signing and submission stay locked.
+
 - Private → Tacit can open Starfish Beta address cards and offline note reports. Prepare deposits, private sends, withdrawals and emergency exit reviews. Local agents can propose a transaction with a separate grant. The desktop never signs or broadcasts it.
 - Check for a pinned Starfish Ziren block prover, install a verified local build and manage a single offline proving job on supported systems.
 

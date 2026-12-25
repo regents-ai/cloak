@@ -1,6 +1,35 @@
 # Tacit in Cloak 0.12
 
-The shared desktop uses Starfish **Beta** under Private → Tacit. See the [wallet and prover guide](../wallet/starfish-worker/README.md) for the pinned upstream revision, wallet reports, unsigned proposals, offline proofs and recovery boundaries. There is no live signing or submission from this panel. The older Alpha table below does not identify the active Beta deployment.
+## Native Starfish Beta wallet
+
+Private → Tacit uses [Tacit’s Rust wallet](https://github.com/z0r0z/tacit/tree/7bacc0a480fab812c097dcaa84cba5a650963b77/contracts/starfish/wallet), ledger and spend prover in the desktop process. No terminal, Node, browser, separate SDK installation or Ziren block prover is needed for a wallet proof. This is unreleased development code. Use disposable test identities only.
+
+### Setup
+
+1. Unlock Private and open Tacit. Choose **Create** and enter a strong backup passphrase twice. Save the encrypted `.cloakstar` file in a private folder. Cloak reads it back before saving your wallet. Store the passphrase separately.
+2. Alternatively, choose **Restore** for a Cloak Starfish backup, or **Import root** for the original 32-byte Tacit V2 root as 64 hex characters. A mnemonic, Ethereum private key, signature or derived seed gives the wrong wallet. Never give a root to an agent. A profile can hold one wallet and setup never overwrites it.
+3. Choose **Receive** and compare the fingerprint with an independent record. Share the full address. Enable Tor and choose **Scan notes**. Two public Ethereum endpoints must agree on the finalized block, contract state and published history. The app replays that history and decrypts notes locally. No wallet address goes to either endpoint. A failed scan produces no usable checkpoint. Agreement cannot independently prove Ethereum finality or block validity.
+
+### Review and prove
+
+1. Choose ETH, TAC, DAI or wstETH and enter the amount. **Deposit** takes tokens. **Send** and **Withdraw** take pool shares. For Send, copy the full Beta address first. For Withdraw, copy the Ethereum destination first. Confirm the displayed fingerprint or address independently.
+2. Alternatively, an authorized local agent can use `cloak_starfish_propose_tx` with the separate `draft_starfish_tx` grant. Copy the draft from Private Inbox and choose **Paste proposal**. An agent cannot load the wallet, see balances, approve or request a proof.
+3. For deposits copy your Ethereum refund address. Choose **Check details**. Review the wallet, asset, amount, recipient, fee, rate and public payout or refund. Choose **Approve and save** and confirm through the operating system. Keep the output private on encrypted storage. Anyone with a spend proof may be able to spend the notes. No transaction is signed, sent to a leader or submitted on chain by Cloak.
+4. Scan again before another payment. After a reservation, cancellation or an interrupted export can leave the inputs blocked. Reconcile against pending activity and fresh history. A restored wallet cannot see reservations made on another machine. Never use two copies concurrently. A completed export provides no evidence of settlement.
+
+### Frozen pools
+
+Scan a frozen pool and choose **Review exit**. Copy the original lowercase payout address and choose **Check details**. Select a JSON file with just the [recovery evidence object](../wallet/starfish-worker/RECOVERY.md) for the exact scan timestamp. Independently verify its reads at the displayed Ethereum block. The app checks commitment and binding delays, prepares batches of up to five notes and can prepare credit withdrawals. It never constructs a binding that exposes private keys. Binding and submission remain external.
+
+### Integration
+
+The [Rust wallet library](../wallet/starfish-native) contains replay, proof construction, recovery, encrypted backups and sealed storage. The desktop workspace pins its dependencies. Cloak’s desktop service handles the Tor read, session checks, owner prompt, proof lease and export. The engine can be tested independently of the graphical application.
+
+### Scope
+
+Cloak adds an agent Inbox with separate permissions, a local owner check and OS-backed reservations. Compared with the upstream web wallet, setup and proving require no extra runtime, but direct settlement, live leader checks and automatic recovery evidence collection are unavailable. OS keychain availability, full UI interaction and settlement on release hardware remain unqualified. On Mac, Windows and Linux this is **implemented in source**, unreleased and inactive until setup. Production enforcement remains unverified.
+
+The [optional offline worker and separate block prover](../wallet/starfish-worker/README.md) remain available for compatibility. An imported report is display-only. The Alpha addresses below are historical.
 
 # Historical Tacit Alpha and Swift preview
 

@@ -6,6 +6,8 @@ pub(crate) mod confined_worker;
 pub mod custody_bridge;
 #[cfg(feature = "pack-private-crypto")]
 pub mod starfish_prover;
+#[cfg(feature = "pack-private-crypto")]
+pub mod starfish_wallet;
 
 use chrono::{Duration, Utc};
 use cloak_core::approval_contract::{
