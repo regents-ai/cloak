@@ -4,6 +4,7 @@ use super::*;
 use cloak_core::starfish;
 use cloak_core::starfish_journal::{StarfishJournalView, StarfishOpRecord};
 use cloak_core::starfish_live::{StarfishLiveSnapshot as Snapshot, *};
+use cloak_core::tacit_pay;
 use cloak_desktop_service::domains::wallet_review::read_starfish_archive_file;
 use cloak_pack_private_crypto::normalize_tor_endpoint as normalize_tor_proxy;
 use cloak_pack_private_crypto::tacit::{
@@ -27,6 +28,9 @@ type Request = Option<(u64, Arc<str>)>;
 
 #[derive(Default, Clone)]
 pub(super) struct TacitUiState {
+    pub(super) pay_address: String,
+    pub(super) pay_eth: String,
+    pay_summary: Option<String>,
     prover_binary_verified: bool,
     pq_report: Option<PqCoverageReport>,
     live_req: Request,
@@ -51,6 +55,48 @@ enum Job {
 }
 
 impl TacitUiState {
+    pub(super) fn edit_pay_address(&mut self, value: String) {
+        self.pay_address = value;
+        self.refresh_pay();
+    }
+
+    pub(super) fn edit_pay_eth(&mut self, value: String) {
+        self.pay_eth = value;
+        self.refresh_pay();
+    }
+
+    fn refresh_pay(&mut self) {
+        let address = self.pay_address.as_str();
+        if address.is_empty() {
+            self.pay_summary = None;
+            return;
+        }
+        let summary = if self.pay_eth.is_empty() {
+            match tacit_pay::check_address(address) {
+                Ok(_) => "Pool address format checked. Enter ETH to compare a draft.".into(),
+                Err(message) => message.to_owned(),
+            }
+        } else {
+            match tacit_pay::review(address, &self.pay_eth, 1) {
+                Ok(r) => format!(
+                    "{} ETH · {} wei\nComparison code  {}\n{}",
+                    r.amount_eth,
+                    r.amount_wei,
+                    r.review_code,
+                    r.notice()
+                ),
+                Err(message) => message.to_owned(),
+            }
+        };
+        self.pay_summary = Some(summary);
+    }
+
+    fn clear_pay(&mut self) {
+        self.pay_address.clear();
+        self.pay_eth.clear();
+        self.pay_summary = None;
+    }
+
     pub(super) fn cancel_network_only(&mut self) {
         for (_, id) in [self.live_req.take(), self.pq_req.take()]
             .into_iter()
@@ -311,6 +357,37 @@ impl WorkspaceWindow {
             .flat_map(|v| v.journal.notes.iter().map(move |note| (note, v)));
         let ops: &[StarfishOpRecord] = view.map_or(&[], |v| v.journal.operations.as_slice());
         let mut rows = Vec::new();
+        if !locked {
+            const HINT: &str = "Compare a draft offline. Never paste links or recovery words.";
+            let clear = self.state_button(
+                "tacit-pay-clear",
+                "Clear",
+                t.pay_address.is_empty() && t.pay_eth.is_empty(),
+                |s| {
+                    s.tacit.clear_pay();
+                    s.pending_input_sync = Some(PrivateFundsRailId::Tacit);
+                },
+                cx,
+            );
+            rows.push(Row::selectable(
+                "tacit-pay-summary",
+                "Pay review · Ethereum · No funds move",
+                t.pay_summary.as_deref().unwrap_or(HINT).to_owned(),
+                false,
+                clear,
+                cx,
+            ));
+            if let Some(inp) = &st.inputs {
+                rows.push(Row::field_strip([
+                    UiSurface::flex_input("tacit-pay-address", 260., &inp.tacit_address, false)
+                        .into_any_element(),
+                    UiSurface::flex_input("tacit-pay-eth", 140., &inp.tacit_eth, false)
+                        .into_any_element(),
+                ]));
+            } else {
+                rows.push(self.edit_inputs("tacit-pay-edit", "Enter Pay Details…", cx));
+            }
+        }
         let mut metrics = Vec::new();
         let mut pools = Format::pick(
             blocked,
@@ -546,6 +623,33 @@ mod tests {
     use serde_json::json;
     use std::fs;
     use uuid::Uuid;
+
+    #[core::prelude::v1::test]
+    fn pay_review_replaces_stale_results_and_clears_on_disconnect() {
+        let data: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../reference/fixtures/tacit-pay.v1.json"
+        )))
+        .unwrap();
+        let mut t = TacitUiState::default();
+        let address = data["unified"].as_str().unwrap();
+        let code = data["codesAtPointZeroOneEth"][1].as_str().unwrap();
+        t.edit_pay_address(address.to_owned());
+        assert!(t.pay_summary.as_ref().unwrap().contains("format checked"));
+        t.edit_pay_eth("0.01".into());
+        assert!(t.pay_summary.as_ref().unwrap().contains(code));
+        t.edit_pay_eth("0.0000000000000000001".into());
+        assert!(!t.pay_summary.as_ref().unwrap().contains(code));
+        t.edit_pay_eth("0.01".into());
+        t.edit_pay_address(data["noPool"].as_str().unwrap().to_owned());
+        assert!(t.pay_summary.as_ref().unwrap().contains("No Pay pool"));
+        t.clear_pay();
+        assert!(t.pay_address.is_empty() && t.pay_eth.is_empty() && t.pay_summary.is_none());
+        t.edit_pay_address(address.to_owned());
+        t.edit_pay_eth("0.01".into());
+        t.teardown(true);
+        assert!(t.pay_address.is_empty() && t.pay_eth.is_empty() && t.pay_summary.is_none());
+    }
 
     fn archive() -> String {
         fn digest(tag: u8, bytes: &[u8]) -> String {

@@ -134,6 +134,7 @@ pub mod starfish_live;
 pub mod state;
 pub mod storage;
 pub mod surplus;
+pub mod tacit_pay;
 pub mod task_grant;
 pub mod net_transport;
 pub mod taskmarket;

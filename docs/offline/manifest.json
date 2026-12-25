@@ -3220,7 +3220,7 @@
       "language": "en",
       "applicableVersion": "GPUI",
       "supplement": true,
-      "sha256": "24243c60c5688ddc219a53dbd10cf865848319b96fdaa4a861c235490512a6e0",
+      "sha256": "3e357c02474c8cf8918e7cac39b3b09fc5fe1ff12a35efe596e21676efffa603",
       "aliases": [
         "/docs/cloak/desktop-workflow",
         "cloak/desktop-workflow",
@@ -3257,6 +3257,10 @@
         {
           "anchor": "delegate-a-task",
           "title": "Delegate one task from a local agent"
+        },
+        {
+          "anchor": "tacit-pay",
+          "title": "Compare a Tacit Pay draft"
         },
         {
           "anchor": "saved-chats",

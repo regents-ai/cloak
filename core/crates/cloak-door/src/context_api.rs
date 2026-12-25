@@ -17,6 +17,8 @@ use uuid::Uuid;
 use crate::error::DoorFailure;
 use crate::server::{BoxFuture, CONTEXT_CALL, check_context_request};
 
+mod tacit_pay;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextPermissionPrompt {
@@ -265,6 +267,8 @@ fn core_mcp_tools() -> Vec<Value> {
 fn local_only_mcp_tools() -> Vec<Value> {
     vec![
         crate::delegate_mcp::tool_definition(),
+        tacit_pay::check_tool(),
+        tacit_pay::draft_tool(),
         mcp_tool_def("cloak_tacit_review",
             "Save an offline Tacit/STARFISH/Prove/PQ review checklist in Private Inbox with draft permission. No wallet access.",
             props_map(&[], &[("path", enum_prop(&["Pay", "STARFISH", "Prove", "PQ"]))]), &["path"], false),
@@ -455,6 +459,9 @@ async fn dispatch_mcp_tool_call(
         }
         "cloak_delegate" => {
             crate::delegate_mcp::dispatch(backend, app_id, app_name, args, is_remote).await
+        }
+        tacit_pay::CHECK | tacit_pay::DRAFT if !is_remote => {
+            tacit_pay::dispatch(backend, app_id, app_name, name, args).await
         }
         "cloak_tacit_review" if !is_remote => {
             let (title, content) = cloak_core::starfish::review_checklist(str_arg("path").unwrap_or(""))

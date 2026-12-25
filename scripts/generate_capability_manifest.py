@@ -372,6 +372,31 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         records,
     )
 
+    pay_core = "core/crates/cloak-core/src/tacit_pay.rs"
+    pay_scopes = "core/crates/cloak-core/src/permissions.rs"
+    pay_door = "core/crates/cloak-door/src/context_api.rs"
+    pay_tools = "core/crates/cloak-door/src/context_api/tacit_pay.rs"
+    pay_ui = "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit.rs"
+    pay_state = "desktop/crates/cloak-desktop/src/spheres/private_funds/state.rs"
+    pay_tests = [
+        "core/crates/cloak-core/tests/tacit_pay.rs",
+        "core/crates/cloak-door/tests/tacit_review_gate.rs",
+        "reference/fixtures/tacit-pay.v1.json",
+    ]
+    pay_impl = "pub fn review(" in _read(pay_core) and all(
+        scope in _read(pay_scopes) for scope in ("CheckTacitPay", "DraftTacitPay")
+    )
+    pay_local = "tacit_pay::dispatch(" in _read(pay_door) and all(
+        tool in _read(pay_tools) for tool in ("cloak_tacit_check_pay", "cloak_tacit_draft_pay")
+    )
+    pay_wired = pay_impl and pay_local and "tacit_pay::review(" in _read(pay_ui) and "edit_pay_eth" in _read(pay_state)
+    pay_ok, pay_behav = evaluate_behavioral_verification(
+        "tacit_pay_review",
+        ["rust_core", "macos", "windows", "linux"],
+        [pay_core, pay_scopes, pay_door, pay_tools, pay_ui, pay_state, *pay_tests],
+        records,
+    )
+
     capabilities = [
         {
             "id": "strict_offline_pauses_updates",
@@ -633,6 +658,26 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             ],
             "statusTier": status_tier(paranoid_impl, paranoid_wired, paranoid_ok),
             "releaseDeltaNote": "Shared local-first Paranoid Mode status, single abstract question consultation, quasi-identifier disclosure review with interactive fact removal, single-worker bounded cover traffic, ApprovalBindingV3 spend lifecycle, and ObservationReceiptV2 local receipts wired across Rust, macOS, Windows 11, and Linux. Anonymous zkAPI payments remain macOS-only with no weaker substitute on Windows or Linux.",
+        },
+        {
+            "id": "tacit_pay_review",
+            "pillar": "Private Funds",
+            "platform": "cross_platform_desktop",
+            "release": "source",
+            "featureGate": "pack-private-crypto (desktop panel)",
+            "runtimePackDependency": None,
+            "defaultState": "offline_review_only",
+            "enforcementSite": pay_tools,
+            "sourceImplementation": "present" if pay_impl else "absent",
+            "callerWiring": {
+                "rustCore": "wired" if pay_impl and pay_local else "pending",
+                **{os: "wired" if pay_wired else "pending" for os in ("macos", "windows", "linux")},
+            },
+            "behavioralVerification": pay_behav,
+            "releasedArtifactAvailability": _unreleased_artifact_note(),
+            "verificationEvidence": pay_tests,
+            "statusTier": status_tier(pay_impl, pay_wired, pay_ok),
+            "releaseDeltaNote": "Offline ETH draft comparison only. Separate local check and inbox grants confer no wallet access.",
         },
         {
             "id": "visa_local_workspace",

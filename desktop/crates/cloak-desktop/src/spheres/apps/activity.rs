@@ -498,10 +498,14 @@ impl WorkspaceWindow {
                     .remaining_uses
                     .map(|u| format!(" · {} left", Format::plural(u as usize, "use", "uses")))
                     .unwrap_or_default();
-                let bud = match g.remaining_inference_budget_micro_usd() {
-                    Some(0) => "Budget exhausted ($0.00 left)".into(),
-                    Some(rem) => format!("{} remaining", Format::usd_micros(rem)),
-                    None => "No spend cap".into(),
+                use ContextPermissionScope as S;
+                let bud = match g.scope {
+                    S::CheckTacitPay | S::DraftTacitPay => "No wallet access".into(),
+                    _ => match g.remaining_inference_budget_micro_usd() {
+                        Some(0) => "Budget exhausted ($0.00 left)".into(),
+                        Some(rem) => format!("{} remaining", Format::usd_micros(rem)),
+                        None => "No spend cap".into(),
+                    },
                 };
                 let title = format!(
                     "{} · {}",

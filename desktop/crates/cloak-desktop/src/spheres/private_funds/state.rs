@@ -506,6 +506,10 @@ pub struct SharedInputs {
     pub filter: Entity<InputState>,
     pub amount: Entity<InputState>,
     pub recipient: Entity<InputState>,
+    #[cfg(feature = "pack-private-crypto")]
+    pub tacit_address: Entity<InputState>,
+    #[cfg(feature = "pack-private-crypto")]
+    pub tacit_eth: Entity<InputState>,
     pub memo: Entity<InputState>,
     pub safe_addr: Entity<InputState>,
     pub safe_passkey_signer: Entity<InputState>,
@@ -1326,6 +1330,17 @@ impl PrivateFundsUiState {
                     s.edit_invalidate("Recipient");
                 },
             ),
+            #[cfg(feature = "pack-private-crypto")]
+            tacit_address: t(
+                "Public tacit1… or bp1… address",
+                &self.tacit.pay_address,
+                512,
+                |s, v| s.tacit.edit_pay_address(v),
+            ),
+            #[cfg(feature = "pack-private-crypto")]
+            tacit_eth: t("ETH amount", &self.tacit.pay_eth, 64, |s, v| {
+                s.tacit.edit_pay_eth(v);
+            }),
             memo: t(
                 "Memo / param (0x or text)…",
                 &self.memo_draft,
@@ -1481,6 +1496,10 @@ pub fn sync_inputs_for_rail(
                 (&i.filter, ""),
                 (&i.amount, &s.amount_draft),
                 (&i.recipient, &s.recipient_draft),
+                #[cfg(feature = "pack-private-crypto")]
+                (&i.tacit_address, &s.tacit.pay_address),
+                #[cfg(feature = "pack-private-crypto")]
+                (&i.tacit_eth, &s.tacit.pay_eth),
                 (&i.memo, &s.memo_draft),
                 (&i.safe_addr, &s.safe_address_draft),
                 (&i.safe_passkey_signer, &s.safe_passkey_signer_draft),

@@ -6,6 +6,8 @@ fn tacit_review_tool_is_advertised_in_local_capabilities() {
     let tools = caps["mcpTools"].as_array().unwrap();
     for name in [
         "cloak_tacit_review",
+        "cloak_tacit_check_pay",
+        "cloak_tacit_draft_pay",
         "cloak_tacit_registry",
         "cloak_starfish_verify_archive",
         "cloak_tacit_journal_status",
@@ -25,8 +27,10 @@ async fn tacit_mcp_tools_enforce_scope_remote_lease_and_actionable_errors() {
     use std::sync::Arc;
 
     use axum::body::to_bytes;
+    use chrono::Utc;
     use cloak_core::{
-        AiProfileCategory, AiProfileEntry, ContextPermissionScope, PermissionCheckOutcome,
+        AiProfileCategory, AiProfileEntry, ContextPermissionScope, PermissionCenter,
+        PermissionCheckOutcome, PermissionDuration, PrivateInboxSource, PrivateInboxStore,
         ProjectProfile, SecurityProfile,
     };
     use cloak_door::context_api::{
@@ -47,11 +51,11 @@ async fn tacit_mcp_tools_enforce_scope_remote_lease_and_actionable_errors() {
     impl ContextBackend for TacitTestBackend {
         fn check_permission(
             &self,
-            _: Uuid,
-            _: &str,
-            _: ContextPermissionScope,
+            app: Uuid,
+            name: &str,
+            scope: ContextPermissionScope,
         ) -> PermissionCheckOutcome {
-            PermissionCheckOutcome::NeedsPrompt
+            PermissionCenter::open(&self.dir).check_and_consume(app, name, scope, Utc::now())
         }
         fn prompt_user<'a>(
             &'a self,
@@ -99,13 +103,23 @@ async fn tacit_mcp_tools_enforce_scope_remote_lease_and_actionable_errors() {
             _: Uuid,
             _: &str,
             request: &ContextDraftRequest,
-            _: Option<&str>,
+            folder: Option<&str>,
         ) -> Result<ContextDraftResult, DoorFailure> {
+            assert_eq!(request.destination.as_deref(), Some("inbox"));
+            assert!(folder.is_none() && request.folder_path.is_none());
+            let saved = PrivateInboxStore::open(&self.dir)
+                .add_item(
+                    Some(request.title.clone()),
+                    request.content.clone(),
+                    PrivateInboxSource::Note,
+                    None,
+                )
+                .unwrap();
             Ok(ContextDraftResult {
                 destination: "inbox".into(),
                 title: request.title.clone(),
                 path: None,
-                inbox_item_id: Some(Uuid::nil()),
+                inbox_item_id: Some(saved.id),
             })
         }
         fn taskmarket_data_dir(&self) -> PathBuf {
@@ -237,6 +251,88 @@ async fn tacit_mcp_tools_enforce_scope_remote_lease_and_actionable_errors() {
     let j_json: Value = serde_json::from_str(j_text).unwrap();
     assert_eq!(j_json["activeOpCount"], json!(0));
     assert_eq!(j_json["needsReconcileCount"], json!(0));
+
+    // 7. Both new tools stay local. Invalid arguments must not consume a one-use grant.
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../../reference/fixtures/tacit-pay.v1.json"
+    ))
+    .unwrap();
+    let address = vectors["unified"].as_str().unwrap();
+    let args = json!({"address": address, "amountEth": "0.01", "chainId": 1});
+    let pay_call = |name: &str, args: &Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":name,"arguments":args}})
+    };
+    let check = "cloak_tacit_check_pay";
+    let draft = "cloak_tacit_draft_pay";
+    let inbox = || PrivateInboxStore::open(tmp.path()).list();
+    let before = inbox().len();
+    for name in [check, draft] {
+        let blocked = call_mcp(&allow_b, pay_call(name, &args), Some(&[name.into()])).await;
+        assert_eq!(blocked["error"]["data"]["code"], "remote_mcp_tool_forbidden");
+        let denied = call_mcp(&deny_b, pay_call(name, &args), None).await;
+        assert_eq!(denied["error"]["data"]["code"], "permission_denied");
+    }
+    let once = |scope, folder| {
+        PermissionCenter::open(tmp.path())
+            .grant_with_options(
+                Uuid::nil(),
+                "agent",
+                scope,
+                PermissionDuration::Once,
+                vec![],
+                folder,
+                None,
+                Utc::now(),
+            )
+            .unwrap()
+    };
+    // Existing generic grants do not grant either typed permission.
+    once(ContextPermissionScope::ReadProjects, None);
+    once(ContextPermissionScope::WriteDrafts, None);
+    for name in [check, draft] {
+        let denied = call_mcp(&deny_b, pay_call(name, &args), None).await;
+        assert_eq!(denied["error"]["data"]["code"], "permission_denied");
+    }
+    once(ContextPermissionScope::CheckTacitPay, None);
+    let checked = call_mcp(&deny_b, pay_call(check, &args), None).await;
+    let result = &checked["result"]["structuredContent"];
+    assert_eq!(result["review"]["amountWei"], "10000000000000000");
+    assert_eq!(result["canExecute"], false);
+    assert!(!checked.to_string().contains(address));
+    assert_eq!(inbox().len(), before);
+
+    // A folder grant cannot be widened to inbox access.
+    once(ContextPermissionScope::DraftTacitPay, Some("out".into()));
+    let folder = call_mcp(&deny_b, pay_call(draft, &args), None).await;
+    assert_eq!(folder["error"]["data"]["code"], "folder_not_approved");
+    once(ContextPermissionScope::DraftTacitPay, None);
+    for (key, value) in [
+        ("execute", json!(true)),
+        ("folderPath", json!("other")),
+        ("amountEth", json!(0.01)),
+        ("chainId", json!(8453)),
+        ("address", json!("#gift=example-sensitive-input")),
+    ] {
+        let mut bad = args.clone();
+        bad[key] = value;
+        let error = call_mcp(&deny_b, pay_call(draft, &bad), None).await;
+        assert_eq!(error["error"]["data"]["code"], "invalid_tacit_pay");
+        assert!(!error.to_string().contains("example-sensitive-input"));
+    }
+    assert_eq!(inbox().len(), before);
+    let saved = call_mcp(&deny_b, pay_call(draft, &args), None).await;
+    let saved = &saved["result"]["structuredContent"];
+    assert_eq!(saved["status"], "draft_saved");
+    assert_eq!(saved["canExecute"], false);
+    assert_eq!(saved["reviewCode"], result["review"]["reviewCode"]);
+    let id = saved["receipt"]["inboxItemId"].as_str().unwrap();
+    let item = inbox().into_iter().find(|i| i.id.to_string() == id).unwrap();
+    assert!(item.content.contains(saved["reviewCode"].as_str().unwrap()));
+    assert!(item.content.contains("0.01 ETH"));
+    assert!(!item.content.contains(address));
+    let replay = call_mcp(&deny_b, pay_call(draft, &args), None).await;
+    assert_eq!(replay["error"]["data"]["code"], "permission_denied");
+    assert_eq!(inbox().len(), before + 1);
     assert!(
         !cloak_core::starfish_journal::default_starfish_journal_path(tmp.path()).exists(),
         "cloak_tacit_journal_status must be strictly side-effect free on read"

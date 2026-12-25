@@ -22,13 +22,15 @@ pub enum ContextPermissionScope {
     DelegateLocal,
     DelegateCloud,
     WriteDrafts,
+    CheckTacitPay,
+    DraftTacitPay,
     ReadFinancialInfo,
     ExternalPublication,
     ModifySecurityPosture,
 }
 
 impl ContextPermissionScope {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::ReadLibraryFiles,
         Self::ReadAiProfile,
         Self::ReadMemory,
@@ -36,6 +38,8 @@ impl ContextPermissionScope {
         Self::DelegateLocal,
         Self::DelegateCloud,
         Self::WriteDrafts,
+        Self::CheckTacitPay,
+        Self::DraftTacitPay,
         Self::ReadFinancialInfo,
         Self::ExternalPublication,
         Self::ModifySecurityPosture,
@@ -49,6 +53,8 @@ impl ContextPermissionScope {
             Self::ReadMemory => "Read local memory", Self::ReadProjects => "Read saved projects",
             Self::DelegateLocal => "Run tasks on this device",
             Self::DelegateCloud => "Send tasks to cloud models",
+            Self::CheckTacitPay => "Check supplied Tacit Pay details offline",
+            Self::DraftTacitPay => "Save Tacit Pay reviews to Private Inbox",
             Self::WriteDrafts => "Write drafts to approved output", Self::ReadFinancialInfo => "Read financial & wallet info",
             Self::ExternalPublication => "Publish or post externally",
             Self::ModifySecurityPosture => "Modify security posture or policy",
@@ -59,6 +65,7 @@ impl ContextPermissionScope {
             Self::ReadLibraryFiles => "read_library_files", Self::ReadAiProfile => "read_ai_profile", Self::ReadMemory => "read_memory",
             Self::ReadProjects => "read_projects", Self::WriteDrafts => "write_drafts",
             Self::DelegateLocal => "delegate_local", Self::DelegateCloud => "delegate_cloud",
+            Self::CheckTacitPay => "check_tacit_pay", Self::DraftTacitPay => "draft_tacit_pay",
             Self::ReadFinancialInfo => "read_financial_info", Self::ExternalPublication => "external_publication",
             Self::ModifySecurityPosture => "modify_security_posture",
         }
@@ -69,6 +76,8 @@ impl ContextPermissionScope {
             "read_memory" | "memory" => Some(Self::ReadMemory), "read_projects" | "projects" => Some(Self::ReadProjects),
             "delegate_local" => Some(Self::DelegateLocal),
             "delegate_cloud" => Some(Self::DelegateCloud),
+            "check_tacit_pay" => Some(Self::CheckTacitPay),
+            "draft_tacit_pay" => Some(Self::DraftTacitPay),
             "write_drafts" | "drafts" => Some(Self::WriteDrafts), "read_financial_info" | "financial" => Some(Self::ReadFinancialInfo),
             "external_publication" | "publish" => Some(Self::ExternalPublication),
             "modify_security_posture" | "posture" => Some(Self::ModifySecurityPosture),

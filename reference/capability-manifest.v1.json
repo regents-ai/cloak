@@ -630,6 +630,90 @@
       "releaseDeltaNote": "Shared local-first Paranoid Mode status, single abstract question consultation, quasi-identifier disclosure review with interactive fact removal, single-worker bounded cover traffic, ApprovalBindingV3 spend lifecycle, and ObservationReceiptV2 local receipts wired across Rust, macOS, Windows 11, and Linux. Anonymous zkAPI payments remain macOS-only with no weaker substitute on Windows or Linux."
     },
     {
+      "id": "tacit_pay_review",
+      "pillar": "Private Funds",
+      "platform": "cross_platform_desktop",
+      "release": "source",
+      "featureGate": "pack-private-crypto (desktop panel)",
+      "runtimePackDependency": null,
+      "defaultState": "offline_review_only",
+      "enforcementSite": "core/crates/cloak-door/src/context_api/tacit_pay.rs",
+      "sourceImplementation": "present",
+      "callerWiring": {
+        "rustCore": "wired",
+        "macos": "wired",
+        "windows": "wired",
+        "linux": "wired"
+      },
+      "behavioralVerification": {
+        "overallStatus": "awaiting_behavioral_verification",
+        "requiredPlatforms": [
+          "rust_core",
+          "macos",
+          "windows",
+          "linux"
+        ],
+        "trackedFiles": [
+          "core/crates/cloak-core/src/permissions.rs",
+          "core/crates/cloak-core/src/tacit_pay.rs",
+          "core/crates/cloak-core/tests/tacit_pay.rs",
+          "core/crates/cloak-door/src/context_api.rs",
+          "core/crates/cloak-door/src/context_api/tacit_pay.rs",
+          "core/crates/cloak-door/tests/tacit_review_gate.rs",
+          "desktop/crates/cloak-desktop/src/spheres/private_funds/state.rs",
+          "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit.rs",
+          "reference/fixtures/tacit-pay.v1.json"
+        ],
+        "liveFilesSha256": "sha256:6c346fe80a91a5a1c9674e6b11ec696ebdaf589f85ef4d38955a7645942db8ed",
+        "platforms": {
+          "rust_core": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:6c346fe80a91a5a1c9674e6b11ec696ebdaf589f85ef4d38955a7645942db8ed",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "macos": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:6c346fe80a91a5a1c9674e6b11ec696ebdaf589f85ef4d38955a7645942db8ed",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "windows": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:6c346fe80a91a5a1c9674e6b11ec696ebdaf589f85ef4d38955a7645942db8ed",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "linux": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:6c346fe80a91a5a1c9674e6b11ec696ebdaf589f85ef4d38955a7645942db8ed",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          }
+        }
+      },
+      "releasedArtifactAvailability": {
+        "released": false,
+        "artifact": null,
+        "note": "Not yet bound to a signed shipped release artifact; source-tree version strings do not establish release availability."
+      },
+      "verificationEvidence": [
+        "core/crates/cloak-core/tests/tacit_pay.rs",
+        "core/crates/cloak-door/tests/tacit_review_gate.rs",
+        "reference/fixtures/tacit-pay.v1.json"
+      ],
+      "statusTier": "implemented",
+      "releaseDeltaNote": "Offline ETH draft comparison only. Separate local check and inbox grants confer no wallet access."
+    },
+    {
       "id": "visa_local_workspace",
       "pillar": "Local Work & Agent Approvals",
       "platform": "cross_platform_desktop",

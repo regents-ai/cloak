@@ -1,8 +1,8 @@
 {
   "schema": "cloak.gpui.parity-matrix.v1",
   "seedCommit": "f09384b4ee8f6cd4627b2653c74b4bd30c4340aa",
-  "lastCollectedCommit": "2b0ac2efbf01715b606d269ec65dc6b91d33f2b5",
-  "totalOutcomes": 1157,
+  "lastCollectedCommit": "5da0641291826c2e10daf539125fb103e56e746c",
+  "totalOutcomes": 1158,
   "outcomes": [
     {
       "id": "abi.cloak_ffi_handle_close",
@@ -643,6 +643,29 @@
             "timestamp": "2026-12-18T03:19:31Z",
             "artifact": "https://github.com/regents-ai/cloak/actions/runs/50211861665"
           }
+        }
+      },
+      "notes": []
+    },
+    {
+      "id": "capability.tacit_pay_review",
+      "category": "capability",
+      "source": "manifest",
+      "line": 1,
+      "origin": "live-5da064129",
+      "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit.rs + core/crates/cloak-door/src/context_api/tacit_pay.rs",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
         }
       },
       "notes": []

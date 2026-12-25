@@ -1,6 +1,29 @@
-# Tacit V2 STARFISH, Swarm Node (`Prove`), and ERC-8810 PQ Recovery (Dev-Preview)
+# Tacit in Cloak
 
-## Compile-Time Release Exclusion Gate
+## Desktop 0.12.x source · offline Pay review
+
+In **Private → Tacit**, the shared desktop UI (`pack-private-crypto`) checks public addresses and exact ETH amounts. Enter the original recipient yourself. An agent can give you a comparison code without reading the form. Compare all five groups. A different amount, address or optional key commitment should change the code. Stop on a mismatch. Clearing the fields, locking Private or switching rails removes the preview. Saved drafts are separate.
+
+The [Tacit address codec](https://github.com/src-company/tacit/blob/f8af997/dapp/tacit-address.js) defines long Bech32m addresses. Cloak checks the checksum, padding, known field layout, pool presence and compressed secp256k1 public keys. The two remaining pool keys are opaque. Cloak rejects unknown flags, other networks, names and links. A PQ commitment signals that a matching key is needed. Cloak cannot verify that key, ownership, payment proofs, fees or available funds. See the [Pay privacy boundaries](https://github.com/src-company/tacit/blob/f8af997/docs/EVM-POOL.md).
+
+### Local MCP
+
+Use `tools/list` on the local `/v1/context/mcp` connection to confirm availability. Both tools require exactly `address`, `amountEth` (a positive decimal string with up to 18 fractional digits, bounded to unsigned 128-bit wei) and `chainId` (integer `1`). Use only a public address. Never submit a gift link or seed.
+
+| Tool | Per-app grant | Result |
+| --- | --- | --- |
+| `cloak_tacit_check_pay` | `check_tacit_pay` | Format, exact wei, notice and comparison code. Reads no projects or wallet data. |
+| `cloak_tacit_draft_pay` | `draft_tacit_pay` for Private Inbox | Receipt, item ID and comparison code. Saves amount and code without the address. A folder-only grant is refused. |
+
+Prefer a single-use grant. These narrow grants cannot read saved projects or write arbitrary notes. Existing project and draft grants cannot authorize these tools. Both tools are excluded from remote leases. Neither can sign, submit, reserve funds or queue a wallet proposal. A draft receipt records a note only. Share its code with the owner and check the inbox before retrying an interrupted write.
+
+For a reproducible check, use the public `bp` vector in [the fixtures](../reference/fixtures/tacit-pay.v1.json) with `"0.01"` ETH and chain `1`. Expect `5a16-67df-5228-5f5e-cd18`. The display code uses the first ten SHA-256 bytes over `cloak-tacit-pay-review-v1\0ETH\0`, big-endian chain ID (8 bytes), big-endian wei (16 bytes) and the lowercase address. It is public comparison data and grants no authority.
+
+## Earlier dev preview
+
+The following notes describe the earlier preview build and its own gates. For the Rust desktop use the feature flags and tool discovery above.
+
+### Compile-Time Release Exclusion Gate
 
 All Tacit, STARFISH V2, Swarm Node, and ERC-8810 preview surfaces are strictly compile-time gated and compiled **out** of release builds:
 
@@ -11,7 +34,7 @@ All Tacit, STARFISH V2, Swarm Node, and ERC-8810 preview surfaces are strictly c
   - Release builds omit both flags, and `scripts/build_cloak_ffi.sh` (`FORBIDDEN_RE` including `erc8810|tacit|starfish|aztec|dev_private_funds`) + `scripts/verify_prod_exclusion.py` verify zero preview symbols or strings exist in release Mach-O binaries or static libraries.
 - **No runtime env-var unlock:** Release binaries have no environment variable or hidden toggle that reveals Tacit/STARFISH or Private Funds dev previews.
 
-## Verified Mainnet Contracts (STARFISH V2 & ERC-8810)
+### Verified Mainnet Contracts (STARFISH V2 & ERC-8810)
 
 | Contract | Ethereum Mainnet Address | Role |
 |---|---|---|
@@ -26,7 +49,7 @@ All Tacit, STARFISH V2, Swarm Node, and ERC-8810 preview surfaces are strictly c
 | `TacitV2Hasher` | `0x000000000001ff6d6228b14c7120565e801fbc0e` | On-chain Poseidon2 for trustless 30-day exodus |
 | `PQRecoveryRegistry` | `0x0000000000002128fD14004c9f5EA831e93f2022` | ERC-8810 ML-DSA-44 backup registry (Ethereum, Base, Arbitrum, OP) |
 
-## Honesty & Security Invariants
+### Honesty & Security Invariants
 
 1. **Quantum posture (`docs/QUANTUM-STATUS.md`):**
    > V2 block proofs on the Ziren leg are hash-based, with no known quantum attack. Their parameters are chosen for a stated target under named assumptions, and a complete quantum security proof does not exist yet. Note memos are hybrid ML-KEM-768 and secp256k1, so reading one takes breaking both.
