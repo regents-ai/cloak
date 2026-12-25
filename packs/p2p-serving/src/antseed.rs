@@ -794,6 +794,8 @@ pub struct AntseedWalletCliReadout {
     pub cli_ready: bool,
     pub wallet_address: Option<String>,
     pub usdc_balance: Option<String>,
+    pub deposits_available: Option<String>,
+    pub deposits_reserved: Option<String>,
     pub eth_gas_balance: Option<String>,
     pub ants_summary: Option<String>,
     pub error: Option<String>,
@@ -816,17 +818,22 @@ pub fn read_antseed_wallet_cli_status(home: &Path) -> AntseedWalletCliReadout {
             .ok()
             .and_then(|o| serde_json::from_str::<Value>(&o).ok())
     };
-    if let Some(v) = cli_json(&["buyer", "identity", "list", "--json"]) {
+    if let Some(v) = cli_json(&["buyer", "balance", "--json"]) {
+        out.wallet_address = json_str_any(&v, &["address"]);
+        out.usdc_balance = json_str_any(&v, &["walletUSDC", "usdc", "usdcFormatted", "balance"]);
+        out.deposits_available = json_str_any(&v, &["depositsAvailable", "available"]);
+        out.deposits_reserved = json_str_any(&v, &["depositsReserved", "reserved"]);
+        out.eth_gas_balance = json_str_any(&v, &["eth", "ethFormatted"]);
+    }
+    if out.wallet_address.is_none()
+        && let Some(v) = cli_json(&["buyer", "identity", "list", "--json"])
+    {
         out.wallet_address = v
             .pointer("/0/address")
             .or_else(|| v.pointer("/identities/0/address"))
             .or_else(|| v.get("address"))
             .and_then(Value::as_str)
             .map(str::to_owned);
-    }
-    if let Some(v) = cli_json(&["buyer", "balance", "--json"]) {
-        out.usdc_balance = json_str_any(&v, &["usdc", "usdcFormatted", "balance"]);
-        out.eth_gas_balance = json_str_any(&v, &["eth", "ethFormatted"]);
     }
     if let Ok(raw) = run_antseed_cli_bounded(cli_path, &["ants", "status", "--json"], 8) {
         out.ants_summary = serde_json::from_str::<Value>(&raw)
@@ -842,41 +849,101 @@ pub fn read_antseed_wallet_cli_status(home: &Path) -> AntseedWalletCliReadout {
     out
 }
 
-pub fn build_and_write_antseed_runtime_health(
-    dir: &Path,
-    cli: &AntseedCliDetection,
-    os_name: &str,
-    buyer_state: &str,
-    seller_state: &str,
-    colony: &ColonyRuntimeSnapshot,
-    downloaded_cloak_model_count: u32,
-) {
-    let yield_state = if colony.phase == "sharing" || seller_state == "on" {
+/// Creates a local Antseed Gateway API key with `--allow-topup` enabled.
+/// The returned secret is never logged and must be stored encrypted immediately.
+pub fn create_antseed_gateway_topup_key(cli_path: &Path) -> Result<(String, String), String> {
+    let raw = run_antseed_cli_bounded(
+        cli_path,
+        &[
+            "gateway",
+            "key",
+            "create",
+            "--label",
+            "Cloak",
+            "--allow-topup",
+            "--json",
+        ],
+        CLI_CMD_TIMEOUT_SECS,
+    )?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|_| "Unreadable JSON from `antseed gateway key create`.".to_owned())?;
+    let id = val
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Antseed gateway did not return a key id.".to_owned())?;
+    let secret = val
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Antseed gateway did not return an API key secret.".to_owned())?;
+    Ok((id.to_owned(), secret.to_owned()))
+}
+
+/// Fetches a one-time owner-only local console/card checkout URL on loopback `:8379`.
+pub fn fetch_antseed_console_link(cli_path: &Path) -> Result<String, String> {
+    let raw = run_antseed_cli_bounded(
+        cli_path,
+        &["gateway", "console-link", "--port", "8379", "--json"],
+        10,
+    )?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|_| "Unreadable JSON from `antseed gateway console-link`.".to_owned())?;
+    let candidate = val
+        .get("setupLink")
+        .or_else(|| val.get("setup_link"))
+        .or_else(|| val.get("recoveryLink"))
+        .or_else(|| val.get("url"))
+        .or_else(|| val.get("consoleUrl"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Antseed did not return a console URL.".to_owned())?;
+    cloak_core::antseed_x402::validate_loopback_console_url(candidate)
+}
+
+pub struct AntseedRuntimeHealthArgs<'a> {
+    pub cli: &'a AntseedCliDetection,
+    pub os_name: &'a str,
+    pub buyer_state: &'a str,
+    pub seller_state: &'a str,
+    pub gateway_state: &'a str,
+    pub gateway_topup_enabled: bool,
+    pub x402_pending_topup: bool,
+    pub colony: &'a ColonyRuntimeSnapshot,
+    pub downloaded_cloak_model_count: u32,
+}
+
+pub fn build_and_write_antseed_runtime_health(dir: &Path, args: AntseedRuntimeHealthArgs<'_>) {
+    let yield_state = if args.colony.phase == "sharing" || args.seller_state == "on" {
         "active"
-    } else if colony.phase == "paused" {
+    } else if args.colony.phase == "paused" {
         "paused"
     } else {
         "inactive"
     };
     let health = AntseedOperationalHealthSnapshot {
-        tool_installed: cli.cli_installed && cli.cli_meets_minimum,
-        tool_version: cli.cli_version.clone(),
-        native_colony_ready: os_name == "macos",
-        buyer_state: buyer_state.to_owned(),
-        seller_state: seller_state.to_owned(),
-        colony_phase: colony.phase.clone(),
+        tool_installed: args.cli.cli_installed && args.cli.cli_meets_minimum,
+        tool_version: args.cli.cli_version.clone(),
+        native_colony_ready: args.os_name == "macos",
+        buyer_state: args.buyer_state.to_owned(),
+        seller_state: args.seller_state.to_owned(),
+        gateway_state: args.gateway_state.to_owned(),
+        gateway_topup_enabled: args.gateway_topup_enabled,
+        x402_pending_topup: args.x402_pending_topup,
+        colony_phase: args.colony.phase.clone(),
         peer_count: None,
         available_model_ids: Vec::new(),
-        local_model_count: u32::from(downloaded_cloak_model_count > 0),
-        downloaded_cloak_model_count,
-        colony_memory_lease_bytes: colony.memory_lease_bytes,
-        host_on_battery: colony.host_on_battery,
-        host_high_thermal: colony.host_high_thermal,
-        colony_plan_ready: colony.plan_ready,
-        external_colony_running: colony.external_colony_running,
-        colony_free_limit_needed: colony.free_limit_needed,
+        local_model_count: u32::from(args.downloaded_cloak_model_count > 0),
+        downloaded_cloak_model_count: args.downloaded_cloak_model_count,
+        colony_memory_lease_bytes: args.colony.memory_lease_bytes,
+        host_on_battery: args.colony.host_on_battery,
+        host_high_thermal: args.colony.host_high_thermal,
+        colony_plan_ready: args.colony.plan_ready,
+        external_colony_running: args.colony.external_colony_running,
+        colony_free_limit_needed: args.colony.free_limit_needed,
         serving_yield_state: yield_state.into(),
-        active_device_reservation: colony.memory_lease_id.is_some(),
+        active_device_reservation: args.colony.memory_lease_id.is_some(),
         last_observed_at: Some(chrono::Utc::now().to_rfc3339()),
     };
     let _ = write_antseed_runtime_health(dir, &health);

@@ -45,12 +45,12 @@ pub const ANTSEED_MCP_PROPOSE_TOOLS: &[&str] = &["cloak_antseed_propose_action"]
 const ALLOWED_PROPOSAL_ACTIONS: &[&str] = &[
     "authorize_self", "buyer_withdraw", "seller_register", "stake", "extend", "max_lock",
     "claim_rewards", "withdraw", "colony_link_payout", "colony_start_paid", "colony_pause",
-    "colony_resume", "buyer_start", "seller_start", "start_downloaded_model",
-    "private_funds_reconcile", "verifier_repair",
+    "colony_resume", "buyer_start", "seller_start", "gateway_start", "gateway_key_setup",
+    "x402_topup", "start_downloaded_model", "private_funds_reconcile", "verifier_repair",
 ];
 
 pub const ANTSEED_VERIFIER_PACKAGE: &str = "@antseed/antseed-verifier";
-pub const MIN_ANTSEED_CLI_VERSION: &str = "0.1.286";
+pub const MIN_ANTSEED_CLI_VERSION: &str = "0.1.289";
 pub const MIN_ANTSEED_NODE_MAJOR: u32 = 20;
 const ANTSEED_HOST_PEER_PACKAGE: &str = "@antseed/node";
 const MAX_VERIFIER_MANIFEST_BYTES: u64 = 256 * 1024;
@@ -524,6 +524,12 @@ pub struct AntseedOperationalHealthSnapshot {
     pub buyer_state: String,
     #[serde(default = "default_off_state")]
     pub seller_state: String,
+    #[serde(default = "default_off_state")]
+    pub gateway_state: String,
+    #[serde(default)]
+    pub gateway_topup_enabled: bool,
+    #[serde(default)]
+    pub x402_pending_topup: bool,
     #[serde(default = "default_idle_phase")]
     pub colony_phase: String,
     #[serde(default)]
@@ -685,7 +691,8 @@ pub fn antseed_mcp_tool_definitions() -> Vec<Value> {
                 McpProp::str("action", concat!(
                     "Allowed Antseed action (e.g. authorize_self, buyer_withdraw, seller_register, ",
                     "stake, claim_rewards, withdraw, colony_link_payout, colony_start_paid, ",
-                    "colony_pause, colony_resume, buyer_start, seller_start)."
+                    "colony_pause, colony_resume, buyer_start, seller_start, gateway_start, ",
+                    "gateway_key_setup, x402_topup)."
                 )),
                 McpProp::str("destination", "Exact target pool URL, service ID, contract, or local buyer/seller endpoint."),
                 McpProp::str("summary", "Plain-English summary of why the action is proposed."),
@@ -703,7 +710,17 @@ pub fn antseed_mcp_tool_definitions() -> Vec<Value> {
 
 fn contains_sensitive_antseed_secret(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
-    ["sslip.io/", "mal1-", "antseed-link:", "-----begin"].iter().any(|tok| lower.contains(tok))
+    [
+        "sslip.io/",
+        "mal1-",
+        "antseed-link:",
+        "antseed_",
+        "console/setup",
+        "console/recover",
+        "-----begin",
+    ]
+    .iter()
+    .any(|tok| lower.contains(tok))
         || has_64_hex_private_key(&lower)
 }
 
@@ -730,7 +747,8 @@ fn is_forbidden_posture_action(action: &str) -> bool {
 fn approval_stage_for_antseed_action(action: &str) -> ApprovalStage {
     match action {
         "authorize_self" | "buyer_withdraw" | "stake" | "extend" | "max_lock" | "claim_rewards"
-        | "withdraw" | "colony_link_payout" | "colony_start_paid" | "private_funds_reconcile" => ApprovalStage::ClaimOrFund,
+        | "withdraw" | "colony_link_payout" | "colony_start_paid" | "private_funds_reconcile"
+        | "x402_topup" => ApprovalStage::ClaimOrFund,
         "seller_register" => ApprovalStage::FinalPublish,
         _ => ApprovalStage::Execute,
     }
@@ -975,7 +993,19 @@ pub fn dispatch_antseed_mcp_tool(
             Ok(json!({
                 "domain": "antseed", "plane": "planeA_operational_health", "postureSupport": "privateCloudOnly",
                 "securityProfile": eff.as_str(), "offlineSessionEnforced": ctx.offline_session_enforced,
-                "egress": egress, "buyerLoopbackUrl": "http://127.0.0.1:8377/v1", "health": health,
+                "egress": egress, "buyerLoopbackUrl": "http://127.0.0.1:8377/v1",
+                "gatewayLoopbackUrl": "http://127.0.0.1:8379/v1",
+                "x402Topup": {
+                    "endpoint": crate::antseed_x402::ANTSEED_GATEWAY_TOPUP_URL,
+                    "settlement": "antseed_network_relayers",
+                    "facilitatorRequired": false,
+                    "minUsd": 2,
+                    "maxUsd": 500,
+                    "raisesSpendLimits": false,
+                    "idempotentRetries": true,
+                    "skillUrl": "https://antseed.com/skill.md",
+                },
+                "health": health,
                 "verifier": verifier, "pendingProposalCount": pending, "actionGraph": graph,
                 "osCapabilities": { "macos": os_capability(true), "windows": os_capability(false), "linux": os_capability(false) },
                 "disclosures": {
@@ -1122,7 +1152,35 @@ pub fn dispatch_antseed_mcp_tool(
                 "Sensitive Antseed secrets, private pool URLs, or private keys are blocked from proposals.",
                 "Proposal blocked by Cloak disclosure guard.",
             )?;
-            let max_cost_micro_usd = a.opt_u64("maxCostMicroUsd").unwrap_or(0);
+            let mut max_cost_micro_usd = a.opt_u64("maxCostMicroUsd").unwrap_or(0);
+            if norm_action == "x402_topup" {
+                if destination != crate::antseed_x402::ANTSEED_GATEWAY_TOPUP_URL {
+                    return Err((
+                        400,
+                        "invalid_x402_destination",
+                        format!(
+                            "x402_topup destination must be {}.",
+                            crate::antseed_x402::ANTSEED_GATEWAY_TOPUP_URL
+                        ),
+                    ));
+                }
+                let raw_amt = raw_args
+                    .get("amountUsd")
+                    .or_else(|| raw_args.get("amount_usd"))
+                    .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
+                    .unwrap_or_default();
+                let (amt_micro, _) = crate::antseed_x402::parse_antseed_topup_usd(&raw_amt)
+                    .map_err(|e| (400, "invalid_x402_amount", e))?;
+                if max_cost_micro_usd == 0 {
+                    max_cost_micro_usd = amt_micro;
+                } else if max_cost_micro_usd < amt_micro {
+                    return Err((
+                        400,
+                        "invalid_x402_amount",
+                        "maxCostMicroUsd must be at least the requested amountUsd.".into(),
+                    ));
+                }
+            }
             let now = Utc::now();
             let expires_at = now + Duration::minutes(PROPOSAL_TTL_MINUTES);
             let (policy_epoch, posture_hash) =

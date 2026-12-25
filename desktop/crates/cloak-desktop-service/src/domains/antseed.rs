@@ -8,6 +8,7 @@
 //! `cloak-pack-p2p-serving` when enabled.
 
 use cloak_core::antseed_mcp as am;
+use cloak_core::antseed_x402::{AntseedGatewayProbe, AntseedPendingTopupSummary};
 use serde::{Deserialize, Serialize};
 
 use crate::domains::antseed_colony::ColonyRuntimeSnapshot;
@@ -22,6 +23,16 @@ pub struct AntseedRuntimeStatus {
     pub buyer_require_verifier: bool,
     pub seller_state: String,
     pub seller_owned: bool,
+    #[serde(default)]
+    pub gateway_state: String,
+    #[serde(default)]
+    pub gateway_owned: bool,
+    #[serde(default)]
+    pub gateway_key_configured: bool,
+    #[serde(default)]
+    pub gateway_key_hint: Option<String>,
+    #[serde(default)]
+    pub pending_x402_topup: Option<AntseedPendingTopupSummary>,
     pub colony: ColonyRuntimeSnapshot,
     #[serde(default)]
     pub colony_worker_ready: bool,
@@ -43,8 +54,20 @@ pub struct AntseedDesktopWalletSnapshot {
     pub cli_ready: bool,
     pub wallet_address: Option<String>,
     pub usdc_balance: Option<String>,
+    #[serde(default)]
+    pub deposits_available: Option<String>,
+    #[serde(default)]
+    pub deposits_reserved: Option<String>,
     pub eth_gas_balance: Option<String>,
     pub deposit_summary: Option<String>,
+    #[serde(default)]
+    pub deposit_qr_uri: Option<String>,
+    #[serde(default)]
+    pub gateway: Option<AntseedGatewayProbe>,
+    #[serde(default)]
+    pub cloak_evm_wallets: Vec<(String, String)>,
+    #[serde(default)]
+    pub pending_x402_topup: Option<AntseedPendingTopupSummary>,
     pub ants_summary: Option<String>,
     pub error: Option<String>,
 }
@@ -58,6 +81,8 @@ pub struct AntseedActionRequest {
     pub amount_usdc: Option<String>,
     pub payout_wallet: Option<String>,
     pub destination: Option<String>,
+    #[serde(default)]
+    pub payer_wallet_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -67,6 +92,8 @@ pub struct AntseedActionOutcome {
     pub summary: String,
     pub detail: Option<String>,
     pub payout_code: Option<String>,
+    #[serde(default)]
+    pub console_url: Option<String>,
 }
 
 #[cfg(feature = "pack-p2p-serving")]
@@ -80,6 +107,12 @@ mod enabled {
 
     use chrono::Utc;
     use cloak_core::antseed_mcp as am;
+    use cloak_core::antseed_x402::{
+        ANTSEED_GATEWAY_KEY_CREDENTIAL_ID, ANTSEED_GATEWAY_TOPUP_URL, AntseedPendingTopupSummary,
+        AntseedX402TopupOutcome, build_antseed_deposit_qr_uri, execute_antseed_x402_topup,
+        parse_antseed_topup_usd, probe_antseed_gateway, read_pending_x402_topup_readonly,
+        resume_pending_antseed_x402_topup,
+    };
     use cloak_core::approval_contract::{
         APPROVAL_BINDING_SCHEMA_VERSION, ApprovalBindingV3, ApprovalStage,
         ExecutionRevalidationInput, verify_approval_binding_for_execution,
@@ -88,13 +121,16 @@ mod enabled {
     use cloak_core::colony_transport::{
         AntseedTryAskOutcome, fetch_buyer_deposit_status, try_ask_antseed_buyer,
     };
+    use cloak_core::credentials::{EncryptedCredentialStore, WalletSigningKey};
     use cloak_core::jcs::sha256_prefixed_jcs;
     use cloak_core::memory_governor::{LeasePriority, Preemptibility, WorkLeaseKind};
     use cloak_core::security_profile::SecurityProfile;
-    use cloak_core::storage::{ProcessJobObject, spawn_managed_child};
+    use cloak_core::storage::{ProcessJobObject, SecretStore, spawn_managed_child, with_file_lock};
+    use cloak_core::vault::WalletKind;
     use cloak_pack_p2p_serving::antseed::{
-        CLI_CMD_TIMEOUT_SECS, antseed_cli_cmd, build_and_write_antseed_runtime_health,
-        format_buyer_deposit_summary, read_antseed_wallet_cli_status,
+        AntseedRuntimeHealthArgs, CLI_CMD_TIMEOUT_SECS, antseed_cli_cmd,
+        build_and_write_antseed_runtime_health, create_antseed_gateway_topup_key,
+        fetch_antseed_console_link, format_buyer_deposit_summary, read_antseed_wallet_cli_status,
         resolve_antseed_cli_action_args, run_antseed_cli_bounded,
     };
     use serde_json::{Value, json};
@@ -106,6 +142,9 @@ mod enabled {
     };
     use crate::domains::agent_home::{live_posture_from_meta, resolve_live_policy_for_mutation};
     use crate::domains::antseed_colony::ColonyWorkerController;
+    use crate::domains::workspace_agent::runtime::{
+        load_provider_api_key_readonly, load_provider_wallet_readonly,
+    };
     use crate::service::{DesktopService, wire_to_profile};
 
     const MAX_LOG_LINES: usize = 40;
@@ -202,6 +241,7 @@ mod enabled {
     struct AntseedSupervisorInner {
         buyer: ManagedSlot,
         seller: ManagedSlot,
+        gateway: ManagedSlot,
         last_error: Option<String>,
         logs: Arc<Mutex<VecDeque<String>>>,
     }
@@ -225,6 +265,40 @@ mod enabled {
             self.last_error = None;
             Ok(())
         }
+
+        fn start_gateway(&mut self, cli: &Path) -> Result<(), String> {
+            if !self.gateway.stop() {
+                return Err("Previous Antseed gateway did not exit cleanly.".into());
+            }
+            // Stop any standalone owned buyer so `antseed gateway start` supervises the paired
+            // buyer on 127.0.0.1:8377 with the shared buyer-control secret required for
+            // decentralized seller-relayed x402 top-ups (`POST /_antseed/deposits/transfer`).
+            if self.buyer.reap().is_some() && !self.buyer.stop() {
+                return Err(
+                    "Owned standalone Antseed buyer did not stop cleanly before starting gateway."
+                        .into(),
+                );
+            }
+            if std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 8379)).is_err() {
+                return Err(
+                    "Port 8379 is unavailable. Stop any external Antseed gateway and try again."
+                        .into(),
+                );
+            }
+            let args = [
+                "gateway",
+                "start",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8379",
+                "--buyer-port",
+                "8377",
+            ];
+            self.gateway.start(cli, &args, Arc::clone(&self.logs))?;
+            self.last_error = None;
+            Ok(())
+        }
     }
 
     pub(crate) struct AntseedRuntimeSlot {
@@ -238,12 +312,97 @@ mod enabled {
                 sup: Arc::new(Mutex::new(AntseedSupervisorInner {
                     buyer: ManagedSlot::new(),
                     seller: ManagedSlot::new(),
+                    gateway: ManagedSlot::new(),
                     last_error: None,
                     logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
                 })),
                 colony: ColonyWorkerController::new(data_dir),
             }
         }
+    }
+
+    const BASE_X402_WALLET_KINDS: [(WalletKind, &str); 3] = [
+        (WalletKind::Tempo, "tempo"),
+        (WalletKind::Surplus, "surplus"),
+        (WalletKind::Venice, "venice"),
+    ];
+
+    fn wallet_kind_from_id(id: &str) -> Option<WalletKind> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "tempo" | "boundless" => Some(WalletKind::Tempo),
+            "surplus" => Some(WalletKind::Surplus),
+            "venice" => Some(WalletKind::Venice),
+            _ => None,
+        }
+    }
+
+    fn wallet_kind_id(kind: WalletKind) -> &'static str {
+        match kind {
+            WalletKind::Tempo => "tempo",
+            WalletKind::Surplus => "surplus",
+            WalletKind::Venice => "venice",
+            _ => "evm",
+        }
+    }
+
+    /// Reuses Cloak's existing encrypted Base EVM wallets (`WalletKind::Tempo` from Boundless,
+    /// `WalletKind::Surplus`, or `WalletKind::Venice`) without creating a separate wallet store.
+    fn list_base_x402_wallets_readonly(
+        data_dir: &Path,
+        ro: Option<&Path>,
+    ) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (kind, id) in BASE_X402_WALLET_KINDS {
+            if let Ok(Some((addr, _))) = load_provider_wallet_readonly(kind, data_dir, ro) {
+                out.push((id.to_owned(), addr));
+            }
+        }
+        out
+    }
+
+    fn resolve_base_x402_wallet_readonly(
+        preferred: Option<&str>,
+        data_dir: &Path,
+        ro: Option<&Path>,
+    ) -> Result<(WalletKind, String, WalletSigningKey), String> {
+        if let Some(pref) = preferred.filter(|s| !s.trim().is_empty()) {
+            let kind = wallet_kind_from_id(pref)
+                .ok_or_else(|| format!("Unsupported Cloak Base EVM wallet kind '{pref}'."))?;
+            let (addr, key) = load_provider_wallet_readonly(kind, data_dir, ro)?
+                .ok_or_else(|| format!("{} is not set up in Cloak yet.", kind.title()))?;
+            return Ok((kind, addr, key));
+        }
+        for (kind, _) in BASE_X402_WALLET_KINDS {
+            if let Some((addr, key)) = load_provider_wallet_readonly(kind, data_dir, ro)? {
+                return Ok((kind, addr, key));
+            }
+        }
+        Err(concat!(
+            "No Cloak Base EVM wallet is set up yet. Create or fund a Boundless, ",
+            "Surplus, or Venice wallet in Cloud / Private Funds, or scan the Base USDC QR code."
+        )
+        .into())
+    }
+
+    fn load_antseed_gateway_key_readonly(
+        data_dir: &Path,
+        ro: Option<&Path>,
+    ) -> Result<Option<String>, String> {
+        Ok(
+            load_provider_api_key_readonly(ANTSEED_GATEWAY_KEY_CREDENTIAL_ID, data_dir, ro)?
+                .map(|(k, _)| k),
+        )
+    }
+
+    fn mask_gateway_key_hint(raw: &str) -> String {
+        let t = raw.trim();
+        let n = t.chars().count();
+        if n < 12 {
+            return "•••••• (saved)".into();
+        }
+        let pre: String = t.chars().take(8).collect();
+        let suf: String = t.chars().skip(n - 4).collect();
+        format!("{pre}••••{suf}")
     }
 
     fn pipe_logs(
@@ -348,9 +507,22 @@ mod enabled {
             let verifier =
                 am::inspect_antseed_verifier_drift(cli.cli_path.as_deref().map(Path::new), &home);
             let col = colony.snapshot(probe_host);
-            let (buyer_state, bver, seller_state, seller_owned, last_error, recent_logs) = {
+            let (
+                buyer_state,
+                bver,
+                seller_state,
+                seller_owned,
+                gateway_state,
+                gateway_owned,
+                last_error,
+                recent_logs,
+            ) = {
                 let mut s = sup.lock().expect("antseed sup lock");
-                let (bver, slive) = (s.buyer.reap(), s.seller.reap().is_some());
+                let (bver, slive, glive) = (
+                    s.buyer.reap(),
+                    s.seller.reap().is_some(),
+                    s.gateway.reap().is_some(),
+                );
                 let logs = s
                     .logs
                     .lock()
@@ -363,25 +535,46 @@ mod enabled {
                     bver,
                     s.seller.state.clone(),
                     slive,
+                    s.gateway.state.clone(),
+                    glive,
                     s.last_error.clone(),
                     logs,
                 )
             };
-            let dl = self
-                .lock_inner()
-                .readonly_host_snapshot
-                .local_models
-                .iter()
-                .filter(|m| m.installed)
-                .count() as u32;
+            let (dl, ro_dir) = {
+                let g = self.lock_inner();
+                (
+                    g.readonly_host_snapshot
+                        .local_models
+                        .iter()
+                        .filter(|m| m.installed)
+                        .count() as u32,
+                    g.readonly_host_dir.clone(),
+                )
+            };
+            let gw_key = load_antseed_gateway_key_readonly(&dir, ro_dir.as_deref())
+                .ok()
+                .flatten();
+            let gateway_key_configured = gw_key.is_some();
+            let gateway_key_hint = gw_key.as_deref().map(mask_gateway_key_hint);
+            let pending_x402_topup = read_pending_x402_topup_readonly(&dir)
+                .ok()
+                .flatten()
+                .as_ref()
+                .map(AntseedPendingTopupSummary::from);
             build_and_write_antseed_runtime_health(
                 &dir,
-                &cli,
-                self.platform_capabilities().os,
-                &buyer_state,
-                &seller_state,
-                &col,
-                dl,
+                AntseedRuntimeHealthArgs {
+                    cli: &cli,
+                    os_name: self.platform_capabilities().os,
+                    buyer_state: &buyer_state,
+                    seller_state: &seller_state,
+                    gateway_state: &gateway_state,
+                    gateway_topup_enabled: gateway_key_configured,
+                    x402_pending_topup: pending_x402_topup.is_some(),
+                    colony: &col,
+                    downloaded_cloak_model_count: dl,
+                },
             );
             AntseedRuntimeStatus {
                 cli,
@@ -391,6 +584,11 @@ mod enabled {
                 buyer_require_verifier: bver.unwrap_or(false),
                 seller_state,
                 seller_owned,
+                gateway_state,
+                gateway_owned,
+                gateway_key_configured,
+                gateway_key_hint,
+                pending_x402_topup,
                 colony: col,
                 colony_worker_ready: colony.has_worker_identity().unwrap_or(false),
                 last_error,
@@ -433,18 +631,21 @@ mod enabled {
 
         pub fn antseed_enforce_policy_teardown(&self, reason: &str) {
             let (sup, colony) = self.antseed_slot();
-            let (buyer_ok, seller_ok) = {
+            let (buyer_ok, seller_ok, gateway_ok) = {
                 let mut s = sup.lock().expect("antseed sup lock");
-                (s.buyer.stop(), s.seller.stop())
+                (s.buyer.stop(), s.seller.stop(), s.gateway.stop())
             };
             let colony_ok = colony.stop_and_confirm(&self.runtime_bridge().handle(), reason);
-            if !buyer_ok || !seller_ok || !colony_ok {
+            if !buyer_ok || !seller_ok || !gateway_ok || !colony_ok {
                 let mut errs = Vec::new();
                 if !buyer_ok {
                     errs.push("Antseed buyer stop unconfirmed");
                 }
                 if !seller_ok {
                     errs.push("Antseed seller stop unconfirmed");
+                }
+                if !gateway_ok {
+                    errs.push("Antseed gateway stop unconfirmed");
                 }
                 if !colony_ok {
                     errs.push("Colony stop unconfirmed; memory lease retained until worker exits");
@@ -493,6 +694,7 @@ mod enabled {
                 summary: summary.into(),
                 detail: Some(addr),
                 payout_code: None,
+                console_url: None,
             })
         }
 
@@ -713,15 +915,47 @@ mod enabled {
         }
 
         pub fn antseed_read_desktop_wallet_status(&self) -> AntseedDesktopWalletSnapshot {
-            if self.lock_inner().meta.locked {
+            let (locked, ro_dir) = {
+                let g = self.lock_inner();
+                (g.meta.locked, g.readonly_host_dir.clone())
+            };
+            if locked {
                 return AntseedDesktopWalletSnapshot {
-                    error: Some("Unlock Cloak to inspect Base wallet & ANTS status.".into()),
+                    error: Some(
+                        "Unlock Cloak to inspect Base wallet, x402 Gateway, & ANTS status.".into(),
+                    ),
                     ..Default::default()
                 };
             }
-            let cli_data = read_antseed_wallet_cli_status(&home_dir_fallback(&self.data_dir()));
+            let dir = self.data_dir();
+            let cloak_evm_wallets = list_base_x402_wallets_readonly(&dir, ro_dir.as_deref());
+            let gw_key = load_antseed_gateway_key_readonly(&dir, ro_dir.as_deref())
+                .ok()
+                .flatten();
+            let pending_x402_topup = read_pending_x402_topup_readonly(&dir)
+                .ok()
+                .flatten()
+                .as_ref()
+                .map(AntseedPendingTopupSummary::from);
+            let gateway = self
+                .runtime_bridge()
+                .handle()
+                .block_on(probe_antseed_gateway(
+                    gw_key.as_deref(),
+                    Duration::from_secs(3),
+                ));
+            let cli_data = read_antseed_wallet_cli_status(&home_dir_fallback(&dir));
             if cli_data.error.is_some() {
+                let fallback_addr = gateway.buyer_address.clone();
+                let deposit_qr_uri = fallback_addr
+                    .as_deref()
+                    .and_then(|a| build_antseed_deposit_qr_uri(a, None).ok());
                 return AntseedDesktopWalletSnapshot {
+                    wallet_address: fallback_addr,
+                    deposit_qr_uri,
+                    gateway: Some(gateway),
+                    cloak_evm_wallets,
+                    pending_x402_topup,
                     error: cli_data.error,
                     ..Default::default()
                 };
@@ -731,12 +965,28 @@ mod enabled {
                 .handle()
                 .block_on(fetch_buyer_deposit_status(Duration::from_secs(3)))
                 .map(|dep| format_buyer_deposit_summary(&dep));
+            let wallet_address = cli_data
+                .wallet_address
+                .or_else(|| gateway.buyer_address.clone());
+            let deposit_qr_uri = wallet_address
+                .as_deref()
+                .and_then(|a| build_antseed_deposit_qr_uri(a, None).ok());
+            let usdc_balance = cli_data.usdc_balance.or_else(|| gateway.wallet_usd.clone());
+            let deposits_available = cli_data
+                .deposits_available
+                .or_else(|| gateway.available_usd.clone());
             AntseedDesktopWalletSnapshot {
                 cli_ready: cli_data.cli_ready,
-                wallet_address: cli_data.wallet_address,
-                usdc_balance: cli_data.usdc_balance,
+                wallet_address,
+                usdc_balance,
+                deposits_available,
+                deposits_reserved: cli_data.deposits_reserved,
                 eth_gas_balance: cli_data.eth_gas_balance,
                 deposit_summary,
+                deposit_qr_uri,
+                gateway: Some(gateway),
+                cloak_evm_wallets,
+                pending_x402_topup,
                 ants_summary: cli_data.ants_summary,
                 error: None,
             }
@@ -755,13 +1005,13 @@ mod enabled {
                 ..Default::default()
             };
             let fast: Option<Result<String, String>> = match act {
-                "buyer_stop" | "seller_stop" => {
+                "buyer_stop" | "seller_stop" | "gateway_stop" => {
                     let (sup, _) = self.antseed_slot();
                     let mut s = sup.lock().expect("antseed sup lock");
-                    let (lbl, stopped) = if act == "buyer_stop" {
-                        ("buyer", s.buyer.stop())
-                    } else {
-                        ("seller", s.seller.stop())
+                    let (lbl, stopped) = match act {
+                        "buyer_stop" => ("buyer", s.buyer.stop()),
+                        "seller_stop" => ("seller", s.seller.stop()),
+                        _ => ("gateway", s.gateway.stop()),
                     };
                     if stopped {
                         s.last_error = None;
@@ -818,15 +1068,20 @@ mod enabled {
 
             let stage = match act {
                 "buyer_withdraw" | "stake" | "extend" | "max_lock" | "claim_rewards"
-                | "withdraw" | "authorize_self" | "colony_link_payout" => {
+                | "withdraw" | "authorize_self" | "colony_link_payout" | "x402_topup" => {
                     ApprovalStage::ClaimOrFund
                 }
                 _ => ApprovalStage::Execute,
             };
+            let default_dest = if matches!(act, "x402_topup" | "x402_resume_pending") {
+                ANTSEED_GATEWAY_TOPUP_URL
+            } else {
+                "antseed://base/8453"
+            };
             let (binding, exp_gen, exp_meta_epoch) = self.authorize_antseed_effect(
                 &format!("antseed.{act}"),
                 stage,
-                req.destination.as_deref().unwrap_or("antseed://base/8453"),
+                req.destination.as_deref().unwrap_or(default_dest),
                 &format!("Confirm Antseed action: {act}"),
                 "USDC",
                 &json!({
@@ -834,6 +1089,7 @@ mod enabled {
                     "requireVerifier": req.require_verifier,
                     "amountUsdc": req.amount_usdc,
                     "payoutWallet": req.payout_wallet,
+                    "payerWalletKind": req.payer_wallet_kind,
                 }),
             )?;
 
@@ -851,6 +1107,190 @@ mod enabled {
             };
 
             let result: Result<AntseedActionOutcome, String> = (|| match act {
+                "gateway_start" => {
+                    let p = require_cli(true)?;
+                    let (sup, _) = self.antseed_slot();
+                    let mut s = sup.lock().expect("antseed sup lock");
+                    self.ensure_authorized_posture_live(
+                        exp_gen,
+                        exp_meta_epoch,
+                        "starting Antseed gateway",
+                    )?;
+                    if let Err(e) = s.start_gateway(&p) {
+                        s.gateway.state = "failed".into();
+                        s.last_error = Some(e.clone());
+                        return Err(e);
+                    }
+                    Ok(outcome(
+                        "Started Antseed Gateway on 127.0.0.1:8379 (x402 seller-relayed top-ups enabled by default)."
+                            .into(),
+                    ))
+                }
+                "gateway_key_setup" => {
+                    let p = require_cli(true)?;
+                    self.ensure_authorized_posture_live(
+                        exp_gen,
+                        exp_meta_epoch,
+                        "creating Antseed gateway top-up key",
+                    )?;
+                    let (key_id, secret) = create_antseed_gateway_topup_key(&p)?;
+                    let hint = mask_gateway_key_hint(&secret);
+                    let cred_path = dir.join("credentials.enc");
+                    with_file_lock(&cred_path, || {
+                        let mut store =
+                            EncryptedCredentialStore::open(&cred_path, SecretStore::new(&dir))
+                                .map_err(|e| std::io::Error::other(e.to_string()))?;
+                        store
+                            .set_provider_api_key(ANTSEED_GATEWAY_KEY_CREDENTIAL_ID, Some(secret))
+                            .map_err(|e| std::io::Error::other(e.to_string()))
+                    })
+                    .map_err(|e: std::io::Error| {
+                        format!(
+                            "Created Antseed gateway key but failed to save encrypted copy: {e}"
+                        )
+                    })?;
+                    self.door_gateway_reload_credentials();
+                    Ok(AntseedActionOutcome {
+                        action: act.into(),
+                        summary: format!(
+                            "Saved encrypted Antseed Gateway key ({hint}) with --allow-topup enabled."
+                        ),
+                        detail: Some(format!("Key ID {key_id}")),
+                        ..Default::default()
+                    })
+                }
+                "gateway_console_link" => {
+                    let p = require_cli(true)?;
+                    self.ensure_authorized_posture_live(
+                        exp_gen,
+                        exp_meta_epoch,
+                        "opening Antseed Card checkout console link",
+                    )?;
+                    let url = fetch_antseed_console_link(&p)?;
+                    Ok(AntseedActionOutcome {
+                        action: act.into(),
+                        summary: "Prepared owner-only Antseed Console link (Wallet & Funding → Add funds → Card)."
+                            .into(),
+                        console_url: Some(url),
+                        ..Default::default()
+                    })
+                }
+                "x402_topup" => {
+                    let raw_amt = req
+                        .amount_usdc
+                        .as_deref()
+                        .ok_or("Enter a USDC top-up amount between $2 and $500.")?;
+                    let (_, clean_amt) = parse_antseed_topup_usd(raw_amt)?;
+                    let ro_dir = self.lock_inner().readonly_host_dir.clone();
+                    let gw_key = load_antseed_gateway_key_readonly(&dir, ro_dir.as_deref())?
+                        .ok_or_else(|| {
+                            "Create a Cloak Antseed Gateway key (--allow-topup) first.".to_owned()
+                        })?;
+                    let (wallet_kind, payer_addr, wallet_key) = resolve_base_x402_wallet_readonly(
+                        req.payer_wallet_kind.as_deref(),
+                        &dir,
+                        ro_dir.as_deref(),
+                    )?;
+                    self.ensure_authorized_posture_live(
+                        exp_gen,
+                        exp_meta_epoch,
+                        "signing Base USDC x402 top-up",
+                    )?;
+                    let expected_pay_to = req
+                        .payout_wallet
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let res =
+                        self.runtime_bridge()
+                            .handle()
+                            .block_on(execute_antseed_x402_topup(
+                                &dir,
+                                &gw_key,
+                                &payer_addr,
+                                &wallet_key,
+                                &clean_amt,
+                                expected_pay_to,
+                            ))?;
+                    let wk = wallet_kind_id(wallet_kind);
+                    match res {
+                        AntseedX402TopupOutcome::Paid {
+                            topped_up_usd,
+                            transaction,
+                            credits_available,
+                            ..
+                        } => Ok(AntseedActionOutcome {
+                            action: act.into(),
+                            summary: format!(
+                                "Paid ${topped_up_usd} USDC via Antseed seller relayers ({wk} wallet). \
+                                 Credits arrive {credits_available} (-$0.05 sweep fee)."
+                            ),
+                            detail: (!transaction.is_empty())
+                                .then_some(format!("Base tx {transaction}")),
+                            ..Default::default()
+                        }),
+                        AntseedX402TopupOutcome::Pending {
+                            amount_usd,
+                            retry_after_secs,
+                            message,
+                            ..
+                        } => Ok(AntseedActionOutcome {
+                            action: act.into(),
+                            summary: format!(
+                                "Top-up of ${amount_usd} USDC handed to Antseed seller relayers (pending). \
+                                 Check again in {retry_after_secs}s — retries charge once."
+                            ),
+                            detail: Some(message),
+                            ..Default::default()
+                        }),
+                        AntseedX402TopupOutcome::Refused { message, .. } => Err(message),
+                    }
+                }
+                "x402_resume_pending" => {
+                    let ro_dir = self.lock_inner().readonly_host_dir.clone();
+                    let gw_key = load_antseed_gateway_key_readonly(&dir, ro_dir.as_deref())?
+                        .ok_or_else(|| "Cloak Antseed Gateway key is missing.".to_owned())?;
+                    self.ensure_authorized_posture_live(
+                        exp_gen,
+                        exp_meta_epoch,
+                        "checking pending x402 top-up",
+                    )?;
+                    let res = self
+                        .runtime_bridge()
+                        .handle()
+                        .block_on(resume_pending_antseed_x402_topup(&dir, &gw_key))?;
+                    match res {
+                        AntseedX402TopupOutcome::Paid {
+                            topped_up_usd,
+                            transaction,
+                            credits_available,
+                            ..
+                        } => Ok(AntseedActionOutcome {
+                            action: act.into(),
+                            summary: format!(
+                                "Confirmed ${topped_up_usd} USDC top-up on Base. Credits arrive {credits_available}."
+                            ),
+                            detail: (!transaction.is_empty())
+                                .then_some(format!("Base tx {transaction}")),
+                            ..Default::default()
+                        }),
+                        AntseedX402TopupOutcome::Pending {
+                            amount_usd,
+                            retry_after_secs,
+                            message,
+                            ..
+                        } => Ok(AntseedActionOutcome {
+                            action: act.into(),
+                            summary: format!(
+                                "Top-up of ${amount_usd} USDC is still settling on Base. \
+                                 Retry in {retry_after_secs}s — charged at most once."
+                            ),
+                            detail: Some(message),
+                            ..Default::default()
+                        }),
+                        AntseedX402TopupOutcome::Refused { message, .. } => Err(message),
+                    }
+                }
                 "buyer_start" => {
                     let p = require_cli(true)?;
                     if req.require_verifier {
@@ -974,6 +1414,7 @@ mod enabled {
                             .into(),
                         detail: Some(format!("Payout wallet {w}")),
                         payout_code: Some(code),
+                        console_url: None,
                     })
                 }
                 _ => {
@@ -990,6 +1431,7 @@ mod enabled {
                         ),
                         detail: (!out.is_empty()).then_some(out),
                         payout_code: None,
+                        console_url: None,
                     })
                 }
             })();
