@@ -899,7 +899,7 @@ impl WorkspaceWindow {
             .children(phase_card)
             .children(reader_card)
             .children(search_in.map(|inp| {
-                SearchInput::field("websites-offline-search-input", &inp, None, cx)
+                SearchInput::labeled("websites-offline-search-input", &inp, "Search saved websites", None, cx)
             }))
             .children(search_card)
             .child(UiSurface::section_header(

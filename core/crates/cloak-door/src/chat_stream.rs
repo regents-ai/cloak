@@ -147,7 +147,7 @@ pub enum ChatStreamError {
 
 // Some compatible servers omit the model. A declared identity must match the
 // wire ID exactly, including a managed llama-server's configured --alias.
-fn check_envelope(reply: &Value, expected: Option<&str>) -> Result<(), ChatStreamError> {
+pub(crate) fn check_envelope(reply: &Value, expected: Option<&str>) -> Result<(), ChatStreamError> {
     if let Some(err) = reply.get("error").filter(|v| !v.is_null()) {
         let said = err.get("message").or_else(|| err.get("code")).unwrap_or(err)
             .as_str().unwrap_or("the provider sent an error");

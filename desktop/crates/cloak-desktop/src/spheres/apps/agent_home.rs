@@ -294,10 +294,11 @@ fn build_shielded_entry(
 }
 
 fn wallet_entry(it: &InboxProposalRef) -> AgentHomeProposalEntry {
-    let stale = (it.state != "awaiting_review").then(|| format!("Current state: {}", it.state));
+    let status = super::wallet_review_status(&it.state);
+    let stale = (it.state != "awaiting_review").then(|| format!("Current state · {status}"));
     let effect = format!(
-        "rev {} · {} · {} (detail loads strictly on open)",
-        it.revision, it.state, it.environment_badge
+        "Revision {} · {status} · {}",
+        it.revision, it.environment_badge
     );
     proposal_entry(
         (
@@ -306,7 +307,7 @@ fn wallet_entry(it: &InboxProposalRef) -> AgentHomeProposalEntry {
             "Wallet Review",
         ),
         (
-            format!("{} · {}", it.proposal_id, it.summary_label),
+            format!("Proposal ID {} · {}", it.proposal_id, it.summary_label),
             effect,
             "Owner / Wallet Broker".into(),
         ),
@@ -1289,7 +1290,6 @@ fn render_proposal_row(
         .cost_micro_usd
         .map(Format::usd_micros)
         .unwrap_or_else(|| "No spend".into());
-    let sub = p.stale_reason.as_deref().unwrap_or(&p.exact_effect);
     let st_lbl = format!("{} · {cost}", proposal_status_label(p.status));
     let st_tone = if p.status == PendingProposalStatus::Stale {
         NoticeTone::SecurityOrange
@@ -1444,18 +1444,28 @@ fn render_proposal_row(
         }
         ProposalActionKind::ReadOnly => {}
     }
-    let title = format!(
-        "[{}] {} ({})",
-        p.domain_title,
-        Format::end_truncate(&p.title, 42),
-        Format::middle_truncate(&p.id, 14)
-    );
-    let detail = format!(
-        "{} · {}",
-        Format::end_truncate(&p.proposed_by, 20),
-        Format::end_truncate(sub, 50)
-    );
-    VirtualList::row(
+    let (title, detail) = if let Some(pid) = &p.wallet_proposal_id {
+        (
+            format!("Proposal ID {pid} · {}", p.proposed_by),
+            p.exact_effect.clone(),
+        )
+    } else {
+        let sub = p.stale_reason.as_deref().unwrap_or(&p.exact_effect);
+        (
+            format!(
+                "[{}] {} ({})",
+                p.domain_title,
+                Format::end_truncate(&p.title, 42),
+                Format::middle_truncate(&p.id, 14)
+            ),
+            format!(
+                "{} · {}",
+                Format::end_truncate(&p.proposed_by, 20),
+                Format::end_truncate(sub, 50)
+            ),
+        )
+    };
+    let row = VirtualList::row(
         ("ah-prop-row", ix),
         58.0,
         cx.theme().border,
@@ -1463,6 +1473,11 @@ fn render_proposal_row(
         Some(detail.into()),
         right,
         cx,
-    )
+    );
+    if p.wallet_proposal_id.is_some() {
+        row.aria_description(p.title.clone())
+    } else {
+        row
+    }
     .into_any_element()
 }

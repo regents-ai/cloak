@@ -250,7 +250,7 @@ impl Render for WorkWorkbenchView {
 
         let mut wb = LedgerWorkbench::new("work-workbench-shell", "work-main-pane", compact)
             .sidebar(self.render_tab_rail(&sess, cx))
-            .compact_bar(self.render_compact_tab_bar(&sess, cx))
+            .compact_bar(self.render_compact_tab_bar(&sess, window, cx))
             .header(self.render_work_header(
                 spec,
                 (!short).then(|| spec.subtitle.into()),
@@ -380,7 +380,7 @@ impl WorkWorkbenchView {
                 div()
                     .text_xs()
                     .font_semibold()
-                    .text_color(NoticeTone::LiveGreen.border_color(cx))
+                    .text_color(cx.theme().success)
                     .child("Running"),
             )
         });
@@ -405,8 +405,15 @@ impl WorkWorkbenchView {
             )
     }
 
-    fn render_compact_tab_bar(&self, sess: &AppSession, cx: &mut Cx) -> impl IntoElement {
+    fn render_compact_tab_bar(
+        &self,
+        sess: &AppSession,
+        window: &mut Window,
+        cx: &mut Cx,
+    ) -> impl IntoElement {
         let tokens = ThemeTokens::of(cx);
+        let position =
+            SectionTabs::tab_position("work-compact-tabs", self.active_tab as usize, window, cx);
         let tabs = WORK_TAB_SPECS.iter().enumerate().map(|(ix, spec)| {
             let tab = spec.id;
             let selected = self.active_tab == tab;
@@ -422,13 +429,15 @@ impl WorkWorkbenchView {
                             .id(format!("work-clive-dot-{}", spec.slug)),
                     )
                 });
-            let mut b = Button::new(format!("work-ctab-{ix}"))
-                .ghost()
-                .xsmall()
-                .aria_selected(selected)
-                .accessibility_label(work_tab_ax_label(spec.label, is_live))
-                .on_click(cx.listener(move |this, _, w, cx| this.select_tab(tab, w, cx)))
-                .child(inner);
+            let mut b = Btn::interactive(
+                format!("work-ctab-{ix}"),
+                cx.listener(move |this, _, w, cx| this.select_tab(tab, w, cx)),
+            )
+            .ghost()
+            .xsmall()
+            .aria_selected(selected)
+            .accessibility_label(work_tab_ax_label(spec.label, is_live))
+            .child(inner);
             b = if selected {
                 b.bg(tokens.nav_active_bg).text_color(tokens.nav_active_fg)
             } else {
@@ -442,9 +451,10 @@ impl WorkWorkbenchView {
         });
         h_flex()
             .id("work-compact-tabs")
+            .track_scroll(&position)
             .w_full()
             .min_w_0()
-            .h(px(34.))
+            .min_h(rems(2.3))
             .flex_shrink_0()
             .items_center()
             .gap_1()
@@ -573,11 +583,15 @@ impl WorkWorkbenchView {
             "Action needed",
             "Readiness",
         );
-        let title = if rem > 0 {
-            format!("{pfx} · {} (+{rem} more)", b.title)
+        let paused = b.code == "WORK_NETWORK_PAUSED";
+        let mut title = if paused {
+            b.title.clone()
         } else {
             format!("{pfx} · {}", b.title)
         };
+        if rem > 0 {
+            title.push_str(&format!(" (+{rem} more)"));
+        }
         let kind = b.cta_kind;
         let dis = matches!(
             kind,
@@ -599,7 +613,7 @@ impl WorkWorkbenchView {
             "work-action-graph-strip",
             b.tone,
             title,
-            (!short).then(|| b.detail.clone().into()),
+            (!short || paused).then(|| b.detail.clone().into()),
             cta,
             cx,
         )
@@ -625,6 +639,7 @@ impl WorkWorkbenchView {
                 el.child(
                     Input::new(inp)
                         .id("work-inline-search")
+                        .aria_label(format!("Search {}", spec.label))
                         .cleanable(true)
                         .flex_1()
                         .min_w(px(100.))

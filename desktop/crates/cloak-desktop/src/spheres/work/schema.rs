@@ -891,25 +891,27 @@ pub fn evaluate_action_graph(i: ActionGraphInput) -> Vec<ActionBlocker> {
         && (i.offline || i.profile != SecurityProfile::PrivateCloud)
     {
         let mode = if i.offline {
-            "Offline session"
+            "Offline Session"
         } else if i.profile == SecurityProfile::LocalOnly {
             "Local only"
         } else {
             "Anon only"
         };
+        let resume = if i.offline {
+            "Turn off Offline Session and choose Normal Web"
+        } else {
+            "Choose Normal Web"
+        };
         add(
             "WORK_NETWORK_PAUSED",
             Blk,
-            format!("{mode} · Network paused"),
-            format!(
-                "{} needs Normal Web for online actions. Saved data stays available.",
-                spec.label
-            ),
+            format!("{} online actions paused · {mode}", spec.label),
+            format!("{resume} to resume online actions. Saved data stays available."),
             Some((
                 "Open Settings",
                 A::OpenSettings(cloud_settings_anchor(i.offline)),
             )),
-            N::SecurityOrange,
+            N::Neutral,
         );
     }
     if spec.requires_tor_for_shielded_step && !i.tor_available {

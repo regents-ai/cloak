@@ -389,6 +389,7 @@ impl ProviderProbeContext {
                 ok,
                 summary: summary.into(),
                 detail,
+                live_models: Default::default(),
                 stamp: self.stamp,
             },
             venice_live: None,
@@ -649,6 +650,27 @@ async fn probe_provider_health_inner(
             Some(d.join(" · ")),
         ));
     }
+    if matches!(
+        ctx.key,
+        CloudProviderKey::Fluence | CloudProviderKey::OffRouter
+    ) {
+        let route = ctx.key.door_routes()[0];
+        let models =
+            cloak_desktop_service::domains::workspace_agent::runtime::discover_chat_models(
+                route,
+                ctx.tor_proxy.clone().filter(|_| ctx.via_tor),
+                api_key.as_deref().map(String::as_str),
+            )
+            .await
+            .map_err(|e| ctx.fail("Couldn’t refresh models", Some(e)))?;
+        if models.is_empty() {
+            return Err(ctx.fail("No eligible chat models", None));
+        }
+        let count = Format::plural(models.len(), "model", "models");
+        let mut out = ctx.ok(format!("{count} · {via}"), None);
+        out.report.live_models = models.into();
+        return Ok(out);
+    }
     let client = tor_http_client!(
         ctx.via_tor,
         ctx.tor_proxy.clone(),
@@ -798,7 +820,7 @@ async fn probe_provider_health_inner(
                 )?;
                 let count = count_models_in_json(&bytes).map_or_else(
                     || format!("HTTP {code}"),
-                    |n| format!("{n} online model(s)"),
+                    |n| Format::plural(n, "online model", "online models"),
                 );
                 let detail = if pool_detail.is_empty() {
                     Some(models_url)
@@ -1824,9 +1846,7 @@ impl WorkspaceWindow {
                     result.unwrap_or_else(|e| format!("Orbio token exchange failed: {e}"))
                 }
                 CloudProviderKey::OpenRouter => match result {
-                    Ok(m) => format!(
-                        "OpenRouter PKCE complete: saved key ({m}) to encrypted SecretStore."
-                    ),
+                    Ok(m) => format!("OpenRouter connected. API key saved ({m})."),
                     Err(e) => format!("OpenRouter PKCE exchange failed: {e}"),
                 },
                 _ => unreachable!(),
@@ -2211,11 +2231,11 @@ impl WorkspaceWindow {
                 parts.extend(saved_mask.map(|m| format!("Gateway key {m}")));
             } else if accepts_key {
                 parts.push(match saved_mask {
-                    Some(m) => format!("API key {m} (shared with Chat & Agent runtime)"),
+                    Some(m) => format!("API key saved · {m} · Used by Chat and Agent"),
                     None if key == CloudProviderKey::Blackthorn => {
                         "API key optional with a signed-in bridge".into()
                     }
-                    None => "No API key saved in encrypted SecretStore".into(),
+                    None => "No API key saved".into(),
                 });
             }
             if key == CloudProviderKey::OpenGradient && vault.opengradient_auth_present {
@@ -2227,28 +2247,29 @@ impl WorkspaceWindow {
                         Some(ProviderAuthType::None) => "No API key required (loopback proxy)",
                         Some(ProviderAuthType::ZkTicket) => "One-time unlinkable ETH ticket pool",
                         Some(ProviderAuthType::Wallet) => "Self-custody",
-                        _ => "Managed via local encrypted SecretStore",
+                        _ => "Managed on this device",
                     }
                     .into(),
                 );
             }
-            parts.push(format!("Backing: {}", vault.backing_label));
             parts.join(" · ")
         };
-        let mut rows = vec![Row::view_action(
-            format!("Encrypted SecretStore · route '{route_id}'"),
-            vault_sub,
-            (
-                format!("cloud-vault-refresh-{}", key.id()),
-                Format::pick(
-                    checking,
-                    "Checking…",
-                    Format::pick(denied, "Retry access", "Refresh Vault"),
-                ),
-                Btn::Ghost,
-                hidden || ui.provider_key.busy || ui.vault_scan.busy,
+        let refresh = Btn::view(
+            format!("cloud-vault-refresh-{}", key.id()),
+            Format::pick(
+                checking,
+                "Checking…",
+                Format::pick(denied, "Retry access", "Refresh"),
             ),
+            Btn::Ghost,
+            hidden || ui.provider_key.busy || ui.vault_scan.busy,
             |this, cx| this.trigger_cloud_vault_scan(true, cx),
+            cx,
+        );
+        let mut rows = vec![Row::sub(
+            "Provider access",
+            vault_sub,
+            refresh.tooltip("Check saved access on this device"),
             cx,
         )];
         if let Some(wk) = wallet_kind
@@ -2286,15 +2307,58 @@ impl WorkspaceWindow {
                 rows.push(custody);
             }
         }
+        if !live_disabled && self.settings_show_agent_tooltips(cx) {
+            let storage = format!(
+                "Encrypted storage · {} · Route {route_id}{}",
+                ui.vault_snapshot.backing_label,
+                Format::pick(
+                    accepts_key,
+                    " · Inference reads saved keys from credentials.enc",
+                    ""
+                ),
+            );
+            rows.push(
+                UiSurface::padded(UiSurface::selectable_text(
+                    format!("cloud-vault-storage-{}", key.id()),
+                    storage,
+                    cx,
+                ))
+                .into_any_element(),
+            );
+        }
         let existing = ui.provider_key_inputs.get(route_id).cloned();
         if accepts_key {
             let edit_lbl = Format::pick(
                 existing.is_some(),
-                "Focus Key Field",
-                Format::pick(saved_mask.is_some(), "Rotate API Key…", "Add API Key…"),
+                "Edit key",
+                Format::pick(saved_mask.is_some(), "Replace API Key…", "Add API Key…"),
             );
+            let portal = match key {
+                CloudProviderKey::Fluence => Some("https://inference.fluence.cloud/app/keys"),
+                CloudProviderKey::OffRouter => Some("https://app.offrouter.org/"),
+                _ => None,
+            };
             let controls = UiSurface::row_wrap()
                 .gap_1()
+                .when_some(portal.filter(|_| saved_mask.is_none()), |bar, url| {
+                    let open = cx.listener(move |view, _, w, cx| {
+                        crate::spheres::shared_integration::open_external_url_confirm_dialog(
+                            &view.service,
+                            view.window_id.clone(),
+                            "provider-key-portal",
+                            url.into(),
+                            w,
+                            cx,
+                        );
+                    });
+                    bar.child(Btn::of(
+                        "get-provider-key",
+                        "Get API Key…",
+                        Btn::Ghost,
+                        live_disabled,
+                        open,
+                    ))
+                })
                 .child(Btn::of(
                     format!("cloud-key-edit-{}", key.id()),
                     edit_lbl,
@@ -2311,13 +2375,8 @@ impl WorkspaceWindow {
                             .cloned()
                             .unwrap_or_else(|| {
                                 let created = cx.new(|cx| {
-                                    InputCap::capped_input(
-                                        w,
-                                        cx,
-                                        format!("Paste {route_id} API key…"),
-                                        512,
-                                    )
-                                    .masked(true)
+                                    InputCap::capped_input(w, cx, "Paste API key…", 512)
+                                        .masked(true)
                                 });
                                 this.cloud_state_mut(cx)
                                     .provider_key_inputs
@@ -2346,11 +2405,11 @@ impl WorkspaceWindow {
                     ))
                 });
             rows.push(Row::sub(
-                "Provider API Key (Masked)",
+                "API key",
                 Format::pick(
                     sess_locked,
                     "Unlock Cloak to save or remove provider API keys.",
-                    "Stored encrypted in credentials.enc (exact store read by live inference). Raw keys are never logged or displayed.",
+                    "Cloak encrypts saved keys on this device, masks them and never logs them.",
                 ),
                 controls,
                 cx,
@@ -2359,7 +2418,7 @@ impl WorkspaceWindow {
                 let save_inp = inp.clone();
                 let save_btn = Btn::of(
                     format!("cloud-key-save-{}", key.id()),
-                    Format::pick(ui.provider_key.busy, "Saving…", "Save to SecretStore"),
+                    Format::pick(ui.provider_key.busy, "Saving…", "Save API key"),
                     Btn::Primary,
                     sess_locked || ui.provider_key.busy,
                     cx.listener(move |this, _, w, cx| {
@@ -2390,6 +2449,7 @@ impl WorkspaceWindow {
                         .child(
                             Input::new(&inp)
                                 .id(format!("cloud-key-input-{}", key.id()))
+                                .aria_label(format!("{} API key", key.short_label()))
                                 .mask_toggle()
                                 .w_full(),
                         )
@@ -2431,6 +2491,8 @@ impl WorkspaceWindow {
                 ("Morph open & uncensored catalog", "Check catalog")
             }
             CloudProviderKey::Morph => ("Morph key & live models", "Check key & models"),
+            CloudProviderKey::Fluence => ("Zero-retention models", "Refresh models"),
+            CloudProviderKey::OffRouter => ("Chat models", "Refresh models"),
             CloudProviderKey::Boundless => ("Boundless API", "Check models"),
             _ => ("Live Endpoint Health & Balance", "Check Health & Balance"),
         };
@@ -2472,6 +2534,13 @@ impl WorkspaceWindow {
                 "Check the live Morph catalog or add a Morph API key from \
                  morphllm.com/dashboard/api-keys."
                     .into()
+            }
+            Readiness::Ready if matches!(key, CloudProviderKey::Fluence | CloudProviderKey::OffRouter) => {
+                if saved_mask.is_none() {
+                    "Browse first. Add a key to chat.".into()
+                } else {
+                    "Compare prices and context windows.".into()
+                }
             }
             Readiness::Ready => endpoint.as_ref().err().cloned().unwrap_or_else(|| {
                 let via = Format::pick(
@@ -2557,16 +2626,6 @@ impl WorkspaceWindow {
             ui,
             stamp,
         };
-        let header_sub = match def_opt {
-            Some(d) => format!(
-                "{} · Active route: {} ({})",
-                schema.subtitle, d.display_name, d.id
-            ),
-            None => format!(
-                "{} · Route '{active_id}' unavailable in registry",
-                schema.subtitle
-            ),
-        };
         let cooldowns = self.door_cooldowns_for_posture(stamp, cx);
         let (cooldown_pill, busy_models) = super::overview::resolve_detail_cooldown(
             schema,
@@ -2595,7 +2654,7 @@ impl WorkspaceWindow {
                     el.child(
                         PageHeader::new(schema.display_name.clone())
                             .compact()
-                            .subtitle(header_sub)
+                            .subtitle(schema.subtitle)
                             .right(UiSurface::row_wrap().gap_2().child(cooldown_pill.pill(cx)).children(guide()))
                             .render(cx),
                     )
@@ -2634,8 +2693,8 @@ impl WorkspaceWindow {
             .when(def_opt.is_none(), |el| {
                 el.child(PostureBanner::note(
                     NoticeTone::SecurityOrange,
-                    format!("Route '{active_id}' unavailable"),
-                    "This provider route is not present in the bundled registry. Cloak refuses to substitute another provider.",
+                    "Provider route unavailable",
+                    format!("Route '{active_id}' is missing from the bundled registry. Cloak won’t substitute another provider."),
                     cx,
                 ))
             });
@@ -2697,10 +2756,11 @@ impl WorkspaceWindow {
                         format!("cloud-endpoint-{}", def.id),
                         "Billing & endpoint",
                         format!(
-                            "{} ({} origin(s)) · {}",
+                            "{} · {} · {} · Route {}",
                             panel.base_url(),
-                            def.allowed_origins.len(),
-                            Format::end_truncate(&payment, 96)
+                            Format::plural(def.allowed_origins.len(), "origin", "origins"),
+                            payment,
+                            def.id
                         ),
                         "Selectable URL",
                         cx,
@@ -2711,6 +2771,16 @@ impl WorkspaceWindow {
                     pm.retention_policy.checked_at,
                     Format::end_truncate(&pm.retention_policy.policy_source, 96)
                 );
+                let live_models = ui
+                    .provider_health
+                    .get(&schema.key)
+                    .filter(|r| r.ok && r.stamp == stamp && !r.live_models.is_empty())
+                    .map(|r| &r.live_models);
+                let models_title = match live_models {
+                    Some(models) => format!("Choose a model ({}) · Input / output per 1M tokens", models.len()),
+                    None if schema.models.is_empty() => "Models".into(),
+                    None => format!("Catalog models ({})", schema.models.len()),
+                };
                 let yn = |b| Format::pick(b, "Yes", "No");
                 el.child(
                     UiSurface::col()
@@ -2718,7 +2788,7 @@ impl WorkspaceWindow {
                         .child(UiSurface::group_rows(format!("pm-{}", schema.key.id()), pm_rows, cx)),
                 )
                 .child(UiSurface::section_header(
-                    format!("Capabilities & Catalog Models ({})", Format::plural(schema.models.len(), "model", "models")),
+                    models_title,
                     Some(
                         format!(
                             "Streaming: {} · Tools: {} · Vision: {} · Prompt cache: {} · ZDR param: {}",
@@ -2728,7 +2798,7 @@ impl WorkspaceWindow {
                     ),
                     cx,
                 ))
-                .child(self.render_provider_models_group(schema, cx))
+                .child(self.render_provider_models_group(schema, live_models, cx))
             });
         UiSurface::scroll_pane(format!("provider-detail-{}", schema.key.id())).child(content)
     }
@@ -2762,59 +2832,16 @@ impl WorkspaceWindow {
                 | CloudProviderKey::Fireworks => {
                     Format::pick(mode.runnable, "Configured", "Not selected")
                 }
-                _ => Format::pick(mode.runnable, "Active", "Unavailable / Toggle off"),
+                _ => Format::pick(mode.runnable, "Supported", "Off or unavailable"),
             };
             let sub = match (&mode.non_privacy_badge, &mode.caveat) {
-                (Some(b), Some(c)) => format!("{b} — {c}"),
-                (None, Some(t)) | (Some(t), None) => t.clone(),
-                (None, None) => st.to_owned(),
+                (Some(b), Some(c)) => Some(format!("{b} — {c}").into()),
+                (None, Some(t)) | (Some(t), None) => Some(t.clone().into()),
+                (None, None) => None,
             };
-            Row::sub(format!("{} · {st}", mode.label), sub, chips, cx)
+            Row::custom(format!("{} · {st}", mode.label), sub, chips, cx).into_any_element()
         });
         UiSurface::group_rows(format!("modes-{}", schema.key.id()), rows, cx)
-    }
-
-    fn render_provider_models_group(
-        &self,
-        schema: &CloudProviderSchema,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let id = format!("models-{}", schema.key.id());
-        if schema.models.is_empty() {
-            return EmptyState::quiet_group(
-                id,
-                "Live GET /v1/models discovery loads dynamically once connected.",
-                cx,
-            );
-        }
-        let rows = schema.models.iter().map(|m| {
-            let price = match m
-                .pricing
-                .as_ref()
-                .and_then(|p| p.input_usd_per_mtok.zip(p.output_usd_per_mtok))
-            {
-                Some((0.0, 0.0)) => "Free tier".into(),
-                Some((i, o)) => format!("${i:.2} / ${o:.2} per 1M tok"),
-                None => "Pricing live on connect".into(),
-            };
-            let style_prefix = if m.model_style == cloak_core::ModelStyleTag::Abliterated {
-                "Abliterated · "
-            } else {
-                ""
-            };
-            Row::kv_sub(
-                m.display_name.clone(),
-                format!(
-                    "{style_prefix}{} · {} ctx · {}",
-                    Format::middle_truncate(&m.upstream_model_id, 46),
-                    Format::thousands(m.context_window),
-                    Format::pick(m.tools, "Tools", "Text only")
-                ),
-                price,
-                cx,
-            )
-        });
-        UiSurface::group_rows(id, rows, cx)
     }
 
     fn build_cloud_rows(
@@ -2889,7 +2916,7 @@ impl WorkspaceWindow {
                 let row = self.cloud_sw(
                     "chutes-e2ee-switch",
                     "Require Attested ML-KEM-768 E2EE",
-                    "Standard HTTPS is active by default (selecting a TEE model over HTTPS does not add client-side E2EE).",
+                    "Standard HTTPS is the default. Selecting a TEE model over HTTPS does not add client-side E2EE.",
                     ui.chutes_e2ee_enabled,
                     |st, v| {
                         st.chutes_e2ee_enabled = v;
@@ -2928,8 +2955,20 @@ impl WorkspaceWindow {
             K::Fireworks => return self.render_fireworks_panel(ui, cx),
             K::Lutheos => return self.render_lutheos_panel(cx),
             K::Morph => return self.render_morph_panel(cx),
-            K::Phala | K::DeepInfra | K::AkashMl | K::Dolphin => {
+            K::Fluence | K::OffRouter | K::Phala | K::DeepInfra | K::AkashMl | K::Dolphin => {
                 let (gid, title, sub, val) = match key {
+                    K::Fluence => (
+                        "fluence-panel",
+                        "Zero retention",
+                        "Fluence enforces this for every request. Your key’s fallback settings still apply.",
+                        "Required",
+                    ),
+                    K::OffRouter => (
+                        "offrouter-panel",
+                        "Message privacy",
+                        "OffRouter can read your messages. Retention varies by host.",
+                        "Prepaid key",
+                    ),
                     K::Phala => (
                         "phala-panel",
                         "Attested Gateway & Signed Per-Reply Receipts",
@@ -3134,7 +3173,7 @@ impl WorkspaceWindow {
         } else {
             (
                 "OAuth PKCE key handoff",
-                "Exchanges single-use PKCE S256 callback directly into encrypted SecretStore.",
+                "Sign in to save your OpenRouter key encrypted on this device.",
                 ui.openrouter_pending_pkce
                     .as_ref()
                     .map(|p| p.auth_url.as_str()),
@@ -3885,7 +3924,12 @@ impl WorkspaceWindow {
                     )),
             )
             .when_some(ui.pearl_url_input.clone(), |el, inp| {
-                el.child(Input::new(&inp).id("pearl-custom-url-input").w_full())
+                el.child(
+                    Input::new(&inp)
+                        .id("pearl-custom-url-input")
+                        .aria_label("Pearl server URL")
+                        .w_full(),
+                )
             })
             .child(
                 ActionBar::new("pearl-custom-url-actions")

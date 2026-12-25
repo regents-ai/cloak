@@ -423,7 +423,9 @@ impl WorkspaceWindow {
                 "Inspect {} -> {} ({out_lbl})",
                 ev.app_name, ev.selected_provider
             ))
+            .tab_index(0)
             .hover(|s| s.bg(cx.theme().accent))
+            .focus_visible(|s| s.bg(cx.theme().accent).border_color(cx.theme().ring))
             .on_click(cx.listener(move |t, _, w, cx| t.inspect_door_request(id, &[], w, cx)))
             .child(
                 v_flex()

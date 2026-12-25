@@ -825,6 +825,13 @@ fn normalize_provider_id(raw: &str) -> String {
         "lutheos".into()
     } else if lower.contains("morph") {
         "morph".into()
+    } else if lower.contains("fluence") {
+        "fluence".into()
+    } else if lower.contains("offrouter")
+        || lower.contains("off_router")
+        || lower.contains("off-router")
+    {
+        "offrouter".into()
     } else if lower.contains("malibu") {
         "malibu".into()
     } else if lower.contains("chutes") {
@@ -848,6 +855,8 @@ fn display_provider_name(provider_id: &str) -> String {
         "fireworks" => "Fireworks",
         "lutheos" => "Lutheos",
         "morph" => "Morph",
+        "fluence" => "Fluence Inference",
+        "offrouter" => "OffRouter",
         "malibu" => "Malibu",
         "chutes" => "Chutes (SN64)",
         "phala" => "Phala",

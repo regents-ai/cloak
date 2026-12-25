@@ -578,12 +578,16 @@ impl UiSurface {
 
     pub fn masked_input(
         id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
         state: &Entity<InputState>,
         disabled: bool,
     ) -> Div {
-        div()
-            .flex_grow_min(140.0)
-            .child(a11y_input(id, state).mask_toggle().disabled(disabled))
+        div().flex_grow_min(140.0).child(
+            a11y_input(id, state)
+                .aria_label(label)
+                .mask_toggle()
+                .disabled(disabled),
+        )
     }
 
     pub fn labeled_input(
@@ -677,8 +681,8 @@ impl Row {
         let has_body = self.body.is_some();
         let title_el = div()
             .wrap_safe()
-            .text_size(px(13.))
-            .line_height(px(18.))
+            .text_sm()
+            .line_height(relative(1.35))
             .font_medium()
             .text_color(cx.theme().foreground)
             .child(self.title);
@@ -771,9 +775,13 @@ impl Row {
         disabled: bool,
         cx: &App,
     ) -> AnyElement {
+        let title: SharedString = title.into();
+        let field = a11y_input(id, state)
+            .aria_label(title.clone())
+            .disabled(disabled);
         Self::new(title)
             .subtitle(subtitle)
-            .trailing(UiSurface::flex_input(id, 180.0, state, disabled))
+            .trailing(div().flex_grow_min(180.).child(field))
             .render(cx)
             .into_any_element()
     }
@@ -786,10 +794,15 @@ impl Row {
         action: impl IntoElement,
         cx: &App,
     ) -> AnyElement {
+        let title: SharedString = title.into();
+        let field = a11y_input(id, state).aria_label(title.clone());
+        let bar = UiSurface::bar()
+            .child(div().flex_grow_min(120.).child(field))
+            .child(shrink0(action));
         Self::new(title)
             .subtitle(subtitle)
             .stacked(true)
-            .trailing(UiSurface::input_bar(id, Some(state), action))
+            .trailing(bar)
             .render(cx)
             .into_any_element()
     }
@@ -826,8 +839,14 @@ impl Row {
         actions: impl IntoElement,
         cx: &App,
     ) -> AnyElement {
+        let title: SharedString = title.into();
         let bar = UiSurface::bar()
-            .child(UiSurface::masked_input(spec.0, state, spec.1))
+            .child(UiSurface::masked_input(
+                spec.0,
+                title.clone(),
+                state,
+                spec.1,
+            ))
             .child(shrink0(actions));
         Self::new(title)
             .subtitle(subtitle)
@@ -1364,7 +1383,11 @@ impl StatusPill {
             .size(px(safe_px(size_px, 6.0)))
             .flex_shrink_0()
             .rounded_full()
-            .bg(tone.border_color(cx))
+            .bg(if tone == NoticeTone::LiveGreen {
+                cx.theme().success
+            } else {
+                tone.border_color(cx).into()
+            })
     }
 
     pub fn label(label: impl Into<SharedString>, tone: NoticeTone, cx: &App) -> Div {
@@ -1622,9 +1645,8 @@ impl ConfirmSheet {
         ),
         cx: &App,
     ) -> Stateful<Div> {
-        let head = UiSurface::labeled_stack(UiSurface::heading_xs(title), detail, cx)
-            .flex_1()
-            .min_w_0();
+        let head =
+            UiSurface::labeled_stack(UiSurface::heading_xs(title), detail, cx).flex_grow_min(140.);
         UiSurface::bar()
             .id(id)
             .px_3()
@@ -1781,8 +1803,19 @@ impl SearchInput {
         shortcut_hint: Option<&'static str>,
         cx: &App,
     ) -> Div {
+        Self::labeled(id, state, "Search", shortcut_hint, cx)
+    }
+
+    pub fn labeled(
+        id: impl Into<ElementId>,
+        state: &Entity<InputState>,
+        label: &'static str,
+        shortcut_hint: Option<&'static str>,
+        cx: &App,
+    ) -> Div {
         let tokens = ThemeTokens::of(cx);
         let input = a11y_input(id, state)
+            .aria_label(label)
             .appearance(false)
             .cleanable(true)
             .small()
@@ -1823,7 +1856,9 @@ impl SearchInput {
         let state = window.use_keyed_state((id, generation), cx, |w, cx| {
             InputCap::capped_input(w, cx, placeholder, 120)
         });
-        let field = Self::field(id, &state, None, cx).w(px(220.)).max_w_full();
+        let field = Self::labeled(id, &state, placeholder, None, cx)
+            .w(px(220.))
+            .max_w_full();
         (state, field)
     }
 }

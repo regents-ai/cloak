@@ -539,21 +539,24 @@ impl WorkspaceWindow {
                         NoticeTone::SecurityOrange,
                         cx,
                     ))
-                    .child(Btn::v_primary(
-                        format!("app-spend-retry-{app_id}"),
-                        "Retry Save",
-                        !can_edit_store || w_busy,
-                        move |t, cx| {
-                            t.retry_app_rule_save(
-                                tool_id,
-                                retry_name.clone(),
-                                (app_id, rev),
-                                retry_removal,
-                                cx,
-                            );
-                        },
-                        cx,
-                    ))
+                    .child(
+                        Btn::v_primary(
+                            format!("app-spend-retry-{app_id}"),
+                            "Retry Save",
+                            !can_edit_store || w_busy,
+                            move |t, cx| {
+                                t.retry_app_rule_save(
+                                    tool_id,
+                                    retry_name.clone(),
+                                    (app_id, rev),
+                                    retry_removal,
+                                    cx,
+                                );
+                            },
+                            cx,
+                        )
+                        .accessibility_label(format!("Retry saving {}", name)),
+                    )
             } else {
                 let (scope_lbl, scope_tone) = if item.local_only {
                     ("Local only", NoticeTone::InfoBlue)
@@ -582,34 +585,44 @@ impl WorkspaceWindow {
                         ))
                     })
                     .when(item.unsaved, |r| {
-                        r.child(Btn::v_primary(
-                            format!("app-spend-retry-{app_id}"),
-                            "Retry Save",
-                            !can_edit_store || w_busy,
+                        r.child(
+                            Btn::v_primary(
+                                format!("app-spend-retry-{app_id}"),
+                                "Retry Save",
+                                !can_edit_store || w_busy,
+                                move |t, cx| {
+                                    t.retry_app_rule_save(
+                                        tool_id,
+                                        retry_name.clone(),
+                                        (app_id, rev),
+                                        false,
+                                        cx,
+                                    );
+                                },
+                                cx,
+                            )
+                            .accessibility_label(format!("Retry saving {}", name)),
+                        )
+                    })
+                    .child(
+                        Btn::v_ghost(
+                            format!("app-spend-edit-toggle-{app_id}"),
+                            Format::pick(expanded, "Hide", "Edit Caps"),
                             move |t, cx| {
-                                t.retry_app_rule_save(
-                                    tool_id,
-                                    retry_name.clone(),
-                                    (app_id, rev),
-                                    false,
-                                    cx,
-                                );
+                                t.update_apps_ui(cx, |st| {
+                                    st.expanded_spend_app =
+                                        (st.expanded_spend_app != Some(app_id)).then_some(app_id);
+                                    st.spend_cap_error = None;
+                                });
                             },
                             cx,
-                        ))
-                    })
-                    .child(Btn::v_ghost(
-                        format!("app-spend-edit-toggle-{app_id}"),
-                        Format::pick(expanded, "Hide", "Edit Caps"),
-                        move |t, cx| {
-                            t.update_apps_ui(cx, |st| {
-                                st.expanded_spend_app =
-                                    (st.expanded_spend_app != Some(app_id)).then_some(app_id);
-                                st.spend_cap_error = None;
-                            });
-                        },
-                        cx,
-                    ))
+                        )
+                        .aria_expanded(expanded)
+                        .accessibility_label(format!(
+                            "{} caps for {name}",
+                            Format::pick(expanded, "Hide", "Edit")
+                        )),
+                    )
             };
             let meters = v_flex()
                 .px_3()
@@ -798,8 +811,8 @@ impl WorkspaceWindow {
                         *aid == app_id && *r == rev && *g == stamp.service_generation
                     })
                     .map(|(_, _, _, msg)| msg.clone());
-                let mut actions =
-                    ActionBar::new(format!("app-spend-actions-{app_id}")).primary(save_btn);
+                let mut actions = ActionBar::new(format!("app-spend-actions-{app_id}"))
+                    .primary(save_btn.accessibility_label(format!("Apply caps for {name}")));
                 if dirty && can_edit_row {
                     let draft_rst = draft.clone();
                     let (d_r, m_r, p_r) = (d_in.clone(), m_in.clone(), p_in.clone());
@@ -821,7 +834,8 @@ impl WorkspaceWindow {
                         },
                         cx,
                     );
-                    actions = actions.secondary(reset_btn);
+                    actions = actions
+                        .secondary(reset_btn.accessibility_label(format!("Reset caps for {name}")));
                 }
                 b = b.row(
                     v_flex()

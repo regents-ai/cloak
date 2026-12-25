@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::shared_shell::LayoutTier;
-use crate::spheres::shared_integration::{REGENTS_ONLINE_BADGE, integration_posture_banner};
+use crate::spheres::shared_integration::integration_posture_banner;
 use crate::state::{AppSession, gallery};
 
 use super::schema::{
@@ -41,7 +41,7 @@ impl Render for RegentsWorkbenchView {
         let notices = self.build_notices(&sess, mode, online, cx);
         let mut wb = LedgerWorkbench::new("regents-workbench-shell", "regents-main-pane", compact)
             .sidebar(self.render_product_rail(cx))
-            .compact_bar(self.render_compact_slug_bar(cx))
+            .compact_bar(self.render_compact_slug_bar(window, cx))
             .header(self.render_product_header(&sess, online, cx))
             .notices(notices);
         if let Some(card) = product_card(self.st.active_slug) {
@@ -101,8 +101,19 @@ impl RegentsWorkbenchView {
             let det = "Identity checks, repair records and local drafts are still available.";
             out.push(
                 integration_posture_banner(
-                    REGENTS_ONLINE_BADGE,
-                    NoticeTone::SecurityOrange,
+                    (
+                        if sess.offline_session_enforced {
+                            "Offline Session"
+                        } else if sess.security_profile
+                            == cloak_core::security_profile::SecurityProfile::LocalOnly
+                        {
+                            "Local only"
+                        } else {
+                            "Anon only"
+                        },
+                        cloak_ui_kit::PrivacyBadgeTone::Neutral,
+                    ),
+                    NoticeTone::Neutral,
                     "Public Regents lookups are paused",
                     det,
                     None,
@@ -129,7 +140,11 @@ impl RegentsWorkbenchView {
         out
     }
 
-    fn render_compact_slug_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_compact_slug_bar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let items = REGENTS_PRODUCTS.map(|s| (s.slug, s.display_title));
         let weak = cx.weak_entity();
         SectionTabs::compact(
@@ -140,6 +155,8 @@ impl RegentsWorkbenchView {
             move |s, w, cx| {
                 let _ = weak.update(cx, |t, cx| t.select_slug(s, w, cx));
             },
+            window,
+            cx,
         )
     }
 
@@ -407,7 +424,7 @@ impl RegentsWorkbenchView {
     fn search_field(&self, cx: &App) -> Option<Div> {
         let input = self.st.inputs.search.as_ref()?;
         Some(
-            SearchInput::field("regents-inline-search", input, None, cx)
+            SearchInput::labeled("regents-inline-search", input, "Search Regents", None, cx)
                 .flex_1()
                 .min_w(px(140.))
                 .max_w(px(280.)),

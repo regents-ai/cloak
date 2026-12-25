@@ -3,7 +3,7 @@
 
 use crate::spheres::shared_integration::{send_bounded_http, tor_http_client};
 use crate::workspace::WorkspaceWindow;
-use cloak_ui_kit::{Row, UiSurface};
+use cloak_ui_kit::{Format, Row, UiSurface};
 use gpui_kit::*;
 
 const LUTHEOS_API_BASE: &str = "https://lutheos.com/v1";
@@ -43,8 +43,10 @@ pub(super) async fn probe_lutheos_live(
         if !(200..300).contains(&code) {
             return Err((format!("Lutheos returned HTTP {code}"), Some(models_url)));
         }
-        let count = count_data_array(&bytes)
-            .map_or_else(|| format!("HTTP {code}"), |n| format!("{n} model(s)"));
+        let count = count_data_array(&bytes).map_or_else(
+            || format!("HTTP {code}"),
+            |n| Format::plural(n, "model", "models"),
+        );
         return Ok((
             format!("Lutheos accepted your key · {count} ({via})"),
             Some(models_url),
@@ -102,8 +104,10 @@ pub(super) async fn probe_morph_live(
         if !(200..300).contains(&code) {
             return Err((format!("Morph returned HTTP {code}"), Some(models_url)));
         }
-        let count = count_data_array(&bytes)
-            .map_or_else(|| format!("HTTP {code}"), |n| format!("{n} model(s)"));
+        let count = count_data_array(&bytes).map_or_else(
+            || format!("HTTP {code}"),
+            |n| Format::plural(n, "model", "models"),
+        );
         return Ok((
             format!("Morph accepted your key · {count} ({via})"),
             Some(models_url),

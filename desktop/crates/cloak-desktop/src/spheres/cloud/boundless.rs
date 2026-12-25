@@ -334,31 +334,6 @@ impl WorkspaceWindow {
             .then_some(token)
     }
 
-    fn start_boundless_chat(
-        &mut self,
-        method: BoundlessMethod,
-        model_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
-            return;
-        }
-        self.saved_work.update(cx, |work, cx| work.sync(window, cx));
-        let snap = self.service.workspace_start_new_chat_for_route_with_id(
-            method.route_id(),
-            Some(model_id),
-            model_id,
-            None,
-        );
-        let _ = self.navigate_destination(
-            Self::default_destination_for_sphere(CloakSphere::Chat),
-            window,
-            cx,
-        );
-        self.bind_chat_thread(&snap.active_thread_id, window, cx);
-    }
-
     fn spawn_boundless_rx<T: Send + 'static>(
         &mut self,
         rx: smol::channel::Receiver<Result<T, String>>,

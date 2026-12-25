@@ -3,11 +3,12 @@
 use super::super::state::{h_between, inset_box};
 use super::super::{ChatCtx, ChatViewCtx};
 use super::{blackthorn_model_choice, local_badge};
+use crate::spheres::cloud::{CloudProviderKey, LiveProviderModel, live_models_for_provider};
 use cloak_core::pearl::{PearlCapability, PearlModelRecord};
 use cloak_core::security_profile::SecurityProfile;
-use cloak_desktop_service::ConversationThread;
 use cloak_desktop_service::domains::workspace_agent::catalog::{RouteCatalogDef, route_by_id};
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
+use cloak_desktop_service::{ChatMode, ConversationThread};
 use cloak_ui_kit::{Btn, Format, UiSurface};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,6 +22,18 @@ pub(super) struct PickerLive {
     >,
     pub blackthorn_port: u16,
     pub pearl: Option<std::sync::Arc<[PearlModelRecord]>>,
+    pub fluence: std::sync::Arc<[LiveProviderModel]>,
+    pub offrouter: std::sync::Arc<[LiveProviderModel]>,
+}
+
+impl PickerLive {
+    pub(super) fn keyed_models(&self, route: &str) -> &[LiveProviderModel] {
+        match route {
+            "fluence" => &self.fluence,
+            "offrouter" => &self.offrouter,
+            _ => &[],
+        }
+    }
 }
 
 pub(super) struct CompareSpec {
@@ -36,6 +49,7 @@ pub(super) struct CompareSpec {
 }
 
 pub(super) fn load_live(vc: &ChatViewCtx<'_>, cx: &App) -> PickerLive {
+    let win_id = vc.parent.read(cx).window_id.clone();
     PickerLive {
         blackthorn: vc.service.blackthorn_live_models(),
         boundless: cloak_desktop_service::domains::boundless_sessions::BoundlessRailKind::ALL
@@ -53,6 +67,8 @@ pub(super) fn load_live(vc: &ChatViewCtx<'_>, cx: &App) -> PickerLive {
             .collect(),
         blackthorn_port: vc.service.door_route_settings().blackthorn_port,
         pearl: vc.ui.read(cx).s.picker_pearl.clone(),
+        fluence: live_models_for_provider(&win_id, CloudProviderKey::Fluence, vc.sess, cx),
+        offrouter: live_models_for_provider(&win_id, CloudProviderKey::OffRouter, vc.sess, cx),
     }
 }
 
@@ -163,12 +179,12 @@ pub(super) fn pick_spec(
                 ctx.saved_work
                     .update(cx, |ed, cx| ed.set_draft(draft, w, cx));
             }
-            ctx.ui_set(cx, |u| u.s.picker_open = false);
+            ctx.close_picker(w, cx);
             ctx.notify(cx);
             return;
         }
     }
-    ctx.pick_route(route_id, mid, name, route.is_cloud, cx);
+    ctx.pick_route(route_id, mid, name, route.is_cloud, w, cx);
 }
 
 fn route_location(r: &RouteCatalogDef, port: u16) -> String {
@@ -344,6 +360,48 @@ pub(super) fn route_specs(
                     visible_collapsed: true,
                     cost,
                     capabilities: Vec::new(),
+                }
+            })
+            .collect(),
+        "fluence" | "offrouter" if !live.keyed_models(r.route_id).is_empty() => live
+            .keyed_models(r.route_id)
+            .iter()
+            .filter(|m| t.mode != ChatMode::Agent || m.tools != Some(false))
+            .enumerate()
+            .map(|(index, m)| {
+                let sid = format!("{}:{}", r.route_id, m.id);
+                let sel = is_selected(t, r.route_id, &sid, &m.display_name)
+                    || is_selected(t, r.route_id, &m.id, &m.display_name);
+                let cost = match (
+                    m.input_usd_per_mtok.as_deref(),
+                    m.output_usd_per_mtok.as_deref(),
+                ) {
+                    (Some(i), Some(o)) => Some(format!("${i} in / ${o} out per 1M")),
+                    (Some(i), None) => Some(format!("${i} in per 1M")),
+                    (None, Some(o)) => Some(format!("${o} out per 1M")),
+                    (None, None) => None,
+                };
+                let mut caps: Vec<String> = m.note.iter().cloned().collect();
+                if let Some(c) = m.context_window.filter(|c| *c > 0) {
+                    caps.push(fmt_ctx(c));
+                }
+                if let Some(tools) = m.tools {
+                    caps.push(if tools { "Tools" } else { "No tools" }.to_owned());
+                }
+                let chip_label = match m.input_usd_per_mtok.as_deref() {
+                    Some(i) => format!("{} · ${i}/1M", Format::end_truncate(&m.display_name, 34)),
+                    None => Format::end_truncate(&m.display_name, 38),
+                };
+                CompareSpec {
+                    route: r,
+                    model_id: sid,
+                    display_name: m.display_name.clone(),
+                    chip_label,
+                    chip_tip: cost.clone(),
+                    selected: sel,
+                    visible_collapsed: sel || index < 5,
+                    cost,
+                    capabilities: caps,
                 }
             })
             .collect(),

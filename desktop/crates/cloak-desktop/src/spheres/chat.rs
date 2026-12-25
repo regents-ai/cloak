@@ -457,6 +457,8 @@ fn compact_header(
     });
     h_between(4.)
         .id("chat-compact-header")
+        .flex_wrap()
+        .flex_shrink_0()
         .px_2()
         .py_1p5()
         .border_b_1()
@@ -464,13 +466,13 @@ fn compact_header(
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(rems(7.))
                 .text_xs()
                 .font_semibold()
                 .truncate()
                 .child(title),
         )
-        .child(h_flex().flex_shrink_0().gap_0p5().children(btns))
+        .child(UiSurface::row_wrap().gap_0p5().children(btns))
         .into_any_element()
 }
 
@@ -787,6 +789,8 @@ pub(super) fn chat_route_brand_mark(route_id: &str, size_px: f32, cx: &App) -> A
     let logo = match route_id {
         "zkapi" => return BrandMark::zk_api_circle(size_px, cx),
         "gray" => return super::cloud::gray_brand_mark(size_px, cx),
+        "fluence" => Some(BrandLogo::Fluence),
+        "offrouter" => Some(BrandLogo::OffRouter),
         "near" => Some(BrandLogo::Near),
         "phala" => Some(BrandLogo::Phala),
         "venice" => Some(BrandLogo::Venice),
@@ -1634,18 +1638,7 @@ fn render_empty_welcome_state(
         Btn::Ghost,
         |u| u.s.folder_picker_open = true,
     );
-    let actions = UiSurface::row_wrap().justify_center().child(folder).when(
-        SHOW_BREAK_UI && vc.ws.fixture_mode,
-        |el| {
-            let missing = vc.ws.missing_local_model;
-            el.child(ctx.svc_act(
-                "chat-toggle-missing-model-preview",
-                Format::pick(missing, "Simulate ready model", "Simulate missing model"),
-                Btn::Ghost,
-                move |s| s.workspace_set_missing_local_model(!missing),
-            ))
-        },
-    );
+    let actions = UiSurface::row_wrap().justify_center().child(folder);
     v_flex()
         .id("chat-empty-state")
         .w_full()
@@ -1654,14 +1647,18 @@ fn render_empty_welcome_state(
         .justify_center()
         .gap_3()
         .p_4()
-        .when(flags.tight, |el| el.p_2().gap_2())
+        .when(flags.tight, |el| el.p_0().gap_2())
         .bg(ThemeTokens::of(cx).canvas)
         .child(
             div()
-                .text_xl()
+                .when_else(flags.tight, |el| el.text_sm(), |el| el.text_xl())
                 .font_semibold()
                 .text_center()
-                .child("What would you like to work on?"),
+                .child(Format::pick(
+                    flags.tight,
+                    "How can I help?",
+                    "What would you like to work on?",
+                )),
         )
         .children(starter)
         .child(actions)
@@ -1680,7 +1677,7 @@ fn tts_spec(
         (true, ..) => "Synthesizing...",
         (_, true, ..) => "Stop",
         (_, _, true, _) => "Voice installing...",
-        (_, _, _, true) => "Read Aloud (Runtime N/A)",
+        (_, _, _, true) => "Read Aloud unavailable",
         _ => "Read Aloud",
     };
     let tip = match (active, dl, !inst, rt_miss) {
@@ -1690,7 +1687,7 @@ fn tts_spec(
             "Install Supertonic 3 in Local -> Voice to read replies aloud offline.".into()
         }
         (_, _, _, true) => err
-            .unwrap_or("Offline Supertonic 3 synthesis runtime is not bundled in this build yet.")
+            .unwrap_or("Offline speech is unavailable. Check playback in Local → Voice.")
             .into(),
         _ => "Read reply aloud offline with Supertonic 3".into(),
     };

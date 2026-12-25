@@ -144,6 +144,7 @@ impl WorkspaceWindow {
             if !zc || st.runtime.zcash_unified_address.is_none() {
                 p = p.field_strip([UiSurface::masked_input(
                     "pf-seed-import-input",
+                    "Recovery phrase",
                     &inp.seed_import,
                     false,
                 )
@@ -175,6 +176,7 @@ impl WorkspaceWindow {
                 let mut fields = vec![
                     UiSurface::masked_input(
                         "pf-vault-passphrase-input",
+                        "Vault passphrase",
                         &inp.vault_passphrase,
                         false,
                     )

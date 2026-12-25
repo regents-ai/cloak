@@ -166,11 +166,14 @@ pub struct ProviderVaultSnapshot {
     pub vault_error: Option<String>,
 }
 
+pub use cloak_desktop_service::domains::workspace_agent::catalog::LiveProviderModel;
+
 #[derive(Debug, Clone)]
 pub struct ProviderHealthReport {
     pub ok: bool,
     pub summary: String,
     pub detail: Option<String>,
+    pub live_models: Arc<[LiveProviderModel]>,
     pub stamp: CloudPostureStamp,
 }
 
@@ -419,6 +422,10 @@ impl CloudUiState {
             Some("fireworks-ai" | "fireworks_ai" | "fireworksai") => Provider(Key::Fireworks),
             Some("lutheos-ai" | "lutheos_ai" | "lutheosai") => Provider(Key::Lutheos),
             Some("morphllm" | "morph-llm" | "morph_llm" | "morph_ai") => Provider(Key::Morph),
+            Some("fluence-inference" | "fluence_inference" | "fluence-cloud" | "fluence_cloud") => {
+                Provider(Key::Fluence)
+            }
+            Some("off-router" | "off_router") => Provider(Key::OffRouter),
             Some("antseed_buyer") => Provider(Key::Antseed),
             Some("arcium") => Provider(Key::Blackthorn),
             Some(

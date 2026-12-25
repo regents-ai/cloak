@@ -1429,14 +1429,15 @@ impl WorkspaceWindow {
             cx,
         ))
         .children(archive_btns);
-        let empty_act = Btn::v_primary(
-            "library-empty-open-projects",
-            "Manage Approved Folders",
-            false,
-            |t, cx| t.navigate_local_page(LocalPage::MemoryProjects, cx),
-            cx,
-        )
-        .into_any_element();
+        let empty_act = UiSurface::row_wrap()
+            .child(Btn::v_primary(
+                "library-empty-open-projects",
+                "Manage Approved Folders",
+                false,
+                |t, cx| t.navigate_local_page(LocalPage::MemoryProjects, cx),
+                cx,
+            ))
+            .into_any_element();
         let metrics = [
             (
                 "Approved Folders",
@@ -1482,9 +1483,15 @@ impl WorkspaceWindow {
                 PostureBanner::note(NoticeTone::LiveGreen, "Library Renewal Report", msg, cx)
             }))
             .children(ex_el)
-            .children(
-                filter_in.map(|inp| SearchInput::field("library-rag-search-input", &inp, None, cx)),
-            )
+            .children(filter_in.map(|inp| {
+                SearchInput::labeled(
+                    "library-rag-search-input",
+                    &inp,
+                    "Search the library",
+                    None,
+                    cx,
+                )
+            }))
             .when(searching && live, |el| {
                 el.child(UiSurface::quiet("Searching approved local folders…", cx))
             })

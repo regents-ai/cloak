@@ -5137,9 +5137,7 @@ impl DesktopService {
             .cloned()
             .ok_or_else(|| ServiceError::NotFound("active thread".into()))?;
         drop(g);
-        let is_boundless_route =
-            crate::domains::boundless_sessions::BoundlessRailKind::from_route_id(&route_id)
-                .is_some();
+        let is_cloud_agent = runtime::nanocode_cloud_route(&route_id).is_some();
         let agent_prepared = prepare_agent_dispatch(runtime::AgentPrepareInput {
             service: self,
             route_id: &route_id,
@@ -5158,7 +5156,7 @@ impl DesktopService {
             live_local_models: &live_local_models,
         });
         let sample_started = std::time::Instant::now();
-        let sample = (preview && !is_boundless_route && agent_prepared.is_err())
+        let sample = (preview && !is_cloud_agent && agent_prepared.is_err())
             .then(|| stage_disposable_juniper_sample(&grant))
             .transpose()?;
         let sample_elapsed_ms = sample_started.elapsed().as_millis() as u64;

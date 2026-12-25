@@ -70,6 +70,8 @@ use gpui_kit::component::input::{Input, InputState};
 #[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 #[cfg(feature = "pack-p2p-serving")]
+use gpui_kit::prelude::FluentBuilder as _;
+#[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::*;
 #[cfg(feature = "pack-p2p-serving")]
 use std::sync::Arc;
@@ -204,7 +206,7 @@ fn cell_bg(lvl: u8, dark: bool, cx: &App) -> Hsla {
         (3, false) => 0.70,
         _ => 1.0,
     };
-    Hsla::from(LiveGreen.border_color(cx)).opacity(a)
+    cx.theme().success.opacity(a)
 }
 
 #[cfg(feature = "pack-p2p-serving")]
@@ -894,6 +896,23 @@ impl WorkWorkbenchView {
                         .min_w(px(10.))
                         .rounded(px(3.))
                         .bg(cell_bg(d.level, dark, cx))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(d.level > 0, |cell| {
+                            let ink = if d.level > 2 {
+                                cx.theme().success_foreground
+                            } else {
+                                cx.theme().foreground
+                            };
+                            cell.child(
+                                div()
+                                    .rounded_full()
+                                    .h(px(3.))
+                                    .w(px(2. * f32::from(d.level)))
+                                    .bg(ink),
+                            )
+                        })
                         .border_1()
                         .border_color(cx.theme().border)
                         .role(Role::Status)

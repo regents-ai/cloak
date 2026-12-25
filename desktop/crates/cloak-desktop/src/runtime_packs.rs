@@ -708,7 +708,7 @@ impl WorkspaceWindow {
                 let target = url_for_dialog.clone();
                 let svc = this.service.clone();
                 let wid = this.window_id.clone();
-                w.open_dialog(cx, move |dialog, _, cx| {
+                w.open_dialog(cx, move |dialog, w, cx| {
                     let target_open = target.clone();
                     let svc_open = svc.clone();
                     let wid_open = wid.clone();
@@ -736,19 +736,16 @@ impl WorkspaceWindow {
                         Btn::Ghost,
                         |_, w, cx| w.close_dialog(cx),
                     );
+                    let link = UiSurface::selectable_text("pack-release-url-val", target.clone(), cx);
                     dialog
                         .title("Open GitHub release link?")
                         .centered()
-                        .w(px(440.))
+                        .width(px(440.).min(w.viewport_size().width - px(32.)))
                         .child(UiSurface::quiet(
                             "Your browser will open this GitHub release URL directly outside Cloak.",
                             cx,
                         ))
-                        .child(UiSurface::selectable_text(
-                            "pack-release-url-val",
-                            target.clone(),
-                            cx,
-                        ))
+                        .child(cloak_ui_kit::ConfirmSheet::clamped_scroll("pack-release-url-scroll", w).child(link))
                         .footer(Btn::pair(cancel, open))
                 });
             }),

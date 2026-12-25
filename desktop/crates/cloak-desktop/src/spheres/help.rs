@@ -8,7 +8,12 @@ use cloak_ui_kit::{
     Btn, Format, NavRow, NoticeTone, PageHeader, PostureBanner, SearchInput, SidebarShell,
     ThemeTokens, UiSurface,
 };
-use gpui_kit::component::{ActiveTheme as _, h_flex, text::TextView, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, h_flex,
+    scroll::ScrollableElement as _,
+    text::{TextView, TextViewState},
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
@@ -17,7 +22,7 @@ use std::collections::BTreeMap;
 struct HelpHistoryMeta {
     key: String,
     anchor: Option<String>,
-    scroll_offset: Point<Pixels>,
+    scroll: PendingHelpScroll,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -29,6 +34,8 @@ enum PendingHelpScroll {
 #[derive(Default)]
 struct HelpUiState {
     scroll_handle: ScrollHandle,
+    nav_scroll: ScrollHandle,
+    toc_scroll: ScrollHandle,
     active_anchor: Option<String>,
     hovered_link: Option<SharedString>,
     back: Vec<HelpHistoryMeta>,
@@ -41,7 +48,9 @@ impl HelpUiState {
         HelpHistoryMeta {
             key: key.to_owned(),
             anchor: self.active_anchor.clone(),
-            scroll_offset: self.scroll_handle.offset(),
+            scroll: self
+                .pending_scroll
+                .unwrap_or_else(|| PendingHelpScroll::Offset(self.scroll_handle.offset())),
         }
     }
 }
@@ -267,16 +276,7 @@ impl WorkspaceWindow {
         } else {
             st.forward.push(cur);
         }
-        st.pending_scroll = Some(
-            if meta.scroll_offset == Point::default()
-                && let Some(anchor) = &meta.anchor
-                && let Some(ix) = self.help_section_index(&meta.key, anchor)
-            {
-                PendingHelpScroll::Section(ix)
-            } else {
-                PendingHelpScroll::Offset(meta.scroll_offset)
-            },
-        );
+        st.pending_scroll = Some(meta.scroll);
         st.active_anchor = meta.anchor;
         st.hovered_link = None;
         self.help_active_key = meta.key;
@@ -355,9 +355,23 @@ impl WorkspaceWindow {
             .help_catalog
             .page_markdown(&self.help_active_key)
             .unwrap_or("Page unavailable in offline bundle.");
-        let sections = split_markdown_sections(md);
+        let article_id = self.help_active_key.replace('/', "-");
+        let sections = split_markdown_sections(md)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, sec)| {
+                let text = window.use_keyed_state(
+                    format!("help-article-sec-{article_id}-{ix}"),
+                    cx,
+                    |_, cx| TextViewState::markdown(&sec.markdown, cx),
+                );
+                (sec.anchor, text)
+            })
+            .collect::<Vec<_>>();
+        let parsing = sections.iter().any(|(_, text)| text.read(cx).is_parsing());
 
         let st = HelpUiGlobal::state_mut(&self.window_id, cx);
+        let (nav_scroll, toc_scroll) = (st.nav_scroll.clone(), st.toc_scroll.clone());
         let (scroll_handle, active_anchor, hovered_link, can_back, can_fwd) = (
             st.scroll_handle.clone(),
             st.active_anchor.clone(),
@@ -365,15 +379,24 @@ impl WorkspaceWindow {
             !st.back.is_empty(),
             !st.forward.is_empty(),
         );
-        match st.pending_scroll.take() {
-            Some(PendingHelpScroll::Offset(off)) => scroll_handle.set_offset(off),
-            Some(PendingHelpScroll::Section(ix)) => scroll_handle.scroll_to_item(ix),
-            None => {}
+        let headings = active_meta.map_or(&[][..], |p| p.headings.as_slice());
+        if let Some(scroll) = st.pending_scroll {
+            let selected = headings
+                .iter()
+                .position(|h| active_anchor.as_ref() == Some(&h.anchor));
+            toc_scroll.scroll_to_item(selected.unwrap_or(0));
+            // Large Markdown sections have no height until their background parse completes.
+            if !parsing {
+                match scroll {
+                    PendingHelpScroll::Offset(off) => scroll_handle.set_offset(off),
+                    PendingHelpScroll::Section(ix) => scroll_handle.scroll_to_item(ix),
+                }
+                st.pending_scroll = None;
+            }
         }
 
         let pending_ext = self.pending_shared_external_browser(ExternalConfirmOrigin::Help, cx);
         let narrow = window.viewport_size().width < px(640.);
-        let article_id = self.help_active_key.replace('/', "-");
         let degraded = if self.help_catalog.degraded_manifest {
             Some("Offline guide metadata degraded — showing compiled-in recovery guide.")
         } else if self.help_catalog.degraded_index {
@@ -416,6 +439,7 @@ impl WorkspaceWindow {
             .collect();
 
         let mut sidebar = SidebarShell::new("help-nav-column")
+            .scroll_handle("help-nav-column-scroll", nav_scroll)
             .width(280.0)
             .full_width(narrow)
             .title(format!(
@@ -427,9 +451,10 @@ impl WorkspaceWindow {
                 "Close",
                 cx.listener(|this, _, w, cx| this.close_help_guide(w, cx)),
             ))
-            .search(SearchInput::field(
+            .search(SearchInput::labeled(
                 "help-search-input",
                 &self.help_search_input,
+                "Search Help",
                 None,
                 cx,
             ));
@@ -445,7 +470,6 @@ impl WorkspaceWindow {
             .render(cx)
             .when(narrow, |col| col.max_h(px(210.)));
 
-        let headings = active_meta.map_or(&[][..], |p| p.headings.as_slice());
         let title = active_meta.map_or_else(|| "Cloak Guide".into(), |p| p.title.clone());
         let hist_btn = |fwd: bool, enabled: bool| {
             let (id, lbl) = if fwd {
@@ -482,7 +506,7 @@ impl WorkspaceWindow {
             .gap_2()
             .child(article_header)
             .when(headings.len() > 1, |el| {
-                let toc = headings.iter().take(12).map(|h| {
+                let toc = headings.iter().map(|h| {
                     let (key, anchor) = (self.help_active_key.clone(), h.anchor.clone());
                     Btn::choice(
                         format!("help-toc-{}", h.anchor),
@@ -492,14 +516,21 @@ impl WorkspaceWindow {
                             this.navigate_help_page_anchor(&key, Some(anchor.clone()), cx);
                         }),
                     )
+                    .min_h(px(24.))
+                    .accessibility_label(h.title.clone())
+                    .tooltip(h.title.clone())
                 });
                 el.child(
                     UiSurface::row_wrap()
                         .id("help-section-jumps")
                         .w_full()
+                        .max_h(window.viewport_size().height * 0.16)
+                        .overflow_y_scroll()
                         .flex_shrink_0()
-                        .gap_1()
-                        .children(toc),
+                        .gap_1p5()
+                        .children(toc)
+                        .track_scroll(&toc_scroll)
+                        .vertical_scrollbar(&toc_scroll),
                 )
             })
             .when_some(pending_ext, |el, ext| {
@@ -544,8 +575,8 @@ impl WorkspaceWindow {
                     .p_2()
                     .gap_2()
                     .children(sections.into_iter().enumerate().map(|(ix, sec)| {
-                        let is_target = active_anchor.is_some()
-                            && sec.anchor.as_deref() == active_anchor.as_deref();
+                        let (anchor, text) = sec;
+                        let is_target = active_anchor.is_some() && anchor == active_anchor;
                         let (w_click, w_hover) = (cx.weak_entity(), cx.weak_entity());
                         div()
                             .id(("help-section-wrap", ix))
@@ -558,28 +589,23 @@ impl WorkspaceWindow {
                                     .rounded(px(ThemeTokens::RADIUS_INPUT))
                             })
                             .child(
-                                TextView::markdown(
-                                    format!("help-article-sec-{article_id}-{ix}"),
-                                    sec.markdown,
-                                )
-                                .selectable(true)
-                                .on_link_hover(move |href, _, cx| {
-                                    let next = href.cloned();
-                                    let _ = w_hover.update(cx, |this, cx| {
-                                        let st = HelpUiGlobal::state_mut(&this.window_id, cx);
-                                        if st.hovered_link != next {
-                                            st.hovered_link = next;
-                                            cx.notify();
-                                        }
-                                    });
-                                })
-                                .on_link_click(
-                                    move |href, _, window, cx| {
+                                TextView::new(&text)
+                                    .selectable(true)
+                                    .on_link_hover(move |href, _, cx| {
+                                        let next = href.cloned();
+                                        let _ = w_hover.update(cx, |this, cx| {
+                                            let st = HelpUiGlobal::state_mut(&this.window_id, cx);
+                                            if st.hovered_link != next {
+                                                st.hovered_link = next;
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                    .on_link_click(move |href, _, window, cx| {
                                         let _ = w_click.update(cx, |this, cx| {
                                             this.handle_help_link_click(href, window, cx);
                                         });
-                                    },
-                                ),
+                                    }),
                             )
                     })),
             )

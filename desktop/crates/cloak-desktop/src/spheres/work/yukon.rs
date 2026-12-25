@@ -1253,11 +1253,19 @@ impl YukonPanelView {
                 .justify_end()
                 .gap_0p5()
                 .child(bar)
-                .child(UiSurface::quiet(pick(pt.is_record, "★", "·"), cx))
+                .child(UiSurface::quiet(
+                    match (pt.promoted, pt.is_record) {
+                        (true, true) => "↑★",
+                        (true, false) => "↑",
+                        (false, true) => "★",
+                        _ => "·",
+                    },
+                    cx,
+                ))
                 .into_any_element()
         });
         let foot = format!(
-            "Direction: {} · {} accepted · Range {lo:.3}–{hi:.3}{unit}",
+            "Direction: {} · {} accepted · Range {lo:.3}–{hi:.3}{unit} · ↑ Promoted · ★ Record",
             pick(higher, "Higher wins", "Lower wins"),
             pts.len()
         );
@@ -1593,7 +1601,10 @@ impl Render for YukonPanelView {
             .inputs
             .as_ref()
             .and_then(|v| v.get(IN_SEARCH))
-            .map(|inp| SearchInput::field("yukon-track-search", inp, None, cx).into_any_element());
+            .map(|inp| {
+                SearchInput::labeled("yukon-track-search", inp, "Search Yukon tracks", None, cx)
+                    .into_any_element()
+            });
         let mut tracks_el =
             (self.ui.tab == YukonSubTab::Challenges).then(|| self.tracks_slot(&ds, cx));
         let mut frontier_el =
@@ -1675,11 +1686,11 @@ fn chart_card(id: &'static str, title: &'static str, right: String, cx: &App) ->
 }
 
 #[cfg(feature = "pack-work-markets")]
-fn pt_color(promo: bool, front: bool, cx: &App) -> Rgba {
+fn pt_color(promo: bool, front: bool, cx: &App) -> Hsla {
     match (promo, front) {
-        (true, _) => LiveGreen.border_color(cx),
-        (_, true) => InfoBlue.border_color(cx),
-        _ => Neutral.border_color(cx),
+        (true, _) => cx.theme().success,
+        (_, true) => cx.theme().link,
+        _ => cx.theme().muted_foreground,
     }
 }
 

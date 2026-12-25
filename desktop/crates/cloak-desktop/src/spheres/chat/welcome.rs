@@ -5,7 +5,6 @@ use cloak_desktop_service::{ChatMode, ConversationThread, SaveAckScope};
 use cloak_ui_kit::{BrandMark, Btn, LucideIcon};
 use gpui_kit::base::motion::Easing;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{ChatCtx, ChatViewCtx};
@@ -159,7 +158,6 @@ impl RenderOnce for Starter {
         rotation.update(cx, |r, cx| r.schedule(items.len(), w, cx));
         let r = rotation.read(cx);
         let (label, draft) = items[r.index];
-        let old = items[(r.index + items.len() - 1) % items.len()].0;
         let fade = r.changed.map_or(1., |then| {
             let t = cx
                 .background_executor()
@@ -180,21 +178,7 @@ impl RenderOnce for Starter {
             .sample(t)
         });
         let focus = r.focus.clone();
-        let text = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .child(div().truncate().opacity(fade).child(label))
-            .when(fade < 1., |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .truncate()
-                        .opacity(1. - fade)
-                        .child(old),
-                )
-            });
+        let text = div().flex_1().min_w_0().opacity(fade).child(label);
         let id = format!(
             "chat-start-prompt-{}-{}-{}",
             self.target.0.thread_id, self.project, r.index
@@ -203,8 +187,8 @@ impl RenderOnce for Starter {
             .outline()
             .small()
             .w_full()
-            .max_w(px(302.))
-            .h(px(38.))
+            .max_w(rems(21.))
+            .h(rems(2.8))
             .track_focus(&focus)
             .accessibility_label(format!("Insert prompt: {label}"))
             .on_hover(move |over, _, cx| {

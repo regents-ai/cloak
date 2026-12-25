@@ -173,7 +173,7 @@ impl RenderOnce for CatalogWorkbench {
         let [placeholder, clear_label, empty_title, empty_detail] = self.copy;
         let (filter, search) = match self.search_state {
             Some(state) => {
-                let field = SearchInput::field(filter_id, &state, None, cx)
+                let field = SearchInput::labeled(filter_id, &state, placeholder, None, cx)
                     .w(px(220.))
                     .max_w_full();
                 (state, field)

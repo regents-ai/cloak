@@ -130,6 +130,7 @@ struct ShellOverlayWindowState {
     quick_bar: QuickBarOverlayState,
     chrome_manager: TransientWindowManager,
     focus_handle: Option<FocusHandle>,
+    return_focus: Option<FocusHandle>,
     hud_notice: Option<String>,
     has_explicit_visibility: bool,
     quick_bar_poll_task: Option<Task<()>>,
@@ -575,7 +576,9 @@ impl WorkspaceWindow {
             .unwrap_or_else(|| st.wheel.hidden_spheres.clone());
         let snap = self.build_command_wheel_snapshot(&hidden, &st.wheel.pinned_sphere_apps, cx);
         let focus = ShellOverlayGlobal::focus_handle(&self.window_id, cx);
+        let previous = window.focused(cx);
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+            st.return_focus = previous;
             st.wheel.hidden_spheres = hidden;
             st.wheel.snapshot = snap;
             st.wheel.reset_selection();
@@ -604,9 +607,15 @@ impl WorkspaceWindow {
             open
         });
         if was_open {
-            window.focus(&self.window_focus, cx);
-            cx.notify();
+            self.restore_overlay_focus(window, cx);
         }
+    }
+
+    fn restore_overlay_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = ShellOverlayGlobal::mutate(&self.window_id, cx, |st| st.return_focus.take());
+        let target = previous.filter(|focus| focus.is_rendered(window));
+        window.focus(target.as_ref().unwrap_or(&self.window_focus), cx);
+        cx.notify();
     }
 
     pub(crate) fn toggle_quick_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -624,7 +633,9 @@ impl WorkspaceWindow {
             input.update(cx, |s, cx| s.set_value("", window, cx));
         }
         let (profile_wire, offline) = self.live_posture_wire(cx);
+        let previous = window.focused(cx);
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+            st.return_focus = previous;
             st.quick_bar.last_status = None;
             st.quick_bar
                 .model
@@ -648,8 +659,7 @@ impl WorkspaceWindow {
             inp.update(cx, |s, cx| s.set_value("", window, cx));
         }
         if was_open {
-            window.focus(&self.window_focus, cx);
-            cx.notify();
+            self.restore_overlay_focus(window, cx);
         }
     }
 
@@ -1344,14 +1354,8 @@ impl WorkspaceWindow {
         {
             return existing;
         }
-        let ent = cx.new(|cx| {
-            InputCap::capped_input(
-                window,
-                cx,
-                "Ask Cloak anything (Enter to send)...",
-                InputCap::PROMPT,
-            )
-        });
+        let ent = cx
+            .new(|cx| InputCap::capped_input(window, cx, "Ask Cloak anything…", InputCap::PROMPT));
         let sub = cx.subscribe_in(
             &ent,
             window,
@@ -1716,14 +1720,10 @@ fn overlay_backdrop(
                 cx.stop_propagation();
             }
         }))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                dismiss(this, window, cx);
-            }),
-        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            dismiss(this, window, cx);
+        }))
 }
 
 fn render_command_wheel_overlay(
@@ -1777,7 +1777,7 @@ fn render_command_wheel_overlay(
         t.muted_foreground,
     );
     let (sel_fg, dis_fill, dis_fg) = (
-        hsla(0., 0., 1., 1.),
+        t.primary_foreground,
         t.background.opacity(0.75),
         muted.opacity(0.55),
     );
@@ -1813,10 +1813,10 @@ fn render_command_wheel_overlay(
             .justify_center()
     };
     let key_font = px((9.0 * scale).clamp(7.5, 9.5) as f32);
-    let key_lbl = |k: String, sel: bool, op| {
+    let key_lbl = |k: String, sel: bool| {
         div()
             .text_size(key_font)
-            .text_color(if sel { sel_fg.opacity(op) } else { muted })
+            .text_color(if sel { sel_fg } else { muted })
             .child(k)
     };
 
@@ -1850,7 +1850,7 @@ fn render_command_wheel_overlay(
                     .gap_0p5()
                     .child(row)
                     .when(wheel.keyboard_driven, |el| {
-                        el.child(key_lbl((idx + 1).to_string(), sel, 0.85))
+                        el.child(key_lbl((idx + 1).to_string(), sel))
                     })
                     .test_support()
                     .into_any_element(),
@@ -1908,7 +1908,6 @@ fn render_command_wheel_overlay(
                     el.child(key_lbl(
                         sec.mnemonic().to_ascii_uppercase().to_string(),
                         sel,
-                        0.8,
                     ))
                 })
                 .test_support()
@@ -2052,7 +2051,7 @@ fn render_command_wheel_overlay(
 
 fn render_quick_bar_overlay(
     win: &WorkspaceWindow,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<WorkspaceWindow>,
 ) -> AnyElement {
     let focus = ShellOverlayGlobal::focus_handle(&win.window_id, cx);
@@ -2107,6 +2106,7 @@ fn render_quick_bar_overlay(
     let input_el: AnyElement = match qb.input {
         Some(ref inp) => Input::new(inp)
             .id("quick-bar-input")
+            .aria_label("Quick Bar message")
             .w_full()
             .into_any_element(),
         None => UiSurface::quiet("Quick Bar initializing…", cx).into_any_element(),
@@ -2130,6 +2130,8 @@ fn render_quick_bar_overlay(
     );
     let card = UiSurface::card("quick-bar-surface", cx)
         .max_w(px(540.))
+        .max_h(window.viewport_size().height - px(88.))
+        .overflow_y_scroll()
         .mx_3()
         .gap_2p5()
         .rounded(px(12.))
@@ -2286,9 +2288,13 @@ fn render_quick_bar_inline_panel(
             el.child(
                 div()
                     .id("quick-bar-error")
-                    .text_xs()
-                    .text_color(t.warning)
-                    .child(err)
+                    .w_full()
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .child(
+                        UiSurface::selectable_text("quick-bar-error-content", err, cx)
+                            .text_color(t.warning),
+                    )
                     .test_support(),
             )
         })
@@ -2305,9 +2311,11 @@ fn render_quick_bar_inline_panel(
                 .w_full()
                 .max_h(px(200.))
                 .overflow_y_scroll()
-                .text_xs()
-                .text_color(t.foreground)
-                .child(answer.clone())
+                .child(UiSurface::selectable_text(
+                    "quick-bar-answer-content",
+                    answer.clone(),
+                    cx,
+                ))
                 .test_support();
             let copy = Btn::ghost(
                 "quick-bar-copy-answer",

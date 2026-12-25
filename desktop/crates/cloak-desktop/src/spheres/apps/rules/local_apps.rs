@@ -48,7 +48,12 @@ impl WorkspaceWindow {
                     Format::pick(policy.is_paused, "Access resumed.", "Access paused."),
                 ),
                 cx,
-            );
+            )
+            .accessibility_label(format!(
+                "{} {}",
+                Format::pick(policy.is_paused, "Resume", "Pause"),
+                app.saved.name
+            ));
             let revoke = Btn::view(
                 format!("local-remove-{id}"),
                 "Disconnect",
@@ -56,7 +61,8 @@ impl WorkspaceWindow {
                 disabled,
                 action(AppRuleEdit::Unwire, "Key revoked."),
                 cx,
-            );
+            )
+            .accessibility_label(format!("Disconnect {}", app.saved.name));
             page = page.sub(
                 app.saved.name.clone(),
                 Format::pick(policy.is_paused, "Paused", "Local only"),

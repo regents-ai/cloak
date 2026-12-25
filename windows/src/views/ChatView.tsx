@@ -61,7 +61,7 @@ const COMPAT_ROUTES = [
   "pearl", "prime_inference", "openrouter", "engy", "deepinfra", "akashml",
   "malibu", "antseed", "chutes", "orbio_incognito", "orbio_gateway",
   "opengradient_private", "opengradient_verified",
-  "blackthorn", "gray", "dolphin", "fireworks", "lutheos", "morph",
+  "blackthorn", "gray", "dolphin", "fireworks", "lutheos", "morph", "fluence", "offrouter",
 ] as const;
 type CompatRoute = (typeof COMPAT_ROUTES)[number];
 interface ModelLists extends Record<CompatRoute, ModelRow[] | null> {
@@ -100,6 +100,8 @@ const SUGGESTED_PROVIDER: Record<Exclude<CloudRoute, "venice">, string> = {
   fireworks: "Fireworks AI · Zero Data Retention inference with your API key",
   lutheos: "Lutheos · Cloud models with your API key",
   morph: "Morph · Fast coding & apply models with your API key",
+  fluence: "Fluence · Zero retention required",
+  offrouter: "OffRouter · Prepaid API key",
 };
 const SUGGESTED_VENICE: Record<VenicePays, string> = { wallet: "Venice · No prompt logs, paid in USDC", key: "Venice · No prompt logs, your API key" };
 

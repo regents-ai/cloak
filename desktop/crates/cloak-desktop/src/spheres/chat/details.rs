@@ -112,6 +112,8 @@ fn route_guarantees(eff: &str, vc: &ChatViewCtx<'_>) -> ((String, bool), String,
         "surplus" => "Payment: Surplus Base USDC / API key".into(),
         "antseed" => "Payment: Antseed Base USDC deposit".into(),
         "opengradient_verified" => "Payment: OpenGradient Base $OPG wallet".into(),
+        "fluence" => "Account: Fluence API key (provider-enforced ZDR)".into(),
+        "offrouter" => "Account: OffRouter prepaid key (gateway sees content)".into(),
         o => format!("Account: {o} API key"),
     };
     let rw = if eff == "external_local" {

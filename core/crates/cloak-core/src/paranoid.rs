@@ -814,6 +814,7 @@ pub fn is_allowed_cover_url(raw: &str) -> bool {
     const BLOCKED_HOSTS: &[&str] = &[
         "zkapi.regents.sh", "api.venice.ai", "cloud-api.near.ai", "api.boundless.computer",
         "api.surplusintelligence.ai", "openrouter.ai", "inference.pearlresearch.ai", "inference-eu.pearlresearch.ai",
+        "api.fluence.cloud", "offrouter.org",
     ];
     let Ok(u) = reqwest::Url::parse(raw.trim()) else { return false };
     let Some(host) = u.host_str() else { return false };

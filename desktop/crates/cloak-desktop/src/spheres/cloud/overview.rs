@@ -1836,21 +1836,18 @@ impl WorkspaceWindow {
                     .max_w_full()
                     .overflow_hidden()
                     .child(cooldown.pill(cx));
-                let tile = card
-                    .child(body)
-                    .child(
-                        UiSurface::row_wrap()
-                            .w_full()
-                            .min_w_0()
-                            .mt_auto()
-                            .items_center()
-                            .justify_between()
-                            .gap_x(px(6.))
-                            .gap_y(px(4.))
-                            .child(status)
-                            .child(actions.ml_auto().justify_end().children(info)),
-                    )
-                    .tooltip(UiSurface::hint(format!("Configure {title}")));
+                let tile = card.child(body).child(
+                    UiSurface::row_wrap()
+                        .w_full()
+                        .min_w_0()
+                        .mt_auto()
+                        .items_center()
+                        .justify_between()
+                        .gap_x(px(6.))
+                        .gap_y(px(4.))
+                        .child(status)
+                        .child(actions.ml_auto().justify_end().children(info)),
+                );
                 (text, tile)
             })
             .collect();

@@ -9,14 +9,20 @@ All notable changes to Cloak are documented in this file.
 - Review the full text of a worker’s changes before applying them. Cloak stops stalled workers at their time limit. Pending changes survive restarts and stay available when the recent list fills up.
 - Choose Ask about this page from Agents to start a local draft with help for the current page. Review it before sending.
 - Save an encrypted backup when setting up supported Cloud and Work wallets or Zama and SEAL Sepolia signers. Restore selected accounts without replacing existing keys.
-
 - Find agent controls in Local → Quill. With [Quill (Predict)](docs/quill.md), opt in to suggestions in a saved chat, confirm release forecasts and review, revise or erase them on this device. Try a fictional market example without an account.
+- Type as soon as the model picker opens. Escape clears the search, then closes the picker and returns focus to Chat.
+- Dragging across the edge of Quick Bar keeps your draft. A separate click outside closes it.
+- Selected tabs stay in view in narrow windows. Help lists every heading, and controls are easier to read in light and dark themes.
+- Cloud distinguishes supported payment methods from connection status. OpenRouter shows the full total before approval.
 - Choose Connect Agents during setup to add Cloak tools to one or more supported coding agents without switching models.
 - Antigravity, Grok Build and Cursor now use their own MCP settings. Factory Droid, Gemini CLI, VS Code and T3 also support setup.
 - Removing a tools-only connection revokes its key. Existing model connections keep their settings.
 - See a short animation on each integration card, Local guide and Local AI walkthrough page in either theme. Reduce Motion keeps the artwork still.
 - Open ⓘ on a Local, Cloud, Private, Work or Regents card for a short introduction and an example in either theme. The same guide is available on the integration page, including Lutheos, Morph and Signer & DeFi.
 - Choose a provider by logo in Connected Apps. Search by name and pick a payment method before changing routes.
+- Use Fluence or OffRouter in Chat, Nanocode and Connected Apps. Browse models before adding a key in Cloud.
+  Fluence requires zero retention. OffRouter uses prepaid credits and retention varies by host.
+- Connected Apps remembers the selected provider after restart. Choosing a provider while routing is off leaves it off.
 - Open an agent’s details for configuration paths. Hover or tab to reveal Connect or Disconnect. Pauses and errors stay visible.
 - Hover for short labels. Turn on Show agent controls in Advanced settings to copy technical details.
 - Buttons and cards respond to hover and press. New chats offer editable suggestions that pause while you read them.

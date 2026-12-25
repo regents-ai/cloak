@@ -456,7 +456,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn render_private_funds_sphere(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let win_id = self.window_id.clone();
@@ -610,6 +610,7 @@ impl WorkspaceWindow {
             &sess,
             &posture,
             show_sidebar,
+            window,
             cx,
         )))
         .notices(notice_els)

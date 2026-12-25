@@ -43,7 +43,9 @@ use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, InputCap,
     LucideIcon, NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, StatusPill, UiSurface,
 };
-use gpui_kit::component::{Disableable as _, switch::Switch, v_flex};
+use gpui_kit::component::{
+    Disableable as _, scroll::ScrollableElement as _, switch::Switch, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::Path;
@@ -844,8 +846,11 @@ impl WorkspaceWindow {
                 "Automatic secret blocking and reversible local PII masking before requests leave this device.",
                 cx,
             );
+        let scroll = window.use_keyed_state("apps-rules-viewport", cx, |_, _| ScrollHandle::new());
         self.add_firewall(page, ui, stamp, can_mut, window, cx)
             .finish_scroll(cx)
+            .track_scroll(scroll.read(cx))
+            .vertical_scrollbar(scroll.read(cx))
     }
 
     fn one_time_lease_row(&self, b: &OneTimeLeaseBanner, cx: &mut Context<Self>) -> AnyElement {
@@ -1170,7 +1175,7 @@ impl WorkspaceWindow {
         );
         if cloud.security_profile == SecurityProfile::LocalOnly {
             let status = Format::pick(cloud.offline, "Off · Offline Session", "Off · Local only");
-            return b.sub("Cloud Routing", status, connection_settings, cx);
+            return b.sub("Cloud Inference Routing", status, connection_settings, cx);
         }
         let route = cloud.selected_route;
         let transport = transport_label(cloud);
@@ -1185,7 +1190,7 @@ impl WorkspaceWindow {
         };
         let master_sw = ui_sw(
             "qc-master-cloud-switch",
-            "Toggle cloud routing for coding agents",
+            "Toggle Cloud Inference Routing for coding agents",
             (cloud.enabled, !can_mut || cloud.blocked),
             cx.listener(move |t, c: &bool, _, cx| t.toggle_cloud_master(*c, route, cx)),
         );
@@ -1259,7 +1264,7 @@ impl WorkspaceWindow {
             );
         let link = format!("{transport} · {}", cloud.allowance_label);
         b = b
-            .sub("Cloud Routing", status, hdr_ctrl, cx)
+            .sub("Cloud Inference Routing", status, hdr_ctrl, cx)
             .when_some(spending::quick_connect_policy_banner(cloud, cx), |b, n| {
                 b.row(n)
             })

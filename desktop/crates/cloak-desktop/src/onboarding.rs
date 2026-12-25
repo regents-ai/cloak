@@ -628,14 +628,15 @@ impl WorkspaceWindow {
                 Btn::v_win_act(
                     id,
                     label,
-                    Btn::Ghost,
+                    Btn::active_kind(forward && idx + 1 < TOUR_ROUTES.len()),
                     move |this, window, cx| this.step_route_tour(forward, window, cx),
                     cx,
                 )
             }))
-            .child(Btn::v_primary(
+            .child(Btn::view(
                 "route-tour-done",
                 "Done",
+                Btn::active_kind(idx + 1 == TOUR_ROUTES.len()),
                 false,
                 Self::dismiss_route_tour,
                 cx,
@@ -743,8 +744,15 @@ impl WorkspaceWindow {
             Button::new(("onboarding-step-dot", index))
                 .xsmall()
                 .ghost()
-                .p(px(3.))
-                .accessibility_label(format!("Step {} of {TOTAL_STEPS}", index + 1))
+                .p_0()
+                .size(px(24.))
+                .aria_selected(active)
+                .active(|s| s.opacity(0.88))
+                .accessibility_label(format!(
+                    "Step {} of {TOTAL_STEPS} · {}",
+                    index + 1,
+                    STEPS[index].1
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.onboarding.step = index;
                     cx.notify();
@@ -845,7 +853,7 @@ impl WorkspaceWindow {
                 .inset_0()
                 .size_full()
                 .occlude()
-                .bg(hsla(0., 0., 0., 0.36))
+                .bg(cx.theme().overlay)
                 .flex()
                 .items_center()
                 .justify_center()

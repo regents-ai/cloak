@@ -762,6 +762,7 @@ impl CloakRuntime {
             | DoorRoute::Fireworks
             | DoorRoute::Lutheos
             | DoorRoute::Morph
+            | DoorRoute::Fluence | DoorRoute::OffRouter
             | DoorRoute::Malibu
             | DoorRoute::Chutes
             | DoorRoute::Phala
@@ -2779,6 +2780,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
         | DoorRoute::Fireworks
         | DoorRoute::Lutheos
         | DoorRoute::Morph
+        | DoorRoute::Fluence | DoorRoute::OffRouter
         | DoorRoute::Malibu
         | DoorRoute::Antseed
         | DoorRoute::Chutes
@@ -3001,16 +3003,12 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
         DoorRoute::Phala => (FK::AccountCredit, CS::Unknown, nz, "Phala"),
         DoorRoute::Pearl => (FK::AccountCredit, CS::Unknown, nz, "Pearl Inference"),
         DoorRoute::Blackthorn => (FK::AccountCredit, CS::Unknown, nz, "Arcium Blackthorn"),
-        DoorRoute::PrimeInference => (FK::AccountCredit, CS::Unknown, nz, "Prime Inference"),
-        DoorRoute::OpenRouter => (FK::AccountCredit, CS::Unknown, nz, "OpenRouter"),
-        DoorRoute::Engy => (FK::AccountCredit, CS::Unknown, nz, "Engy (SN53)"),
-        DoorRoute::DeepInfra => (FK::AccountCredit, CS::Unknown, nz, "DeepInfra"),
-        DoorRoute::AkashMl => (FK::AccountCredit, CS::Unknown, nz, "AkashML"),
-        DoorRoute::Dolphin => (FK::AccountCredit, CS::Unknown, nz, "Dolphin"),
-        DoorRoute::Fireworks => (FK::AccountCredit, CS::Unknown, nz, "Fireworks"),
-        DoorRoute::Lutheos => (FK::AccountCredit, CS::Unknown, nz, "Lutheos"),
-        DoorRoute::Morph => (FK::AccountCredit, CS::Unknown, nz, "Morph"),
-        DoorRoute::Malibu => (FK::AccountCredit, CS::Unknown, nz, "Malibu"),
+        DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
+        | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Dolphin
+        | DoorRoute::Fireworks | DoorRoute::Lutheos | DoorRoute::Morph
+        | DoorRoute::Fluence | DoorRoute::OffRouter | DoorRoute::Malibu => {
+            (FK::AccountCredit, CS::Unknown, nz, route.display_name())
+        }
         DoorRoute::Gray => (FK::AccountCredit, CS::Unknown, nz, "Gray.ai gCREDIT"),
         DoorRoute::Antseed => (FK::WalletPayment, CS::Unknown, nz, "Antseed P2P (Base USDC)"),
         DoorRoute::Chutes => (FK::AccountCredit, CS::Unknown, nz, "Chutes (SN64)"),
@@ -3579,6 +3577,7 @@ rt_cmds! { async
             | DoorRoute::Fireworks
             | DoorRoute::Lutheos
             | DoorRoute::Morph
+            | DoorRoute::Fluence | DoorRoute::OffRouter
             | DoorRoute::Malibu
             | DoorRoute::Antseed
             | DoorRoute::Chutes

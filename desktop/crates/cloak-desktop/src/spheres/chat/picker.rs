@@ -12,6 +12,7 @@ use super::state::{
     is_chat_model_importing, marked_btn,
 };
 use super::{ChatCtx, ChatViewCtx, chat_route_brand_mark};
+use crate::spheres::cloud::{CloudProviderKey, live_models_for_provider};
 use crate::spheres::local::{
     ActiveModelDownload, blocked_download_reason, build_local_model_catalog, detect_host_hardware,
     direct_downloads_allowed, ensure_local_inputs, local_ui_entity, model_download_details,
@@ -24,7 +25,7 @@ use cloak_desktop_service::domains::workspace_agent::catalog::{
     MissingModelRecommendation, ROUTE_CATALOG, RouteCatalogDef,
 };
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
-use cloak_desktop_service::{ConversationThread, LocalPickerModel};
+use cloak_desktop_service::{ChatMode, ConversationThread, LocalPickerModel};
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute, LocalSubRoute};
 use cloak_ui_kit::{Btn, Format, NoticeTone, SearchInput, SectionTabs, ThemeTokens, UiSurface};
 use gpui_kit::component::{
@@ -192,6 +193,32 @@ fn route_models_el(
                 .child(refresh)
                 .into_any_element()
         }
+        "fluence" | "offrouter" => {
+            let rid = r.route_id;
+            let sub = if rid == "fluence" {
+                CloudSubRoute::Fluence
+            } else {
+                CloudSubRoute::OffRouter
+            };
+            let shown: Vec<_> = specs
+                .iter()
+                .copied()
+                .filter(|s| p.searching || s.visible_collapsed)
+                .collect();
+            spec_bar(&shown, blocked, p, ctx, cx)
+                .child(ctx.btn(
+                    format!("chat-picker-{rid}-models"),
+                    if p.live.keyed_models(rid).is_empty() {
+                        "Set up"
+                    } else {
+                        "All models"
+                    },
+                    Btn::Ghost,
+                    !ok || p.locked_or_break,
+                    move |c, w, cx| c.navigate(CloakDestination::Cloud { sub }, w, cx),
+                ))
+                .into_any_element()
+        }
         "tempo" | "boundless_x402" | "boundless_key"
             if specs.is_empty() || !(p.compare_open || p.searching) =>
         {
@@ -237,6 +264,12 @@ pub(crate) fn render_picker_brand_strip(
         .filter(|r| r.provider_group == group)
         .map(|r| {
             let ok = r.is_allowed(vc.sess.security_profile, vc.sess.offline_session_enforced);
+            let catalog = match r.route_id {
+                "fluence" => Some(CloudProviderKey::Fluence),
+                "offrouter" => Some(CloudProviderKey::OffRouter),
+                _ => None,
+            }
+            .map(|key| live_models_for_provider(&vc.parent.read(cx).window_id, key, vc.sess, cx));
             let target = if matches!(r.route_id, "tempo" | "boundless_x402" | "boundless_key") {
                 vc.parent
                     .read(cx)
@@ -250,6 +283,11 @@ pub(crate) fn render_picker_brand_strip(
                 && let Some(m) = vc.service.blackthorn_live_models().into_iter().next()
             {
                 Some(blackthorn_model_choice(&m))
+            } else if let Some(models) = catalog.as_deref().filter(|list| !list.is_empty()) {
+                models
+                    .iter()
+                    .find(|m| t.mode != ChatMode::Agent || m.tools != Some(false))
+                    .map(|m| (format!("{}:{}", r.route_id, m.id), m.display_name.clone()))
             } else {
                 r.models
                     .first()
@@ -258,6 +296,9 @@ pub(crate) fn render_picker_brand_strip(
             let c = ctx.clone();
             let rid = r.route_id;
             let setup_local = rid == "local" && first_local.is_none();
+            let setup_cloud = catalog
+                .filter(|_| target.is_none())
+                .and_then(|_| CloudSubRoute::from_alias(rid));
             let mark = div()
                 .when(!ok, |d| d.opacity(0.45))
                 .child(chat_route_brand_mark(rid, 14.0, cx));
@@ -266,10 +307,12 @@ pub(crate) fn render_picker_brand_strip(
                 mark,
                 r.display_name,
                 rid == active,
-                !(ok && (setup_local || target.is_some())),
+                !(ok && (setup_local || setup_cloud.is_some() || target.is_some())),
                 move |_, w, cx| {
                     if setup_local {
                         open_local_from_chat(LocalSubRoute::Models, &c, w, cx);
+                    } else if let Some(sub) = setup_cloud {
+                        c.navigate(CloakDestination::Cloud { sub }, w, cx);
                     } else if let Some((mid, nm)) = target.as_ref() {
                         pick_spec(&c, rid, mid, nm, w, cx);
                     }
@@ -337,29 +380,11 @@ pub(crate) fn render_two_part_route_picker(
     let has_local = !vc.ws.missing_local_model;
     let esc_inp = search_inp.clone();
     let esc_ctx = ctx.clone();
-    let search_box = SearchInput::field("chat-picker-search", &search_inp, None, cx)
-        .id("chat-picker-search-wrap")
-        .flex_1()
-        .min_w(px(160.))
-        .capture_key_down(move |ev: &KeyDownEvent, w, cx| {
-            let k = &ev.keystroke;
-            if k.key == "escape"
-                && !k.modifiers.platform
-                && !k.modifiers.control
-                && !k.modifiers.alt
-                && !k.modifiers.shift
-                && !esc_inp.read(cx).is_composing()
-            {
-                if esc_inp.read(cx).value().is_empty() {
-                    esc_ctx.toggle_picker(grp, w, cx);
-                    let focus = esc_ctx.parent.read(cx).window_focus.clone();
-                    w.focus(&focus, cx);
-                } else {
-                    esc_inp.update(cx, |s, cx| s.set_value("", w, cx));
-                }
-                cx.stop_propagation();
-            }
-        });
+    let search_box =
+        SearchInput::labeled("chat-picker-search", &search_inp, "Search models", None, cx)
+            .id("chat-picker-search-wrap")
+            .flex_1()
+            .min_w(px(160.));
     let mk_clear = |id: &'static str, lbl: &'static str| {
         let inp = search_inp.clone();
         ctx.act(id, lbl, Btn::Ghost, move |_, w, cx| {
@@ -385,7 +410,7 @@ pub(crate) fn render_two_part_route_picker(
         })
     });
     let done = ctx.act("chat-picker-close", "Done", Btn::Ghost, move |c, w, cx| {
-        c.toggle_picker(grp, w, cx);
+        c.close_picker(w, cx);
     });
     let mut cards: Vec<AnyElement> = Vec::new();
     for (r_ref, specs) in &all_by_route {
@@ -498,6 +523,23 @@ pub(crate) fn render_two_part_route_picker(
         Some(done.into_any_element()),
         cx,
     )
+    .capture_key_down(move |ev: &KeyDownEvent, w, cx| {
+        let k = &ev.keystroke;
+        if k.key == "escape"
+            && !k.modifiers.platform
+            && !k.modifiers.control
+            && !k.modifiers.alt
+            && !k.modifiers.shift
+            && !esc_inp.read(cx).is_composing()
+        {
+            if esc_inp.read(cx).value().is_empty() {
+                esc_ctx.close_picker(w, cx);
+            } else {
+                esc_inp.update(cx, |s, cx| s.set_value("", w, cx));
+            }
+            cx.stop_propagation();
+        }
+    })
     .child(
         UiSurface::bar()
             .gap_1p5()
@@ -871,14 +913,15 @@ impl RenderOnce for MissingModelCard {
                 let fits = hw.ram_gib >= r.min_ram_gib;
                 let label = Format::pick(r.pinned_catalog_id.is_some(), "Download source", "Model repo (manual import)");
                 let summary = format!(
-                    "{} · {:.1} GB · {}",
+                    "{} · {:.1} GB download · {:.1} GB memory to run · {}",
                     r.display_name,
                     r.download_gb,
+                    r.working_memory_gb,
                     Format::pick(fits, "Fits this machine", "Needs more RAM")
                 );
                 (summary, label, &r.download_url)
             } else {
-                let summary = format!("{} · {}", self.guidance.display_name, Format::bytes(self.guidance.size_bytes));
+                let summary = format!("{} · {} download", self.guidance.display_name, Format::bytes(self.guidance.size_bytes));
                 (summary, "Download source", &self.guidance.download_url)
             };
             card = card.child(UiSurface::row_wrap()
@@ -1009,11 +1052,11 @@ impl RenderOnce for MissingModelCard {
                 let avail = Format::bytes(self.guidance.available_disk_bytes);
                 let detail = match rec.as_ref() {
                     Some(r) => format!(
-                        "{} · {} · {} · {} GB RAM ({}) · {} available",
+                        "{} · {} · {} · {} GB RAM on this device ({}) · {} free on disk",
                         r.id, r.license, model_requirements(r), hw.ram_gib, hw.gpu_backend, avail
                     ),
                     None => format!(
-                        "{} · {} · {} available",
+                        "{} · {} · {} free on disk",
                         self.guidance.model_id, self.guidance.quant_label, avail
                     ),
                 };

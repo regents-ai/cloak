@@ -402,7 +402,7 @@ impl WorkspaceWindow {
         );
         let (search_state, search_field) = SearchInput::keyed(
             "apps-activity-search-input",
-            "Filter events by app, tool, or action...",
+            "Filter app, tool or action",
             stamp.service_generation,
             window,
             cx,

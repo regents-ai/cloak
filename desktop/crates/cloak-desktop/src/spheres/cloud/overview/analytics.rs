@@ -462,7 +462,7 @@ pub(crate) fn render_cloud_receipt_row(
             CloudUsageStatus::Estimated => ("Estimated", NoticeTone::InfoBlue),
             CloudUsageStatus::Unresolved => ("Pending", NoticeTone::SecurityOrange),
             CloudUsageStatus::Released => ("Released", NoticeTone::Neutral),
-            CloudUsageStatus::Failed => ("Stopped", NoticeTone::ErrorRed),
+            CloudUsageStatus::Failed => ("Failed", NoticeTone::ErrorRed),
         }
     };
     let funding_lbl = match ev.funding_kind {

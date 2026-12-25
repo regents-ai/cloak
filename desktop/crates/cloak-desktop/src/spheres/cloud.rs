@@ -9,6 +9,7 @@ pub(crate) use boundless::BoundlessUi;
 mod break_ui;
 mod detail;
 mod fireworks;
+mod models;
 mod openrouter_credits;
 pub(crate) use openrouter_credits::OpenRouterCreditsUi;
 mod overview;
@@ -22,6 +23,7 @@ mod traces;
 
 pub(super) use self::schema::CloudProviderKey;
 use self::schema::{CloudTab, build_provider_schemas, visible_cloud_tabs};
+pub(super) use self::state::LiveProviderModel;
 use self::state::{CloudSphereGlobal, CloudUiState};
 use crate::spheres::settings::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
@@ -71,6 +73,8 @@ const fn cloud_sub_route_for_tab(tab: CloudTab) -> CloudSubRoute {
             CloudProviderKey::Fireworks => CloudSubRoute::Fireworks,
             CloudProviderKey::Lutheos => CloudSubRoute::Lutheos,
             CloudProviderKey::Morph => CloudSubRoute::Morph,
+            CloudProviderKey::Fluence => CloudSubRoute::Fluence,
+            CloudProviderKey::OffRouter => CloudSubRoute::OffRouter,
             CloudProviderKey::Malibu => CloudSubRoute::Malibu,
             CloudProviderKey::Antseed => CloudSubRoute::Antseed,
             CloudProviderKey::Chutes => CloudSubRoute::Chutes,
@@ -113,6 +117,8 @@ pub(super) fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App)
         CloudProviderKey::Fireworks => BrandLogo::Fireworks,
         CloudProviderKey::Lutheos => BrandLogo::Lutheos,
         CloudProviderKey::Morph => BrandLogo::Morph,
+        CloudProviderKey::Fluence => BrandLogo::Fluence,
+        CloudProviderKey::OffRouter => BrandLogo::OffRouter,
         CloudProviderKey::Malibu => BrandLogo::Malibu,
         CloudProviderKey::Antseed => BrandLogo::Antseed,
         CloudProviderKey::Chutes => BrandLogo::Chutes,
@@ -141,7 +147,7 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             "Zero-Retention & Oblivious",
             PrivacyBadgeTone::PrivateCloud,
             "OHTTP / ZDR",
-            &[OpenGradient, Venice, Surplus, Fireworks, Lutheos],
+            &[OpenGradient, Venice, Surplus, Fireworks, Lutheos, Fluence],
         ),
         (
             "Direct & Gateway",
@@ -154,6 +160,7 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
                 Dolphin,
                 Engy,
                 OpenRouter,
+                OffRouter,
                 Gray,
                 PrimeInference,
                 DeepInfra,
@@ -165,6 +172,37 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
         ),
     ]
 };
+
+pub(super) fn live_models_for_provider(
+    window_id: &str,
+    key: CloudProviderKey,
+    session: &crate::state::AppSession,
+    cx: &App,
+) -> std::sync::Arc<[LiveProviderModel]> {
+    let profile = session.security_profile;
+    let offline = session.offline_session_enforced;
+    if session.locked || offline || profile == SecurityProfile::LocalOnly {
+        return Default::default();
+    }
+    let Some(ui) = cx
+        .try_global::<CloudSphereGlobal>()
+        .and_then(|g| g.0.windows.get(window_id))
+    else {
+        return Default::default();
+    };
+    let stamp = ui.live_stamp(
+        session.policy_epoch,
+        session.service_generation,
+        profile,
+        offline,
+        session.tor_available,
+    );
+    ui.provider_health
+        .get(&key)
+        .filter(|r| r.ok && r.stamp == stamp)
+        .map(|r| r.live_models.clone())
+        .unwrap_or_default()
+}
 
 impl WorkspaceWindow {
     pub(super) fn update_cloud_ui(

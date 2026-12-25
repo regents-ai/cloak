@@ -50,11 +50,16 @@ fn tile(label: &'static str, sel: bool, preview: Div, cx: &App) -> Div {
         .child(preview)
         .child(
             div()
-                .text_size(px(10.))
-                .line_height(px(13.))
+                .text_xs()
+                .line_height(relative(1.3))
+                .text_center()
                 .text_color(fg)
-                .when(sel, |el| el.font_semibold())
-                .child(label),
+                .font_medium()
+                .child(if sel {
+                    format!("✓ {label}")
+                } else {
+                    label.to_owned()
+                }),
         )
 }
 
@@ -125,7 +130,7 @@ fn thumbnail(sel: bool, sample: Div, cx: &App) -> Div {
 
 impl SurfaceTheme {
     fn preview(self, sel: bool, dark: bool, cx: &App) -> Div {
-        let pal = if cx.theme().is_dark() {
+        let pal = if dark {
             [
                 0xff4245, 0xff9230, 0xffd600, 0x30d158, 0x00dac3, 0x00d2e0, 0x3cd3fe, 0x0091ff,
                 0x6d7cff, 0xdb34f2, 0xff375f, 0x98989d, 0xb78a66,
@@ -137,7 +142,8 @@ impl SurfaceTheme {
             ]
         }
         .map(|c| Hsla::from(rgb(c)));
-        let (fg, mf) = (cx.theme().foreground, cx.theme().muted_foreground);
+        let fg = if dark { white() } else { black() };
+        let mf = fg.opacity(0.65);
         let idx: [u8; 8] = match self {
             Self::Neutral => [13, 0, 1, 2, 3, 7, 9, 11],
             Self::WarmPaper => [12, 0, 1, 2, 3, 5, 8, 11],
@@ -218,8 +224,10 @@ fn choice(
     Button::new(id.clone())
         .ghost()
         .p_0()
-        .w(px(w))
-        .h(px(h))
+        .w(rems(w / 14.))
+        .h_auto()
+        .min_h(px(h))
+        .active(|s| s.opacity(0.88))
         .flex_shrink_0()
         .aria_selected(sel)
         .accessibility_id(id)
@@ -248,7 +256,7 @@ impl WorkspaceWindow {
             ))
         });
         col(8.)
-            .child(muted(10., heading, cx).line_height(px(13.)))
+            .child(UiSurface::heading_xs(heading).line_height(relative(1.3)))
             .child(h_flex().gap(px(10.)).flex_wrap().children(btns))
     }
 
@@ -296,8 +304,8 @@ impl WorkspaceWindow {
                     (108., 83.),
                 )
                 .flex_1()
-                .min_w(px(92.))
-                .max_w(px(108.))
+                .min_w(rems(7.5))
+                .max_w(rems(9.))
                 .on_click(p.cx.listener(move |t, _, _, cx| {
                     t.update_settings_prefs(cx, |p| {
                         if night {
@@ -416,8 +424,8 @@ impl WorkspaceWindow {
                 hrow(6.)
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .text_sm()
+                            .line_height(relative(1.35))
                             .font_medium()
                             .child("Customize sidebar"),
                     )
