@@ -533,7 +533,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn trigger_agent_home_refresh(&self, cx: &mut Context<Self>) {
         let sess = self.session.read(cx);
-        if sess.locked {
+        if sess.locked || self.is_any_break_ui_active(cx) {
             return;
         }
         let start_gen = sess.service_generation;
@@ -848,7 +848,11 @@ impl WorkspaceWindow {
             .map(|p| (p.row.domain_id.clone(), p.row.domain_title.clone()))
             .collect::<BTreeMap<_, _>>();
         let show_filters = filters.len() > 1;
-        if let Some(dom) = ui.selected_domain_filter.as_deref() {
+        let selected = ui
+            .selected_domain_filter
+            .as_deref()
+            .filter(|dom| show_filters && filters.contains_key(*dom));
+        if let Some(dom) = selected {
             props.retain(|e| e.row.domain_id == dom);
         }
         let awaiting = props
@@ -866,7 +870,7 @@ impl WorkspaceWindow {
             .id("agent-home-domain-filter-chips")
             .gap_1()
             .children(filters.into_iter().map(|(id, lbl)| {
-                let on = ui.selected_domain_filter.as_deref() == Some(id.as_str());
+                let on = selected == Some(id.as_str());
                 Btn::v_toggle(
                     format!("dom-chip-{id}"),
                     lbl,
@@ -883,7 +887,7 @@ impl WorkspaceWindow {
             }));
         let empty = EmptyState::new(
             "agent-home-proposals-empty",
-            if ui.selected_domain_filter.is_some() {
+            if selected.is_some() {
                 "Nothing to review here"
             } else {
                 "No pending proposals"
@@ -899,7 +903,7 @@ impl WorkspaceWindow {
             move |_, ix, _, cx| render_proposal_row(ix, &props[ix], locked, can_mut, cx),
             cx,
         );
-        let clear_btn = ui.selected_domain_filter.is_some().then(|| {
+        let clear_btn = selected.is_some().then(|| {
             Btn::v_ghost(
                 "agent-home-clear-domain-filter",
                 "Show all",
@@ -998,10 +1002,12 @@ impl WorkspaceWindow {
                 },
                 cx,
             ))
-            .child(Btn::v_ghost(
+            .child(Btn::view(
                 "agent-home-refresh-btn",
                 "Refresh",
-                |t, cx| t.trigger_agent_home_refresh(cx),
+                Btn::Ghost,
+                !normal,
+                |t: &mut Self, cx| t.trigger_agent_home_refresh(cx),
                 cx,
             ))
             .child(Btn::v_ghost(
@@ -1154,7 +1160,7 @@ impl WorkspaceWindow {
                                 },
                             )
                         };
-                        let focused = job.job_id.parse().ok();
+                        let focused = job.stop_op.as_ref().and_then(|_| job.job_id.parse().ok());
                         right = right.child(Btn::v_win_act(
                             format!("ah-open-{}", job.job_id),
                             label,

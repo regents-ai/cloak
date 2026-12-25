@@ -21,21 +21,18 @@ fn size(bps: u32) -> String {
 }
 
 impl WorkspaceWindow {
-    fn refresh_quill(&self, cx: &mut Context<Self>) {
+    fn refresh_quill(&self, cx: &mut Context<Self>) -> bool {
         if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
-            return;
+            return false;
         }
         let service = self.service.clone();
         let Some(req) = service.quill_begin_refresh() else {
-            return;
+            return false;
         };
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .spawn(async move { service.quill_refresh_markets(req) })
-                .await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
+        cx.background_executor()
+            .spawn(async move { service.quill_refresh_markets(req) })
+            .detach();
+        true
     }
 
     fn sizing_chart(board: &Board, lane: Lane, cx: &mut Context<Self>) -> Div {
@@ -127,7 +124,7 @@ impl WorkspaceWindow {
                     if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
                         cx.write_to_clipboard(ClipboardItem::new_string(summary.clone()));
                         this.update_local_ui(cx, |ui| {
-                            ui.skycloak_notice =
+                            ui.quill_notice =
                                 Some("Copied the event ID, side and paper amount.".into())
                         });
                     }
@@ -190,17 +187,10 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        let blocked = b.blocked.as_deref().or_else(|| {
-            cloak_core::coinbase_cli::locate_coinbase_binary()
-                .is_none()
-                .then_some("Install the Coinbase CLI to load markets. Samples work offline.")
-        });
-        let due = b.refresh_due && blocked.is_none();
-        if due {
-            self.refresh_quill(cx);
-        }
+        let blocked = b.blocked.as_deref();
+        let started = b.refresh_due && blocked.is_none() && self.refresh_quill(cx);
         let mut controls = UiSurface::row_wrap();
-        if b.busy || due {
+        if b.busy || started {
             controls = controls.child(UiSurface::quiet("Loading Coinbase events…", cx));
         } else {
             controls = controls.child(Btn::view(
@@ -218,17 +208,21 @@ impl WorkspaceWindow {
                 },
                 cx,
             ));
-            if !b.samples {
+            if !b.samples || b.error.is_some() {
                 controls = controls.child(Self::quill_control(
                     "sample-list",
-                    "Try sample markets",
+                    if b.samples {
+                        "Resume sample markets"
+                    } else {
+                        "Try sample markets"
+                    },
                     Btn::Ghost,
                     Markets(Change::Samples),
                     cx,
                 ));
             }
         }
-        if b.loaded.is_some() || b.busy || b.error.is_some() {
+        if b.loaded.is_some() || b.busy || started || b.error.is_some() {
             controls = controls.child(Self::quill_control(
                 "stop-list",
                 "Clear list and matches",
@@ -246,14 +240,22 @@ impl WorkspaceWindow {
         } else {
             panel = panel.child(UiSurface::quiet(
                 concat!(
-                    "Once loaded, up to 100 events refresh on your first visit each day until you clear the list or lock Cloak. ",
-                    "Coinbase receives no chat text or search terms."
+                    "Once loaded, Coinbase markets refresh when you visit Predict on a new day. ",
+                    "No chat text or search terms are sent."
                 ),
                 cx,
             ));
         }
         if let Some(err) = &b.error {
-            panel = panel.child(UiSurface::quiet(format!("Paper amounts paused. {err}"), cx));
+            let detail = err
+                .strip_prefix("operation cannot execute: ")
+                .unwrap_or(err);
+            let message = if b.loaded.is_some() {
+                format!("Paper amounts paused. {detail}")
+            } else {
+                detail.to_owned()
+            };
+            panel = panel.child(UiSurface::quiet(message, cx));
         }
         let mut options = UiSurface::row_wrap();
         for lane in [Lane::Conviction, Lane::Research] {
@@ -278,7 +280,7 @@ impl WorkspaceWindow {
         }
         panel = panel
             .child(UiSurface::heading_xs(
-                "Paper bets  ·  Minimum match score and share of bankroll",
+                "Paper sizing  ·  Minimum match score and share of bankroll",
             ))
             .child(options);
         if let Some(lane) = selected {
@@ -287,17 +289,29 @@ impl WorkspaceWindow {
         let Some(loaded) = b.loaded else {
             return panel;
         };
+        if b.stale {
+            return panel.child(UiSurface::quiet(
+                "The previous list has expired. Refresh Coinbase or try sample markets.",
+                cx,
+            ));
+        }
+        let list = if b.samples {
+            "Fictional samples"
+        } else {
+            "Coinbase"
+        };
+        let when = loaded.format("%b %-d, %H:%M");
+        if b.rows.is_empty() {
+            return panel.child(UiSurface::quiet(
+                format!("{list} · {when} · No open events"),
+                cx,
+            ));
+        }
         let matched = b.rows.iter().filter(|r| !r.evidence.is_empty()).count();
         let total = b.rows.iter().map(|r| r.cents).sum::<u32>();
         panel = panel
             .child(UiSurface::heading_sm(format!(
-                "{}  ·  {}  ·  {matched} of {} matched",
-                if b.samples {
-                    "Fictional samples"
-                } else {
-                    "Coinbase"
-                },
-                loaded.format("%b %e, %H:%M"),
+                "{list}  ·  {when}  ·  {matched} of {} matched",
                 b.rows.len()
             )))
             .child(UiSurface::quiet(

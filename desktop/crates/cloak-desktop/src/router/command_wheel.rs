@@ -690,15 +690,6 @@ impl WorkspaceWindow {
         }
     }
 
-    fn show_new_chat(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let opened =
-            self.navigate_destination(CloakDestination::Chat { item_id: Some(id) }, window, cx);
-        if opened {
-            window.focus(&self.chat_input.focus_handle(cx), cx);
-        }
-        opened
-    }
-
     fn resolve_cloud_model_name(&self, route_id: &str) -> String {
         self.service
             .workspace_route_catalog()
@@ -778,7 +769,7 @@ impl WorkspaceWindow {
             return false;
         };
         self.seed_current_nav_destination(prev_dest, window, cx);
-        self.show_new_chat(id, window, cx)
+        self.open_chat_and_focus(id, window, cx)
     }
 
     pub(crate) fn exec_new_local_chat(
@@ -867,7 +858,7 @@ impl WorkspaceWindow {
             return self.open_settings_at(cloud_settings_anchor(offline), window, cx);
         };
         self.seed_current_nav_destination(prev_dest, window, cx);
-        self.show_new_chat(new_id, window, cx)
+        self.open_chat_and_focus(new_id, window, cx)
     }
 
     pub(crate) fn exec_scrub_clipboard(
@@ -1339,7 +1330,7 @@ impl WorkspaceWindow {
             self.restore_chat_thread(&prev_id);
             return false;
         };
-        self.show_new_chat(tid, window, cx);
+        self.open_chat_and_focus(tid, window, cx);
         true
     }
 

@@ -162,6 +162,7 @@ impl WorkspaceWindow {
         let has_back = HelpUiGlobal::state(&self.window_id, cx).is_some_and(|s| !s.back.is_empty());
         let record_history = self.help_open || has_back;
         self.help_open = true;
+        self.sync_chat_visibility(cx);
         if key.is_some() || anchor.is_some() {
             let target = key
                 .map(|k| {
@@ -179,6 +180,7 @@ impl WorkspaceWindow {
 
     pub fn close_help_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.help_open = false;
+        self.sync_chat_visibility(cx);
         self.clear_shared_external_browser_confirm(ExternalConfirmOrigin::Help, cx);
         window.focus(&self.window_focus, cx);
         cx.notify();
@@ -308,6 +310,7 @@ impl WorkspaceWindow {
                     }
                 } else {
                     self.help_open = true;
+                    self.sync_chat_visibility(cx);
                     self.help_link_notice = Some(format!(
                         "Could not open app route '{url}' — keeping Cloak Guide open."
                     ));

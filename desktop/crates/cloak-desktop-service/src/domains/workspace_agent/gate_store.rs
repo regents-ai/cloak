@@ -394,13 +394,36 @@ impl HostGateStore {
         }
     }
 
-    fn replay_session(&mut self, path: &Path, safe_id: &str) -> Result<(), String> {
+    fn read_session(
+        &self,
+        path: &Path,
+        safe_id: &str,
+    ) -> Result<Option<SealedSessionPayload>, String> {
         let aad = format!("cloak.gatestore.v1|{safe_id}");
-        let Some(payload) = self
-            .secret_store
+        self.secret_store
             .load_sealed_json::<SealedSessionPayload>(path, aad.as_bytes())
-            .map_err(|err| format!("Could not decrypt saved chat '{safe_id}': {err}"))?
-        else {
+            .map_err(|err| format!("Could not decrypt saved chat '{safe_id}': {err}"))
+    }
+
+    pub(crate) fn saved_history_is_current(&self, id: &str) -> Result<bool, String> {
+        let path = self.sealed_path(id);
+        let Some((_, seq, epoch, records)) = self.loaded_session(id) else {
+            return path
+                .try_exists()
+                .map(|exists| !exists)
+                .map_err(|e| e.to_string());
+        };
+        let saved = self.read_session(&path, &Self::sanitize_session_id(id))?;
+        Ok(saved.is_some_and(|p| {
+            p.session_id == id
+                && p.last_seq == seq
+                && p.epoch.max(1) == epoch
+                && p.records == records
+        }))
+    }
+
+    fn replay_session(&mut self, path: &Path, safe_id: &str) -> Result<(), String> {
+        let Some(payload) = self.read_session(path, safe_id)? else {
             return Ok(());
         };
         let id = payload.session_id;

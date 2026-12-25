@@ -151,7 +151,6 @@ pub(super) fn compare(text: &str, markets: &[Market], time: DateTime<FixedOffset
         return vec![];
     }
     let mut hits: Vec<Hit> = Vec::new();
-    let mut disputed = std::collections::BTreeSet::new();
     for (span, line) in excerpts(text).take(128) {
         let Some((tokens, yes, grade)) = claim(line) else {
             continue;
@@ -180,16 +179,17 @@ pub(super) fn compare(text: &str, markets: &[Market], time: DateTime<FixedOffset
         if matches.next().is_some() {
             continue;
         }
-        if let Some(old) = hits.iter_mut().find(|o| o.market == hit.market) {
-            if old.yes != hit.yes {
-                disputed.insert(hit.market);
-            } else if hit.grade > old.grade {
+        // Both sides must reach sizing, even when they came from the same message.
+        if let Some(old) = hits
+            .iter_mut()
+            .find(|o| o.market == hit.market && o.yes == hit.yes)
+        {
+            if hit.grade > old.grade {
                 *old = hit;
             }
         } else {
             hits.push(hit);
         }
     }
-    hits.retain(|h| !disputed.contains(&h.market));
     hits
 }

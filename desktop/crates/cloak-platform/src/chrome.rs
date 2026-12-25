@@ -271,7 +271,7 @@ sub_route_enum! {
         OfflinePacks => "datasets" | ["offline", "packs", "offline-packs"],
         Archive => "archive" | ["backup"],
         LocalAccess => "local-access" | ["access", "localaccess"],
-        Skycloak => "skycloak" | ["quill", "predict", "predictions", "computer-use", "guide", "act"],
+        Skycloak => "skycloak" | ["quill", "computer-use", "guide", "act"],
     }
 }
 
@@ -492,7 +492,7 @@ impl CloakDestination {
             "localquill" | "quillmemory" => Some(Self::Quill {
                 sub: QuillSubRoute::Memory,
             }),
-            "quillpredict" => Some(Self::Quill {
+            "quillpredict" | "quillpredictions" | "predict" | "predictions" => Some(Self::Quill {
                 sub: QuillSubRoute::Predict,
             }),
             "quillresearch" => Some(Self::Quill {
@@ -574,6 +574,9 @@ impl CloakDestination {
             "quill" => QuillSubRoute::from_alias(slug)
                 .map(|sub| Self::Quill { sub })
                 .ok_or_else(|| format!("Unknown Quill section '{slug}'.")),
+            "predict" | "predictions" => Ok(Self::Quill {
+                sub: QuillSubRoute::Predict,
+            }),
             "local" if matches!(slug, "predict" | "predictions") => Ok(Self::Quill {
                 sub: QuillSubRoute::Predict,
             }),

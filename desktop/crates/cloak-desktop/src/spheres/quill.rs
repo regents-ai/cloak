@@ -1,7 +1,9 @@
 //! Quill shares the existing conversation, agent, and prediction stores.
+use super::apps::break_ui::{build_job_journal_rows, build_unified_proposals};
 use crate::{CloakSphere, WorkspaceWindow};
 use chrono::Local;
 use cloak_core::{agent_home::JobState, app_platform::PendingProposalStatus};
+use cloak_desktop_service::domains::quill::QuillView;
 use cloak_platform::chrome::{
     CloakDestination as Destination, QuillSubRoute as Page, RegentsSubRoute, WorkSubRoute,
 };
@@ -10,11 +12,28 @@ use cloak_ui_kit::{
     SectionTabs, UiSurface,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
+mod preview;
+
 impl WorkspaceWindow {
+    pub(super) fn quill_display(&self, _cx: &App) -> Option<QuillView> {
+        #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
+        if self.is_any_break_ui_active(_cx) {
+            return Some(preview::view(self.break_ui_mode(_cx), self.quill_page));
+        }
+        self.service.quill_view()
+    }
+
     pub(crate) fn chat_is_open(&self) -> bool {
-        self.active_sphere == CloakSphere::Chat && self.quill_page.is_none()
+        self.active_sphere == CloakSphere::Chat && self.quill_page.is_none() && !self.help_open
+    }
+
+    pub(crate) fn sync_chat_visibility(&self, cx: &mut App) {
+        let visible = self.chat_is_open();
+        self.saved_work.update(cx, |e, _| e.chat_visible = visible);
     }
 
     pub(crate) fn render_quill_sphere(
@@ -34,10 +53,7 @@ impl WorkspaceWindow {
         let nav = SectionTabs::segmented(
             tabs.into_iter()
                 .map(|(page, id)| (page, id, page.map_or("Chat", Page::label).into(), None)),
-            Some(match self.quill_page {
-                Some(Page::Controls) if self.return_link.is_some() => Some(Page::Agents),
-                page => page,
-            }),
+            Some(self.quill_page),
             width - px(32.),
             window,
             cx,
@@ -55,6 +71,9 @@ impl WorkspaceWindow {
             Some(Page::Agents) => self
                 .render_apps_and_review(window, width, cx)
                 .into_any_element(),
+            Some(Page::Controls) if self.is_any_break_ui_active(cx) => {
+                UiSurface::quiet("Switch to Live to manage tasks.", cx).into_any_element()
+            }
             Some(Page::Controls) => self
                 .render_agent_controls(width < px(500.), window, cx)
                 .into_any_element(),
@@ -67,6 +86,9 @@ impl WorkspaceWindow {
             .id("quill-workspace")
             .size_full()
             .min_w_0()
+            .when(self.quill_page == Some(Page::Today), |col| {
+                col.child(self.agent_home_mount(cx))
+            })
             .child(
                 h_flex()
                     .id("quill-sections")
@@ -79,44 +101,80 @@ impl WorkspaceWindow {
                     .border_color(cx.theme().border)
                     .child(nav),
             )
+            .when(
+                self.is_any_break_ui_active(cx)
+                    && matches!(
+                        self.quill_page,
+                        Some(Page::Today | Page::Predict | Page::Memory)
+                    ),
+                |col| {
+                    col.child(cloak_ui_kit::BreakUiHarness::preview_banner(
+                        self.break_ui_mode(cx),
+                        "Sample data. Switch to Live to make changes.",
+                        cx,
+                    ))
+                },
+            )
             .child(div().flex_1().w_full().min_h_0().min_w_0().child(content))
             .into_any_element()
     }
 
     fn quill_today(&self, cx: &mut Context<Self>) -> AnyElement {
-        let pending = self.inbox.read(cx).pending_count();
-        let snapshot = self.apps_ui(cx).map(|ui| &ui.agent_home);
-        let requests = pending
-            + snapshot.map_or(0, |s| {
-                s.proposals
-                    .iter()
-                    .filter(|p| p.row.status == PendingProposalStatus::Pending)
-                    .count()
-            });
-        let activity = snapshot.and_then(|s| {
-            if s.jobs_error.is_some() {
-                return Some(
-                    UiSurface::quiet("Couldn’t read the task journal. Refresh to try again.", cx)
-                        .into_any_element(),
-                );
-            }
-            let done = s.completed_day?;
-            let count = |states: &[JobState]| {
-                s.jobs
-                    .iter()
-                    .filter(|job| states.contains(&job.state))
-                    .count()
-                    .to_string()
-            };
-            use JobState::*;
-            let active = count(&[Running, Queued, StopRequested]);
-            let interrupted = count(&[
-                Reconciling,
-                StopUnconfirmed,
-                SuspendedOnSleep,
-                PartialCompleted,
-            ]);
+        let preview_jobs;
+        let (requests, jobs, done, failed) = if self.is_any_break_ui_active(cx) {
+            let mode = self.break_ui_mode(cx);
+            let session = self.session.read(cx);
+            let requests = build_unified_proposals(
+                mode,
+                session.policy_epoch,
+                session.offline_session_enforced,
+            )
+            .iter()
+            .filter(|p| p.status == PendingProposalStatus::Pending)
+            .count();
+            preview_jobs = build_job_journal_rows(mode);
+            let done = preview_jobs
+                .iter()
+                .filter(|j| j.state == JobState::Completed)
+                .count();
+            (requests, preview_jobs.as_slice(), Some(done), false)
+        } else {
+            let snapshot = self.apps_ui(cx).map(|ui| &ui.agent_home);
+            let requests = self.inbox.read(cx).pending_count()
+                + snapshot.map_or(0, |s| {
+                    s.proposals
+                        .iter()
+                        .filter(|p| p.row.status == PendingProposalStatus::Pending)
+                        .count()
+                });
+            (
+                requests,
+                snapshot.map_or(&[][..], |s| &s.jobs[..]),
+                snapshot.and_then(|s| s.completed_day),
+                snapshot.is_some_and(|s| s.jobs_error.is_some()),
+            )
+        };
+        let activity = if failed {
             Some(
+                UiSurface::quiet("Couldn’t read the task journal. Refresh to try again.", cx)
+                    .into_any_element(),
+            )
+        } else {
+            done.map(|done| {
+                let count = |states: &[JobState]| {
+                    jobs.iter()
+                        .filter(|job| states.contains(&job.state))
+                        .count()
+                        .to_string()
+                };
+                use JobState::*;
+                let active = count(&[Running, Queued, StopRequested]);
+                let interrupted = count(&[
+                    Reconciling,
+                    StopUnconfirmed,
+                    SuspendedOnSleep,
+                    PartialCompleted,
+                ]);
                 MetricStrip::render(
                     [
                         MetricItem::new("Active tasks", active),
@@ -125,9 +183,9 @@ impl WorkspaceWindow {
                     ],
                     cx,
                 )
-                .into_any_element(),
-            )
-        });
+                .into_any_element()
+            })
+        };
         let review = if requests > 0 {
             format!(
                 "{} waiting for review",
@@ -137,14 +195,14 @@ impl WorkspaceWindow {
             "Agent activity".to_owned()
         };
         let today = Local::now().date_naive();
-        let markets = match self.service.quill_view() {
+        let markets = match self.quill_display(cx) {
             None => "Prediction matching is unavailable in this session.".to_owned(),
             Some(v) if v.paused => "Discovery is paused.".to_owned(),
             Some(v) if v.board.busy => "Refreshing the market list…".to_owned(),
             Some(v) if v.board.error.is_some() => {
                 "Refresh failed. Check the market list in Predict.".to_owned()
             }
-            Some(v) if v.board.loaded.is_none_or(|at| at.date_naive() != today) => {
+            Some(v) if v.board.loaded.is_none() || v.board.stale => {
                 "No market list for today. Review markets or try an offline sample.".to_owned()
             }
             Some(v) => {
@@ -191,10 +249,12 @@ impl WorkspaceWindow {
             .standalone(
                 PageHeader::new("Today")
                     .subtitle(day)
-                    .right(Btn::v_ghost(
+                    .right(Btn::view(
                         "quill-refresh",
                         "Refresh activity",
-                        |this, cx| this.trigger_agent_home_refresh(cx),
+                        Btn::Ghost,
+                        self.is_any_break_ui_active(cx),
+                        |this: &mut Self, cx| this.trigger_agent_home_refresh(cx),
                         cx,
                     ))
                     .render(cx),

@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Quill Memory protects forecasts saved or edited in another instance of Cloak. You can scroll to the end of a long journal and keep your search after removing a forecast.
+- Quill Predict shows both sides of a conflicting message and allocates nothing. Replies already in progress stay out of a cleared list and never count toward a new day.
+- Keep typing when you dock a Quill chat. If the draft changed in the other window, typing continues at the end of the updated text.
+
 - Open Quill directly into Chat. Check Today for recent work, supervise agents in Agents, inspect saved forecasts in Memory and open Yukon, Patchbay or Techtree from Research.
 - Find accounts, payments and privacy tools in Money. Work opens the same Coinbase for Agents account. Existing keyboard shortcuts and links still work.
 

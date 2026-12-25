@@ -1,5 +1,7 @@
 //! Intraday, in-memory matching. Only explicit journal saves outlive the session.
-use super::{DesktopService, ServiceInner, Source, available, forecast, matching};
+use super::{
+    DesktopService, ServiceInner, Source, available, broadcast_workspace_update, forecast, matching,
+};
 use crate::domains::coinbase::{CoinbaseScope, check_posture};
 use chrono::{DateTime, Local, NaiveDate};
 use serde_json::Value;
@@ -49,6 +51,7 @@ pub struct Board {
     pub bankroll: u32,
     pub rows: Vec<Row>,
     pub loaded: Option<DateTime<Local>>,
+    pub stale: bool,
     pub samples: bool,
     pub busy: bool,
     pub refresh_due: bool,
@@ -204,7 +207,9 @@ impl Daily {
 
     pub(super) fn pause(&mut self) {
         self.observations.clear();
-        self.request = None;
+        if self.request.take().is_some() {
+            self.attempt = None;
+        }
     }
 
     fn install(g: &mut ServiceInner, markets: Vec<Market>, samples: bool) {
@@ -225,7 +230,7 @@ impl Daily {
             } else {
                 "user"
             };
-            let Some(m) = o.source.from_role(g, role) else {
+            let Some(m) = o.source.message_for_role(g, role) else {
                 return false;
             };
             o.hits = matching::compare(&m.content, &g.skycloak.quill.daily.markets, o.source.sent);
@@ -261,6 +266,10 @@ impl Daily {
                 q.markets.clear();
                 q.error = None;
                 q.attempt = None;
+                // Keep a pending personal journal suggestion independent of the cleared list.
+                for turn in g.skycloak.quill.pending.values_mut() {
+                    turn.match_markets = false;
+                }
             }
             _ => return Err("Choose a value on the paper sizing chart.".into()),
         }
@@ -270,7 +279,7 @@ impl Daily {
     pub(super) fn view(&self, g: &ServiceInner) -> Board {
         let now = Local::now();
         let today = now.date_naive();
-        let fresh = self.loaded.is_some_and(|t| t.date_naive() == today);
+        let stale = !self.samples && self.loaded.is_some_and(|t| t.date_naive() != today);
         let bankroll = self.bankroll.unwrap_or(1000);
         let mut remaining = bankroll * 100;
         let mut rows = Vec::new();
@@ -278,26 +287,28 @@ impl Daily {
             .markets
             .iter()
             .enumerate()
-            .filter(|(_, m)| fresh && m.closes > now)
+            .filter(|(_, m)| !stale && m.closes > now)
         {
             let mut evidence: Vec<Evidence> = Vec::new();
             let mut conflict = false;
             let mut side = None;
             let mut cents = 0;
-            for o in self.observations.iter().rev() {
+            for (o, h) in self.observations.iter().rev().flat_map(|o| {
+                o.hits
+                    .iter()
+                    .filter(|h| h.market == i)
+                    .map(move |hit| (o, hit))
+            }) {
                 let src = &o.source;
                 if src.sent.date_naive() != today {
                     continue;
                 }
-                let Some(h) = o.hits.iter().find(|h| h.market == i) else {
-                    continue;
-                };
                 let (lane, role, author) = match &o.model {
                     Some(name) => (Lane::Research, "assistant", name.as_str()),
                     None => (Lane::Conviction, "user", "You"),
                 };
                 let Some(quote) = src
-                    .from_role(g, role)
+                    .message_for_role(g, role)
                     .and_then(|m| m.content.get(h.span.clone()))
                 else {
                     continue;
@@ -380,13 +391,12 @@ impl Daily {
             rows,
             limits: self.limits,
             loaded: self.loaded,
+            stale,
             samples: self.samples,
             busy: self.request.is_some(),
             error: self.error.clone(),
             refresh_due: !g.skycloak.quill.paused
-                && !self.samples
-                && !fresh
-                && self.loaded.is_some()
+                && stale
                 && self.attempt != Some(today)
                 && self.request.is_none(),
         }
@@ -414,6 +424,7 @@ impl DesktopService {
         let ticket = Uuid::new_v4();
         daily.request = Some(ticket);
         daily.attempt = Some(Local::now().date_naive());
+        broadcast_workspace_update(&mut g, None);
         Some(Request { ticket, scope })
     }
 
@@ -442,5 +453,6 @@ impl DesktopService {
                 daily.error = Some(error);
             }
         }
+        broadcast_workspace_update(&mut g, None);
     }
 }

@@ -6,7 +6,7 @@
 
 mod activity;
 mod agent_home;
-mod break_ui;
+pub(super) mod break_ui;
 mod mcp_hub;
 mod rules;
 mod state;
@@ -642,6 +642,34 @@ impl WorkspaceWindow {
         );
     }
 
+    /// Today and Agents share one window-scoped activity snapshot.
+    pub(super) fn agent_home_mount(&self, cx: &Context<Self>) -> AnyElement {
+        let ws = cx.weak_entity();
+        WindowStore::mount_hook(move |w, cx| {
+            let _ = ws.update(cx, |t, cx| {
+                AppsSphereGlobal::bind_window_lifecycle(
+                    &t.window_id,
+                    &t.session,
+                    &t.service,
+                    w,
+                    cx,
+                    |this, cx| this.refresh_apps_disk_state(false, cx),
+                );
+                if t.quill_page == Some(cloak_platform::chrome::QuillSubRoute::Today)
+                    || t.is_any_break_ui_active(cx)
+                {
+                    return;
+                }
+                let port = effective_door_port(t.host_readonly.read(cx).host.door_port);
+                if t.apps_ui(cx)
+                    .is_none_or(|st| !st.initial_disk_load_started || st.last_door_port != port)
+                {
+                    t.refresh_apps_disk_state(false, cx);
+                }
+            });
+        })
+    }
+
     pub(crate) fn render_apps_and_review(
         &self,
         window: &mut Window,
@@ -685,7 +713,7 @@ impl WorkspaceWindow {
             // Reuse the inbox, reviews and approvals without replacing the last visited Apps page.
             ui.active_tab = AppsSubTab::AgentHome;
         }
-        let (ws_weak, mode) = (cx.weak_entity(), self.break_ui_mode(cx));
+        let mode = self.break_ui_mode(cx);
         // Agents already includes these requests in its unified list. Wallet review stays in Apps.
         let has_inbox = !agents && (!items.is_empty() || sess.last_notice.is_some() || sess.locked);
         let compact = pane_width < px(720.).max(window.rem_size() * 48.);
@@ -797,24 +825,7 @@ impl WorkspaceWindow {
             .id("apps-agent-home-surface")
             .size_full()
             .min_w_0()
-            .child(WindowStore::mount_hook(move |w, cx| {
-                let _ = ws_weak.update(cx, |t, cx| {
-                    AppsSphereGlobal::bind_window_lifecycle(
-                        &t.window_id,
-                        &t.session,
-                        &t.service,
-                        w,
-                        cx,
-                        |this, cx| this.refresh_apps_disk_state(false, cx),
-                    );
-                    let p = effective_door_port(t.host_readonly.read(cx).host.door_port);
-                    if t.apps_ui(cx)
-                        .is_none_or(|st| !st.initial_disk_load_started || st.last_door_port != p)
-                    {
-                        t.refresh_apps_disk_state(false, cx);
-                    }
-                });
-            }))
+            .child(self.agent_home_mount(cx))
             .when(!agents, |el| el.child(subtab_bar))
             .when(mode != BreakUiMode::Normal, |el| {
                 let msg = "Synthetic preview fixture data is displayed (not live leases, grants, or activity).";

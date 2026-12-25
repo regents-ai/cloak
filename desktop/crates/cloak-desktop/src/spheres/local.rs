@@ -526,6 +526,7 @@ impl WorkspaceWindow {
             return;
         };
         let page = ent.update(cx, |s, cx| {
+            s.clear_quill();
             if next != BreakUiMode::Normal {
                 s.engines.on_enter_break_ui();
                 s.invalidate_notebook_library();

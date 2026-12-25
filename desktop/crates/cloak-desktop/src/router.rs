@@ -428,18 +428,20 @@ impl WorkspaceWindow {
         }
         if self.help_open {
             self.help_open = false;
+            self.sync_chat_visibility(cx);
             self.clear_shared_external_browser_confirm(ExternalConfirmOrigin::Help, cx);
         }
         if target == CloakSphere::Settings && self.show_settings_window(window, cx) {
             return;
         }
         if record_history {
-            self.quill_page = None;
+            if self.quill_page.is_some() {
+                self.return_link = None;
+            }
+            self.set_quill_page(None, cx);
         }
         self.active_sphere = target;
-        let chat_visible = self.chat_is_open();
-        self.saved_work
-            .update(cx, |e, _| e.chat_visible = chat_visible);
+        self.sync_chat_visibility(cx);
         self.sync_live_chat_nav_history(cx);
         if let Some(prev_dest) = prev_dest {
             if prev != target {
@@ -561,13 +563,31 @@ impl WorkspaceWindow {
         self.navigate_destination(dest, window, cx)
     }
 
+    pub(crate) fn open_chat_and_focus(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let opened =
+            self.navigate_destination(CloakDestination::Chat { item_id: Some(id) }, window, cx);
+        if opened {
+            window.focus(&self.chat_input.focus_handle(cx), cx);
+        }
+        opened
+    }
+
     pub fn navigate_destination(
         &mut self,
         dest: CloakDestination,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.return_link = None;
+        if !matches!(dest, CloakDestination::Settings { .. })
+            || matches!(self.settings_presentation, Presentation::Inline)
+        {
+            self.return_link = None;
+        }
         self.navigate_destination_inner(dest, true, window, cx)
     }
 
@@ -681,6 +701,7 @@ impl WorkspaceWindow {
                     window,
                     cx,
                 );
+                self.set_quill_page(None, cx);
                 if is_monerium {
                     self.select_sphere_inner(CloakSphere::PrivateFunds, false, window, cx);
                     self.handle_monerium_oauth_deep_link(window, cx);
@@ -715,10 +736,11 @@ impl WorkspaceWindow {
         {
             self.select_settings_tab(*sub, cx);
         } else {
-            self.quill_page = match &dest {
+            let page = match &dest {
                 CloakDestination::Quill { sub } => Some(*sub),
                 _ => None,
             };
+            self.set_quill_page(page, cx);
             RouterGlobal::record_destination(
                 &self.window_id,
                 prev_live,

@@ -939,8 +939,12 @@ impl WorkspaceWindow {
         if self.nav_history_snapshot(cx).back.last() == Some(&dest) {
             return self.navigate_back(window, cx);
         }
-        let _ = self.navigate_destination_no_history(dest, window, cx);
-        true
+        // The old history entry may have been pruned with a deleted chat.
+        let moved = self.navigate_destination_no_history(dest, window, cx);
+        if moved {
+            self.sync_current_nav_destination(self.current_destination(cx), window, cx);
+        }
+        moved
     }
 
     pub(crate) fn navigate_back_button(
@@ -1199,6 +1203,7 @@ impl WorkspaceWindow {
             return;
         }
         self.active_context_prompt = None;
+        self.return_link = None;
         self.onboarding.close_for_lock();
         self.close_transient_popovers();
         self.active_review = None;
@@ -1875,7 +1880,6 @@ impl WorkspaceWindow {
             settings_sel,
             |this, window, cx| {
                 this.entered_chat_on_first_click = false;
-                this.return_link = None;
                 this.select_sphere(CloakSphere::Settings, window, cx);
             },
             cx,
@@ -1968,7 +1972,7 @@ impl WorkspaceWindow {
 
     fn render_return_breadcrumb_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (label, dest) = self.return_link.as_ref()?;
-        if self.is_hidden_return_dest(dest, cx) {
+        if self.help_open || self.is_hidden_return_dest(dest, cx) {
             return None;
         }
         let text = format!("Return to {label}");
