@@ -1,5 +1,5 @@
-//! Connected Apps -> Apps & Rules sub-tab: Cloak Incognito hero, Quick Connect, 14 live
-//! coding-agent wirers, Per-App Spending Caps, Hermes migration & Remote MCP leases,
+//! Connected Apps -> Apps & Rules sub-tab: Cloak Incognito, Quick Connect, coding agent
+//! setup, per-app spending caps, Hermes migration and remote MCP leases,
 //! Secret Firewall, and Neural PII.
 
 mod coding_agents;

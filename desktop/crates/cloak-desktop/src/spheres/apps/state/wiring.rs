@@ -344,7 +344,7 @@ pub fn execute_tool_change(
             return Err(err);
         }
         let existing = [
-            wired_tool_key(spec.id, profile, home, true),
+            wired_tool_key(spec.id, profile, home, !mcp),
             wired_mcp_api_key(spec.id, profile, &env),
         ]
         .into_iter()
@@ -594,7 +594,17 @@ pub fn execute_tool_change(
                     .map_err(|e| format!("Could not wire Context MCP for {}: {e}", spec.name))
                 }
             })
-            .map(|(summary, _)| summary)
+            .map(|(summary, _)| match spec.id {
+                "cursor" => "Added Cloak. Approve it in Cursor to use tools.".to_owned(),
+                "codex" => "Added Cloak to Codex. Start a new session to use tools.".to_owned(),
+                id if AgentAutoWirer::supports_native_context_mcp(id) => {
+                    format!(
+                        "Added Cloak to {}. Reopen the app and approve if prompted.",
+                        spec.name
+                    )
+                }
+                _ => summary,
+            })
         }
     }
 }
@@ -615,6 +625,7 @@ pub fn add_mcp_to_agents(
     }
     let mut added = 0;
     let mut review = Vec::new();
+    let mut reason = None;
     for (id, revision) in selected {
         let Some(tool) = scan.tools.iter().find(|tool| tool.id == id) else {
             review.push(id);
@@ -637,16 +648,23 @@ pub fn add_mcp_to_agents(
             port,
         ) {
             Ok(_) => added += 1,
-            Err(_) => review.push(tool.name),
+            Err(err) => {
+                review.push(tool.name);
+                reason.get_or_insert(err);
+            }
         }
     }
     if review.is_empty() {
         Ok(format!(
-            "Added Cloak to {}. Restart open agents to pick up the tools.",
+            "Added Cloak to {}. Reopen them and approve Cloak if prompted.",
             Format::plural(added, "agent", "agents")
         ))
     } else {
-        Err(format!("Added to {added}. Review {}.", review.join(", ")))
+        let reason = reason.unwrap_or_else(|| "Settings changed. Review the new scan.".into());
+        Err(format!(
+            "Added to {added}. Skipped {}. {reason}",
+            review.join(", ")
+        ))
     }
 }
 

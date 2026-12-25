@@ -212,7 +212,7 @@ pub fn scan_installed_tools_blocking(
                     || AgentAutoWirer::is_wired(spec.id, &base, &openai, home),
                     |p| p.provider_wired,
                 );
-            let context_mcp_wired = !wsl
+            let context_mcp_wired = config_revision.is_some()
                 && !mcp.symlink_blocked
                 && hermes.map_or_else(
                     || AgentAutoWirer::is_context_mcp_wired(spec.id, &mcp_url, home),
@@ -223,8 +223,9 @@ pub fn scan_installed_tools_blocking(
                 && has_backup_record(data_dir, home, &backup_file_name(spec.id, profile, false));
             let mcp_backup = AgentAutoWirer::supports_native_context_mcp(spec.id)
                 && has_backup_record(data_dir, home, &backup_file_name(spec.id, profile, true));
-            let mcp_entry_present =
-                !wsl && !mcp.symlink_blocked && AgentAutoWirer::has_context_mcp_entry(spec.id, &mp);
+            let mcp_entry_present = config_revision.is_some()
+                && !mcp.symlink_blocked
+                && AgentAutoWirer::has_context_mcp_entry(spec.id, &mp);
             let matched = [
                 can_read
                     .then(|| wired_tool_key(spec.id, profile, home, false))

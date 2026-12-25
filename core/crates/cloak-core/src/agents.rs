@@ -467,7 +467,6 @@ impl AgentAutoWirer {
     const MCP_MANAGED_END: &'static str = "# <<< cloak-context-mcp <<<";
 
     pub fn is_wired(tool_id: &str, base_url: &str, openai_base_url: &str, home: &Path) -> bool {
-        if Self::mcp_only(tool_id) { return false; }
         if let Some(spec) = JSON_PROVIDER_WIRINGS.iter().find(|s| s.id == tool_id) {
             return json_str_at(&home.join(spec.rel_path), spec.url_keys).as_deref() == Some(openai_base_url);
         }
@@ -490,7 +489,6 @@ impl AgentAutoWirer {
     }
 
     pub fn wired_api_key(tool_id: &str, home: &Path) -> Option<String> {
-        if Self::mcp_only(tool_id) { return None; }
         let non_empty = |o: Option<String>| o.filter(|s| !s.is_empty());
         let env_key = |id: &str| AGENT_EXTS.iter().find_map(|ext| {
             extract_api_key_from_env_text(&fs::read_to_string(home.join(format!(".cloak/agents/{id}.{ext}"))).ok()?)
@@ -838,6 +836,7 @@ impl AgentAutoWirer {
         home.join(".cloak/agents").join(format!("{}-mcp.key", spec.id))
     }
 
+    /// Desktop setup offers tools only. Explicit CLI shell profiles still work independently.
     pub fn mcp_only(id: &str) -> bool {
         matches!(id, "droid" | "gemini-cli" | "vscode")
     }

@@ -479,10 +479,7 @@ impl WorkspaceWindow {
             }
             Finish::Tour(_) if !locked_now => self.navigate_tour_route(window, cx),
             Finish::Sphere(sphere) if !locked_now => {
-                self.return_link = None;
-                self.close_transient_popovers();
-                let dest = Self::default_destination_for_sphere(sphere);
-                let _ = self.navigate_destination(dest, window, cx);
+                self.open_onboarding_sphere(sphere, window, cx)
             }
             _ => window.focus(&self.window_focus, cx),
         }
@@ -516,10 +513,7 @@ impl WorkspaceWindow {
             }
             PendingOnboardingResume::Sphere(sphere) => {
                 if !hidden.contains(sphere.id()) {
-                    self.return_link = None;
-                    self.close_transient_popovers();
-                    let dest = Self::default_destination_for_sphere(sphere);
-                    let _ = self.navigate_destination(dest, window, cx);
+                    self.open_onboarding_sphere(sphere, window, cx);
                 }
             }
             PendingOnboardingResume::PairPhone => {
@@ -530,6 +524,18 @@ impl WorkspaceWindow {
             }
         }
         cx.notify();
+    }
+
+    fn open_onboarding_sphere(
+        &mut self,
+        sphere: CloakSphere,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.return_link = None;
+        self.close_transient_popovers();
+        let dest = Self::default_destination_for_sphere(sphere);
+        let _ = self.navigate_destination(dest, window, cx);
     }
 
     fn select_tour_route(&mut self, index: usize) {

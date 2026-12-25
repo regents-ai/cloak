@@ -195,6 +195,9 @@ impl WorkspaceWindow {
         } else if tool.context_mcp_wired && tool.wired {
             parts.push(Format::pick(native, "MCP", "MCP exported").into());
         }
+        if exp && tid == "cursor" && tool.context_mcp_wired {
+            parts.push("Approve Cloak in Cursor to use its tools.".into());
+        }
         if let Some(count) = reg.and_then(|(id, _)| door.app_requests.get(&id)) {
             parts.push(Format::plural(*count as usize, "request", "requests"));
         }
@@ -230,7 +233,7 @@ impl WorkspaceWindow {
             let lbl = Format::pick(
                 busy_this,
                 "Working…",
-                if tool.context_mcp_wired {
+                if tool.context_mcp_wired || tool.can_add_mcp() {
                     "Connect models"
                 } else {
                     Format::pick(tool.detected, "Connect", "Configure…")
