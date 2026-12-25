@@ -97,6 +97,7 @@ fn cross_domain_dest(it: &PendingProposalItem) -> Option<CloakDestination> {
         ("privateFunds", "gnosisVpn", _) | (_, _, "gnosis_vpn") => {
             pf(PrivateFundsSubRoute::GnosisVpn)
         }
+        ("privateFunds", "coinbase", _) | (_, _, "coinbase") => pf(PrivateFundsSubRoute::Coinbase),
         ("privateFunds", "privacyPools" | "privacy_pools_v2", _) | (_, _, "private_funds") => {
             pf(PrivateFundsSubRoute::PrivacyPools)
         }

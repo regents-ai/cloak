@@ -87,6 +87,7 @@ impl PrivateFundsUiState {
                 self.runtime.status_loaded = false;
                 self.runtime.status_gen = None;
                 self.gnosis_vpn.snapshot_requested = false;
+                self.coinbase.snapshot_requested = false;
                 #[cfg(feature = "pack-private-crypto")]
                 {
                     if sess.security_profile != SecurityProfile::PrivateCloud {
@@ -140,7 +141,9 @@ impl PrivateFundsUiState {
             }
             let active_non_tor = matches!(
                 self.active_rail,
-                PrivateFundsRailId::PqaiEthereum | PrivateFundsRailId::GnosisVpn
+                PrivateFundsRailId::PqaiEthereum
+                    | PrivateFundsRailId::GnosisVpn
+                    | PrivateFundsRailId::Coinbase
             ) || (monerium_direct
                 && self.active_rail == PrivateFundsRailId::Monerium)
                 || (aztec_sandbox && self.active_rail == PrivateFundsRailId::Aztec);

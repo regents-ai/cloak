@@ -8,6 +8,7 @@ pub mod benchmarks;
 pub mod blackthorn;
 pub mod boundless_sessions;
 pub mod chat;
+pub mod coinbase;
 pub mod context_backend;
 pub mod door_gateway;
 pub mod external_mcp;

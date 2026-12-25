@@ -635,7 +635,9 @@ impl WalletRuntimeState {
         self.all.rails.retain(|r| {
             matches!(
                 r.rail,
-                PrivateFundsRailId::PqaiEthereum | PrivateFundsRailId::GnosisVpn
+                PrivateFundsRailId::PqaiEthereum
+                    | PrivateFundsRailId::GnosisVpn
+                    | PrivateFundsRailId::Coinbase
             ) || (keep_monerium && r.rail == PrivateFundsRailId::Monerium)
                 || (keep_aztec && r.rail == PrivateFundsRailId::Aztec)
         });
@@ -743,6 +745,7 @@ default_struct! {
         #[cfg(feature = "pack-private-crypto")]
         pub(super) zama: super::zama::ZamaUiState,
         pub(super) gnosis_vpn: super::gnosis_vpn::GnosisVpnPanelState,
+        pub(super) coinbase: super::coinbase::CoinbasePanelState,
         pub preview: PreviewRailsState,
         pub selected_item_id: Option<String>,
         pub pending_input_sync: Option<PrivateFundsRailId>,
@@ -797,6 +800,7 @@ impl PrivateFundsUiState {
                 "pqai_ethereum" => Route::PqaiEthereum,
                 "sepa" => Route::Monerium,
                 "gnosis_vpn" | "vpn" => Route::GnosisVpn,
+                "coinbase" | "coinbase_cli" | "coinbase-cli" | "cdp" => Route::Coinbase,
                 "native_signer_defi" => Route::HardwareCustody,
                 _ => Route::from_alias(key)?,
             };
@@ -868,6 +872,7 @@ impl PrivateFundsUiState {
             self.zama.cancel_in_flight();
         }
         self.gnosis_vpn.cancel_in_flight();
+        self.coinbase.cancel_in_flight();
         self.discard_pool_review_inner(preserve_receipt);
         (self.tor_probe_gen, self.runtime.status_gen) = (None, None);
         self.wallet_views = WalletViews::default();
@@ -1220,6 +1225,7 @@ impl PrivateFundsUiState {
             self.zama.teardown(hard_disconnect);
         }
         self.gnosis_vpn.teardown(hard_disconnect);
+        self.coinbase.teardown(hard_disconnect);
         self.clear_allowances();
         self.clear_activity();
         self.clear_sensitive_operations_inner(preserve_recovery);

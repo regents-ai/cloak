@@ -378,6 +378,7 @@ const DOMAIN_WRITE_TOOLS: &[&str] = &[
     "cloak_zama_propose_payment", "cloak_monerium_draft_sepa_order", "cloak_darkbloom_switch_model",
     "cloak_darkbloom_autopilot", "cloak_antseed_propose_action", "cloak_visa_draft_save",
     "cloak_visa_propose_submission", "cloak_siwa_propose_grant", "cloak_wallet_propose_private_pay",
+    "cloak_coinbase_propose_action",
 ];
 const SCIENCE_READ_ONLY_TOOLS: &[&str] = &[
     "cloak_bio_search_research", "cloak_bio_get_project", "cloak_bio_get_research_result", "cloak_bio_list_launches",
@@ -670,7 +671,12 @@ async fn dispatch_mcp_tool_call(
                 dispatch_domain_mcp_tool_sync(&data_dir, &home, &tn, &ao, &ctx)
             }).await?;
             if is_science_mutation_tool(n) { backend.on_science_mutation(n); }
-            if matches!(n, "cloak_monerium_draft_sepa_order" | "cloak_gnosis_vpn_propose_switch") {
+            if matches!(
+                n,
+                "cloak_monerium_draft_sepa_order"
+                    | "cloak_gnosis_vpn_propose_switch"
+                    | "cloak_coinbase_propose_action"
+            ) {
                 backend.on_agent_home_proposal();
             }
             Ok(out)

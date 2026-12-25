@@ -54,6 +54,7 @@ pub(super) fn private_rail_mark(rail: PrivateFundsRailId, size_px: f32, cx: &App
         R::Zama => icon(I::FileLock),
         R::Monerium => icon(I::Landmark),
         R::GnosisVpn => icon(I::ShieldCheck),
+        R::Coinbase => icon(I::Landmark),
         R::NativeSignerDefi => icon(I::KeyRound),
     }
 }
@@ -729,6 +730,9 @@ impl WorkspaceWindow {
             active_rail.spec().summary.into()
         } else if active_rail == PrivateFundsRailId::GnosisVpn {
             "Install and pin gnosis_vpn-ctl above, then start your worker to list HOPR exit nodes."
+                .into()
+        } else if active_rail == PrivateFundsRailId::Coinbase {
+            "Complete Device Login in Terminal (`coinbase env live --login`), then click Sync Balances."
                 .into()
         } else if st.wallet_sidecar_ready() {
             "Sync this rail or record a review to see entries here.".into()

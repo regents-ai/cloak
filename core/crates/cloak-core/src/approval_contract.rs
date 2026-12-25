@@ -46,6 +46,8 @@ pub const V3_REQUIRED_OPERATION_IDS: &[&str] = &[
     "cloak_gnosis_vpn_propose_switch",
     "gnosis_vpn.start_worker",
     "gnosis_vpn.connect",
+    "cloak_coinbase_propose_action",
+    "coinbase.execute_action",
 ];
 
 /// Authoritative check for whether an operation requires `ApprovalBindingV3`.

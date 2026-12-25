@@ -42,6 +42,7 @@ const fn overview_network_tag(rail: Rail) -> &'static str {
         Rail::Zama => "Sepolia preview · Normal Web",
         Rail::Monerium => "Sandbox · SEPA IBAN",
         Rail::GnosisVpn => "HOPR mixnet · Normal Web",
+        Rail::Coinbase => "Device Login · Normal Web",
         Rail::NativeSignerDefi => "Safe v1.4.1 · USB & DeFi",
         Rail::Overview => "",
     }

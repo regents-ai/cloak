@@ -307,6 +307,7 @@ sub_route_enum! {
         Zama => "zama-sepolia" | ["zama", "fhevm"],
         Monerium => "monerium-sepa" | ["monerium", "eure"],
         GnosisVpn => "gnosis-vpn-hopr" | ["gnosis-vpn", "gnosisvpn", "hopr"],
+        Coinbase => "coinbase" | ["coinbase-cli", "cdp"],
         HardwareCustody => "native-signer-defi" | [
             "hardware", "hardware-custody", "native-signer", "signer", "defi", "allowances", "safe"
         ],

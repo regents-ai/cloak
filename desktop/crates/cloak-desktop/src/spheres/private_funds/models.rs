@@ -439,6 +439,9 @@ fn live_honest_rows(
     if rail == PrivateFundsRailId::GnosisVpn {
         return super::gnosis_vpn::gnosis_vpn_exit_rows(st, hidden);
     }
+    if rail == PrivateFundsRailId::Coinbase {
+        return super::coinbase::coinbase_balance_rows(st, hidden);
+    }
     let key = format!("{rail:?}");
     let mut rows: Vec<_> = outcomes
         .iter()
@@ -516,6 +519,7 @@ fn one_sample_row(rail: PrivateFundsRailId, h: bool) -> Vec<PrivateListRow> {
         PrivateFundsRailId::Zcash => format_zatoshis_exact(100_000_000),
         PrivateFundsRailId::Monerium => format_eur_cents(10_000),
         PrivateFundsRailId::GnosisVpn => "Selected".into(),
+        PrivateFundsRailId::Coinbase => "250.00 USDC".into(),
         _ => "1.00 USDC".into(),
     };
     vec![PrivateListRow::new(
@@ -583,6 +587,7 @@ fn huge_rows(rail: PrivateFundsRailId, h: bool) -> Vec<PrivateListRow> {
                 PrivateFundsRailId::Zcash => format_zatoshis_exact(((i as u64) + 1) * 125_000),
                 PrivateFundsRailId::Monerium => format_eur_cents(((i as u64) + 1) * 175),
                 PrivateFundsRailId::GnosisVpn => format!("{} ms · 2-hop", 28 + (i % 180)),
+                PrivateFundsRailId::Coinbase => format!("{}.{:02} USDC", (i % 5000) + 1, i % 100),
                 _ => format!("{}.{:04} USDC", (i % 5000) + 1, (i * 37) % 10_000),
             };
             PrivateListRow::new(

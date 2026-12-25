@@ -2,6 +2,7 @@
 
 #[cfg(feature = "pack-private-crypto")]
 mod aztec;
+mod coinbase;
 mod gnosis_vpn;
 mod modals;
 mod models;
@@ -87,6 +88,7 @@ fn rail_value_card(rail: PrivateFundsRailId) -> Option<cloak_ui_kit::Integration
         R::Zama => "zama",
         R::Monerium => "monerium",
         R::GnosisVpn => "gnosis-vpn",
+        R::Coinbase => "coinbase",
         R::Railgun | R::Tacit | R::NativeSignerDefi => rail.key(),
     })
 }
@@ -104,6 +106,7 @@ const fn private_funds_sub_route_for_rail(rail: PrivateFundsRailId) -> PrivateFu
         PrivateFundsRailId::Zama => PrivateFundsSubRoute::Zama,
         PrivateFundsRailId::Monerium => PrivateFundsSubRoute::Monerium,
         PrivateFundsRailId::GnosisVpn => PrivateFundsSubRoute::GnosisVpn,
+        PrivateFundsRailId::Coinbase => PrivateFundsSubRoute::Coinbase,
         PrivateFundsRailId::NativeSignerDefi => PrivateFundsSubRoute::HardwareCustody,
     }
 }

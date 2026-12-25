@@ -201,6 +201,14 @@
       "reviewedBy": "gnosis-vpn-hopr-mixnet"
     },
     {
+      "domainId": "coinbase",
+      "prefixes": ["cloak_coinbase_"],
+      "remoteAllowedByDefault": false,
+      "explicitRemoteAllowlist": [],
+      "requiresProposalForMutations": true,
+      "reviewedBy": "v0120-coinbase-cli-device-login"
+    },
+    {
       "domainId": "siwa",
       "prefixes": ["cloak_siwa_"],
       "remoteAllowedByDefault": false,

@@ -331,6 +331,7 @@ fn rail_website(rail: Rail) -> Option<&'static str> {
         Rail::Aztec => "https://wallet.zk.money",
         Rail::Monerium => "https://monerium.com",
         Rail::GnosisVpn => "https://genesis.vpn.gnosis.eth.limo/",
+        Rail::Coinbase => "https://docs.cdp.coinbase.com",
         Rail::Overview | Rail::NativeSignerDefi => return None,
     })
 }
@@ -2723,6 +2724,7 @@ impl WorkspaceWindow {
             }
             Rail::PqaiEthereum => ui.panel_unavailable_rail().into_any_element(),
             Rail::GnosisVpn => ui.w.panel_gnosis_vpn_view(panel, ui.cx).into_any_element(),
+            Rail::Coinbase => ui.w.panel_coinbase_view(panel, ui.cx).into_any_element(),
             Rail::NativeSignerDefi => ui.panel_native_signer().into_any_element(),
         }
     }

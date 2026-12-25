@@ -1691,6 +1691,8 @@ impl DesktopService {
         };
         let (gnosis_bins_ok, gnosis_daemon_running, gnosis_det) =
             crate::domains::gnosis_vpn::probe_gnosis_vpn_runtime_summary(&data_dir);
+        let (coinbase_cli_ok, coinbase_authed, coinbase_det) =
+            crate::domains::coinbase::probe_coinbase_runtime_summary(&data_dir);
         let seal_bin_ok = self.verify_private_runtime_pack("anon_funds_seal")
             || sidecar_ok(
                 "CLOAK_SEAL_BIN",
@@ -1871,6 +1873,12 @@ impl DesktopService {
                 Rail::GnosisVpn,
                 conn_of(gnosis_daemon_running, gnosis_bins_ok),
                 gnosis_det,
+                None,
+            ),
+            mk(
+                Rail::Coinbase,
+                conn_of(coinbase_authed, coinbase_cli_ok),
+                coinbase_det,
                 None,
             ),
             mk(

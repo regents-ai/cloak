@@ -38,6 +38,7 @@ pub mod blackthorn;
 pub mod boundless;
 pub mod bridge;
 pub mod cloud_usage;
+pub mod coinbase_cli;
 pub mod colony_crypto;
 pub mod colony_e2e;
 pub mod colony_transport;
@@ -184,6 +185,13 @@ pub use gnosis_vpn::{
     GnosisVpnPostureInput, GnosisVpnProposal, GnosisVpnReachability, GnosisVpnTeardownOutcome,
     GnosisVpnWorkspaceSnapshot, collect_gnosis_vpn_pending_proposals,
     dispatch_gnosis_vpn_mcp_tool, gnosis_vpn_mcp_tool_definitions,
+};
+pub use coinbase_cli::{
+    COINBASE_MCP_PROPOSE_TOOLS, COINBASE_MCP_READ_TOOLS, CoinbaseActionKind,
+    CoinbaseAgentControls, CoinbaseAuthState, CoinbaseBalanceRow, CoinbaseOrderPreview,
+    CoinbasePosture, CoinbaseProposal, CoinbaseProposalStatus, CoinbaseSpendLimitRow,
+    CoinbaseWorkspaceSnapshot, coinbase_mcp_tool_definitions, collect_coinbase_pending_proposals,
+    dispatch_coinbase_mcp_tool,
 };
 pub use zama::{
     ZAMA_MAINNET_AUDITED, ZAMA_MCP_PROPOSE_TOOLS, ZAMA_MCP_READ_TOOLS, ZamaAgentBalanceGrant,

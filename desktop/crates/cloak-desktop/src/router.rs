@@ -138,6 +138,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 PrivateFundsSubRoute::Zama => "Zama",
                 PrivateFundsSubRoute::Monerium => "Monerium",
                 PrivateFundsSubRoute::GnosisVpn => "Gnosis VPN",
+                PrivateFundsSubRoute::Coinbase => "Coinbase CLI",
                 PrivateFundsSubRoute::HardwareCustody => "Signer & DeFi",
             };
             format!("Private Funds · {name}")

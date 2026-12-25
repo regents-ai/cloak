@@ -2389,6 +2389,7 @@ pub mod private_funds_policy {
         Zama,
         Monerium,
         GnosisVpn,
+        Coinbase,
         NativeSignerDefi,
     }
 
@@ -2405,6 +2406,7 @@ pub mod private_funds_policy {
             Self::Zama,
             Self::Monerium,
             Self::GnosisVpn,
+            Self::Coinbase,
             Self::NativeSignerDefi,
         ];
         pub const RAILS_ONLY: &'static [Self] = Self::ALL.split_first().unwrap().1;
@@ -2476,18 +2478,18 @@ pub mod private_funds_policy {
         };
     }
 
-    pub const PRIVATE_RAIL_SPECS: [PrivateRailSpec; 12] = rail_specs![
+    pub const PRIVATE_RAIL_SPECS: [PrivateRailSpec; 13] = rail_specs![
         (
             Overview,
             "overview",
             "Private Funds Overview",
             "Overview",
-            "11 Unified Rails",
+            "12 Unified Rails",
             MandatoryTor,
             false,
             "View balances, check rail status, fund AI, and manage encrypted vault backups.",
             "Private Funds enforces its own Tor policy and locks on switch, leave, or offline.",
-            "Unified Private Funds overview across 11 rails: balances, rail health, \
+            "Unified Private Funds overview across 12 rails: balances, rail health, \
              Relay.link swaps/funding/bridge, and .cloakvault recovery.",
             None,
             ""
@@ -2640,6 +2642,21 @@ pub mod private_funds_policy {
              Safe/wxHOPR/PIX funding checks, independent of Cloak Tor.",
             Some("HOPR Mixnet Exit Destinations"),
             "No HOPR exit destinations discovered"
+        ),
+        (
+            Coinbase,
+            "coinbase",
+            "Coinbase CLI (Device Login)",
+            "Coinbase CLI",
+            "Custodial · Normal Web",
+            AllModesOnly,
+            false,
+            "Check Coinbase Spot balances, agent spend limits, and approve agent trades or x402 payments.",
+            "Custodial KYC Coinbase account over direct HTTPS (Normal Web); sign in via Device Login without storing API keys.",
+            "Official @coinbase/coinbase-cli Device Login session: read-only Spot balances and \
+             agent-controls guardrails, plus owner-approved orders create and x402 pay proposals.",
+            Some("Coinbase Spot Balances & Agent Proposals"),
+            "Sign in with Coinbase CLI Device Login above to view Spot balances"
         ),
         (
             NativeSignerDefi,
@@ -2824,6 +2841,12 @@ pub mod private_funds_policy {
                     "Monerium direct HTTPS enabled (required if Production blocks Tor exits). Shielded pools still require Tor.",
                 )
             }
+            AllModesOnly if i.rail == PrivateFundsRailId::Coinbase => decision(
+                [true, true, false, false],
+                "all_modes_ready",
+                "Normal Web · Direct HTTPS (Coinbase CLI)",
+                spec.privacy_disclosure,
+            ),
             AllModesOnly => decision(
                 [true, true, tor, false],
                 "all_modes_ready",

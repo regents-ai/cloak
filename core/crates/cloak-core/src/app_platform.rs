@@ -414,6 +414,10 @@ const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
         (&["cloak_gnosis_vpn_"], crate::gnosis_vpn::GNOSIS_VPN_MCP_READ_TOOLS,
          crate::gnosis_vpn::GNOSIS_VPN_MCP_PROPOSE_TOOLS, &["cloak_gnosis_vpn_propose_switch"]),
         (false, false, true)),
+    dom(("coinbase", "Coinbase CLI", "privateFunds", "coinbase", "privateCloudOnly"),
+        (&["cloak_coinbase_"], crate::coinbase_cli::COINBASE_MCP_READ_TOOLS,
+         crate::coinbase_cli::COINBASE_MCP_PROPOSE_TOOLS, &["cloak_coinbase_propose_action"]),
+        (false, false, true)),
     dom(("darkbloom", "Darkbloom", "localWork", "darkbloom", "privateCloudOnly"),
         (&["cloak_darkbloom_"], crate::darkbloom_mcp::DARKBLOOM_MCP_READ_TOOLS,
          crate::darkbloom_mcp::DARKBLOOM_MCP_PROPOSE_TOOLS, &[]), (false, false, true)),
@@ -470,6 +474,7 @@ pub fn all_domain_mcp_tool_definitions() -> Vec<Value> {
         crate::aztec::aztec_mcp_tool_definitions, crate::zama::zama_mcp_tool_definitions,
         crate::monerium::monerium_mcp_tool_definitions,
         crate::gnosis_vpn::gnosis_vpn_mcp_tool_definitions,
+        crate::coinbase_cli::coinbase_mcp_tool_definitions,
         crate::darkbloom_mcp::darkbloom_mcp_tool_definitions,
         crate::antseed_mcp::antseed_mcp_tool_definitions, crate::visa::visa_mcp_tool_definitions,
         crate::blackthorn::blackthorn_mcp_tool_definitions, crate::agent_home::agent_home_mcp_tool_definitions,
@@ -1105,6 +1110,7 @@ pub fn dispatch_domain_mcp_tool_sync(
         "zama" => crate::zama::dispatch_zama_mcp_tool(data_dir, name, args, ctx),
         "monerium" => crate::monerium::dispatch_monerium_mcp_tool(data_dir, name, args, ctx),
         "gnosis_vpn" => crate::gnosis_vpn::dispatch_gnosis_vpn_mcp_tool(data_dir, name, args, ctx),
+        "coinbase" => crate::coinbase_cli::dispatch_coinbase_mcp_tool(data_dir, name, args, ctx),
         "darkbloom" => crate::darkbloom_mcp::dispatch_darkbloom_mcp_tool(data_dir, home_dir, name, args, ctx),
         "agent_home" => {
             let actx = crate::agent_home::AgentHomeMcpContext {
@@ -1659,6 +1665,7 @@ pub fn collect_pending_proposals(
     items.extend(crate::monerium::collect_monerium_pending_proposals(data_dir, private_cloud_blocked, effective_ah_epoch, now));
     items.extend(crate::regents_mcp::collect_regents_pending_proposals(data_dir, private_cloud_blocked, effective_ah_epoch));
     items.extend(crate::gnosis_vpn::collect_gnosis_vpn_pending_proposals(data_dir, private_cloud_blocked, effective_ah_epoch, now));
+    items.extend(crate::coinbase_cli::collect_coinbase_pending_proposals(data_dir, private_cloud_blocked, effective_ah_epoch, now));
 
     let pp_blocked = offline_enforced || profile == SecurityProfile::LocalOnly;
     let pp_stale = pp_blocked.then(|| "Private Funds execution requires Anon only (Tor) or All modes with Offline Session off.".into());
