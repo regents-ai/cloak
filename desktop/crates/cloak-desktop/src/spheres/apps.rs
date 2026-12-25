@@ -663,7 +663,7 @@ impl WorkspaceWindow {
                         .agent_home_presence_gen
                         .is_some_and(|g| !has_pres || g != pgen)
             });
-        let ui = if needs_write {
+        let mut ui = if needs_write {
             let (snap, clip) = {
                 let st = self.apps_ui_mut(cx);
                 st.clear_stale_agent_home_presence(pgen, has_pres);
@@ -680,8 +680,14 @@ impl WorkspaceWindow {
         } else {
             self.apps_ui(cx).cloned().unwrap_or_default()
         };
+        let agents = self.quill_page == Some(cloak_platform::chrome::QuillSubRoute::Agents);
+        if agents {
+            // Reuse the inbox, reviews and approvals without replacing the last visited Apps page.
+            ui.active_tab = AppsSubTab::AgentHome;
+        }
         let (ws_weak, mode) = (cx.weak_entity(), self.break_ui_mode(cx));
-        let has_inbox = !items.is_empty() || sess.last_notice.is_some() || sess.locked;
+        // Agents already includes these requests in its unified list. Wallet review stays in Apps.
+        let has_inbox = !agents && (!items.is_empty() || sess.last_notice.is_some() || sess.locked);
         let compact = pane_width < px(720.).max(window.rem_size() * 48.);
         let drawer = (compact && has_inbox && self.active_review.is_none()).then(|| {
             let nav = self.latest_routed_destination(cx).map_or(0, |(s, _)| s);
@@ -731,7 +737,7 @@ impl WorkspaceWindow {
             .py(px(8.))
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(sections)
+            .when(!agents, |row| row.child(sections))
             .when(toggle, |row| {
                 let lbl = if inbox_open {
                     "Hide Inbox".into()
@@ -758,7 +764,7 @@ impl WorkspaceWindow {
                 )
             });
         let main_el: Option<AnyElement> = (!inbox_only).then(|| {
-            let inner = if let Some(rev) = &self.active_review {
+            let inner = if !agents && let Some(rev) = &self.active_review {
                 self.render_wallet_review(rev, sess.display_locale, sess.os_auth_in_progress, cx)
                     .into_any_element()
             } else {
@@ -809,7 +815,7 @@ impl WorkspaceWindow {
                     }
                 });
             }))
-            .child(subtab_bar)
+            .when(!agents, |el| el.child(subtab_bar))
             .when(mode != BreakUiMode::Normal, |el| {
                 let msg = "Synthetic preview fixture data is displayed (not live leases, grants, or activity).";
                 el.child(
@@ -978,7 +984,7 @@ impl WorkspaceWindow {
                 .into_any_element(),
         );
         SidebarShell::new("agent-home-inbox-column")
-            .title("Agent Home Inbox")
+            .title("Review inbox")
             .width(196.0)
             .full_width(compact)
             .section(None, cards, cx)

@@ -168,6 +168,9 @@ pub enum CloakDestination {
         #[serde(default, alias = "threadId", skip_serializing_if = "Option::is_none")]
         item_id: Option<String>,
     },
+    Quill {
+        sub: QuillSubRoute,
+    },
     Local {
         sub: LocalSubRoute,
     },
@@ -220,6 +223,31 @@ macro_rules! sub_route_enum {
             }
         }
     };
+}
+
+sub_route_enum! {
+    // A conversation keeps its existing typed Chat destination and thread ID.
+    pub enum QuillSubRoute {
+        Today => "today",
+        Agents => "agents" | ["agent-home"],
+        Controls => "controls" | ["supervise"],
+        Memory => "memory",
+        Predict => "predict" | ["predictions"],
+        Research => "research",
+    }
+}
+
+impl QuillSubRoute {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Today => "Today",
+            Self::Agents => "Agents",
+            Self::Controls => "Agent controls",
+            Self::Memory => "Memory",
+            Self::Predict => "Predict",
+            Self::Research => "Research",
+        }
+    }
 }
 
 sub_route_enum! {
@@ -300,7 +328,9 @@ sub_route_enum! {
 
 sub_route_enum! {
     pub enum PrivateFundsSubRoute {
-        Overview => "overview",
+        Overview => "overview" | ["accounts"],
+        Payments => "payments",
+        PrivateMoney => "private-money" | ["privacy"],
         PrivacyPools => "privacy-pools-v2" | ["privacy-pools", "privacypools", "ppv2"],
         Railgun => "railgun",
         Zcash => "zcash" | ["zec"],
@@ -311,7 +341,7 @@ sub_route_enum! {
         Zama => "zama-sepolia" | ["zama", "fhevm"],
         Monerium => "monerium-sepa" | ["monerium", "eure"],
         GnosisVpn => "gnosis-vpn-hopr" | ["gnosis-vpn", "gnosisvpn", "hopr"],
-        Coinbase => "coinbase" | ["coinbase-cli", "cdp"],
+        Coinbase => "coinbase" | ["coinbase-cli", "coinbase-for-agents", "cdp"],
         HardwareCustody => "native-signer-defi" | [
             "hardware", "hardware-custody", "native-signer", "signer", "defi", "allowances", "safe"
         ],
@@ -455,15 +485,30 @@ impl CloakDestination {
             "localswarm" => local(LocalSubRoute::Swarm),
             "localprofile" | "localaiprofile" => local(LocalSubRoute::AiProfile),
             "localsecrets" => local(LocalSubRoute::SecretsBroker),
-            "localquill" | "quill" | "quillpredict" | "localskycloak" | "skycloak" => {
-                local(LocalSubRoute::Skycloak)
-            }
+            "quill" => Some(Self::Chat { item_id: None }),
+            "quilltoday" => Some(Self::Quill {
+                sub: QuillSubRoute::Today,
+            }),
+            "localquill" | "quillmemory" => Some(Self::Quill {
+                sub: QuillSubRoute::Memory,
+            }),
+            "quillpredict" => Some(Self::Quill {
+                sub: QuillSubRoute::Predict,
+            }),
+            "quillresearch" => Some(Self::Quill {
+                sub: QuillSubRoute::Research,
+            }),
+            "localskycloak" | "skycloak" => Some(Self::Quill {
+                sub: QuillSubRoute::Controls,
+            }),
+            "quillagents" | "agenthome" => Some(Self::Quill {
+                sub: QuillSubRoute::Agents,
+            }),
             "cloudoverview" | "cloudproviders" | "cloudai" => cloud(CloudSubRoute::Overview),
             "cloudzkapi" => cloud(CloudSubRoute::ZkApi),
             "cloudnear" => cloud(CloudSubRoute::Near),
             "cloudvenice" => cloud(CloudSubRoute::Venice),
             "connectedapps" | "externalapps" => apps(AppsSubRoute::AppsAndRules),
-            "agenthome" => apps(AppsSubRoute::AgentHome),
             "liveactivity" => apps(AppsSubRoute::LiveActivity),
             "mcphub" | "externalmcp" => apps(AppsSubRoute::McpHub),
             "trustproofs" | "statusproofs" => settings(SettingsSubRoute::StatusAndProofs),
@@ -518,6 +563,23 @@ impl CloakDestination {
                     .or_else(|| Self::from_wheel_action(target))
                     .ok_or_else(|| format!("Unsupported command wheel target '{target}'."))
             }
+            "quill" if matches!(slug, "" | "chat") => Ok(Self::Chat {
+                item_id: tail_item(2),
+            }),
+            "quill" if slug == "agents" && part(2).as_deref() == Some("controls") => {
+                Ok(Self::Quill {
+                    sub: QuillSubRoute::Controls,
+                })
+            }
+            "quill" => QuillSubRoute::from_alias(slug)
+                .map(|sub| Self::Quill { sub })
+                .ok_or_else(|| format!("Unknown Quill section '{slug}'.")),
+            "local" if matches!(slug, "predict" | "predictions") => Ok(Self::Quill {
+                sub: QuillSubRoute::Predict,
+            }),
+            "local" if slug == "quill" => Ok(Self::Quill {
+                sub: QuillSubRoute::Memory,
+            }),
             "local" => Ok(Self::Local {
                 sub: LocalSubRoute::from_alias(sub.as_deref().unwrap_or("models"))
                     .unwrap_or(LocalSubRoute::Overview),
@@ -534,7 +596,12 @@ impl CloakDestination {
                         .unwrap_or(AppsSubRoute::AppsAndRules),
                 })
             }
-            "private-funds" | "privatefunds" | "shieldedwallet" | "private" => {
+            "work" if matches!(slug, "coinbase" | "coinbase-for-agents") => {
+                Ok(Self::PrivateFunds {
+                    sub: PrivateFundsSubRoute::Coinbase,
+                })
+            }
+            "money" | "private-funds" | "privatefunds" | "shieldedwallet" | "private" => {
                 Ok(Self::PrivateFunds {
                     sub: PrivateFundsSubRoute::from_alias(slug)
                         .unwrap_or(PrivateFundsSubRoute::Overview),
@@ -940,7 +1007,7 @@ impl WheelSector {
             Self::Ask => ("ask", "Ask", 'a', -90.0),
             Self::Local => ("local", "Local", 'l', -30.0),
             Self::Cloud => ("cloud", "Cloud", 'c', 30.0),
-            Self::Private => ("private", "Private", 'p', 90.0),
+            Self::Private => ("private", "Money", 'p', 90.0),
             Self::Work => ("work", "Work", 'w', 150.0),
             Self::Regents => ("regents", "Regents", 'r', -150.0),
         }
@@ -1380,7 +1447,9 @@ impl RadialCommandWheelSnapshot {
                 "Requests, masks & receipts",
             ),
             match pending.as_deref() {
-                Some(detail) => Cloud.item("agentHome", "Agent Home", detail).active(true),
+                Some(detail) => Cloud
+                    .item("agentHome", "Quill · Agents", detail)
+                    .active(true),
                 None => Cloud.item("trustProofs", "Trust & Proofs", "Enclave & Tor checks"),
             },
         ];

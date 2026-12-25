@@ -29,7 +29,6 @@ pub(crate) enum LocalPillar {
     VoiceMedia,
     InboxProfile,
     SecretsBroker,
-    Skycloak,
     OfflinePacks,
 }
 
@@ -51,7 +50,6 @@ pub(crate) enum LocalPage {
     AiProfile,
     MemoryProjects,
     SecretsBroker,
-    Skycloak,
     Datasets,
     Archive,
     LocalAccess,
@@ -89,7 +87,6 @@ impl PageSpec {
             Pg::Notebooks => "marimo_notebooks",
             Pg::Voice => "local_voice",
             Pg::SecretsBroker => "secrets_broker",
-            Pg::Skycloak => "skycloak",
             Pg::Datasets => "offline-datasets",
             _ => self.element_id,
         })
@@ -193,13 +190,6 @@ pub(crate) const LOCAL_PILLARS: &[PillarSpec] = &[
         "Secrets & SSH",
         LucideIcon::KeyRound,
         &[Pg::SecretsBroker],
-    ),
-    pillar(
-        Pl::Skycloak,
-        "local-pillar-skycloak",
-        "Quill",
-        LucideIcon::Monitor,
-        &[Pg::Skycloak],
     ),
     pillar(
         Pl::OfflinePacks,
@@ -348,23 +338,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Per-request 1Password and hostbound SSH signing broker with nested offline-first Local PQC Audit.",
         &["secrets-broker", "secrets", "ssh", "pqc"],
         "Owner-only local sockets; zero plaintext credentials on agents",
-        &[],
-    ),
-    page(
-        (Pg::Skycloak, Pl::Skycloak),
-        ("local-page-skycloak", "local.skycloak"),
-        "Quill",
-        "Remember forecasts from saved chats and supervise agent tasks.",
-        &[
-            "quill",
-            "predict",
-            "predictions",
-            "skycloak",
-            "computer-use",
-            "guide",
-            "act",
-        ],
-        "Guide default; Act requires owner Target Lease and blocks protected surfaces",
         &[],
     ),
     page(

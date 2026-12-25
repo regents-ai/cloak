@@ -110,7 +110,7 @@ pub fn install_window_actions(service: DesktopService, cx: &mut App) {
     });
     cx.on_action(|_: &ToggleChatSidebar, cx| {
         on_workspace(cx, TrayAction::OpenChat, |ws, w, cx| {
-            if ws.active_sphere == CloakSphere::Chat && !ws.help_open {
+            if ws.chat_is_open() && !ws.help_open {
                 ws.toggle_chat_sidebar(cx);
             } else {
                 ws.select_sphere(CloakSphere::Chat, w, cx);

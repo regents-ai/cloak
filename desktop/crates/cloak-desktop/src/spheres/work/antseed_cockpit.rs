@@ -963,14 +963,14 @@ impl WorkWorkbenchView {
         let navs = [
             (
                 "antseed-handoff-agent",
-                lbl("Agent Home", pend, " pending"),
+                lbl("Quill · Agents", pend, " pending"),
                 CloakDestination::Apps {
                     sub: AppsSubRoute::AgentHome,
                 },
             ),
             (
                 "antseed-handoff-wallet",
-                lbl("Private Funds", funds, ""),
+                lbl("Money", funds, ""),
                 CloakDestination::PrivateFunds {
                     sub: PrivateFundsSubRoute::Overview,
                 },

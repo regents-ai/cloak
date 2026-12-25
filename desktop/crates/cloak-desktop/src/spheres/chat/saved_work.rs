@@ -1935,7 +1935,7 @@ impl Render for SavedWork {
                         };
                         editor.message = match editor.service.quill_action(action) {
                             Ok(()) if save => {
-                                Some("Forecast saved. Review it in Local → Quill.".into())
+                                Some("Forecast saved. Review it in Quill → Memory.".into())
                             }
                             Ok(()) => None,
                             Err(message) => Some(message),

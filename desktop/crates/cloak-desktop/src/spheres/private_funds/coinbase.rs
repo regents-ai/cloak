@@ -1,4 +1,4 @@
-//! Native GPUI `Private -> Coinbase CLI` (Device Login & Agent Guardrails) workspace.
+//! Native GPUI `Money → Coinbase for Agents` (Device Login & Agent Guardrails) workspace.
 //!
 //! Guides users top-to-bottom: install `@coinbase/coinbase-cli`, sign in via interactive terminal
 //! Device Login (`coinbase env live --login`), inspect live Spot balances & `agent-controls` spend
@@ -351,7 +351,7 @@ impl WorkspaceWindow {
         }
 
         pg = pg.bare_section("coinbase-status-group", cx).sub(
-            "Coinbase CLI (Device Login)",
+            "Coinbase for Agents · Device Login",
             hdr_sub,
             UiSurface::row_wrap()
                 .child(StatusPill::label(hdr_badge, hdr_tone, cx))

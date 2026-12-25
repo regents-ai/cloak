@@ -123,6 +123,12 @@ impl WorkspaceWindow {
     pub(crate) fn skip_private_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_pending_presence_task(Some(cx));
         self.unlock_failed = false;
+        if self.return_link.as_ref().is_some_and(|(_, dest)| {
+            crate::shared_shell::destination_sphere(dest) != Some(CloakSphere::PrivateFunds)
+        }) && self.follow_return_link(window, cx)
+        {
+            return;
+        }
         let last = self.private_unlock.last_non_private;
         let fallback = if last == CloakSphere::PrivateFunds || self.is_sphere_hidden(last, cx) {
             CloakSphere::Chat
@@ -147,9 +153,9 @@ impl WorkspaceWindow {
         }
         let expected_gen = self.session.read(cx).service_generation;
         let unlock_target = if self.session.read(cx).locked {
-            "Cloak and Private Money"
+            "Cloak and Money"
         } else {
-            "Private Money"
+            "Money"
         };
         self.presence_request_gen = self.presence_request_gen.saturating_add(1);
         let my_gen = self.presence_request_gen;
@@ -205,12 +211,12 @@ impl WorkspaceWindow {
         let reason = if self.unlock_failed {
             self.unlock_failure_message()
         } else {
-            "Verify your identity to access Private Money. Stays unlocked for 60 minutes.".into()
+            "Verify your identity to access Money. Stays unlocked for 60 minutes.".into()
         };
         let busy = s.os_auth_in_progress;
         let unlock = Btn::v_primary(
             "wallet-unlock-btn",
-            Format::pick(busy, "Authenticating…", "Unlock Private"),
+            Format::pick(busy, "Authenticating…", "Unlock Money"),
             busy,
             Self::request_verified_unlock,
             cx,
@@ -225,7 +231,7 @@ impl WorkspaceWindow {
             cx,
         )
         .small();
-        EmptyState::new("private-lock-curtain", "Unlock Private", reason)
+        EmptyState::new("private-lock-curtain", "Unlock Money", reason)
             .icon(LucideIcon::Lock)
             .centered()
             .action(Btn::pair(unlock, skip))

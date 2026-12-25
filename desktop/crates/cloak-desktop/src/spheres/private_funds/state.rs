@@ -45,6 +45,8 @@ pub const SAFE_ZODIAC_CAP_MICRO_USD: u64 = 500_000_000;
 pub enum OverviewTab {
     #[default]
     Balances,
+    Payments,
+    PrivateMoney,
     Activity,
     FundAi,
     Swaps,
@@ -763,6 +765,22 @@ impl Drop for PrivateFundsUiState {
 }
 
 impl PrivateFundsUiState {
+    pub fn money_section(&self) -> PrivateFundsSubRoute {
+        use PrivateFundsSubRoute as Route;
+        if self.active_rail != PrivateFundsRailId::Overview {
+            return if super::is_account(self.active_rail) {
+                Route::Overview
+            } else {
+                Route::PrivateMoney
+            };
+        }
+        match self.overview_tab {
+            OverviewTab::Balances => Route::Overview,
+            OverviewTab::PrivateMoney => Route::PrivateMoney,
+            _ => Route::Payments,
+        }
+    }
+
     pub fn select_overview(&mut self, tab: OverviewTab) {
         if self.overview_tab != tab {
             self.overview_tab = tab;
@@ -795,7 +813,8 @@ impl PrivateFundsUiState {
         }
         let target_rail = slug.and_then(|key| {
             let route = match key {
-                "summary" | "" | "activity" | "fundai" | "fund-ai" | "swaps" => Route::Overview,
+                "summary" | "" | "activity" | "fundai" | "fund-ai" | "swaps" | "payments"
+                | "private-money" | "privacy" => Route::Overview,
                 "pool" | "privacy_pools_v2" => Route::PrivacyPools,
                 "pqai_ethereum" => Route::PqaiEthereum,
                 "sepa" => Route::Monerium,
@@ -817,6 +836,8 @@ impl PrivateFundsUiState {
         }
         if target_rail == Some(PrivateFundsRailId::Overview) {
             self.select_overview(match slug {
+                Some("payments") => OverviewTab::Payments,
+                Some("private-money" | "privacy") => OverviewTab::PrivateMoney,
                 Some("activity") => OverviewTab::Activity,
                 Some("fundai" | "fund-ai") => OverviewTab::FundAi,
                 Some("swaps") => OverviewTab::Swaps,
@@ -1412,11 +1433,17 @@ pub fn with_window_state<R>(
         .entry_mut(window_id))
 }
 
-pub(crate) fn active_rail_readonly(cx: &App, window_id: &str) -> PrivateFundsRailId {
+pub(super) fn money_destination(cx: &App, window_id: &str) -> PrivateFundsSubRoute {
     cx.try_global::<PrivateFundsUiRegistry>()
         .and_then(|reg| reg.0.windows.get(window_id))
-        .map(|s| s.active_rail)
-        .unwrap_or(PrivateFundsRailId::Overview)
+        .map(|s| {
+            if s.active_rail == PrivateFundsRailId::Overview {
+                s.money_section()
+            } else {
+                super::private_funds_sub_route_for_rail(s.active_rail)
+            }
+        })
+        .unwrap_or(PrivateFundsSubRoute::Overview)
 }
 
 pub(crate) fn teardown_window_if_present(cx: &mut App, window_id: &str) {

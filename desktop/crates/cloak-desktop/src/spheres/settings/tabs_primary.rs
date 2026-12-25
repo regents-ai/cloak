@@ -21,7 +21,7 @@ use cloak_desktop_service::domains::voice::VoicePackState;
 use cloak_desktop_service::{LifecycleEvent, TrayMenuAction, build_redacted_notification};
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination as D, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute,
-    RegentsSubRoute, SettingsSubRoute as SR, WorkSubRoute,
+    QuillSubRoute, RegentsSubRoute, SettingsSubRoute as SR, WorkSubRoute,
 };
 use cloak_platform::{
     GlobalHotkeyScope, GlobalHotkeySpec, LoginItem, PlatformCapabilities, TrayStatus,
@@ -64,6 +64,26 @@ pub(crate) fn cross_sphere_targets() -> &'static [CrossSphereSearchEntry] {
     static LIST: OnceLock<Vec<CrossSphereSearchEntry>> = OnceLock::new();
     LIST.get_or_init(|| {
         let specs: &[CrossSpec] = cross_rows! {
+            "cross-quill-chat|Quill · Chat|Resume a conversation with your local or cloud model|Quill"
+                => MessagesSquare (0x9276CC, 0x5856D6) false => D::Chat { item_id: None };
+            "cross-quill-today|Quill · Today|Check task results, pending reviews and market matches|Quill"
+                => Activity (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Today };
+            "cross-quill-agents|Quill · Agents|Supervise agents and review proposals, jobs and receipts|Quill"
+                => Cable (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Agents };
+            "cross-quill-memory|Quill · Memory|Find, correct or forget saved forecasts|Quill"
+                => Cpu (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Memory };
+            "cross-quill-predict|Quill · Predict|Match personal conviction and external research to prediction markets on paper|Quill"
+                => Activity (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Predict };
+            "cross-quill-research|Quill · Research|Explore Yukon, Patchbay and Techtree|Quill"
+                => Compass (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Research };
+            "cross-money-accounts|Money · Accounts|View wallets, signers and funding accounts|Money"
+                => Landmark (0x007AFF, 0x5856D6) false => D::PrivateFunds { sub: PrivateFundsSubRoute::Overview };
+            "cross-money-coinbase|Money · Coinbase for Agents|Device Login, spot balances, x402 approvals and spending limits|Money"
+                => Landmark (0x0052FF, 0x248A3D) false => D::PrivateFunds { sub: PrivateFundsSubRoute::Coinbase };
+            "cross-money-payments|Money · Payments|Review requests, fund AI, swap and inspect activity|Money"
+                => Activity (0x007AFF, 0x5856D6) false => D::PrivateFunds { sub: PrivateFundsSubRoute::Payments };
+            "cross-money-private|Money · Private Money|Find privacy protocols and shielded wallets|Money"
+                => ShieldLock (0x007AFF, 0x5856D6) false => D::PrivateFunds { sub: PrivateFundsSubRoute::PrivateMoney };
             "cross-local-swarm|Local · Swarm|Offline witnessed model catalog, 8x HTTPS vs confined P2P, and cache export|Local"
                 => GitBranch (0x34C759, 0x30B0C7) true => D::Local { sub: LocalSubRoute::Swarm };
             "cross-local-models|Local · Models|Install, verify, and run on-device GGUF and MLX models privately|Local"
@@ -84,13 +104,13 @@ pub(crate) fn cross_sphere_targets() -> &'static [CrossSphereSearchEntry] {
                 => Cloud (0xFF9500, 0xFF3B30) false => D::Cloud { sub: CloudSubRoute::Venice };
             "cross-cloud-boundless|Cloud · Boundless|Per-call Tempo MPP inference over Tor with zero account signup|Cloud AI"
                 => Sparkles (0xAF52DE, 0x30B0C7) false => D::Cloud { sub: CloudSubRoute::Boundless };
-            "cross-private-ppv2|Private Funds · Privacy Pools v2|Shielded deposits and relayed withdrawals over isolated Tor|Private Funds"
+            "cross-private-ppv2|Money · Privacy Pools v2|Shielded deposits and relayed withdrawals over isolated Tor|Money"
                 => Shield (0xFF9500, 0xFF6B00) true => D::PrivateFunds { sub: PrivateFundsSubRoute::PrivacyPools };
-            "cross-private-railgun|Private Funds · RAILGUN|0zk shielded transfers with self-linkability checks over Tor|Private Funds"
+            "cross-private-railgun|Money · RAILGUN|0zk shielded transfers with self-linkability checks over Tor|Money"
                 => Shield (0x5856D6, 0xAF52DE) false => D::PrivateFunds { sub: PrivateFundsSubRoute::Railgun };
-            "cross-private-zcash|Private Funds · Zcash|Orchard shielded ZEC with dedicated 24-word local recovery seed|Private Funds"
+            "cross-private-zcash|Money · Zcash|Orchard shielded ZEC with dedicated 24-word local recovery seed|Money"
                 => ShieldCheck (0xFF9500, 0xE67E00) false => D::PrivateFunds { sub: PrivateFundsSubRoute::Zcash };
-            "cross-private-pqai|Private Funds · PQAI Ethereum|Post-quantum hegota-devnet-0 and EIP-8182 preview rail|Private Funds"
+            "cross-private-pqai|Money · PQAI Ethereum|Post-quantum hegota-devnet-0 and EIP-8182 preview rail|Money"
                 => Atom (0x30B0C7, 0x007AFF) false => D::PrivateFunds { sub: PrivateFundsSubRoute::PqaiEthereum };
             "cross-work-taskmarket|Work · Taskmarket & Idle Compute|Confined work tabs, bounties, and compute scheduling|Work"
                 => Briefcase (0x007AFF, 0x32ADE6) true => D::work(WorkSubRoute::Taskmarket);
@@ -98,8 +118,7 @@ pub(crate) fn cross_sphere_targets() -> &'static [CrossSphereSearchEntry] {
                 => Zap (0xAF52DE, 0xFF2D55) false => D::work(WorkSubRoute::Darkbloom);
             "cross-work-yukon|Work · Yukon|Local benchmark evaluation runs and trace export|Work"
                 => Compass (0x30B0C7, 0x34C759) false => D::work(WorkSubRoute::Yukon);
-            "cross-apps-firewall|Apps · Firewall & Secret Rules|Per-app routing, secret masking rules, and Agent Home \
-             permissions|Connected Apps"
+            "cross-apps-firewall|Apps · Firewall & Secret Rules|Per-app routing, secret masking rules and tool permissions|Connected Apps"
                 => Cable (0x70859E, 0x4D5C73) false => D::Apps { sub: AppsSubRoute::AppsAndRules };
         };
         specs
@@ -1121,13 +1140,13 @@ impl WorkspaceWindow {
             ),
             (
                 "settings-wallet-evm",
-                "Private Funds · EVM",
+                "Money · EVM",
                 "Separate 12-word recovery phrase",
                 PrivateFundsSubRoute::PrivacyPools,
             ),
             (
                 "settings-wallet-zcash",
-                "Private Funds · Zcash",
+                "Money · Zcash",
                 "Separate 24-word recovery phrase",
                 PrivateFundsSubRoute::Zcash,
             ),

@@ -4,7 +4,7 @@ Check which private payment features are available, restricted or limited to a t
 
 > **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
 
-The **Private** workspace (`⌘⌥5` on macOS, `Ctrl+Alt+5` on Windows/Linux) is Regents Cloak's multi-protocol private money hub. It unites **Privacy Pools v2** (compliant ZK privacy), **RAILGUN** (`0zk` shielded notes on Test Chain / Sepolia; mainnet compile-locked), offline **EVM & Zcash (`ZEC` testnet)** custody, **USB Hardware Wallets** (`hardware_derived_software`), **Anti-Footgun Guardrails**, and 1-click **Cloud AI & Work Bridges** inside one isolated desktop Rust engine (`wallet/engine`).
+The **Money** workspace (`⌘⌥5` on macOS, `Ctrl+Alt+5` on Windows/Linux) is Regents Cloak's multi-protocol private money hub. It unites **Privacy Pools v2** (compliant ZK privacy), **RAILGUN** (`0zk` shielded notes on Test Chain / Sepolia; mainnet compile-locked), offline **EVM & Zcash (`ZEC` testnet)** custody, **USB Hardware Wallets** (`hardware_derived_software`), **Anti-Footgun Guardrails**, and 1-click **Cloud AI & Work Bridges** inside one isolated desktop Rust engine (`wallet/engine`).
 
 > **Do NOT Send Funds to `ERC-5564` Stealth (`st:`) Addresses:** Incoming `ERC-5564` Announcement scanning and stealth-address sweeping are **not implemented yet** in Cloak. Never receive or withdraw funds into an `st:` stealth address—use a fresh regular `0x` ephemeral wallet managed by Cloak instead so funds remain recoverable.
 
@@ -54,7 +54,7 @@ Zero-knowledge pools do not protect privacy if users make basic behavioral mista
 ## Step-by-Step: Moving Funds Safely Through Private Funds
 
 1. Confirm your **Security Profile** is set to **`All modes`** (or **Start Tor** enabled inside Settings for **Use Tor for Cloak Private Funds**).
-2. Open **Private** (`⌘⌥5`), review and accept the **Beta Terms** modal, and back up your `.cloakvault` file first via **Settings → Wallets**.
+2. Open **Money** (`⌘⌥5`), review and accept the **Beta Terms** modal, and back up your `.cloakvault` file first via **Settings → Wallets**.
 3. Wait for Cloak's on-demand `91 MB` `anon_funds_ppv2` pack to verify via SHA-256 and sync the pool root (bulk-only ASP queries over Tor).
 4. Deposit a clean rounded denomination (or bridge idle **Taskmarket / Darkbloom** Base `USDC` via the 2-step **gasless Tor Work → Private** flow: **Step 1 of 2: Public transfer** to staging → **Step 2 of 2: Shield into pool**, required for privacy—never stop after Step 1 assuming funds are already shielded).
 5. Respect Cloak's cooldown & crowd-size audit cues, then withdraw to a **fresh isolated ephemeral wallet** earmarked strictly for **Venice**, **Surplus**, **OpenGradient**, **Taskmarket Requester**, or **zkAPI**—never back to your original funding address.

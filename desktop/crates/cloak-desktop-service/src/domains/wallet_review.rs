@@ -2668,8 +2668,8 @@ pub mod private_funds_policy {
         (
             Coinbase,
             "coinbase",
-            "Coinbase CLI (Device Login)",
-            "Coinbase CLI",
+            "Coinbase for Agents",
+            "Coinbase for Agents",
             "Custodial · Normal Web",
             AllModesOnly,
             false,

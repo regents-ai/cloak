@@ -4,6 +4,9 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Open Quill directly into Chat. Check Today for recent work, supervise agents in Agents, inspect saved forecasts in Memory and open Yukon, Patchbay or Techtree from Research.
+- Find accounts, payments and privacy tools in Money. Work opens the same Coinbase for Agents account. Existing keyboard shortcuts and links still work.
+
 - In Quill (Predict), match your messages and model replies to daily markets separately. Review source quotes and set independent paper limits for Conviction and External Research. Try samples offline or load Coinbase events without sending chat text.
 
 - Give a connected agent a task from Coding Agents. In Quill, see the app and route, pause, step through a model call, change direction or stop. Check progress and activity in Agent Home.
@@ -11,7 +14,7 @@ All notable changes to Cloak are documented in this file.
 - Review the full text of a worker’s changes before applying them. Cloak stops stalled workers at their time limit. Pending changes survive restarts and stay available when the recent list fills up.
 - Choose Ask about this page from Agents to start a local draft with help for the current page. Review it before sending.
 - Save an encrypted backup when setting up supported Cloud and Work wallets or Zama and SEAL Sepolia signers. Restore selected accounts without replacing existing keys.
-- Find agent controls in Local → Quill. With [Quill (Predict)](docs/quill.md), opt in to suggestions in a saved chat, confirm release forecasts and review, revise or erase them on this device. Try a fictional market example without an account.
+- Find task controls in Quill → Agents. With [Quill (Predict)](docs/quill.md), opt in to suggestions in a saved chat, confirm release forecasts and review, revise or erase them on this device. Try a fictional market example without an account.
 - Type as soon as the model picker opens. Escape clears the search, then closes the picker and returns focus to Chat.
 - Dragging across the edge of Quick Bar keeps your draft. A separate click outside closes it.
 - Selected tabs stay in view in narrow windows. Help lists every heading, and controls are easier to read in light and dark themes.
@@ -937,6 +940,9 @@ Published as prereleases: [windows-0.11.0-beta.1](https://github.com/regents-ai/
 ---
 
 ## Unreleased
+
+- Open Quill directly into Chat. Check Today for recent work, supervise agents in Agents, inspect saved forecasts in Memory and open Yukon, Patchbay or Techtree from Research.
+- Find accounts, payments and privacy tools in Money. Work opens the same Coinbase for Agents account. Existing keyboard shortcuts and links still work.
 
 - On Mac, the toolbar now refreshes after a Shortcut starts or pauses connected apps or changes cover traffic.
 - When offline media search stops on Windows Server, Cloak suggests searching indexed text in Library or opening the collection on Windows 11.

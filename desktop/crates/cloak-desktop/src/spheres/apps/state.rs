@@ -140,10 +140,9 @@ pub enum AppsSubTab {
 }
 
 impl AppsSubTab {
-    pub const ALL: [(Self, &'static str, &'static str); 5] = [
+    pub const ALL: [(Self, &'static str, &'static str); 4] = [
         (Self::AppsAndRules, "apps-tab-rules", "Apps & Rules"),
         (Self::McpHub, "apps-tab-mcp-hub", "MCP Hub"),
-        (Self::AgentHome, "apps-tab-agent-home", "Agent Home"),
         (Self::LiveActivity, "apps-tab-activity", "Live Activity"),
         (Self::Permissions, "apps-tab-permissions", "Permissions"),
     ];
@@ -471,6 +470,7 @@ pub struct AgentHomeDiskSnapshot {
     pub siwa_error: Option<String>,
     pub jobs: Vec<JobRow>,
     pub jobs_error: Option<String>,
+    pub completed_day: Option<usize>,
     pub receipts: Vec<VerifiedReceiptEntry>,
     pub receipts_error: Option<String>,
     pub abandoned_job_count: usize,

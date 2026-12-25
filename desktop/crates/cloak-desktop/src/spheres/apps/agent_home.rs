@@ -1,4 +1,4 @@
-//! Connected Apps -> Agent Home sub-tab: Proposals Inbox across MCP domains, read-only
+//! Quill → Agents. Proposals across MCP domains, read-only
 //! Peer Bridge handoff summary, live OS Owner Presence approve/decline & legacy pre-V3
 //! re-rehearsal, `PolicyEpoch` & hard-blocked scopes, Project Context Packs, Job Journal,
 //! and Ed25519 receipts.
@@ -42,7 +42,7 @@ use cloak_desktop_service::domains::agent_home::{
 use cloak_desktop_service::{AgentHomeOp, AgentHomePosture, DesktopService, VerifiedAgentHomeOp};
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute,
-    RegentsSubRoute, WorkSubRoute,
+    QuillSubRoute, RegentsSubRoute, WorkSubRoute,
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, ConfirmSheet, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader,
@@ -320,7 +320,10 @@ fn wallet_entry(it: &InboxProposalRef) -> AgentHomeProposalEntry {
 
 pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnapshot {
     let Some(snap) = service.load_agent_home_disk_snapshot() else {
-        return AgentHomeDiskSnapshot::default();
+        return AgentHomeDiskSnapshot {
+            jobs_error: Some("Couldn’t read the task journal. Refresh to try again.".into()),
+            ..Default::default()
+        };
     };
     let (now, epoch) = (Utc::now(), snap.epoch);
     let persisted = (epoch.policy_epoch > 0).then_some(epoch.policy_epoch);
@@ -416,6 +419,12 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
             callers.extend(apps.into_iter().map(|app| (app.saved.id, app.saved.name)));
         }
     }
+    let since = now - chrono::Duration::hours(24);
+    let completed_day = snap
+        .jobs
+        .iter()
+        .filter(|job| job.state == JobState::Completed && (since..=now).contains(&job.updated_at))
+        .count();
     let jobs =
         snap.jobs
             .into_iter()
@@ -483,6 +492,7 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
         packs_error: snap.packs_error,
         siwa_error: snap.siwa_error,
         jobs,
+        completed_day: Some(completed_day),
         jobs_error: snap.jobs_error,
         receipts: snap.receipts,
         receipts_error: snap.receipts_error,
@@ -841,6 +851,10 @@ impl WorkspaceWindow {
         if let Some(dom) = ui.selected_domain_filter.as_deref() {
             props.retain(|e| e.row.domain_id == dom);
         }
+        let awaiting = props
+            .iter()
+            .filter(|p| p.row.status == PendingProposalStatus::Pending)
+            .count();
         let (len, locked, normal) = (props.len(), sess.locked, mode == BreakUiMode::Normal);
         let can_mut = !locked && !auth_busy && normal && !ui.slot(Slot::AhAction).busy;
         let grp = |t: &str, n, s: &str, p: &str| format!("{t} ({})", Format::plural(n, s, p));
@@ -894,13 +908,11 @@ impl WorkspaceWindow {
             )
             .into_any_element()
         });
-        let p_title = format!(
-            "To review ({})",
-            Format::plural(len, "proposal", "proposals")
-        );
-        let prop_hdr = PageHeader::new(p_title)
+        let prop_hdr = PageHeader::new(format!("Requests ({len})"))
             .compact()
-            .subtitle("Wallet requests open separately.")
+            .subtitle(format!(
+                "{awaiting} awaiting review. Wallet requests open in Apps."
+            ))
             .maybe_right(clear_btn)
             .render(cx);
         let pack_rows: Vec<_> = packs
@@ -967,6 +979,25 @@ impl WorkspaceWindow {
         };
         let ep_ctrl = UiSurface::row_wrap()
             .gap_1()
+            .child(Btn::v_win_act(
+                "agent-controls",
+                "Agent controls",
+                Btn::Secondary,
+                |t, w, cx| {
+                    t.navigate_with_return(
+                        "Agents",
+                        CloakDestination::Quill {
+                            sub: QuillSubRoute::Agents,
+                        },
+                        CloakDestination::Quill {
+                            sub: QuillSubRoute::Controls,
+                        },
+                        w,
+                        cx,
+                    )
+                },
+                cx,
+            ))
             .child(Btn::v_ghost(
                 "agent-home-refresh-btn",
                 "Refresh",
@@ -1111,8 +1142,8 @@ impl WorkspaceWindow {
                         let (label, target) = if job.stop_op.is_some() {
                             (
                                 "Guide",
-                                CloakDestination::Local {
-                                    sub: LocalSubRoute::Skycloak,
+                                CloakDestination::Quill {
+                                    sub: QuillSubRoute::Controls,
                                 },
                             )
                         } else {
@@ -1131,9 +1162,9 @@ impl WorkspaceWindow {
                             move |t, w, cx| {
                                 t.update_local_ui(cx, |ui| ui.quill_focus_task = focused);
                                 t.navigate_with_return(
-                                    "Agent Home",
-                                    CloakDestination::Apps {
-                                        sub: AppsSubRoute::AgentHome,
+                                    "Agents",
+                                    CloakDestination::Quill {
+                                        sub: QuillSubRoute::Agents,
                                     },
                                     target.clone(),
                                     w,
@@ -1286,10 +1317,13 @@ fn render_proposal_row(
     cx: &mut Context<WorkspaceWindow>,
 ) -> AnyElement {
     let p = &entry.row;
-    let cost = p
-        .cost_micro_usd
-        .map(Format::usd_micros)
-        .unwrap_or_else(|| "No spend".into());
+    let cost = p.cost_micro_usd.map(Format::usd_micros).unwrap_or_else(|| {
+        if p.wallet_proposal_id.is_some() {
+            "See details".into()
+        } else {
+            "No spend".into()
+        }
+    });
     let st_lbl = format!("{} · {cost}", proposal_status_label(p.status));
     let st_tone = if p.status == PendingProposalStatus::Stale {
         NoticeTone::SecurityOrange

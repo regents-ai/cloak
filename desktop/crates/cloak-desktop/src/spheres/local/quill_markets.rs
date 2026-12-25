@@ -237,12 +237,20 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        panel=panel.child(controls).child(UiSurface::quiet(concat!(
-            "Loading requests up to 100 open events once a day when you visit Quill, until cleared or locked. ",
-            "Coinbase receives no chat text or search terms."
-        ),cx));
+        panel = panel.child(controls);
         if let Some(reason) = blocked {
-            panel = panel.child(UiSurface::quiet(reason.to_string(), cx));
+            let reason = reason
+                .strip_prefix("operation cannot execute: ")
+                .unwrap_or(reason);
+            panel = panel.child(UiSurface::quiet(reason.to_owned(), cx));
+        } else {
+            panel = panel.child(UiSurface::quiet(
+                concat!(
+                    "Once loaded, up to 100 events refresh on your first visit each day until you clear the list or lock Cloak. ",
+                    "Coinbase receives no chat text or search terms."
+                ),
+                cx,
+            ));
         }
         if let Some(err) = &b.error {
             panel = panel.child(UiSurface::quiet(format!("Paper amounts paused. {err}"), cx));
@@ -254,7 +262,7 @@ impl WorkspaceWindow {
             options = options.child(Btn::view(
                 format!("size-{}", lane.name()),
                 format!(
-                    "{}  ·  {}+  ·  {}  {}",
+                    "{}  ·  ≥ {}  ·  {}  {}",
                     lane.name(),
                     limit.grade,
                     size(limit.bps),
@@ -270,7 +278,7 @@ impl WorkspaceWindow {
         }
         panel = panel
             .child(UiSurface::heading_xs(
-                "Paper sizing  ·  Match score and share of bankroll",
+                "Paper bets  ·  Minimum match score and share of bankroll",
             ))
             .child(options);
         if let Some(lane) = selected {
@@ -308,7 +316,9 @@ impl WorkspaceWindow {
                         "Open Coinbase",
                         cx.listener(|this, _, w, cx| {
                             if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
-                                this.navigate_destination(
+                                this.navigate_with_return(
+                                    "Predict",
+                                    this.current_destination(cx),
                                     CloakDestination::PrivateFunds {
                                         sub: PrivateFundsSubRoute::Coinbase,
                                     },

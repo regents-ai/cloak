@@ -1,9 +1,9 @@
-//! Quill lives alongside the existing agent supervision controls.
+//! Personal memory and prediction controls for the Quill workspace.
 use super::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::domains::quill::{Edit, QuillAction};
-use cloak_platform::chrome::CloakDestination;
-use cloak_ui_kit::{Btn, UiSurface};
+use cloak_platform::chrome::{CloakDestination, LocalSubRoute, QuillSubRoute};
+use cloak_ui_kit::{Btn, FormPageBuilder, NoticeTone, PageHeader, UiSurface};
 use gpui_kit::component::{
     Sizable as _,
     input::{Input, InputEvent},
@@ -54,15 +54,90 @@ impl WorkspaceWindow {
         )
     }
 
-    pub(super) fn quill_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let card = UiSurface::card("quill-predict", cx).child(UiSurface::section_header(
-            "Quill (Predict)",
-            Some(
-                "Match today’s conversations on this device. Paper bets only. No money moves."
-                    .into(),
-            ),
+    pub(crate) fn render_quill_journal(
+        &self,
+        memory: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (id, title, detail) = if memory {
+            (
+                "quill-memory-page",
+                "Memory",
+                "Review, correct or forget forecasts you saved on this device.",
+            )
+        } else {
+            (
+                "quill-predict-page",
+                "Predict",
+                "Match conversations to markets on this device. Paper bets only. No money moves.",
+            )
+        };
+        let mut page = FormPageBuilder::new(id)
+            .standalone(PageHeader::new(title).subtitle(detail).render(cx), cx);
+        if let Some(message) = local_ui_entity(&self.window_id, cx)
+            .read(cx)
+            .skycloak_notice
+            .clone()
+        {
+            page = page.banner(NoticeTone::Neutral, "Quill", Some(message.into()), cx);
+        }
+        page = page.standalone(self.quill_panel(memory, window, cx), cx);
+        if memory {
+            page = page.section("quill-context", "Personal context", cx);
+            for (target, name, detail) in [
+                (
+                    LocalSubRoute::MemoryProjects,
+                    "Project memory",
+                    "Inspect the files and context available to your projects.",
+                ),
+                (
+                    LocalSubRoute::AiProfile,
+                    "AI profile",
+                    "Review what your agent knows about you and your preferences.",
+                ),
+            ] {
+                let open = Btn::v_win_act(
+                    format!("quill-{}", target.canonical_slug()),
+                    if target == LocalSubRoute::AiProfile {
+                        "Open AI profile"
+                    } else {
+                        "Open project memory"
+                    },
+                    Btn::Ghost,
+                    move |this, w, cx| {
+                        this.navigate_with_return(
+                            "Memory",
+                            CloakDestination::Quill {
+                                sub: QuillSubRoute::Memory,
+                            },
+                            CloakDestination::Local { sub: target },
+                            w,
+                            cx,
+                        )
+                    },
+                    cx,
+                );
+                page = page.sub(name, detail, open, cx);
+            }
+        }
+        page.finish_scroll(cx).into_any_element()
+    }
+
+    fn quill_panel(
+        &self,
+        memory: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let card = UiSurface::card(
+            if memory {
+                "quill-journal"
+            } else {
+                "quill-predict"
+            },
             cx,
-        ));
+        );
         let Some(view) = self.service.quill_view() else {
             return card.child(UiSurface::quiet(
                 "Quill is unavailable while locked or in Paranoid Mode.",
@@ -76,101 +151,129 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        let mut bar = UiSurface::row_wrap();
-        if view.eligible {
-            let status = if view.paused {
-                "Paused"
-            } else if view.discover || view.research {
-                "Discovery on"
-            } else {
-                "Off"
-            };
-            let detail = concat!(
-                "Conviction uses your sent text and voice transcripts. External Research uses completed model replies. ",
-                "Choose either or both for new turns in this chat until lock or quit."
-            );
-            card = card
-                .child(UiSurface::heading_sm(format!("{}  ·  {status}", view.chat)))
-                .child(UiSurface::quiet(detail, cx));
-            if !view.paused {
-                bar = bar
-                    .child(Self::quill_control(
-                        "quill-opt-in",
-                        if view.discover {
-                            "Conviction · on"
-                        } else {
-                            "Enable Conviction"
-                        },
-                        Btn::active_kind(view.discover),
-                        QuillAction::Discover(view.thread.clone(), !view.discover),
-                        cx,
-                    ))
-                    .child(Self::quill_control(
-                        "quill-research",
-                        if view.research {
-                            "External Research · on"
-                        } else {
-                            "Enable External Research"
-                        },
-                        Btn::active_kind(view.research),
-                        QuillAction::Research(view.thread, !view.research),
-                        cx,
-                    ));
-            }
-        } else {
-            card = card.child(UiSurface::quiet(
-                "Select a saved personal chat to enable predictions.",
-                cx,
-            ));
-        }
-        if view.paused || view.enabled_chats > 0 || view.board.loaded.is_some() || view.board.busy {
-            bar = bar.child(Self::quill_control(
-                "quill-pause",
-                if view.paused {
-                    "Resume discovery"
+        if !memory {
+            let mut bar = UiSurface::row_wrap();
+            if view.eligible {
+                let status = if view.paused {
+                    "Paused"
+                } else if view.discover || view.research {
+                    "Discovery on"
                 } else {
-                    "Pause all discovery"
-                },
-                Btn::Secondary,
-                QuillAction::Pause(!view.paused),
-                cx,
-            ));
+                    "Off"
+                };
+                let detail = concat!(
+                    "Conviction uses your sent text and voice transcripts. External Research uses completed model replies. ",
+                    "Choose either or both for new turns in this chat until lock or quit."
+                );
+                card = card
+                    .child(UiSurface::heading_sm(format!("{}  ·  {status}", view.chat)))
+                    .child(UiSurface::quiet(detail, cx));
+                if !view.paused {
+                    bar = bar
+                        .child(Self::quill_control(
+                            "quill-opt-in",
+                            if view.discover {
+                                "Conviction · on"
+                            } else {
+                                "Enable Conviction"
+                            },
+                            Btn::active_kind(view.discover),
+                            QuillAction::Discover(view.thread.clone(), !view.discover),
+                            cx,
+                        ))
+                        .child(Self::quill_control(
+                            "quill-research",
+                            if view.research {
+                                "External Research · on"
+                            } else {
+                                "Enable External Research"
+                            },
+                            Btn::active_kind(view.research),
+                            QuillAction::Research(view.thread, !view.research),
+                            cx,
+                        ));
+                }
+            } else {
+                card = card.child(UiSurface::heading_sm("Conversation sources"))
+                    .child(UiSurface::quiet("Choose a saved personal chat to match your own predictions or research from a model.",cx));
+                bar = bar.child(Btn::v_win_act(
+                    "quill-select-chat",
+                    "Open Chat",
+                    Btn::Secondary,
+                    |this, w, cx| {
+                        this.navigate_with_return(
+                            "Predict",
+                            CloakDestination::Quill {
+                                sub: QuillSubRoute::Predict,
+                            },
+                            CloakDestination::Chat { item_id: None },
+                            w,
+                            cx,
+                        );
+                    },
+                    cx,
+                ));
+            }
+            if view.paused
+                || view.enabled_chats > 0
+                || view.board.loaded.is_some()
+                || view.board.busy
+            {
+                bar = bar.child(Self::quill_control(
+                    "quill-pause",
+                    if view.paused {
+                        "Resume discovery"
+                    } else {
+                        "Pause all discovery"
+                    },
+                    Btn::Secondary,
+                    QuillAction::Pause(!view.paused),
+                    cx,
+                ));
+            }
+            return card
+                .child(bar)
+                .child(self.quill_markets(view.board, view.paused, cx))
+                .child(self.replay_controls(cx));
         }
-        bar = bar.child(Self::quill_control(
-            "quill-memory",
-            if view.open {
-                "Close memory"
-            } else {
-                "Open memory"
-            },
-            Btn::Secondary,
-            if view.open {
-                QuillAction::Close
-            } else {
-                QuillAction::Open
-            },
-            cx,
-        ));
         card = card
-            .child(bar)
-            .child(self.quill_markets(view.board, view.paused, cx))
-            .child(self.replay_controls(cx));
+            .child(UiSurface::heading_sm("Saved forecasts"))
+            .child(UiSurface::quiet(
+                "Only forecasts you save in Chat appear here. Close the journal to hide them.",
+                cx,
+            ))
+            .child(UiSurface::row_wrap().child(Self::quill_control(
+                "quill-memory",
+                if view.open {
+                    "Close journal"
+                } else {
+                    "Open journal"
+                },
+                if view.open {
+                    Btn::Secondary
+                } else {
+                    Btn::Primary
+                },
+                if view.open {
+                    QuillAction::Close
+                } else {
+                    QuillAction::Open
+                },
+                cx,
+            )));
         if !view.open {
             return card;
         }
         if view.records.is_empty() {
             return card.child(UiSurface::quiet(
-                concat!(
-                    "No saved predictions. With Conviction on, try “I think Atlas 4 will be public by January 31, 2030.” ",
-                    "Then choose Save my call in Chat."
-                ),
+                "Nothing saved yet. In Predict, enable Conviction for a saved chat. Choose Save my call on a forecast in Chat.",
                 cx,
             ));
         }
         let pending = local_ui_entity(&self.window_id, cx).read(cx).quill_forget;
         let unread = view.records.iter().filter(|r| r.unread).count();
         card = card.child(UiSurface::heading_sm(format!(
-            "Memory  ·  {} saved  ·  {unread} new",
+            "{} saved  ·  {unread} new",
             view.records.len()
         )));
         let state = local_ui_entity(&self.window_id, cx);

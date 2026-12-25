@@ -260,7 +260,7 @@ fn tour_steps(track: BoundlessTourTrack) -> &'static [(&'static str, &'static st
             (
                 "One shared self-custodial wallet",
                 "Your Boundless wallet lives in Cloak's local encrypted vault. You can copy its \
-                 address, bridge USDC in Private Funds, or export the private key after verifying it's you.",
+                 address, bridge USDC in Money, or export the private key after verifying it's you.",
                 "Funds",
             ),
             (
@@ -290,8 +290,8 @@ fn tour_steps(track: BoundlessTourTrack) -> &'static [(&'static str, &'static st
                 "Tempo",
             ),
             (
-                "Fund and bridge from Private Funds",
-                "Move Base USDC or ETH into Tempo USDC.e from Private Funds or Cloud Overview, \
+                "Fund and bridge from Money",
+                "Move Base USDC or ETH into Tempo USDC.e from Money or Cloud Overview, \
                  using the same self-custodial Boundless wallet.",
                 "Funds",
             ),
@@ -577,7 +577,7 @@ impl WorkspaceWindow {
             let (jump_label, jump_sphere) = match jump_target {
                 "Base" => ("Open Boundless · Base", CloakSphere::Cloud),
                 "Tempo" => ("Open Boundless · Tempo", CloakSphere::Cloud),
-                "Funds" => ("Open Private Funds", CloakSphere::PrivateFunds),
+                "Funds" => ("Open Money", CloakSphere::PrivateFunds),
                 "Apps" => ("Open Connected Apps", CloakSphere::Apps),
                 _ => ("Open Chat", CloakSphere::Chat),
             };

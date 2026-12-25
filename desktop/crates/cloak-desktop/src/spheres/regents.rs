@@ -3,6 +3,8 @@
 //!
 //! Powered by the optional `cloak-pack-regents-network` pack (`pack-regents-network` feature).
 
+pub(super) const PATCHBAY_MARK: [usize; 13] = [1, 3, 6, 8, 10, 11, 12, 13, 14, 16, 17, 18, 22];
+
 #[cfg(feature = "pack-regents-network")]
 mod companion;
 #[cfg(feature = "pack-regents-network")]

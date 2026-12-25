@@ -4,7 +4,7 @@ Encrypted local threads, 2-part Cloud Provider + Model picker, hover local downl
 
 > **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
 
-Open **Chat** with `⌘⌥1` on Mac or `Ctrl+Alt+1` on Windows and Linux. Check the selected model and where it runs before sending a message.
+Open **Quill → Chat** with `⌘⌥1` on Mac or `Ctrl+Alt+1` on Windows and Linux. Check the selected model and where it runs before sending a message.
 
 **Drafts, Local notes, and Ask Again (`0.11.0-beta.1`).** On Windows and Linux `0.11.0-beta.1`, unsent drafts stay with their conversations as you move around the app, leaving Chat no longer turns **Local notes** back on, and **Ask Again** lets you retry a text-only question on an installed built-in model after a local server fails (naming the model before retrying). *(On older Windows or Linux `0.10.7-beta.1`, save unsent text privately before leaving Chat and recheck **Local notes** before sending.)*
 
@@ -87,7 +87,7 @@ Leave Cloak running on a 64 GB+ Mac Studio at home with `Qwen 3.8 Flash Next` lo
 
 **Written for agents:**
 
-- **Shortcuts:** Switch to Chat sphere `⌘⌥1` (`Ctrl+Alt+1`), Toggle sidebar `⌘⌥S` (`Ctrl+Alt+S`), Pop-out window `⌘⇧P` (macOS), Dictation `⌘⇧D`, New chat `⌘N`, Mode-specific new chat `⌘1` (`llama`), `⌘2` (`near`), `⌘3` (`token` / cloud), `⌘4` (`zkapi`).
+- **Shortcuts:** Open Quill → Chat `⌘⌥1` (`Ctrl+Alt+1`), Toggle sidebar `⌘⌥S` (`Ctrl+Alt+S`), Pop-out window `⌘⇧P` (macOS), Dictation `⌘⇧D`, New chat `⌘N`, Mode-specific new chat `⌘1` (`llama`), `⌘2` (`near`), `⌘3` (`token` / cloud), `⌘4` (`zkapi`).
 - **Chat storage & encryption:** Owner-only (`0o700` dir / `0o600` files) ChaCha20-Poly1305 AEAD store keyed in OS keychain/DPAPI/Secret Service when `savedChats == true`; memory-only when `savedChats == false`. Verified against `ChatTurnAndDraftLifecycle.tla` (`DeletedChatNeverResurrects`, `SwitchNeverCrossesChatReview`, `NoDoubleSubmitWhileCheckingCloud`).
 - **Ephemeral KV cache security:** When `persistEncryptedKVCache == false` (default), prompt prefix cache keys stay ephemeral in RAM and shred on quit or Emergency Lock (`ShredKvCacheOutcomeDto`).
 - **Sent Receipts:** Kept in-memory per session; exportable as SHA-256-fingerprinted redacted `0o600` JSON via **Settings → Status & Proofs** (never contains raw prompts, secrets, or plaintext PII originals).

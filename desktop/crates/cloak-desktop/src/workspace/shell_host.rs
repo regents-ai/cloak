@@ -77,12 +77,6 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
         }
     }
 
-    #[cfg(any(
-        feature = "pack-work-markets",
-        feature = "pack-p2p-serving",
-        feature = "pack-science-notebooks",
-        feature = "pack-regents-network"
-    ))]
     fn navigate_with_return(
         &self,
         label: &'static str,
