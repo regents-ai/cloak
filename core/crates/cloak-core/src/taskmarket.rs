@@ -2943,7 +2943,8 @@ impl TaskmarketController {
         if archived_address.is_some_and(|addr| !addr.eq_ignore_ascii_case(&expected)) {
             return Err(TaskmarketError::InvalidState("The Taskmarket backup address does not match its key.".into()));
         }
-        self.config = with_taskmarket_lock(&self.dir, || {
+        // Only the wallet changed. Keep the caller's active network and privacy settings.
+        self.config.wallet = with_taskmarket_lock(&self.dir, || {
             let path = self.dir.join("config.json");
             let mut config: TaskmarketConfig = load_json_or_default(&path)?;
             if config.wallet.wallet_address.as_ref().is_some_and(|old| !old.eq_ignore_ascii_case(&expected)) {
@@ -2962,7 +2963,7 @@ impl TaskmarketController {
                 config.wallet.dedicated_taskmarket_wallet = dedicated;
                 write_json(&path, &config)?;
             }
-            Ok(config)
+            Ok(config.wallet)
         })?;
         self.invalidate_cache();
         Ok(self.wallet_status())
