@@ -1,8 +1,12 @@
-# Tacit V2 STARFISH, Swarm Node (`Prove`), and ERC-8810 PQ Recovery (Dev-Preview)
+# Tacit in Cloak 0.12
+
+The shared desktop uses Starfish **Beta** under Private → Tacit. See the [wallet and prover guide](../wallet/starfish-worker/README.md) for the pinned upstream revision, wallet reports, unsigned proposals, offline proofs and recovery boundaries. There is no live signing or submission from this panel. The older Alpha table below does not identify the active Beta deployment.
+
+# Historical Tacit Alpha and Swift preview
 
 ## Compile-Time Release Exclusion Gate
 
-All Tacit, STARFISH V2, Swarm Node, and ERC-8810 preview surfaces are strictly compile-time gated and compiled **out** of release builds:
+The legacy Tacit, STARFISH V2, Swarm Node, and ERC-8810 preview surfaces were strictly compile-time gated and compiled **out** of release builds:
 
 - **Rust crates (`cloak-core`, `cloak-door`, `cloak-ffi`):** `--features dev-private-funds`
 - **macOS Swift (`RegentsCloak`, `CloakChat`, `CloakDoor`):** `-Xswiftc -DCLOAK_DEV_PRIVATE_FUNDS`
@@ -11,7 +15,7 @@ All Tacit, STARFISH V2, Swarm Node, and ERC-8810 preview surfaces are strictly c
   - Release builds omit both flags, and `scripts/build_cloak_ffi.sh` (`FORBIDDEN_RE` including `erc8810|tacit|starfish|aztec|dev_private_funds`) + `scripts/verify_prod_exclusion.py` verify zero preview symbols or strings exist in release Mach-O binaries or static libraries.
 - **No runtime env-var unlock:** Release binaries have no environment variable or hidden toggle that reveals Tacit/STARFISH or Private Funds dev previews.
 
-## Verified Mainnet Contracts (STARFISH V2 & ERC-8810)
+## Legacy Alpha contracts (STARFISH V2 & ERC-8810)
 
 | Contract | Ethereum Mainnet Address | Role |
 |---|---|---|

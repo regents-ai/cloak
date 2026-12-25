@@ -4,6 +4,9 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Private → Tacit can open Starfish Beta address cards and offline note reports. Prepare deposits, private sends, withdrawals and emergency exit reviews. Local agents can propose a transaction with a separate grant. The desktop never signs or broadcasts it.
+- Check for a pinned Starfish Ziren block prover, install a verified local build and manage a single offline proving job on supported systems.
+
 - Give a connected agent local tasks or rotate new cloud tasks through models you choose. Restrict OpenRouter to a named host. Review calls stay on the chosen route.
 - See each subagent’s progress in Chat. Open a result, review a pending request or stop a single worker. Late replies stay with their original task.
 

@@ -21,20 +21,33 @@ permissions:
 jobs:
   macos-swift:
     name: macOS Apple Silicon (cloak-ffi + swift test + RegentsCloak build)
-    runs-on: macos-15
+    runs-on: macos-26
+    env:
+      CLOAK_FFI_PROFILE: release
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.100.1"
+          components: llvm-tools-preview
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: macos-arm64-ffi
           workspaces: core -> core/target
 
+      # Inspect Rust bitcode with the exact LLVM version that produced it.
+      # Limit the tool override to the symbol scan, leaving SwiftPM's PATH intact.
       - name: Build static libcloak_ffi for SwiftPM
-        run: ./scripts/build_cloak_ffi.sh release
+        run: |
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          tool="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-nm"
+          test -x "$tool"
+          mkdir -p "$RUNNER_TEMP/ffi-tools"
+          ln -s "$tool" "$RUNNER_TEMP/ffi-tools/nm"
+          PATH="$RUNNER_TEMP/ffi-tools:$PATH" ./scripts/build_cloak_ffi.sh release
 
       - name: Run Swift tests and compile RegentsCloak app target
         working-directory: app
