@@ -34,11 +34,11 @@
   },
   "providerSummary": {
     "catalogSchemaVersion": 1,
-    "catalogRevision": "2026-12-22.2",
-    "totalRouteDefinitions": 28,
+    "catalogRevision": "2026-12-24.1",
+    "totalRouteDefinitions": 30,
     "localRouteCount": 1,
-    "cloudRouteCount": 27,
-    "cloudProviderGroupCount": 26,
+    "cloudRouteCount": 29,
+    "cloudProviderGroupCount": 28,
     "cloudProviderGroups": [
       "akashml",
       "antseed",
@@ -50,11 +50,13 @@
       "dolphin",
       "engy",
       "fireworks",
+      "fluence",
       "gray",
       "lutheos",
       "malibu",
       "morph",
       "near",
+      "offrouter",
       "opengradient_private",
       "opengradient_verified",
       "openrouter",
@@ -579,11 +581,11 @@
           "core/crates/cloak-door/src/server.rs",
           "windows/src/views/ChatView.tsx"
         ],
-        "liveFilesSha256": "sha256:4a8f9264d615441fcd39bdecf155bcceed11af261a1c56f3405a1238a788711b",
+        "liveFilesSha256": "sha256:a8776c51e28d5344b7e304fd4f69e6e67cfb880fb70d52a99a71fdb3c2c5e131",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:4a8f9264d615441fcd39bdecf155bcceed11af261a1c56f3405a1238a788711b",
+            "expectedFilesSha256": "sha256:a8776c51e28d5344b7e304fd4f69e6e67cfb880fb70d52a99a71fdb3c2c5e131",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -591,7 +593,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:4a8f9264d615441fcd39bdecf155bcceed11af261a1c56f3405a1238a788711b",
+            "expectedFilesSha256": "sha256:a8776c51e28d5344b7e304fd4f69e6e67cfb880fb70d52a99a71fdb3c2c5e131",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -599,7 +601,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:4a8f9264d615441fcd39bdecf155bcceed11af261a1c56f3405a1238a788711b",
+            "expectedFilesSha256": "sha256:a8776c51e28d5344b7e304fd4f69e6e67cfb880fb70d52a99a71fdb3c2c5e131",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -607,7 +609,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:4a8f9264d615441fcd39bdecf155bcceed11af261a1c56f3405a1238a788711b",
+            "expectedFilesSha256": "sha256:a8776c51e28d5344b7e304fd4f69e6e67cfb880fb70d52a99a71fdb3c2c5e131",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1248,6 +1250,44 @@
       "executionLocation": "directCloudHost",
       "accountLinkage": "accountApiKey",
       "retentionKind": "providerStandard",
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": {
+        "macos": true,
+        "linux": true,
+        "windows": true
+      }
+    },
+    {
+      "id": "fluence",
+      "displayName": "Fluence Inference",
+      "doorRoute": "fluence",
+      "protocol": "openAiCompat",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "plaintextAccess": "gatewayAndServingHost",
+      "verificationStatus": "none",
+      "executionLocation": "routedGatewayAndHost",
+      "accountLinkage": "accountApiKey",
+      "retentionKind": "zeroRetentionContract",
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": {
+        "macos": true,
+        "linux": true,
+        "windows": true
+      }
+    },
+    {
+      "id": "offrouter",
+      "displayName": "OffRouter",
+      "doorRoute": "offrouter",
+      "protocol": "openAiCompat",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "plaintextAccess": "gatewayAndServingHost",
+      "verificationStatus": "none",
+      "executionLocation": "routedGatewayAndHost",
+      "accountLinkage": "accountApiKey",
+      "retentionKind": "unknown",
       "cancellationSemantics": "streamAbortBestEffort",
       "supportedPlatforms": {
         "macos": true,

@@ -104,6 +104,8 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 CloudSubRoute::Fireworks => "Fireworks",
                 CloudSubRoute::Lutheos => "Lutheos",
                 CloudSubRoute::Morph => "Morph",
+                CloudSubRoute::Fluence => "Fluence",
+                CloudSubRoute::OffRouter => "OffRouter",
                 CloudSubRoute::Malibu => "Malibu",
                 CloudSubRoute::Antseed => "Antseed",
                 CloudSubRoute::Chutes => "Chutes",

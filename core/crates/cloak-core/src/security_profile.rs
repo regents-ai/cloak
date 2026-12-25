@@ -54,6 +54,9 @@ pub enum DoorRoute {
     Fireworks,
     Lutheos,
     Morph,
+    Fluence,
+    #[serde(rename = "offrouter", alias = "offRouter", alias = "off_router")]
+    OffRouter,
 }
 
 type RouteMeta = (
@@ -75,13 +78,14 @@ const LOCAL_PROVIDER: (&str, &str) = match PlatformKind::current() {
 };
 
 impl DoorRoute {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 30] = [
         Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus,
         Self::BoundlessX402, Self::BoundlessKey, Self::Zkapi,
         Self::PrimeInference, Self::OpenRouter, Self::Engy, Self::DeepInfra, Self::AkashMl, Self::Malibu, Self::Antseed, Self::Chutes,
         Self::OrbioIncognito, Self::OrbioGateway,
         Self::OpenGradientPrivate, Self::OpenGradientVerified, Self::Phala, Self::Pearl,
         Self::Blackthorn, Self::Gray, Self::Dolphin, Self::Fireworks, Self::Lutheos, Self::Morph,
+        Self::Fluence, Self::OffRouter,
     ];
 
     /// Parses any canonical route slug (`as_str`) or documented CLI alias into a [`DoorRoute`].
@@ -106,6 +110,8 @@ impl DoorRoute {
             "fireworks_ai" | "fireworksai" => Some(Self::Fireworks),
             "lutheos_ai" | "lutheosai" => Some(Self::Lutheos),
             "morphllm" | "morph_llm" | "morph_ai" => Some(Self::Morph),
+            "fluence_inference" | "fluence_ai" | "fluenceai" => Some(Self::Fluence),
+            "off_router" => Some(Self::OffRouter),
             _ => None,
         }
     }
@@ -187,6 +193,18 @@ impl DoorRoute {
                 "Morph", "api.morphllm.com", true,
                 "Morph API key",
                 "Prepaid Morph USD credits, Ultra plan, or Base USDC top-ups at morphllm.com.",
+            ),
+            Self::Fluence => (
+                "fluence", "Fluence Inference", "Fluence", "Fluence Inference · Required ZDR",
+                "Fluence Inference", "api.fluence.cloud", true,
+                "Fluence API key",
+                "Fluence charges your account. Zero retention is required.",
+            ),
+            Self::OffRouter => (
+                "offrouter", "OffRouter", "OffRouter", "OffRouter · Prepaid Chat Key",
+                "OffRouter", "offrouter.org", true,
+                "OffRouter prepaid key",
+                "OffRouter charges your prepaid key. Retention varies by host.",
             ),
             Self::Malibu => (
                 "malibu", "Malibu", "Malibu", "Malibu · Apple Silicon Pool", "Malibu", "api.malibu.tech", true,
@@ -357,7 +375,9 @@ impl SecurityProfile {
             | DoorRoute::Dolphin
             | DoorRoute::Fireworks
             | DoorRoute::Lutheos
-            | DoorRoute::Morph => {
+            | DoorRoute::Morph
+            | DoorRoute::Fluence
+            | DoorRoute::OffRouter => {
                 self.allows_token_inference()
             }
         }

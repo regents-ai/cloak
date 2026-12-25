@@ -445,6 +445,7 @@ struct PolicyFieldPatch {
     rewrite_enabled: Option<bool>,
     cloud_backups: Option<(Option<Value>, Option<Value>)>,
     cloud_suspended: Option<bool>,
+    preferred_cloud_route: Option<DoorRoute>,
     token_tor: Option<bool>,
 }
 
@@ -462,7 +463,9 @@ impl PolicyFieldPatch {
     }
 
     fn is_empty(&self) -> bool {
-        self.fields().iter().all(|(_, value)| value.is_none()) && self.cloud_backups.is_none()
+        self.fields().iter().all(|(_, value)| value.is_none())
+            && self.cloud_backups.is_none()
+            && self.preferred_cloud_route.is_none()
     }
 
     fn privacy(cover_traffic: bool, rewrite_enabled: bool) -> Self {
@@ -578,6 +581,9 @@ fn persist_policy_fields(
             if let Some(value) = value {
                 obj.insert(key.into(), Value::Bool(value));
             }
+        }
+        if let Some(route) = patch.preferred_cloud_route {
+            obj.insert("preferred_cloud_route".into(), json!(route));
         }
         if let Some((expected, next)) = patch.cloud_backups {
             // Check the reviewed field under the same file lock as the write,
@@ -3104,13 +3110,15 @@ impl DesktopService {
         change: CloudRouteChange,
     ) -> Result<(), ServiceError> {
         let rt = self.door_rt();
-        let result = {
+        let (result, staged) = {
             let _dispatch = self.dispatch_invalidation_gate.lock().expect("gate");
             let _io = lock_unpoison(&rt.policy_io_lock);
             let (default, suspended) = rt.door_state.connected_app_route();
-            let (route, previous) = {
+            let previous = lock_unpoison(&rt.state)
+                .policy
+                .selected_route(default, suspended);
+            let (route, stage) = {
                 let mut g = self.lock_inner();
-                let previous = g.boundless.selected_route(default, suspended);
                 let profile = wire_to_profile(&g.meta.security_profile);
                 let route = match change {
                     CloudRouteChange::Enable(target) => {
@@ -3132,34 +3140,30 @@ impl DesktopService {
                         "Review Connected Apps before switching.".into(),
                     ));
                 }
-                if stage {
-                    g.boundless.next_cloud_route = Some(route);
-                    g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
-                    return Ok(());
-                }
                 if route == DoorRoute::Local {
                     rt.door_state.set_connected_app_route(route);
-                    g.boundless.next_cloud_route = Some(previous);
                     g.boundless.invalidate_all();
                 }
-                (route, previous)
+                (route, stage)
             };
             let saved = rt.save_policy_patch(PolicyFieldPatch {
-                cloud_suspended: Some(!route.is_cloud()),
+                cloud_suspended: (!stage).then_some(!route.is_cloud()),
+                preferred_cloud_route: Some(if route.is_cloud() { route } else { previous }),
                 ..Default::default()
             });
             let mut g = self.lock_inner();
-            if saved.is_ok() && route.is_cloud() {
+            if saved.is_ok() && !stage && route.is_cloud() {
                 rt.door_state.set_connected_app_route(route);
-                g.boundless.next_cloud_route = Some(route);
                 if previous != route {
                     g.boundless.invalidate_all();
                 }
             }
             g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
-            saved
+            (saved, stage)
         };
-        self.finish_route_config_change(&rt);
+        if !staged {
+            self.finish_route_config_change(&rt);
+        }
         result.map_err(|e| {
             ServiceError::ExecutionBlocked(format!("Could not save cloud routing. {e}"))
         })

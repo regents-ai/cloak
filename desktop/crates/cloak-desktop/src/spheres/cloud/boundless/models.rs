@@ -117,7 +117,9 @@ impl WorkspaceWindow {
             allowed,
             None,
             move |id, window, cx| {
-                parent.update(cx, |w, cx| w.start_boundless_chat(method, id, window, cx));
+                parent.update(cx, |w, cx| {
+                    w.start_provider_chat(method.route_id(), id, id, window, cx)
+                });
             },
             cx,
         )

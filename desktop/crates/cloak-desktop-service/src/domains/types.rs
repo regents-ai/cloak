@@ -553,8 +553,23 @@ pub struct DoorGatewayPolicy {
     pub cloud_backups: Option<(bool, CloudBackupPlan)>,
     #[serde(default)]
     pub cloud_suspended: bool,
+    /// UI choice only. This does not authorize cloud routing or override a live route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_cloud_route: Option<DoorRoute>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_tor: Option<bool>,
+}
+
+impl DoorGatewayPolicy {
+    pub(super) fn selected_route(&self, default: DoorRoute, suspended: bool) -> DoorRoute {
+        if default.is_cloud() && !suspended {
+            default
+        } else {
+            self.preferred_cloud_route
+                .filter(|r| r.is_cloud())
+                .unwrap_or(DoorRoute::Tempo)
+        }
+    }
 }
 
 impl Default for DoorGatewayPolicy {
@@ -568,6 +583,7 @@ impl Default for DoorGatewayPolicy {
             rewrite_enabled: true,
             cloud_backups: None,
             cloud_suspended: false,
+            preferred_cloud_route: None,
             token_tor: None,
         }
     }

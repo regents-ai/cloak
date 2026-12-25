@@ -316,6 +316,8 @@ impl PrimeModelProfile {
             DoorRoute::Fireworks => Some("fireworks"),
             DoorRoute::Lutheos => Some("lutheos"),
             DoorRoute::Morph => Some("morph"),
+            DoorRoute::Fluence => Some("fluence"),
+            DoorRoute::OffRouter => Some("offrouter"),
             DoorRoute::Malibu => Some("malibu"),
             DoorRoute::Gray => Some("gray"),
             DoorRoute::Antseed => Some("antseed"),

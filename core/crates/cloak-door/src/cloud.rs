@@ -1225,14 +1225,17 @@ impl CompositeUpstreamAdapter {
         matches!(
             route,
             PrimeInference | BoundlessKey | OpenRouter | Engy | DeepInfra | AkashMl | Dolphin
-                | Fireworks | Lutheos | Morph | Malibu | Antseed | Chutes | OrbioGateway | Pearl
-                | Blackthorn | Gray
+                | Fireworks | Fluence | Lutheos | Morph | OffRouter | Malibu | Antseed | Chutes
+                | OrbioGateway | Pearl | Blackthorn | Gray
         )
     }
     fn map_orbio_err(e: cloak_core::OrbioError) -> DoorFailure {
         DoorFailure::from_u16(e.http_status(), StatusCode::BAD_GATEWAY, e.code(), e.to_string())
     }
     async fn resolve_compat_key(&self, route: DoorRoute, s: &CloudRouteSettings, required: bool) -> Result<Option<String>, DoorFailure> {
+        if route == DoorRoute::OffRouter && !required {
+            return Ok(None);
+        }
         if route == DoorRoute::OrbioGateway {
             match self.orbio_service().oauth().access_token(cloak_core::SecurityProfile::PrivateCloud, s.orbio_tor, chrono::Utc::now()).await {
                 Ok(tok) => return Ok(Some(tok.to_string())),
@@ -1270,6 +1273,18 @@ impl CompositeUpstreamAdapter {
             DoorRoute::OrbioGateway | DoorRoute::OrbioIncognito => s.orbio_tor,
             _ => s.token_tor,
         };
+        if matches!(route, DoorRoute::Fluence | DoorRoute::OffRouter) {
+            if !via_tor {
+                return crate::openai_compat::CompatTransport::direct();
+            }
+            let proxy = self.tor_socks_proxy().ok_or_else(|| {
+                DoorFailure::unavailable("tor_not_running", "Start Tor to use this provider.")
+            })?;
+            let client = cloak_core::integration_kit::IntegrationHttp::tor_from_proxy_url(
+                &proxy, std::time::Duration::from_secs(180), None, None, Some(0), false,
+            ).map_err(|msg| DoorFailure::unavailable("tor_not_running", msg))?;
+            return Ok(crate::openai_compat::CompatTransport::Direct { client, allow_test_loopback: false });
+        }
         if via_tor {
             Ok(crate::openai_compat::CompatTransport::via_sender(self.venice_sender(true).await?, identity, true))
         } else if let Ok(sender) = self.venice_sender(false).await {

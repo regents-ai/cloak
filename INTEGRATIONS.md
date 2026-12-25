@@ -47,6 +47,23 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 
 ## Inference services and local serving
 
+### Fluence Inference
+- **ID** `fluence` · Implemented for 0.12.0 in the local development branch.
+- Browse chat models in Cloud, check prices and open a new Chat with the selected model.
+  A saved key may narrow the catalog. Nanocode and Connected Apps reuse the same key.
+- [Fluence policy](https://inference.fluence.cloud/docs) covers storage. Both the gateway and the serving host can process messages.
+  Cloak requests zero retention and checks the response header before showing text or acting on tools.
+  If confirmation is missing, check account usage before retrying.
+- [Provider adapter](core/crates/cloak-door/src/providers/fluence.rs) · [API keys](https://inference.fluence.cloud/app/keys)
+
+### OffRouter
+- **ID** `offrouter` · Implemented for 0.12.0 in the local development branch.
+- Browse the public chat catalog in Cloud. Add a prepaid key for Chat, Nanocode and Connected Apps.
+  A model list can load without credit. Check the balance with OffRouter if a request is declined.
+- [OffRouter](https://docs.offrouter.org/) can read messages on this route. Host retention policies vary.
+  Cloak uses the prepaid chat API. Per-call wallet payments and end-to-end encryption are outside this integration.
+- [Provider adapter](core/crates/cloak-door/src/providers/offrouter.rs) · [Prepaid keys](https://app.offrouter.org/)
+
 ### Boundless
 - **ID:** `boundless`
 - **Status:** Active

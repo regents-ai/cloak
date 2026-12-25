@@ -267,10 +267,10 @@ impl BoundlessTaskSession {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ScopedBoundlessAgentPass {
+pub(crate) struct ScopedCloudAgentPass {
     pub thread_id: String,
     pub project_grant_id: String,
-    pub rail: BoundlessRailKind,
+    pub route: DoorRoute,
     pub model: String,
     pub transport: String,
     pub payer: Option<String>,
@@ -280,14 +280,18 @@ pub(crate) struct ScopedBoundlessAgentPass {
     pub session_id: Option<Uuid>,
 }
 
+impl ScopedCloudAgentPass {
+    fn is_boundless(&self) -> bool {
+        BoundlessRailKind::from_route_id(self.route.as_str()).is_some()
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct BoundlessRuntimeState {
     pub startup_error: Option<cloak_door::DoorFailure>,
     pub active_session: Option<BoundlessTaskSession>,
-    pub active_passes: BTreeMap<Uuid, ScopedBoundlessAgentPass>,
+    pub active_passes: BTreeMap<Uuid, ScopedCloudAgentPass>,
     pub recent_receipts: VecDeque<BoundlessReceiptEntry>,
-    /// Next choice while the global switch is off. Door owns active routing.
-    pub next_cloud_route: Option<DoorRoute>,
 }
 
 /// Ordered list of every cloud `DoorRoute` supported by Cloak's extensible agent routing.
@@ -310,6 +314,8 @@ pub const ALL_CLOUD_ROUTES: &[DoorRoute] = &[
     DoorRoute::OpenGradientVerified,
     DoorRoute::Engy,
     DoorRoute::Fireworks,
+    DoorRoute::Fluence,
+    DoorRoute::OffRouter,
     DoorRoute::Lutheos,
     DoorRoute::Morph,
     DoorRoute::DeepInfra,
@@ -357,6 +363,8 @@ pub fn cloud_route_short_label(route: DoorRoute) -> &'static str {
         DoorRoute::OpenGradientVerified => "OpenGradient Verified",
         DoorRoute::Engy => "Engy",
         DoorRoute::Fireworks => "Fireworks",
+        DoorRoute::Fluence => "Fluence",
+        DoorRoute::OffRouter => "OffRouter",
         DoorRoute::Lutheos => "Lutheos",
         DoorRoute::Morph => "Morph",
         DoorRoute::DeepInfra => "DeepInfra",
@@ -409,6 +417,8 @@ pub fn cloud_route_uses_tor_toggle(route: DoorRoute) -> bool {
             | DoorRoute::OpenGradientPrivate
             | DoorRoute::OpenGradientVerified
             | DoorRoute::Gray
+            | DoorRoute::Fluence
+            | DoorRoute::OffRouter
             | DoorRoute::Blackthorn
     )
 }
@@ -527,14 +537,6 @@ pub(super) enum CloudRouteChange {
 }
 
 impl BoundlessRuntimeState {
-    pub(super) fn selected_route(&self, default: DoorRoute, suspended: bool) -> DoorRoute {
-        if default.is_cloud() && !suspended {
-            default
-        } else {
-            self.next_cloud_route.unwrap_or(DoorRoute::Tempo)
-        }
-    }
-
     pub(crate) fn invalidate_all(&mut self) {
         self.active_session = None;
         self.active_passes.clear();
@@ -732,7 +734,11 @@ impl DesktopService {
                 g.readonly_host_dir.clone(),
                 g.meta.tor_available,
                 live_session,
-                g.boundless.active_passes.len(),
+                g.boundless
+                    .active_passes
+                    .values()
+                    .filter(|p| p.is_boundless())
+                    .count(),
                 g.boundless.recent_receipts.iter().cloned().collect(),
             )
         };
@@ -937,16 +943,24 @@ impl DesktopService {
 
     pub fn revoke_boundless_session(&self, _reason: &str) {
         let mut g = self.lock_inner();
-        if g.boundless.active_session.is_some() || !g.boundless.active_passes.is_empty() {
-            g.boundless.invalidate_all();
+        if g.boundless.active_session.is_some()
+            || g.boundless
+                .active_passes
+                .values()
+                .any(ScopedCloudAgentPass::is_boundless)
+        {
+            g.boundless.active_session = None;
+            g.boundless
+                .active_passes
+                .retain(|_, pass| !pass.is_boundless());
             broadcast_workspace_update(&mut g, None);
         }
     }
 
-    fn resolve_boundless_rail_session(
+    fn resolve_cloud_session(
         g: &ServiceInner,
         spend: (&str, u64),
-        rail: BoundlessRailKind,
+        route: DoorRoute,
         model: &str,
         transport: &str,
         payer: Option<&str>,
@@ -955,25 +969,31 @@ impl DesktopService {
         let (spend_fp, per_call) = spend;
         if nanocode {
             if g.meta.locked {
-                return Err("Unlock Cloak before running Nanocode on Boundless.".into());
+                return Err("Unlock Cloak before running Nanocode in the cloud.".into());
             }
             if g.meta.offline_session_enforced {
                 return Err(
-                    "Nanocode on Boundless is paused while Offline Session is active.".into(),
+                    "Nanocode in the cloud is paused while Offline Session is active.".into(),
                 );
             }
             if g.meta.apps_paused {
-                return Err("Resume Connected Apps before running Nanocode on Boundless.".into());
+                return Err("Resume Connected Apps before running Nanocode in the cloud.".into());
             }
             if !wire_to_profile(&g.meta.security_profile).allows_token_inference() {
                 return Err(
-                    "Switch Allowed connections to Private Cloud to run Nanocode on Boundless."
+                    "Switch Allowed connections to Private Cloud to run Nanocode in the cloud."
                         .into(),
                 );
             }
         } else if g.meta.locked || g.meta.offline_session_enforced || g.meta.apps_paused {
             return Err("Boundless is unavailable in the current posture.".into());
         }
+        // A provider key never draws from another provider's wallet session.
+        if matches!(route, DoorRoute::Fluence | DoorRoute::OffRouter) {
+            return Ok((None, per_call));
+        }
+        let rail = BoundlessRailKind::from_route_id(route.as_str())
+            .ok_or("This provider does not support Nanocode.")?;
         let now = Instant::now();
         let session = g.boundless.active_session.as_ref().filter(|s| {
             s.is_live(
@@ -1013,10 +1033,10 @@ impl DesktopService {
     }
 
     /// Strictly side-effect-free pre-check verifying that Nanocode can mint a scoped
-    /// `AgentPass` on this Boundless rail right now (called before allocating a thread turn).
-    pub(crate) fn precheck_boundless_agent_session(
+    /// `AgentPass` on this cloud route right now (called before allocating a thread turn).
+    pub(crate) fn precheck_cloud_agent_session(
         &self,
-        rail: BoundlessRailKind,
+        route: DoorRoute,
         model: &str,
         transport: &str,
         payer: Option<&str>,
@@ -1025,10 +1045,10 @@ impl DesktopService {
         let spend_fp = spend_policy_fingerprint(&policy);
         let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
         let g = self.lock_inner();
-        Self::resolve_boundless_rail_session(
+        Self::resolve_cloud_session(
             &g,
             (&spend_fp, per_call),
-            rail,
+            route,
             model,
             transport,
             payer,
@@ -1037,14 +1057,14 @@ impl DesktopService {
         .map(|(_, cap)| cap)
     }
 
-    /// Mints a scoped, ephemeral `AgentPass` for a single Nanocode run on a Boundless rail.
+    /// Mints a scoped, ephemeral `AgentPass` for a single Nanocode run on a cloud route.
     /// Paid rails (`BaseX402`, `Tempo`) require an active matching 1-hour session unless
     /// `ApiKey` is selected.
-    pub(crate) fn begin_boundless_agent_pass(
+    pub(crate) fn begin_cloud_agent_pass(
         &self,
         thread_id: &str,
         project_grant_id: &str,
-        rail: BoundlessRailKind,
+        route: DoorRoute,
         model: &str,
         transport: &str,
         payer: Option<&str>,
@@ -1053,10 +1073,10 @@ impl DesktopService {
         let spend_fp = spend_policy_fingerprint(&policy);
         let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
         let mut g = self.lock_inner();
-        let (session_id, effective_cap) = Self::resolve_boundless_rail_session(
+        let (session_id, effective_cap) = Self::resolve_cloud_session(
             &g,
             (&spend_fp, per_call),
-            rail,
+            route,
             model,
             transport,
             payer,
@@ -1066,10 +1086,10 @@ impl DesktopService {
         let (policy_epoch, service_generation) = (g.meta.policy_epoch, g.meta.service_generation);
         g.boundless.active_passes.insert(
             pass_id,
-            ScopedBoundlessAgentPass {
+            ScopedCloudAgentPass {
                 thread_id: thread_id.to_owned(),
                 project_grant_id: project_grant_id.to_owned(),
-                rail,
+                route,
                 model: model.to_owned(),
                 transport: transport.to_owned(),
                 payer: payer.map(str::to_owned),
@@ -1082,21 +1102,19 @@ impl DesktopService {
         Ok((pass_id, session_id, effective_cap))
     }
 
-    /// Revalidates an active `ScopedBoundlessAgentPass` (and its 1-hour session if paid) before
+    /// Revalidates an active `ScopedCloudAgentPass` (and its 1-hour session if paid) before
     /// every single Nanocode tool-loop turn. Returns the live per-call ceiling in micro-USD.
-    pub(crate) fn revalidate_boundless_agent_pass(&self, pass_id: Uuid) -> Result<u64, String> {
+    pub(crate) fn revalidate_cloud_agent_pass(&self, pass_id: Uuid) -> Result<u64, String> {
         let (policy, _) = self.live_spend_policy_and_snapshot();
         let spend_fp = spend_policy_fingerprint(&policy);
         let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
         let now = Instant::now();
         let g = self.lock_inner();
         if g.meta.locked || g.meta.offline_session_enforced || g.meta.apps_paused {
-            return Err(
-                "Boundless session ended because Cloak posture or pause state changed.".into(),
-            );
+            return Err("Cloud session ended because Cloak posture or pause state changed.".into());
         }
         let Some(pass) = g.boundless.active_passes.get(&pass_id) else {
-            return Err("Boundless agent pass was revoked.".into());
+            return Err("Cloud agent pass was revoked.".into());
         };
         if pass.policy_epoch != g.meta.policy_epoch
             || pass.service_generation != g.meta.service_generation
@@ -1130,7 +1148,8 @@ impl DesktopService {
                 &spend_fp,
                 g.meta.apps_paused,
             ) || !session.matches_request(
-                pass.rail,
+                BoundlessRailKind::from_route_id(pass.route.as_str())
+                    .ok_or("The payment method changed.")?,
                 &pass.model,
                 &pass.transport,
                 pass.payer.as_deref(),
@@ -1156,10 +1175,10 @@ impl DesktopService {
         let spend_fp = spend_policy_fingerprint(&policy);
         let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
         let g = self.lock_inner();
-        Self::resolve_boundless_rail_session(
+        Self::resolve_cloud_session(
             &g,
             (&spend_fp, per_call),
-            rail,
+            rail.door_route(),
             model,
             transport,
             payer,
@@ -1227,7 +1246,7 @@ impl DesktopService {
         Ok(())
     }
 
-    pub(crate) fn revoke_boundless_agent_pass(&self, pass_id: Uuid) {
+    pub(crate) fn revoke_cloud_agent_pass(&self, pass_id: Uuid) {
         let mut g = self.lock_inner();
         if g.boundless.active_passes.remove(&pass_id).is_some() {
             broadcast_workspace_update(&mut g, None);
@@ -1259,7 +1278,7 @@ impl DesktopService {
         let per_call_cap_micro_usd = effective_boundless_per_call_cap_micro_usd(&cfg.spend_policy);
         let (selected_route, profile, offline, locked, apps_paused, tor_available, session) = {
             let g = self.lock_inner();
-            let choice = g.boundless.selected_route(default, suspended);
+            let choice = door.active_policy.selected_route(default, suspended);
             (
                 choice,
                 wire_to_profile(&g.meta.security_profile),

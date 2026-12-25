@@ -17,6 +17,8 @@ pub(crate) struct Pricing {
     protocol_cap_micro_usd: Option<u64>,
     input_per_million_usd: Option<f64>,
     output_per_million_usd: Option<f64>,
+    min_output_tokens: Option<u64>,
+    input_bound: Option<u64>,
 }
 
 fn parse_rate_val(v: &Value) -> Option<f64> {
@@ -26,17 +28,33 @@ fn parse_rate_val(v: &Value) -> Option<f64> {
 
 impl Pricing {
     pub fn in_list(list: &[u8], model: &str) -> Option<Self> {
+        Self::for_request(list, model, None)
+    }
+
+    pub fn for_request(list: &[u8], model: &str, input_bound: Option<u64>) -> Option<Self> {
         let root: Value = serde_json::from_slice(list).ok()?;
         let entry = root.get("data")?.as_array()?.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(model))?;
         let protocol_cap_micro_usd = entry.get("oaRequestLimitMicroUsd").and_then(|c| c.as_u64().or_else(|| c.as_str()?.parse().ok()));
+        let min_output_tokens = input_bound.and_then(|_| entry.get("min_output_tokens")?.as_u64());
+        // For byte-bounded requests, reserve at the highest rate the input can reach.
+        let tiers = entry["pricing_tiers"].as_array().into_iter().flatten().filter(|tier| {
+            tier["above_input_tokens"].as_u64().zip(input_bound).is_some_and(|(limit, n)| n > limit)
+        });
         let sources = [entry.get("pricing"), entry.get("model_spec").and_then(|s| s.get("pricing"))];
         let rate = |key: &str| {
-            sources.into_iter().flatten().find_map(|p| parse_rate_val(p.get(key)?)).filter(|v| v.is_finite() && *v >= 0.0)
+            let base = sources.into_iter().flatten().find_map(|p| parse_rate_val(p.get(key)?));
+            base.into_iter()
+                .chain(tiers.clone().filter_map(|tier| parse_rate_val(&tier["pricing"][key])))
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .reduce(f64::max)
         };
         let input = rate("input").or_else(|| rate("prompt").map(|p| p * 1_000_000.0));
         let output = rate("output").or_else(|| rate("completion").map(|c| c * 1_000_000.0));
-        (protocol_cap_micro_usd.is_some() || input.is_some() || output.is_some())
-            .then_some(Self { protocol_cap_micro_usd, input_per_million_usd: input, output_per_million_usd: output })
+        (protocol_cap_micro_usd.is_some() || min_output_tokens.is_some() || input.is_some() || output.is_some())
+            .then_some(Self {
+                protocol_cap_micro_usd, min_output_tokens, input_bound,
+                input_per_million_usd: input, output_per_million_usd: output,
+            })
     }
     /// An estimate for display only. Only the provider's exact offer can be signed.
     pub(crate) fn boundless_estimate(self, input_bytes: usize, output_limit: u64, upfront: u64) -> Option<u64> {
@@ -56,26 +74,30 @@ fn safe_micro_usd(tokens: u64, rate_per_million: f64) -> u64 {
 
 pub(crate) fn plan(body: Vec<u8>, pricing: Option<Pricing>, cap: Option<u64>) -> (Vec<u8>, u64) {
     let (input_rate, output_rate) = (Pricing::input_rate(pricing), Pricing::output_rate(pricing));
-    let input_cost = safe_micro_usd(((body.len() as u64).saturating_add(2) / 3).max(1), input_rate);
+    let input = pricing.and_then(|p| p.input_bound).unwrap_or_else(|| (body.len() as u64).div_ceil(3));
+    let input_cost = safe_micro_usd(input.max(1), input_rate);
     let floor = MIN_HOLD_MICRO_USD.max(pricing.and_then(|p| p.protocol_cap_micro_usd).unwrap_or(0));
+    let min_out = pricing.and_then(|p| p.min_output_tokens).unwrap_or(0);
+    let floor_tokens = MIN_ALLOWED_OUTPUT_TOKENS.max(min_out);
+    let default_tokens = DEFAULT_UNBOUNDED_OUTPUT_TOKENS.max(min_out);
     let total_for = |out_toks: u64| floor.max(input_cost.saturating_add(safe_micro_usd(out_toks, output_rate)));
     let Ok(Value::Object(mut root)) = serde_json::from_slice::<Value>(&body) else {
-        return (body, total_for(DEFAULT_UNBOUNDED_OUTPUT_TOKENS));
+        return (body, total_for(default_tokens));
     };
     let asked = |k: &str| root.get(k).and_then(Value::as_i64);
     if let Some(max_out) = asked("max_completion_tokens").or_else(|| asked("max_tokens")).filter(|t| *t > 0) {
-        return (body, total_for(max_out as u64));
+        return (body, total_for((max_out as u64).max(min_out)));
     }
-    let Some(cap) = cap else { return (body, total_for(DEFAULT_UNBOUNDED_OUTPUT_TOKENS)); };
+    let Some(cap) = cap else { return (body, total_for(default_tokens)); };
     if input_cost < cap {
         let affordable = ((cap - input_cost) as f64 / output_rate.max(0.01)).floor();
         let tokens = if affordable >= MAX_CAPPED_OUTPUT_TOKENS as f64 { MAX_CAPPED_OUTPUT_TOKENS } else { affordable.max(0.0) as u64 };
-        if tokens >= MIN_ALLOWED_OUTPUT_TOKENS {
+        if tokens >= floor_tokens {
             root.insert("max_tokens".into(), Value::from(tokens));
             return (serde_json::to_vec(&root).unwrap_or(body), total_for(tokens));
         }
     }
-    (body, total_for(MIN_ALLOWED_OUTPUT_TOKENS).max(cap.saturating_add(1)))
+    (body, total_for(floor_tokens).max(cap.saturating_add(1)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +138,7 @@ fn is_uncharged_common_code(code: &str) -> bool {
     matches!(
         code,
         "provider_unavailable" | "provider_unreachable" | "disallowed_provider_origin" | "redirect_refused"
+            | "chat_model_required" | "chat_storage_disabled" | "chat_request_declined" | "fluence_zdr_unavailable"
             | "chutes_attestation_failed" | "chutes_e2ee_not_configured" | "invalid_identity" | "tor_not_running"
             | "sender_sidecar_unavailable" | "sender_unreachable"
             | "pearl_not_configured" | "pearl_residency_mismatch" | "pearl_profile_blocked"
@@ -180,14 +203,24 @@ mod tests {
     #[test]
     fn a_request_that_cannot_fit_holds_more_than_the_limit() {
         assert_eq!(plan(CHAT.to_vec(), None, Some(10_000)).1, MIN_HOLD_MICRO_USD);
-        let dear = Pricing { protocol_cap_micro_usd: None, input_per_million_usd: Some(1e6), output_per_million_usd: Some(1e6) };
+        let dear = Pricing {
+            protocol_cap_micro_usd: None,
+            input_per_million_usd: Some(1e6),
+            output_per_million_usd: Some(1e6),
+            ..Pricing::default()
+        };
         assert!(plan(CHAT.to_vec(), Some(dear), Some(60_000)).1 > 60_000);
     }
 
     #[test]
     fn a_huge_answer_length_holds_the_most_without_overflowing() {
         assert_eq!(plan(format!(r#"{{"model":"m","messages":[],"max_tokens":{}}}"#, i64::MAX).into_bytes(), None, None).1, u64::MAX);
-        let extreme = Pricing { protocol_cap_micro_usd: Some(u64::MAX), input_per_million_usd: Some(f64::INFINITY), output_per_million_usd: Some(f64::MAX) };
+        let extreme = Pricing {
+            protocol_cap_micro_usd: Some(u64::MAX),
+            input_per_million_usd: Some(f64::INFINITY),
+            output_per_million_usd: Some(f64::MAX),
+            ..Pricing::default()
+        };
         assert_eq!(plan(CHAT.to_vec(), Some(extreme), Some(u64::MAX)).1, u64::MAX);
         assert_eq!(safe_micro_usd(u64::MAX, f64::MAX), u64::MAX);
         assert_eq!(charge(br#"{"usage":{"prompt_tokens":9223372036854775807,"completion_tokens":9223372036854775807}}"#, None, 1), u64::MAX);

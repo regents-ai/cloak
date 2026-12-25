@@ -133,7 +133,7 @@ pub fn tool_definition() -> Value {
     let provider_desc = concat!(
         "Specific Cloak cloud provider slug (for example 'near', 'venice', 'fireworks', ",
         "'boundless_key', 'openrouter', 'lutheos', 'morph', 'blackthorn', 'surplus', ",
-        "'phala', or 'dolphin'). Only for target 'cloud'. Boundless Base requires a pinned ",
+        "'phala', 'fluence', 'offrouter' or 'dolphin'). Only for target 'cloud'. Boundless Base requires a pinned ",
         "app and owner approval via POST /v1/chat/completions."
     );
     let model_desc = concat!(
@@ -566,7 +566,7 @@ fn parse_provider(
             concat!(
                 "Unknown cloud provider slug. Use a supported Cloak cloud route slug ",
                 "(for example 'near', 'venice', 'fireworks', 'boundless_key', 'openrouter', ",
-                "'lutheos', 'morph', 'blackthorn', 'surplus', 'phala', or 'dolphin')."
+                "'lutheos', 'morph', 'blackthorn', 'surplus', 'phala', 'fluence', 'offrouter' or 'dolphin')."
             ),
         )
     })?;

@@ -1,8 +1,8 @@
 {
   "schema": "cloak.gpui.parity-matrix.v1",
   "seedCommit": "f09384b4ee8f6cd4627b2653c74b4bd30c4340aa",
-  "lastCollectedCommit": "dc5316cd4928684b33cdbd3f7dcfb33321fa1b51",
-  "totalOutcomes": 1156,
+  "lastCollectedCommit": "938c522e2e683839d21bb9da40e6672f692d5ceb",
+  "totalOutcomes": 1158,
   "outcomes": [
     {
       "id": "abi.cloak_ffi_handle_close",
@@ -33519,6 +33519,29 @@
       "notes": []
     },
     {
+      "id": "route.fluence",
+      "category": "route",
+      "source": "manifest",
+      "line": 1,
+      "origin": "live-938c522e2",
+      "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/cloud.rs (WP-2D)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
+        }
+      },
+      "notes": []
+    },
+    {
       "id": "route.gray",
       "category": "route",
       "source": "manifest",
@@ -33748,6 +33771,29 @@
             "timestamp": "2026-12-18T03:19:31Z",
             "artifact": "https://github.com/regents-ai/cloak/actions/runs/50211861665"
           }
+        }
+      },
+      "notes": []
+    },
+    {
+      "id": "route.offrouter",
+      "category": "route",
+      "source": "manifest",
+      "line": 1,
+      "origin": "live-938c522e2",
+      "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/cloud.rs (WP-2D)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
         }
       },
       "notes": []

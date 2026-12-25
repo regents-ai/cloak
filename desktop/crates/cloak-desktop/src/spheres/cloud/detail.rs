@@ -389,6 +389,7 @@ impl ProviderProbeContext {
                 ok,
                 summary: summary.into(),
                 detail,
+                live_models: Default::default(),
                 stamp: self.stamp,
             },
             venice_live: None,
@@ -648,6 +649,27 @@ async fn probe_provider_health_inner(
             format!("Gray.ai accepted your key ({via})"),
             Some(d.join(" · ")),
         ));
+    }
+    if matches!(
+        ctx.key,
+        CloudProviderKey::Fluence | CloudProviderKey::OffRouter
+    ) {
+        let route = ctx.key.door_routes()[0];
+        let models =
+            cloak_desktop_service::domains::workspace_agent::runtime::discover_chat_models(
+                route,
+                ctx.tor_proxy.clone().filter(|_| ctx.via_tor),
+                api_key.as_deref().map(String::as_str),
+            )
+            .await
+            .map_err(|e| ctx.fail("Couldn’t refresh models", Some(e)))?;
+        if models.is_empty() {
+            return Err(ctx.fail("No eligible chat models", None));
+        }
+        let count = Format::plural(models.len(), "model", "models");
+        let mut out = ctx.ok(format!("{count} · {via}"), None);
+        out.report.live_models = models.into();
+        return Ok(out);
     }
     let client = tor_http_client!(
         ctx.via_tor,
@@ -2263,8 +2285,32 @@ impl WorkspaceWindow {
                 "Focus Key Field",
                 Format::pick(saved_mask.is_some(), "Rotate API Key…", "Add API Key…"),
             );
+            let portal = match key {
+                CloudProviderKey::Fluence => Some("https://inference.fluence.cloud/app/keys"),
+                CloudProviderKey::OffRouter => Some("https://app.offrouter.org/"),
+                _ => None,
+            };
             let controls = UiSurface::row_wrap()
                 .gap_1()
+                .when_some(portal.filter(|_| saved_mask.is_none()), |bar, url| {
+                    let open = cx.listener(move |view, _, w, cx| {
+                        crate::spheres::shared_integration::open_external_url_confirm_dialog(
+                            &view.service,
+                            view.window_id.clone(),
+                            "provider-key-portal",
+                            url.into(),
+                            w,
+                            cx,
+                        );
+                    });
+                    bar.child(Btn::of(
+                        "get-provider-key",
+                        "Get API Key…",
+                        Btn::Ghost,
+                        live_disabled,
+                        open,
+                    ))
+                })
                 .child(Btn::of(
                     format!("cloud-key-edit-{}", key.id()),
                     edit_lbl,
@@ -2401,6 +2447,8 @@ impl WorkspaceWindow {
                 ("Morph open & uncensored catalog", "Check catalog")
             }
             CloudProviderKey::Morph => ("Morph key & live models", "Check key & models"),
+            CloudProviderKey::Fluence => ("Zero-retention models", "Refresh models"),
+            CloudProviderKey::OffRouter => ("Chat models", "Refresh models"),
             CloudProviderKey::Boundless => ("Boundless API", "Check models"),
             _ => ("Live Endpoint Health & Balance", "Check Health & Balance"),
         };
@@ -2442,6 +2490,13 @@ impl WorkspaceWindow {
                 "Check the live Morph catalog or add a Morph API key from \
                  morphllm.com/dashboard/api-keys."
                     .into()
+            }
+            Readiness::Ready if matches!(key, CloudProviderKey::Fluence | CloudProviderKey::OffRouter) => {
+                if saved_mask.is_none() {
+                    "Browse first. Add a key to chat.".into()
+                } else {
+                    "Compare prices and context windows.".into()
+                }
             }
             Readiness::Ready => endpoint.as_ref().err().cloned().unwrap_or_else(|| {
                 let via = Format::pick(
@@ -2681,6 +2736,16 @@ impl WorkspaceWindow {
                     pm.retention_policy.checked_at,
                     Format::end_truncate(&pm.retention_policy.policy_source, 96)
                 );
+                let live_models = ui
+                    .provider_health
+                    .get(&schema.key)
+                    .filter(|r| r.ok && r.stamp == stamp && !r.live_models.is_empty())
+                    .map(|r| &r.live_models);
+                let models_title = match live_models {
+                    Some(models) => format!("Choose a model ({}) · Input / output per 1M tokens", models.len()),
+                    None if schema.models.is_empty() => "Models".into(),
+                    None => format!("Catalog models ({})", schema.models.len()),
+                };
                 let yn = |b| Format::pick(b, "Yes", "No");
                 el.child(
                     UiSurface::col()
@@ -2688,7 +2753,7 @@ impl WorkspaceWindow {
                         .child(UiSurface::group_rows(format!("pm-{}", schema.key.id()), pm_rows, cx)),
                 )
                 .child(UiSurface::section_header(
-                    format!("Capabilities & Catalog Models ({})", Format::plural(schema.models.len(), "model", "models")),
+                    models_title,
                     Some(
                         format!(
                             "Streaming: {} · Tools: {} · Vision: {} · Prompt cache: {} · ZDR param: {}",
@@ -2698,7 +2763,7 @@ impl WorkspaceWindow {
                     ),
                     cx,
                 ))
-                .child(self.render_provider_models_group(schema, cx))
+                .child(self.render_provider_models_group(schema, live_models, cx))
             });
         UiSurface::scroll_pane(format!("provider-detail-{}", schema.key.id())).child(content)
     }
@@ -2742,49 +2807,6 @@ impl WorkspaceWindow {
             Row::sub(format!("{} · {st}", mode.label), sub, chips, cx)
         });
         UiSurface::group_rows(format!("modes-{}", schema.key.id()), rows, cx)
-    }
-
-    fn render_provider_models_group(
-        &self,
-        schema: &CloudProviderSchema,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let id = format!("models-{}", schema.key.id());
-        if schema.models.is_empty() {
-            return EmptyState::quiet_group(
-                id,
-                "Live GET /v1/models discovery loads dynamically once connected.",
-                cx,
-            );
-        }
-        let rows = schema.models.iter().map(|m| {
-            let price = match m
-                .pricing
-                .as_ref()
-                .and_then(|p| p.input_usd_per_mtok.zip(p.output_usd_per_mtok))
-            {
-                Some((0.0, 0.0)) => "Free tier".into(),
-                Some((i, o)) => format!("${i:.2} / ${o:.2} per 1M tok"),
-                None => "Pricing live on connect".into(),
-            };
-            let style_prefix = if m.model_style == cloak_core::ModelStyleTag::Abliterated {
-                "Abliterated · "
-            } else {
-                ""
-            };
-            Row::kv_sub(
-                m.display_name.clone(),
-                format!(
-                    "{style_prefix}{} · {} ctx · {}",
-                    Format::middle_truncate(&m.upstream_model_id, 46),
-                    Format::thousands(m.context_window),
-                    Format::pick(m.tools, "Tools", "Text only")
-                ),
-                price,
-                cx,
-            )
-        });
-        UiSurface::group_rows(id, rows, cx)
     }
 
     fn build_cloud_rows(
@@ -2898,8 +2920,20 @@ impl WorkspaceWindow {
             K::Fireworks => return self.render_fireworks_panel(ui, cx),
             K::Lutheos => return self.render_lutheos_panel(cx),
             K::Morph => return self.render_morph_panel(cx),
-            K::Phala | K::DeepInfra | K::AkashMl | K::Dolphin => {
+            K::Fluence | K::OffRouter | K::Phala | K::DeepInfra | K::AkashMl | K::Dolphin => {
                 let (gid, title, sub, val) = match key {
+                    K::Fluence => (
+                        "fluence-panel",
+                        "Zero retention",
+                        "Fluence enforces this for every request. Your key’s fallback settings still apply.",
+                        "Required",
+                    ),
+                    K::OffRouter => (
+                        "offrouter-panel",
+                        "Message privacy",
+                        "OffRouter can read your messages. Retention varies by host.",
+                        "Prepaid key",
+                    ),
                     K::Phala => (
                         "phala-panel",
                         "Attested Gateway & Signed Per-Reply Receipts",

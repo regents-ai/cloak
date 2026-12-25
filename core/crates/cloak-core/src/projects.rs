@@ -24,7 +24,9 @@ pub enum ProjectRoutePreference {
     Local, Near, Venice, Tempo, Surplus, BoundlessX402, BoundlessKey, Zkapi,
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Malibu, Antseed, Chutes,
     OpenGradientPrivate, OpenGradientVerified, Phala, Pearl, Blackthorn, Gray, Dolphin, Fireworks,
-    Lutheos, Morph,
+    Lutheos, Morph, Fluence,
+    #[serde(rename = "offrouter", alias = "offRouter", alias = "off_router")]
+    OffRouter,
 }
 
 impl ProjectRoutePreference {
@@ -50,6 +52,8 @@ impl ProjectRoutePreference {
             Self::Fireworks => DoorRoute::Fireworks,
             Self::Lutheos => DoorRoute::Lutheos,
             Self::Morph => DoorRoute::Morph,
+            Self::Fluence => DoorRoute::Fluence,
+            Self::OffRouter => DoorRoute::OffRouter,
         })
     }
 }

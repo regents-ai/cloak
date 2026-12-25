@@ -20,7 +20,7 @@ pub enum StreamEvent {
 
 /// A server may answer a stream request with one ordinary completion. Use the
 /// same framing and parser as the gateway so tools and masking follow one path.
-pub(crate) fn completion_stream(
+pub fn completion_stream(
     raw: Vec<u8>,
     host: &str,
     model: Option<String>,

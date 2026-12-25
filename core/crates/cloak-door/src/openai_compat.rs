@@ -18,6 +18,7 @@ impl From<DispatchOutcome> for DoorFailure { fn from(o: DispatchOutcome) -> Self
 pub trait OpenAiCompatHooks: Send + Sync {
     fn provider_id(&self) -> &'static str;
     fn base_url(&self) -> String;
+    fn models_path(&self) -> &'static str { "/models" }
     fn validate_url(&self, url: &str) -> Result<(), DoorFailure> {
         ProviderRegistry::bundled()
             .validate_url(self.provider_id(), url)
@@ -27,17 +28,25 @@ pub trait OpenAiCompatHooks: Send + Sync {
     fn extra_headers(&self) -> BTreeMap<String, String> { BTreeMap::new() }
     fn prepare_chat_body(&self, _body: &mut Value) -> Result<(), DoorFailure> { Ok(()) }
     fn normalize_models(&self, raw: Vec<u8>) -> Result<Vec<u8>, DoorFailure> { Ok(raw) }
-    fn inspect_completion(&self, _status: u16, _headers: &BTreeMap<String, String>, body: Vec<u8>) -> Result<Vec<u8>, DoorFailure> { Ok(body) }
+    fn check_chat_headers(&self, _headers: &BTreeMap<String, String>) -> Result<(), DoorFailure> { Ok(()) }
+    fn inspect_completion(&self, _status: u16, headers: &BTreeMap<String, String>, body: Vec<u8>) -> Result<Vec<u8>, DoorFailure> {
+        self.check_chat_headers(headers)?;
+        Ok(body)
+    }
     fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure { default_http_error(self.provider_id(), status, body) }
 }
 
 impl OpenAiCompatHooks for Box<dyn OpenAiCompatHooks> {
     fn provider_id(&self) -> &'static str { (**self).provider_id() }
     fn base_url(&self) -> String { (**self).base_url() }
+    fn models_path(&self) -> &'static str { (**self).models_path() }
     fn validate_url(&self, url: &str) -> Result<(), DoorFailure> { (**self).validate_url(url) }
     fn extra_headers(&self) -> BTreeMap<String, String> { (**self).extra_headers() }
     fn prepare_chat_body(&self, body: &mut Value) -> Result<(), DoorFailure> { (**self).prepare_chat_body(body) }
     fn normalize_models(&self, raw: Vec<u8>) -> Result<Vec<u8>, DoorFailure> { (**self).normalize_models(raw) }
+    fn check_chat_headers(&self, headers: &BTreeMap<String, String>) -> Result<(), DoorFailure> {
+        (**self).check_chat_headers(headers)
+    }
     fn inspect_completion(&self, status: u16, headers: &BTreeMap<String, String>, body: Vec<u8>) -> Result<Vec<u8>, DoorFailure> {
         (**self).inspect_completion(status, headers, body)
     }
@@ -108,7 +117,11 @@ impl<H: OpenAiCompatHooks> OpenAiCompatAdapter<H> {
         Ok(())
     }
     pub async fn discover_models(&self, api_key: Option<&str>) -> Result<Vec<u8>, DispatchOutcome> {
-        let url = format!("{}/models", self.hooks.base_url().trim_end_matches('/'));
+        let url = format!(
+            "{}{}",
+            self.hooks.base_url().trim_end_matches('/'),
+            self.hooks.models_path(),
+        );
         self.validate_url(&url)?;
         let (st, _, body) = self.execute_whole("GET", &url, self.build_headers(api_key, "application/json"), None).await?;
         self.check_status(st, &body)?;
@@ -171,6 +184,8 @@ impl<H: OpenAiCompatHooks> OpenAiCompatAdapter<H> {
                 let resp = Self::send_direct(client, reqwest::Method::POST, url, headers, Some(encoded)).await?;
                 let st = resp.status().as_u16();
                 if !(200..300).contains(&st) { let b = resp.bytes().await.unwrap_or_default(); self.check_status(st, &b)?; unreachable!() }
+                let headers = response_headers(&resp);
+                self.hooks.check_chat_headers(&headers).map_err(|f| DispatchOutcome::new(true, f))?;
                 Ok(OpenedCompatStream::Direct(resp))
             }
             CompatTransport::Sender { sender, identity, via_tor } => {
@@ -182,6 +197,7 @@ impl<H: OpenAiCompatHooks> OpenAiCompatAdapter<H> {
                     self.check_status(st, &b)?;
                     unreachable!()
                 }
+                self.hooks.check_chat_headers(&ans.headers).map_err(|f| DispatchOutcome::new(true, f))?;
                 Ok(OpenedCompatStream::Sender { ans, via_tor: *via_tor })
             }
         }
@@ -194,8 +210,7 @@ impl<H: OpenAiCompatHooks> OpenAiCompatAdapter<H> {
                 let m = if method == "POST" { reqwest::Method::POST } else { reqwest::Method::GET };
                 let resp = Self::send_direct(client, m, url, headers, body.map(<[u8]>::to_vec)).await?;
                 let st = resp.status().as_u16();
-                let rh = resp.headers().iter()
-                    .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+                let rh = response_headers(&resp);
                 let bytes = resp.bytes().await
                     .map_err(|e| DispatchOutcome::new(true, DoorFailure::bad_gateway("provider_read_failed", e.to_string())))?.to_vec();
                 Ok((st, rh, bytes))
@@ -205,6 +220,10 @@ impl<H: OpenAiCompatHooks> OpenAiCompatAdapter<H> {
                 .await.map_err(|s| map_sidecar_stop(s, *via_tor)),
         }
     }
+}
+
+fn response_headers(resp: &reqwest::Response) -> BTreeMap<String, String> {
+    resp.headers().iter().map(|(k, v)| (k.as_str().into(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect()
 }
 
 enum OpenedCompatStream {

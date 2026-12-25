@@ -28,6 +28,8 @@ pub(super) fn provider_card_copy(
         CloudProviderKey::Fireworks => ("Audited Serverless ZDR · Trail of Bits", None),
         CloudProviderKey::Lutheos => ("Normal & Abliterated · Contract ZDR", None),
         CloudProviderKey::Morph => ("Fast open models & privileged abliterated", None),
+        CloudProviderKey::Fluence => ("Zero retention required", None),
+        CloudProviderKey::OffRouter => ("Prepaid · Privacy varies by model", None),
         CloudProviderKey::Dolphin => ("Lighthouse GPUs · OpenRouter ZDR fallback", None),
         CloudProviderKey::Phala => ("Hardware-attested TEE · ZDR", None),
         CloudProviderKey::Orbio => ("Attested Incognito TEE & Gateway", None),

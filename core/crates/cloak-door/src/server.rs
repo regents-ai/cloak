@@ -388,7 +388,9 @@ pub fn effective_transport_for_route(cfg: &CloakConfig, route: DoorRoute) -> Doo
         | DoorRoute::Surplus
         | DoorRoute::Tempo
         | DoorRoute::BoundlessX402
-        | DoorRoute::BoundlessKey => cfg.firewall_snapshot.token_tor,
+        | DoorRoute::BoundlessKey
+        | DoorRoute::Fluence
+        | DoorRoute::OffRouter => cfg.firewall_snapshot.token_tor,
         _ => false,
     };
     if uses_tor { DoorTransportKind::Tor } else { DoorTransportKind::Direct }
@@ -967,7 +969,8 @@ fn unavailable_code(route: DoorRoute) -> &'static str {
         R::OpenGradientVerified => "opengradient_verified_unavailable", R::Phala => "phala_unavailable",
         R::Pearl => "pearl_unavailable", R::Blackthorn => "blackthorn_unavailable",
         R::Dolphin => "dolphin_unavailable", R::Fireworks => "fireworks_unavailable",
-        R::Lutheos => "lutheos_unavailable", R::Morph => "morph_unavailable",
+        R::Fluence => "fluence_unavailable", R::Lutheos => "lutheos_unavailable",
+        R::Morph => "morph_unavailable", R::OffRouter => "offrouter_unavailable",
     }
 }
 
@@ -1049,7 +1052,7 @@ fn effective_model(
         });
     }
     if listed(&asked) { return Ok(asked.into()); }
-    if matches!(route, DoorRoute::Tempo | DoorRoute::Zkapi) {
+    if matches!(route, DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::Fluence | DoorRoute::OffRouter) {
         return if anthropic || is_virtual_alias || matches!(asked, "cloak" | "cloak/cloak") {
             pick.ok_or_else(|| DoorFailure::not_found("model_not_found", "The provider lists no models right now."))
         } else {
@@ -2291,8 +2294,10 @@ fn billing_meta(route: DoorRoute, venice_pays: VenicePays) -> (SpendFundingKind,
         (R::Pearl, _) => c("pearl", "Pearl USD credits"), (R::Blackthorn, _) => c("blackthorn", "Blackthorn credits"),
         (R::Dolphin, _) => c("dolphin", "Dolphin credits"),
         (R::Fireworks, _) => c("fireworks", "Fireworks credits"),
+        (R::Fluence, _) => c("fluence", "Fluence credits"),
         (R::Lutheos, _) => c("lutheos", "Lutheos credits"),
         (R::Morph, _) => c("morph", "Morph credits"),
+        (R::OffRouter, _) => c("offrouter", "OffRouter prepaid credits"),
     }
 }
 
@@ -2631,7 +2636,8 @@ async fn run_completion_admitted(
     let header_task_id: Option<String> = header_str(&headers, "x-cloak-task-id").filter(|s| !s.is_empty())
         .map(|s| s.chars().take(64).collect());
     let tm_data_dir = header_task_id.as_ref().map(|_| state.taskmarket_data_dir());
-    let pricing = Pricing::in_list(&list, &model);
+    let input_bound = matches!(route, DoorRoute::Fluence | DoorRoute::OffRouter).then_some(outbound_bytes.len() as u64);
+    let pricing = Pricing::for_request(&list, &model, input_bound);
     let mut holds = RequestHolds::new(
         &state, &admitted, header_task_id, tm_data_dir, (route == DoorRoute::Pearl).then(|| state.taskmarket_data_dir()),
     );
