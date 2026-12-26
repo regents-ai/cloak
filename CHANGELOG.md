@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Quill.** The forecast journal recovers after an interrupted save. Forgetting a forecast
+  clears its daily match in other open copies of Cloak on their next refresh. Deleting a chat
+  prevents another copy from saving an old suggestion.
+
 - **Chat and Local.** Removed the preset project and scripted replies. Chat shows your actual preferences and project changes.
 
 - Quill’s feather now uses the Regents crown’s 13 squares in the sidebar and Customize Sidebar.

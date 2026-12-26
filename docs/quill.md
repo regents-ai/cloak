@@ -57,10 +57,14 @@ With Conviction on, send “I don’t think Atlas 4 will be generally available 
 
 Choose **Quill → Memory → Open journal** to read saved forecasts. Search by subject, quoted words, date, chat or status.
 
-If a chat is unavailable, Quill hides its forecasts until it can verify the messages. If another copy of Cloak saved a new chat or turn, restart the older copy to load it. If only a forecast changed, reopen the journal to see the latest version before editing or forgetting it.
+If a save is interrupted, opening the journal restores the last completed change. If a chat is unavailable, Quill hides its forecasts until it can verify the messages.
+
+If another copy of Cloak changes a chat, restart the older copy to load the latest messages. Quill checks the saved chat again before saving or revising a forecast. If the chat changed, it drops the old suggestion and stops discovery for that chat. If only a forecast changed, reopen the journal before editing or forgetting it.
 
 **Mark reviewed** clears the new indicator. **I changed my mind** reverses the call and preserves the original. **I didn’t mean that** withdraws the forecast, with a separate option to correct it. Dismissing or revising a call removes the original message from daily sizing.
 
-**Forget** erases the saved forecast and its history after confirmation. Your chat stays. Deleting the chat or making it temporary removes linked predictions. The journal stores confirmed calls as encrypted records with references to the original messages. It stays out of shared notes, agent prompts and new transcripts. Record counts, sizes, order and revision links remain visible in the database. Forget does not erase independent backups.
+**Forget** erases the forecast, its revisions and its daily match after confirmation. Other copies of Cloak using the same workspace remove it from view on their next refresh. Your original chat and other forecasts stay. Deleting the chat or making it temporary removes all its linked predictions.
+
+Quill adds each confirmed change as a new encrypted record on this device. The journal references the original messages and stays out of shared notes, agent prompts and new transcripts. Record counts, sizes, order and revision links remain visible in the database. Forget does not erase independent backups.
 
 For a separate pricing walkthrough, choose **Try a fictional forecast**. Compare public access with a private preview, a 60-second quote with an older one and a disputed outcome with a settled one. **Close example** discards that walkthrough.

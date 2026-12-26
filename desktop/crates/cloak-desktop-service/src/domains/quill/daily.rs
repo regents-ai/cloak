@@ -162,6 +162,7 @@ fn catalogue(json: Value) -> Result<Vec<Market>, String> {
 
 struct Observation {
     source: Source,
+    saved: Option<Uuid>,
     model: Option<String>,
     hits: Vec<matching::Hit>,
 }
@@ -191,9 +192,27 @@ impl Daily {
         let hits = matching::compare(text, &self.markets, source.sent);
         self.observations.push(Observation {
             source,
+            saved: None,
             model,
             hits,
         });
+    }
+
+    pub(super) fn link_saved(&mut self, source: &Source, id: Uuid) {
+        for o in &mut self.observations {
+            if o.source.thread == source.thread && o.source.message == source.message {
+                o.saved = Some(id);
+            }
+        }
+    }
+
+    pub(super) fn has_saved(&self) -> bool {
+        self.observations.iter().any(|o| o.saved.is_some())
+    }
+
+    pub(super) fn retain_saved(&mut self, live: &BTreeSet<Uuid>) {
+        self.observations
+            .retain(|o| o.saved.is_none_or(|id| live.contains(&id)));
     }
 
     pub(super) fn revoke(&mut self, id: &str, research: Option<bool>) {
@@ -276,7 +295,7 @@ impl Daily {
         Ok(())
     }
 
-    pub(super) fn view(&self, g: &ServiceInner) -> Board {
+    pub(super) fn view(&self, g: &ServiceInner, verified: bool) -> Board {
         let now = Local::now();
         let today = now.date_naive();
         let stale = !self.samples && self.loaded.is_some_and(|t| t.date_naive() != today);
@@ -300,7 +319,7 @@ impl Daily {
                     .map(move |hit| (o, hit))
             }) {
                 let src = &o.source;
-                if src.sent.date_naive() != today {
+                if src.sent.date_naive() != today || (!verified && o.saved.is_some()) {
                     continue;
                 }
                 let (lane, role, author) = match &o.model {
@@ -353,7 +372,9 @@ impl Daily {
                     };
                 }
             }
-            let reason = if conflict {
+            let reason = if !verified {
+                Some("Waiting for the forecast journal")
+            } else if conflict {
                 Some("Forecasts disagree")
             } else if self.error.is_some() {
                 Some("Refresh to resume sizing")
