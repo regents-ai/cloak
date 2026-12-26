@@ -8,14 +8,21 @@ use std::fs::{self, OpenOptions}; use std::io::{self, Read, Write}; use std::pat
 use zeroize::Zeroizing;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem as win;
+fn canonical_path_best_effort(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| {
+        path.parent()
+            .and_then(|p| fs::canonicalize(p).ok())
+            .and_then(|p| path.file_name().map(|n| p.join(n)))
+            .unwrap_or_else(|| path.to_path_buf())
+    })
+}
+
 /// Process-wide cache of shared instances keyed by canonicalized path (handles non-existent leaf paths via parent canonicalization).
 pub struct PathKeyedCache<T>(std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<T>>>>);
 impl<T> PathKeyedCache<T> {
     pub const fn new() -> Self { Self(std::sync::OnceLock::new()) }
     pub fn get_or_init(&self, path: &Path, init: impl FnOnce() -> T) -> std::sync::Arc<T> {
-        let key = fs::canonicalize(path).unwrap_or_else(|_| {
-            path.parent().and_then(|p| fs::canonicalize(p).ok()).and_then(|p| path.file_name().map(|n| p.join(n))).unwrap_or_else(|| path.to_path_buf())
-        });
+        let key = canonical_path_best_effort(path);
         let mut g = self.0.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
         std::sync::Arc::clone(g.entry(key).or_insert_with(|| std::sync::Arc::new(init())))
     }
@@ -810,64 +817,253 @@ impl SecretStore { pub const DEFAULT_PASSPHRASE_ROUNDS: u32 = 600_000; pub const
     }
     pub fn backing_status(&self) -> SecretBackingStatus { SecretBackingStatus::from_backing(self.backing()) }
     pub fn legacy_local_key_path(&self) -> PathBuf { self.key_dir.join(".cloak-secret-key") }
+    /// Clears and zeroizes all in-memory cached master keys for this process.
+    pub fn clear_cached_keys() {
+        #[cfg(not(windows))]
+        master_key_cache::clear_all();
+    }
+    /// Clears and zeroizes in-memory cached master keys scoped to `dir`.
+    pub fn clear_cached_keys_for_dir(dir: &Path) {
+        #[cfg(not(windows))]
+        master_key_cache::clear_dir(dir);
+        #[cfg(windows)]
+        let _ = dir;
+    }
     pub fn protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
         #[cfg(windows)] { windows_impl::dpapi_protect(plaintext, entropy) }
         #[cfg(not(windows))] { self.unix_protect(plaintext, entropy) } }
     pub fn unprotect(&self, ciphertext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
         #[cfg(windows)] { windows_impl::dpapi_unprotect(ciphertext, entropy) }
         #[cfg(not(windows))] { self.unix_unprotect(ciphertext, entropy) } }
-    pub fn save_sealed_json<T: Serialize>(&self, path: &Path, value: &T, entropy: &[u8]) -> Result<(), StorageError> {
-        let plain = Zeroizing::new(serde_json::to_vec(value).map_err(|e| StorageError::Crypto(format!("serialize sealed JSON: {e}")))?);
+    pub fn save_sealed_json_with_stats<T: Serialize>(
+        &self,
+        path: &Path,
+        value: &T,
+        entropy: &[u8],
+    ) -> Result<(u64, Option<SecretBacking>), StorageError> {
+        let plain = Zeroizing::new(
+            serde_json::to_vec(value)
+                .map_err(|e| StorageError::Crypto(format!("serialize sealed JSON: {e}")))?,
+        );
         let sealed = self.protect(&plain, entropy)?;
         write_owner_only_atomically(path, &sealed)?;
-        Ok(())
+        Ok((sealed.len() as u64, Self::envelope_backing(&sealed)))
     }
-    pub fn load_sealed_json<T: DeserializeOwned>(&self, path: &Path, entropy: &[u8]) -> Result<Option<T>, StorageError> {
+    pub fn save_sealed_json<T: Serialize>(&self, path: &Path, value: &T, entropy: &[u8]) -> Result<(), StorageError> {
+        self.save_sealed_json_with_stats(path, value, entropy).map(|_| ())
+    }
+    pub fn load_sealed_json_with_stats<T: DeserializeOwned>(
+        &self,
+        path: &Path,
+        entropy: &[u8],
+    ) -> Result<Option<(T, u64, Option<SecretBacking>)>, StorageError> {
         let raw = match fs::read(path) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
+        let stats = (raw.len() as u64, Self::envelope_backing(&raw));
         let plain = Zeroizing::new(self.unprotect(&raw, entropy)?);
-        serde_json::from_slice(&plain).map(Some).map_err(|e| StorageError::Crypto(format!("parse sealed JSON: {e}")))
+        let value = serde_json::from_slice(&plain)
+            .map_err(|e| StorageError::Crypto(format!("parse sealed JSON: {e}")))?;
+        Ok(Some((value, stats.0, stats.1)))
+    }
+    pub fn load_sealed_json<T: DeserializeOwned>(&self, path: &Path, entropy: &[u8]) -> Result<Option<T>, StorageError> {
+        Ok(self.load_sealed_json_with_stats(path, entropy)?.map(|(v, _, _)| v))
     }
     #[cfg(not(windows))] const UNIX_MAGIC_LOCAL: &'static [u8; 8] = b"CLKSEC01";
     #[cfg(not(windows))] const UNIX_MAGIC_SECRET_SERVICE: &'static [u8; 8] = b"CLKSEC02";
     #[cfg(not(windows))] const UNIX_MAGIC_PASSPHRASE: &'static [u8; 8] = b"CLKSEC03";
     #[cfg(not(windows))] const UNIX_MAGIC_MACOS_KEYCHAIN: &'static [u8; 8] = b"CLKSEC04";
     #[cfg(not(windows))]
-    fn load_or_create_unix_key(&self) -> Result<[u8; 32], StorageError> {
+    fn load_or_create_unix_key(&self) -> Result<Zeroizing<[u8; 32]>, StorageError> {
         let path = self.key_dir.join(".cloak-secret-key");
-        with_file_lock(&path, || {
-            if let Some(key) = read_local_key(&path)? {
-                return Ok(key);
-            }
-            let mut key = Zeroizing::new([0u8; 32]);
-            OsRng.fill_bytes(&mut *key);
-            write_owner_only_atomically(&path, &*key)?;
-            Ok(*key)
-        })
+        reject_symlink_path(&path)?;
+        let expected_stamp = master_key_cache::local_file_stamp(&path);
+        let resolved = master_key_cache::get_or_load_local(
+            &self.key_dir,
+            expected_stamp,
+            || {
+                with_file_lock(&path, || {
+                    if let Some(key) = read_local_key(&path)? {
+                        return Ok(key);
+                    }
+                    let mut key = Zeroizing::new([0u8; 32]);
+                    OsRng.fill_bytes(&mut *key);
+                    write_owner_only_atomically(&path, &*key)?;
+                    Ok(*key)
+                })
+            },
+            || master_key_cache::local_file_stamp(&path),
+        )?;
+        Ok(resolved.key)
     }
     #[cfg(not(windows))]
-    fn load_secret_service_key(&self, create: bool) -> Result<[u8; 32], StorageError> {
+    fn read_local_key_checked(
+        &self,
+        legacy_path: &Path,
+        allow_cache: bool,
+    ) -> Result<Option<master_key_cache::ResolvedMasterKey>, StorageError> {
+        let expected_stamp = master_key_cache::local_file_stamp(legacy_path);
+        if allow_cache && expected_stamp.is_some() {
+            let cache_key = master_key_cache::make_key(
+                &self.key_dir,
+                None,
+                master_key_cache::MasterKeySlot::LocalKeyFile,
+            );
+            if let Some(cached) = master_key_cache::get_matching_local(&cache_key, expected_stamp) {
+                return Ok(Some(master_key_cache::ResolvedMasterKey {
+                    key: cached,
+                    cached_from: Some(cache_key),
+                }));
+            }
+        }
+        let start_epoch = master_key_cache::current_epoch();
+        let Some(raw) = with_file_lock(legacy_path, || read_local_key(legacy_path))? else {
+            master_key_cache::evict_local_key_for_dir(&self.key_dir);
+            return Ok(None);
+        };
+        let key = Zeroizing::new(raw);
+        if let Some(stamp) = master_key_cache::local_file_stamp(legacy_path) {
+            master_key_cache::store_local_if_epoch(&self.key_dir, start_epoch, &key, stamp);
+        }
+        Ok(Some(master_key_cache::ResolvedMasterKey {
+            key,
+            cached_from: None,
+        }))
+    }
+    #[cfg(not(windows))]
+    fn load_secret_service_key_checked(
+        &self,
+        create: bool,
+        allow_cache: bool,
+    ) -> Result<master_key_cache::ResolvedMasterKey, StorageError> {
         #[cfg(target_os = "linux")]
         {
             #[cfg(feature = "linux-keyring")]
             use linux_keyring_impl as keyring;
             #[cfg(not(feature = "linux-keyring"))]
             use linux_secret_tool_impl as keyring;
-            with_file_lock(&self.legacy_local_key_path(), || keyring::load_master_key(&self.key_dir, create))
+            if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+                return Err(StorageError::Crypto(concat!(
+                    "Freedesktop Secret Service (org.freedesktop.secrets) is unavailable in this ",
+                    "session; unlock your keyring or use a passphrase.",
+                ).into()));
+            }
+            master_key_cache::get_or_load_keyring(
+                &self.key_dir,
+                None,
+                master_key_cache::MasterKeySlot::SecretService,
+                allow_cache,
+                || {
+                    with_file_lock(&self.legacy_local_key_path(), || {
+                        keyring::load_master_key(&self.key_dir, create)
+                    })
+                },
+            )
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = create;
-            Err(StorageError::Crypto("Freedesktop Secret Service (org.freedesktop.secrets) is unavailable in this session; unlock your keyring, use a passphrase, or set CLOAK_ALLOW_PLAINTEXT_KEYFILE=1 explicitly.".into()))
+            let _ = (create, allow_cache);
+            Err(StorageError::Crypto(concat!(
+                "Freedesktop Secret Service (org.freedesktop.secrets) is unavailable in this ",
+                "session; unlock your keyring, use a passphrase, or set ",
+                "CLOAK_ALLOW_PLAINTEXT_KEYFILE=1 explicitly.",
+            ).into()))
         }
     }
     #[cfg(not(windows))]
-    fn load_or_create_macos_keychain_key(&self, create: bool) -> Result<[u8; 32], StorageError> {
-        #[cfg(target_os = "macos")] { macos_keychain_impl::load_master_key(&self.key_dir, create) }
-        #[cfg(not(target_os = "macos"))] { let _ = create; Err(StorageError::Crypto("macOS Keychain is only available on macOS.".into())) } }
+    fn has_cached_secret_service_key(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+                return false;
+            }
+            let key = master_key_cache::make_key(
+                &self.key_dir,
+                None,
+                master_key_cache::MasterKeySlot::SecretService,
+            );
+            master_key_cache::contains(&key)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+    #[cfg(not(windows))]
+    fn load_macos_keychain_key_checked(
+        &self,
+        create: bool,
+        allow_cache: bool,
+    ) -> Result<master_key_cache::ResolvedMasterKey, StorageError> {
+        #[cfg(target_os = "macos")]
+        {
+            macos_keychain_impl::load_master_key_checked(&self.key_dir, create, allow_cache)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (create, allow_cache);
+            Err(StorageError::Crypto("macOS Keychain is only available on macOS.".into()))
+        }
+    }
+    #[cfg(not(windows))]
+    fn resolve_symmetric_key(
+        &self,
+        magic: &[u8],
+        allow_cache: bool,
+    ) -> Result<master_key_cache::ResolvedMasterKey, StorageError> {
+        if magic == Self::UNIX_MAGIC_MACOS_KEYCHAIN {
+            return self.load_macos_keychain_key_checked(false, allow_cache);
+        }
+        if magic == Self::UNIX_MAGIC_SECRET_SERVICE {
+            return self.load_secret_service_key_checked(false, allow_cache);
+        }
+        let legacy_path = self.key_dir.join(".cloak-secret-key");
+        reject_symlink_path(&legacy_path)?;
+        let legacy = match fs::symlink_metadata(&legacy_path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                master_key_cache::evict_local_key_for_dir(&self.key_dir);
+                None
+            }
+            _ => self.read_local_key_checked(&legacy_path, allow_cache)?,
+        };
+        if let Some(resolved) = legacy {
+            // Automatically migrate legacy plaintext key into OS keyring when available.
+            #[cfg(target_os = "macos")]
+            if Self::is_macos_keychain_available_for(&self.key_dir)
+                && let Ok(kc) = self.load_macos_keychain_key_checked(false, allow_cache)
+                && kc.cached_from.is_some()
+                && crate::state::constant_time_eq(&*kc.key, &*resolved.key)
+            {
+                let _ = with_file_lock::<_, StorageError>(&legacy_path, || {
+                    cleanup_matching_legacy_key(&legacy_path, &kc.key);
+                    Ok(())
+                });
+            }
+            #[cfg(target_os = "linux")]
+            if ((allow_cache && self.has_cached_secret_service_key())
+                || Self::is_secret_service_available())
+                && let Ok(ss) = self.load_secret_service_key_checked(true, allow_cache)
+                && ss.cached_from.is_some()
+                && crate::state::constant_time_eq(&*ss.key, &*resolved.key)
+            {
+                let _ = with_file_lock::<_, StorageError>(&legacy_path, || {
+                    cleanup_matching_legacy_key(&legacy_path, &ss.key);
+                    Ok(())
+                });
+            }
+            Ok(resolved)
+        } else if Self::is_macos_keychain_available_for(&self.key_dir) {
+            self.load_macos_keychain_key_checked(false, allow_cache)
+        } else if (allow_cache && self.has_cached_secret_service_key())
+            || Self::is_secret_service_available()
+        {
+            self.load_secret_service_key_checked(false, allow_cache)
+        } else {
+            Err(StorageError::Crypto("local secret master key not found".into()))
+        }
+    }
     #[cfg(not(windows))]
     fn seal_envelope(prefix: &[u8], key: &mut [u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, StorageError> {
         let cipher = ChaCha20Poly1305::new_from_slice(key).map_err(|e| StorageError::Crypto(e.to_string()))?; key.zeroize(); let mut nonce = [0u8; 12];
@@ -884,70 +1080,453 @@ impl SecretStore { pub const DEFAULT_PASSPHRASE_ROUNDS: u32 = 600_000; pub const
     #[cfg(not(windows))]
     fn passphrase_aad(entropy: &[u8], rounds: u32, salt: &[u8; 32]) -> Vec<u8> { [entropy, b"|CLKSEC03|", &rounds.to_be_bytes(), salt].concat() }
     #[cfg(not(windows))]
-    fn unix_protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> { match &self.mode {
-            UnixSecretMode::LocalKeyFile => Self::seal_envelope(Self::UNIX_MAGIC_LOCAL, &mut self.load_or_create_unix_key()?, plaintext, entropy),
-            UnixSecretMode::RequireSecretService => Self::seal_envelope(Self::UNIX_MAGIC_SECRET_SERVICE, &mut self.load_secret_service_key(true)?, plaintext, entropy),
+    fn unix_protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
+        match &self.mode {
+            UnixSecretMode::LocalKeyFile => {
+                let mut key = self.load_or_create_unix_key()?;
+                Self::seal_envelope(Self::UNIX_MAGIC_LOCAL, &mut key, plaintext, entropy)
+            }
+            UnixSecretMode::RequireSecretService => {
+                let mut resolved = self.load_secret_service_key_checked(true, true)?;
+                Self::seal_envelope(
+                    Self::UNIX_MAGIC_SECRET_SERVICE,
+                    &mut resolved.key,
+                    plaintext,
+                    entropy,
+                )
+            }
             UnixSecretMode::Auto => {
                 if Self::is_macos_keychain_available_for(&self.key_dir) {
-                    let mut key = self.load_or_create_macos_keychain_key(true)?;
-                    return Self::seal_envelope(Self::UNIX_MAGIC_MACOS_KEYCHAIN, &mut key, plaintext, entropy);
+                    let mut resolved = self.load_macos_keychain_key_checked(true, true)?;
+                    return Self::seal_envelope(
+                        Self::UNIX_MAGIC_MACOS_KEYCHAIN,
+                        &mut resolved.key,
+                        plaintext,
+                        entropy,
+                    );
                 }
                 #[cfg(target_os = "linux")]
                 if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
-                    match self.load_secret_service_key(true) {
-                        Ok(mut key) => return Self::seal_envelope(Self::UNIX_MAGIC_SECRET_SERVICE, &mut key, plaintext, entropy),
+                    match self.load_secret_service_key_checked(true, true) {
+                        Ok(mut resolved) => {
+                            return Self::seal_envelope(
+                                Self::UNIX_MAGIC_SECRET_SERVICE,
+                                &mut resolved.key,
+                                plaintext,
+                                entropy,
+                            );
+                        }
                         Err(err) if !self.allow_plaintext_keyfile_fallback() => return Err(err),
                         Err(_) => {}
                     }
                 }
                 if !self.allow_plaintext_keyfile_fallback() {
+                    return Err(StorageError::Crypto(concat!(
+                        "OS keyring (macOS Keychain / Freedesktop Secret Service) is unavailable; ",
+                        "refusing to create a plaintext .cloak-secret-key file unless ",
+                        "CLOAK_ALLOW_PLAINTEXT_KEYFILE=1 is set explicitly.",
+                    ).into()));
+                }
+                let mut key = self.load_or_create_unix_key()?;
+                Self::seal_envelope(Self::UNIX_MAGIC_LOCAL, &mut key, plaintext, entropy)
+            }
+            UnixSecretMode::Passphrase { passphrase, rounds } => {
+                let mut salt = [0u8; 32];
+                OsRng.fill_bytes(&mut salt);
+                let mut key = Zeroizing::new(Self::derive_passphrase_key(passphrase.as_str(), &salt, *rounds));
+                let aad = Self::passphrase_aad(entropy, *rounds, &salt);
+                let prefix = [Self::UNIX_MAGIC_PASSPHRASE.as_slice(), &rounds.to_be_bytes(), &salt].concat();
+                Self::seal_envelope(&prefix, &mut key, plaintext, &aad)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    fn unix_unprotect(&self, ciphertext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
+        let invalid = || StorageError::Crypto("invalid secret envelope header".into());
+        if ciphertext.len() < 8 {
+            return Err(invalid());
+        }
+        match &ciphertext[..8] {
+            m if m == Self::UNIX_MAGIC_LOCAL
+                || m == Self::UNIX_MAGIC_SECRET_SERVICE
+                || m == Self::UNIX_MAGIC_MACOS_KEYCHAIN =>
+            {
+                if ciphertext.len() < 36 {
+                    return Err(invalid());
+                }
+                let mut resolved = self.resolve_symmetric_key(m, true)?;
+                match Self::open_with_key(
+                    &mut resolved.key,
+                    &ciphertext[8..20],
+                    &ciphertext[20..],
+                    entropy,
+                ) {
+                    Ok(plain) => Ok(plain),
+                    Err(err) => {
+                        let Some(cache_key) = resolved.cached_from else {
+                            return Err(err);
+                        };
+                        // Cached key failed AEAD authentication: evict and retry once from the
+                        // authoritative OS keyring/disk to handle external key rotation cleanly.
+                        master_key_cache::evict(&cache_key);
+                        let mut fresh = self.resolve_symmetric_key(m, false)?;
+                        Self::open_with_key(
+                            &mut fresh.key,
+                            &ciphertext[8..20],
+                            &ciphertext[20..],
+                            entropy,
+                        )
+                    }
+                }
+            }
+            m if m == Self::UNIX_MAGIC_PASSPHRASE => {
+                if ciphertext.len() < 72 {
+                    return Err(invalid());
+                }
+                let UnixSecretMode::Passphrase { passphrase, .. } = &self.mode else {
                     return Err(StorageError::Crypto(
-                        "OS keyring (macOS Keychain / Freedesktop Secret Service) is unavailable; refusing to create a plaintext .cloak-secret-key file unless CLOAK_ALLOW_PLAINTEXT_KEYFILE=1 is set explicitly.".into()
+                        "passphrase required to unlock CLKSEC03 secret envelope".into(),
+                    ));
+                };
+                let rounds = u32::from_be_bytes(ciphertext[8..12].try_into().unwrap());
+                if !(Self::MIN_PASSPHRASE_ROUNDS..=Self::MAX_PASSPHRASE_ROUNDS).contains(&rounds) {
+                    return Err(StorageError::Crypto(
+                        "invalid PBKDF2 round count in secret envelope".into(),
                     ));
                 }
-                Self::seal_envelope(Self::UNIX_MAGIC_LOCAL, &mut self.load_or_create_unix_key()?, plaintext, entropy)
-            } UnixSecretMode::Passphrase { passphrase, rounds } => {
-                let mut salt = [0u8; 32]; OsRng.fill_bytes(&mut salt); let mut key = Self::derive_passphrase_key(passphrase.as_str(), &salt, *rounds);
-                let aad = Self::passphrase_aad(entropy, *rounds, &salt); let prefix = [Self::UNIX_MAGIC_PASSPHRASE.as_slice(), &rounds.to_be_bytes(), &salt].concat();
-                Self::seal_envelope(&prefix, &mut key, plaintext, &aad) } } }
-    #[cfg(not(windows))]
-    fn unix_unprotect(&self, ciphertext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> { let invalid = || StorageError::Crypto("invalid secret envelope header".into());
-        if ciphertext.len() < 8 { return Err(invalid()); } match &ciphertext[..8] {
-            m if m == Self::UNIX_MAGIC_LOCAL || m == Self::UNIX_MAGIC_SECRET_SERVICE || m == Self::UNIX_MAGIC_MACOS_KEYCHAIN => {
-                if ciphertext.len() < 36 { return Err(invalid()); }
-                let mut key = if m == Self::UNIX_MAGIC_LOCAL {
-                    let legacy_path = self.key_dir.join(".cloak-secret-key");
-                    let legacy = with_file_lock(&legacy_path, || read_local_key(&legacy_path))?;
-                    if let Some(k) = legacy {
-                        // Automatically migrate legacy plaintext key into OS keyring when available.
-                        #[cfg(target_os = "macos")]
-                        if Self::is_macos_keychain_available_for(&self.key_dir) {
-                            let _ = self.load_or_create_macos_keychain_key(false).map(Zeroizing::new);
-                        }
-                        #[cfg(target_os = "linux")]
-                        if Self::is_secret_service_available() {
-                            let _ = self.load_secret_service_key(true).map(Zeroizing::new);
-                        }
-                        k
-                    } else if Self::is_macos_keychain_available_for(&self.key_dir) {
-                        self.load_or_create_macos_keychain_key(false)?
-                    } else if Self::is_secret_service_available() {
-                        self.load_secret_service_key(false)?
-                    } else {
-                        return Err(StorageError::Crypto("local secret master key not found".into()));
-                    }
-                } else if m == Self::UNIX_MAGIC_MACOS_KEYCHAIN {
-                    self.load_or_create_macos_keychain_key(false)?
-                } else {
-                    self.load_secret_service_key(false)?
-                };
-                Self::open_with_key(&mut key, &ciphertext[8..20], &ciphertext[20..], entropy) } m if m == Self::UNIX_MAGIC_PASSPHRASE => {
-                if ciphertext.len() < 72 { return Err(invalid()); } let UnixSecretMode::Passphrase { passphrase, .. } = &self.mode else {
-                    return Err(StorageError::Crypto("passphrase required to unlock CLKSEC03 secret envelope".into())); };
-                let rounds = u32::from_be_bytes(ciphertext[8..12].try_into().unwrap()); if !(Self::MIN_PASSPHRASE_ROUNDS..=Self::MAX_PASSPHRASE_ROUNDS).contains(&rounds) {
-                    return Err(StorageError::Crypto("invalid PBKDF2 round count in secret envelope".into())); } let salt: [u8; 32] = ciphertext[12..44].try_into().unwrap();
-                let mut key = Self::derive_passphrase_key(passphrase.as_str(), &salt, rounds); let aad = Self::passphrase_aad(entropy, rounds, &salt);
-                Self::open_with_key(&mut key, &ciphertext[44..56], &ciphertext[56..], &aad) } _ => Err(invalid()), } } }
+                let salt: [u8; 32] = ciphertext[12..44].try_into().unwrap();
+                let mut key = Zeroizing::new(Self::derive_passphrase_key(passphrase.as_str(), &salt, rounds));
+                let aad = Self::passphrase_aad(entropy, rounds, &salt);
+                Self::open_with_key(&mut key, &ciphertext[44..56], &ciphertext[56..], &aad)
+            }
+            _ => Err(invalid()),
+        }
+    } }
+#[cfg(not(windows))]
+mod master_key_cache {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use zeroize::Zeroizing;
+
+    use super::{StorageError, canonical_path_best_effort};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[allow(dead_code)]
+    pub(super) enum MasterKeySlot {
+        LocalKeyFile,
+        MacosKeychain,
+        SecretService,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub(super) struct MasterKeyCacheKey {
+        canonical_key_dir: PathBuf,
+        custom_keychain_path: Option<PathBuf>,
+        #[cfg(target_os = "linux")]
+        dbus_session_bus: Option<std::ffi::OsString>,
+        slot: MasterKeySlot,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct LocalKeyFileStamp {
+        #[cfg(unix)]
+        dev: u64,
+        #[cfg(unix)]
+        ino: u64,
+        modified: Option<std::time::SystemTime>,
+        len: u64,
+    }
+
+    pub(super) struct ResolvedMasterKey {
+        pub(super) key: Zeroizing<[u8; 32]>,
+        pub(super) cached_from: Option<MasterKeyCacheKey>,
+    }
+
+    struct CachedMasterKey {
+        // Heap-boxed so HashMap growth moves only a pointer and never leaves
+        // unzeroed copies of key material in resized table buckets.
+        key: Box<Zeroizing<[u8; 32]>>,
+        local_file_stamp: Option<LocalKeyFileStamp>,
+    }
+
+    static CACHE: OnceLock<Mutex<HashMap<MasterKeyCacheKey, CachedMasterKey>>> = OnceLock::new();
+    static LOAD_LOCKS: OnceLock<Mutex<HashMap<MasterKeyCacheKey, Arc<Mutex<()>>>>> = OnceLock::new();
+    // Monotonic invalidation epoch: prevents an in-flight OS keyring load started before a
+    // session lock or eviction from re-populating RAM after cached keys were wiped.
+    static CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+    // Tracks active LocalKeyFile cache entries so migrated CLKSEC01 hot loops skip mutex/realpath
+    // when no local key file entries are cached.
+    static LOCAL_KEY_ENTRIES: AtomicUsize = AtomicUsize::new(0);
+
+    fn cache() -> &'static Mutex<HashMap<MasterKeyCacheKey, CachedMasterKey>> {
+        CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn load_locks() -> &'static Mutex<HashMap<MasterKeyCacheKey, Arc<Mutex<()>>>> {
+        LOAD_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub(super) fn current_epoch() -> u64 {
+        CACHE_EPOCH.load(Ordering::Acquire)
+    }
+
+    pub(super) fn make_key(
+        key_dir: &Path,
+        custom_keychain_path: Option<&Path>,
+        slot: MasterKeySlot,
+    ) -> MasterKeyCacheKey {
+        MasterKeyCacheKey {
+            canonical_key_dir: canonical_path_best_effort(key_dir),
+            custom_keychain_path: custom_keychain_path.map(canonical_path_best_effort),
+            #[cfg(target_os = "linux")]
+            dbus_session_bus: (slot == MasterKeySlot::SecretService)
+                .then(|| std::env::var_os("DBUS_SESSION_BUS_ADDRESS"))
+                .flatten(),
+            slot,
+        }
+    }
+
+    pub(super) fn local_file_stamp(path: &Path) -> Option<LocalKeyFileStamp> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != 32 {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 {
+                return None;
+            }
+            Some(LocalKeyFileStamp {
+                dev: meta.dev(),
+                ino: meta.ino(),
+                modified: meta.modified().ok(),
+                len: meta.len(),
+            })
+        }
+        #[cfg(not(unix))]
+        Some(LocalKeyFileStamp {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        })
+    }
+
+    fn get_matching(
+        key: &MasterKeyCacheKey,
+        expected_stamp: Option<LocalKeyFileStamp>,
+    ) -> Option<Zeroizing<[u8; 32]>> {
+        let g = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = g.get(key)?;
+        if key.slot == MasterKeySlot::LocalKeyFile
+            && (expected_stamp.is_none() || entry.local_file_stamp != expected_stamp)
+        {
+            return None;
+        }
+        Some(Zeroizing::new(**entry.key))
+    }
+
+    pub(super) fn get_matching_local(
+        key: &MasterKeyCacheKey,
+        expected_stamp: Option<LocalKeyFileStamp>,
+    ) -> Option<Zeroizing<[u8; 32]>> {
+        get_matching(key, expected_stamp)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn contains(key: &MasterKeyCacheKey) -> bool {
+        cache().lock().unwrap_or_else(|e| e.into_inner()).contains_key(key)
+    }
+
+    fn load_lock_for(key: &MasterKeyCacheKey) -> Arc<Mutex<()>> {
+        let mut locks = load_locks().lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(locks.entry(key.clone()).or_insert_with(|| Arc::new(Mutex::new(()))))
+    }
+
+    fn sync_local_count(map: &HashMap<MasterKeyCacheKey, CachedMasterKey>) {
+        let count = map
+            .keys()
+            .filter(|k| k.slot == MasterKeySlot::LocalKeyFile)
+            .count();
+        LOCAL_KEY_ENTRIES.store(count, Ordering::Release);
+    }
+
+    fn store_if_epoch(
+        final_key: MasterKeyCacheKey,
+        start_epoch: u64,
+        key: &[u8; 32],
+        stamp: Option<LocalKeyFileStamp>,
+    ) {
+        if final_key.slot == MasterKeySlot::LocalKeyFile && stamp.is_none() {
+            return;
+        }
+        let is_local = final_key.slot == MasterKeySlot::LocalKeyFile;
+        let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+        if CACHE_EPOCH.load(Ordering::Acquire) == start_epoch {
+            let prev = g.insert(
+                final_key,
+                CachedMasterKey {
+                    key: Box::new(Zeroizing::new(*key)),
+                    local_file_stamp: stamp,
+                },
+            );
+            if is_local && prev.is_none() {
+                LOCAL_KEY_ENTRIES.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+    }
+
+    pub(super) fn store_local_if_epoch(
+        key_dir: &Path,
+        start_epoch: u64,
+        key: &[u8; 32],
+        stamp: LocalKeyFileStamp,
+    ) {
+        store_if_epoch(
+            make_key(key_dir, None, MasterKeySlot::LocalKeyFile),
+            start_epoch,
+            key,
+            Some(stamp),
+        );
+    }
+
+    struct CacheSpec<'a> {
+        key_dir: &'a Path,
+        custom_keychain_path: Option<&'a Path>,
+        slot: MasterKeySlot,
+        allow_cache: bool,
+        expected_stamp: Option<LocalKeyFileStamp>,
+    }
+
+    fn get_or_load_inner<F, S>(
+        spec: CacheSpec<'_>,
+        load: F,
+        post_stamp: S,
+    ) -> Result<ResolvedMasterKey, StorageError>
+    where
+        F: FnOnce() -> Result<[u8; 32], StorageError>,
+        S: FnOnce() -> Option<LocalKeyFileStamp>,
+    {
+        let initial_key = make_key(spec.key_dir, spec.custom_keychain_path, spec.slot);
+        if spec.allow_cache
+            && let Some(key) = get_matching(&initial_key, spec.expected_stamp)
+        {
+            return Ok(ResolvedMasterKey {
+                key,
+                cached_from: Some(initial_key),
+            });
+        }
+        let flight_lock = load_lock_for(&initial_key);
+        let _flight_guard = flight_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if spec.allow_cache {
+            let recheck_key = make_key(spec.key_dir, spec.custom_keychain_path, spec.slot);
+            if let Some(key) = get_matching(&recheck_key, spec.expected_stamp) {
+                return Ok(ResolvedMasterKey {
+                    key,
+                    cached_from: Some(recheck_key),
+                });
+            }
+        }
+        let start_epoch = CACHE_EPOCH.load(Ordering::Acquire);
+        let loaded = Zeroizing::new(load()?);
+        let final_key = make_key(spec.key_dir, spec.custom_keychain_path, spec.slot);
+        store_if_epoch(final_key, start_epoch, &loaded, post_stamp());
+        Ok(ResolvedMasterKey {
+            key: loaded,
+            cached_from: None,
+        })
+    }
+
+    pub(super) fn get_or_load_keyring<F>(
+        key_dir: &Path,
+        custom_keychain_path: Option<&Path>,
+        slot: MasterKeySlot,
+        allow_cache: bool,
+        load: F,
+    ) -> Result<ResolvedMasterKey, StorageError>
+    where
+        F: FnOnce() -> Result<[u8; 32], StorageError>,
+    {
+        get_or_load_inner(
+            CacheSpec {
+                key_dir,
+                custom_keychain_path,
+                slot,
+                allow_cache,
+                expected_stamp: None,
+            },
+            load,
+            || None,
+        )
+    }
+
+    pub(super) fn get_or_load_local<F, S>(
+        key_dir: &Path,
+        expected_stamp: Option<LocalKeyFileStamp>,
+        load: F,
+        post_stamp: S,
+    ) -> Result<ResolvedMasterKey, StorageError>
+    where
+        F: FnOnce() -> Result<[u8; 32], StorageError>,
+        S: FnOnce() -> Option<LocalKeyFileStamp>,
+    {
+        get_or_load_inner(
+            CacheSpec {
+                key_dir,
+                custom_keychain_path: None,
+                slot: MasterKeySlot::LocalKeyFile,
+                allow_cache: expected_stamp.is_some(),
+                expected_stamp,
+            },
+            load,
+            post_stamp,
+        )
+    }
+
+    pub(super) fn evict(key: &MasterKeyCacheKey) {
+        let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+        CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
+        if g.remove(key).is_some() && key.slot == MasterKeySlot::LocalKeyFile {
+            sync_local_count(&g);
+        }
+    }
+
+    pub(super) fn evict_local_key_for_dir(dir: &Path) {
+        if LOCAL_KEY_ENTRIES.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let key = make_key(dir, None, MasterKeySlot::LocalKeyFile);
+        let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+        if g.remove(&key).is_some() {
+            sync_local_count(&g);
+        }
+    }
+
+    pub(super) fn clear_all() {
+        let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+        CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
+        g.clear();
+        LOCAL_KEY_ENTRIES.store(0, Ordering::Release);
+        drop(g);
+        let mut locks = load_locks().lock().unwrap_or_else(|e| e.into_inner());
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+
+    pub(super) fn clear_dir(dir: &Path) {
+        let canon = canonical_path_best_effort(dir);
+        let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+        CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
+        g.retain(|k, _| k.canonical_key_dir != canon && k.canonical_key_dir != dir);
+        sync_local_count(&g);
+        drop(g);
+        let mut locks = load_locks().lock().unwrap_or_else(|e| e.into_inner());
+        locks.retain(|k, lock| {
+            Arc::strong_count(lock) > 1
+                || (k.canonical_key_dir != canon && k.canonical_key_dir != dir)
+        });
+    }
+}
 #[cfg(not(windows))]
 fn key_dir_fingerprint(key_dir: &Path, create_or_chmod: bool) -> String {
     use sha2::{Digest, Sha256};
@@ -1011,6 +1590,9 @@ fn cleanup_matching_legacy_key(legacy_path: &Path, key: &[u8; 32]) {
         && let Ok(wipe) = file.try_clone()
         && remove_verified_file(legacy_path, file).is_ok()
     {
+        if let Some(dir) = legacy_path.parent() {
+            master_key_cache::evict_local_key_for_dir(dir);
+        }
         let _ = wipe.write_all_at(&[0u8; 32], 0);
         let _ = wipe.sync_all();
     }
@@ -1033,7 +1615,10 @@ mod macos_keychain_impl {
     use chacha20poly1305::aead::OsRng;
     use rand::RngCore;
     use zeroize::Zeroizing;
-    use super::{StorageError, cleanup_matching_legacy_key, decode_hex_key_32, key_dir_fingerprint, read_local_key, with_file_lock};
+    use super::{
+        StorageError, cleanup_matching_legacy_key, decode_hex_key_32, key_dir_fingerprint,
+        master_key_cache, read_local_key, with_file_lock,
+    };
 
     const SERVICE: &str = "sh.regents.cloak.secret-store";
     // security(1) returns the low byte of the Keychain OSStatus.
@@ -1093,11 +1678,40 @@ mod macos_keychain_impl {
         Ok(())
     }
 
-    pub fn load_master_key(key_dir: &Path, create: bool) -> Result<[u8; 32], StorageError> {
-        load_master_key_in(key_dir, create, custom_keychain().as_ref())
+    pub(super) fn load_master_key_checked(
+        key_dir: &Path,
+        create: bool,
+        allow_cache: bool,
+    ) -> Result<master_key_cache::ResolvedMasterKey, StorageError> {
+        let kc = custom_keychain();
+        load_master_key_in_checked(key_dir, create, kc.as_ref(), allow_cache)
     }
 
-    pub(super) fn load_master_key_in(key_dir: &Path, create: bool, kc: Option<&PathBuf>) -> Result<[u8; 32], StorageError> {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn load_master_key_in(
+        key_dir: &Path,
+        create: bool,
+        kc: Option<&PathBuf>,
+    ) -> Result<[u8; 32], StorageError> {
+        load_master_key_in_checked(key_dir, create, kc, true).map(|r| *r.key)
+    }
+
+    fn load_master_key_in_checked(
+        key_dir: &Path,
+        create: bool,
+        kc: Option<&PathBuf>,
+        allow_cache: bool,
+    ) -> Result<master_key_cache::ResolvedMasterKey, StorageError> {
+        master_key_cache::get_or_load_keyring(
+            key_dir,
+            kc.map(PathBuf::as_path),
+            master_key_cache::MasterKeySlot::MacosKeychain,
+            allow_cache,
+            || load_master_key_in_uncached(key_dir, create, kc),
+        )
+    }
+
+    fn load_master_key_in_uncached(key_dir: &Path, create: bool, kc: Option<&PathBuf>) -> Result<[u8; 32], StorageError> {
         let account = key_dir_fingerprint(key_dir, create);
         let legacy_path = key_dir.join(".cloak-secret-key");
         if let Some(key) = find_keychain_key(&account, kc)? {

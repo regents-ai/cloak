@@ -4,7 +4,7 @@ use chrono::Utc;
 use cloak_core::memory_governor::{LeasePriority, Preemptibility, WorkLeaseKind};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::{CURRENT_WALLET_TERMS_VERSION, CloakConfig};
-use cloak_core::storage::{reject_symlink_path, with_file_lock};
+use cloak_core::storage::{SecretStore, reject_symlink_path, with_file_lock};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -183,6 +183,7 @@ impl DesktopService {
             }
         };
         if expired {
+            SecretStore::clear_cached_keys();
             self.teardown_custody_sidecars("Private unlock expired after 60 minutes");
             self.teardown_aztec_runtime("Private unlock expired after 60 minutes");
             self.teardown_zama_runtime("Private unlock expired after 60 minutes");
@@ -502,6 +503,10 @@ impl DesktopService {
                 | LifecycleEvent::UserSwitch
                 | LifecycleEvent::EmergencyLockdown
         );
+        if cancel_seal_all {
+            // Immediately zeroize cached SecretStore master keys on any lock, sleep, or exit.
+            SecretStore::clear_cached_keys();
+        }
         let mut displaced_agent_sessions = Vec::new();
         let mut wait_agent_exit = false;
 
@@ -974,6 +979,10 @@ impl DesktopService {
             g = self.inner.lock().expect("service lock");
             seq = g.ledger.last_audit_seq().unwrap_or(seq);
             os_auth = g.os_auth_in_progress;
+        }
+        if cancel_seal_all || hard_locked || locked {
+            // Re-clear after teardown in case any shutdown/lock flush touched SecretStore.
+            SecretStore::clear_cached_keys();
         }
         broadcast_event(
             &mut g,
