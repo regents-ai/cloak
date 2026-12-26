@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Follow four illustrated steps to search a folder, run a recipe or set up LoRA training. Selected ⓘ examples also cover local chat, a NEAR AI prompt, signing review, an IMD watchlist and phone pairing. The steps stack in narrow panes, follow your text size and stay visible with reduced motion. Each replay button names its guide.
 - Pause app requests, turn on Incognito, switch cloud providers and review spending limits from the Mac menu bar.
 - Interrupted Boundless payments can reconcile sooner. Cloak asks for the transaction hash when Base needs it.
 - Choose an existing EVM payer in [Wallets & Recovery](docs/shared-wallet.md). Keep independent seeds together, add addresses and archive an account without deleting it. Existing wallets keep their keys and backups.

@@ -28,6 +28,10 @@ Choose **Inspect** for the full question, local outcome, track and available tim
 
 In Local, Cloud, Private, Work and Regents, choose the circled **i** to read about an integration without opening it. On a detail page, the shortcut shows a brief hint when there is room. Select **See an example** for a sample use, then **Back to overview** to return to the introduction. Press Escape or select Close to dismiss the guide. Examples work offline and use no account data.
 
+Files & Search and Recipes show four steps before you approve a folder. The LoRA studio shows its steps before your first training job. Select a diagram to replay it. With reduced motion, all four steps stay still.
+
+Choose **See an example** in Local Models, Local Library, Recipes, NEAR AI, Signer & DeFi, IMD or Phone Companion for an illustrated walkthrough. The diagram explains the sequence without performing the actions. To replay it, return to the overview and open the example again.
+
 ## Connect Visa on an Apple silicon Mac
 
 Use a normal development launch. Each lettered GPUI build keeps its own Visa setup. The offline preview can show drafts but cannot connect.
