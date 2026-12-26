@@ -4,22 +4,37 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Windows and Linux build scripts now default to 0.12.0-beta.2. Their public downloads have separate release dates.
+- Reduce stack use during CLI startup so Windows development builds can open commands reliably.
+
+## v0.12.0-beta.3 (macOS Beta) — 2026-12-26
+
+On beta 1 or 2, choose **Settings → Updates → Beta → Check Now → Download & Verify**.
+Open the verified installer, quit Cloak, replace the copy in Applications and reopen it.
+Once beta 3 is installed, future Mac updates can install in place.
+
+### Your data and settings
+
 - Upgrading from Cloak 0.11.12 on Mac keeps Inbox notes, AI Profile items, Voice Notes, spending totals and connection preferences. Review encrypted history and saved connections in **Local → Backup & Restore**. Restored apps start paused.
 - Macs that passed through beta.1 or beta.2 with untouched defaults recover earlier privacy restrictions and lower spending limits.
 - If the first launch is interrupted, Cloak retries the Mac settings import and keeps offline mode and Connected Apps pauses.
 - Restore selected parts of an encrypted library backup, or return to a saved version of your memory and projects.
 - In Local Access, choose when on-device answers can use Calendar, Reminders and Contacts. On supported Macs, Quick Bar can also use Apple Intelligence.
+
+### Quill and Cloud
+
 - Drop a receipt, a scanned PDF or a document into Quill. Review text extracted on your Mac before sending it.
 - Keep drafts while switching providers. Choose a Venice API key or Base USDC in Cloud. Chat, Nanocode and connected apps now apply the same Tempo spending limits.
 - Compare a local answer with a cloud answer to the same question. The cloud draft leaves out your local attachments and earlier messages.
 - Check a deposit’s expiry, fees and automatic withdrawal setting in Anonymous Inference. Review the destination before confirming a withdrawal.
 - Switch between model downloads without losing sight of the first model’s saved progress when the list refreshes.
+
+### Mac updates and shortcuts
+
 - Restore Mac text Services and the widget extension for supported Macs. Opening Cloak from a disk image offers to move it to Applications.
-- On Mac, choose **Check for Updates → Download → Install and Restart** in Settings. Cloak replaces the app in place. Open **Checksum Verified** to compare the download with GitHub.
+- For the next Mac update, choose **Check for Updates → Download → Install and Restart** in Settings. Cloak replaces the app in place. Open **Checksum Verified** to compare the download with GitHub.
 - Cloak remembers your update channel and checks on launch or return when **Check automatically** is on.
 - Cloak’s crown is about 30% larger in the Mac menu bar.
-- Windows and Linux build scripts now default to 0.12.0-beta.2. Their public downloads have separate release dates.
-- Reduce stack use during CLI startup so Windows development builds can open commands reliably.
 
 ## v0.12.0-beta.2 (macOS Beta) — 2026-12-25
 

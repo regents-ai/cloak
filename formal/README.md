@@ -1,9 +1,9 @@
 # Regents Cloak Formal State-Machine & Policy Checks (`Everystate` + `OpenShell Z3`)
 
-For `0.12.0-beta.2`, these models describe the expected state changes. An installed run still needs to show
+For `0.12.0-beta.3`, these models describe the expected state changes. An installed run still needs to show
 that stopping a task keeps its draft and that restarting during a payment does not repeat the request.
 The [Quill guide](../docs/quill.md) covers the separate offline forecast walkthrough.
-The [desktop runbook](../docs/dev-runbook.md) covers the local rehearsal.
+The [desktop runbook](../docs/dev-runbook.md) covers the Mac update, download cancellation and relaunch checks.
 
 **Synchronized 3-OS 0.11.5 (Stable + Beta) line (2026-12-16).** Unified `reference/formal-catalog.json` reports **50 Everystate TLA+ models (233 configs)**, **6 decisive OpenShell Z3 containment checks**, and **13 Lean 4 `CloakPPv2` theorems** (`196` trace checks) across macOS, Windows, and Linux Trust & Proofs surfaces. Formal checks verify modeled invariants in CI and do not substitute for desktop clean-installer verification or an external security audit.
 

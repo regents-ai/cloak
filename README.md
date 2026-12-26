@@ -11,7 +11,9 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 
 [Download Cloak](https://regents.sh/cloak/download) · [Getting started](https://regents.sh/docs/cloak) · [Connect Claude Code](https://regents.sh/docs/cloak/claude-code) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
-> **Mac Beta · 0.12.0-beta.2** In Updates, choose **Beta** and select **Check Now**. In 0.11.x, select **Check for Updates**.
+> **Mac Beta · 0.12.0-beta.3** On beta 1 or 2, choose **Settings → Updates → Beta → Check Now → Download & Verify**.
+> Open the verified installer, quit Cloak, replace Cloak in Applications and reopen it. Future Mac updates use **Install and Restart**.
+> On 0.11.x, choose **Check for Updates**. Keep a backup of your data until you review the upgrade.
 > Use **Local → Archive** to import chats. Keep your 0.11.x data until you have checked the import.
 > Open [Quill](docs/quill.md) to chat, review requests or try a forecast with fictional markets.
 > [Desktop guide](desktop/README.md) · [Mac beta notes](desktop/release-notes.md)
