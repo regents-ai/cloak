@@ -37,6 +37,8 @@ pub struct ServiceMeta {
     pub accounting_revision: u64,
     #[serde(default)]
     pub mac_archive_restored: bool,
+    #[serde(default)]
+    pub mac_settings_checked: bool,
     pub security_profile: String,
     pub apps_paused: bool,
     pub offline_session_enforced: bool,
@@ -56,6 +58,7 @@ impl Default for ServiceMeta {
             policy_epoch: 1,
             accounting_revision: 0,
             mac_archive_restored: false,
+            mac_settings_checked: false,
             security_profile: "localOnly".into(),
             apps_paused: false,
             offline_session_enforced: false,

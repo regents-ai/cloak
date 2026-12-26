@@ -237,7 +237,77 @@ pub(crate) struct ImportedSettings {
     shared_categories: Option<Vec<String>>,
 }
 
-pub(crate) fn initialize(dir: &Path) -> io::Result<Option<ImportedSettings>> {
+// Beta 1 and 2 created a default service record before Mac settings could be imported.
+// Restore only restrictions. Never opt an existing profile into sharing or raise its limits.
+fn recover_beta_defaults(
+    dir: &Path,
+    settings: MacSettings,
+) -> io::Result<Option<ImportedSettings>> {
+    use cloak_core::spend_guard::SpendPolicy;
+
+    let mut config = CloakConfig::default();
+    MacSettings {
+        security_profile: settings.security_profile,
+        offline_session_enforced: settings.offline_session_enforced,
+        door_paused: settings.door_paused,
+        paranoid_mode_enabled: settings.paranoid_mode_enabled,
+        near_require_signature: settings.near_require_signature,
+        near_tor: settings.near_tor,
+        orbio_tor: settings.orbio_tor,
+        prime_tor: settings.prime_tor,
+        pearl_tor: settings.pearl_tor,
+        daily: settings.daily,
+        monthly: settings.monthly,
+        per_call: settings.per_call,
+        spend_allowed_networks: settings.spend_allowed_networks,
+        ..MacSettings::default()
+    }
+    .apply(&mut config);
+    let spend = &mut config.spend_policy;
+    spend.daily_limit_micro_usd = spend
+        .daily_limit_micro_usd
+        .min(SpendPolicy::DEFAULT_DAILY_LIMIT_MICRO_USD);
+    spend.per_call_limit_micro_usd = spend
+        .per_call_limit_micro_usd
+        .min(SpendPolicy::DEFAULT_PER_CALL_LIMIT_MICRO_USD);
+    let monthly = SpendPolicy::DEFAULT_MONTHLY_LIMIT_MICRO_USD;
+    spend.monthly_limit_micro_usd = Some(
+        spend
+            .monthly_limit_micro_usd
+            .unwrap_or(monthly)
+            .min(monthly),
+    );
+
+    let path = dir.join("config.json");
+    let restored = serde_json::to_vec_pretty(&config)?;
+    with_file_lock(&path, || {
+        match read_bounded_regular_file_if_present(&path, 2 << 20, "config.json")? {
+            None => write_owner_only_atomically(&path, &restored)?,
+            // A retry can find our file if the app stopped before the ledger commit.
+            Some(bytes) if bytes != restored => return Ok(None),
+            Some(_) => {}
+        }
+        Ok(Some(ImportedSettings {
+            config,
+            shared_categories: None,
+        }))
+    })
+}
+
+pub(crate) fn initialize(
+    dir: &Path,
+    meta: &crate::ServiceMeta,
+    fresh: bool,
+) -> io::Result<Option<ImportedSettings>> {
+    // Choosing a profile or toggling either switch advances the policy epoch, even on a round trip.
+    if !fresh
+        && (meta.policy_epoch != 1
+            || meta.security_profile != SecurityProfile::PrivateCloud.as_str()
+            || meta.apps_paused
+            || meta.offline_session_enforced)
+    {
+        return Ok(None);
+    }
     let prefs = preferences_path(dir)?;
     let Some(bytes) = read_bounded_regular_file_if_present(&prefs, 16 << 20, "Mac preferences")?
     else {
@@ -245,10 +315,15 @@ pub(crate) fn initialize(dir: &Path) -> io::Result<Option<ImportedSettings>> {
     };
     let mut settings: MacSettings =
         plist::from_bytes(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
-    crate::domains::legacy_chat_import::seed_save_chat_history_if_absent(
-        dir,
-        saved_chats(&bytes)?,
-    )?;
+    let save_chats = saved_chats(&bytes)?;
+    if !fresh {
+        let imported = recover_beta_defaults(dir, settings)?;
+        if imported.is_some() && !save_chats {
+            crate::domains::legacy_chat_import::seed_save_chat_history_if_absent(dir, false)?;
+        }
+        return Ok(imported);
+    }
+    crate::domains::legacy_chat_import::seed_save_chat_history_if_absent(dir, save_chats)?;
     // Preserve the choices only. The system still determines access for each source.
     let access = crate::LocalAccessSettings {
         use_calendar: settings.local_use_calendar,

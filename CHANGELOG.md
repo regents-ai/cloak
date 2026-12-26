@@ -5,6 +5,7 @@ All notable changes to Cloak are documented in this file.
 ## Unreleased
 
 - Upgrading from Cloak 0.11.12 on Mac keeps Inbox notes, AI Profile items, Voice Notes, spending totals and connection preferences. Review encrypted history and saved connections in **Local → Backup & Restore**. Restored apps start paused.
+- Macs that passed through beta.1 or beta.2 with untouched defaults recover earlier privacy restrictions and lower spending limits.
 - If the first launch is interrupted, Cloak retries the Mac settings import and keeps offline mode and Connected Apps pauses.
 - Restore selected parts of an encrypted library backup, or return to a saved version of your memory and projects.
 - In Local Access, choose when on-device answers can use Calendar, Reminders and Contacts. On supported Macs, Quick Bar can also use Apple Intelligence.

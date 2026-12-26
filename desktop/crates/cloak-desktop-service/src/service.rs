@@ -217,14 +217,31 @@ impl DesktopService {
         // An interrupted first launch can leave a database without any saved settings.
         let saved_meta = ledger.load_saved_meta()?;
         let is_fresh = saved_meta.is_none();
+        let mut meta = saved_meta.unwrap_or_default();
+        if !fixture_mode && is_fresh {
+            meta.security_profile = profile_to_wire(SecurityProfile::PrivateCloud).to_owned();
+        }
         #[cfg(target_os = "macos")]
-        let mac_config = if is_fresh
-            && !fixture_mode
+        let mac_profile_settings = if !fixture_mode
+            && !meta.mac_settings_checked
             && readonly_host_dir.is_none_or(|host| host == dir)
         {
-            crate::mac_upgrade::initialize(dir).map_err(|_| {
+            let imported = crate::mac_upgrade::initialize(dir, &meta, is_fresh).map_err(|_| {
                 ServiceError::Runtime("Couldn’t read your previous Mac privacy settings. Check access and reopen Cloak.".into())
-            })?
+            })?;
+            if let Some(imported) = &imported {
+                let cfg = &imported.config;
+                meta.security_profile =
+                    profile_to_wire(cfg.firewall_snapshot.security_profile).to_owned();
+                meta.apps_paused = cfg.door_paused;
+                meta.offline_session_enforced = cfg.offline_session_enforced;
+                if !is_fresh {
+                    meta.policy_epoch = meta.policy_epoch.saturating_add(1);
+                }
+            }
+            meta.mac_settings_checked = true;
+            // Recovering old restrictions must not switch on earlier profile items.
+            imported.filter(|_| is_fresh)
         } else {
             None
         };
@@ -233,19 +250,7 @@ impl DesktopService {
             .then(|| FakeCustodyWorker::open(&dir.join("fake_custody_worker.sqlite")))
             .transpose()
             .map_err(|err| ServiceError::Worker(err.to_string()))?;
-        let mut meta = saved_meta.unwrap_or_default();
         let now_unix = Utc::now().timestamp();
-        if !fixture_mode && is_fresh {
-            meta.security_profile = profile_to_wire(SecurityProfile::PrivateCloud).to_owned();
-            #[cfg(target_os = "macos")]
-            if let Some(imported) = &mac_config {
-                let cfg = &imported.config;
-                meta.security_profile =
-                    profile_to_wire(cfg.firewall_snapshot.security_profile).to_owned();
-                meta.apps_paused = cfg.door_paused;
-                meta.offline_session_enforced = cfg.offline_session_enforced;
-            }
-        }
         let private_unlock_monotonic = if fixture_mode {
             None
         } else if let Some(until) = meta.private_unlocked_until_unix {
@@ -282,7 +287,11 @@ impl DesktopService {
             let mut doc = preferences;
             if !fixture_mode
                 && readonly_host_dir.is_none_or(|host| host == dir)
-                && crate::mac_upgrade::bring_over_profile(dir, &mut doc, mac_config.as_ref())
+                && crate::mac_upgrade::bring_over_profile(
+                    dir,
+                    &mut doc,
+                    mac_profile_settings.as_ref(),
+                )
             {
                 ledger.save_preferences(&doc)?;
             }
