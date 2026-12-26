@@ -2497,9 +2497,18 @@ async fn run_completion_admitted(
         ));
     }
     let shield_policy = cfg.privacy_shield_policy_for_project(admitted.project_id);
-    if shield_policy.block_secrets
-        && let Some(err) = check_blocked_secrets(&state, &admitted, &requested_model, endpoint, started, &[&raw_bytes, &openai_bytes])
-    { return Err(err); }
+    if shield_policy.block_secrets {
+        let raw_slice: &[u8] = &raw_bytes;
+        let openai_slice: &[u8] = &openai_bytes;
+        let secret_payloads: &[&[u8]] = if raw_slice == openai_slice {
+            &[raw_slice]
+        } else {
+            &[raw_slice, openai_slice]
+        };
+        if let Some(err) = check_blocked_secrets(&state, &admitted, &requested_model, endpoint, started, secret_payloads) {
+            return Err(err);
+        }
+    }
     let session_key: SessionKey = (admitted.id, extract_session_id(&headers));
     let force_local_req = strict_project_agent || (!admitted.agent && requests_local_only(&headers, &requested_model));
     if force_local_req {
@@ -2565,54 +2574,66 @@ async fn run_completion_admitted(
             )
         })?)
     } else { None };
-    let (shield_input, reworded, identity) = if route.rewords() {
+    let (shield_input, reworded, identity, input_already_secret_scanned) = if route.rewords() {
         // When the caller already reviewed the exact abstract question text (matching the preview SHA-256),
         // skip double-rewriting after approval so non-identity rewriters never mutate reviewed text.
         if paranoid_expected_sha.as_deref().is_some_and(|sha| cloak_core::incoming_matches_reviewed_digest(&openai_bytes, sha)) {
-            (openai_bytes, 0, crate::sender::fresh_64_hex_identity())
+            (openai_bytes, 0, crate::sender::fresh_64_hex_identity(), true)
         } else {
             let (id, msgs) = state.reworded(&admitted, &session_key, &asked).await.map_err(|e| trace.err(e))?;
             let b = asked::with_messages(&openai_bytes, msgs).map_err(|e| trace.err(e))?;
-            (b, asked.drafts(), if paranoid_consultation { crate::sender::fresh_64_hex_identity() } else { id })
+            (b, asked.drafts(), if paranoid_consultation { crate::sender::fresh_64_hex_identity() } else { id }, false)
         }
     } else {
         // CDR-V1: Always supply a valid 64-hex Tor stream identity for cloud routes (never literal `"near"`).
         let id = if route == DoorRoute::Local {
-            state.local_identity(&admitted, &headers, &list, &model).unwrap_or_else(|| state.upstream.local_identity(admitted.id))
-        } else { crate::sender::fresh_64_hex_identity() };
-        (openai_bytes, 0, id)
-    };
-    // CDR-10: Offload synchronous neural PII detection onto `spawn_blocking` so Tokio workers never stall.
-    let map_in = {
-        let mut g = state.try_lock_inner()?;
-        admitted.check_locked(&mut g)?;
-        g.touch_redaction_map(&session_key).clone()
+            state
+                .local_identity(&admitted, &headers, &list, &model)
+                .unwrap_or_else(|| state.upstream.local_identity(admitted.id))
+        } else {
+            crate::sender::fresh_64_hex_identity()
+        };
+        (openai_bytes, 0, id, true)
     };
     let mut policy_in = shield_policy.clone();
     if route == DoorRoute::Local { policy_in.neural_pii = false; }
-    let neural = state.neural_pii.get().cloned();
-    let protect_res = tokio::task::spawn_blocking(move || {
-        let mut map = map_in;
-        let res = PrivacyShield::protect_request_json_with_neural(&shield_input, &mut map, &policy_in, neural.as_deref());
-        (res, map)
-    }).await;
-    let (protected_bytes, masked_count, degraded_reason, map) = match protect_res {
-        Ok((Ok(p), updated_map)) => {
-            let mut g = state.lock_inner();
+    // `check_blocked_secrets` already scanned the exact unmodified `openai_bytes`
+    // under `shield_policy.block_secrets`; only re-scan if rewording mutated the payload.
+    if input_already_secret_scanned { policy_in.block_secrets = false; }
+    let (protected_bytes, masked_count, degraded_reason, map) = if !policy_in.is_active() {
+        admitted.check(&state)?;
+        (shield_input, 0, None, None)
+    } else {
+        // CDR-10: Offload synchronous neural PII detection onto `spawn_blocking` so Tokio workers never stall.
+        let map_in = {
+            let mut g = state.try_lock_inner()?;
             admitted.check_locked(&mut g)?;
-            let map = shield_policy.mask_entities.then(|| updated_map.clone());
-            *g.touch_redaction_map(&session_key) = updated_map;
-            (p.data, p.masked_count, p.degraded_privacy_reason, map)
+            g.touch_redaction_map(&session_key).clone()
+        };
+        let neural = state.neural_pii.get().cloned();
+        let protect_res = tokio::task::spawn_blocking(move || {
+            let mut map = map_in;
+            let res = PrivacyShield::protect_request_json_with_neural(&shield_input, &mut map, &policy_in, neural.as_deref());
+            (res, map)
+        }).await;
+        match protect_res {
+            Ok((Ok(p), updated_map)) => {
+                let mut g = state.lock_inner();
+                admitted.check_locked(&mut g)?;
+                let map = shield_policy.mask_entities.then(|| updated_map.clone());
+                *g.touch_redaction_map(&session_key) = updated_map;
+                (p.data, p.masked_count, p.degraded_privacy_reason, map)
+            }
+            Ok((Err(PrivacyShieldError::SecretBlocked { kinds, message }), _)) => {
+                return Err(secret_refused(&state, &admitted, model_label, endpoint, started, kinds, message));
+            }
+            Ok((Err(PrivacyShieldError::NeuralPiiUnavailable { message, .. }), _)) => {
+                return Err(trace.block(DoorFailure::unavailable("neural_pii_unavailable", message.clone()), Some(message)));
+            }
+            Ok((Err(PrivacyShieldError::InvalidJson(m)), _)) => return Err(DoorFailure::bad_request("invalid_json", m)),
+            Ok((Err(PrivacyShieldError::EncodeFailed(m)), _)) => return Err(DoorFailure::internal("shield_encode_failed", m)),
+            Err(_) => return Err(DoorFailure::internal("shield_task_failed", "Privacy shield task failed.")),
         }
-        Ok((Err(PrivacyShieldError::SecretBlocked { kinds, message }), _)) => {
-            return Err(secret_refused(&state, &admitted, model_label, endpoint, started, kinds, message));
-        }
-        Ok((Err(PrivacyShieldError::NeuralPiiUnavailable { message, .. }), _)) => {
-            return Err(trace.block(DoorFailure::unavailable("neural_pii_unavailable", message.clone()), Some(message)));
-        }
-        Ok((Err(PrivacyShieldError::InvalidJson(m)), _)) => return Err(DoorFailure::bad_request("invalid_json", m)),
-        Ok((Err(PrivacyShieldError::EncodeFailed(m)), _)) => return Err(DoorFailure::internal("shield_encode_failed", m)),
-        Err(_) => return Err(DoorFailure::internal("shield_task_failed", "Privacy shield task failed.")),
     };
     trace.reworded = reworded;
     trace.shielded = masked_count;
