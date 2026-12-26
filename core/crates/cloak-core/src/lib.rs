@@ -148,6 +148,7 @@ pub mod starfish_view;
 pub mod state;
 pub mod storage;
 pub mod surplus;
+pub mod tacit_pay;
 pub mod task_grant;
 pub mod net_transport;
 pub mod taskmarket;

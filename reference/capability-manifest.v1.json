@@ -112,11 +112,11 @@
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center.rs",
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/editor.rs"
         ],
-        "liveFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
+        "liveFilesSha256": "sha256:924b89abfad59df760844aa89b824d9c62833fdc0fee31954fafc515d3aac830",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
+            "expectedFilesSha256": "sha256:924b89abfad59df760844aa89b824d9c62833fdc0fee31954fafc515d3aac830",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -124,7 +124,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
+            "expectedFilesSha256": "sha256:924b89abfad59df760844aa89b824d9c62833fdc0fee31954fafc515d3aac830",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -132,7 +132,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
+            "expectedFilesSha256": "sha256:924b89abfad59df760844aa89b824d9c62833fdc0fee31954fafc515d3aac830",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -202,11 +202,11 @@
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/editor.rs",
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/permissions.rs"
         ],
-        "liveFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
+        "liveFilesSha256": "sha256:1d20f0b65ba20e1cb9d3ca283fef666b9b401a1d92c598137166eec4266d36e7",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
+            "expectedFilesSha256": "sha256:1d20f0b65ba20e1cb9d3ca283fef666b9b401a1d92c598137166eec4266d36e7",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -214,7 +214,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
+            "expectedFilesSha256": "sha256:1d20f0b65ba20e1cb9d3ca283fef666b9b401a1d92c598137166eec4266d36e7",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -222,7 +222,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
+            "expectedFilesSha256": "sha256:1d20f0b65ba20e1cb9d3ca283fef666b9b401a1d92c598137166eec4266d36e7",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -299,11 +299,11 @@
           "wallet/starfish-native/src/spend.rs",
           "wallet/starfish-native/src/vault.rs"
         ],
-        "liveFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
+        "liveFilesSha256": "sha256:3ec2cef2a354bcb1b9eb5a7c9bbe1cfae8e0ffa7fef7cf64a94aea006565a6a8",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
+            "expectedFilesSha256": "sha256:3ec2cef2a354bcb1b9eb5a7c9bbe1cfae8e0ffa7fef7cf64a94aea006565a6a8",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -311,7 +311,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
+            "expectedFilesSha256": "sha256:3ec2cef2a354bcb1b9eb5a7c9bbe1cfae8e0ffa7fef7cf64a94aea006565a6a8",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -319,7 +319,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
+            "expectedFilesSha256": "sha256:3ec2cef2a354bcb1b9eb5a7c9bbe1cfae8e0ffa7fef7cf64a94aea006565a6a8",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -907,6 +907,90 @@
       ],
       "statusTier": "implemented",
       "releaseDeltaNote": "Shared local-first Paranoid Mode status, single abstract question consultation, quasi-identifier disclosure review with interactive fact removal, single-worker bounded cover traffic, ApprovalBindingV3 spend lifecycle, and ObservationReceiptV2 local receipts wired across Rust, macOS, Windows 11, and Linux. Anonymous zkAPI payments remain macOS-only with no weaker substitute on Windows or Linux."
+    },
+    {
+      "id": "tacit_pay_review",
+      "pillar": "Private Funds",
+      "platform": "cross_platform_desktop",
+      "release": "source",
+      "featureGate": "pack-private-crypto (desktop panel)",
+      "runtimePackDependency": null,
+      "defaultState": "offline_review_only",
+      "enforcementSite": "core/crates/cloak-door/src/context_api/tacit_pay.rs",
+      "sourceImplementation": "present",
+      "callerWiring": {
+        "rustCore": "wired",
+        "macos": "wired",
+        "windows": "wired",
+        "linux": "wired"
+      },
+      "behavioralVerification": {
+        "overallStatus": "awaiting_behavioral_verification",
+        "requiredPlatforms": [
+          "rust_core",
+          "macos",
+          "windows",
+          "linux"
+        ],
+        "trackedFiles": [
+          "core/crates/cloak-core/src/permissions.rs",
+          "core/crates/cloak-core/src/tacit_pay.rs",
+          "core/crates/cloak-core/tests/tacit_pay.rs",
+          "core/crates/cloak-door/src/context_api.rs",
+          "core/crates/cloak-door/src/context_api/tacit_pay.rs",
+          "core/crates/cloak-door/tests/tacit_review_gate.rs",
+          "desktop/crates/cloak-desktop/src/spheres/private_funds/state.rs",
+          "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit.rs",
+          "reference/fixtures/tacit-pay.v1.json"
+        ],
+        "liveFilesSha256": "sha256:4287a0a7d2ffcc5dc66b5fc5391ea80e40eb6c3103e9a425b6cdacae9efad6d6",
+        "platforms": {
+          "rust_core": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:4287a0a7d2ffcc5dc66b5fc5391ea80e40eb6c3103e9a425b6cdacae9efad6d6",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "macos": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:4287a0a7d2ffcc5dc66b5fc5391ea80e40eb6c3103e9a425b6cdacae9efad6d6",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "windows": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:4287a0a7d2ffcc5dc66b5fc5391ea80e40eb6c3103e9a425b6cdacae9efad6d6",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "linux": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:4287a0a7d2ffcc5dc66b5fc5391ea80e40eb6c3103e9a425b6cdacae9efad6d6",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          }
+        }
+      },
+      "releasedArtifactAvailability": {
+        "released": false,
+        "artifact": null,
+        "note": "Not yet bound to a signed shipped release artifact; source-tree version strings do not establish release availability."
+      },
+      "verificationEvidence": [
+        "core/crates/cloak-core/tests/tacit_pay.rs",
+        "core/crates/cloak-door/tests/tacit_review_gate.rs",
+        "reference/fixtures/tacit-pay.v1.json"
+      ],
+      "statusTier": "implemented",
+      "releaseDeltaNote": "Offline ETH draft comparison only. Separate local check and inbox grants confer no wallet access."
     },
     {
       "id": "visa_local_workspace",

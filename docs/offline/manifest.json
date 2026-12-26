@@ -3220,7 +3220,7 @@
       "language": "en",
       "applicableVersion": "GPUI",
       "supplement": true,
-      "sha256": "c4159305f059efc96d506a10c20ddbb9b5ff591eb9399613da81875297a6fc7c",
+      "sha256": "40c003e12a3aaf0449689a4d8cccec3049b543db1e837e44ca6ad327505583e0",
       "aliases": [
         "/docs/cloak/desktop-workflow",
         "cloak/desktop-workflow",
@@ -3269,6 +3269,10 @@
         {
           "anchor": "wallet-recovery",
           "title": "Keep a wallet backup"
+        },
+        {
+          "anchor": "tacit-pay",
+          "title": "Compare a Tacit Pay draft"
         },
         {
           "anchor": "saved-chats",
