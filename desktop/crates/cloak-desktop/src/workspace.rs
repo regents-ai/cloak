@@ -1049,7 +1049,11 @@ impl WorkspaceWindow {
 
     pub(crate) fn sphere_rail_icon(sphere: CloakSphere, color: Hsla) -> AnyElement {
         let (icon, sz) = match sphere {
-            CloakSphere::Chat => (LucideIcon::Feather, 20.),
+            CloakSphere::Chat => {
+                const FINE_POINT: [usize; 13] = [2, 3, 4, 6, 7, 9, 11, 13, 14, 16, 17, 18, 20];
+                // Keep a one-point gap between squares at both 1× and 2×.
+                return BrandMark::product_mark(FINE_POINT, 18.5, color).into_any_element();
+            }
             CloakSphere::Local => (LucideIcon::Laptop, 21.),
             CloakSphere::Cloud => (LucideIcon::Cloud, 20.),
             CloakSphere::Apps => (LucideIcon::Plug, 18.),
@@ -2469,7 +2473,7 @@ impl WorkspaceWindow {
         let door_port = door.bound_port.unwrap_or(door.configured_port);
         let door_ep = format!("http://127.0.0.1:{door_port}/v1/context/mcp");
         let crown_col = if self.agents_popover_open {
-            cx.theme().primary_foreground
+            cx.theme().button_primary_foreground
         } else {
             cx.theme().foreground
         };

@@ -4,6 +4,9 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Quill’s feather now uses the Regents crown’s 13 squares in the sidebar and Customize Sidebar.
+- In dark mode, blue buttons use white labels on solid blue. Selected icons, links and focus rings
+  use a deeper blue. Custom teal and orange tints stay the same.
 - Windows and Linux build scripts now default to 0.12.0-beta.2. Their public downloads have separate release dates.
 - Reduce stack use during CLI startup so Windows development builds can open commands reliably.
 - Quill keeps your draft when a file needs attention. Preview and remove files with matching names,
