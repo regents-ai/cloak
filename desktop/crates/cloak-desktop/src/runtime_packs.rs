@@ -9,14 +9,13 @@ use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::runtime_packs::{
     Dataset, DatasetDisk, PackDiskCatalogScan as ServiceDiskScan, PackDiskStatus,
-    PackPolicy as ServicePackPolicy, check_pack_download_policy,
-    inspect_single_pack_and_meta_readonly as svc_inspect_with_meta,
+    check_pack_download_policy, inspect_single_pack_and_meta_readonly as svc_inspect_with_meta,
     inspect_single_pack_readonly as svc_inspect_pack, pack_err as svc_pack_err, run_pack_remove,
     run_pack_verify_or_install, scan_all_packs_and_datasets_readonly as svc_scan_all,
 };
 pub(crate) use cloak_desktop_service::domains::runtime_packs::{
-    PackCardMeta, RELEASES_FALLBACK_URL, RuntimePackGroup, RuntimePackSpec, catalog, find_spec,
-    pack_supported_on_host,
+    PackCardMeta, PackPolicy, RELEASES_FALLBACK_URL, RuntimePackGroup, RuntimePackSpec, catalog,
+    find_spec, pack_supported_on_host,
 };
 use cloak_desktop_service::domains::workspace_agent::execution_guest::{
     HostIsolatedCheckAvailability, current_host_supports_isolated_checks,
@@ -33,56 +32,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PackPolicy {
-    pub service_generation: u64,
-    pub policy_epoch: u64,
-    pub profile: SecurityProfile,
-    pub offline: bool,
-    pub tor_available: bool,
-    pub locked: bool,
-}
-
-impl PackPolicy {
-    pub(crate) fn from_session(s: &AppSession) -> Self {
-        Self {
-            service_generation: s.service_generation,
-            policy_epoch: s.policy_epoch,
-            profile: s.security_profile,
-            offline: s.offline_session_enforced,
-            tor_available: s.tor_available,
-            locked: s.locked,
-        }
-    }
-
-    pub(crate) fn from_snapshot(s: &cloak_desktop_service::ServiceSnapshot) -> Self {
-        Self {
-            service_generation: s.service_generation,
-            policy_epoch: s.policy_epoch,
-            profile: s.security_profile,
-            offline: s.offline_session_enforced,
-            tor_available: s.tor_available,
-            locked: s.locked,
-        }
-    }
-
-    fn to_service(self) -> ServicePackPolicy {
-        ServicePackPolicy {
+impl AppSession {
+    pub(crate) fn pack_policy(&self) -> PackPolicy {
+        PackPolicy {
             service_generation: self.service_generation,
             policy_epoch: self.policy_epoch,
-            profile: self.profile,
-            offline: self.offline,
+            profile: self.security_profile,
+            offline: self.offline_session_enforced,
             tor_available: self.tor_available,
             locked: self.locked,
         }
-    }
-
-    pub(crate) fn downloads_allowed(self) -> bool {
-        self.to_service().downloads_allowed()
-    }
-
-    pub(crate) fn requires_tor_for(self, pack: RuntimePackSpec) -> bool {
-        self.to_service().requires_tor_for(pack)
     }
 }
 
@@ -567,7 +526,7 @@ impl RuntimePacksGlobal {
         }
         WindowStore::ensure_eviction::<WindowRuntimePacksState, Self>(window_id, window, cx);
         let session_sub = cx.observe(session_entity, |this, s, cx| {
-            let policy = PackPolicy::from_session(s.read(cx));
+            let policy = s.read(cx).pack_policy();
             let data_dir = this.service.data_dir();
             if Self::sync_and_snapshot(&this.window_id, &data_dir, policy, cx).cancelled_any {
                 cx.notify();
@@ -579,7 +538,7 @@ impl RuntimePacksGlobal {
                 .and_then(|st| st.last_scope)
                 .is_some_and(|(_, m)| m != mode)
             {
-                let policy = PackPolicy::from_session(this.session.read(cx));
+                let policy = this.session.read(cx).pack_policy();
                 Self::sync_and_snapshot(&this.window_id, &this.service.data_dir(), policy, cx);
                 cx.notify();
             }
@@ -658,7 +617,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn runtime_pack_status(&self, id: &str, cx: &mut App) -> Option<RuntimePackStatus> {
-        let policy = PackPolicy::from_session(self.session.read(cx));
+        let policy = self.session.read(cx).pack_policy();
         RuntimePacksGlobal::sync_and_snapshot(&self.window_id, &self.service.data_dir(), policy, cx)
             .statuses
             .remove(id)
@@ -674,7 +633,7 @@ impl WorkspaceWindow {
         let Some(pack) = find_spec(pack_id) else {
             return div().into_any_element();
         };
-        let policy = PackPolicy::from_session(sess);
+        let policy = sess.pack_policy();
         let snap = RuntimePacksGlobal::sync_and_snapshot(
             &self.window_id,
             &self.service.data_dir(),
@@ -864,9 +823,7 @@ impl WorkspaceWindow {
                 .emit_runtime_pack_notice("Could not check workspace settings. Try again.", cx);
         };
         let policy = PackPolicy::from_snapshot(&snap);
-        if self.is_any_break_ui_active(cx)
-            || policy != PackPolicy::from_session(self.session.read(cx))
-        {
+        if self.is_any_break_ui_active(cx) || policy != self.session.read(cx).pack_policy() {
             return self.emit_runtime_pack_notice(
                 "Check the current workspace before changing packs.",
                 cx,
@@ -916,8 +873,7 @@ impl WorkspaceWindow {
         }
         if is_network_download
             && !matches!(request, PackRequest::Dataset(..))
-            && let Err((msg, record_error)) =
-                check_pack_download_policy(pack, &data_dir, policy.to_service())
+            && let Err((msg, record_error)) = check_pack_download_policy(pack, &data_dir, policy)
         {
             if record_error && !force_reinstall {
                 RuntimePacksGlobal::update_win(cx, &win_id, |st| {
@@ -956,16 +912,10 @@ impl WorkspaceWindow {
                     Err(err) => (None, err, None),
                 };
             }
-            let svc_policy = policy.to_service();
             if removing {
-                let notice = run_pack_remove(
-                    pack,
-                    data_dir_worker,
-                    worker_service,
-                    svc_policy,
-                    cancel_worker,
-                )
-                .await;
+                let notice =
+                    run_pack_remove(pack, data_dir_worker, worker_service, policy, cancel_worker)
+                        .await;
                 (None, notice, None)
             } else {
                 let (status, notice) = run_pack_verify_or_install(
@@ -973,7 +923,7 @@ impl WorkspaceWindow {
                     data_dir_worker,
                     worker_service,
                     force_reinstall,
-                    is_network_download.then_some(svc_policy),
+                    is_network_download.then_some(policy),
                     cancel_worker,
                     tx,
                 )
