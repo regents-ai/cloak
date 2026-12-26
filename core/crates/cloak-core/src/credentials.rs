@@ -600,7 +600,7 @@ impl EncryptedCredentialStore {
             partial: !missing.is_empty(),
             entry_count: count,
             sha256_prefix: hex::encode(&Sha256::digest(&sealed)[..8]),
-            summary,
+            summary: format!("{summary} Back up each shared wallet separately in Wallets → Recovery (.cloakseed)."),
         })
     }
 
@@ -801,6 +801,20 @@ impl EncryptedCredentialStore {
         not_restored.sort_unstable();
         not_restored.dedup();
         Ok(VaultImportSummary { imported_count, skipped_duplicates, not_restored, wallets })
+    }
+
+    /// Existing provider clients probe credentials.enc before checking for an account.
+    /// On a fresh profile publish an empty envelope exclusively. Never overwrite a legacy file.
+    pub(crate) fn ensure_provider_store(dir: &Path) -> Result<(), CredentialError> {
+        let path = dir.join("credentials.enc");
+        storage::with_file_lock(&path, || {
+            if Self::read_sealed_if_present(&path)?.is_none() {
+                let bytes = serde_json::to_vec(&PersistedCredentials::default()).map_err(std::io::Error::other)?;
+                let sealed = SecretStore::new(dir).protect(&bytes, CREDENTIALS_ENTROPY)?;
+                storage::save_new_encrypted_backup(&path, &sealed)?;
+            }
+            Ok(())
+        })
     }
 
     fn persist(&self) -> Result<(), CredentialError> {

@@ -148,7 +148,6 @@ struct CloakPrivacyProvider: AppIntentTimelineProvider {
 struct CloakPrivacyWidget: Widget {
     static let kind = "sh.regents.cloak.widget.privacyPosture"
     private static var families: [WidgetFamily] {
-        if #available(macOS 27.0, *) { return [.systemSmall, .systemMedium, .systemLarge, .systemExtraLargePortrait] }
         return [.systemSmall, .systemMedium, .systemLarge]
     }
     var body: some WidgetConfiguration {

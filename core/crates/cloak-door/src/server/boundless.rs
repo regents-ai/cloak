@@ -219,8 +219,7 @@ impl DoorState {
         }).transpose()?;
         let wallet = checkout.cloud.boundless_payer()?;
         self.current(&cfg, &caller, &wallet)?;
-        if self.all_spend_receipts().iter().any(|r| r.status == SpendReceiptStatus::Ambiguous
-            && r.boundless.as_ref().is_some_and(|p| p.payer.eq_ignore_ascii_case(&wallet) && p.blocks_next_payment()))
+        if self.all_spend_receipts().iter().any(|r| r.blocks_boundless_for(&wallet))
         { return Err(stopped("Checking your last Boundless payment.")); }
         let (via_tor, cap) = (via_tor(&cfg), cap.unwrap_or(MAX_UPFRONT).min(MAX_UPFRONT));
         let env = Envelope {
@@ -248,7 +247,7 @@ impl DoorState {
                 && s.expires_at_unix > now && s.spent_micro_usd < s.cap_micro_usd
         }).cloned());
         if active_session.is_none() { checkout.confirm(review.clone(), QUOTE_LIFETIME, &mut session).await?; }
-        let sender = checkout.cloud.boundless_sender(via_tor).await?;
+        let sender = checkout.cloud.provider_sender(via_tor).await?;
         self.current(&cfg, &caller, &wallet)?;
         let identity = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let (status, headers, response) = race_session(&mut session, async {
@@ -373,6 +372,17 @@ impl DoorState {
         }
     }
 
+    pub fn restore_mac_boundless(&self, journal: &[u8]) -> Result<usize, String> {
+        let mut g = self.lock_inner();
+        let tor = via_tor(&g.config);
+        let count = g.spend_ledger.restore_mac_boundless(journal, tor)?;
+        drop(g);
+        if count > 0 {
+            self.changes.send_replace(());
+        }
+        Ok(count)
+    }
+
     /// Explicit startup-only reconciliation for `SpendLedger` (never runs on reads).
     pub fn reconcile_boundless_startup(&self) -> Result<usize, DoorFailure> {
         let count = self
@@ -418,12 +428,7 @@ impl DoorState {
         self.current(&cfg, &None, &wallet)?;
 
         let has_blocking = || {
-            self.all_spend_receipts().iter().any(|r| {
-                r.status == SpendReceiptStatus::Ambiguous
-                    && r.boundless.as_ref().is_some_and(|p| {
-                        p.payer.eq_ignore_ascii_case(&wallet) && p.blocks_next_payment()
-                    })
-            })
+            self.all_spend_receipts().iter().any(|r| r.blocks_boundless_for(&wallet))
         };
         if has_blocking() {
             let can_quick_check = self.all_spend_receipts().iter().any(|r| {
@@ -450,7 +455,12 @@ impl DoorState {
             .map_err(|msg| DoorFailure::payment_required("boundless_pass_revoked", msg))?;
 
         let cap = req.cap_micro_usd.min(MAX_UPFRONT);
-        let body_json = normalize_boundless_x402_body(&req.raw_body, &req.model, false, 4096, true)?;
+        // Fit an unspecified worker output length before requesting a quote. The
+        // exact upfront quote is still checked against the approved ceiling.
+        let pricing = self.cached_models(DoorRoute::BoundlessX402)
+            .and_then(|list| Pricing::for_request(&list, &req.model, None));
+        let (body, _) = hold::plan(req.raw_body, pricing, Some(cap));
+        let body_json = normalize_boundless_x402_body(&body, &req.model, false, 4096, true)?;
         let env = Envelope {
             attempt_id: req.attempt_id,
             caller: "nanocode".into(),
@@ -463,7 +473,7 @@ impl DoorState {
             agent: true,
         };
         let prepared = env.prepare(body_json).map_err(DoorFailure::invalid)?;
-        let sender = checkout.cloud.boundless_sender(expected_via_tor).await?;
+        let sender = checkout.cloud.provider_sender(expected_via_tor).await?;
         self.current(&cfg, &None, &wallet)?;
         let identity = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let (status, headers, response) = race_session_cancel(

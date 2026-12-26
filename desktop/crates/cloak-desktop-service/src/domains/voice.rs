@@ -59,6 +59,9 @@ pub const SUPERTONIC_IDLE_UNLOAD_TIMEOUT: Duration = DEFAULT_AUXILIARY_IDLE_TIME
 pub const SUPERTONIC_ESTIMATED_BYTES: u64 = 260 << 20;
 pub const SUPERTONIC_TOTAL_BYTES: u64 = 398_653_248;
 
+mod mac_notes;
+pub use mac_notes::{ReviewState, ReviewedAction};
+
 const VOICE_NOTES_DB_FILE: &str = "voice-inbox.sqlite3";
 const MAX_WAV_IMPORT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TRANSCRIPT_BYTES: usize = 128_000;
@@ -316,12 +319,18 @@ impl VoiceNoteSource {
 pub struct VoiceNote {
     pub id: Uuid,
     pub title: String,
+    #[serde(alias = "createdAt")]
     pub created: String,
     pub duration_seconds: f64,
     pub source: VoiceNoteSource,
     pub transcript: String,
+    #[serde(alias = "summary")]
     pub local_summary: Option<String>,
     pub action_items: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub reviews: std::collections::BTreeMap<String, ReviewedAction>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub action_sources: std::collections::BTreeMap<String, String>,
     pub model_used: Option<String>,
 }
 
@@ -2227,6 +2236,8 @@ impl DesktopService {
             transcript,
             local_summary: None,
             action_items: Vec::new(),
+            reviews: Default::default(),
+            action_sources: Default::default(),
             model_used: None,
         };
         let saved = with_voice_tx(&root, NOTE_UNSAVED_MSG, |tx| {

@@ -1,11 +1,10 @@
 //! Owner-only forecast journal. Never projected into a worker, transcript, notes or IPC.
 pub mod daily;
-mod forecast;
-mod matching;
-pub mod replay;
 mod store;
+use cloak_core::predict::forecast;
+pub use cloak_core::predict::{chains, products, replay};
 
-use super::workspace_agent::{ConversationThread, WorkspaceMessage};
+use super::workspace_agent::{ConversationThread, WorkspaceAgentState, WorkspaceMessage};
 use crate::service::{DesktopService, ServiceInner, broadcast_workspace_update};
 use chrono::{DateTime, FixedOffset, Local, Utc};
 use forecast::Forecast;
@@ -14,15 +13,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Source {
-    thread: String,
-    message: u64,
-    digest: [u8; 32],
-    sent: DateTime<FixedOffset>,
-    queued: bool,
-}
-
+use cloak_core::predict::daily::Source;
 pub fn eligible(t: &ConversationThread) -> bool {
     t.saved
         && !t.exclude_personal_context
@@ -37,32 +28,36 @@ fn available(g: &ServiceInner) -> bool {
     !g.meta.locked && !g.workspace_agent.paranoid_mode && !g.door_gateway.is_paranoid_enabled()
 }
 
-impl Source {
-    fn message<'a>(&self, g: &'a ServiceInner) -> Option<&'a WorkspaceMessage> {
-        self.message_for_role(g, "user")
+fn message<'a>(source: &Source, g: &'a ServiceInner) -> Option<&'a WorkspaceMessage> {
+    if !available(g) {
+        return None;
     }
+    resolve(&g.workspace_agent, source, "user")
+}
 
-    fn message_for_role<'a>(
-        &self,
-        g: &'a ServiceInner,
-        role: &str,
-    ) -> Option<&'a WorkspaceMessage> {
-        let wa = &g.workspace_agent;
-        if !available(g) || wa.gate_store.is_tombstoned(&self.thread) {
-            return None;
-        }
-        let t = wa.thread_by_id(&self.thread)?;
-        if !eligible(t) || t.save.sent_files.contains_key(&self.message) {
-            return None;
-        }
-        t.messages.iter().find(|m| {
-            m.id == self.message
-                && m.role == role
-                && m.completion_status.is_none()
-                && !m.streaming
-                && self.digest == <[u8; 32]>::from(Sha256::digest(m.content.as_bytes()))
-        })
+fn resolve_text<'a>(wa: &'a WorkspaceAgentState) -> impl Fn(&Source, &str) -> Option<&'a str> {
+    |source, role| resolve(wa, source, role).map(|m| m.content.as_str())
+}
+
+fn resolve<'a>(
+    wa: &'a WorkspaceAgentState,
+    source: &Source,
+    role: &str,
+) -> Option<&'a WorkspaceMessage> {
+    if wa.gate_store.is_tombstoned(&source.thread) {
+        return None;
     }
+    let t = wa.thread_by_id(&source.thread)?;
+    if !eligible(t) || t.save.sent_files.contains_key(&source.message) {
+        return None;
+    }
+    t.messages.iter().find(|m| {
+        m.id == source.message
+            && m.role == role
+            && m.completion_status.is_none()
+            && !m.streaming
+            && source.digest == <[u8; 32]>::from(Sha256::digest(m.content.as_bytes()))
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -160,6 +155,7 @@ pub struct Prediction {
     pub unread: bool,
 }
 
+#[derive(Default)]
 pub struct QuillView {
     pub board: daily::Board,
     pub research: bool,
@@ -204,7 +200,7 @@ fn side(yes: bool) -> &'static str {
 impl Record {
     fn view(&self, g: &ServiceInner) -> Option<Prediction> {
         let src = &self.source;
-        let msg = src.message(g)?;
+        let msg = message(src, g)?;
         let t = g.workspace_agent.thread_by_id(&src.thread)?;
         let quote = forecast::sentence(&msg.content, self.call.sentence)?;
         let mut history = format!("First call · {}", side(self.call.yes));
@@ -272,7 +268,7 @@ pub(crate) fn sent(
     {
         return;
     }
-    let source = Source::new(thread, m, queued, Local::now().fixed_offset());
+    let source = new_source(thread, m, queued, Local::now().fixed_offset());
     g.skycloak.quill.pending.insert(
         thread.into(),
         Pending {
@@ -285,15 +281,18 @@ pub(crate) fn sent(
     );
 }
 
-impl Source {
-    fn new(thread: &str, m: &WorkspaceMessage, queued: bool, sent: DateTime<FixedOffset>) -> Self {
-        Self {
-            thread: thread.into(),
-            message: m.id,
-            digest: Sha256::digest(m.content.as_bytes()).into(),
-            sent,
-            queued,
-        }
+fn new_source(
+    thread: &str,
+    m: &WorkspaceMessage,
+    queued: bool,
+    sent: DateTime<FixedOffset>,
+) -> Source {
+    Source {
+        thread: thread.into(),
+        message: m.id,
+        digest: Sha256::digest(m.content.as_bytes()).into(),
+        sent,
+        queued,
     }
 }
 
@@ -311,7 +310,7 @@ pub(crate) fn finish(
     let Some(p) = q.pending.remove(thread) else {
         return;
     };
-    if !success || q.paused || p.source.message(g).is_none() {
+    if !success || q.paused || message(&p.source, g).is_none() {
         return;
     }
     let Some(t) = g.workspace_agent.thread_by_id(thread) else {
@@ -342,7 +341,7 @@ pub(crate) fn finish(
         })
     {
         q.daily.observe(
-            Source::new(thread, m, false, completed),
+            new_source(thread, m, false, completed),
             Some(model),
             &m.content,
         );
@@ -362,8 +361,9 @@ fn reconcile_journal(g: &mut ServiceInner, removed: Option<&str>) -> Result<Vec<
         let missing = thread.is_none() && wa.gate_store.loaded_session(id).is_none();
         if removed != Some(id) && !wa.gate_store.is_tombstoned(id) {
             let absent = missing
-                || thread
-                    .is_some_and(|t| !t.saved || (eligible(t) && item.source.message(g).is_none()));
+                || thread.is_some_and(|t| {
+                    !t.saved || (eligible(t) && message(&item.source, g).is_none())
+                });
             if !absent {
                 return true;
             }
@@ -437,11 +437,23 @@ impl DesktopService {
     }
 
     pub fn quill_view(&self) -> Option<QuillView> {
+        self.quill_view_for(daily::desk::Mode::Combined)
+    }
+
+    pub fn quill_view_for(&self, mode: daily::desk::Mode) -> Option<QuillView> {
         let g = self.lock_inner();
         if !available(&g) {
             return None;
         }
         let q = &g.skycloak.quill;
+        let board = daily::view(&g, mode);
+        if !mode.markets() {
+            return Some(QuillView {
+                board,
+                paused: q.paused,
+                ..Default::default()
+            });
+        }
         let id = &g.workspace_agent.active_thread_id;
         let t = g.workspace_agent.thread_by_id(id);
         let journal = q.journal.as_deref().unwrap_or_default();
@@ -452,7 +464,7 @@ impl DesktopService {
             eligible: t.is_some_and(eligible),
             discover: q.discover.contains(id),
             research: q.daily.research.contains(id),
-            board: q.daily.view(&g),
+            board,
             enabled_chats: q.discover.union(&q.daily.research).count(),
             paused: q.paused,
             open: q.journal.is_some(),
@@ -470,7 +482,7 @@ impl DesktopService {
         let root = g.workspace_agent.workspace_root.clone();
         let stale = "This forecast changed. Reopen the journal to review it.";
         match action {
-            QuillAction::Markets(change) => daily::Daily::change(&mut g, change)?,
+            QuillAction::Markets(change) => daily::change(&mut g, change)?,
             QuillAction::Discover(ref id, on) | QuillAction::Research(ref id, on) => {
                 let research = matches!(action, QuillAction::Research(..));
                 let id = id.clone();
@@ -527,7 +539,7 @@ impl DesktopService {
                 if matches!(action, QuillAction::Save(_)) {
                     if q.paused
                         || !q.discover.contains(&thread)
-                        || item.source.message(&g).is_none()
+                        || message(&item.source, &g).is_none()
                     {
                         return Err(stale.into());
                     }
@@ -550,7 +562,7 @@ impl DesktopService {
                 let i = entries
                     .iter()
                     .position(|r| {
-                        r.id == id && r.version == prior && r.source.message(&g).is_some()
+                        r.id == id && r.version == prior && message(&r.source, &g).is_some()
                     })
                     .ok_or(stale)?;
                 let records = g.skycloak.quill.journal.as_mut().ok_or(stale)?;

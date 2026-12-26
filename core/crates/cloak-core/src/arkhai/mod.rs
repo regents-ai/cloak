@@ -1,5 +1,6 @@
 //! Arkhai Simple Compute Market (SCM) & Alkahest Escrow Engine.
 
+pub mod client;
 pub mod evm;
 pub mod identity;
 pub mod mcp;

@@ -3,7 +3,7 @@
 //! snapshot/restore, bounded single-worker Tor cover traffic, and local grammar-constrained
 //! prompt rewriter wiring.
 
-use super::boundless_sessions::{CloudRouteChange, next_allowed_route};
+use super::boundless_sessions::{CloudRouteChange, invalidate_boundless_in, next_allowed_route};
 
 mod backups;
 mod neural_pii;
@@ -231,6 +231,8 @@ pub(crate) struct DoorGatewayRuntime {
     cover_ctrl: Mutex<CoverSessionController>,
     cover_log: OnceLock<Arc<CoverLog>>,
     cover_nudge_tx: watch::Sender<u64>,
+    zkapi_nudge_tx: watch::Sender<u64>,
+    zkapi_cache: Mutex<zkapi::ZkApiRuntimeCache>,
     cover_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     tor_cache: Mutex<Option<CachedTorProxy>>,
     tor_probe: Mutex<Option<TorProbeCache>>,
@@ -631,6 +633,8 @@ pub struct ModelPreferences {
     pub free_memory: FreeMemory,
     pub proof_freshness: ProofFreshness,
     pub venice_all_tiers: bool,
+    // Older settings leave billing to the imported Mac configuration.
+    pub venice_pays: Option<cloak_core::VenicePays>,
 }
 
 impl ModelPreferences {
@@ -638,6 +642,9 @@ impl ModelPreferences {
         config.free_memory = self.free_memory;
         config.proof_freshness = self.proof_freshness;
         config.venice_all_tiers = self.venice_all_tiers;
+        if let Some(pays) = self.venice_pays {
+            config.venice_pays = pays;
+        }
     }
 }
 
@@ -708,6 +715,7 @@ pub(crate) fn load_readonly_cloak_config(
     ) {
         cfg.fireworks_residency = fw.residency;
     }
+    zkapi::load_zkapi_care_overlay(data_dir, &mut cfg);
     if let Some(policy) = read_bounded_json_opt::<DoorGatewayPolicy>(
         &policy_path(data_dir),
         POLICY_MAX_BYTES,
@@ -1125,6 +1133,7 @@ impl DoorGatewayRuntime {
         )
         .with_data_dir(data_dir.clone())
         .with_surplus_gate(Arc::clone(&surplus_gate))
+        .with_tempo_gate(Arc::clone(&tempo_gate))
         .with_cloak_tor(Arc::new(move || {
             let rt = lock_unpoison(&tor_ref).upgrade()?;
             rt.resolve_live_tor_addr()
@@ -1134,6 +1143,24 @@ impl DoorGatewayRuntime {
                 .with_tempo_deposit_path(Some(data_dir.join("tempo-deposit.json")));
         }
         let composite = Arc::new(composite_builder);
+        if !fixture_mode && !has_external_readonly_host {
+            let guard_read_dir = data_dir.clone();
+            let guard_write_dir = data_dir.clone();
+            composite.set_surplus_guard_hooks(
+                Arc::new(move || {
+                    crate::domains::workspace_agent::runtime::read_surplus_payment_guard(
+                        &guard_read_dir,
+                    )
+                }),
+                Arc::new(move |guard| {
+                    crate::domains::workspace_agent::runtime::persist_surplus_payment_guard(
+                        &guard_write_dir,
+                        guard,
+                        None,
+                    )
+                }),
+            );
+        }
         let requests_handled = Arc::new(AtomicU64::new(0));
         let upstream = Arc::new(CountingDoorUpstream {
             inner: Arc::clone(&composite),
@@ -1143,7 +1170,7 @@ impl DoorGatewayRuntime {
         let spend_ledger = if fixture_mode || has_external_readonly_host {
             SpendLedger::in_memory()
         } else {
-            SpendLedger::open_live(Some(data_dir.join("spend-ledger.json")), 200)
+            SpendLedger::start_desktop(&data_dir, 200)
         };
         let mut door_state = DoorState::new(cfg, spend_ledger, upstream).with_apps_path(apps_path);
         if policy.cloud_suspended {
@@ -1153,6 +1180,7 @@ impl DoorGatewayRuntime {
             door_state = door_state.with_boundless(Arc::clone(&composite));
         }
         let (cover_nudge_tx, _) = watch::channel(0u64);
+        let (zkapi_nudge_tx, _) = watch::channel(0u64);
         let (rewriter_stop_tx, _) = watch::channel(0u64);
 
         #[cfg(unix)]
@@ -1228,6 +1256,8 @@ impl DoorGatewayRuntime {
             cover_ctrl: Mutex::new(CoverSessionController::default()),
             cover_log: OnceLock::new(),
             cover_nudge_tx,
+            zkapi_nudge_tx,
+            zkapi_cache: Mutex::new(zkapi::ZkApiRuntimeCache::default()),
             cover_task: Mutex::new(None),
             tor_cache: Mutex::new(None),
             tor_probe: Mutex::new(None),
@@ -1239,6 +1269,7 @@ impl DoorGatewayRuntime {
             paranoid_status_cache: Mutex::new(None),
         });
         *lock_unpoison(&composite_tor_holder) = Arc::downgrade(&rt);
+        rt.sync_guest_transports();
         rt.install_reworder();
         // Door requests do not advance the ledger cursor. Wake the UI without passing request data.
         let mut activity = rt.door_state.watch_activity();
@@ -1551,19 +1582,35 @@ impl DoorGatewayRuntime {
 
     fn discover_tor_proxy(&self) -> Option<String> {
         let status = self.tor_manager.status();
-        #[cfg(unix)]
-        if let Some(sock) = status.unix_socks_path
-            && is_non_symlink_unix_socket(Path::new(&sock))
-        {
-            return Some(sock);
-        }
         match status.state {
-            TorState::Bootstrapped => status.socks_addr.map(|addr| format!("socks5h://{addr}")),
+            TorState::Bootstrapped => {
+                if let Some(addr) = status.socks_addr {
+                    return Some(format!("socks5h://{addr}"));
+                }
+                #[cfg(unix)]
+                if let Some(sock) = status.unix_socks_path
+                    && is_non_symlink_unix_socket(Path::new(&sock))
+                {
+                    return Some(sock);
+                }
+                None
+            }
             // Tor creates its socket before bootstrap finishes. Directory discovery
             // would mistake that socket for a ready external proxy.
             TorState::Starting => None,
             TorState::Stopped | TorState::Failed | TorState::Unavailable => {
-                discover_live_tor_proxy(&self.data_dir, self.readonly_host_dir.as_deref(), true)
+                let found = discover_live_tor_proxy(
+                    &self.data_dir,
+                    self.readonly_host_dir.as_deref(),
+                    true,
+                )?;
+                #[cfg(unix)]
+                if default_tor_unix_socket_path(&self.data_dir).to_str() == Some(found.as_str())
+                    && UnixStream::connect(&found).is_err()
+                {
+                    return None;
+                }
+                Some(found)
             }
         }
     }
@@ -1651,6 +1698,7 @@ impl DoorGatewayRuntime {
                 let rt_probe = Arc::clone(&rt);
                 let _ =
                     tokio::task::spawn_blocking(move || rt_probe.refresh_tor_probe_sync()).await;
+                rt.sync_guest_transports();
                 rt.sync_door_config_and_readiness();
                 rt.notify_ui();
             } else if rt.tor_gen.load(Ordering::Acquire) != my_gen && rt.should_run_managed_tor() {
@@ -1956,6 +2004,7 @@ impl DoorGatewayRuntime {
         }
         self.context_backend.detach();
         self.context_backend.cancel_pending_prompt();
+        self.detach_guest_transports();
         self.door_state.cancel_boundless_review();
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.server_gen.fetch_add(1, Ordering::SeqCst);
@@ -2372,6 +2421,20 @@ impl ServiceInner {
             .map(|rt| rt.door_state.config().firewall_snapshot.token_tor)
     }
 
+    pub(crate) fn discover_managed_tor_endpoint(&self, tor_available: bool) -> Option<String> {
+        if !tor_available {
+            return None;
+        }
+        match self.door_gateway.get() {
+            Some(rt) => rt.discover_tor_proxy(),
+            None => discover_live_tor_proxy(
+                gateway_data_dir(self),
+                self.readonly_host_dir.as_deref(),
+                tor_available,
+            ),
+        }
+    }
+
     pub(crate) fn has_external_readonly_host(&self) -> bool {
         self.readonly_host_dir
             .as_deref()
@@ -2448,6 +2511,7 @@ impl DesktopService {
             free_memory: cfg.free_memory,
             proof_freshness: cfg.proof_freshness,
             venice_all_tiers: cfg.venice_all_tiers,
+            venice_pays: Some(cfg.venice_pays),
         }
     }
 
@@ -2608,6 +2672,13 @@ impl DesktopService {
         let ready =
             llama_st.running || !g.workspace_agent.missing_builtin_model() || label.is_some();
         (ready, label)
+    }
+
+    /// Use the same live Tor check as the status bar without gathering model and app details.
+    pub fn door_tor_ready(&self) -> bool {
+        let rt = self.door_rt();
+        let generation = rt.live_tor_generation(&lock_unpoison(&rt.state));
+        rt.probe_tor_snapshot(generation)
     }
 
     /// Returns a live snapshot of `CloakDoor`, Paranoid Mode, Tor cover traffic, and the prompt rewriter.
@@ -3017,7 +3088,7 @@ impl DesktopService {
 
         if token_tor.is_some() {
             rt.door_state.cancel_boundless_review();
-            crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
+            invalidate_boundless_in(&mut self.lock_inner());
         }
         if cfg.neural_pii_enabled == Some(false) {
             rt.neural_pii.invalidate();
@@ -3032,7 +3103,7 @@ impl DesktopService {
                     ..Default::default()
                 });
             });
-            crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
+            invalidate_boundless_in(&mut self.lock_inner());
             if cfg == DoorGatewayConfig::default() {
                 rt.generation.fetch_add(1, Ordering::SeqCst);
                 rt.notify_ui();
@@ -3094,6 +3165,9 @@ impl DesktopService {
             rt.stop_rewriter_worker();
         }
         rt.refresh_probes();
+        if cfg.cover_traffic.is_some() {
+            rt.sync_guest_transports();
+        }
         rt.sync_door_config_and_readiness();
         if need_server_reconcile {
             rt.reconcile_server(cfg.restart);
@@ -3151,7 +3225,7 @@ impl DesktopService {
                 }
                 if route == DoorRoute::Local {
                     rt.door_state.set_connected_app_route(route);
-                    g.boundless.invalidate_all();
+                    invalidate_boundless_in(&mut g);
                 }
                 (route, stage)
             };
@@ -3164,7 +3238,7 @@ impl DesktopService {
             if saved.is_ok() && !stage && route.is_cloud() {
                 rt.door_state.set_connected_app_route(route);
                 if previous != route {
-                    g.boundless.invalidate_all();
+                    invalidate_boundless_in(&mut g);
                 }
             }
             g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
@@ -3199,6 +3273,10 @@ impl DesktopService {
     pub fn door_gateway_reload_credentials(&self) {
         self.lock_inner().boundless_verified = None;
         self.door_rt().door_state.cancel_boundless_review();
+        self.door_gateway_refresh_store();
+    }
+
+    pub(super) fn door_gateway_refresh_store(&self) {
         let rt = {
             let g = self.lock_inner();
             if g.meta.locked {
@@ -3551,6 +3629,7 @@ impl DesktopService {
                 }
             }
         }
+        rt.on_zkapi_lifecycle_change();
         rt.door_state.cancel_boundless_review();
         rt.notify_ui();
     }
@@ -3583,6 +3662,7 @@ impl DesktopService {
                 *lock_unpoison(&rt.fallback_local_url) = host_cfg.local_server_url;
             }
         }
+        rt.sync_guest_transports();
         rt.sync_door_config_and_readiness();
         if !rt.door_state.config().neural_pii {
             rt.neural_pii.invalidate();
@@ -3591,5 +3671,13 @@ impl DesktopService {
 }
 
 mod boundless;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod sealed_guest;
+mod zkapi;
 pub use boundless::{BoundlessModel, BoundlessPrice};
 pub use cloak_door::server::{BoundlessReview, BoundlessReviewStep, BoundlessTaskSession};
+pub use cloak_door::{PayQuote, WithdrawalFeeEstimate, ZkApiState, ZkApiWallet};
+pub use zkapi::{
+    ZkApiDepositSnapshot, ZkApiWithdrawOutcome, ZkApiWithdrawalQuoteView, format_eth_wei,
+    format_zkapi_expiry_date, quote_expires_at_unix_secs,
+};

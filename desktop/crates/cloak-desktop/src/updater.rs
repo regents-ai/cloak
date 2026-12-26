@@ -5,6 +5,10 @@
 use crate::shared_shell::is_headless_cli_probe;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::diagnostics::redact_diagnostic_text;
+use cloak_desktop_service::domains::updater::{
+    InstallAction, download_and_verify_release, fetch_and_compare_updates, format_display_version,
+    launch_verified_installer, validate_staged_update_path,
+};
 #[cfg(test)]
 use cloak_desktop_service::domains::updater::{
     LinuxUpdateArtifact, classify_linux_update_artifact,
@@ -12,13 +16,9 @@ use cloak_desktop_service::domains::updater::{
 pub use cloak_desktop_service::domains::updater::{
     MACOS_BETA_APPCAST_URL, MACOS_STABLE_APPCAST_URL, PINNED_MACOS_SPARKLE_PUBKEY,
     RELEASES_PAGE_URL, SignatureKind, UpdateChannel, UpdateEvent, UpdateRelease, UpdaterSnapshot,
-    UpdaterState, WINDOWS_BETA_FEED_URL, WINDOWS_STABLE_FEED_URL, is_newer_release,
+    UpdaterState, VerifiedUpdate, WINDOWS_BETA_FEED_URL, WINDOWS_STABLE_FEED_URL, is_newer_release,
     parse_appcast_xml, parse_tauri_update_json, validate_https_url,
     verify_sparkle_ed25519_with_key,
-};
-use cloak_desktop_service::domains::updater::{
-    download_and_verify_release, fetch_and_compare_updates, format_display_version,
-    launch_verified_installer, reverify_staged_update_digest, validate_staged_update_path,
 };
 use cloak_platform::{PlatformCapabilities, evaluate_signed_updater_gate};
 use cloak_ui_kit::Format;
@@ -84,6 +84,7 @@ struct UpdaterGlobal {
     install_pending: bool,
     status_notice: Option<String>,
     last_notified_version: Option<String>,
+    last_check: Option<chrono::DateTime<chrono::Local>>,
 }
 
 impl Global for UpdaterGlobal {}
@@ -102,6 +103,7 @@ impl UpdaterGlobal {
                 install_pending: false,
                 status_notice: None,
                 last_notified_version: None,
+                last_check: None,
             });
         }
     }
@@ -118,37 +120,36 @@ impl UpdaterGlobal {
         let next = match outcome {
             Ok(state) => state,
             Err(err) => {
-                self.set_error(redact_diagnostic_text(&err));
+                let message = redact_diagnostic_text(&err);
+                if let UpdaterState::Downloading { release, .. }
+                | UpdaterState::Verifying { release } = &self.state
+                {
+                    self.state = UpdaterState::UpdateAvailable(release.clone());
+                    self.status_notice = Some(message);
+                } else {
+                    self.set_error(message);
+                }
                 return false;
             }
         };
         let mut notify = false;
-        self.status_notice = match &next {
-            UpdaterState::UpToDate { latest, .. } => Some(format!(
-                "Up to date (latest {}: {latest}).",
-                self.channel.label()
-            )),
+        self.status_notice = None;
+        match &next {
             UpdaterState::UpdateAvailable(release) => {
                 let version = release.display_version();
-                let notice = format!("Signed release {version} is available.");
                 if self.last_notified_version.as_ref() != Some(&version) {
                     self.last_notified_version = Some(version);
                     notify = true;
                 }
-                Some(notice)
             }
-            UpdaterState::Verified {
-                release, sha256, ..
-            } => {
-                self.verified_channel = Some(self.channel);
-                let prefix: String = sha256.chars().take(12).collect();
-                Some(format!(
-                    "Signature verified for {} (sha256:{prefix}…).",
-                    release.display_version()
-                ))
+            UpdaterState::Verified(_) => self.verified_channel = Some(self.channel),
+            UpdaterState::UpToDate { .. } => {
+                self.status_notice = self
+                    .last_check
+                    .map(|t| format!("Last checked at {}", t.format("%H:%M")));
             }
-            _ => None,
-        };
+            _ => {}
+        }
         self.state = next;
         notify
     }
@@ -171,8 +172,12 @@ impl UpdaterGlobal {
         if let Some(abort) = self.active_abort.take() {
             abort();
         }
-        if self.state.is_busy() {
-            self.state = UpdaterState::Idle;
+        match &self.state {
+            UpdaterState::Downloading { release, .. } | UpdaterState::Verifying { release } => {
+                self.state = UpdaterState::UpdateAvailable(release.clone());
+            }
+            UpdaterState::Checking => self.state = UpdaterState::Idle,
+            _ => {}
         }
         if was_busy || notice.is_some() {
             self.status_notice = notice;
@@ -184,6 +189,7 @@ impl UpdaterGlobal {
 pub fn updater_snapshot(cx: &App) -> UpdaterSnapshot {
     if let Some(g) = cx.try_global::<UpdaterGlobal>() {
         UpdaterSnapshot {
+            install_pending: g.install_pending,
             channel: g.channel,
             state: g.state.clone(),
             status_notice: g.status_notice.clone(),
@@ -191,6 +197,7 @@ pub fn updater_snapshot(cx: &App) -> UpdaterSnapshot {
     } else {
         let ident = current_bundle_identity(cx);
         UpdaterSnapshot {
+            install_pending: false,
             channel: default_update_channel_for(&ident),
             state: UpdaterState::Idle,
             status_notice: None,
@@ -201,28 +208,6 @@ pub fn updater_snapshot(cx: &App) -> UpdaterSnapshot {
 pub fn updater_available_version(cx: &App) -> Option<String> {
     cx.try_global::<UpdaterGlobal>()
         .and_then(|g| g.state.available_version())
-}
-
-pub fn set_updater_channel(channel: UpdateChannel, cx: &mut App) {
-    UpdaterGlobal::ensure(cx);
-    cx.update_global::<UpdaterGlobal, _>(|g, _| {
-        if g.channel != channel {
-            g.cancel_active_locked(None);
-            let notice = if matches!(g.state, UpdaterState::Verified { .. }) {
-                format!(
-                    "Switched to {}. Cleared the {} installer from Updates.",
-                    channel.label(),
-                    g.channel.label()
-                )
-            } else {
-                format!("Update channel set to {}.", channel.label())
-            };
-            g.channel = channel;
-            g.state = UpdaterState::Idle;
-            g.verified_channel = None;
-            g.status_notice = Some(notice);
-        }
-    });
 }
 
 pub fn cancel_active_update(reason: Option<String>, cx: &mut App) -> bool {
@@ -263,6 +248,54 @@ pub fn stop_workspace_imports(cx: &mut App) -> impl Future<Output = ()> + use<> 
 }
 
 impl WorkspaceWindow {
+    // Use the persisted choice on every launch. Only an explicit channel change
+    // requests an immediate check, independent of the automatic check preference.
+    pub(crate) fn sync_update_preferences(&self, cx: &mut Context<Self>) {
+        let (preferred, auto) = self.settings_updates(cx);
+        let channel =
+            preferred.unwrap_or_else(|| default_update_channel_for(&current_bundle_identity(cx)));
+        let initialized = cx.has_global::<UpdaterGlobal>();
+        UpdaterGlobal::ensure(cx);
+        let g = cx.global_mut::<UpdaterGlobal>();
+        let changed = channel != g.channel;
+        if changed {
+            g.cancel_active_locked(None);
+            g.channel = channel;
+            g.verified_channel = None;
+            g.state = UpdaterState::Idle;
+            g.last_check = None;
+            g.last_notified_version = None;
+            g.status_notice = None;
+        }
+        // Match the 0.11 foreground refresh interval and never interrupt an offer.
+        let due = auto
+            && g.state.release().is_none()
+            && g.last_check
+                .is_none_or(|t| chrono::Local::now() - t >= chrono::Duration::minutes(30));
+        if (due || (initialized && changed))
+            && !self.service.has_external_readonly_host()
+            && !self
+                .service
+                .platform_capabilities()
+                .updater_requires_manual_install_current()
+            && self.updater_policy_block_reason(cx).is_none()
+        {
+            self.start_update_transfer(None, cx);
+        }
+    }
+
+    pub(crate) fn dismiss_verified_update(&self, cx: &mut Context<Self>) {
+        let g = cx.global_mut::<UpdaterGlobal>();
+        if matches!(g.state, UpdaterState::Verified(_)) && !g.install_pending {
+            g.cancel_active_locked(None);
+            g.verified_channel = None;
+            g.state = UpdaterState::Idle;
+            g.status_notice = None;
+            self.sync_native_tray_state(cx);
+            cx.refresh_windows();
+        }
+    }
+
     fn updater_policy_block_reason(&self, cx: &mut App) -> Option<String> {
         if cfg!(test) || self.service.is_fixture_mode() || is_headless_cli_probe() {
             return Some("Signed updates are disabled in fixture and probe sessions.".into());
@@ -347,8 +380,17 @@ impl WorkspaceWindow {
         {
             return;
         }
+        if g.transfer_active() || g.install_pending {
+            return;
+        }
         let channel = g.channel;
         let checking = release.is_none();
+        let previous = match &g.state {
+            UpdaterState::Verified(update) if g.verified_channel == Some(channel) => {
+                Some(update.clone())
+            }
+            _ => None,
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let (tx, rx) = smol::channel::bounded(if checking { 1 } else { 16 });
@@ -360,11 +402,7 @@ impl WorkspaceWindow {
                 let result =
                     download_and_verify_release(&release, &data_dir, &worker_cancel, &tx, &bridge)
                         .await
-                        .map(|(path, sha256)| UpdaterState::Verified {
-                            release,
-                            path,
-                            sha256,
-                        });
+                        .map(UpdaterState::Verified);
                 let _ = tx.send(UpdateEvent::Finished(result)).await;
             })
         } else {
@@ -379,6 +417,15 @@ impl WorkspaceWindow {
                     &worker_cancel,
                 )
                 .await;
+                // A manual recheck must not force a second download of the same signed file.
+                let result = match (previous, result) {
+                    (Some(prior), Ok(UpdaterState::UpdateAvailable(latest)))
+                        if prior.release == latest =>
+                    {
+                        Ok(UpdaterState::Verified(prior))
+                    }
+                    (_, result) => result,
+                };
                 let _ = tx.send(UpdateEvent::Finished(result)).await;
             })
         };
@@ -386,10 +433,7 @@ impl WorkspaceWindow {
         g.cancel_active_locked(None);
         g.verified_channel = None;
         if let Some(release) = release {
-            g.status_notice = Some(format!(
-                "Downloading release {}…",
-                release.display_version()
-            ));
+            g.status_notice = None;
             g.state = UpdaterState::Downloading {
                 total_bytes: release.expected_bytes.unwrap_or(0),
                 bytes_done: 0,
@@ -397,7 +441,8 @@ impl WorkspaceWindow {
             };
         } else {
             g.state = UpdaterState::Checking;
-            g.status_notice = Some(format!("Checking {} signed release feed…", channel.label()));
+            g.last_check = Some(chrono::Local::now());
+            g.status_notice = None;
         }
         g.active_cancel = Some(cancel);
         g.active_abort = Some(Box::new(move || join.abort()));
@@ -459,8 +504,7 @@ impl WorkspaceWindow {
                         }
                         UpdateEvent::Verifying(release) => {
                             g.state = UpdaterState::Verifying { release };
-                            g.status_notice =
-                                Some("Verifying cryptographic signature and SHA-256…".into());
+                            g.status_notice = None;
                         }
                         UpdateEvent::Finished(result) => {
                             let notify = g.finish_transfer(result);
@@ -490,7 +534,7 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    fn installer_blocked(&self, cx: &mut App) -> bool {
+    fn installer_blocked(&self, cx: &App) -> bool {
         cfg!(test)
             || self.service.is_fixture_mode()
             || is_headless_cli_probe()
@@ -498,56 +542,93 @@ impl WorkspaceWindow {
             || !self.service.snapshot().is_ok_and(|s| !s.locked)
     }
 
-    pub(crate) fn install_verified_update(&mut self, cx: &mut Context<Self>) {
-        const BLOCKED: &str =
-            "Cloak needs an unlocked session outside preview or probe mode to open the installer.";
-        UpdaterGlobal::ensure(cx);
+    fn current_download(&self, cx: &mut Context<Self>) -> Option<VerifiedUpdate> {
         if self.installer_blocked(cx) {
-            cancel_active_update(Some(BLOCKED.into()), cx);
-            self.sync_native_tray_state(cx);
-            cx.notify();
-            return;
+            return None;
         }
-        let g = cx.global::<UpdaterGlobal>();
-        let verified = match &g.state {
-            UpdaterState::Verified {
-                release,
-                path,
-                sha256,
-            } if g.verified_channel == Some(g.channel) => {
-                (release.clone(), path.clone(), sha256.clone())
-            }
-            _ => return,
+        let g = cx.try_global::<UpdaterGlobal>()?;
+        let UpdaterState::Verified(update) = &g.state else {
+            return None;
         };
-        let (release, path, expected_sha) = verified;
-        if let Err(err) = validate_staged_update_path(&self.service.data_dir(), &path) {
-            cx.update_global::<UpdaterGlobal, _>(|g, _| {
-                g.cancel_active_locked(None);
-                g.set_error(err);
-            });
+        if g.install_pending || g.verified_channel != Some(g.channel) {
+            return None;
+        }
+        if let Err(err) = validate_staged_update_path(&self.service.data_dir(), &update.path) {
+            cx.global_mut::<UpdaterGlobal>().set_error(err);
             self.sync_native_tray_state(cx);
             cx.notify();
-            return;
+            return None;
         }
-        let identity = current_bundle_identity(cx);
-        let op_gen = cx.update_global::<UpdaterGlobal, u64>(|g, _| {
+        Some(update.clone())
+    }
+
+    /// A second Download saves a local copy, without fetching the installer again.
+    pub(crate) fn save_update_copy(&self, cx: &mut Context<Self>) {
+        let Some(update) = self.current_download(cx) else {
+            return;
+        };
+        let op = cx.global::<UpdaterGlobal>().op_gen;
+        let dir = cloak_core::storage::user_home_dir().unwrap_or_else(|| self.service.data_dir());
+        let picker = cx.prompt_for_new_path(
+            &dir.join("Downloads"),
+            update.path.file_name().and_then(|n| n.to_str()),
+        );
+        cx.spawn(async move |weak, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(dest))) => {
+                    if !cx.update(|cx| {
+                        UpdaterGlobal::is_current(cx, op)
+                            && weak
+                                .upgrade()
+                                .is_some_and(|w| !w.read(cx).installer_blocked(cx))
+                    }) {
+                        return;
+                    }
+                    cx.background_executor()
+                        .spawn(async move {
+                            update
+                                .copy_verified(&dest)
+                                .map(|_| "Saved a verified copy.".to_owned())
+                        })
+                        .await
+                }
+                Ok(Ok(None)) => return,
+                _ => Err("Couldn’t open the save dialog.".into()),
+            };
+            cx.update(|cx| {
+                if UpdaterGlobal::is_current(cx, op) {
+                    cx.global_mut::<UpdaterGlobal>().status_notice =
+                        Some(result.unwrap_or_else(|e| e));
+                    cx.refresh_windows();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn install_verified_update(&mut self, cx: &mut Context<Self>) {
+        let Some(update) = self.current_download(cx) else {
+            return;
+        };
+        let dev = current_bundle_identity(cx).is_dev;
+        let op_gen = cx.update_global::<UpdaterGlobal, _>(|g, _| {
             g.op_gen = g.op_gen.saturating_add(1);
             g.install_pending = true;
-            g.status_notice = Some("Re-verifying staged update digest before opening…".into());
+            g.status_notice = None;
             g.op_gen
         });
-        cx.notify();
-        let drain = (!identity.is_dev).then(|| stop_workspace_imports(cx));
+        cx.refresh_windows();
+        // The Mac restart uses the regular app quit handler. External installers
+        // need in-flight imports stopped before they take control.
+        let drain = (!dev && !self.service.platform_capabilities().updater_uses_appcast())
+            .then(|| stop_workspace_imports(cx));
         cx.spawn(async move |weak, cx| {
             if let Some(drain) = drain {
                 drain.await;
             }
             let check = cx
                 .background_executor()
-                .spawn(async move {
-                    reverify_staged_update_digest(&path, &expected_sha)?;
-                    Ok::<_, String>((path, identity, release))
-                })
+                .spawn(async move { update.prepare_install(dev) })
                 .await;
             cx.update(|cx| {
                 if !UpdaterGlobal::is_current(cx, op_gen) {
@@ -558,39 +639,71 @@ impl WorkspaceWindow {
                     cx.refresh_windows();
                     return;
                 };
-                if host.update(cx, |this, cx| this.installer_blocked(cx)) {
-                    cancel_active_update(Some(BLOCKED.into()), cx);
-                } else {
-                    let g = cx.global_mut::<UpdaterGlobal>();
-                    g.install_pending = false;
-                    if g.verified_channel != Some(g.channel) {
-                        return;
-                    }
-                    match check {
-                        Err(err) => g.set_error(err),
-                        Ok((path, identity, _)) if identity.is_dev => {
-                            g.status_notice = Some(format!(
-                                "Dev build ({}): open verified release manually at {} (production Cloak is untouched).",
-                                identity.display_name,
-                                path.display()
-                            ));
+                if host.read(cx).installer_blocked(cx) {
+                    cancel_active_update(Some("Unlock Cloak to install the update.".into()), cx);
+                    cx.refresh_windows();
+                    return;
+                }
+                let service = host.read(cx).service.clone();
+                let g = cx.global_mut::<UpdaterGlobal>();
+                g.install_pending = false;
+                match check {
+                    Err(err) => {
+                        if let UpdaterState::Verified(previous) = &g.state {
+                            g.state = UpdaterState::UpdateAvailable(previous.release.clone());
+                            g.verified_channel = None;
                         }
-                        Ok((path, _, release)) => {
-                            let service = host.read(cx).service.clone();
-                            let result = service.handle_lifecycle_event(
-                                cloak_desktop_service::LifecycleEvent::PreparingForExit,
-                            );
-                            let g = cx.global_mut::<UpdaterGlobal>();
-                            match result {
-                                Ok(_) => {
-                                    g.status_notice =
-                                        Some(launch_verified_installer(&path, &release));
-                                }
-                                Err(_) => {
-                                    g.set_error("Couldn’t stop background work. Try again.".into());
-                                }
+                        g.status_notice = Some(err);
+                    }
+                    Ok(InstallAction::Preview(path)) => {
+                        g.status_notice = Some(format!("Verified installer at {}", path.display()));
+                    }
+                    Ok(InstallAction::External(update)) => {
+                        let result = service.handle_lifecycle_event(
+                            cloak_desktop_service::LifecycleEvent::PreparingForExit,
+                        );
+                        let g = cx.global_mut::<UpdaterGlobal>();
+                        match result {
+                            Ok(_) => {
+                                g.status_notice =
+                                    Some(launch_verified_installer(&update.path, &update.release))
+                            }
+                            Err(_) => {
+                                g.set_error("Couldn’t stop background work. Try again.".into())
                             }
                         }
+                    }
+                    Ok(InstallAction::Restart(replace)) => {
+                        g.install_pending = true;
+                        crate::spheres::chat::saved_work::save_for_update(
+                            service,
+                            cx,
+                            move |saved, cx| {
+                                if !UpdaterGlobal::is_current(cx, op_gen) {
+                                    return;
+                                }
+                                let blocked = weak
+                                    .upgrade()
+                                    .is_none_or(|w| w.read(cx).installer_blocked(cx));
+                                let g = cx.global_mut::<UpdaterGlobal>();
+                                g.install_pending = false;
+                                if blocked || g.verified_channel != Some(g.channel) {
+                                    return;
+                                }
+                                if !saved {
+                                    g.status_notice =
+                                        Some("Save your open edits, then install again.".into());
+                                    return;
+                                }
+                                match replace() {
+                                    Ok(app) => {
+                                        cx.set_restart_path(app);
+                                        cx.restart();
+                                    }
+                                    Err(err) => g.status_notice = Some(err),
+                                }
+                            },
+                        );
                     }
                 }
                 host.update(cx, |this, cx| this.sync_native_tray_state(cx));

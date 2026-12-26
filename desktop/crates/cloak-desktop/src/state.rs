@@ -7,8 +7,7 @@ use cloak_desktop_service::{
     TrayStatusProjection,
 };
 use cloak_preferences::{
-    PreferencesDocument, PreferencesPreview, RemovePlanPreview, ShareApplyResult, ShareCheckReport,
-    SharePlanPreview,
+    PreferencesDocument, RemovePlanPreview, ShareApplyResult, ShareCheckReport, SharePlanPreview,
 };
 use cloak_ui_kit::BreakUiMode;
 use gpui_kit::{App, Context};
@@ -61,7 +60,7 @@ impl CloakSphere {
             Self::Local => "Local",
             Self::Cloud => "Cloud",
             Self::Apps => "Apps",
-            Self::PrivateFunds => "Private",
+            Self::PrivateFunds => "Money",
             Self::Work => "Work",
             Self::Regents => "Regents",
             Self::Settings => "Settings",
@@ -72,7 +71,7 @@ impl CloakSphere {
         match self {
             Self::Cloud => "Cloud & Credits",
             Self::Apps => "Connected Apps",
-            Self::PrivateFunds => "Private Funds",
+            Self::PrivateFunds => "Money",
             Self::Work => "Local Work",
             Self::Chat | Self::Local | Self::Regents | Self::Settings => self.rail_label(),
         }
@@ -459,7 +458,6 @@ impl ChatStore {
 #[derive(Debug, Clone)]
 pub struct PreferencesStore {
     pub doc: PreferencesDocument,
-    pub agent_preview: Option<PreferencesPreview>,
     pub show_preferences_used_details: bool,
     pub show_advanced_onefold: bool,
     pub pending_share_preview: Option<SharePlanPreview>,
@@ -470,10 +468,9 @@ pub struct PreferencesStore {
 }
 
 impl PreferencesStore {
-    pub fn new(doc: PreferencesDocument, agent_preview: Option<PreferencesPreview>) -> Self {
+    pub fn new(doc: PreferencesDocument) -> Self {
         Self {
             doc,
-            agent_preview,
             show_preferences_used_details: false,
             show_advanced_onefold: false,
             pending_share_preview: None,

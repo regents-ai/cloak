@@ -29,7 +29,7 @@ use cloak_platform::{
     NativeNotificationSink, NativeTrayConfig, NativeTrayHandle, PlatformError, TrayAction,
     TrayMenuState, evaluate_signed_updater_gate,
 };
-use cloak_preferences::{PreferenceStatus, ResolveRequest};
+use cloak_preferences::PreferenceStatus;
 use cloak_ui_kit::{
     AgentDetailsSpec, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, Format, InputCap,
     LucideIcon, NoticeTone, SHOW_BREAK_UI, ThemeTokens, UiSurface,
@@ -360,6 +360,7 @@ pub struct WorkspaceWindow {
     has_unread_answer: bool,
     last_seen_reply_seq: u64,
     last_notified_reply_seq: u64,
+    last_widget_chat: Option<(String, bool)>,
     last_window_active: bool,
     entered_chat_on_first_click: bool,
     traffic_inspector_open: bool,
@@ -415,11 +416,6 @@ impl WorkspaceWindow {
         let funds = cx.new(|_| FundsStore::from_snapshot(&snap));
         let chat = cx.new(|_| ChatStore::new(service.chat_state()));
         let pref_doc = service.preferences_snapshot();
-        let pref_preview = service
-            .preview_preferences_for(&ResolveRequest::for_local_agent(
-                pref_doc.active_agent_guide_id.clone(),
-            ))
-            .ok();
         let initial_cand = pref_doc
             .items
             .iter()
@@ -427,7 +423,7 @@ impl WorkspaceWindow {
             .map(|i| (i.id, i.text.clone()));
         let active_candidate_id = initial_cand.as_ref().map(|(id, _)| *id);
         let init_cand_text = initial_cand.map(|(_, t)| t).unwrap_or_default();
-        let prefs = cx.new(|_| PreferencesStore::new(pref_doc, pref_preview));
+        let prefs = cx.new(|_| PreferencesStore::new(pref_doc));
         let host_snap = service.readonly_host_snapshot();
         let tray_snap = service
             .tray_status_projection()
@@ -495,13 +491,20 @@ impl WorkspaceWindow {
             .insert(my_win_id, (my_handle, my_weak));
         init_native_hotkeys(&service, &window_id, cx);
         let init_sess = session.read(cx).clone();
-        init_native_tray(&service, &init_sess, &init_profile_label, cx);
+        init_native_tray(
+            &service,
+            &init_sess,
+            &snap.positions,
+            &init_profile_label,
+            cx,
+        );
         init_door_bootstrap(&service, &window_id, cx);
         let close_sub = bind_workspace_close_sub(my_win_id, &window_id, &service, cx);
         let shortcuts = Self::listen_for_shortcuts(my_win_id, window_id.clone(), cx);
         cx.observe_window_activation(window, |ws, w, cx| {
             if w.is_window_active() {
                 ws.on_window_activated_check_private_unlock(cx);
+                ws.sync_update_preferences(cx);
             } else if matches!(ws.settings_presentation, Presentation::Inline) {
                 ws.cancel_shortcut_recording(cx);
             }
@@ -610,6 +613,7 @@ impl WorkspaceWindow {
             has_unread_answer: false,
             last_seen_reply_seq: initial_reply_seq,
             last_notified_reply_seq: initial_reply_seq,
+            last_widget_chat: None,
             last_window_active: true,
             entered_chat_on_first_click: false,
             traffic_inspector_open: false,
@@ -622,10 +626,15 @@ impl WorkspaceWindow {
             _stream_task: Some(stream_task),
         };
         ws.sync_private_unlock_expiry_timer(snap.private_unlocked_until_unix, cx);
+        ws.sync_update_preferences(cx);
         ws
     }
 
-    pub(crate) fn sync_native_tray_state(&self, cx: &mut App) {
+    pub(crate) fn sync_native_tray_state(&self, cx: &mut Context<Self>) {
+        let is_dev = cx
+            .try_global::<crate::updater::AppBundleIdentity>()
+            .is_none_or(|id| id.is_dev);
+        crate::macos_shell_bridge::publish_snapshot_for_window(&self.service, is_dev, Some(cx));
         if !tray::has_native_tray(cx) {
             return;
         }
@@ -637,6 +646,7 @@ impl WorkspaceWindow {
         let next = build_tray_menu_state(
             &door,
             Some(&cloud),
+            &self.funds.read(cx).positions,
             (s.locked, s.offline_session_enforced, s.security_profile),
             profile_label,
             avail,
@@ -736,22 +746,59 @@ impl WorkspaceWindow {
                     self.toggle_connected_apps(cx);
                 }
             }
-            TrayAction::ToggleCloudRouting => self.run_cloud_tray_op(
-                true,
-                |svc| {
-                    let en = !svc.cloud_routing_snapshot().enabled;
-                    svc.cloud_routing_set_enabled(en, None)
-                },
-                window,
-                cx,
-            ),
+            TrayAction::SetAppRequests(on) => self.set_app_requests(on, cx),
+            TrayAction::SetIncognito(on) => self.trigger_firewall_patch((None, Some(on), None), cx),
+            TrayAction::SelectCloudRoute(id) => {
+                if let Some(&route) = cloak_desktop_service::ALL_CLOUD_ROUTES.get(id) {
+                    self.run_cloud_tray_op(
+                        true,
+                        |svc| {
+                            let cloud = svc.cloud_routing_snapshot();
+                            if cloud.selected_route == route {
+                                Ok(cloud)
+                            } else {
+                                svc.cloud_routing_select_route(route)
+                            }
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            TrayAction::OpenProviderSettings => {
+                activate(window, cx);
+                let route = self.service.cloud_routing_snapshot().selected_route;
+                let sub = cloak_platform::chrome::CloudSubRoute::from_alias(route.as_str())
+                    .unwrap_or(cloak_platform::chrome::CloudSubRoute::Overview);
+                self.navigate_destination(CloakDestination::Cloud { sub }, window, cx);
+            }
+            TrayAction::ReviewDailyCap(amount) => {
+                activate(window, cx);
+                self.review_daily_cap(amount, window, cx);
+            }
+            TrayAction::ToggleCloudRouting | TrayAction::SetCloudRouting(_) => self
+                .run_cloud_tray_op(
+                    true,
+                    |svc| {
+                        let en = match action {
+                            TrayAction::SetCloudRouting(on) => on,
+                            _ => !svc.cloud_routing_snapshot().enabled,
+                        };
+                        svc.cloud_routing_set_enabled(en, None)
+                    },
+                    window,
+                    cx,
+                ),
             TrayAction::CycleCloudProvider => {
                 self.run_cloud_tray_op(true, DesktopService::cloud_routing_cycle_route, window, cx)
             }
-            TrayAction::ToggleCloudTor => self.run_cloud_tray_op(
+            TrayAction::ToggleCloudTor | TrayAction::SetCloudTor(_) => self.run_cloud_tray_op(
                 false,
                 |svc| {
-                    let tor = !svc.cloud_routing_snapshot().token_tor;
+                    let tor = match action {
+                        TrayAction::SetCloudTor(on) => on,
+                        _ => !svc.cloud_routing_snapshot().token_tor,
+                    };
                     svc.cloud_routing_set_tor(tor)
                 },
                 window,
@@ -785,14 +832,6 @@ impl WorkspaceWindow {
             TrayAction::CheckUpdates => {
                 activate(window, cx);
                 self.execute_tray_action(TrayMenuAction::CheckUpdates, window, cx);
-                if matches!(
-                    crate::updater::updater_snapshot(cx).state,
-                    crate::updater::UpdaterState::Idle
-                        | crate::updater::UpdaterState::UpToDate { .. }
-                        | crate::updater::UpdaterState::Error(_)
-                ) {
-                    self.trigger_live_update_check(cx);
-                }
             }
             _ => {}
         }
@@ -1062,7 +1101,7 @@ impl WorkspaceWindow {
             CloakSphere::Local => (LucideIcon::Laptop, 21.),
             CloakSphere::Cloud => (LucideIcon::Cloud, 20.),
             CloakSphere::Apps => (LucideIcon::Plug, 18.),
-            CloakSphere::PrivateFunds => (LucideIcon::ShieldLock, 17.),
+            CloakSphere::PrivateFunds => (LucideIcon::Wallet, 18.),
             CloakSphere::Work => (LucideIcon::Briefcase, 18.),
             CloakSphere::Regents => return BrandMark::crown(19., color).into_any_element(),
             CloakSphere::Settings => (LucideIcon::Settings, 17.),
@@ -1186,7 +1225,7 @@ impl WorkspaceWindow {
         self.drain_service_events(cx);
     }
 
-    fn push_session_notice(&self, msg: String, cx: &mut Context<Self>) {
+    pub(crate) fn push_session_notice(&self, msg: String, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| {
             s.last_notice = Some(msg);
             cx.notify();
@@ -1223,6 +1262,7 @@ impl WorkspaceWindow {
             self.pearl_ui.clear_sensitive();
             self.clear_quill_view(cx);
             self.on_voice_ui_session_locked(cx);
+            self.on_local_access_ui_session_locked(cx);
             self.on_settings_hard_lock(cx);
             crate::spheres::chat::popout::flush_all_locked_windows(self.service.clone(), cx);
         }
@@ -1305,6 +1345,7 @@ impl WorkspaceWindow {
         let live_gen = event.service_generation;
         match event.kind {
             ServiceEventKind::SnapshotResync { snapshot } => {
+                self.last_widget_chat = None;
                 self.apply_snapshot_to_stores(&snapshot, cx);
                 self.reconcile_active_review_on_resync(&snapshot, cx);
                 self.apply_lock_teardown_if_needed(snapshot.locked, cx);
@@ -1359,13 +1400,29 @@ impl WorkspaceWindow {
                         cx.notify();
                     });
                 }
+                self.last_widget_chat = None;
                 self.clamp_overlays_for_posture(cx);
                 self.sync_updater_posture(cx);
                 self.sync_native_tray_state(cx);
+                if !self.session.read(cx).locked {
+                    self.refresh_local_access_if_active(cx);
+                }
             }
             ServiceEventKind::WorkspaceUpdated { thread_id, .. } => {
                 self.sync_chat_unread_state(thread_id.as_deref(), cx);
                 self.maybe_notify_background_reply(thread_id.as_deref(), cx);
+                // A streaming answer fires this event many times. Only a change of route
+                // or local availability warrants refreshing the Mac widget.
+                if cloak_platform::HostOs::current() == cloak_platform::HostOs::MacOs
+                    && let Some(id) = cx.try_global::<crate::updater::AppBundleIdentity>()
+                    && !id.is_dev && !self.session.read(cx).locked
+                {
+                    let chat = self.service.workspace_chat_route_status();
+                    if self.last_widget_chat.as_ref() != Some(&chat) {
+                        self.last_widget_chat = Some(chat);
+                        crate::macos_shell_bridge::publish_snapshot_for_window(&self.service, id.is_dev, Some(cx));
+                    }
+                }
                 cx.notify();
             }
             ServiceEventKind::SaveAck { .. } => cx.notify(),
@@ -2057,19 +2114,7 @@ impl WorkspaceWindow {
             .disabled(self.session.read(cx).locked)
             .rounded(px(999.))
             .accessibility_id("topbar-network-traffic-sigil")
-            .tooltip("Network activity")
             .accessibility_label(format!("Network posture: {label}, {port_text}"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.session.read(cx).locked {
-                    return;
-                }
-                if let Presentation::Open { main, .. } = this.settings_presentation {
-                    let _ = cx.update_window(main, |_, w, _| w.activate_window());
-                }
-                this.traffic_inspector_open = !this.traffic_inspector_open;
-                this.agents_popover_open = false;
-                cx.notify();
-            }))
             .child(
                 h_flex()
                     .gap_1p5()
@@ -2535,7 +2580,17 @@ impl WorkspaceWindow {
             show_tips,
             cx,
         );
-        let sigil = self.render_network_traffic_sigil(&sess, door, compact, cx);
+        let sigil = self
+            .render_network_traffic_sigil(&sess, door, compact, cx)
+            .tooltip("Network activity")
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.session.read(cx).locked {
+                    return;
+                }
+                this.traffic_inspector_open = !this.traffic_inspector_open;
+                this.agents_popover_open = false;
+                cx.notify();
+            }));
         let right = h_flex()
             .min_w_0()
             .gap_1p5()
@@ -2929,6 +2984,7 @@ fn init_native_hotkeys(
 fn init_native_tray(
     service: &DesktopService,
     sess: &AppSession,
+    positions: &[wallet_clear_sign_core::Position],
     profile_label: &str,
     cx: &mut Context<WorkspaceWindow>,
 ) {
@@ -2954,6 +3010,7 @@ fn init_native_tray(
     let init_state = build_tray_menu_state(
         &door,
         Some(&cloud),
+        positions,
         posture,
         profile_label.to_owned(),
         avail,
@@ -3225,6 +3282,15 @@ pub fn sync_native_tray_after_lock(
     security_profile: SecurityProfile,
     cx: &mut App,
 ) {
+    let is_dev = cx
+        .try_global::<crate::updater::AppBundleIdentity>()
+        .is_none_or(|id| id.is_dev);
+    crate::macos_shell_bridge::publish_widget_snapshot_after_lock(
+        door,
+        locked,
+        offline_session,
+        is_dev,
+    );
     if !tray::has_native_tray(cx) {
         return;
     }
@@ -3234,6 +3300,7 @@ pub fn sync_native_tray_after_lock(
         build_tray_menu_state(
             door,
             None,
+            &[],
             (locked, offline_session, security_profile),
             profile_label,
             avail,
@@ -3245,6 +3312,7 @@ pub fn sync_native_tray_after_lock(
 fn build_tray_menu_state(
     door: &DoorGatewaySnapshot,
     cloud: Option<&cloak_desktop_service::CloudAgentRoutingSnapshot>,
+    positions: &[wallet_clear_sign_core::Position],
     (locked, offline_session, security_profile): (bool, bool, SecurityProfile),
     profile_label: String,
     available_version: Option<String>,
@@ -3256,6 +3324,11 @@ fn build_tray_menu_state(
     };
     let gate = evaluate_signed_updater_gate(wire, offline_session, false);
     TrayMenuState {
+        panel: cloud
+            .filter(|_| !locked)
+            .map_or_else(Default::default, |snap| {
+                WorkspaceWindow::tray_panel_state(snap, door.active_policy.mask_entities, positions)
+            }),
         door_port: door.bound_port.unwrap_or(door.configured_port),
         door_running: door.running,
         door_paused: door.paused,
@@ -3324,7 +3397,7 @@ impl WorkspaceWindow {
                 .render_private_funds_sphere(window, cx)
                 .into_any_element(),
             CloakSphere::Work => self.render_work_sphere(cx).into_any_element(),
-            CloakSphere::Regents => self.render_regents_sphere(cx).into_any_element(),
+            CloakSphere::Regents => self.render_regents_sphere(window, cx).into_any_element(),
             CloakSphere::Settings => self.render_settings_sphere(cx).into_any_element(),
         }
     }

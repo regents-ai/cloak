@@ -3,7 +3,10 @@
 mod break_ui;
 #[cfg(feature = "pack-peer-bridge")]
 mod children;
+mod cloud_review;
+mod compare_answers;
 mod details;
+mod legacy_restore;
 mod picker;
 pub(crate) mod popout;
 pub use popout::{
@@ -11,6 +14,7 @@ pub use popout::{
     is_chat_popout,
 };
 mod project_rail;
+mod receipt_evidence;
 mod review;
 pub mod saved_work;
 mod shield;
@@ -19,7 +23,13 @@ mod state;
 mod welcome;
 
 use self::break_ui::{ChatRenderData, build_worst_case_data, synth_huge_message};
+use self::compare_answers::{
+    render_ask_stronger_button, render_compare_action_button, render_comparison_banner,
+};
 use self::details::render_details_drawer;
+use self::legacy_restore::{
+    LegacyRestoreState, render_legacy_restore_banner, sync_legacy_restore_probe,
+};
 use self::picker::{
     render_missing_model_card, render_picker_brand_strip, render_route_lock_banner,
     render_two_part_route_picker,
@@ -29,6 +39,7 @@ use self::project_rail::{
     MAX_RAIL_DEPTH, MAX_RAIL_ENTRIES, render_project_rail, scan_project_files_bounded,
     should_auto_show_project_rail,
 };
+use self::receipt_evidence::{combine_details, render_message_receipt_bar};
 use self::review::{
     render_guest_check_comparison_card, render_review_card, render_uncertain_recovery_banner,
 };
@@ -182,6 +193,7 @@ pub(crate) struct ChatViewCtx<'a> {
     pub voice: &'a VoiceDomainSnapshot,
     pub sess: &'a AppSession,
     pub ui: &'a Entity<ChatUiState>,
+    pub legacy_restore: &'a Entity<LegacyRestoreState>,
     pub chat_input: &'a Entity<TextareaState>,
     pub saved_work: &'a Entity<SavedWork>,
     pub service: &'a DesktopService,
@@ -550,6 +562,9 @@ impl RenderOnce for ChatSphereSurface {
         let shield_cache = w.use_keyed_state("cloak-chat-shield-mcp", cx, |_, _| {
             ShieldMcpCache::default()
         });
+        let legacy_restore = w.use_keyed_state("cloak-chat-legacy-restore", cx, |_, _| {
+            LegacyRestoreState::default()
+        });
         let (ws, voice, sess) = (
             self.service.workspace_agent_snapshot(),
             self.service.voice_snapshot(),
@@ -558,6 +573,7 @@ impl RenderOnce for ChatSphereSurface {
         let prev_gen = ui.read(cx).last_service_generation;
         if sess.locked || (prev_gen != 0 && prev_gen != sess.service_generation) {
             shield_cache.update(cx, |c, _| c.clear());
+            legacy_restore.update(cx, |c, _| c.reset_for_lock());
             ui.update(cx, |u, cx| {
                 u.reset_for_lock(&self.service, &find_inp, w, cx);
                 u.last_service_generation = sess.service_generation;
@@ -632,6 +648,14 @@ impl RenderOnce for ChatSphereSurface {
             .and_then(|gid| ws.grants.iter().find(|g| g.id == gid));
         if bmode == BreakUiMode::Normal {
             self.sync_rail(&ui, active_g, w, cx);
+            sync_legacy_restore_probe(
+                &legacy_restore,
+                &ws,
+                (&sess, true),
+                (&self.service, &self.session),
+                w,
+                cx,
+            );
         }
         let (route, model) = self
             .service
@@ -666,6 +690,7 @@ impl RenderOnce for ChatSphereSurface {
             voice: &voice,
             sess: &sess,
             ui: &ui,
+            legacy_restore: &legacy_restore,
             chat_input: &self.chat_input,
             saved_work: &self.saved_work,
             service: &self.service,
@@ -1264,6 +1289,7 @@ fn render_chat_workbench(
         GuidanceFlags {
             has_patch: patch.is_some(),
             welcome,
+            offer_folder: !folder_open && g.is_none_or(|g| g.revoked),
             folder_open,
             picker_open,
             in_break,
@@ -1347,82 +1373,11 @@ fn render_chat_workbench(
 struct GuidanceFlags {
     has_patch: bool,
     welcome: bool,
+    offer_folder: bool,
     folder_open: bool,
     picker_open: bool,
     in_break: bool,
     tight: bool,
-}
-
-fn cloud_disclosure_card(t: &ConversationThread, ctx: &ChatCtx, cx: &App) -> Option<AnyElement> {
-    let prev = t.cloud_inspector.as_ref()?;
-    let (pending, rg) = (t.pending_cloud_prompt.clone(), t.active_run_generation);
-    let (id1, id2, id3) = (t.id.clone(), t.id.clone(), t.id.clone());
-    let approve = ctx.svc_act(
-        "chat-cloud-approve-send",
-        "Approve & Send",
-        Btn::Primary,
-        move |s| s.workspace_resolve_cloud_disclosure_for(&id1, rg, true, false),
-    );
-    let exclude = ctx.svc_act(
-        "chat-cloud-exclude-folder",
-        "Exclude folder",
-        Btn::Ghost,
-        move |s| s.workspace_resolve_cloud_disclosure_for(&id2, rg, false, true),
-    );
-    let local = ctx.act(
-        "chat-cloud-continue-local",
-        "Continue locally in new chat",
-        Btn::Ghost,
-        move |c, w, cx| {
-            c.saved_work.update(cx, |e, cx| e.sync(w, cx));
-            if c.service
-                .workspace_resolve_cloud_disclosure_for(&id3, rg, false, false)
-                .is_err()
-            {
-                c.notify(cx);
-                return;
-            }
-            let next =
-                c.service
-                    .workspace_start_new_chat_for_route("local", "", pending.as_deref());
-            c.switch_thread(next.active_thread_id, w, cx);
-        },
-    );
-    let body = format!(
-        "Eligible: {} · Excluded: {} · Cap: {} · Est: {}",
-        prev.eligible_categories.join("; "),
-        prev.excluded_categories.join("; "),
-        Format::usd_micros(prev.spend_cap_micros),
-        Format::usd_micros(prev.estimated_cost_micros)
-    );
-    let acts = UiSurface::row_wrap()
-        .child(approve)
-        .child(exclude)
-        .child(local)
-        .into_any_element();
-    let title = format!(
-        "Send folder excerpts to {} ({})?",
-        prev.provider_name, prev.destination_host
-    );
-    Some(
-        UiSurface::col()
-            .id("chat-cloud-disclosure-card")
-            .gap_1p5()
-            .when_some(t.pending_cloud_prompt.as_deref(), |c, p| {
-                c.child(div().text_sm().child(format!(
-                    "Message to send · “{}”",
-                    Format::end_truncate(p, 160).replace(['\r', '\n'], " ")
-                )))
-            })
-            .child(banner(
-                NoticeTone::SecurityOrange,
-                title,
-                Some(body),
-                Some(acts),
-                cx,
-            ))
-            .into_any_element(),
-    )
 }
 
 fn collect_guidance_items(
@@ -1477,7 +1432,7 @@ fn collect_guidance_items(
                     Ok(_) => {
                         fs.update(cx, |s, cx| s.set_value("", w, cx));
                         c.ui.update(cx, |u, _| u.s.folder_picker_open = false);
-                        c.toast("Granted scoped folder access.", cx);
+                        c.toast("Folder access granted.", cx);
                     }
                     Err(e) => c.toast(format!("Folder grant refused: {e}"), cx),
                 }
@@ -1536,6 +1491,12 @@ fn collect_guidance_items(
             None,
         );
     }
+    if let Some(el) = render_legacy_restore_banner(vc, f.in_break, cx) {
+        items.push(el);
+    }
+    if let Some(el) = t.and_then(|tr| render_comparison_banner(tr, vc, f.in_break, cx)) {
+        items.push(el);
+    }
     if let Some(err) = vc.ws.storage_load_error.clone() {
         push_b(
             &mut items,
@@ -1546,7 +1507,12 @@ fn collect_guidance_items(
         );
     }
     if let Some(tr) = t.filter(|t| t.exclude_personal_context || t.return_destination.is_some()) {
-        let mut lbl = "Local only · Personal profile excluded".to_owned();
+        let mut lbl = Format::pick(
+            tr.effective_route_id() == "local",
+            "Local only · Personal profile excluded",
+            "Personal profile excluded",
+        )
+        .to_owned();
         if let Some(s) = tr.work_source_context.as_deref() {
             lbl.push_str(&format!(" · {s}"));
         }
@@ -1588,7 +1554,7 @@ fn collect_guidance_items(
             Some(btn),
         );
     }
-    if let Some(el) = t.and_then(|tr| cloud_disclosure_card(tr, &ctx, cx)) {
+    if let Some(el) = t.and_then(|tr| cloud_review::cloud_disclosure_card(tr, &ctx, cx)) {
         items.push(el);
     }
     if let Some(tr) = t.filter(|t| t.run_state.is_active()) {
@@ -1648,7 +1614,7 @@ fn collect_guidance_items(
     if vc.ws.missing_local_model && t.is_none_or(|t| t.selected_route_id == "local") {
         items.push(render_missing_model_card(vc, cx).into_any_element());
     }
-    if f.welcome {
+    if f.welcome && t.is_none_or(|tr| !tr.exclude_personal_context || tr.draft.is_empty()) {
         items.push(render_empty_welcome_state(vc, t, f, cx).into_any_element());
     }
     items
@@ -1664,13 +1630,6 @@ fn render_empty_welcome_state(
     let starter = t
         .filter(|_| !flags.in_break)
         .and_then(|t| welcome::Starter::for_thread(vc, t, cx));
-    let folder = ctx.ui_act(
-        "chat-empty-choose-folder",
-        "Choose a folder",
-        Btn::Ghost,
-        |u| u.s.folder_picker_open = true,
-    );
-    let actions = UiSurface::row_wrap().justify_center().child(folder);
     v_flex()
         .id("chat-empty-state")
         .w_full()
@@ -1693,7 +1652,14 @@ fn render_empty_welcome_state(
                 )),
         )
         .children(starter)
-        .child(actions)
+        .when(flags.offer_folder, |el| {
+            el.child(ctx.ui_act(
+                "chat-empty-choose-folder",
+                "Choose a folder",
+                Btn::Ghost,
+                |u| u.s.folder_picker_open = true,
+            ))
+        })
 }
 
 fn tts_spec(
@@ -1762,6 +1728,16 @@ fn render_virtualized_transcript(
     let (live, ctx) = (
         vc.ws.active_thread.clone().filter(|t| t.id == tid),
         vc.ctx(),
+    );
+    let cmp_peers = live
+        .as_deref()
+        .filter(|tr| !is_huge && matches!(tr.effective_route_id(), "local" | "external_local"))
+        .map(|tr| vc.service.workspace_comparison_peers(&tr.id))
+        .unwrap_or_default();
+    let (cmp_profile, cmp_offline, cmp_disabled) = (
+        vc.sess.security_profile,
+        vc.sess.offline_session_enforced,
+        vc.sess.locked || vc.parent.read(cx).is_any_break_ui_active(cx),
     );
     #[cfg(feature = "pack-peer-bridge")]
     let children = {
@@ -1837,6 +1813,25 @@ fn render_virtualized_transcript(
                     .tooltip(tip),
                 );
             }
+            if !is_huge && let Some(tr) = live.as_deref() {
+                if let Some(el) = render_ask_stronger_button(
+                    tr,
+                    msg,
+                    (cmp_profile, cmp_offline, cmp_disabled),
+                    &ctx,
+                ) {
+                    acts = acts.child(el);
+                }
+                if let Some(el) = render_compare_action_button(
+                    tr,
+                    msg,
+                    &cmp_peers,
+                    cmp_disabled,
+                    &ctx,
+                ) {
+                    acts = acts.child(el);
+                }
+            }
             if !is_huge && !tid.is_empty() {
                 let tf = tid.clone();
                 acts = acts.child(ctx.svc_act(format!("chat-fork-msg-{mid}"), "Fork from here", Btn::Ghost, move |s| {
@@ -1861,7 +1856,14 @@ fn render_virtualized_transcript(
                         });
                     }, cx)
                 });
-            let det = trace.or_else(|| live.as_deref().and_then(|t| sent_files(t, msg, cx)));
+            let rcpt_bar = (!is_huge)
+                .then_some(live.as_deref())
+                .flatten()
+                .and_then(|tr| {
+                    render_message_receipt_bar("chat", tr, msg, !cmp_disabled, &ctx.service, cx)
+                });
+            let det = combine_details(trace, rcpt_bar)
+                .or_else(|| live.as_deref().and_then(|t| sent_files(t, msg, cx)));
             render_message_card("chat", msg, is_huge, Some(acts.into_any_element()), det, links.clone(), cx)
         }))
 }
@@ -1958,11 +1960,7 @@ pub(super) fn attach_local_file(
         prompt: Some("Attach file to local chat".into()),
     };
     ctx.prompt_path(opts, w, cx, move |path, c, w, cx| {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        c.attach_file_path((scope, rev), (path, name), None, w, cx);
+        c.attach_files((scope, rev), vec![path], None, w, cx);
     });
 }
 
@@ -2259,6 +2257,7 @@ fn render_unified_composer(
         })
     };
     let (ctx_f, ctx_a) = (ctx.clone(), ctx.clone());
+    let drop_target = target.clone();
     let att_b = compact_icon_btn(
         (
             "chat-composer-attach-btn",
@@ -2332,7 +2331,15 @@ fn render_unified_composer(
     } else {
         vc.saved_work.clone().into_any_element()
     };
+    let drop_ctx = ctx.clone();
     UiSurface::card("chat-unified-composer", cx)
+        .when(!files_dis, |el| {
+            el.on_drop(move |files: &ExternalPaths, w, cx| {
+                if let Some(target) = drop_target.clone() {
+                    drop_ctx.attach_files(target, files.paths().to_vec(), None, w, cx);
+                }
+            })
+        })
         .flex_shrink_0()
         .max_h(relative(0.82))
         .overflow_y_scroll()
@@ -2402,14 +2409,7 @@ fn render_boundless_composer_bar(
     let mode_lbl = Format::pick(mode == ChatMode::Agent, "Nanocode", "Chat");
     if rail == BoundlessRailKind::ApiKey {
         let msg = if bs.api_key_ready {
-            if bs.spend_guard_enabled {
-                format!(
-                    "API key · {mode_lbl} · {} per request",
-                    format_micro_usd(bs.per_call_cap_micro_usd)
-                )
-            } else {
-                format!("API key · {mode_lbl} · Spend Guard off")
-            }
+            format!("API key · {mode_lbl} · Billed by Boundless")
         } else {
             "Add a Boundless API key.".into()
         };
@@ -2465,6 +2465,11 @@ fn render_boundless_composer_bar(
         );
     }
     let cap_inp = vc.ui.read(cx).boundless_cap_input.clone();
+    let available = bs
+        .per_call_cap_micro_usd
+        .min(bs.max_session_budget_micro_usd.unwrap_or(u64::MAX));
+    let minimum = rail.minimum_request_micro_usd();
+    let locked = locked || available < minimum;
     let raw = cap_inp.read(cx).value().to_string();
     let valid = (!raw.trim().is_empty()).then(|| {
         parse_usd_micros_checked(&raw).and_then(|m| {
@@ -2554,13 +2559,20 @@ fn render_boundless_composer_bar(
             "Create/fund your Boundless {} wallet in Cloud → Boundless first.",
             rail.short_label()
         )
+    } else if available < minimum {
+        format!(
+            "{} needs {} available · {} left per request",
+            rail.short_label(),
+            format_micro_usd(minimum),
+            format_micro_usd(available)
+        )
     } else if let Some(Err(e)) = &valid {
         e.clone()
     } else if bs.spend_guard_enabled {
         format!(
             "{} · {mode_lbl} · 1 hour · {} per request",
             rail.short_label(),
-            format_micro_usd(bs.per_call_cap_micro_usd)
+            format_micro_usd(available)
         )
     } else {
         format!(

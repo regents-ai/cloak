@@ -518,9 +518,9 @@ fn stage2_local_only_two_agent_handoff_demo_and_adversarial_checks() {
     fs::create_dir_all(&repo_dir).unwrap();
     let now = Utc::now();
 
-    // Verify all 9 Local AI descriptors & 3 Agent Home MCP tools are declared cleanly.
+    // Verify all 10 Local AI descriptors & 3 Agent Home MCP tools are declared cleanly.
     let ai_descs = local_ai_operation_descriptors();
-    assert_eq!(ai_descs.len(), 9);
+    assert_eq!(ai_descs.len(), 10);
     assert!(ai_descs.iter().all(|d| !d.remote_safe && d.network_requirement == NetworkRequirement::None));
     let mcp_defs = agent_home_mcp_tool_definitions();
     let mcp_names: Vec<&str> = mcp_defs.iter().filter_map(|v| v["name"].as_str()).collect();

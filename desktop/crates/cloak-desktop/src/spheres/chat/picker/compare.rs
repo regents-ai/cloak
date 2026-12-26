@@ -159,30 +159,6 @@ pub(super) fn pick_spec(
         if thread.id != ctx.ui.read(cx).active_draft_thread_id {
             return;
         }
-        if matches!(
-            thread.selected_route_id.as_str(),
-            "local" | "external_local"
-        ) {
-            let draft = input.value().to_string();
-            ctx.saved_work.update(cx, |ed, cx| ed.sync(w, cx));
-            let next = ctx.service.workspace_start_new_chat_for_route_with_id(
-                route_id,
-                Some(mid),
-                name,
-                None,
-            );
-            if next.active_thread_id == thread.id {
-                return;
-            }
-            ctx.switch_thread(next.active_thread_id, w, cx);
-            if !draft.is_empty() {
-                ctx.saved_work
-                    .update(cx, |ed, cx| ed.set_draft(draft, w, cx));
-            }
-            ctx.close_picker(w, cx);
-            ctx.notify(cx);
-            return;
-        }
     }
     ctx.pick_route(route_id, mid, name, route.is_cloud, w, cx);
 }

@@ -1,11 +1,17 @@
 //! Unified 7-Pillar / 17-Page Schema-Driven Local Workspace (`CloakSphere::Local`).
 
+mod archive_v2;
+mod archive_v2_ops;
 mod benchmarks;
 mod break_ui;
 mod catalog;
 mod content_tools;
 mod engines;
+#[cfg(all(feature = "hkv-lab", debug_assertions))]
+mod hkv_lab;
+mod knowledge_rollback;
 mod library;
+mod local_access;
 mod memory;
 mod model_download;
 mod models_swarm;
@@ -13,8 +19,10 @@ mod models_swarm_tools;
 mod notebooks;
 mod profile_security;
 mod quill;
+mod quill_assist;
 mod quill_markets;
 mod quill_replay;
+mod quill_watches;
 mod recipes;
 mod registry;
 mod skycloak;
@@ -23,7 +31,7 @@ mod voice;
 mod websites;
 
 pub(crate) use break_ui::WORST_LONG_NAME;
-pub(crate) use catalog::{build_local_model_catalog, detect_host_hardware};
+pub(crate) use catalog::{build_local_model_catalog_with_space, detect_host_hardware};
 pub(crate) use content_tools::reject_windows_reparse_points;
 pub(crate) use model_download::ActiveModelDownload;
 pub(crate) use models_swarm::{
@@ -47,12 +55,10 @@ use cloak_platform::chrome::{CloakDestination, LocalSubRoute};
 use cloak_preferences::PreferenceStatus;
 use cloak_ui_kit::{
     BreakUiMode, Btn, Format, NoticeTone, PostureBanner, SHOW_BREAK_UI, SectionTabs, UiSurface,
-    WindowStore,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-cloak_ui_kit::impl_window_store_global!(LocalDefaultPageInitGlobal, bool);
 
 pub(crate) fn stop_imports(cx: &mut App) -> Vec<smol::channel::Receiver<()>> {
     let Some(g) = cx.try_global::<state::LocalWorkspaceGlobal>() else {
@@ -69,12 +75,6 @@ pub(crate) fn stop_imports(cx: &mut App) -> Vec<smol::channel::Receiver<()>> {
         });
     }
     imports
-}
-
-fn ensure_local_default_eviction(window_id: &str, window: &mut Window, cx: &mut App) {
-    cloak_ui_kit::WindowStore::ensure_eviction::<bool, LocalDefaultPageInitGlobal>(
-        window_id, window, cx,
-    );
 }
 
 impl WorkspaceWindow {
@@ -113,10 +113,8 @@ impl WorkspaceWindow {
             local_ui_entity(&self.window_id, cx).update(cx, |s, cx| {
                 let prev = s.active_page;
                 s.active_page = target;
-                s.last_synced_sub_tab = coarse;
-                if prev == LocalPage::Engines && target != LocalPage::Engines {
-                    s.engines.cancel_server_scan();
-                }
+                s.page_initialized = true;
+                s.finish_page_change(prev);
                 cx.notify();
                 (
                     prev,
@@ -145,6 +143,9 @@ impl WorkspaceWindow {
         }
         if scan_models {
             self.refresh_local_models_disk_status(cx);
+        }
+        if target == LocalPage::LocalAccess {
+            self.refresh_local_access_snapshot(true, cx);
         }
         if target != prev_page || self.active_sphere != crate::state::CloakSphere::Local {
             self.refresh_local_tools(target, cx);
@@ -178,7 +179,7 @@ impl WorkspaceWindow {
 
     /// Unified 7-Pillar / 17-Page Local sphere renderer.
     pub(crate) fn render_local_sphere_with_tabs(
-        &self,
+        &mut self,
         window: &mut Window,
         pane_width: Pixels,
         cx: &mut Context<Self>,
@@ -186,7 +187,6 @@ impl WorkspaceWindow {
         self.ensure_local_session_policy_observer(cx);
         self.sync_private_inbox_from_disk(false, cx);
         let sess = self.session.read(cx).clone();
-        let host_store = self.host_readonly.read(cx).clone();
         let pending_prefs = self
             .prefs
             .read(cx)
@@ -195,88 +195,36 @@ impl WorkspaceWindow {
             .iter()
             .filter(|i| i.status == PreferenceStatus::Pending)
             .count();
-        let routed_page =
-            crate::shared_shell::consume_destination_for_window(&self.window_id, cx, |d| {
-                matches!(d, CloakDestination::Local { .. })
-            })
-            .and_then(|d| match d {
-                CloakDestination::Local { sub } => Some(local_page_for_sub_route(sub)),
-                _ => None,
+        let local = local_ui_entity(&self.window_id, cx);
+        if !self.sync_local_from_router(cx) && !local.read(cx).page_initialized {
+            let page = if self.service.is_fixture_mode() {
+                LocalPage::AiProfile
+            } else {
+                LocalPage::Models
+            };
+            self.apply_local_page_inner(page, false, cx);
+        }
+        let (active_page, notice, preview_320, show_spec, inbox_n, aborted_model) =
+            local.update(cx, |st, _| {
+                let aborted = st.enforce_policy_teardown(
+                    sess.policy_epoch,
+                    sess.security_profile,
+                    sess.offline_session_enforced,
+                );
+                let inbox_n = st
+                    .inbox_items
+                    .iter()
+                    .filter(|i| i.status == "Inbox")
+                    .count();
+                (
+                    st.active_page,
+                    st.status_notice.clone(),
+                    st.narrow_320_preview,
+                    st.show_agent_details,
+                    inbox_n,
+                    aborted,
+                )
             });
-
-        let was_first_visit = !self.service.is_fixture_mode()
-            && !cx
-                .try_global::<LocalDefaultPageInitGlobal>()
-                .is_some_and(|g| g.inner.read_for(&self.window_id));
-        if was_first_visit {
-            *cx.default_global::<LocalDefaultPageInitGlobal>()
-                .inner
-                .entry_mut(&self.window_id) = true;
-        }
-        let first_open_default_models = was_first_visit && routed_page.is_none();
-
-        let (
-            active_page,
-            notice,
-            preview_320,
-            show_spec,
-            inbox_n,
-            aborted_model,
-            scan_models_now,
-            page_changed,
-        ) = local_ui_entity(&self.window_id, cx).update(cx, |st, _| {
-            let aborted = st.enforce_policy_teardown(
-                sess.policy_epoch,
-                sess.security_profile,
-                sess.offline_session_enforced,
-            );
-            let prev_page = st.active_page;
-            let mut scan_models = false;
-            if let Some(page) = routed_page {
-                st.active_page = page;
-                st.last_synced_sub_tab = coarse_sub_tab_for_page(page);
-                scan_models = needs_model_disk_scan(page);
-            } else if first_open_default_models && st.active_page == LocalPage::AiProfile {
-                st.active_page = LocalPage::Models;
-                st.last_synced_sub_tab = host_store.local_sub_tab;
-                scan_models = true;
-            } else if host_store.local_sub_tab != st.last_synced_sub_tab {
-                st.active_page = match host_store.local_sub_tab {
-                    LocalSubTab::AiProfile => LocalPage::AiProfile,
-                    LocalSubTab::MemoryAndProjects => LocalPage::MemoryProjects,
-                    LocalSubTab::ModelsAndPacks => LocalPage::Models,
-                };
-                st.last_synced_sub_tab = host_store.local_sub_tab;
-                scan_models = needs_model_disk_scan(st.active_page);
-            }
-            if prev_page == LocalPage::Engines && st.active_page != LocalPage::Engines {
-                st.engines.cancel_server_scan();
-            }
-            if host_store.last_deep_link != st.last_synced_deep_link {
-                st.last_synced_deep_link = host_store.last_deep_link.clone();
-            }
-            let inbox_n = st
-                .inbox_items
-                .iter()
-                .filter(|i| i.status == "Inbox")
-                .count();
-            (
-                st.active_page,
-                st.status_notice.clone(),
-                st.narrow_320_preview,
-                st.show_agent_details,
-                inbox_n,
-                aborted,
-                scan_models,
-                st.active_page != prev_page,
-            )
-        });
-        if scan_models_now {
-            self.refresh_local_models_disk_status(cx);
-        }
-        if page_changed {
-            self.refresh_local_tools(active_page, cx);
-        }
         if let Some((spec, models_dir)) = aborted_model {
             self.inspect_aborted_model_on_disk_async(spec, models_dir, cx);
         }
@@ -333,8 +281,6 @@ impl WorkspaceWindow {
             }),
         );
 
-        let win_hook_id = self.window_id.clone();
-
         v_flex()
             .id("local-sphere-root")
             .size_full()
@@ -342,9 +288,6 @@ impl WorkspaceWindow {
                 el.w(width).border_r_1().border_color(cx.theme().border)
             })
             .min_w_0()
-            .child(WindowStore::mount_hook(move |window, cx| {
-                ensure_local_default_eviction(&win_hook_id, window, cx);
-            }))
             .child(
                 bar("local-pillar-bar", 8., cx)
                     .child(sections)
@@ -484,7 +427,9 @@ impl WorkspaceWindow {
             LocalPage::Datasets => self
                 .render_local_datasets_page(narrow_320, cx)
                 .into_any_element(),
-            LocalPage::Archive => self.render_local_archive_page(cx).into_any_element(),
+            LocalPage::Archive => self
+                .render_local_archive_page(window, cx)
+                .into_any_element(),
             LocalPage::LocalAccess => self.render_local_access_page(cx).into_any_element(),
             LocalPage::Overview => self.render_local_overview_page(cx).into_any_element(),
         }
@@ -535,7 +480,23 @@ impl WorkspaceWindow {
             s.active_page
         });
         if prev != BreakUiMode::Normal && next == BreakUiMode::Normal {
+            if page == LocalPage::LocalAccess {
+                self.refresh_local_access_snapshot(true, cx);
+            }
             self.refresh_local_tools(page, cx);
+        }
+    }
+
+    pub(crate) fn refresh_local_access_if_active(&self, cx: &mut Context<Self>) {
+        if self.active_sphere != crate::state::CloakSphere::Local {
+            return;
+        }
+        let is_local_access = cx
+            .try_global::<state::LocalWorkspaceGlobal>()
+            .and_then(|g| g.windows.get(&self.window_id))
+            .is_some_and(|ent| ent.read(cx).active_page == LocalPage::LocalAccess);
+        if is_local_access {
+            self.refresh_local_access_snapshot(true, cx);
         }
     }
 

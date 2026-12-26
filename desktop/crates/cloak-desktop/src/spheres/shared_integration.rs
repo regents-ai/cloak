@@ -358,16 +358,19 @@ macro_rules! default_struct {
 pub(crate) use default_struct;
 
 macro_rules! tor_http_client {
-    ($via_tor:expr, $tor_proxy:expr, $tor_err:expr) => {
-        cloak_core::TorSocksResolver::new($tor_proxy).build_http_client(
-            $via_tor,
-            std::time::Duration::from_secs(12),
-            Some("Regents-Cloak-Desktop/1.0"),
-            $tor_err,
-            |e| e,
-            |e| cloak_core::diagnostics::redact_diagnostic_text(&e),
-        )
-    };
+    ($via_tor:expr, $tor_proxy:expr, $tor_err:expr) => {{
+        let resolver = cloak_core::TorSocksResolver::new($tor_proxy);
+        resolver
+            .build_http_client(
+                $via_tor,
+                std::time::Duration::from_secs(12),
+                Some("Regents-Cloak-Desktop/1.0"),
+                $tor_err,
+                |e| e,
+                |e| cloak_core::diagnostics::redact_diagnostic_text(&e),
+            )
+            .map(|client| (resolver, client))
+    }};
 }
 pub(crate) use tor_http_client;
 

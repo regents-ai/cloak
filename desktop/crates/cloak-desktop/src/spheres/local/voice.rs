@@ -6,7 +6,8 @@ use crate::spheres::local::{
     content_tools::{read_input_raw, read_input_trimmed},
     model_download::download_progress,
     registry::{
-        direct_downloads_allowed, render_inline_mode_switch_bar, render_virtual_or_empty, vrow_line,
+        RowActions, direct_downloads_allowed, render_inline_mode_switch_bar,
+        render_virtual_or_empty, vrow_line,
     },
     state::{local_ui_entity, local_ui_state},
 };
@@ -149,6 +150,29 @@ fn ensure_voice_ui_mounted(
     })
     .detach();
     let (snap, loaded) = (service.voice_snapshot(), service.voice_list_notes());
+    let restore = service.voice_prepare_notes();
+    let state = ent.downgrade();
+    let session = service.snapshot().ok().map(|s| s.service_generation);
+    let svc = service.clone();
+    cx.spawn(async move |cx| {
+        let error = match restore.recv().await {
+            Ok(Ok(())) => return,
+            Ok(Err(reason)) => reason,
+            Err(_) => "Reopen Voice Notes to finish restoring.".to_owned(),
+        };
+        cx.update(|cx| {
+            if svc
+                .snapshot()
+                .is_ok_and(|s| !s.locked && Some(s.service_generation) == session)
+            {
+                let _ = state.update(cx, |s, cx| {
+                    s.notes_error = Some(error);
+                    cx.notify();
+                });
+            }
+        });
+    })
+    .detach();
     ent.update(cx, |s, cx| {
         if s.note_title_input.is_none() {
             s.note_title_input = Some(title);
@@ -266,6 +290,8 @@ fn notes_for_break_mode(live: &[VoiceNote], mode: BreakUiMode) -> Vec<VoiceNote>
         transcript,
         local_summary: None,
         action_items: Vec::new(),
+        reviews: Default::default(),
+        action_sources: Default::default(),
         model_used: None,
     };
     match mode {
@@ -1074,12 +1100,16 @@ impl WorkspaceWindow {
             move |t, cx| t.delete_voice_note(nid, cx),
             cx,
         );
-        let acts = UiSurface::row_wrap()
-            .min_w_0()
-            .child(open_btn)
-            .child(sum_btn)
-            .child(speak_btn)
-            .child(del_btn);
+        let acts = RowActions {
+            primary: Some(open_btn),
+            more: Some(
+                UiSurface::row_wrap()
+                    .min_w_0()
+                    .child(sum_btn)
+                    .child(speak_btn)
+                    .child(del_btn),
+            ),
+        };
         let title = Format::end_truncate(&note.title, if narrow_320 { 28 } else { 58 });
         vrow_line(format!("voice-note-row-{nid}"), title, meta, acts, cx)
     }
@@ -1452,24 +1482,33 @@ impl WorkspaceWindow {
         );
         let mut card = UiSurface::titled_card(
             "voice-note-detail-card",
-            note.title,
+            note.title.clone(),
             Some(sub.into()),
             Some(actions.into_any_element()),
             cx,
         );
+        let items = note
+            .visible_actions()
+            .into_iter()
+            .map(|(item, state)| {
+                use cloak_desktop_service::domains::voice::ReviewState;
+                let prefix = if state == ReviewState::Saved {
+                    "✓ Saved"
+                } else {
+                    "•"
+                };
+                UiSurface::quiet(format!("{prefix} {item}"), cx)
+            })
+            .collect::<Vec<_>>();
         if let Some(summary) = note.local_summary {
             let lbl = note.model_used.as_deref().map_or_else(
                 || "Local Summary (127.0.0.1)".into(),
                 |m| format!("Local Summary · {m} (127.0.0.1)"),
             );
             card = card.child(PostureBanner::note(NoticeTone::LiveGreen, lbl, summary, cx));
-            if !note.action_items.is_empty() {
-                let items = note
-                    .action_items
-                    .iter()
-                    .map(|i| UiSurface::quiet(format!("• {i}"), cx));
-                card = card.child(UiSurface::col().children(items));
-            }
+        }
+        if !items.is_empty() {
+            card = card.child(UiSurface::col().children(items));
         }
         card.child(
             UiSurface::inset_text(note.transcript, false, cx)

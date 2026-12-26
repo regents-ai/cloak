@@ -48,6 +48,8 @@ pub(crate) struct ServiceInner {
     pub(crate) meta: ServiceMeta,
     pub(crate) private_unlock_monotonic: Option<std::time::Instant>,
     pub(crate) ledger_was_fresh: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) mac_archive_available: bool,
     pub(crate) fixture_mode: bool,
     pub(crate) os_auth_in_progress: bool,
     pub(crate) presence_lock_epoch: u64,
@@ -165,6 +167,17 @@ fn derive_owner_identity(dir: &Path) -> (Uuid, String) {
     (principal, device_id)
 }
 
+#[cfg(not(target_os = "macos"))]
+impl DesktopService {
+    pub fn mac_archive_available(&self) -> bool {
+        false
+    }
+
+    pub fn restore_mac_archive(&self, _generation: u64, _dev: bool) -> Result<(), String> {
+        Err("Restore earlier Mac data on the Mac where you saved it.".into())
+    }
+}
+
 impl DesktopService {
     /// Opens the non-fixture production service backed by SQLite WAL in `dir` and an optional
     /// strictly read-only existing Cloak host directory (`readonly_host_dir`).
@@ -197,20 +210,44 @@ impl DesktopService {
         let runtime_bridge =
             RuntimeBridge::new().map_err(|err| ServiceError::Runtime(err.to_string()))?;
         let db_path = dir.join("host_ledger.sqlite");
-        let is_fresh = !db_path.exists();
         let ledger = HostLedger::open(&db_path)?;
+        // An interrupted first launch can leave a database without any saved settings.
+        let saved_meta = ledger.load_saved_meta()?;
+        let is_fresh = saved_meta.is_none();
+        let mut meta = saved_meta.unwrap_or_default();
+        if !fixture_mode && is_fresh {
+            meta.security_profile = profile_to_wire(SecurityProfile::PrivateCloud).to_owned();
+        }
+        #[cfg(target_os = "macos")]
+        let mac_profile_settings = if !fixture_mode
+            && !meta.mac_settings_checked
+            && readonly_host_dir.is_none_or(|host| host == dir)
+        {
+            let imported = crate::mac_upgrade::initialize(dir, &meta, is_fresh).map_err(|_| {
+                ServiceError::Runtime("Couldn’t read your previous Mac privacy settings. Check access and reopen Cloak.".into())
+            })?;
+            if let Some(imported) = &imported {
+                let cfg = &imported.config;
+                meta.security_profile =
+                    profile_to_wire(cfg.firewall_snapshot.security_profile).to_owned();
+                meta.apps_paused = cfg.door_paused;
+                meta.offline_session_enforced = cfg.offline_session_enforced;
+                if !is_fresh {
+                    meta.policy_epoch = meta.policy_epoch.saturating_add(1);
+                }
+            }
+            meta.mac_settings_checked = true;
+            // Recovering old restrictions must not switch on earlier profile items.
+            imported.filter(|_| is_fresh)
+        } else {
+            None
+        };
         #[cfg(any(test, feature = "fixture-pilot"))]
         let worker = fixture_mode
             .then(|| FakeCustodyWorker::open(&dir.join("fake_custody_worker.sqlite")))
             .transpose()
             .map_err(|err| ServiceError::Worker(err.to_string()))?;
-        let mut meta = ledger.load_meta()?;
         let now_unix = Utc::now().timestamp();
-        let mut meta_dirty = false;
-        if !fixture_mode && is_fresh {
-            meta.security_profile = profile_to_wire(SecurityProfile::PrivateCloud).to_owned();
-            meta_dirty = true;
-        }
         let private_unlock_monotonic = if fixture_mode {
             None
         } else if let Some(until) = meta.private_unlocked_until_unix {
@@ -219,12 +256,10 @@ impl DesktopService {
                 let capped = rem.min(crate::domains::types::PRIVATE_UNLOCK_TTL_SECS);
                 if capped != rem {
                     meta.private_unlocked_until_unix = Some(now_unix.saturating_add(capped));
-                    meta_dirty = true;
                 }
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(capped as u64))
             } else {
                 meta.private_unlocked_until_unix = None;
-                meta_dirty = true;
                 None
             }
         } else {
@@ -232,10 +267,6 @@ impl DesktopService {
         };
         if !fixture_mode && !is_fresh {
             meta.service_generation = meta.service_generation.saturating_add(1);
-            meta_dirty = true;
-        }
-        if meta_dirty {
-            ledger.save_meta(&meta)?;
         }
         let preferences = ledger.load_preferences()?;
         #[cfg(any(test, feature = "fixture-pilot"))]
@@ -248,6 +279,25 @@ impl DesktopService {
             saved => saved,
         };
         let preferences = preferences.unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        let preferences = {
+            let mut doc = preferences;
+            if !fixture_mode
+                && readonly_host_dir.is_none_or(|host| host == dir)
+                && crate::mac_upgrade::bring_over_profile(
+                    dir,
+                    &mut doc,
+                    mac_profile_settings.as_ref(),
+                )
+            {
+                ledger.save_preferences(&doc)?;
+            }
+            doc
+        };
+        // Record the first start only after the settings and profile are ready.
+        if is_fresh || !fixture_mode {
+            ledger.save_meta(&meta)?;
+        }
         let disposable_apps_home = dir.join(if fixture_mode {
             "disposable_apps_home"
         } else {
@@ -272,6 +322,8 @@ impl DesktopService {
             meta,
             private_unlock_monotonic,
             ledger_was_fresh: is_fresh,
+            #[cfg(target_os = "macos")]
+            mac_archive_available: !fixture_mode && crate::mac_upgrade::has_archive(dir),
             fixture_mode,
             os_auth_in_progress: false,
             presence_lock_epoch: 0,

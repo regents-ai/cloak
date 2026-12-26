@@ -3,7 +3,7 @@
 use crate::spheres::local::break_ui::apply_models_break_ui;
 use crate::spheres::local::catalog::{
     LocalModelEntry, ModelCategoryTab, append_adopted_local_models, best_fit_orcarouter_mlx_id,
-    build_local_model_catalog, detect_host_hardware, external_decision_launch_commands,
+    build_local_model_catalog_with_space, detect_host_hardware, external_decision_launch_commands,
     inspect_kv_cache_readonly, is_orcarouter_abliterated_mlx, model_matches_category,
 };
 use crate::spheres::local::content_tools::read_input_trimmed;
@@ -707,8 +707,13 @@ impl WorkspaceWindow {
             .as_deref()
             .and_then(|t| t.selected_model_id.clone())
             .or_else(|| ui.selected_model_id.clone());
-        let mut live_models =
-            build_local_model_catalog(&host.local_models, &ui.observed_model_statuses, &hw);
+        let free = agent_snap.missing_model_guidance.available_disk_bytes;
+        let mut live_models = build_local_model_catalog_with_space(
+            &host.local_models,
+            &ui.observed_model_statuses,
+            &hw,
+            free,
+        );
         append_adopted_local_models(&mut live_models, &agent_snap.local_models);
         let all_models = apply_models_break_ui(live_models, break_mode);
         let mut cat_models: Vec<LocalModelEntry> = all_models
@@ -831,8 +836,9 @@ impl WorkspaceWindow {
                 cx,
             )
         });
-        let rec_card = recommended
-            .map(|rec| render_recommended_model_card(rec, ram, active_dl.as_ref(), policy, cx));
+        let rec_card = recommended.map(|rec| {
+            render_recommended_model_card(rec, ram, free, active_dl.as_ref(), policy, cx)
+        });
         let cross_card = active_dl.as_ref().map(|dl| {
             let cancel = Btn::of(
                 "models-cross-tab-cancel",
@@ -1464,26 +1470,27 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let ent = local_ui_entity(&self.window_id, cx);
-        let captured_scan_gen = ent.read(cx).model_disk_scan_gen;
+        // A rescan may supersede this read before the new partial is visible.
+        let captured_scan_gen = ent.update(cx, |s, _| {
+            s.pending_model_inspections
+                .insert(spec.id.clone(), spec.clone());
+            s.model_disk_scan_gen
+        });
         let weak_ent = ent.downgrade();
         cx.spawn(async move |weak_self, cx| {
-            let Some(status) = cx
+            let status = cx
                 .background_executor()
-                .spawn(async move {
-                    models_dir
-                        .is_dir()
-                        .then(|| inspect_model_on_disk(&models_dir, spec))
-                })
-                .await
-            else {
-                return;
-            };
+                .spawn(async move { inspect_model_on_disk(&models_dir, spec) })
+                .await;
             let matched = weak_ent
                 .update(cx, |s, cx| {
-                    if s.model_disk_scan_gen != captured_scan_gen
-                        || s.active_download
-                            .as_ref()
-                            .is_some_and(|dl| dl.spec.id == status.spec.id)
+                    if s.model_disk_scan_gen != captured_scan_gen {
+                        return false;
+                    }
+                    s.pending_model_inspections.remove(&status.spec.id);
+                    if s.active_download
+                        .as_ref()
+                        .is_some_and(|dl| dl.spec.id == status.spec.id)
                     {
                         return false;
                     }
@@ -1507,21 +1514,18 @@ impl WorkspaceWindow {
     pub(crate) fn refresh_local_models_disk_status(&self, cx: &mut Context<Self>) {
         let models_dir = self.local_models_dir();
         let ent = local_ui_entity(&self.window_id, cx);
-        let (captured_gen, captured_kv_gen, import_gen, tracked_specs) = ent.update(cx, |s, _| {
-            s.model_disk_scan_gen = s.model_disk_scan_gen.saturating_add(1);
-            s.local_models_dir_scanned = true;
-            let specs: Vec<_> = s
-                .observed_model_statuses
-                .values()
-                .map(|st| st.spec.clone())
-                .collect();
-            (
-                s.model_disk_scan_gen,
-                s.kv_cache_gen,
-                (!s.studio_importing).then_some(s.studio_import_gen),
-                specs,
-            )
-        });
+        let (captured_gen, captured_kv_gen, import_gen, previous, pending) =
+            ent.update(cx, |s, _| {
+                s.model_disk_scan_gen = s.model_disk_scan_gen.saturating_add(1);
+                s.local_models_dir_scanned = true;
+                (
+                    s.model_disk_scan_gen,
+                    s.kv_cache_gen,
+                    (!s.studio_importing).then_some(s.studio_import_gen),
+                    s.observed_model_statuses.clone(),
+                    s.pending_model_inspections.clone(),
+                )
+            });
         let svc_bg = self.service.clone();
         Self::run_model_job(
             &ent,
@@ -1529,9 +1533,9 @@ impl WorkspaceWindow {
             move || {
                 let mut found = scan_local_models_dir_readonly(&models_dir);
                 if models_dir.is_dir() {
-                    for spec in tracked_specs {
+                    for spec in pending.values().chain(previous.values().map(|st| &st.spec)) {
                         if !found.contains_key(&spec.id) {
-                            let st = inspect_model_on_disk(&models_dir, spec);
+                            let st = inspect_model_on_disk(&models_dir, spec.clone());
                             if st.installed || st.has_partials || st.installed_bytes > 0 {
                                 found.insert(st.spec.id.clone(), st);
                             }
@@ -1546,14 +1550,24 @@ impl WorkspaceWindow {
                 }
                 let _ = svc_bg.model_share_sync_pinned_adopted_models();
                 (
-                    found,
+                    (found, previous, pending),
                     kv_snap,
                     svc_bg.local_inference_policy(),
                     svc_bg.studio_list_imported_models(),
                     svc_bg.studio_list_pinned_artifacts(),
                 )
             },
-            move |s, (scanned, kv_snap, inf_policy, imported_models, pinned_store)| {
+            move |s, (models, kv_snap, inf_policy, imported_models, pinned_store)| {
+                let (mut scanned, previous, pending) = models;
+                for id in pending.keys() {
+                    s.pending_model_inspections.remove(id);
+                }
+                // Keep results received after the scan began. Unchanged rows still follow disk deletions.
+                for (id, live) in &s.observed_model_statuses {
+                    if previous.get(id) != Some(live) {
+                        scanned.insert(id.clone(), live.clone());
+                    }
+                }
                 let changed = s.observed_model_statuses.len() != scanned.len()
                     || s.observed_model_statuses.iter().any(|(k, prev)| {
                         scanned
@@ -2004,12 +2018,10 @@ impl WorkspaceWindow {
                             ModelDownloadOutcome::Failed {
                                 kind,
                                 message,
-                                detail,
                                 status,
+                                ..
                             } => {
-                                eprintln!(
-                                    "cloak-desktop: model download failed ({kind:?}): {detail}"
-                                );
+                                eprintln!("cloak-desktop: model download failed ({kind:?})");
                                 (
                                     status,
                                     format!("Download failed for {display_name}: {message}"),
@@ -3688,14 +3700,13 @@ fn render_model_source_row(
 fn render_recommended_model_card(
     rec: &LocalModelEntry,
     host_ram_gib: u32,
+    free: u64,
     active_dl: Option<&ActiveDownloadView>,
     policy: (SecurityProfile, bool, bool),
     cx: &mut Context<WorkspaceWindow>,
 ) -> Stateful<Div> {
     let rec_active =
         active_dl.filter(|a| a.matches_model(&rec.id, rec.pinned_catalog_id.as_deref()));
-    let fits = host_ram_gib >= rec.min_ram_gib;
-    let online_ok = direct_downloads_allowed(policy.0, policy.1);
     UiSurface::titled_card(
         "local-models-recommended-card",
         format!("Hardware-Matched Pick · {}", rec.display_name),
@@ -3711,7 +3722,7 @@ fn render_recommended_model_card(
                     format!(
                         "{} · {} · {}",
                         model_requirements(rec),
-                        Format::pick(fits, "Fits this machine", "Needs more RAM"),
+                        rec.fit_label(host_ram_gib, free),
                         rec.license
                     ),
                     cx,
@@ -3721,7 +3732,7 @@ fn render_recommended_model_card(
             )
             .child(model_download_button(rec, rec_active, true, policy, cx)),
     )
-    .children(model_download_details(rec, rec_active, online_ok, cx))
+    .children(model_download_details(rec, rec_active, cx))
     .child(render_model_source_row(
         "recommended-model-url",
         rec,
@@ -3932,7 +3943,6 @@ fn model_download_button(
 pub(crate) fn model_download_details(
     model: &LocalModelEntry,
     active: Option<&ActiveDownloadView>,
-    online_ok: bool,
     cx: &App,
 ) -> Option<Div> {
     if let Some(download) = active {
@@ -3941,18 +3951,13 @@ pub(crate) fn model_download_details(
     if model.installed || !model.has_partials || model.partial_bytes == 0 {
         return None;
     }
-    let hint = if model.pinned_catalog_id.is_none() {
-        "import or verify local files in Model Studio"
-    } else if !online_ok {
-        "paused by privacy mode — switch to Private cloud above to resume"
+    let status = if model.pinned_catalog_id.is_none() {
+        "Check files in Model Studio"
     } else {
-        "click Resume to continue SHA-256 verification"
+        "Download paused"
     };
     Some(UiSurface::quiet(
-        format!(
-            "Partial download on disk: {} saved ({hint}).",
-            Format::bytes(model.partial_bytes)
-        ),
+        format!("{status} · {} saved", Format::bytes(model.partial_bytes)),
         cx,
     ))
 }
@@ -3973,7 +3978,7 @@ fn render_model_row_card(
     models_dir: &Path,
     cx: &mut Context<WorkspaceWindow>,
 ) -> Stateful<Div> {
-    let (online_ok, locked) = (direct_downloads_allowed(policy.0, policy.1), policy.2);
+    let locked = policy.2;
     let can_delete_curated = m
         .pinned_catalog_id
         .as_deref()
@@ -4110,7 +4115,7 @@ fn render_model_row_card(
                 )
                 .child(actions),
         )
-        .children(model_download_details(m, row_active, online_ok, cx))
+        .children(model_download_details(m, row_active, cx))
         .child(UiSurface::quiet(Format::end_truncate(&m.summary, 180), cx))
         .when(
             m.category == ModelCategoryTab::UncensoredAbliterated
@@ -5454,7 +5459,10 @@ mod tests {
                                 return;
                             }
                             if let Some(delay) = chunk_delay {
-                                for chunk in body.chunks(256) {
+                                // Send a visible partial immediately, then keep streaming while
+                                // the cancellation test pumps frames on slower Windows runners.
+                                let (first, tail) = body.split_at(body.len() / 2);
+                                for chunk in std::iter::once(first).chain(tail.chunks(8)) {
                                     if stop_conn.load(Ordering::Relaxed)
                                         || stream.write_all(chunk).is_err()
                                     {
@@ -5653,7 +5661,7 @@ mod tests {
             window.render_frame(cx);
         });
 
-        let got_progress = wait_until(&mut vcx, Duration::from_secs(3), |vcx| {
+        let got_progress = wait_until(&mut vcx, Duration::from_secs(10), |vcx| {
             read_local_ui(vcx, |s| {
                 s.active_download
                     .as_ref()
@@ -5726,7 +5734,7 @@ mod tests {
             CloakSphere::Settings
         );
 
-        let streamed = wait_until(&mut vcx, Duration::from_secs(3), |vcx| {
+        let streamed = wait_until(&mut vcx, Duration::from_secs(10), |vcx| {
             read_local_ui(vcx, |s| {
                 s.active_download
                     .as_ref()

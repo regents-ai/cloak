@@ -6,6 +6,8 @@
 //!   and appcast XML / Tauri JSON manifest parsing.
 
 mod download;
+#[cfg(target_os = "macos")]
+mod macos;
 mod verify;
 
 pub use cloak_platform::UpdateChannel;
@@ -19,12 +21,14 @@ pub use verify::{
 use crate::domains::host_fs_ops::remove_path_best_effort;
 use cloak_core::state::constant_time_eq;
 use cloak_core::storage::{open_regular_file_no_follow, reject_symlink_path};
-use cloak_core::trust_bundle::{read_capped, sha256_hex};
+use cloak_core::trust_bundle::{read_capped, sha256_file_hex, sha256_hex};
 use cloak_platform::{PlatformCapabilities, UpdaterInstallMode};
 #[cfg(unix)]
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 pub const MACOS_STABLE_APPCAST_URL: &str =
     "https://github.com/regents-ai/cloak/releases/latest/download/appcast.xml";
@@ -76,6 +80,72 @@ impl UpdateRelease {
     pub fn display_version(&self) -> String {
         format_display_version(&self.version, self.build.as_deref())
     }
+
+    pub fn checksums_url(&self) -> Result<String, String> {
+        verify::validate_release_url(&self.download_url)?;
+        let (base, _) = self
+            .download_url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .rsplit_once('/')
+            .ok_or("Malformed update URL.")?;
+        Ok(format!("{base}/SHA256SUMS.txt"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedUpdate {
+    pub release: UpdateRelease,
+    pub path: PathBuf,
+    pub sha256: String,
+    // Retain the signed manifest for offline bundle verification at install time.
+    signed_sums: Option<Arc<str>>,
+}
+
+pub enum InstallAction {
+    Preview(PathBuf),
+    Restart(Box<dyn FnOnce() -> Result<PathBuf, String> + Send>),
+    External(Box<VerifiedUpdate>),
+}
+
+impl VerifiedUpdate {
+    pub fn has_signed_checksum(&self) -> bool {
+        self.signed_sums.is_some()
+    }
+
+    pub fn copy_verified(&self, dest: &Path) -> Result<(), String> {
+        let source = open_update_archive(&self.path, "downloaded update")?;
+        let mut file = tempfile::NamedTempFile::new_in(dest.parent().ok_or("Missing folder.")?)
+            .map_err(|_| "Choose a writable folder.")?;
+        // Keep a second full-sized installer out of memory. Only publish the copy
+        // after checking the exact bytes written to the destination filesystem.
+        let count = std::io::copy(&mut source.take(MAX_UPDATE_ARCHIVE_BYTES + 1), &mut file)
+            .and_then(|n| file.as_file().sync_all().map(|()| n))
+            .map_err(|_| "Couldn’t save the update. Check available space.")?;
+        if count > MAX_UPDATE_ARCHIVE_BYTES
+            || sha256_file_hex(file.path()).as_ref().ok() != Some(&self.sha256)
+        {
+            return Err("The download has changed. Download the update again.".into());
+        }
+        file.persist_noclobber(dest)
+            .map_err(|_| "Couldn’t save the update. Choose a new filename.")?;
+        Ok(())
+    }
+
+    pub fn prepare_install(self, is_dev: bool) -> Result<InstallAction, String> {
+        #[cfg(target_os = "macos")]
+        if !is_dev {
+            let exe = std::env::current_exe().map_err(|_| "Couldn’t locate the running app.")?;
+            return macos::prepare(&self, &exe);
+        }
+        reverify_staged_update_digest(&self.path, &self.sha256)?;
+        if is_dev {
+            Ok(InstallAction::Preview(self.path))
+        } else {
+            Ok(InstallAction::External(Box::new(self)))
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -96,11 +166,7 @@ pub enum UpdaterState {
     Verifying {
         release: UpdateRelease,
     },
-    Verified {
-        release: UpdateRelease,
-        path: PathBuf,
-        sha256: String,
-    },
+    Verified(VerifiedUpdate),
     Error(String),
 }
 
@@ -112,19 +178,24 @@ impl UpdaterState {
         )
     }
 
-    pub fn available_version(&self) -> Option<String> {
+    pub fn release(&self) -> Option<&UpdateRelease> {
         match self {
             Self::UpdateAvailable(r)
             | Self::Downloading { release: r, .. }
-            | Self::Verifying { release: r }
-            | Self::Verified { release: r, .. } => Some(r.version.clone()),
+            | Self::Verifying { release: r } => Some(r),
+            Self::Verified(update) => Some(&update.release),
             _ => None,
         }
+    }
+
+    pub fn available_version(&self) -> Option<String> {
+        self.release().map(|r| r.version.clone())
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdaterSnapshot {
+    pub install_pending: bool,
     pub channel: UpdateChannel,
     pub state: UpdaterState,
     pub status_notice: Option<String>,
@@ -175,14 +246,18 @@ pub fn reverify_staged_update_digest(path: &Path, expected_sha: &str) -> Result<
     Ok(())
 }
 
-pub(super) fn read_update_archive(path: &Path, label: &str) -> Result<Vec<u8>, String> {
+fn open_update_archive(path: &Path, label: &str) -> Result<std::fs::File, String> {
     let (file, meta) = open_regular_file_no_follow(path, label)
         .map_err(|e| format!("Could not open {label}: {e}"))?
         .ok_or_else(|| format!("Missing {label}. Download the update again."))?;
     if meta.len() > MAX_UPDATE_ARCHIVE_BYTES {
         return Err("Update archive exceeds the size limit.".into());
     }
-    read_capped(file, MAX_UPDATE_ARCHIVE_BYTES)
+    Ok(file)
+}
+
+pub(super) fn read_update_archive(path: &Path, label: &str) -> Result<Vec<u8>, String> {
+    read_capped(open_update_archive(path, label)?, MAX_UPDATE_ARCHIVE_BYTES)
         .map_err(|e| format!("Could not read {label}: {e}"))?
         .ok_or_else(|| "Update archive exceeds the size limit.".into())
 }
@@ -264,23 +339,7 @@ pub fn launch_verified_installer(path: &Path, release: &UpdateRelease) -> String
             .spawn()
     };
     match caps.updater_install_mode {
-        UpdaterInstallMode::MacOsAppBundle => {
-            if !matches!(ext.as_deref(), Some("dmg" | "pkg")) {
-                return format!(
-                    "Verified & staged at {} — open manually to install.",
-                    path.display()
-                );
-            }
-            match launch(Command::new("/usr/bin/open").arg(path)) {
-                Ok(_) => format!(
-                    "Opened verified installer ({file_name}). Drag Cloak to Applications to finish updating."
-                ),
-                Err(e) => format!(
-                    "Could not open verified installer automatically ({e}); staged at {}.",
-                    path.display()
-                ),
-            }
-        }
+        UpdaterInstallMode::MacOsAppBundle => "Use Install and Restart in Cloak Settings.".into(),
         UpdaterInstallMode::WindowsInstaller => {
             let spawned = match ext.as_deref() {
                 Some("msi") => launch_windows_msi(path),

@@ -12,7 +12,6 @@ use crate::spheres::local::catalog::ModelCategoryTab;
 use crate::spheres::local::engines::{LocalEnginesInputs, LocalEnginesState};
 use crate::spheres::local::model_download::ActiveModelDownload;
 use crate::spheres::local::registry::{LocalPage, direct_downloads_allowed};
-use crate::state::LocalSubTab;
 use cloak_core::local_models_studio::{
     HfMlxInspection, HfRepoInspection, HfSearchResponse, ModelArtifact, PinnedArtifactStoreData,
 };
@@ -33,8 +32,9 @@ use cloak_desktop_service::domains::local_runtime::websites::{
 };
 use cloak_desktop_service::domains::preferences::OnefoldImportPreviewWithConflicts;
 use cloak_desktop_service::{
-    BUILTIN_RENEWAL_RECIPE_ID, CloudRecipeBriefPreview, DocumentRecipe, KvCacheRuntimeSnapshot,
-    PersistedImportedModel, RecipeComparisonReport, RecipeReadinessCheckItem, RecipeRunResult,
+    ArchiveRestorePreview, ArchiveRestoreSelection, BUILTIN_RENEWAL_RECIPE_ID,
+    CloudRecipeBriefPreview, DocumentRecipe, KvCacheRuntimeSnapshot, PersistedImportedModel,
+    RecipeComparisonReport, RecipeReadinessCheckItem, RecipeRunResult,
     SecretsBrokerRuntimeSnapshot,
 };
 use gpui_kit::component::VirtualListScrollHandle;
@@ -229,16 +229,16 @@ pub(crate) struct RecipePreviewResult {
 
 // Keep nonstandard defaults beside their fields so a new field only needs one declaration.
 macro_rules! local_ui_state {
-    ($name:ident, $($vis:vis $field:ident: $ty:ty $(= $initial:expr)?,)*) => {
+    ($name:ident, $($(#[$attr:meta])* $vis:vis $field:ident: $ty:ty $(= $initial:expr)?,)*) => {
         /// Per-window UI state entity for `CloakSphere::Local`.
         pub(crate) struct $name {
-            $($vis $field: $ty,)*
+            $($(#[$attr])* $vis $field: $ty,)*
         }
 
         impl Default for $name {
             fn default() -> Self {
                 Self {
-                    $($field: local_ui_state!(@init $($initial)?),)*
+                    $($(#[$attr])* $field: local_ui_state!(@init $($initial)?),)*
                 }
             }
         }
@@ -262,8 +262,7 @@ local_ui_state! {
     pub _session_policy_sub: Option<Subscription>,
     pub _pqc_probe_input_sub: Option<Subscription>,
     pub active_page: LocalPage = LocalPage::AiProfile,
-    pub last_synced_sub_tab: LocalSubTab = LocalSubTab::AiProfile,
-    pub last_synced_deep_link: Option<String>,
+    pub page_initialized: bool,
     pub last_policy_epoch: u64,
     pub last_locked: bool,
     pub last_online_allowed: bool,
@@ -276,6 +275,8 @@ local_ui_state! {
     pub download_gen: u64 = 1,
     pub model_disk_scan_gen: u64 = 1,
     pub import_gen: u64 = 1,
+    #[cfg(all(feature = "hkv-lab", debug_assertions))]
+    pub(super) hkv_lab: super::hkv_lab::Viewer,
     pub benchmark_gen: u64 = 1,
     pub bench_submit_gen: u64 = 1,
     pub legacy_import_gen: u64 = 1,
@@ -303,6 +304,8 @@ local_ui_state! {
     pub recipes_verify_gen: u64 = 1,
     pub recipes_export_gen: u64 = 1,
     pub recipes_readiness_gen: u64 = 1,
+    pub archive_v2_gen: u64 = 1,
+    pub snapshot_restore_gen: u64 = 1,
 
     // Transient notices & cross-sphere return link
     pub status_notice: Option<String>,
@@ -319,6 +322,7 @@ local_ui_state! {
     pub active_download: Option<ActiveModelDownload>,
     pub local_models_dir_scanned: bool,
     pub observed_model_statuses: BTreeMap<String, InstalledModelStatus>,
+    pub pending_model_inspections: BTreeMap<String, CatalogModelSpec>,
     pub kv_cache_sealed: bool,
     pub kv_cache_entries: usize,
     pub kv_cache_bytes: u64,
@@ -439,11 +443,17 @@ local_ui_state! {
     pub inbox_file_stamp: Option<(SystemTime, u64)>,
     pub inbox_corrupt_notice: Option<String>,
     pub inbox_selected_id: Option<String>,
-    pub inbox_refused_notice: Option<String>,
+    pub inbox_edit: Option<super::profile_security::InboxEdit>,
+    pub inbox_importing: Option<u64>,
+    pub profile_importing: Option<u64>,
     pub inbox_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
     pub snapshots: Vec<SnapshotRow>,
     pub snapshots_disk_loaded: bool,
     pub snapshots_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
+    pub snapshot_restore_confirm_id: Option<String>,
+    pub snapshot_restore_busy: bool,
+    pub project_name_input: Option<Entity<InputState>>,
+    pub project_notes_input: Option<Entity<InputState>>,
     pub prefs_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
     pub active_pending_guide_id: Option<String>,
     pub onefold_preview: Option<OnefoldImportPreviewWithConflicts>,
@@ -455,6 +465,9 @@ local_ui_state! {
 
     // Quill
     pub quill_sizing: Option<cloak_desktop_service::domains::quill::daily::Lane>,
+    pub quill_mode: Option<cloak_core::predict::desk::Mode>,
+    pub(super) predict_page: [super::quill_assist::Page; 3],
+    pub quill_question: [Option<(Entity<InputState>, Entity<InputState>)>; 3],
     pub quill_show_all: bool,
     pub quill_filter: Option<Entity<InputState>>,
     pub quill_list: Option<gpui_kit::ListState>,
@@ -526,9 +539,32 @@ local_ui_state! {
     pub legacy_import_kind: Option<LegacyStoreKind>,
     pub legacy_import_report: Option<LegacyChatImportReport>,
     pub legacy_import_error: Option<String>,
+    pub archive_v2_busy: bool,
+    pub archive_v2_include_folder: bool,
+    pub archive_v2_selected_folder: Option<PathBuf>,
+    pub archive_v2_preview: Option<ArchiveRestorePreview>,
+    pub archive_v2_selection: ArchiveRestoreSelection,
+    pub archive_v2_verified_pass: Option<cloak_core::credentials::WalletSigningKey>,
+    pub archive_v2_notice: Option<String>,
+    pub archive_v2_error: Option<String>,
+    pub archive_v2_restored_folder: Option<PathBuf>,
+    pub archive_v2_pass_input: Option<Entity<InputState>>,
+    pub archive_v2_confirm_input: Option<Entity<InputState>>,
+    pub _archive_v2_input_subs: Vec<Subscription>,
 }
 
 impl LocalUiState {
+    pub(super) fn finish_page_change(&mut self, previous: LocalPage) {
+        if previous != self.active_page {
+            match previous {
+                LocalPage::Engines => self.engines.cancel_server_scan(),
+                #[cfg(all(feature = "hkv-lab", debug_assertions))]
+                LocalPage::Benchmarks => self.hkv_lab.clear(),
+                _ => {}
+            }
+        }
+    }
+
     pub(super) fn invalidate_pqc_probe(&mut self) {
         self.pqc_probe_gen = self.pqc_probe_gen.saturating_add(1);
         self.pqc_probe_running = false;
@@ -610,6 +646,8 @@ impl LocalUiState {
     }
 
     fn cancel_workspace_jobs(&mut self) {
+        #[cfg(all(feature = "hkv-lab", debug_assertions))]
+        self.hkv_lab.clear();
         let _ = self.cancel_online_jobs(true);
         if let Some(mut bench) = self.active_benchmark.take() {
             bench.request_cancel();
@@ -619,11 +657,18 @@ impl LocalUiState {
         self.bench_progress = None;
         self.legacy_import_gen = self.legacy_import_gen.saturating_add(1);
         self.legacy_import_running = false;
+        self.archive_v2_gen = self.archive_v2_gen.saturating_add(1);
+        self.archive_v2_busy = false;
+        self.archive_v2_verified_pass = None;
+        self.snapshot_restore_gen = self.snapshot_restore_gen.saturating_add(1);
+        self.snapshot_restore_busy = false;
+        self.snapshot_restore_confirm_id = None;
         self.kv_cache_gen = self.kv_cache_gen.saturating_add(1);
         self.kv_cache_busy = false;
         self.pqc_audit_gen = self.pqc_audit_gen.saturating_add(1);
         self.pqc_audit_running = false;
         self.model_disk_scan_gen = self.model_disk_scan_gen.saturating_add(1);
+        self.pending_model_inspections.clear();
         self.inference_policy_gen = self.inference_policy_gen.saturating_add(1);
         self.website_load_gen = self.website_load_gen.saturating_add(1);
         self.website_save_gen = self.website_save_gen.saturating_add(1);
@@ -663,6 +708,9 @@ impl LocalUiState {
     pub(super) fn clear_quill(&mut self) {
         self.quill_sizing = None;
         self.quill_show_all = false;
+        self.quill_mode = None;
+        self.predict_page = Default::default();
+        self.quill_question = Default::default();
         self.quill_replay = None;
         self.close_quill_journal();
         self.quill_notice = None;
@@ -673,6 +721,13 @@ impl LocalUiState {
         self.capture_review = None;
         self.capture_input = None;
         self.memory = None;
+        self.inbox_edit = None;
+        self.inbox_items.clear();
+        self.inbox_selected_id = None;
+        self.inbox_disk_loaded = false;
+        self.inbox_file_stamp = None;
+        self.inbox_importing = None;
+        self.profile_importing = None;
         self.reset_translation();
         self.override_notice = None;
         self.override_gen = self.override_gen.saturating_add(1);
@@ -691,6 +746,15 @@ impl LocalUiState {
         }
         self.notebook_launch_notice = None;
         self.skycloak_notice = None;
+        self.archive_v2_preview = None;
+        self.archive_v2_selection = ArchiveRestoreSelection::default();
+        self.archive_v2_verified_pass = None;
+        self.archive_v2_notice = None;
+        self.archive_v2_error = None;
+        self.archive_v2_restored_folder = None;
+        self.archive_v2_pass_input = None;
+        self.archive_v2_confirm_input = None;
+        self._archive_v2_input_subs.clear();
         self.clear_quill();
         self.engines.cancel_all(true);
     }
@@ -1035,6 +1099,8 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
         recipes_brief_input => ("Describe clauses to find with fictional terms (e.g. auto-renewal and 30-day notice)...", 2_048),
         recipes_title_input => ("Recipe title (e.g. Lease Notice Check)", 256),
         recipes_phrases_input => ("1–12 search phrases separated by commas or newlines (e.g. renew, nonrenewal, 30 days)", 1_024),
+        project_name_input => ("New project name (e.g. Q4 Lease Review)", 80),
+        project_notes_input => ("Optional local-only project notes...", 1_500),
     };
     let engines_inputs = LocalEnginesInputs::init(window, cx);
     entity.update(cx, |st, cx| {

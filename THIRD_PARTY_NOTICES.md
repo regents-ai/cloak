@@ -20,6 +20,8 @@ Regents Cloak integrates with and bundles the following upstream projects, open-
 
 ## Bundled Open-Source Software & Licenses
 
+[fm-rs 0.4.0](https://github.com/blacktop/fm-rs/tree/0aceb0e66dc303039ba4bfea04a6d90ba8c4a808) connects the optional Apple Silicon helper to the on-device Foundation Models framework. [MIT license](desktop/helpers/apple-fm/NOTICE.txt).
+
 **FluidAudio 0.18.5** powers the optional Supertonic 3 read-aloud voice. [Source and Apache-2.0 license](https://github.com/FluidInference/FluidAudio/tree/84f3724aa6fd7b53cb90360270acdf0276665fb4).
 
 ### 1. llama.cpp (`b12858`)

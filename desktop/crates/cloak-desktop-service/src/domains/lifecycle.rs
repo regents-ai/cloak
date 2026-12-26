@@ -410,7 +410,7 @@ impl DesktopService {
         Ok(())
     }
 
-    fn readonly_cloak_config_if_unlocked(&self) -> Option<CloakConfig> {
+    pub(super) fn readonly_cloak_config_if_unlocked(&self) -> Option<CloakConfig> {
         let dir = self.data_dir();
         let ro = {
             let g = self.inner.lock().expect("service lock");

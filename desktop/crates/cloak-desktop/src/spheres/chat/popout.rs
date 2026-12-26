@@ -909,6 +909,7 @@ window switches chats or spheres.";
                 });
             }),
         };
+        let service = self.service.clone();
         area.child(render_message_scroller(
             "popout-chat-message-scroller",
             sc,
@@ -944,12 +945,16 @@ window switches chats or spheres.";
                             cx,
                         )
                     });
+                let rcpt_bar = super::receipt_evidence::render_message_receipt_bar(
+                    "popout", &tr, msg, true, &service, cx,
+                );
                 render_message_card(
                     "popout",
                     msg,
                     false,
                     None,
-                    trace.or_else(|| sent_files(&tr, msg, cx)),
+                    super::receipt_evidence::combine_details(trace, rcpt_bar)
+                        .or_else(|| sent_files(&tr, msg, cx)),
                     links.clone(),
                     cx,
                 )

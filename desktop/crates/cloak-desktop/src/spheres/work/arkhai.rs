@@ -40,10 +40,10 @@ use cloak_pack_work_markets::arkhai_view::{
     ArkhaiCmd, ArkhaiTab, ArkhaiViewInput, OrderbookView, SLOT_DETAIL_DEALS, SLOT_DETAIL_MARKET,
     SLOT_DETAIL_SELL, SLOT_HW, SLOT_QUOTE, SLOT_REG, SLOT_SELL_URL, build_arkhai_blocks,
 };
+#[cfg(feature = "pack-work-markets")]
+use cloak_ui_kit::{BreakUiMode, Format, InputCap, Row};
 #[cfg(not(feature = "pack-work-markets"))]
 use cloak_ui_kit::{EmptyState, UiSurface};
-#[cfg(feature = "pack-work-markets")]
-use cloak_ui_kit::{Format, InputCap, Row};
 #[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -167,10 +167,6 @@ impl ArkhaiUiState {
         self.vals[k as usize].trim()
     }
 
-    fn inp(&self, k: In) -> &Entity<InputState> {
-        &self.inputs[k as usize]
-    }
-
     fn clear_inputs(&mut self) {
         self.input_subs.clear();
         self.inputs.clear();
@@ -216,6 +212,30 @@ impl ArkhaiUiState {
 impl WorkWorkbenchView {
     fn exec_arkhai_cmd(&mut self, cmd: ArkhaiCmd, _w: &mut Window, cx: &mut Cx) {
         use ArkhaiCmd::*;
+        if self.break_ui_mode(cx) != BreakUiMode::Normal
+            && !matches!(
+                cmd,
+                SetTab(_)
+                    | SetDomain(_)
+                    | SetMech(_)
+                    | SetShape(_)
+                    | SetHours(_)
+                    | ToggleRecurring
+                    | SetStop(_)
+                    | SetCredits(_)
+                    | SetVram(_)
+                    | TogglePrivateWeights
+                    | ToggleDedicatedVm
+                    | SetSellGpu(_)
+                    | SetSellHours(_)
+                    | SetSellBounty(_)
+                    | SetSellApi(_)
+                    | SetOffering(_)
+                    | ToggleSellMech(_)
+            )
+        {
+            return;
+        }
         match cmd {
             SetTab(t) => self.set_tab(t, cx),
             SetLive(live) => {
@@ -1305,9 +1325,20 @@ impl WorkWorkbenchView {
     }
 
     pub(super) fn render_arkhai_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
+        let mode = self.break_ui_mode(cx);
+        let preview = mode != BreakUiMode::Normal;
+        let pv = super::arkhai_break_ui::arkhai_preview(mode);
         let pos = self.arkhai_pos(s);
-        let subtitle = pos.block_reason.unwrap_or(pos.summary);
-        let Some(snap) = self.arkhai.snapshot.loaded() else {
+        let subtitle = if preview {
+            "BreakUI preview fixture · Live escrows and storefront calls paused.".into()
+        } else {
+            pos.block_reason.unwrap_or(pos.summary)
+        };
+        let Some(snap) = pv
+            .as_ref()
+            .map(|p| &p.snapshot)
+            .or_else(|| self.arkhai.snapshot.loaded())
+        else {
             let top = panel_header("Arkhai SCM", subtitle, cx);
             let sub = "Read saved terms, wallet address and proposals without connecting.";
             let err = ("arkhai", "Could not read Arkhai records");
@@ -1322,25 +1353,39 @@ impl WorkWorkbenchView {
                 cx,
             );
         };
-        if self.arkhai.inputs.is_empty() {
+        if !preview && self.arkhai.inputs.is_empty() {
             return panel_header("Arkhai SCM", subtitle, cx);
         }
         let a = &self.arkhai;
-        let orderbook = match &a.orderbook {
-            LiveLoadState::NotLoaded => OrderbookView::NotLoaded,
-            LiveLoadState::Error { reason } => OrderbookView::Error(reason.as_str()),
-            LiveLoadState::Loaded(b) => OrderbookView::Loaded(b),
+        let orderbook = if let Some(ref p) = pv {
+            p.orderbook
+                .as_ref()
+                .map_or(OrderbookView::NotLoaded, OrderbookView::Loaded)
+        } else {
+            match &a.orderbook {
+                LiveLoadState::NotLoaded => OrderbookView::NotLoaded,
+                LiveLoadState::Error { reason } => OrderbookView::Error(reason.as_str()),
+                LiveLoadState::Loaded(b) => OrderbookView::Loaded(b),
+            }
         };
         let inp = ArkhaiViewInput {
-            locked: s.locked,
-            net_busy: a.net_slot.busy,
+            locked: s.locked || preview,
+            net_busy: a.net_slot.busy || preview,
             posture_subtitle: subtitle,
             sub_tab: a.sub_tab,
             snap,
             orderbook,
-            wallet_address: a.wallet_address.as_deref(),
-            wallet_status: a.wallet_status.as_ref(),
-            wallet_error: a.wallet_error.as_deref(),
+            wallet_address: pv
+                .as_ref()
+                .map_or(a.wallet_address.as_deref(), |p| p.wallet_address.as_deref()),
+            wallet_status: pv
+                .as_ref()
+                .map_or(a.wallet_status.as_ref(), |p| p.wallet_status.as_ref()),
+            wallet_error: if preview {
+                None
+            } else {
+                a.wallet_error.as_deref()
+            },
             domain_filter: a.domain_filter,
             mechanism: a.mechanism,
             stop_rule: a.stop_rule,
@@ -1351,26 +1396,30 @@ impl WorkWorkbenchView {
             router_hours: a.router_hours,
             router_private_weights: a.router_private_weights,
             router_dedicated_vm: a.router_dedicated_vm,
-            route: a.route.as_ref(),
-            extraction: a.extraction.as_ref(),
-            contact_reveal: a.contact_reveal.as_ref().map(|z| z.as_str()),
-            pending_api_token_ids: a.pending_api_tokens.keys().map(String::as_str).collect(),
-            confirming_clear_deals: a.confirming_clear_deals,
+            route: pv.as_ref().map_or(a.route.as_ref(), |p| p.route.as_ref()),
+            extraction: pv
+                .as_ref()
+                .map_or(a.extraction.as_ref(), |p| p.extraction.as_ref()),
+            contact_reveal: pv
+                .as_ref()
+                .map_or(a.contact_reveal.as_ref().map(|z| z.as_str()), |p| {
+                    p.contact_reveal.as_deref()
+                }),
+            pending_api_token_ids: if preview {
+                Default::default()
+            } else {
+                a.pending_api_tokens.keys().map(String::as_str).collect()
+            },
+            confirming_clear_deals: !preview && a.confirming_clear_deals,
             sell_gpu: a.sell_gpu,
             sell_hours: a.sell_hours,
             sell_bounty_cents: a.sell_bounty_cents,
             offering: a.offering,
             sell_mechanisms: &a.sell_mechanisms,
-            sell_url_val: a.val(In::Sell),
+            sell_url_val: if preview { "" } else { a.val(In::Sell) },
         };
         let blocks = build_arkhai_blocks(&inp);
-        let ins: [Entity<InputState>; 5] = [
-            a.inp(In::Reg).clone(),
-            a.inp(In::Quote).clone(),
-            a.inp(In::Hw).clone(),
-            a.inp(In::Detail).clone(),
-            a.inp(In::Sell).clone(),
-        ];
+        let ins: Vec<Entity<InputState>> = a.inputs.clone();
         render_view_blocks_with_slots(
             blocks,
             Self::exec_arkhai_cmd,
@@ -1397,7 +1446,8 @@ impl WorkWorkbenchView {
                     ),
                     _ => return None,
                 };
-                Some(Row::input(lbl, "", id, &ins[idx as usize], false, cx))
+                let ent = ins.get(idx as usize)?;
+                Some(Row::input(lbl, "", id, ent, preview, cx))
             },
             cx,
         )

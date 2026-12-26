@@ -69,11 +69,7 @@ impl BoundlessRailKind {
     }
 
     pub const fn route_id(self) -> &'static str {
-        match self {
-            Self::Tempo => "tempo",
-            Self::BaseX402 => "boundless_x402",
-            Self::ApiKey => "boundless_key",
-        }
+        self.door_route().as_str()
     }
 
     pub const fn door_route(self) -> DoorRoute {
@@ -105,6 +101,14 @@ impl BoundlessRailKind {
             Self::Tempo => BOUNDLESS_TEMPO_PRESET_CAPS,
             Self::BaseX402 => BOUNDLESS_BASE_PRESET_CAPS,
             Self::ApiKey => &[],
+        }
+    }
+
+    pub const fn minimum_request_micro_usd(self) -> u64 {
+        match self {
+            Self::BaseX402 => BOUNDLESS_MIN_QUOTE_MICRO_USD,
+            Self::Tempo => cloak_door::MIN_HOLD_MICRO_USD,
+            Self::ApiKey => 0,
         }
     }
 
@@ -537,11 +541,6 @@ pub(super) enum CloudRouteChange {
 }
 
 impl BoundlessRuntimeState {
-    pub(crate) fn invalidate_all(&mut self) {
-        self.active_session = None;
-        self.active_passes.clear();
-    }
-
     pub(crate) fn push_receipt(&mut self, entry: BoundlessReceiptEntry) {
         self.recent_receipts.push_front(entry);
         while self.recent_receipts.len() > MAX_BOUNDLESS_RECEIPTS {
@@ -664,8 +663,13 @@ pub fn validate_boundless_session_budget(
     if amount_micro_usd == 0 {
         return Err("Enter a 1-hour spending cap greater than $0.".into());
     }
-    if rail == BoundlessRailKind::BaseX402 && amount_micro_usd < BOUNDLESS_MIN_QUOTE_MICRO_USD {
-        return Err("Boundless Base x402 minimum is $0.001.".into());
+    let minimum = rail.minimum_request_micro_usd();
+    if amount_micro_usd < minimum {
+        return Err(format!(
+            "{} needs at least {} available per request.",
+            rail.short_label(),
+            format_micro_usd(minimum)
+        ));
     }
     if amount_micro_usd <= min_exclusive_micro_usd {
         return Err(format!(
@@ -787,6 +791,20 @@ impl DesktopService {
     ) -> Result<BoundlessSessionSnapshot, ServiceError> {
         let (policy, spend_snap) = self.live_spend_policy_and_snapshot();
         let spend_fp = spend_policy_fingerprint(&policy);
+        if policy.enabled && rail.requires_wallet_payment() {
+            use cloak_core::spend_guard::PaymentNetworkId;
+            let network = if rail == BoundlessRailKind::Tempo {
+                PaymentNetworkId::Tempo
+            } else {
+                PaymentNetworkId::Base
+            };
+            if !policy.allowed_networks.contains(&network) {
+                return Err(ServiceError::ExecutionBlocked(format!(
+                    "{} is disabled in spending settings.",
+                    rail.label()
+                )));
+            }
+        }
         let max_allowed = max_boundless_session_budget_micro_usd(&policy, spend_snap.as_ref());
         let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
 
@@ -936,7 +954,7 @@ impl DesktopService {
             expires_at_unix,
         };
         let snap = session.snapshot(now);
-        g.boundless.active_session = Some(session);
+        replace_session(&mut g, Some(session));
         broadcast_workspace_update(&mut g, None);
         Ok(snap)
     }
@@ -949,7 +967,7 @@ impl DesktopService {
                 .values()
                 .any(ScopedCloudAgentPass::is_boundless)
         {
-            g.boundless.active_session = None;
+            replace_session(&mut g, None);
             g.boundless
                 .active_passes
                 .retain(|_, pass| !pass.is_boundless());
@@ -985,8 +1003,14 @@ impl DesktopService {
                         .into(),
                 );
             }
-        } else if g.meta.locked || g.meta.offline_session_enforced || g.meta.apps_paused {
-            return Err("Boundless is unavailable in the current posture.".into());
+        } else if g.meta.locked {
+            return Err("Unlock Cloak before sending to Boundless.".into());
+        } else if g.meta.offline_session_enforced {
+            return Err("End the offline session before sending to Boundless.".into());
+        } else if g.meta.apps_paused {
+            return Err(
+                "Connected Apps is paused. Review app access before resuming in Apps.".into(),
+            );
         }
         // A provider key never draws from another provider's wallet session.
         if matches!(route, DoorRoute::Fluence | DoorRoute::OffRouter) {
@@ -1032,6 +1056,22 @@ impl DesktopService {
         }
     }
 
+    fn live_cloud_limits(&self, reserved: bool) -> (String, u64) {
+        let (policy, snapshot) = self.live_spend_policy_and_snapshot();
+        let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
+        // Door has already admitted a reserved request against the daily and monthly
+        // limits. Its own amount now appears as pending (Tempo) or committed (Base).
+        let cap = if snapshot.as_ref().is_some_and(|s| s.corruption.is_some()) {
+            0
+        } else if reserved {
+            per_call
+        } else {
+            max_boundless_session_budget_micro_usd(&policy, snapshot.as_ref())
+                .map_or(per_call, |remaining| per_call.min(remaining))
+        };
+        (spend_policy_fingerprint(&policy), cap)
+    }
+
     /// Strictly side-effect-free pre-check verifying that Nanocode can mint a scoped
     /// `AgentPass` on this cloud route right now (called before allocating a thread turn).
     pub(crate) fn precheck_cloud_agent_session(
@@ -1041,9 +1081,7 @@ impl DesktopService {
         transport: &str,
         payer: Option<&str>,
     ) -> Result<u64, String> {
-        let (policy, _) = self.live_spend_policy_and_snapshot();
-        let spend_fp = spend_policy_fingerprint(&policy);
-        let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
+        let (spend_fp, per_call) = self.live_cloud_limits(false);
         let g = self.lock_inner();
         Self::resolve_cloud_session(
             &g,
@@ -1069,9 +1107,7 @@ impl DesktopService {
         transport: &str,
         payer: Option<&str>,
     ) -> Result<(Uuid, Option<Uuid>, u64), String> {
-        let (policy, _) = self.live_spend_policy_and_snapshot();
-        let spend_fp = spend_policy_fingerprint(&policy);
-        let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
+        let (spend_fp, per_call) = self.live_cloud_limits(false);
         let mut g = self.lock_inner();
         let (session_id, effective_cap) = Self::resolve_cloud_session(
             &g,
@@ -1104,10 +1140,12 @@ impl DesktopService {
 
     /// Revalidates an active `ScopedCloudAgentPass` (and its 1-hour session if paid) before
     /// every single Nanocode tool-loop turn. Returns the live per-call ceiling in micro-USD.
-    pub(crate) fn revalidate_cloud_agent_pass(&self, pass_id: Uuid) -> Result<u64, String> {
-        let (policy, _) = self.live_spend_policy_and_snapshot();
-        let spend_fp = spend_policy_fingerprint(&policy);
-        let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
+    pub(crate) fn revalidate_cloud_agent_pass(
+        &self,
+        pass_id: Uuid,
+        reserved: bool,
+    ) -> Result<u64, String> {
+        let (spend_fp, per_call) = self.live_cloud_limits(reserved);
         let now = Instant::now();
         let g = self.lock_inner();
         if g.meta.locked || g.meta.offline_session_enforced || g.meta.apps_paused {
@@ -1170,10 +1208,9 @@ impl DesktopService {
         model: &str,
         transport: &str,
         payer: Option<&str>,
+        reserved: bool,
     ) -> Result<(Option<Uuid>, u64), String> {
-        let (policy, _) = self.live_spend_policy_and_snapshot();
-        let spend_fp = spend_policy_fingerprint(&policy);
-        let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
+        let (spend_fp, per_call) = self.live_cloud_limits(reserved);
         let g = self.lock_inner();
         Self::resolve_cloud_session(
             &g,
@@ -1214,7 +1251,7 @@ impl DesktopService {
             return Err("The 1-hour Boundless session ended before signing.".into());
         };
         if !session.is_live(now, policy_epoch, service_gen, &spend_fp, apps_paused) {
-            g.boundless.active_session = None;
+            replace_session(&mut g, None);
             broadcast_workspace_update(&mut g, None);
             return Err("The 1-hour Boundless session expired or policy changed.".into());
         }
@@ -1240,10 +1277,25 @@ impl DesktopService {
                 .remaining_micro_usd()
                 .is_some_and(|rem| rem < BOUNDLESS_MIN_QUOTE_MICRO_USD)
         {
-            g.boundless.active_session = None;
+            replace_session(&mut g, None);
         }
         broadcast_workspace_update(&mut g, None);
         Ok(())
+    }
+
+    // Return a proven unused reservation to the same session. Never recreate a revoked session.
+    pub(crate) fn release_unused_tempo_reservation(&self, id: Option<Uuid>, reserved: u64) {
+        let Some(id) = id else { return };
+        let mut g = self.lock_inner();
+        if let Some(s) = g
+            .boundless
+            .active_session
+            .as_mut()
+            .filter(|s| s.session_id == id)
+        {
+            s.used_micro_usd = s.used_micro_usd.saturating_sub(reserved);
+            broadcast_workspace_update(&mut g, None);
+        }
     }
 
     pub(crate) fn revoke_cloud_agent_pass(&self, pass_id: Uuid) {
@@ -1560,6 +1612,14 @@ fn uses_cloud_route(policy: &cloak_core::ConnectedAppPolicy, default: DoorRoute)
     !policy.is_paused && !policy.local_only && policy.route.unwrap_or(default) != DoorRoute::Local
 }
 
+fn replace_session(g: &mut ServiceInner, next: Option<BoundlessTaskSession>) {
+    if let Some(prior) = g.boundless.active_session.take() {
+        g.workspace_agent.dismiss_boundless_reviews(prior.rail);
+    }
+    g.boundless.active_session = next;
+}
+
 pub(crate) fn invalidate_boundless_in(g: &mut ServiceInner) {
-    g.boundless.invalidate_all();
+    replace_session(g, None);
+    g.boundless.active_passes.clear();
 }

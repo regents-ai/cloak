@@ -432,7 +432,8 @@ mod tests {
         }
         let prime_m = call_ok("providers.privacy_matrix", json!({ "providerId": "prime_inference" }));
         assert!(prime_m["localSpendCapDisclaimer"].as_str().unwrap().contains("enforced locally") && !prime_m["modes"].as_array().unwrap().is_empty());
-        assert_eq!(call_ok("providers.privacy_taxonomy", json!({ "torRunning": true, "openrouterRequireZdr": true }))["tags"].as_array().unwrap().len(), 6);
+        let taxonomy = call_ok("providers.privacy_taxonomy", json!({ "torRunning": true, "openrouterRequireZdr": true }));
+        assert_eq!(taxonomy["tags"].as_array().unwrap().len(), 5);
         assert_eq!(call_ok("providers.compat_prepare_request", json!({ "route": "openRouter", "suffix": "/chat/completions", "method": "POST", "body": { "model": "m", "messages": [] }, "openrouterRequireZdr": true }))["body"]["provider"]["allow_fallbacks"], false);
         assert_eq!(call_ok("providers.validate_url", json!({ "providerId": "prime_inference", "url": "https://evil.example/api/v1/models" }))["allowed"], false);
         let parsed = call_ok("prime.parse_models", json!({ "body": r#"{"data":[{"id":"qwen/qwen3-235b-a22b","owned_by":"prime-intellect"},{"id":"openai/gpt-5","owned_by":"openai"}]}"# }));

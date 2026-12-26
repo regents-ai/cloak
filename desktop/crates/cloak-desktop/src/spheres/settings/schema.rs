@@ -433,6 +433,8 @@ pub struct PersistedSettings {
     )]
     pub save_chat_history: Option<bool>,
     pub auto_check_updates: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_channel: Option<cloak_platform::UpdateChannel>,
     pub color_scheme: ColorSchemePref,
     pub interface_style: InterfaceStylePref,
     pub tint_with_theme: bool,
@@ -487,6 +489,7 @@ impl From<cloak_core::state::CloakConfig> for PersistedSettings {
             local_voice_auto_speak: false,
             save_chat_history: None,
             auto_check_updates: false,
+            update_channel: None,
             color_scheme: ColorSchemePref::Auto,
             interface_style: InterfaceStylePref::Glass,
             tint_with_theme: true,

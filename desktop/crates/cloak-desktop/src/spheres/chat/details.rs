@@ -2,8 +2,8 @@
 
 use super::ChatViewCtx;
 use super::state::{DetailsTab, inset_box};
-use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::workspace_agent::compute_context_usage_estimate;
+use cloak_desktop_service::domains::workspace_agent::runtime::chat_route_uses_tor;
 use cloak_desktop_service::{ConversationThread, ProjectGrant, TurnReceipt, UsageKind};
 use cloak_ui_kit::{
     Btn, FormPageBuilder, Format, InspectorDrawer, NoticeTone, Row, SectionTabs, StatusPill,
@@ -65,19 +65,8 @@ fn route_guarantees(eff: &str, vc: &ChatViewCtx<'_>) -> ((String, bool), String,
     let local = matches!(eff, "local" | "external_local");
     let rs = vc.service.door_route_settings();
     let door = vc.service.door_gateway_snapshot();
-    let tor = !local
-        && (vc.sess.security_profile == SecurityProfile::AnonCloud
-            || eff == "zkapi"
-            || match eff {
-                "near" => rs.near_tor,
-                "orbio_incognito" | "orbio_gateway" => rs.orbio_tor,
-                "prime_inference" => rs.prime_tor,
-                "pearl" => rs.pearl_tor,
-                "blackthorn" => rs.blackthorn_tor,
-                "gray" => rs.gray_via_tor,
-                "antseed" => false,
-                _ => rs.token_tor,
-            });
+    let tor = chat_route_uses_tor(eff, vc.sess.security_profile, &rs);
+    let connected = door.cover_traffic.tor_available;
     let net = if eff == "external_local" {
         (
             "Network: Loopback server · May forward requests".into(),
@@ -88,12 +77,12 @@ fn route_guarantees(eff: &str, vc: &ChatViewCtx<'_>) -> ((String, bool), String,
     } else if tor {
         (
             Format::pick(
-                vc.sess.tor_available,
-                "Network: Tor · Provider can not see your IP",
-                "Network: Tor required (Tor not running)",
+                connected,
+                "Network: Tor connected",
+                "Network: Tor required (disconnected)",
             )
             .into(),
-            !vc.sess.tor_available,
+            !connected,
         )
     } else {
         (
@@ -299,23 +288,49 @@ fn near_proof_rows(r: &TurnReceipt, cx: &App) -> Vec<AnyElement> {
             |d| format!("Response signature not verified: {d}"),
         )
     };
-    let hw = format!(
-        "Hardware: {} server(s), {} GPU(s){} · {sig}",
-        p.model_servers,
-        p.gpus,
-        Format::pick(p.hybrid_pqc, " · PQ-TLS", "")
-    );
+    let mut summary_parts = Vec::new();
+    if p.model_servers > 0 || p.gpus > 0 {
+        summary_parts.push(format!(
+            "Hardware: {} server(s), {} GPU(s){}",
+            p.model_servers,
+            p.gpus,
+            Format::pick(p.hybrid_pqc, " · PQ-TLS", "")
+        ));
+    } else if p.hybrid_pqc {
+        summary_parts.push("PQ-TLS".into());
+    }
+    summary_parts.push(sig);
     let fields = [
         (
             "tls",
             "gatewayTlsSha256",
-            Some(p.gateway_tls_key_sha256.as_str()),
+            (!p.gateway_tls_key_sha256.trim().is_empty())
+                .then_some(p.gateway_tls_key_sha256.as_str()),
         ),
-        ("key", "modelKey", Some(p.model_key.as_str())),
-        ("signer", "signingAddress", p.signing_address.as_deref()),
-        ("resp", "responseHash", p.response_hash.as_deref()),
+        (
+            "key",
+            "modelKey",
+            (!p.model_key.trim().is_empty()).then_some(p.model_key.as_str()),
+        ),
+        (
+            "signer",
+            "signingAddress",
+            p.signing_address
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()),
+        ),
+        (
+            "req",
+            "requestHash",
+            p.request_hash.as_deref().filter(|s| !s.trim().is_empty()),
+        ),
+        (
+            "resp",
+            "responseHash",
+            p.response_hash.as_deref().filter(|s| !s.trim().is_empty()),
+        ),
     ];
-    let mut out = vec![UiSurface::quiet(hw, cx).into_any_element()];
+    let mut out = vec![UiSurface::quiet(summary_parts.join(" · "), cx).into_any_element()];
     for (k, l, val) in fields {
         if let Some(v) = val {
             out.push(
@@ -353,15 +368,13 @@ fn tools_cloud_tab(t: &ConversationThread, cx: &App) -> Stateful<Div> {
         )
         .empty_fallback("No pending cloud folder transmission. Local turns send zero bytes.");
     if let Some(p) = &t.cloud_inspector {
-        let cap = format!(
-            "Cap: {} · Est: {} · Masked secrets: {}",
-            Format::usd_micros(p.spend_cap_micros),
-            Format::usd_micros(p.estimated_cost_micros),
-            p.masked_secret_count
-        );
+        let cap = super::cloud_review::cloud_review_cost(p.spend_cap_micros);
         b = b
             .kv(
-                format!("{} ({})", p.provider_name, p.destination_host),
+                format!(
+                    "{} · {} ({})",
+                    p.provider_name, p.transport_label, p.destination_host
+                ),
                 cap,
                 "",
                 cx,
@@ -377,10 +390,10 @@ fn tools_cloud_tab(t: &ConversationThread, cx: &App) -> Stateful<Div> {
                     .map(|s| Row::kv_sub(format!("Excluded: {s}"), "", "", cx)),
             );
     }
-    let rec_rows = t.turn_receipts.iter().rev().take(8).map(|r| {
-        let cost = r
-            .cost_micros
-            .map_or_else(|| "cost unavailable".into(), Format::usd_micros);
+    let rec_rows = t.turn_receipts.iter().rev().take(32).map(|r| {
+        let cost = super::receipt_evidence::format_receipt_cost_badge(r)
+            .map(|(c, _)| c)
+            .unwrap_or_else(|| "cost unavailable".into());
         let host = r
             .served_host
             .as_deref()

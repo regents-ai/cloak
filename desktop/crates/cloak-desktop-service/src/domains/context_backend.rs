@@ -6,9 +6,7 @@ use super::workspace_agent::project_commit::ProjectRoot;
 use crate::service::{DesktopService, ServiceInner, broadcast_event, broadcast_workspace_update};
 use chrono::Utc;
 use cloak_core::permissions::PermissionGrant;
-use cloak_core::storage::{
-    open_regular_file_no_follow, read_bounded_regular_file_if_present, reject_symlink_path,
-};
+use cloak_core::storage::{open_regular_file_no_follow, reject_symlink_path};
 use cloak_core::{
     AiProfileCategory, AiProfileEntry, AiProfileStore, CloakConfig, ContextPermissionScope,
     DomainMcpCallContext, LocalFolderRagIndex, PermissionCenter, PermissionCheckOutcome,
@@ -487,19 +485,19 @@ fn check_path(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn read_note(path: PathBuf, limit: usize) -> Option<String> {
-    check_path(&path).ok()?;
-    let bytes =
-        read_bounded_regular_file_if_present(&path, (limit * 4) as u64, "local memory").ok()??;
-    let text = String::from_utf8(bytes).ok()?;
-    (text.chars().count() <= limit).then_some(text)
-}
-
 impl ContextBackend for DesktopContextBackend {
     fn granted_scopes(&self, app: Uuid) -> Option<Vec<ContextPermissionScope>> {
         self.with_app_permission(app, |center| center.granted_scopes(app, Utc::now()))
             .ok()
             .flatten()
+    }
+
+    fn wallet_access_epoch(&self) -> Option<(u64, u64)> {
+        let inner = self.inner_weak.upgrade()?;
+        let g = inner.lock().ok()?;
+        self.door_state.lock().ok()?.as_ref()?;
+        (!g.fixture_mode && !self.read_only() && !g.meta.apps_paused && g.is_private_unlocked())
+            .then_some((g.meta.service_generation, g.presence_lock_epoch))
     }
 
     fn supports_assignments(&self) -> bool {
@@ -621,10 +619,31 @@ impl ContextBackend for DesktopContextBackend {
         if self.is_unavailable() {
             return Vec::new();
         }
-        self.ai_profile
+        let mut entries = self
+            .ai_profile
             .lock()
             .map(|p| p.approved_entries(allowed_categories))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let Some(inner) = self.inner_weak.upgrade() else {
+            return Vec::new();
+        };
+        let Ok(g) = inner.lock() else {
+            return Vec::new();
+        };
+        let prefs = &g.preferences;
+        entries.retain(|e| {
+            !prefs.imported_mac_items.contains(&e.id)
+                || (prefs.chat_personalization_enabled
+                    && prefs.enabled_categories.contains(&e.category)
+                    && prefs.items.iter().any(|item| {
+                        item.id == e.id
+                            && item.enabled
+                            && item.status == cloak_preferences::PreferenceStatus::Approved
+                            && item.category == e.category
+                            && item.text == e.text
+                    }))
+        });
+        entries
     }
 
     fn read_memory(&self) -> ContextMemorySnapshot {
@@ -632,9 +651,16 @@ impl ContextBackend for DesktopContextBackend {
             user_md: String::new(),
             memory_md: String::new(),
         };
-        if self.is_unavailable() || !self.config().is_some_and(|cfg| cfg.local_use_memory) {
+        if self.is_unavailable() {
             return memory;
         }
+        let Some(config) = self.config().filter(|cfg| cfg.local_use_memory) else {
+            return memory;
+        };
+        let read_note = |path: PathBuf, limit| {
+            check_path(&path).ok()?;
+            super::memory::read_memory_note(&path, limit, config.local_sync_hermes_memory).ok()
+        };
         // Prefer the GPUI editor's memories/ directory. Never mix notes from two roots.
         let mut dir = self.data_dir.join("memories");
         if dir
@@ -875,6 +901,12 @@ impl ContextBackend for DesktopContextBackend {
     fn on_science_mutation(&self, tool: &str) {
         self.notify(ServiceEventKind::ScienceUpdated {
             tool: tool.to_owned(),
+        });
+    }
+
+    fn on_wallet_proposal(&self) {
+        self.notify(ServiceEventKind::AgentHomeUpdated {
+            announcement: "New payment proposal in Wallets.".into(),
         });
     }
 

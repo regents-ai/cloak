@@ -4,39 +4,121 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- **Chat and Local.** Removed the preset project and scripted replies. Chat shows your actual preferences and project changes.
+## v0.12.0-beta.4 (macOS Beta) — 2026-12-26
 
-- Quill’s new feather icon uses the 13 squares of the Regents crown. Look for it in the sidebar and in Customize Sidebar.
-- In dark mode, blue buttons such as **+ New** and **Download** now use solid blue with white text. Selected sidebar icons, links, focus rings, sliders and progress bars use a deeper blue. Custom teal and orange tints stay the same.
-- Give a connected agent local tasks or rotate new cloud tasks through models you choose. Restrict OpenRouter to a named host. Review calls stay on the chosen route.
-- See each subagent’s progress in Chat. Open a result, review a pending request or stop a single worker. Late replies stay with their original task.
+On beta 3, choose **Cloak → Check for Updates → Download → Install and Restart**.
+On beta 1 or 2, open the verified installer, quit Cloak and replace the app in Applications.
 
-- Give a connected agent a task from Coding Agents. In Quill, see the app and route, pause, step through a model call, change direction or stop. Check progress and activity in Quill → Agents.
-- Find available tools, inspect their permissions and ask for a second opinion. A reviewer gets a separate question without access to tools or project files.
-- Review the full text of a worker’s changes before applying them. Cloak stops stalled workers at their time limit. Pending changes survive restarts and stay available when the recent list fills up.
-- Choose Ask about this page from Agents to start a local draft with help for the current page. Review it before sending.
-- Save an encrypted backup when setting up supported Cloud and Work wallets or Zama and SEAL Sepolia signers. Restore selected accounts without replacing existing keys.
-- Open [Quill](docs/quill.md) straight into Chat. Check Today for recent work, review requests in Agents and browse projects in Research. Keep typing when you dock a chat.
-- In Predict, compare forecasts from your messages and model replies. Try samples offline or load Coinbase events without sharing chats. Paper sizing never sends an order.
-- Search, revise or erase a saved forecast in Memory. Opening a journal keeps newer changes from another window intact.
+### Quill and Local
+
+- Quill’s feather uses the same 13 squares as the Regents crown. Look for it in the sidebar and Customize Sidebar.
+- In dark mode, blue buttons have white labels. Selected icons, links and focus rings use a deeper blue. Custom teal and orange tints stay the same.
+- Quill keeps drafts when an attachment needs attention. Preview files with matching names, remove the right one and review files on a queued question.
+- Chat opens with your preferences and project changes. Memory opens AI Profile on the first click. Granting folder access keeps the draft and clears the reminder. If saving fails, you can keep the chat open.
+- Model suggestions check free disk space. Downloads distinguish a full drive, denied access and a busy host. Qwen4 35B BaseQuant V1 is an option on machines with at least 48 GB of memory.
+- In Local → Benchmarks, the optional HorizonKV lab compares memory and speed across matched trials.
+- Replay illustrated guides to folder search, recipes and LoRA training. Short examples also cover chat, NEAR AI, signing review, an IMD watchlist and phone pairing. The guides adapt to larger text, narrow panes and Reduce Motion.
+
+### Apps and Cloud
+
+- From the Mac menu bar, pause app requests, turn on Incognito, switch providers and review spending limits. Codex profiles pick up your Connected Apps port and flag missing setup before you run a command.
+- The ZDR filter includes eligible Boundless models on Base, Tempo and API key connections. The empty Unlinkable filter is gone.
+- Cloud Activity shows the upfront Boundless payment until the final cost is known. Check an interrupted payment sooner and supply the transaction hash if Base needs it.
+- Open Connections from the Settings badge or a paused download. Offline Packs explains when Tor is needed and lets you remove partial downloads. Use Normal Web to resume updates if you choose.
+
+### Money and recovery
+
+- Choose an EVM account for each app in [Wallets & Recovery](docs/shared-wallet.md). Add addresses, import separate seeds and archive accounts without deleting them. Existing keys stay in place.
+- The first connection works without restarting Connected Apps. OpenRouter no longer blocks setup of unrelated wallets. Keep a separate `.cloakseed` for each shared wallet.
+- Changing the Boundless payer ends its spending session for both Base and Tempo. Queued wallet payments recheck the payer before signing. Antseed looks up only the selected balance. Bridge fee previews omit both wallet addresses.
+- Allow a local agent to read a selected address or prepare unsigned Base USDC drafts for 24 hours. Revoke access or dismiss a proposal from Wallets.
+- In [Money → Tacit](docs/tacit.md), create or restore a Starfish wallet, or verify an existing EVM account and Tacit identity. Independent wallets require a separate encrypted backup. Existing Starfish wallets stay separate.
+- Scan over Tor, open address cards or offline reports, and review deposits, sends, withdrawals and emergency exits. Approve private proof exports locally. Cloak does not sign or broadcast the transfer. The separate Ziren block prover requires a supported build.
+- Check a Tacit Pay address and ETH amount offline. Compare codes with a local agent’s Inbox draft. Each tool requires its own permission. Redrawing the wallet keeps work running, Cancel shows when work is stopping and losing Tor stops the scan.
+- Check Status finds completed Privacy Pools transfers after they leave the pending list.
+
+### Work and Regents
+
+- Money and Work open the same Coinbase for Agents account. Existing links and shortcuts still work.
+- Pin a Yukon result offline and compare it on refresh. Search local reports across challenges and follow several agents in Runs.
+- Preview a skill edit with `cloak_regents_skill_check`. Check for sensitive text and compare changes before requesting a paid evaluation.
+- In Regents → All Apps → Predictions, compare Coinbase and Chainagent on one topic. Ask a model or desktop assistant to refine a draft. Positions stay on paper.
+
+### Other builds
+
+Development builds keep their icons when moved. Windows command startup uses less stack space, and Windows packaging checks Tor and retains default downloads alongside optional packs. Windows and Linux packaging defaults now use beta 2. Both platforms publish separately.
+
+## v0.12.0-beta.3 (macOS Beta) — 2026-12-26
+
+On beta 1 or 2, choose **Settings → Updates → Beta → Check Now → Download & Verify**.
+Open the verified installer, quit Cloak, replace the copy in Applications and reopen it.
+Once beta 3 is installed, future Mac updates can install in place.
+
+### Your data and settings
+
+- Upgrading from Cloak 0.11.12 on Mac keeps Inbox notes, AI Profile items, Voice Notes, spending totals and connection preferences. Review encrypted history and saved connections in **Local → Backup & Restore**. Restored apps start paused.
+- Macs that passed through beta.1 or beta.2 with untouched defaults recover earlier privacy restrictions and lower spending limits.
+- If the first launch is interrupted, Cloak retries the Mac settings import and keeps offline mode and Connected Apps pauses.
+- Restore selected parts of an encrypted library backup, or return to a saved version of your memory and projects.
+- In Local Access, choose when on-device answers can use Calendar, Reminders and Contacts. On supported Macs, Quick Bar can also use Apple Intelligence.
+
+### Quill and Cloud
+
+- Drop a receipt, a scanned PDF or a document into Quill. Review text extracted on your Mac before sending it.
+- Keep drafts while switching providers. Choose a Venice API key or Base USDC in Cloud. Chat, Nanocode and connected apps now apply the same Tempo spending limits.
+- Compare a local answer with a cloud answer to the same question. The cloud draft leaves out your local attachments and earlier messages.
+- Check a deposit’s expiry, fees and automatic withdrawal setting in Anonymous Inference. Review the destination before confirming a withdrawal.
+- Switch between model downloads without losing sight of the first model’s saved progress when the list refreshes.
+
+### Mac updates and shortcuts
+
+- Restore Mac text Services and the widget extension for supported Macs. Opening Cloak from a disk image offers to move it to Applications.
+- For the next Mac update, choose **Check for Updates → Download → Install and Restart** in Settings. Cloak replaces the app in place. Open **Checksum Verified** to compare the download with GitHub.
+- Cloak remembers your update channel and checks on launch or return when **Check automatically** is on.
+- Cloak’s crown is about 30% larger in the Mac menu bar.
+
+## v0.12.0-beta.2 (macOS Beta) — 2026-12-25
+
+On Apple silicon, choose Beta in Updates, then select **Check Now**. If you have 0.11.x, use **Check for Updates**.
+
+### Quill
+
+- Open [Quill](docs/quill.md) in Chat. Check Today for recent work, review requests in Agents and browse projects in Research.
+- Return a detached chat to its window and keep typing without losing your draft.
+- Opt in to Predict for individual chats. Compare forecasts from messages and model replies, try fictional markets offline or load Coinbase events. Paper sizing never places an order.
+- Search, correct or erase saved forecasts in Memory. A correction made in another window survives an older edit.
+- Read the full source and time on narrow screens. Scroll through long journals and request lists with larger text.
+
+### Connected agents
+
+- Choose Connect Agents during setup to give selected coding agents access to Cloak tools while keeping their current models.
+- Use separate MCP settings for Antigravity, Grok Build and Cursor. Factory Droid, Gemini CLI, VS Code and T3 also support setup.
+- Remove a tools-only connection to revoke its key. Other model connections keep their settings.
+- Copy a task prompt from Coding Agents. Choose local inference, one cloud model or a rotation of approved models for new tasks. Reviews stay on the chosen route.
+- Follow each subagent in Chat. Open a result, review a request or stop one worker. Late replies stay with the original task.
+- In Quill → Agents, check who started a task and which route it uses. Open Agent controls to pause, redirect, step through a model call or stop.
+- Inspect tool permissions or request a second opinion. The reviewer gets a separate question without tools or project files.
+- Review proposed edits before applying them. Pending changes survive restarts. Stalled workers stop at the approved time limit.
+- Choose Ask about this page in Agents to prepare a local draft. Review it before sending.
+
+### Providers and wallets
+
+- Find providers by logo or name in Connected Apps. Choose a payment method before changing routes. Selecting a provider leaves cloud routing off if it was off.
+- Use Fluence or OffRouter in Chat, Nanocode and Connected Apps. Browse models before adding a key. Fluence requires zero retention. OffRouter uses prepaid credits and retention varies by host.
+- Check supported payment methods separately from provider connection status. Restrict OpenRouter to a named host and review the total before approval.
+- In Work → Antseed, check the buyer address and network before funding. Use the QR code for USDC on Base or review an x402 top-up.
+- In Private → Coinbase CLI, check device sign-in, review account access and inspect agent proposals.
+- Save an encrypted backup for supported Cloud and Work wallets and Zama and SEAL Sepolia signers. Restore selected accounts without replacing existing keys.
+
+### Everyday controls
+
 - Type as soon as the model picker opens. Escape clears the search, then closes the picker and returns focus to Chat.
 - Dragging across the edge of Quick Bar keeps your draft. A separate click outside closes it.
-- Selected tabs stay in view in narrow windows. Help lists every heading, and controls are easier to read in light and dark themes.
-- Cloud distinguishes supported payment methods from connection status. OpenRouter shows the full total before approval.
-- Choose Connect Agents during setup to add Cloak tools to one or more supported coding agents without switching models.
-- Antigravity, Grok Build and Cursor now use their own MCP settings. Factory Droid, Gemini CLI, VS Code and T3 also support setup.
-- Removing a tools-only connection revokes its key. Existing model connections keep their settings.
-- See a short animation on each integration card, Local guide and Local AI walkthrough page in either theme. Reduce Motion keeps the artwork still.
-- Open ⓘ on a Local, Cloud, Private, Work or Regents card for a short introduction and an example in either theme. The same guide is available on the integration page, including Lutheos, Morph and Signer & DeFi.
-- Choose a provider by logo in Connected Apps. Search by name and pick a payment method before changing routes.
-- Use Fluence or OffRouter in Chat, Nanocode and Connected Apps. Browse models before adding a key in Cloud.
-  Fluence requires zero retention. OffRouter uses prepaid credits and retention varies by host.
-- Connected Apps remembers the selected provider after restart. Choosing a provider while routing is off leaves it off.
+- Keep selected tabs visible in narrow windows. Find every heading in Help and read controls more easily in either theme.
+- Open ⓘ on an integration card for a short introduction and example. Reduce Motion keeps the illustrations still.
 - Open an agent’s details for configuration paths. Hover or tab to reveal Connect or Disconnect. Pauses and errors stay visible.
 - Hover for short labels. Turn on Show agent controls in Advanced settings to copy technical details.
-- Buttons and cards respond to hover and press. New chats offer editable suggestions that pause while you read them.
-- Windows and Linux now identify this beta as 0.12.0-beta.1 in the app and package. Linux updates remain manual.
-- Reduce stack use during CLI startup so Windows development builds can open commands reliably.
+- Buttons and cards respond to hover and press. Suggestions in new chats pause while you read them.
 
 ## v0.12.0-beta.1 (macOS Beta) — 2026-12-23
 

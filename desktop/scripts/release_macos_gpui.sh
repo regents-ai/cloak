@@ -7,7 +7,7 @@
 #   - Never overwrites /Applications/Cloak.app and never publishes to GitHub automatically.
 #
 # Usage:
-#   ./desktop/scripts/release_macos_gpui.sh --beta [--version 0.12.0-beta.2] [--dry-run] [--no-notarize]
+#   ./desktop/scripts/release_macos_gpui.sh --beta [--version 0.12.0-beta.4] [--dry-run] [--no-notarize]
 #   ./desktop/scripts/release_macos_gpui.sh --stable [--version 0.12.0] [--dry-run]
 set -euo pipefail
 
@@ -75,7 +75,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "$VERSION" ]; then
-  VERSION=$([ "$CHANNEL" = "beta" ] && echo "0.12.0-beta.2" || echo "0.12.0")
+  VERSION=$([ "$CHANNEL" = "beta" ] && echo "0.12.0-beta.4" || echo "0.12.0")
 fi
 
 if [ "$DRY_RUN" -eq 0 ] && git status --porcelain | grep -qvx '?? app/.DS_Store'; then
@@ -119,7 +119,7 @@ if [ -n "$RUNTIME_PACKS_MANIFEST" ] && [ -f "$RUNTIME_PACKS_MANIFEST" ]; then
 fi
 
 echo "==> Building signed macOS GPUI Cloak.app (${VERSION}, channel=${CHANNEL})"
-bash "$SCRIPT_DIR/build_macos_dev.sh" "${BUILD_ARGS[@]}"
+CLOAK_SIGN_IDENTITY="$IDENTITY" bash "$SCRIPT_DIR/build_macos_dev.sh" "${BUILD_ARGS[@]}"
 
 RELEASE="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
 BUILD="$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")"
@@ -128,7 +128,8 @@ TAG="${RELEASE}-${BUILD}"
 echo "==> Running isolated --smoke-window-json verification on Cloak.app"
 SMOKE_DATA="$WORK/smoke-data"
 mkdir -p "$SMOKE_DATA"
-SMOKE_JSON="$(CLOAK_DATA_DIR="$SMOKE_DATA" "$APP/Contents/MacOS/cloak-desktop" --smoke-window-json -)"
+# Keep the disposable profile out of the signed app's live WidgetKit group.
+SMOKE_JSON="$(CLOAK_DEV=1 CLOAK_DATA_DIR="$SMOKE_DATA" "$APP/Contents/MacOS/cloak-desktop" --smoke-window-json -)"
 printf '%s\n' "$SMOKE_JSON"
 python3 - "$SMOKE_JSON" <<'PY'
 import json, sys

@@ -52,7 +52,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 const LEASE_TTL: &[(u32, &str)] = &[(15, "15m"), (60, "1h"), (240, "4h"), (480, "8h")];
-const CAP_PRESETS: &[&str] = &["1", "5", "10", "25"];
+const CAP_PRESETS: &[u32] = &[1, 5, 10, 25];
 
 fn transport_label(cloud: &CloudAgentRoutingSnapshot) -> &'static str {
     match (cloud.token_tor, cloud.enabled, cloud.tor_available) {
@@ -142,6 +142,9 @@ impl WorkspaceWindow {
                         apply(st, out);
                     }
                 });
+                if slot == Slot::Firewall && cur {
+                    t.sync_native_tray_state(cx);
+                }
             },
         );
     }
@@ -357,7 +360,7 @@ impl WorkspaceWindow {
         );
     }
 
-    fn trigger_firewall_patch(
+    pub(crate) fn trigger_firewall_patch(
         &self,
         p: (Option<bool>, Option<bool>, Option<bool>),
         cx: &mut Context<Self>,
@@ -456,6 +459,23 @@ impl WorkspaceWindow {
         self.sync_native_tray_state(cx);
     }
 
+    pub(crate) fn review_daily_cap(
+        &mut self,
+        amount: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dest = CloakDestination::Apps {
+            sub: cloak_platform::chrome::AppsSubRoute::AppsAndRules,
+        };
+        if self.navigate_destination(dest, window, cx) {
+            self.update_apps_ui(cx, |st| {
+                st.quick_connect_custom_cap_open = true;
+                st.quick_connect_cap_draft = amount;
+            });
+        }
+    }
+
     fn apply_cloud_allowance(&self, cap: Option<u64>, cx: &mut Context<Self>) {
         let Some((stmp, _, _)) = self.guard_apps_mutation(
             PostureRequirement::UnlockedLocal,
@@ -532,11 +552,11 @@ impl WorkspaceWindow {
         self.finish_cloud_op(NoticeTone::LiveGreen, res, true, cx);
     }
 
-    fn toggle_incognito(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_app_requests(&mut self, on: bool, cx: &mut Context<Self>) {
         if self
             .guard_apps_mutation(
                 PostureRequirement::UnlockedLocal,
-                "toggling Cloak Incognito Conduit",
+                "changing app requests",
                 cx,
             )
             .is_some()
@@ -606,7 +626,7 @@ impl WorkspaceWindow {
             "apps-incognito-hero-switch",
             "Allow connected apps",
             (on, !can_mut),
-            cx.listener(|t, c: &bool, _, cx| t.toggle_incognito(*c, cx)),
+            cx.listener(|t, c: &bool, _, cx| t.set_app_requests(*c, cx)),
         );
         let mut hero_sub = format!(
             "{} · localhost:{port}",
@@ -1209,6 +1229,9 @@ impl WorkspaceWindow {
             window.use_keyed_state(("qc-custom-cap", stamp.service_generation), cx, |w, cx| {
                 InputCap::capped_input(w, cx, "e.g. 50.00", 32)
             });
+        if let Some(amount) = self.apps_ui_mut(cx).quick_connect_cap_draft.take() {
+            inp.update(cx, |i, cx| i.set_value(amount.to_string(), window, cx));
+        }
         let transport_ctrl = UiSurface::row_wrap()
             .gap_1()
             .when(cloud.can_toggle_tor, |row| {
@@ -1242,7 +1265,7 @@ impl WorkspaceWindow {
                     Btn::Ghost,
                     allow_dis,
                     move |t, w, cx| {
-                        field.update(cx, |i, cx| i.set_value(amount, w, cx));
+                        field.update(cx, |i, cx| i.set_value(amount.to_string(), w, cx));
                         t.update_apps_ui(cx, |st| st.quick_connect_custom_cap_open = true);
                     },
                     cx,

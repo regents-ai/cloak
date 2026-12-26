@@ -8,6 +8,7 @@ publish = false
 description = "Cross-platform GPUI Kit 1.1 desktop shell for Regents Cloak."
 
 [features]
+hkv-lab = ["cloak-desktop-service/hkv-lab"]
 default = [
     "pack-peer-bridge",
     "pack-science-notebooks",

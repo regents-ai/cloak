@@ -2021,13 +2021,12 @@ impl WorkspaceWindow {
             .bare_section("studio-lora-finetune-group", cx)
             .row(UiSurface::section_header(
                 "Unsloth & MLX LoRA Fine-Tuning Studio",
-                Some(
-                    "Validate local datasets from Local → Recipes, estimate memory fit, export \
-                     reproducible configs, or train locally when an optional toolchain is installed."
-                        .into(),
-                ),
+                Some("Use a dataset from Local → Recipes. Training requires a local runner.".into()),
                 cx,
             ))
+            .when(!run.running && jobs.is_empty(), |p| {
+                p.row(cloak_ui_kit::StepGuide::LORA.inline("lora-steps", 0x956afc))
+            })
             .sub(
                 "Local Toolchain & Hardware Fit",
                 format!(

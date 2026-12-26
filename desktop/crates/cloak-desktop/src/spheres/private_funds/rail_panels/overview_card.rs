@@ -1,18 +1,95 @@
-//! Network, live status and actions for one rail in the private gallery.
+//! Account and private money galleries, with shared status and actions.
 
 use super::super::rail_value_card;
 use super::super::shell::{private_rail_mark, private_rail_pin_key};
 use super::{
-    AppSession, DesktopService, PfState, Rail, RailConnectionState, SecurityProfile,
+    AppSession, DesktopService, PfState, Rail, RailConnectionState, RailCx, SecurityProfile,
     mask_if_shielded, pick, rail_website,
 };
-use crate::state::gallery;
-use cloak_ui_kit::{BreakUiMode, LucideIcon, NoticeTone, StatusPill, UiSurface};
+use crate::{WorkspaceWindow, state::gallery};
+use cloak_ui_kit::{BreakUiMode, CatalogWorkbench, LucideIcon, NoticeTone, StatusPill, UiSurface};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 use std::collections::BTreeSet;
 
+const OVERVIEW_CARD_GRID: (f32, f32, f32) = (300., 620., 12.);
+const OVERVIEW_IDS: [&str; 4] = [
+    "private-rail-filter",
+    "private-overview-rails",
+    "private-rail-empty",
+    "private-rail-clear",
+];
+const OVERVIEW_COPY: [&str; 4] = [
+    "Filter accounts",
+    "Clear filter",
+    "No matching accounts",
+    "Try a name, network, or status.",
+];
+
+impl RailCx<'_, '_, '_> {
+    pub(super) fn money_gallery(&mut self, private: bool) -> CatalogWorkbench {
+        let (st, sess, mode) = (self.p.state, self.p.session, self.mode());
+        let pins = self.w.command_wheel_state(self.cx).pinned_sphere_apps;
+        let mut rails: Vec<_> = Rail::RAILS_ONLY
+            .iter()
+            .copied()
+            .filter(|&rail| super::super::is_account(rail) != private)
+            .collect();
+        rails.sort_by_key(|&r| {
+            (
+                private_rail_pin_key(r, &pins).is_none(),
+                r != Rail::Coinbase,
+            )
+        });
+        let svc = &self.w.service;
+        let cards = rails
+            .into_iter()
+            .map(|r| {
+                let weak = self.cx.weak_entity();
+                render_card(
+                    r,
+                    &pins,
+                    (st, sess, mode),
+                    svc,
+                    (
+                        move |t: &mut WorkspaceWindow, w, cx| t.open_rail(r, w, cx),
+                        move |key, cx| {
+                            let _ = weak.update(cx, |ws, cx| ws.toggle_sphere_pin(key, cx));
+                        },
+                        |url, t: &mut WorkspaceWindow, w, cx| t.review_rail_website(url, w, cx),
+                    ),
+                    self.cx,
+                )
+            })
+            .collect();
+        let (ids, copy) = if private {
+            (
+                [
+                    "shield-filter",
+                    "shield-gallery",
+                    "shield-empty",
+                    "shield-clear",
+                ],
+                [
+                    "Filter private money",
+                    "Clear filter",
+                    "No matching protocols",
+                    "Try a name, network or status.",
+                ],
+            )
+        } else {
+            (OVERVIEW_IDS, OVERVIEW_COPY)
+        };
+        CatalogWorkbench::new(
+            ids,
+            copy,
+            sess.service_generation,
+            OVERVIEW_CARD_GRID,
+            cards,
+        )
+    }
+}
 const OVERVIEW_LOGO_PX: f32 = 55.;
 
 pub(super) const fn rail_pack_unavailable(rail: Rail) -> bool {

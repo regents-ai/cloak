@@ -130,6 +130,32 @@ pub(crate) struct LocalModelEntry {
 }
 
 impl LocalModelEntry {
+    fn disk_shortfall(&self, free: u64) -> u64 {
+        if self.installed || free == 0 {
+            return 0;
+        }
+        let total = if self.pinned_files.is_empty() {
+            (self.download_gb * 1e9).ceil() as u64
+        } else {
+            self.pinned_files.iter().map(|f| f.size).sum()
+        };
+        total
+            .saturating_sub(self.partial_bytes)
+            .saturating_sub(free)
+    }
+
+    pub(crate) fn fit_label(&self, ram_gib: u32, free: u64) -> String {
+        let missing = self.disk_shortfall(free);
+        if missing > 0 {
+            let tenths = missing.div_ceil(100_000_000);
+            format!("Free {:.1} GB more", tenths as f64 / 10.0)
+        } else if ram_gib < self.min_ram_gib {
+            "Needs more RAM".into()
+        } else {
+            "Fits in memory".into()
+        }
+    }
+
     pub(super) fn more_info(&self, where_shown: &str) -> Option<gpui_kit::AnyElement> {
         use gpui_kit::IntoElement as _;
         let id = self.id.to_ascii_lowercase();
@@ -385,6 +411,15 @@ pub(crate) fn build_local_model_catalog(
     observed_statuses: &BTreeMap<String, InstalledModelStatus>,
     hw: &HostHardwareSummary,
 ) -> Vec<LocalModelEntry> {
+    build_local_model_catalog_with_space(host_installed, observed_statuses, hw, 0)
+}
+
+pub(crate) fn build_local_model_catalog_with_space(
+    host_installed: &[ModelInventoryEntry],
+    observed_statuses: &BTreeMap<String, InstalledModelStatus>,
+    hw: &HostHardwareSummary,
+    free: u64,
+) -> Vec<LocalModelEntry> {
     let (mut entries, mut seen_keys) = (Vec::new(), BTreeSet::new());
     let curated_list = load_curated_catalog(None).unwrap_or_default();
     let curated_by_manifest: BTreeMap<_, _> = curated_list
@@ -491,11 +526,21 @@ pub(crate) fn build_local_model_catalog(
     }
 
     let priority = catalog_recommendation_priority(hw.ram_gib, hw.is_apple_silicon());
-    if let Some(ix) = priority.iter().find_map(|&id| {
-        entries
-            .iter()
-            .position(|e| e.id == id && e.chat_runnable && !e.is_external_decision)
-    }) {
+    // Keep hardware order among downloads that fit. Otherwise minimize the space to free.
+    let pick = priority
+        .iter()
+        .filter_map(|&id| {
+            entries
+                .iter()
+                .position(|e| e.id == id && e.chat_runnable && !e.is_external_decision)
+        })
+        .min_by_key(|&ix| {
+            let m = &entries[ix];
+            let missing = m.disk_shortfall(free);
+            let manual = !m.installed && m.pinned_catalog_id.is_none();
+            (missing > 0, manual, missing)
+        });
+    if let Some(ix) = pick {
         entries[ix].recommended_for_host = true;
     }
     entries
@@ -603,10 +648,7 @@ impl OfflinePackGroup {
                      staged; file review, apply, and undo stay available everywhere."
                 }
             },
-            Self::PrivateMoneyTor => {
-                "Opt-in — only needed if you use Private Funds. Downloads strictly over Tor \
-                 so GitHub and your ISP do not log opt-in."
-            }
+            Self::PrivateMoneyTor => "Optional tools for Private Funds. Downloads require Tor.",
         }
     }
 }

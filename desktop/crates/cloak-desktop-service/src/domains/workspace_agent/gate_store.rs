@@ -102,6 +102,8 @@ struct LegacyGateMetaPayload {
     chat_saving_enabled: Option<bool>,
     #[serde(default)]
     chat_saving_imported: bool,
+    #[serde(default)]
+    chat_restore_prompt_dismissed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +181,7 @@ pub struct HostGateStore {
     load_errors: Vec<String>,
     legacy_chat_saving: Option<bool>,
     legacy_chat_saving_imported: bool,
+    legacy_chat_restore_dismissed: bool,
 }
 
 impl HostGateStore {
@@ -204,6 +207,7 @@ impl HostGateStore {
             load_errors: Vec::new(),
             legacy_chat_saving: None,
             legacy_chat_saving_imported: false,
+            legacy_chat_restore_dismissed: false,
         }
     }
 
@@ -245,6 +249,36 @@ impl HostGateStore {
         self.legacy_chat_saving_imported
     }
 
+    pub fn legacy_chat_restore_dismissed(&self) -> bool {
+        self.legacy_chat_restore_dismissed
+    }
+
+    /// Persists the user's explicit dismissal/opt-out of the Chat first-launch restore banner
+    /// without altering `chat_saving` or touching legacy source files.
+    pub fn set_legacy_chat_restore_dismissed(
+        &mut self,
+        dismissed: bool,
+    ) -> Result<(), GateStoreError> {
+        if !self.legacy_meta_loaded_ok {
+            return Err(GateStoreError::Storage(
+                "Could not read previous import preferences. The saved preference was left untouched.".into(),
+            ));
+        }
+        let payload = LegacyGateMetaPayload {
+            chat_saving_enabled: self.legacy_chat_saving,
+            chat_saving_imported: self.legacy_chat_saving_imported,
+            chat_restore_prompt_dismissed: dismissed,
+        };
+        self.save_json(
+            &self.root_dir.join("legacy-import-meta.sealed"),
+            &payload,
+            LEGACY_AAD,
+        )
+        .map_err(GateStoreError::Storage)?;
+        self.legacy_chat_restore_dismissed = dismissed;
+        Ok(())
+    }
+
     /// Persists the legacy `chat_saving` preference ONLY on first-time import.
     /// Returns `Ok(true)` if applied on first import, `Ok(false)` if already imported so
     /// repeat/resume imports never overwrite the user's live GPUI preference.
@@ -263,6 +297,7 @@ impl HostGateStore {
         let payload = LegacyGateMetaPayload {
             chat_saving_enabled: Some(enabled),
             chat_saving_imported: true,
+            chat_restore_prompt_dismissed: self.legacy_chat_restore_dismissed,
         };
         self.save_json(
             &self.root_dir.join("legacy-import-meta.sealed"),
@@ -331,6 +366,7 @@ impl HostGateStore {
                 self.legacy_chat_saving = meta.chat_saving_enabled;
                 self.legacy_chat_saving_imported =
                     meta.chat_saving_imported || meta.chat_saving_enabled.is_some();
+                self.legacy_chat_restore_dismissed = meta.chat_restore_prompt_dismissed;
             }
             Ok(None) => {}
             Err(e) => {

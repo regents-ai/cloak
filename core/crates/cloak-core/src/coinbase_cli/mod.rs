@@ -14,6 +14,7 @@
 //!   automatically retried.
 
 pub mod mcp;
+pub mod prediction;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -649,26 +650,7 @@ fn extract_json(stdout: &str) -> Option<Value> {
 
 /// Fixed, read-only catalogue. Never accept chat text, topic filters or CLI fields here.
 pub fn open_prediction_events(data_dir: &Path, posture: CoinbasePosture) -> Result<Value, String> {
-    if let Some(reason) = posture.block_reason() {
-        return Err(reason.into());
-    }
-    let env = load_coinbase_journal_read_only(data_dir)?.active_env;
-    let bin = locate_coinbase_binary().ok_or("Install the Coinbase CLI to load markets.")?;
-    let args = [
-        "markets".into(),
-        "events".into(),
-        "list".into(),
-        "status==open".into(),
-        "pageSize==100".into(),
-        "-e".into(),
-        validate_env_name(&env)?,
-    ];
-    let Ok((0, output, _)) = run_coinbase_bounded(&bin, &args, NETWORK_CLI_TIMEOUT) else {
-        return Err(
-            "Couldn’t read markets. Check your Coinbase connection and market access.".into(),
-        );
-    };
-    extract_json(&output).ok_or_else(|| "Coinbase returned an unreadable market list.".into())
+    prediction::connection(data_dir, posture)?.read(data_dir, posture, prediction::Read::Events)
 }
 
 fn parse_balances_json(val: &Value) -> (Option<String>, Vec<CoinbaseBalanceRow>) {

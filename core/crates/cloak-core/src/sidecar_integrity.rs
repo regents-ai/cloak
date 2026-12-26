@@ -312,15 +312,11 @@ fn extract_manifest_pins(root: &Value) -> Result<Vec<(String, String)>, SidecarI
     Ok(entries)
 }
 
-/// Verifies `binary`'s SHA-256 digest against the given `manifest_path` in constant time.
-/// Fails closed if `manifest_path` is unreadable/tampered, `binary` is unpinned, or the hash mismatches.
-pub fn verify_sidecar_against_manifest(
+/// Look up the expected digest before offering an install. This does not verify the file.
+pub fn expected_sidecar_sha256(
     binary: &Path,
     manifest_path: &Path,
-) -> Result<(), SidecarIntegrityError> {
-    if !binary.is_file() {
-        return Err(SidecarIntegrityError::MissingBinary(binary.to_path_buf()));
-    }
+) -> Result<String, SidecarIntegrityError> {
     let raw = fs::read(manifest_path)
         .map_err(|e| SidecarIntegrityError::ManifestTampered(format!("read {}: {e}", manifest_path.display())))?;
     let parsed: Value = serde_json::from_slice(&raw)
@@ -348,15 +344,27 @@ pub fn verify_sidecar_against_manifest(
             })
         });
 
-    let (_, expected_sha) = matched.ok_or_else(|| SidecarIntegrityError::UnpinnedBinary(file_name.clone()))?;
+    matched.map(|(_, sha)| sha.clone()).ok_or(SidecarIntegrityError::UnpinnedBinary(file_name))
+}
+
+/// Verifies `binary`'s SHA-256 digest against the given `manifest_path` in constant time.
+/// Fails closed if `manifest_path` is unreadable/tampered, `binary` is unpinned, or the hash mismatches.
+pub fn verify_sidecar_against_manifest(
+    binary: &Path,
+    manifest_path: &Path,
+) -> Result<(), SidecarIntegrityError> {
+    if !binary.is_file() {
+        return Err(SidecarIntegrityError::MissingBinary(binary.to_path_buf()));
+    }
+    let expected_sha = expected_sidecar_sha256(binary, manifest_path)?;
     let actual_sha = sha256_file_hex(binary)
         .map_err(|e| SidecarIntegrityError::Io(format!("{}: {e}", binary.display())))?
         .to_ascii_lowercase();
 
     if !constant_time_eq(actual_sha.as_bytes(), expected_sha.as_bytes()) {
         return Err(SidecarIntegrityError::HashMismatch {
-            binary: file_name,
-            expected: expected_sha.clone(),
+            binary: binary.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase(),
+            expected: expected_sha,
             actual: actual_sha,
         });
     }

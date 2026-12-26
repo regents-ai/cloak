@@ -14,10 +14,10 @@ use super::state::{
 use super::{ChatCtx, ChatViewCtx, chat_route_brand_mark};
 use crate::spheres::cloud::{CloudProviderKey, live_models_for_provider};
 use crate::spheres::local::{
-    ActiveModelDownload, blocked_download_reason, build_local_model_catalog, detect_host_hardware,
-    direct_downloads_allowed, ensure_local_inputs, local_ui_entity, model_download_details,
-    model_requirements, render_active_download_progress, render_inline_mode_switch_bar,
-    render_wrapped_url_row,
+    ActiveModelDownload, blocked_download_reason, build_local_model_catalog_with_space,
+    detect_host_hardware, direct_downloads_allowed, ensure_local_inputs, local_ui_entity,
+    model_download_details, model_requirements, render_active_download_progress,
+    render_inline_mode_switch_bar, render_wrapped_url_row,
 };
 use crate::state::AppSession;
 use cloak_core::models::DEFAULT_HUGGINGFACE_BASE_URL;
@@ -607,6 +607,7 @@ pub(crate) fn render_route_lock_banner(
                     Some(&ex),
                 );
                 if next.active_thread_id != prev {
+                    e_inp.update(cx, |s, cx| s.set_value("", w, cx));
                     c.switch_thread(next.active_thread_id, w, cx);
                 } else {
                     c.notify(cx);
@@ -784,7 +785,8 @@ impl RenderOnce for MissingModelCard {
             };
             let hw = detect_host_hardware();
             let host_models = ws.host_readonly.read(cx).host.local_models.clone();
-            let rec = build_local_model_catalog(&host_models, &observed, &hw)
+            let free = self.guidance.available_disk_bytes;
+            let rec = build_local_model_catalog_with_space(&host_models, &observed, &hw, free)
                 .into_iter()
                 .find(|m| m.recommended_for_host);
             let online_ok = direct_downloads_allowed(
@@ -908,16 +910,16 @@ impl RenderOnce for MissingModelCard {
                 Format::pick(self.show_details, "Hide details", "Details"),
                 Btn::Ghost,
                 |u| u.s.show_model_source = !u.s.show_model_source,
-            );
+            )
+            .accessibility_label(Format::pick(self.show_details, "Hide model details", "Show model details"));
             let (summary, label, url) = if let Some(r) = rec.as_ref() {
-                let fits = hw.ram_gib >= r.min_ram_gib;
                 let label = Format::pick(r.pinned_catalog_id.is_some(), "Download source", "Model repo (manual import)");
                 let summary = format!(
                     "{} · {:.1} GB download · {:.1} GB memory to run · {}",
                     r.display_name,
                     r.download_gb,
                     r.working_memory_gb,
-                    Format::pick(fits, "Fits this machine", "Needs more RAM")
+                    r.fit_label(hw.ram_gib, free)
                 );
                 (summary, label, &r.download_url)
             } else {
@@ -928,7 +930,7 @@ impl RenderOnce for MissingModelCard {
                 .child(UiSurface::quiet(summary, cx).min_w_0().max_w_full())
                 .child(details_btn));
             if let Some(r) = rec.as_ref() {
-                card = card.children(model_download_details(r, rec_active, online_ok, cx));
+                card = card.children(model_download_details(r, rec_active, cx));
             }
             if self.show_details {
                 card = card.child(render_wrapped_url_row("chat-missing-model-url", label, url, cx));
@@ -1049,14 +1051,18 @@ impl RenderOnce for MissingModelCard {
             }
 
             if self.show_details {
-                let avail = Format::bytes(self.guidance.available_disk_bytes);
+                let avail = if free == 0 {
+                    "Disk space unknown".into()
+                } else {
+                    format!("{:.1} GB free on disk", free as f64 / 1e9)
+                };
                 let detail = match rec.as_ref() {
                     Some(r) => format!(
-                        "{} · {} · {} · {} GB RAM on this device ({}) · {} free on disk",
+                        "{} · {} · {} · {} GB RAM on this device ({}) · {}",
                         r.id, r.license, model_requirements(r), hw.ram_gib, hw.gpu_backend, avail
                     ),
                     None => format!(
-                        "{} · {} · {} free on disk",
+                        "{} · {} · {}",
                         self.guidance.model_id, self.guidance.quant_label, avail
                     ),
                 };

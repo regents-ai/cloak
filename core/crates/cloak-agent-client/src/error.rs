@@ -36,7 +36,7 @@ pub enum AgentClientError {
     ActionFailed(&'static str),
     #[error("Limit exceeded: {0}")]
     LimitExceeded(String),
-    #[error("The local model request failed ({code}): {message}")]
+    #[error("Model request failed ({code}). {message}")]
     ModelTransport { code: String, message: String },
     #[error("The agent worker could not start under required isolation: {0}")]
     ConfinementFailed(String),

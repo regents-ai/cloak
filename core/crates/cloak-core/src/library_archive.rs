@@ -186,6 +186,23 @@ fn parse_route_flexible(raw: Option<&str>) -> ProjectRoutePreference {
     }
 }
 
+pub fn parse_project_route_flexible(raw: Option<&str>) -> ProjectRoutePreference {
+    parse_route_flexible(raw)
+}
+
+fn parse_category_flexible(raw: &str) -> Option<AiProfileCategory> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "about_me" | "aboutme" => Some(AiProfileCategory::AboutMe),
+        "how_i_work" | "howiwork" => Some(AiProfileCategory::HowIWork),
+        "my_projects" | "myprojects" => Some(AiProfileCategory::MyProjects),
+        "what_ive_learned" | "what_i_ve_learned" | "what_ve_learned" => {
+            Some(AiProfileCategory::WhatIveLearned)
+        }
+        "my_instructions" | "myinstructions" => Some(AiProfileCategory::MyInstructions),
+        _ => None,
+    }
+}
+
 fn str_field<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
     obj.get(key).and_then(Value::as_str)
 }
@@ -195,25 +212,54 @@ fn uuid_field(obj: &Value) -> Uuid {
 }
 
 fn str_vec_field(obj: &Value, key: &str) -> Vec<String> {
-    obj.get(key)
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
+    match obj.get(key) {
+        Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+        Some(Value::String(s)) if !s.trim().is_empty() => vec![s.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn parse_inbox_source_flexible(val: Option<&Value>) -> PrivateInboxSource {
+    if let Some(s) = val.and_then(|v| serde_json::from_value::<PrivateInboxSource>(v.clone()).ok()) {
+        return s;
+    }
+    match val.and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "clipboard" => PrivateInboxSource::Clipboard,
+        "file" | "document" => PrivateInboxSource::File,
+        "pdf" => PrivateInboxSource::Pdf,
+        "image_ocr" | "imageocr" | "ocr" => PrivateInboxSource::ImageOcr,
+        "audio_transcript" | "audiotranscript" | "voice" => PrivateInboxSource::AudioTranscript,
+        _ => PrivateInboxSource::Note,
+    }
 }
 
 /// Encodes `IntelligenceBundle` in canonical macOS `LibraryArchive.IntelligenceBundle` wire JSON.
 fn encode_portable_v2_payload(bundle: &IntelligenceBundle, stored_files: Vec<StoredFile>) -> Value {
     let profile_items: Vec<Value> = bundle.profile.entries.iter().map(|entry| {
+        let is_disabled = bundle.profile.disabled_entry_ids.contains(&entry.id);
         let review_state = match entry.status {
             AiProfileEntryStatus::Approved => "approved",
+            AiProfileEntryStatus::Pending if is_disabled => "approved",
             AiProfileEntryStatus::Pending => "pending",
         };
+        let is_enabled = !is_disabled
+            && entry.status == AiProfileEntryStatus::Approved
+            && bundle.profile.enabled_categories.contains(&entry.category);
         json!({
-            "id": entry.id.to_string().to_uppercase(), "category": entry.category.as_str(), "text": entry.text,
-            "isEnabled": entry.status == AiProfileEntryStatus::Approved && bundle.profile.enabled_categories.contains(&entry.category),
+            "id": entry.id.to_string().to_uppercase(),
+            "category": entry.category.as_str(),
+            "text": entry.text,
+            "isEnabled": is_enabled,
             "reviewState": review_state,
-            "provenance": { "kind": map_source_to_mac_kind(&entry.source), "sourceTitle": Value::Null, "sourceDate": Value::Null, "quote": Value::Null, "flags": [] },
-            "createdAt": datetime_to_apple_ref_secs(entry.created_at), "updatedAt": datetime_to_apple_ref_secs(entry.updated_at),
+            "provenance": {
+                "kind": map_source_to_mac_kind(&entry.source),
+                "sourceTitle": Value::Null,
+                "sourceDate": Value::Null,
+                "quote": Value::Null,
+                "flags": []
+            },
+            "createdAt": datetime_to_apple_ref_secs(entry.created_at),
+            "updatedAt": datetime_to_apple_ref_secs(entry.updated_at),
         })
     }).collect();
 
@@ -225,6 +271,12 @@ fn encode_portable_v2_payload(bundle: &IntelligenceBundle, stored_files: Vec<Sto
         "route": map_route_to_mac(p.route),
         "doorModelOverride": p.door_model_override,
         "localNotes": p.local_notes,
+        "escalationPolicy": p.escalation_policy,
+        "allowedProviders": p.allowed_providers,
+        "allowedHosts": p.allowed_hosts,
+        "retentionRequirement": p.retention_requirement,
+        "maxTaskCostMicroUsd": p.max_task_cost_micro_usd,
+        "pinnedModelIds": p.pinned_model_ids,
         "createdAt": datetime_to_apple_ref_secs(p.created_at),
         "updatedAt": datetime_to_apple_ref_secs(p.updated_at),
     })).collect();
@@ -235,6 +287,7 @@ fn encode_portable_v2_payload(bundle: &IntelligenceBundle, stored_files: Vec<Sto
             "updatedAt": datetime_to_apple_ref_secs(bundle.exported_at),
             "items": profile_items,
             "enabledCategories": bundle.profile.enabled_categories,
+            "disabledEntryIds": bundle.profile.disabled_entry_ids,
         },
         "userMemory": bundle.user_memory,
         "notesMemory": bundle.notes_memory,
@@ -267,36 +320,93 @@ fn encode_portable_v2_payload(bundle: &IntelligenceBundle, stored_files: Vec<Sto
 /// Decodes either macOS-native v2 (`items`, `body`, `sourceName`, Apple ref-date `f64`, `"boundless"`)
 /// or Rust-native v2 (`entries`, `content`, `sourceLabel`, RFC3339 strings, `"tempo"`).
 fn decode_flexible_v2_payload(plaintext: &[u8]) -> Result<(Vec<StoredFile>, IntelligenceBundle), String> {
-    if let Ok(native) = serde_json::from_slice::<IntelligencePayload>(plaintext) {
+    let root: Value = serde_json::from_slice(plaintext).map_err(|_| DAMAGED_ERR.to_string())?;
+    let is_strict_native = root
+        .get("intelligence")
+        .and_then(|i| i.get("profile"))
+        .and_then(|p| p.get("entries"))
+        .is_some();
+    if is_strict_native
+        && let Ok(native) = serde_json::from_value::<IntelligencePayload>(root.clone())
+    {
         return Ok((native.files, native.intelligence));
     }
 
-    let root: Value = serde_json::from_slice(plaintext).map_err(|_| DAMAGED_ERR.to_string())?;
-    let files: Vec<StoredFile> = root.get("files").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    let files: Vec<StoredFile> = match root.get("files") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| DAMAGED_ERR.to_string())?,
+    };
     let intel = root.get("intelligence").ok_or_else(|| DAMAGED_ERR.to_string())?;
 
     let mut profile = AiProfileData::default();
     if let Some(prof) = intel.get("profile") {
         let has_explicit_cats = prof.get("enabledCategories").is_some();
-        if let Some(cats) = prof.get("enabledCategories").and_then(|v| serde_json::from_value(v.clone()).ok()) {
-            profile.enabled_categories = cats;
+        let has_explicit_dis = prof.get("disabledEntryIds").is_some();
+        if let Some(cats_arr) = prof.get("enabledCategories").and_then(Value::as_array) {
+            profile.enabled_categories = cats_arr
+                .iter()
+                .filter_map(|v| v.as_str().and_then(parse_category_flexible))
+                .collect();
+        }
+        if let Some(dis) = prof.get("disabledEntryIds").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+            profile.disabled_entry_ids = dis;
         }
         if let Some(entries) = prof.get("entries").and_then(Value::as_array) {
-            profile.entries.extend(entries.iter().filter_map(|e| serde_json::from_value::<AiProfileEntry>(e.clone()).ok()));
+            for e in entries {
+                if let Ok(native) = serde_json::from_value::<AiProfileEntry>(e.clone()) {
+                    profile.entries.push(native);
+                    continue;
+                }
+                let text = str_field(e, "text").unwrap_or("").trim().to_string();
+                let Some(cat) = str_field(e, "category").and_then(parse_category_flexible) else { continue };
+                let review = str_field(e, "status").or_else(|| str_field(e, "reviewState")).unwrap_or("approved");
+                if review.eq_ignore_ascii_case("dismissed") || text.is_empty() { continue; }
+                let id = uuid_field(e);
+                let is_enabled = e.get("enabled").or_else(|| e.get("isEnabled")).and_then(Value::as_bool).unwrap_or(true);
+                let is_disabled = profile.disabled_entry_ids.contains(&id) || (!review.eq_ignore_ascii_case("pending") && !is_enabled);
+                if is_disabled { profile.disabled_entry_ids.insert(id); }
+                let status = if review.eq_ignore_ascii_case("pending") || is_disabled {
+                    AiProfileEntryStatus::Pending
+                } else {
+                    AiProfileEntryStatus::Approved
+                };
+                profile.entries.push(AiProfileEntry {
+                    id, category: cat, text, status,
+                    source: str_field(e, "source").unwrap_or("manual").into(),
+                    created_at: parse_flexible_datetime(e.get("createdAt")),
+                    updated_at: parse_flexible_datetime(e.get("updatedAt")),
+                });
+            }
         } else if let Some(items) = prof.get("items").and_then(Value::as_array) {
             let (mut seen_cats, mut enabled_cats) = (HashSet::new(), HashSet::new());
             for item in items {
                 let review = str_field(item, "reviewState").unwrap_or("approved");
                 let text = str_field(item, "text").unwrap_or("").trim().to_string();
-                let Some(cat) = str_field(item, "category").and_then(|c| serde_json::from_value::<AiProfileCategory>(json!(c)).ok()) else { continue };
-                if review == "dismissed" || text.is_empty() { continue; }
+                let Some(cat) = str_field(item, "category").and_then(parse_category_flexible) else { continue };
+                if review.eq_ignore_ascii_case("dismissed") || text.is_empty() { continue; }
                 let is_enabled = item.get("isEnabled").and_then(Value::as_bool).unwrap_or(true);
+                let id = uuid_field(item);
                 seen_cats.insert(cat);
                 if is_enabled { enabled_cats.insert(cat); }
+                let is_item_disabled = if has_explicit_dis {
+                    profile.disabled_entry_ids.contains(&id)
+                } else {
+                    !review.eq_ignore_ascii_case("pending") && !is_enabled
+                };
+                if !has_explicit_dis && is_item_disabled {
+                    profile.disabled_entry_ids.insert(id);
+                }
                 // CR2-1: Never flip Mac-hidden (`isEnabled: false`) items back to shared (`Approved`).
-                let status = if review == "pending" || !is_enabled { AiProfileEntryStatus::Pending } else { AiProfileEntryStatus::Approved };
+                let status = if review.eq_ignore_ascii_case("pending")
+                    || is_item_disabled
+                    || (!has_explicit_dis && !is_enabled)
+                {
+                    AiProfileEntryStatus::Pending
+                } else {
+                    AiProfileEntryStatus::Approved
+                };
                 profile.entries.push(AiProfileEntry {
-                    id: uuid_field(item), category: cat, text, status,
+                    id, category: cat, text, status,
                     source: item.get("provenance").and_then(|p| str_field(p, "kind")).unwrap_or("manual").into(),
                     created_at: parse_flexible_datetime(item.get("createdAt")),
                     updated_at: parse_flexible_datetime(item.get("updatedAt")),
@@ -314,6 +424,10 @@ fn decode_flexible_v2_payload(plaintext: &[u8]) -> Result<(Vec<StoredFile>, Inte
         .map(|arr| {
             arr.iter()
                 .filter_map(|p| {
+                    if let Ok(native) = serde_json::from_value::<ProjectProfile>(p.clone()) {
+                        let norm = native.normalized();
+                        return (!norm.name.is_empty()).then_some(norm);
+                    }
                     let name = str_field(p, "name").unwrap_or("").trim().to_string();
                     (!name.is_empty()).then(|| ProjectProfile {
                         id: uuid_field(p),
@@ -323,9 +437,20 @@ fn decode_flexible_v2_payload(plaintext: &[u8]) -> Result<(Vec<StoredFile>, Inte
                         route: parse_route_flexible(str_field(p, "route")),
                         door_model_override: str_field(p, "doorModelOverride").unwrap_or("").into(),
                         local_notes: str_field(p, "localNotes").unwrap_or("").into(),
-                        escalation_policy: Default::default(), allowed_providers: Vec::new(),
-                        allowed_hosts: Vec::new(), retention_requirement: Default::default(),
-                        max_task_cost_micro_usd: None, pinned_model_ids: Default::default(),
+                        escalation_policy: p.get("escalationPolicy")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .unwrap_or_default(),
+                        allowed_providers: p.get("allowedProviders")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .unwrap_or_default(),
+                        allowed_hosts: str_vec_field(p, "allowedHosts"),
+                        retention_requirement: p.get("retentionRequirement")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .unwrap_or_default(),
+                        max_task_cost_micro_usd: p.get("maxTaskCostMicroUsd").and_then(Value::as_u64),
+                        pinned_model_ids: p.get("pinnedModelIds")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .unwrap_or_default(),
                         created_at: parse_flexible_datetime(p.get("createdAt")),
                         updated_at: parse_flexible_datetime(p.get("updatedAt")),
                     })
@@ -342,7 +467,7 @@ fn decode_flexible_v2_payload(plaintext: &[u8]) -> Result<(Vec<StoredFile>, Inte
                     id: uuid_field(item),
                     title: str_field(item, "title").unwrap_or("Untitled note").into(),
                     content,
-                    source: item.get("source").and_then(|v| serde_json::from_value::<PrivateInboxSource>(v.clone()).ok()).unwrap_or(PrivateInboxSource::Note),
+                    source: parse_inbox_source_flexible(item.get("source")),
                     source_label: str_field(item, "sourceLabel").or_else(|| str_field(item, "sourceName")).map(str::to_string),
                     status: item.get("status").and_then(|v| serde_json::from_value::<PrivateInboxStatus>(v.clone()).ok()).unwrap_or(PrivateInboxStatus::Inbox),
                     promoted_to: str_vec_field(item, "promotedTo"),
@@ -454,6 +579,14 @@ fn open_envelope(bytes: &[u8], password: &str, allowed_versions: &[u8]) -> Resul
 }
 
 impl Collection {
+    pub fn file_count(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.files.iter().map(|(_, b)| b.len()).sum()
+    }
+
     fn validated(files: Vec<(String, Vec<u8>)>) -> Result<Self, String> {
         if !(1..=4000).contains(&files.len()) {
             return Err("Select a collection with 1 to 4,000 indexed source files.".into());
@@ -541,14 +674,40 @@ pub fn save_archive(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Builds canonical portable v2 JSON (`{ "files", "intelligence" }`) before sealing.
+pub fn encode_intelligence_v2_json(
+    bundle: &IntelligenceBundle,
+    collection: Option<Collection>,
+) -> Value {
+    let stored = collection.map(|c| encode_stored_files(c.files)).unwrap_or_default();
+    encode_portable_v2_payload(bundle, stored)
+}
+
+/// Decodes an already-decrypted v1 or v2 `.cloaklibrary` plaintext envelope.
+pub fn decode_archive_plaintext(version: u8, plaintext: &[u8]) -> Result<OpenedArchive, String> {
+    if version == 1 {
+        let payload: Payload = serde_json::from_slice(plaintext).map_err(|_| DAMAGED_ERR)?;
+        return Ok(OpenedArchive {
+            version: 1,
+            collection: Some(Collection::validated(decode_stored_files(payload.files)?)?),
+            intelligence: None,
+        });
+    }
+    if version != 2 {
+        return Err(DAMAGED_ERR.into());
+    }
+    let (stored, intelligence) = decode_flexible_v2_payload(plaintext)?;
+    let collection = (!stored.is_empty()).then(|| Collection::validated(decode_stored_files(stored)?)).transpose()?;
+    Ok(OpenedArchive { version: 2, collection, intelligence: Some(intelligence) })
+}
+
 /// Seals a password-encrypted v2 `.cloaklibrary` archive (`sh.regents.cloak.library/2` AAD).
 pub fn seal_intelligence_archive(
     bundle: &IntelligenceBundle,
     collection: Option<Collection>,
     password: &str,
 ) -> Result<Vec<u8>, String> {
-    let stored = collection.map(|c| encode_stored_files(c.files)).unwrap_or_default();
-    let payload = encode_portable_v2_payload(bundle, stored);
+    let payload = encode_intelligence_v2_json(bundle, collection);
     seal_envelope(2, AAD_V2, password, &payload, "Could not encrypt archive.")
 }
 
@@ -556,17 +715,7 @@ pub fn seal_intelligence_archive(
 /// from raw bytes with version-bound AAD authentication.
 pub fn open_archive_bytes(bytes: &[u8], password: &str) -> Result<OpenedArchive, String> {
     let (version, plaintext) = open_envelope(bytes, password, &[1, 2])?;
-    if version == 1 {
-        let payload: Payload = serde_json::from_slice(&plaintext).map_err(|_| DAMAGED_ERR)?;
-        return Ok(OpenedArchive {
-            version: 1,
-            collection: Some(Collection::validated(decode_stored_files(payload.files)?)?),
-            intelligence: None,
-        });
-    }
-    let (stored, intelligence) = decode_flexible_v2_payload(&plaintext)?;
-    let collection = (!stored.is_empty()).then(|| Collection::validated(decode_stored_files(stored)?)).transpose()?;
-    Ok(OpenedArchive { version: 2, collection, intelligence: Some(intelligence) })
+    decode_archive_plaintext(version, &plaintext)
 }
 
 #[cfg(test)]

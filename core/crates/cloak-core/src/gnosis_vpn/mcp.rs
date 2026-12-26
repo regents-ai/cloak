@@ -12,9 +12,7 @@ use std::path::Path;
 use chrono::Utc;
 use serde_json::{Value, json};
 
-use crate::app_platform::{
-    DEFAULT_GUARD_MAX_BYTES, DomainMcpCallContext, guard_untrusted_text, mcp_tool_def,
-};
+use crate::app_platform::{DEFAULT_GUARD_MAX_BYTES, DomainMcpCallContext, guard_untrusted_text};
 use crate::gnosis_vpn::policy::{
     GnosisVpnActionKind, GnosisVpnPostureInput, GnosisVpnProposalCreateRequest,
     GnosisVpnRuntimeEnv, create_agent_proposal, inspect_gnosis_vpn_status_with_runner,
@@ -23,6 +21,7 @@ use crate::gnosis_vpn::protocol::VerifiedProcessCtlRunner;
 use crate::gnosis_vpn::verify::{
     DEFAULT_SOCKET_PATH, current_platform_label, standard_install_dirs,
 };
+use crate::integration_kit::{McpProp as P, McpToolSpec as S, build_mcp_tools};
 use crate::security_profile::SecurityProfile;
 
 pub const GNOSIS_VPN_MCP_READ_TOOLS: &[&str] = &[
@@ -34,88 +33,77 @@ pub const GNOSIS_VPN_MCP_READ_TOOLS: &[&str] = &[
 pub const GNOSIS_VPN_MCP_PROPOSE_TOOLS: &[&str] = &["cloak_gnosis_vpn_propose_switch"];
 
 pub fn gnosis_vpn_mcp_tool_definitions() -> Vec<Value> {
-    vec![
-        mcp_tool_def(
+    build_mcp_tools(&[
+        S::no_args(
             "cloak_gnosis_vpn_status",
             concat!(
                 "Inspect Gnosis VPN verified binary status, daemon reachability, ownership ",
                 "conflicts (InUseByOtherUser), active HOPR mixnet connection, and Cloak Tor vs. ",
                 "Mixnet posture (read-only; never changes system routing)."
             ),
-            json!({}),
-            &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_gnosis_vpn_destinations",
             concat!(
                 "List discovered and configured Gnosis VPN HOPR mixnet exit nodes with route ",
                 "health, hop count, country, quick-probe RTT, and slot availability (read-only)."
             ),
-            json!({
-                "query": {
-                    "type": "string",
-                    "description": "Optional substring filter matching exit ID, name, country, or address."
-                },
-                "country": {
-                    "type": "string",
-                    "description": "Optional 2-letter country filter (e.g. DE, CH)."
-                },
-                "readyOnly": {
-                    "type": "boolean",
-                    "description": "When true, return only ready/routable exit nodes."
-                },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 200,
-                    "description": "Maximum exit nodes to return (default 50)."
-                }
-            }),
+            &[
+                P::str(
+                    "query",
+                    "Optional substring filter matching exit ID, name, country, or address.",
+                ),
+                P::str("country", "Optional 2-letter country filter (e.g. DE, CH)."),
+                P::bool(
+                    "readyOnly",
+                    "When true, return only ready/routable exit nodes.",
+                ),
+                P::int_range(
+                    "limit",
+                    1,
+                    200,
+                    Some("Maximum exit nodes to return (default 50)."),
+                ),
+            ],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        S::no_args(
             "cloak_gnosis_vpn_funding",
             concat!(
                 "Inspect Gnosis Chain (chainId 100) Safe and HOPR node funding readiness ",
                 "(xDai gas, Safe wxHOPR, PIX pool balance, outbound channels). Read-only; never spends funds."
             ),
-            json!({}),
-            &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_gnosis_vpn_propose_switch",
             concat!(
                 "Draft a proposal for the owner to connect/switch to a Gnosis VPN HOPR exit node ",
                 "or disconnect the tunnel. Draft-only; owner approves execution in Cloak."
             ),
-            json!({
-                "action": {
-                    "type": "string",
-                    "enum": ["connect", "disconnect"],
-                    "description": "Proposed state transition: connect (default) or disconnect."
-                },
-                "destinationId": {
-                    "type": "string",
-                    "description": "Target HOPR exit destination ID (required when action is connect)."
-                },
-                "rationale": {
-                    "type": "string",
-                    "description": "Short plain-English reason shown to the owner during review."
-                },
-                "ttlSeconds": {
-                    "type": "integer",
-                    "minimum": 60,
-                    "maximum": 3600,
-                    "description": "Proposal expiry window in seconds (default 600)."
-                }
-            }),
+            &[
+                P::enum_str(
+                    "action",
+                    &["connect", "disconnect"],
+                    Some("Proposed state transition: connect (default) or disconnect."),
+                ),
+                P::str(
+                    "destinationId",
+                    "Target HOPR exit destination ID (required when action is connect).",
+                ),
+                P::str(
+                    "rationale",
+                    "Short plain-English reason shown to the owner during review.",
+                ),
+                P::int_range(
+                    "ttlSeconds",
+                    60,
+                    3600,
+                    Some("Proposal expiry window in seconds (default 600)."),
+                ),
+            ],
             &["rationale"],
-            true,
         ),
-    ]
+    ])
 }
 
 pub fn dispatch_gnosis_vpn_mcp_tool(

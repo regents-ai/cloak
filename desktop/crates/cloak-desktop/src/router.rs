@@ -86,6 +86,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
         CloakDestination::Cloud { sub } => {
             let name = match sub {
                 CloudSubRoute::Overview => "Overview",
+                CloudSubRoute::Wallets => "Wallets",
                 CloudSubRoute::ZkApi => "Anon Inference",
                 CloudSubRoute::Near => "NEAR AI",
                 CloudSubRoute::Phala => "Phala",
@@ -131,7 +132,9 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
         }
         CloakDestination::PrivateFunds { sub } => {
             let name = match sub {
-                PrivateFundsSubRoute::Overview => "Overview",
+                PrivateFundsSubRoute::Overview => "Accounts",
+                PrivateFundsSubRoute::Payments => "Payments",
+                PrivateFundsSubRoute::PrivateMoney => "Private Money",
                 PrivateFundsSubRoute::PrivacyPools => "Privacy Pools",
                 PrivateFundsSubRoute::Railgun => "RAILGUN",
                 PrivateFundsSubRoute::Zcash => "Zcash",
@@ -142,10 +145,10 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 PrivateFundsSubRoute::Zama => "Zama",
                 PrivateFundsSubRoute::Monerium => "Monerium",
                 PrivateFundsSubRoute::GnosisVpn => "Gnosis VPN",
-                PrivateFundsSubRoute::Coinbase => "Coinbase CLI",
+                PrivateFundsSubRoute::Coinbase => "Coinbase for Agents",
                 PrivateFundsSubRoute::HardwareCustody => "Signer & DeFi",
             };
-            format!("Private Funds · {name}")
+            format!("Money · {name}")
         }
         CloakDestination::Work { sub, item_id } => {
             let name = match sub {
@@ -178,7 +181,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
             }
             format!("Work · {name}")
         }
-        CloakDestination::Regents { sub, .. } => {
+        CloakDestination::Regents { sub, item_id } => {
             let name = match sub {
                 RegentsSubRoute::Gallery | RegentsSubRoute::Today => "All Apps",
                 RegentsSubRoute::Keyfleet => "Keyfleet",
@@ -187,6 +190,11 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 RegentsSubRoute::Autolaunch => "Autolaunch",
                 RegentsSubRoute::Techtree => "Techtree",
                 RegentsSubRoute::Chainagent => "Chainagent",
+                RegentsSubRoute::Predict => match item_id.as_deref() {
+                    Some("chainagent") => "Chainagent watches",
+                    Some("combined") => "Predict + Chainagent",
+                    _ => "Cloak {Predict}",
+                },
                 RegentsSubRoute::Defend => "Defend",
                 RegentsSubRoute::Protocol => "Protocol",
                 RegentsSubRoute::Companion => "Phone Companion",
@@ -456,6 +464,7 @@ impl WorkspaceWindow {
         }
         if target == CloakSphere::Local {
             self.refresh_preferences_store(cx);
+            self.refresh_local_access_if_active(cx);
             self.sync_candidate_input(window, cx);
         }
         window.focus(&self.window_focus, cx);
@@ -517,8 +526,29 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let is_dev = cx
+            .try_global::<crate::updater::AppBundleIdentity>()
+            .is_none_or(|id| id.is_dev);
         if self.external_navigation_blocked(cx) {
+            // Clear optimistic control state without executing a blocked command.
+            if cloak_platform::parse_authenticated_widget_action_url(raw_url, is_dev).is_some() {
+                crate::macos_shell_bridge::publish_snapshot_for_window(
+                    &self.service,
+                    is_dev,
+                    Some(cx),
+                );
+            }
             return false;
+        }
+        if let Some(handled) = crate::macos_shell_bridge::handle_authenticated_widget_url(
+            raw_url,
+            is_dev,
+            &self.service.clone(),
+            self,
+            window,
+            cx,
+        ) {
+            return handled;
         }
         let parsed = match ShellCommand::parse_cloak_url(raw_url) {
             Ok(cmd) => cmd,
@@ -965,24 +995,15 @@ impl WorkspaceWindow {
                 }
             }
             TrayMenuAction::CheckUpdates => {
-                let upd = self.service.readonly_host_snapshot().update_channel;
-                let title = if upd.check_allowed {
-                    "Signed update check ready"
-                } else {
-                    "Update check blocked by privacy profile"
-                };
-                let note = build_redacted_notification(
-                    "cloak.updates.check",
-                    "updates",
-                    title,
-                    &upd.status_summary,
-                    false,
-                );
-                self.host_readonly.update(cx, |h, cx| {
-                    h.last_notification = Some(note);
-                    cx.notify();
-                });
                 self.open_settings_at(SettingsAnchor::Updates, window, cx);
+                if matches!(
+                    crate::updater::updater_snapshot(cx).state,
+                    crate::updater::UpdaterState::Idle
+                        | crate::updater::UpdaterState::UpToDate { .. }
+                        | crate::updater::UpdaterState::Error(_)
+                ) {
+                    self.trigger_live_update_check(cx);
+                }
             }
             TrayMenuAction::Quit => {
                 crate::spheres::chat::saved_work::request_quit(self.service.clone(), cx);

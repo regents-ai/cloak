@@ -13,6 +13,7 @@ pub mod delegate_mcp;
 pub mod error;
 pub mod failover;
 mod hold;
+pub use hold::MIN_HOLD_MICRO_USD;
 pub mod llama_runtime;
 pub mod local_server;
 pub mod openai_compat;

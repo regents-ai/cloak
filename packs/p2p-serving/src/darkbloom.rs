@@ -515,6 +515,12 @@ pub fn st_run(v: &Value) -> bool {
     jb(v, "daemonRunning")
 }
 
+pub fn st_serving(v: &Value) -> bool {
+    arr(obj(v, "daemon"), "activeModels")
+        .iter()
+        .any(|m| jb(m, "serving"))
+}
+
 pub fn st_pin(v: &Value) -> Option<f64> {
     jf(obj(obj(v, "daemon"), "memory"), "pinBudgetGb")
 }
@@ -779,7 +785,7 @@ pub fn evaluate_darkbloom_lease(
         return mk(LeaseKind::Paused, "Paused", LeaseTone::SecurityOrange, msg);
     }
     let (am, pin) = (arr(d, "activeModels"), st_pin(st));
-    let serving = am.iter().any(|m| jb(m, "serving"));
+    let serving = st_serving(st);
     if matches!(state.as_str(), "running" | "starting")
         && let Some((src, fg)) = preemption
     {

@@ -1,0 +1,91 @@
+{
+  "input": "fixture-only.ndjson",
+  "assertions": {
+    "accepted_rows": 3,
+    "eligible_hardware_rows": 0,
+    "skipped": 1,
+    "complete_fixture_pairs": 1,
+    "stock_tok_s": 50,
+    "hkv_disk_tok_s": 40,
+    "worker_tree_peak_reduction_pct": 25,
+    "decode_regression_pct": 20,
+    "decision": "fixture_only"
+  },
+  "independent_mutations_on_row_2": [
+    [
+      "/source",
+      "lab",
+      "schema_reject"
+    ],
+    [
+      "/prompt",
+      "MUST_NOT_BE_ACCEPTED",
+      "schema_reject"
+    ],
+    [
+      "/metrics/worker_tree_peak_bytes",
+      null,
+      "schema_reject"
+    ],
+    [
+      "/metrics/worker_peak_bytes",
+      -1,
+      "schema_reject"
+    ],
+    [
+      "/identity/hkv_commit",
+      null,
+      "schema_reject"
+    ],
+    [
+      "/cleanup",
+      "pending",
+      "schema_reject"
+    ],
+    [
+      "/case/active_decoders",
+      2,
+      "semantic_reject"
+    ],
+    [
+      "/case/prefix_tokens",
+      32768,
+      "semantic_reject"
+    ],
+    [
+      "/metrics/generated_tokens",
+      101,
+      "semantic_reject"
+    ],
+    [
+      "/metrics/first_visible_us",
+      100,
+      "semantic_reject"
+    ],
+    [
+      "/metrics/refresh_count",
+      0,
+      "semantic_reject"
+    ],
+    [
+      "/identity/model_sha256",
+      "9999999999999999999999999999999999999999999999999999999999999999",
+      "unpaired"
+    ],
+    [
+      "/identity/input_ids_sha256",
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      "unpaired"
+    ],
+    [
+      "/tuning/prefill_chunk",
+      512,
+      "unpaired"
+    ],
+    [
+      "/metrics/energy_mj",
+      null,
+      "accept_unknown"
+    ]
+  ]
+}

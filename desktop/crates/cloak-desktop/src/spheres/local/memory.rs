@@ -1,11 +1,11 @@
-//! Workspace notes share the desktop memory file format. Hermes is a one-file, read-only source.
+//! Review local notes or opt into two-way Hermes sharing.
 
 use super::{local_ui_entity, reject_windows_reparse_points};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::storage::{
     make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path,
-    write_owner_only_atomically,
 };
+use cloak_desktop_service::{DesktopService, domains::memory::read_memory_note};
 use cloak_ui_kit::{Btn, UiSurface};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,6 +24,8 @@ struct Note {
 pub(crate) struct MemoryEditor {
     dir: PathBuf,
     generation: u64,
+    linked: bool,
+    confirm_link: bool,
     notes: [Note; 2],
     review: Option<(usize, Entity<TextareaState>)>,
     notice: Option<&'static str>,
@@ -52,11 +54,12 @@ impl MemoryEditor {
     fn open(
         dir: PathBuf,
         generation: u64,
+        linked: bool,
         window: &mut Window,
         cx: &mut Context<WorkspaceWindow>,
     ) -> Self {
         let mut load = |file: &'static str, label, limit| {
-            let saved = read_note(&dir.join(file), limit).ok();
+            let saved = read_memory_note(&dir.join(file), limit, linked).ok();
             let draft = textarea(saved.clone().unwrap_or_default(), window, cx);
             cx.subscribe(&draft, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -79,6 +82,8 @@ impl MemoryEditor {
             ],
             dir,
             generation,
+            linked,
+            confirm_link: false,
             review: None,
             notice: None,
         }
@@ -96,24 +101,29 @@ impl MemoryEditor {
         };
     }
 
-    fn save(&mut self, index: usize, cx: &App) {
+    fn save(&mut self, index: usize, service: &DesktopService, cx: &App) {
         let note = &mut self.notes[index];
         let draft = note.draft.read(cx);
         let text = draft.value().to_string();
         if self.review.is_some() || draft.is_composing() || text.chars().count() > note.limit {
             return;
         }
-        let path = self.dir.join(note.file);
-        self.notice = Some(match read_note(&path, note.limit) {
-            Ok(current) if note.saved.as_ref() != Some(&current) => {
-                "The file changed on disk. Copy your draft and reopen the workspace to compare."
-            }
-            Ok(_) if write_owner_only_atomically(&path, text.as_bytes()).is_ok() => {
-                note.saved = Some(text);
-                "Saved on this device."
-            }
-            _ => "Couldn’t save. Check the file and folder permissions, then try again.",
-        });
+        let Some(saved) = &note.saved else {
+            return;
+        };
+        self.notice = Some(
+            match service.save_memory_note(note.file, saved, &text, self.linked) {
+                Ok(shared) => {
+                    note.saved = Some(text);
+                    if shared {
+                        "Saved."
+                    } else {
+                        "Saved locally. Couldn’t update Hermes."
+                    }
+                }
+                Err(e) => e,
+            },
+        );
     }
 
     fn preview(
@@ -136,14 +146,28 @@ impl MemoryEditor {
         if sample.trim().is_empty() {
             return Err("Choose a Hermes file that contains text.");
         }
+        self.review_text(index, &sample, window, cx)
+    }
+
+    fn review_text(
+        &mut self,
+        index: usize,
+        sample: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), &'static str> {
+        let note = &self.notes[index];
+        if self.review.is_some() || note.saved.is_none() || note.draft.read(cx).is_composing() {
+            return Err("Finish reviewing the current draft in Memory first.");
+        }
         let mut merged = note.draft.read(cx).value().to_string();
-        if merged.contains(&sample) {
+        if merged.contains(sample) {
             return Err("This text is already in the draft.");
         }
         if !merged.is_empty() {
             merged.push_str("\n\n");
         }
-        merged.push_str(&sample);
+        merged.push_str(sample);
         if merged.chars().count() > note.limit {
             return Err("The combined text is too long. Shorten the draft before importing.");
         }
@@ -163,28 +187,71 @@ impl MemoryEditor {
 
     fn render(&self, cx: &Context<WorkspaceWindow>) -> Div {
         let reviewing = self.review.is_some();
-        let mut body = UiSurface::col().flex_shrink_0().child(Btn::pair(
-            Btn::of(
-                "memory-import",
-                "Import from Hermes…",
+        let unsaved = reviewing
+            || self.notes.iter().any(|note| {
+                note.saved
+                    .as_deref()
+                    .is_some_and(|s| s != note.draft.read(cx).value().as_ref())
+            });
+        let mut body = UiSurface::col().flex_shrink_0().child(
+            Btn::pair(
+                Btn::of(
+                    "memory-import",
+                    "Import from Hermes…",
+                    Btn::Ghost,
+                    reviewing,
+                    cx.listener(|this, _, window, cx| this.pick_memory_file(window, cx)),
+                ),
+                Btn::act(
+                    "memory-show-folder",
+                    "Show Folder",
+                    Btn::Ghost,
+                    cx.listener(|this, _, _, cx| this.edit_memory(cx, |m, cx| m.show_folder(cx))),
+                ),
+            )
+            .child(Btn::of(
+                "memory-link-hermes",
+                if self.linked {
+                    "Disconnect Hermes"
+                } else {
+                    "Sync with Hermes…"
+                },
                 Btn::Ghost,
-                reviewing,
-                cx.listener(|this, _, window, cx| this.pick_memory_file(window, cx)),
-            ),
-            Btn::act(
-                "memory-show-folder",
-                "Show Folder",
-                Btn::Ghost,
-                cx.listener(|this, _, _, cx| this.edit_memory(cx, |m, cx| m.show_folder(cx))),
-            ),
-        ));
+                unsaved || self.confirm_link,
+                cx.listener(|this, _, _, cx| this.toggle_hermes_link(false, cx)),
+            )),
+        );
+        if self.confirm_link {
+            body = body
+                .child(UiSurface::quiet(
+                    "Show newer Hermes notes here. Saving also updates Cloak’s section in Hermes.",
+                    cx,
+                ))
+                .child(Btn::pair(
+                    Btn::of(
+                        "memory-confirm-link",
+                        "Sync",
+                        Btn::Primary,
+                        unsaved,
+                        cx.listener(|this, _, _, cx| this.toggle_hermes_link(true, cx)),
+                    ),
+                    Btn::act(
+                        "memory-cancel-link",
+                        "Cancel",
+                        Btn::Ghost,
+                        cx.listener(|this, _, _, cx| {
+                            this.edit_memory(cx, |m, _| m.confirm_link = false)
+                        }),
+                    ),
+                ));
+        }
         if let Some((index, preview)) = &self.review {
             let title = format!("{} after import", self.notes[*index].label);
             body = body
                 .child(UiSurface::quiet(title, cx))
                 .child(
                     Textarea::new(preview)
-                        .aria_label("Hermes preview")
+                        .aria_label("Memory preview")
                         .readonly(true)
                         .w_full(),
                 )
@@ -219,7 +286,9 @@ impl MemoryEditor {
                     cx.listener(move |this, _, window, cx| {
                         this.edit_memory(cx, |m, cx| {
                             let note = &mut m.notes[i];
-                            if let Ok(text) = read_note(&m.dir.join(note.file), note.limit) {
+                            if let Ok(text) =
+                                read_memory_note(&m.dir.join(note.file), note.limit, m.linked)
+                            {
                                 note.draft
                                     .update(cx, |s, cx| s.set_value(text.clone(), window, cx));
                                 note.saved = Some(text);
@@ -259,7 +328,10 @@ impl MemoryEditor {
                 label,
                 Btn::Primary,
                 disabled,
-                cx.listener(move |this, _, _, cx| this.edit_memory(cx, |m, cx| m.save(i, cx))),
+                cx.listener(move |this, _, _, cx| {
+                    let service = this.service.clone();
+                    this.edit_memory(cx, |m, cx| m.save(i, &service, cx));
+                }),
             );
             body = body
                 .child(
@@ -279,6 +351,27 @@ impl MemoryEditor {
 }
 
 impl WorkspaceWindow {
+    fn toggle_hermes_link(&self, confirmed: bool, cx: &mut Context<Self>) {
+        let Some(generation) = self.local_action_generation(cx) else {
+            return;
+        };
+        let ui = local_ui_entity(&self.window_id, cx);
+        let Some(editor) = ui.read(cx).memory.as_ref() else {
+            return;
+        };
+        if !editor.linked && !confirmed {
+            return self.edit_memory(cx, |m, _| m.confirm_link = true);
+        }
+        match self
+            .service
+            .set_hermes_memory_sync(generation, !editor.linked)
+        {
+            Ok(()) => ui.update(cx, |s, _| s.memory = None),
+            Err(e) => self.edit_memory(cx, |m, _| m.notice = Some(e)),
+        }
+        cx.notify();
+    }
+
     fn edit_memory(&self, cx: &mut Context<Self>, edit: impl FnOnce(&mut MemoryEditor, &mut App)) {
         let Some(generation) = self.local_action_generation(cx) else {
             return;
@@ -292,6 +385,44 @@ impl WorkspaceWindow {
             }
         });
         cx.notify();
+    }
+
+    pub(super) fn review_inbox_memory(
+        &mut self,
+        sample: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(generation) = self.local_action_generation(cx) else {
+            return;
+        };
+        let dir = self.service.data_dir().join("memories");
+        let ui = local_ui_entity(&self.window_id, cx);
+        if !ui
+            .read(cx)
+            .memory
+            .as_ref()
+            .is_some_and(|m| m.generation == generation && m.dir == dir)
+        {
+            let editor = MemoryEditor::open(
+                dir,
+                generation,
+                self.service.hermes_memory_sync(),
+                window,
+                cx,
+            );
+            ui.update(cx, |s, _| s.memory = Some(editor));
+        }
+        let result = ui.update(cx, |s, cx| {
+            s.memory
+                .as_mut()
+                .ok_or("Open Memory first.")?
+                .review_text(1, sample, window, cx)
+        });
+        match result {
+            Ok(()) => self.navigate_local_page(super::registry::LocalPage::MemoryProjects, cx),
+            Err(e) => self.set_local_status_notice(e.to_owned(), cx),
+        }
     }
 
     fn pick_memory_file(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -337,7 +468,13 @@ impl WorkspaceWindow {
         {
             return editor.render(cx);
         }
-        let editor = MemoryEditor::open(dir, generation, window, cx);
+        let editor = MemoryEditor::open(
+            dir,
+            generation,
+            self.service.hermes_memory_sync(),
+            window,
+            cx,
+        );
         let body = editor.render(cx);
         ui.update(cx, |s, _| s.memory = Some(editor));
         body

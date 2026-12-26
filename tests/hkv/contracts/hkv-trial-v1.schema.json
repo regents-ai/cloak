@@ -1,0 +1,1100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cloak local HKV trial v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "source",
+    "group_id",
+    "trial_index",
+    "arm",
+    "status",
+    "reason",
+    "case",
+    "identity",
+    "tuning",
+    "metrics",
+    "quality",
+    "cleanup"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cloak-hkv-trial/1"
+    },
+    "source": {
+      "enum": [
+        "fixture",
+        "lab",
+        "native_lab"
+      ]
+    },
+    "group_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "trial_index": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "arm": {
+      "enum": [
+        "stock",
+        "stock_quantized",
+        "stock_saved",
+        "hkv_disk",
+        "hkv_ram_index",
+        "hkv_encrypted",
+        "cloak_profile"
+      ]
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "skipped",
+        "cancelled",
+        "failed",
+        "truncated"
+      ]
+    },
+    "reason": {
+      "enum": [
+        null,
+        "unsupported",
+        "missing_pin",
+        "missing_metric",
+        "budget",
+        "offline",
+        "locked",
+        "policy",
+        "changed_identity",
+        "incomplete_output",
+        "timeout",
+        "cancelled",
+        "io_error",
+        "invalid_state",
+        "worker_failed",
+        "quality_error",
+        "cleanup_failed"
+      ]
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workload",
+        "start",
+        "case_id",
+        "seed",
+        "target_total_tokens",
+        "prefix_tokens",
+        "suffix_tokens",
+        "output_budget",
+        "sessions",
+        "active_decoders",
+        "fixture_sha256"
+      ],
+      "properties": {
+        "workload": {
+          "enum": [
+            "sustained",
+            "retrieval",
+            "revision",
+            "tools",
+            "project",
+            "switch",
+            "concurrent",
+            "resume"
+          ]
+        },
+        "start": {
+          "enum": [
+            "fresh",
+            "resident",
+            "reopen",
+            "restart",
+            "replay"
+          ]
+        },
+        "case_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9999
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "target_total_tokens": {
+          "enum": [
+            4096,
+            32768,
+            65536,
+            131072,
+            262144,
+            1048576
+          ]
+        },
+        "prefix_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "suffix_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "output_budget": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "sessions": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "active_decoders": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "fixture_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "identity": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cloak_commit",
+            "hkv_commit",
+            "host_os",
+            "arch",
+            "chip",
+            "os_version",
+            "memory_bytes",
+            "engine",
+            "engine_version",
+            "model_sha256",
+            "tokenizer_sha256",
+            "template_sha256",
+            "environment_sha256",
+            "input_ids_sha256",
+            "model_limit",
+            "weight_format"
+          ],
+          "properties": {
+            "cloak_commit": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}$"
+            },
+            "hkv_commit": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{40}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "host_os": {
+              "enum": [
+                "macos",
+                "linux",
+                "windows",
+                "fixture"
+              ]
+            },
+            "arch": {
+              "enum": [
+                "aarch64",
+                "x86_64",
+                "fixture"
+              ]
+            },
+            "chip": {
+              "type": "string",
+              "pattern": "^(?:M[1-9][0-9]?(?:-Pro|-Max|-Ultra)?|other|fixture)$"
+            },
+            "os_version": {
+              "type": "string",
+              "pattern": "^[0-9]{1,5}(?:[.][0-9]{1,6}){0,3}$"
+            },
+            "memory_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "engine": {
+              "enum": [
+                "mlx_lm",
+                "llama_cpp",
+                "omlx",
+                "cloak_native",
+                "fixture"
+              ]
+            },
+            "engine_version": {
+              "type": "string",
+              "pattern": "^[0-9]{1,5}(?:[.][0-9]{1,6}){0,3}$"
+            },
+            "model_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "tokenizer_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "template_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "environment_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "input_ids_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "model_limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16777216
+            },
+            "weight_format": {
+              "enum": [
+                "mlx4",
+                "layerfit_2_5",
+                "ud_q3",
+                "ud_iq2_m",
+                "other_pinned",
+                "fixture"
+              ]
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tuning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "prefill_chunk",
+        "kv_format",
+        "hot_tokens",
+        "refresh_every",
+        "speculation",
+        "decode",
+        "profile_sha256"
+      ],
+      "properties": {
+        "prefill_chunk": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "kv_format": {
+          "enum": [
+            "fp16",
+            "bf16",
+            "int8",
+            "int4",
+            "mixed",
+            "native"
+          ]
+        },
+        "hot_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "refresh_every": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "speculation": {
+          "enum": [
+            "off",
+            "dflash2",
+            "mtp"
+          ]
+        },
+        "decode": {
+          "enum": [
+            "greedy",
+            "teacher_forced"
+          ]
+        },
+        "profile_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "load_us",
+        "prefill_us",
+        "save_us",
+        "open_us",
+        "first_generated_us",
+        "first_visible_us",
+        "end_to_end_visible_us",
+        "decode_span_us",
+        "generated_tokens",
+        "reused_prefix_tokens",
+        "evaluated_prefix_tokens",
+        "refresh_count",
+        "gap_p95_us",
+        "gap_max_us",
+        "worker_peak_bytes",
+        "worker_tree_peak_bytes",
+        "mlx_peak_bytes",
+        "mlx_active_bytes",
+        "hot_kv_bytes",
+        "decode_kv_bytes",
+        "index_ram_bytes",
+        "other_state_bytes",
+        "disk_peak_bytes",
+        "logical_read_bytes",
+        "logical_write_bytes",
+        "physical_read_bytes",
+        "physical_write_bytes",
+        "swap_growth_bytes",
+        "energy_mj",
+        "sample_interval_us"
+      ],
+      "properties": {
+        "load_us": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prefill_us": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "save_us": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "open_us": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "first_generated_us": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "first_visible_us": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_to_end_visible_us": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decode_span_us": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generated_tokens": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reused_prefix_tokens": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evaluated_prefix_tokens": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refresh_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gap_p95_us": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gap_max_us": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worker_peak_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worker_tree_peak_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mlx_peak_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mlx_active_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hot_kv_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decode_kv_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "index_ram_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "other_state_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disk_peak_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "logical_read_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "logical_write_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "physical_read_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "physical_write_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "swap_growth_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "energy_mj": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sample_interval_us": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "quality": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "passed",
+            "critical_errors",
+            "continuation_match"
+          ],
+          "properties": {
+            "passed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "critical_errors": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "continuation_match": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cleanup": {
+      "enum": [
+        "clean",
+        "pending",
+        "failed",
+        "not_started"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ok"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "type": "null"
+          },
+          "identity": {
+            "type": "object"
+          },
+          "cleanup": {
+            "const": "clean"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "cancelled"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "enum": [
+              "cancelled",
+              "offline",
+              "locked",
+              "policy",
+              "cleanup_failed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "const": "fixture"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "host_os": {
+                "const": "fixture"
+              },
+              "engine": {
+                "const": "fixture"
+              },
+              "arch": {
+                "const": "fixture"
+              },
+              "chip": {
+                "const": "fixture"
+              },
+              "weight_format": {
+                "const": "fixture"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "host_os": {
+                "not": {
+                  "const": "fixture"
+                }
+              },
+              "arch": {
+                "not": {
+                  "const": "fixture"
+                }
+              },
+              "chip": {
+                "not": {
+                  "const": "fixture"
+                }
+              },
+              "engine": {
+                "not": {
+                  "const": "fixture"
+                }
+              },
+              "weight_format": {
+                "not": {
+                  "const": "fixture"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "arm": {
+            "enum": [
+              "hkv_disk",
+              "hkv_ram_index",
+              "hkv_encrypted"
+            ]
+          },
+          "status": {
+            "const": "ok"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "hkv_commit": {
+                "type": "string"
+              }
+            }
+          },
+          "tuning": {
+            "properties": {
+              "hot_tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1048576
+              },
+              "refresh_every": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65536
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ok"
+          },
+          "case": {
+            "properties": {
+              "workload": {
+                "const": "sustained"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "generated_tokens": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 8192
+              },
+              "decode_span_us": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "first_generated_us": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "first_visible_us": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "end_to_end_visible_us": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "worker_peak_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "worker_tree_peak_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "gap_p95_us": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "gap_max_us": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ok"
+          },
+          "case": {
+            "properties": {
+              "workload": {
+                "enum": [
+                  "retrieval",
+                  "revision",
+                  "tools",
+                  "project",
+                  "resume"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "quality": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ok"
+          },
+          "case": {
+            "properties": {
+              "start": {
+                "enum": [
+                  "reopen",
+                  "restart"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "metrics": {
+            "properties": {
+              "open_us": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "reused_prefix_tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "evaluated_prefix_tokens": {
+                "const": 0
+              }
+            }
+          },
+          "quality": {
+            "type": "object",
+            "properties": {
+              "continuation_match": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

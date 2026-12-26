@@ -35,6 +35,10 @@ pub struct ServiceMeta {
     pub service_generation: u64,
     pub policy_epoch: u64,
     pub accounting_revision: u64,
+    #[serde(default)]
+    pub mac_archive_restored: bool,
+    #[serde(default)]
+    pub mac_settings_checked: bool,
     pub security_profile: String,
     pub apps_paused: bool,
     pub offline_session_enforced: bool,
@@ -53,6 +57,8 @@ impl Default for ServiceMeta {
             service_generation: 3,
             policy_epoch: 1,
             accounting_revision: 0,
+            mac_archive_restored: false,
+            mac_settings_checked: false,
             security_profile: "localOnly".into(),
             apps_paused: false,
             offline_session_enforced: false,
@@ -504,13 +510,10 @@ impl HostLedger {
                 [],
             )?;
         }
-        if self.load_meta_raw()?.is_none() {
-            self.save_meta(&ServiceMeta::default())?;
-        }
         Ok(())
     }
 
-    fn load_meta_raw(&self) -> Result<Option<ServiceMeta>, LedgerError> {
+    pub(crate) fn load_saved_meta(&self) -> Result<Option<ServiceMeta>, LedgerError> {
         let Some(s) = get_meta_kv(&self.conn, "meta_v1")? else {
             return Ok(None);
         };
@@ -522,7 +525,7 @@ impl HostLedger {
     }
 
     pub fn load_meta(&self) -> Result<ServiceMeta, LedgerError> {
-        Ok(self.load_meta_raw()?.unwrap_or_default())
+        Ok(self.load_saved_meta()?.unwrap_or_default())
     }
 
     fn encode_meta_json(meta: &ServiceMeta) -> Result<String, LedgerError> {

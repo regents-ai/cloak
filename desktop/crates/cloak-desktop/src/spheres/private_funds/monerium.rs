@@ -32,11 +32,12 @@ use crate::spheres::shared_integration::{
     wipe_secret_string,
 };
 
+use super::break_ui::monerium_preview;
 use super::modals::{ClearSignConfirmLayout, render_clear_sign_confirm_sheet};
 use super::models::{mask_if_shielded, sanitize_untrusted};
 use super::rail_panels::RailPanel;
 use super::rail_panels::map_pack_tone;
-use super::shell::defer_pf;
+use super::shell::{defer_pf, open_inputs_row};
 use super::state::{InputBinder, ensure_rail_inputs, replace_secret, sync_input_pairs};
 use super::*;
 
@@ -742,6 +743,9 @@ impl WorkspaceWindow {
     }
 
     fn run_monerium_act(&self, act: MoneriumAct, cx: &mut Context<Self>) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
         use MoneriumAct as A;
         let env = self.pf_mut(cx, |s| s.monerium.environment);
         let en = env.display_name();
@@ -884,7 +888,7 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn monerium_refresh_snapshot(&self, cx: &mut Context<Self>) {
-        if self.service.snapshot().is_err() {
+        if self.is_any_break_ui_active(cx) || self.service.snapshot().is_err() {
             return;
         }
         let Some(env) = self.pf_mut(cx, |s| {
@@ -1203,11 +1207,24 @@ impl WorkspaceWindow {
     ) -> Stateful<Div> {
         use {AccKind::*, Chain::*, MoneriumAct as A, MoneriumEnvironment::*, RecipKind::*};
         let (st, sess) = (panel.state, panel.session);
-        let (m, snap) = (&st.monerium, st.monerium.snapshot.as_ref());
+        let mode = self.break_ui_mode(cx);
+        let preview = mode != BreakUiMode::Normal;
+        let m = &st.monerium;
+        let pv = monerium_preview(
+            mode,
+            m.environment,
+            m.chain,
+            m.account_kind,
+            sess.policy_epoch,
+        );
+        let snap = pv.as_ref().map(|p| &p.snapshot).or(m.snapshot.as_ref());
+        let prepared_order = pv
+            .as_ref()
+            .map_or(m.prepared_order.as_ref(), |p| p.prepared_order.as_ref());
         let off = sess.private_locked()
             || sess.offline_session_enforced
             || sess.security_profile == SecurityProfile::LocalOnly;
-        if !off && m.orders == OrderSnapshot::Pending && m.busy_gen.is_none() {
+        if !off && !preview && m.orders == OrderSnapshot::Pending && m.busy_gen.is_none() {
             defer_pf(cx, |t, cx| {
                 let need = t.pf_mut(cx, |s| {
                     s.monerium.orders == OrderSnapshot::Pending && s.monerium.busy_gen.is_none()
@@ -1222,11 +1239,12 @@ impl WorkspaceWindow {
         let cb_ready = snap.is_some_and(|s| s.has_pending_oauth_callback);
         let loopback = snap.is_some_and(|s| s.loopback_listening);
         let use_tor = snap.is_none_or(|s| s.use_tor);
-        let all_modes_open = !off && sess.security_profile == SecurityProfile::PrivateCloud;
+        let all_modes_open =
+            !off && !preview && sess.security_profile == SecurityProfile::PrivateCloud;
         let t_ok = (!use_tor || sess.tor_available) && all_modes_open;
         let has_cid = !m.client_id_draft.trim().is_empty()
             || snap.is_some_and(|s| s.configured_client_id.is_some());
-        let (busy, hidden) = (m.busy_gen.is_some(), st.privacy_shield_hidden);
+        let (busy, hidden) = (m.busy_gen.is_some() || preview, st.privacy_shield_hidden);
         let off_busy = off || busy;
         let edit_dis = !all_modes_open || busy;
         let f_in = |id: &'static str, w: f32, s: &Entity<InputState>| {
@@ -1257,11 +1275,10 @@ impl WorkspaceWindow {
 
         let eure_c = snap.map_or(0u64, |s| total_eure_cents(&s.journal.balances));
         let today = Utc::now().date_naive().to_string();
-        let daily = snap.map(|s| &s.daily_spend).filter(|d| {
-            m.orders == OrderSnapshot::Current
-                && d.environment == m.environment
-                && d.utc_day == today
-        });
+        let orders_current = preview || m.orders == OrderSnapshot::Current;
+        let daily = snap
+            .map(|s| &s.daily_spend)
+            .filter(|d| orders_current && d.environment == m.environment && d.utc_day == today);
         let conn_lbl = session_badge_label(connected, cb_ready, loopback, m.environment);
         let n_ibans = snap.map_or(0, |s| s.journal.ibans.len()).to_string();
         let rem = daily.map_or_else(|| "Unavailable".into(), |d| mask(&d.remaining_formatted));
@@ -1403,22 +1420,15 @@ impl WorkspaceWindow {
                 ]);
             }
         } else {
-            let cb = cx.listener(|t, _, w, cx| {
-                ensure_monerium_inputs(w, cx, &t.window_id);
-                cx.notify();
-            });
-            let open_btn = Btn::of(
-                "monerium-enable-inputs",
-                "Configure Client ID & Forms…",
-                Btn::Ghost,
-                !all_modes_open,
-                cb,
-            );
-            r.sub(
+            r.v.push(open_inputs_row(
                 "Monerium OAuth & SEPA Forms",
                 "Open inputs to configure your OAuth Client ID, SIWE link, or SEPA transfer.",
-                open_btn,
-            );
+                "monerium-enable-inputs",
+                "Configure Client ID & Forms…",
+                !all_modes_open,
+                ensure_monerium_inputs,
+                cx,
+            ));
         }
         if let Some(ref o) = m.pending_oauth_start {
             let a_sp = ("monerium-open-auth-url", "Open in Browser", "monerium-auth");
@@ -1477,7 +1487,7 @@ impl WorkspaceWindow {
                 m.chain.wire_name_for(m.environment),
                 m.source_addr_draft.trim(),
             );
-            for (idx, ib) in s.journal.ibans.iter().enumerate() {
+            for (idx, ib) in s.journal.ibans.iter().take(8).enumerate() {
                 let disp = mask(&format_iban_display(&ib.iban));
                 let bic = if ib.bic.is_empty() {
                     "SEPA".into()
@@ -1497,7 +1507,11 @@ impl WorkspaceWindow {
                     cp.into_any_element()
                 };
                 let short_a = Format::middle_truncate(&ib.address, 14);
-                let ttl = format!("Dedicated IBAN · {} ({})", ib.chain, ib.state);
+                let ttl = format!(
+                    "Dedicated IBAN · {} ({})",
+                    sanitize_untrusted(&ib.chain),
+                    Format::humanize_enum(&ib.state)
+                );
                 let body = format!("{disp} · {bic} · {short_a}");
                 r.sel(format!("monerium-iban-{idx}"), ttl, body, trail);
             }
@@ -1539,7 +1553,7 @@ impl WorkspaceWindow {
         );
         r.sub("Saved SEPA orders", allowance, Btn::pair(b_ref, b_clr));
         if let Some(s) = snap {
-            let dis = edit_dis || m.orders != OrderSnapshot::Current;
+            let dis = edit_dis || !orders_current;
             let live = t_ok && connected;
             for it in s
                 .journal
@@ -1547,6 +1561,7 @@ impl WorkspaceWindow {
                 .iter()
                 .filter(|i| i.is_unresolved() && i.environment == m.environment)
                 .rev()
+                .take(8)
             {
                 r.v.push(self.monerium_order_row(panel, s, it, dis, live, cx));
             }
@@ -1554,6 +1569,7 @@ impl WorkspaceWindow {
                 .journal
                 .pending_drafts()
                 .filter(|d| d.environment == m.environment)
+                .take(8)
             {
                 let dl = draft.clone();
                 let lcb = cx.listener(move |t, _, w, cx| {
@@ -1638,11 +1654,12 @@ impl WorkspaceWindow {
         if needs_rel {
             page = page.banner(Tone::SecurityOrange, "Daily limit update pending", rel, cx);
         }
-        if let Some(prep) = m.prepared_order.as_ref() {
+        if let Some(prep) = prepared_order {
             if !approval_current(prep, sess.policy_epoch) {
                 page = page.banner(Tone::SecurityOrange, "Approval expired or changed", exp, cx);
             } else {
-                let live_ok = t_ok && connected && (!prep.environment.is_production() || prod_ok);
+                let live_ok =
+                    !preview && t_ok && connected && (!prep.environment.is_production() || prod_ok);
                 let card = self.render_monerium_clear_sign_review(st, prep, live_ok, busy, cx);
                 page = page.standalone(card, cx);
             }

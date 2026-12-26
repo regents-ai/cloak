@@ -5,6 +5,7 @@ use cloak_desktop_service::domains::host_fs_ops::{
     ReleaseVerificationInfo as Release, inspect_running_release_verification,
 };
 use cloak_ui_kit::{BrandMark, CopySecretButton, Format, LucideIcon, Row, ThemeTokens, UiSurface};
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,6 +19,56 @@ pub(super) enum Verification {
 }
 
 impl WorkspaceWindow {
+    pub(super) fn open_update_checksum(&self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::updater::{UpdaterState, updater_snapshot};
+        use cloak_ui_kit::{ActionBar, Btn, ConfirmSheet};
+        use gpui_kit::component::WindowExt as _;
+        let UpdaterState::Verified(update) = updater_snapshot(cx).state else {
+            return;
+        };
+        self.open_settings_dialog("Verify Download", 560., true, window, cx, move |ws, w, cx| {
+            let done = Btn::ghost("updater-checksum-done", "Done", |_, w, cx| w.close_dialog(cx)).primary();
+            let footer = ActionBar::new("updater-checksum-footer").primary(done).render(cx).into_any_element();
+            let live = matches!(updater_snapshot(cx).state, UpdaterState::Verified(ref v) if v == &update);
+            if !live || ws.session.read(cx).locked {
+                return (div().child("This download is no longer selected.").into_any_element(), footer);
+            }
+            let name = update.path.file_name().and_then(|s| s.to_str()).unwrap_or("Installer");
+            let caps = ws.service.platform_capabilities();
+            let (shell, command) = caps.file_checksum_command(&update.path.to_string_lossy());
+            let value = |id: &'static str, label: &'static str, text: &str| {
+                h_flex().w_full().min_w_0().items_start().gap_2().p_2()
+                    .bg(cx.theme().secondary).rounded_md()
+                    .child(div().flex_1().min_w_0().whitespace_normal().text_xs()
+                        .font_family(cx.theme().mono_font_family.clone()).child(text.to_owned()))
+                    .child(CopySecretButton::plain(id, label, label, text.to_owned(), false))
+            };
+            let mut body = ConfirmSheet::clamped_scroll("updater-checksum-scroll", w)
+                .gap_2().text_sm()
+                .child(div().font_medium().child(name.to_owned()))
+                .child(format!("1. Run this command in {shell}."))
+                .child(value("updater-copy-command", "Copy command", &command));
+            let hash = value("updater-copy-sha256", "Copy SHA-256", &update.sha256);
+            if update.has_signed_checksum() && let Ok(url) = update.release.checksums_url() {
+                let link = ws.s_btn(
+                    "updater-checksum-github", "SHA256SUMS.txt on GitHub", ws.session.read(cx).offline_session_enforced,
+                    move |this, w, cx| {
+                        w.close_dialog(cx);
+                        this.open_update_url(&url, w, cx);
+                    },
+                    cx,
+                ).child(BrandMark::icon(LucideIcon::ExternalLink, 12.));
+                body = body.child("2. Find this filename in the signed checksum list.")
+                    .child(link)
+                    .child("3. Compare all 64 characters with the command output and the SHA-256 below.");
+            } else {
+                body = body.child("2. Compare the command output with the SHA-256 Cloak calculated below.");
+            }
+            let body = body.child(hash).child("If they differ, don’t install the update.");
+            (body.into_any_element(), footer)
+        });
+    }
+
     pub(super) fn verification_rows(
         &self,
         narrow: bool,

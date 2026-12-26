@@ -10,9 +10,9 @@ use super::schema::{
     verification_status_label,
 };
 use super::state::{
-    BoundlessMethod, CloudPostureStamp, CloudSphereGlobal, CloudUiState, OpenGradientTab,
-    OpenRouterPendingPkce, OrbioModeTab, ProviderHealthReport, ProviderVaultSnapshot,
-    VeniceLiveRateRow, VeniceLiveSnapshot, discover_live_tor_proxy_in, mask_secret_hint,
+    CloudPostureStamp, CloudSphereGlobal, CloudUiState, OpenGradientTab, OpenRouterPendingPkce,
+    OrbioModeTab, ProviderHealthReport, ProviderVaultSnapshot, VeniceLiveRateRow,
+    VeniceLiveSnapshot, mask_secret_hint,
 };
 use crate::runtime_packs::{RuntimePackStatus, inspect_single_pack_readonly};
 pub(super) use crate::spheres::shared_integration::redacted_error;
@@ -57,7 +57,7 @@ use cloak_core::{
     probe_blackthorn_bridge, probe_blackthorn_direct_cvm, record_blackthorn_cvm_probe,
     validate_blackthorn_port,
 };
-use cloak_desktop_service::{DesktopService, TurnNearProof};
+use cloak_desktop_service::{BoundlessRailKind, DesktopService, TurnNearProof};
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, EmptyState, Format, InputCap, MetricStrip, NoticeTone, PageHeader,
     PostureBanner, Row, SectionTabs, ThemeTokens, UiSurface,
@@ -108,8 +108,10 @@ fn provider_wallet_kind(key: CloudProviderKey, ui: &CloudUiState) -> Option<Wall
     match key {
         CloudProviderKey::Venice => Some(WalletKind::Venice),
         CloudProviderKey::Surplus => Some(WalletKind::Surplus),
-        CloudProviderKey::Boundless if ui.boundless_method == BoundlessMethod::ApiKey => None,
-        CloudProviderKey::Boundless => Some(WalletKind::Tempo),
+        CloudProviderKey::Boundless => ui
+            .boundless_method
+            .requires_wallet_payment()
+            .then_some(WalletKind::Tempo),
         CloudProviderKey::OpenGradient => Some(WalletKind::OpenGradient),
         _ => None,
     }
@@ -159,8 +161,15 @@ pub(super) fn inspect_credentials_vault_readonly(
                     snap.configured_keys.insert(pid, mask_secret_hint(raw));
                 }
             }
-            for w in store.list_wallets() {
-                snap.wallet_addresses.entry(w.kind).or_insert(w.address);
+            match store.connected_provider_addresses() {
+                Ok(addresses) => {
+                    snap.boundless_key_exportable =
+                        addresses.get(&WalletKind::Tempo).is_some_and(|a| {
+                            store.wallet_address_for_kind(WalletKind::Tempo) == Some(a.as_str())
+                        });
+                    snap.wallet_addresses = addresses;
+                }
+                Err(error) => snap.vault_error = Some(error),
             }
         }
         Ok(None) => {}
@@ -572,6 +581,27 @@ async fn probe_provider_health_inner(
     if ctx.key == CloudProviderKey::Blackthorn {
         return probe_blackthorn_live(ctx).await;
     }
+    if ctx.key == CloudProviderKey::Zkapi {
+        return match ctx.service.zkapi_probe_live().await {
+            Ok((summary, detail)) => Ok(ctx.ok(summary, detail)),
+            Err(err) => Err(ctx.fail("zkAPI payment service check stopped", Some(err))),
+        };
+    }
+    if ctx.key == CloudProviderKey::Boundless && ctx.route_id == "tempo" {
+        let via = Format::pick(ctx.via_tor, "via Tor", "direct HTTPS");
+        let models = ctx
+            .service
+            .boundless_models_async(BoundlessRailKind::Tempo)
+            .recv()
+            .await
+            .map_err(|_| ctx.fail("Boundless Tempo model check was cancelled", None))?
+            .map_err(|e| ctx.fail("Boundless Tempo models unavailable", Some(e)))?;
+        let count = Format::plural(models.len(), "model", "models");
+        return Ok(ctx.ok(
+            format!("Boundless (Tempo) reachable · {count} ({via})"),
+            Some("https://api.inference.boundless.network/mpp/v1/models".into()),
+        ));
+    }
     if ctx.key == CloudProviderKey::Orbio
         && read_bounded_regular_file_if_present(
             &ctx.data_dir.join("orbio-oauth.sealed"),
@@ -605,11 +635,9 @@ async fn probe_provider_health_inner(
     let (api_key, wallet_addr) = match open_existing_vault(&ctx.data_dir)
         .map_err(|e| ctx.fail("Vault read failed", Some(e)))?
     {
-        Some(s) if ctx.key == CloudProviderKey::OpenGradient => (
-            None,
-            s.wallet_address_for_kind(WalletKind::OpenGradient)
-                .map(str::to_owned),
-        ),
+        Some(s) if ctx.key == CloudProviderKey::OpenGradient => {
+            (None, s.connected_address(WalletKind::OpenGradient))
+        }
         Some(s) => (
             s.provider_api_key(ctx.route_id)
                 .map(|k| SecretBuf::new(k.to_owned())),
@@ -671,7 +699,7 @@ async fn probe_provider_health_inner(
         out.report.live_models = models.into();
         return Ok(out);
     }
-    let client = tor_http_client!(
+    let (_tor_resolver, client) = tor_http_client!(
         ctx.via_tor,
         ctx.tor_proxy.clone(),
         "Start Tor before probing this provider over Tor."
@@ -955,7 +983,7 @@ async fn probe_provider_health_inner(
 
 #[derive(Clone, Copy)]
 pub(super) struct ProviderPanel<'a> {
-    schema: &'a CloudProviderSchema,
+    pub(super) schema: &'a CloudProviderSchema,
     definition: Option<&'a ProviderDefinition>,
     pub(super) ui: &'a CloudUiState,
     pub(super) stamp: CloudPostureStamp,
@@ -1079,6 +1107,7 @@ enum CloudRow {
 impl CloudUiState {
     fn needs_lock_cleanup(&self) -> bool {
         self.last_observed_locked != Some(true)
+            || self.wallet_center.active()
             || !self.provider_key_inputs.is_empty()
             || self.vault_passphrase_input.is_some()
             || self.vault_confirm_input.is_some()
@@ -1130,12 +1159,22 @@ impl WorkspaceWindow {
                 st.provider_uses_tor(k, s.security_profile),
             ),
             CloudTab::Overview => ("overview", false),
+            CloudTab::Wallets => return None,
             CloudTab::Activity => ("activity", false),
         };
         GuardToken::from_session(s, st.refresh_generation, Some(route), via_tor)
     }
 
     pub(super) fn sync_cloud_jobs(&self, cx: &mut Context<Self>) {
+        if self.active_sphere != CloakSphere::Cloud
+            && self
+                .cloud_state(cx)
+                .is_some_and(|ui| ui.wallet_center.active())
+        {
+            let state = self.cloud_state_mut(cx);
+            state.wallet_center.reset();
+            state.clear_idle_wallet_setup();
+        }
         let scope = self.cloud_scope(cx);
         let jobs = cx
             .default_global::<CloudJobStore>()
@@ -1157,6 +1196,11 @@ impl WorkspaceWindow {
         };
         st.abort_blackthorn_op();
         st.provider_health_slot.cancel();
+        st.zkapi_op.cancel();
+        st.zkapi_busy_action = None;
+        st.zkapi_fee_preview = None;
+        st.zkapi_pending_quote = None;
+        st.zkapi_quote_stale = false;
         st.vault_scan.cancel();
         st.provider_key.cancel();
         st.provider_health_busy = None;
@@ -1280,6 +1324,28 @@ impl WorkspaceWindow {
         self.sync_native_tray_state(cx);
     }
 
+    pub(super) fn token_tor_switch_row(
+        &self,
+        id: &'static str,
+        panel: ProviderPanel<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        Row::view_switch(
+            "Use Tor for shared Cloud routes",
+            panel.tor_route_sub(panel.ui.token_tor),
+            (
+                id,
+                panel.ui.token_tor,
+                self.session.read(cx).locked
+                    || panel.stamp.offline
+                    || panel.stamp.effective_profile == SecurityProfile::AnonCloud
+                    || self.service.has_external_readonly_host(),
+            ),
+            |this, v, cx| this.set_token_tor_from_cloud_ui(v, cx),
+            cx,
+        )
+    }
+
     fn cloud_tor_sw(
         &self,
         id: &'static str,
@@ -1400,6 +1466,7 @@ impl WorkspaceWindow {
                         .windows
                         .get_mut(&this.window_id)
                 {
+                    st.wallet_center.reset();
                     st.abort_in_flight_network_ops();
                     st.vault_scan.cancel();
                     st.provider_key.cancel();
@@ -1680,7 +1747,9 @@ impl WorkspaceWindow {
             key,
             route_id: provider_vault_route_id(key, &ui),
             base_url,
-            tor_proxy: discover_live_tor_proxy_in(&data_dir, live.tor_available),
+            tor_proxy: self
+                .service
+                .discover_managed_tor_endpoint(live.tor_available),
             data_dir,
             stamp: live,
             via_tor: ui.provider_uses_tor(key, live.effective_profile),
@@ -1970,7 +2039,9 @@ impl WorkspaceWindow {
     ) -> Result<OAuthHandoff, String> {
         let (slug, label) = (provider.id(), provider.short_label());
         let data_dir = self.service.data_dir();
-        let tor_proxy = discover_live_tor_proxy_in(&data_dir, live.tor_available);
+        let tor_proxy = self
+            .service
+            .discover_managed_tor_endpoint(live.tor_available);
         ensure!(
             !via_tor || tor_proxy.is_some(),
             format!("Start Tor to finish signing in to {label}. You can retry this step.")
@@ -2103,7 +2174,7 @@ impl WorkspaceWindow {
             Some(live),
             true,
             async move {
-                let client = tor_http_client!(
+                let (_tor_resolver, client) = tor_http_client!(
                     via_tor,
                     tor_proxy,
                     "Start Tor before completing OpenRouter sign-in over Tor."
@@ -2231,7 +2302,7 @@ impl WorkspaceWindow {
                 parts.extend(saved_mask.map(|m| format!("Gateway key {m}")));
             } else if accepts_key {
                 parts.push(match saved_mask {
-                    Some(m) => format!("API key saved · {m} · Used by Chat and Agent"),
+                    Some(m) => format!("API key saved · {m}"),
                     None if key == CloudProviderKey::Blackthorn => {
                         "API key optional with a signed-in bridge".into()
                     }
@@ -2682,11 +2753,6 @@ impl WorkspaceWindow {
                 },
             )
             .when_some(schema.platform_note.clone(), |el, note| {
-                let note = if schema.key == CloudProviderKey::Zkapi && schema.platform_supported {
-                    "zkAPI requires a connected client and Tor on this device.".into()
-                } else {
-                    note
-                };
                 let tone = if schema.platform_supported { NoticeTone::Neutral } else { NoticeTone::SecurityOrange };
                 el.child(PostureBanner::note(tone, "Platform & Runtime Scope", note, cx))
             })
@@ -2717,7 +2783,7 @@ impl WorkspaceWindow {
         };
         let content = content
             .child(self.render_provider_modes_group(schema, taxonomy, dark, cx))
-            .when(schema.key != CloudProviderKey::Boundless || ui.boundless_method == BoundlessMethod::ApiKey, |el| {
+            .when(schema.key != CloudProviderKey::Boundless || ui.boundless_method == BoundlessRailKind::ApiKey, |el| {
                 el.child(self.render_provider_vault_and_health_group(panel, cx))
             })
             .when(!self.session.read(cx).locked, |el| el.child(self.render_provider_specific_panel(panel, cx)))
@@ -2937,21 +3003,7 @@ impl WorkspaceWindow {
                     .child(UiSurface::group_rows("chutes-panel", [row], cx))
                     .into_any_element();
             }
-            K::Zkapi => (
-                "zkapi-panel",
-                vec![
-                    Info(
-                        "Tor circuit requirement",
-                        "zkAPI unconditionally requires Tor; never falls back to direct HTTPS.",
-                        Format::pick(panel.schema.tor_ready, "Tor ready", "Tor disconnected"),
-                    ),
-                    Info(
-                        "Unlinkable ETH ticket pool",
-                        "Each prompt spends a fresh one-time ZK ticket with zero account linkage.",
-                        "Auto-withdraw 3d pre-expiry",
-                    ),
-                ],
-            ),
+            K::Zkapi => return self.render_zkapi_panel(panel, cx),
             K::Fireworks => return self.render_fireworks_panel(ui, cx),
             K::Lutheos => return self.render_lutheos_panel(cx),
             K::Morph => return self.render_morph_panel(cx),
@@ -3000,15 +3052,15 @@ impl WorkspaceWindow {
                 (gid, vec![Info(title, sub, val)])
             }
             K::Boundless => match ui.boundless_method {
-                BoundlessMethod::Base if panel.schema.platform_supported => {
+                BoundlessRailKind::BaseX402 if panel.schema.platform_supported => {
                     return self.render_boundless_panel(cx);
                 }
-                BoundlessMethod::Base => (
+                BoundlessRailKind::BaseX402 => (
                     "boundless-base",
                     vec![Info("Base", "Payments are unavailable on this platform.", "USDC")],
                 ),
-                BoundlessMethod::Tempo => return self.render_boundless_tempo_extras(cx),
-                BoundlessMethod::ApiKey => return self.render_boundless_api_key_panel(cx),
+                BoundlessRailKind::Tempo => return self.render_boundless_tempo_extras(panel, cx),
+                BoundlessRailKind::ApiKey => return self.render_boundless_api_key_panel(cx),
             },
             K::Orbio => (
                 "orbio-panel",
@@ -3060,6 +3112,7 @@ impl WorkspaceWindow {
                         ui.surplus_require_zdr,
                         |st, v| st.surplus_require_zdr = v,
                     ),
+                    El(self.token_tor_switch_row("surplus-token-tor-switch", panel, cx)),
                     El(Row::kv_sub(
                         "Base USDC Permit2 approval cap",
                         "Bounded Permit2 allowance; never grants unlimited ERC-20 approval.",
@@ -3466,6 +3519,26 @@ impl WorkspaceWindow {
         )
     }
 
+    fn save_venice_choice(
+        &mut self,
+        choice: impl FnOnce(&mut cloak_desktop_service::domains::door_gateway::ModelPreferences),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = self.live_cloud_stamp(cx) else {
+            return;
+        };
+        let mut prefs = self.service.model_preferences();
+        choice(&mut prefs);
+        if self.save_model_preferences(prefs, cx) {
+            self.update_cloud_ui(cx, |st| st.status_notice = None);
+            self.refresh_all_stores(cx);
+        } else {
+            self.update_cloud_ui(cx, |st| {
+                st.set_notice("Couldn’t save Venice settings.", live)
+            });
+        }
+    }
+
     fn render_venice_panel(&self, panel: ProviderPanel<'_>, cx: &mut Context<Self>) -> Div {
         let (ui, stamp) = (panel.ui, panel.stamp);
         let preview = self.preview_provider_metrics(cx);
@@ -3498,48 +3571,55 @@ impl WorkspaceWindow {
         }
         let tiers = ["All", "Private ZDR", "TEE Declared"].map(|t| (t, t));
         let mut rows = vec![
-            self.cloud_ch(
+            Row::sub(
                 "Pay with",
-                "Choose whether new Venice chats spend DIEM/USD key credits or Base USDC x402.",
-                (
+                "Applies to new Venice requests.",
+                SectionTabs::view_choices(
                     "venice-pay",
-                    &[(true, "Venice Account (DIEM)"), (false, "Base USDC (x402)")],
+                    &[(true, "Account · API key"), (false, "Base · USDC")],
                     ui.venice_pays_with_key,
+                    |this: &mut Self, key, cx| {
+                        let pays = if key {
+                            cloak_core::VenicePays::Key
+                        } else {
+                            cloak_core::VenicePays::Wallet
+                        };
+                        this.save_venice_choice(|prefs| prefs.venice_pays = Some(pays), cx);
+                    },
+                    cx,
                 ),
-                |st, v| st.venice_pays_with_key = v,
-                cx,
-            ),
-            self.cloud_sw(
-                "venice-all-tiers-switch",
-                "Show Anonymized (All Tiers) models",
-                "Off by default. Non-private tiers allow upstream model companies to retain prompts.",
-                ui.venice_all_tiers,
-                |st, v| st.venice_all_tiers = v,
                 cx,
             ),
             Row::view_switch(
-                "Use Tor for shared Cloud routes",
-                panel.tor_route_sub(ui.token_tor),
+                "Include anonymized models",
+                "Upstream providers may retain prompts.",
                 (
-                    "venice-token-tor-switch",
-                    ui.token_tor,
-                    self.session.read(cx).locked
-                        || panel.stamp.offline
-                        || panel.stamp.effective_profile == SecurityProfile::AnonCloud
-                        || self.service.has_external_readonly_host(),
+                    "venice-all-tiers-switch",
+                    ui.venice_all_tiers,
+                    stamp.offline || !stamp.effective_profile.allows_any_cloud(),
                 ),
-                |this, v, cx| this.set_token_tor_from_cloud_ui(v, cx),
+                |this: &mut Self, v, cx| {
+                    this.save_venice_choice(|prefs| prefs.venice_all_tiers = v, cx)
+                },
                 cx,
             ),
+            self.token_tor_switch_row("venice-token-tor-switch", panel, cx),
             Row::sub(
                 "Model Rate Limits & Top-Up",
                 if filtered.is_empty() && !preview {
                     "Save a Venice API key and run Check Health & Balance to load live RPM/TPM limits.".into()
                 } else {
-                    format!("{} shown · filter by tier", Format::plural(filtered.len(), "model", "models"))
+                    format!(
+                        "{} shown · filter by tier",
+                        Format::plural(filtered.len(), "model", "models")
+                    )
                 },
                 Btn::pair(
-                    self.cloud_choices(("venice-tier", &tiers, ui.venice_rate_tier_filter), |st, t| st.venice_rate_tier_filter = t, cx),
+                    self.cloud_choices(
+                        ("venice-tier", &tiers, ui.venice_rate_tier_filter),
+                        |st, t| st.venice_rate_tier_filter = t,
+                        cx,
+                    ),
                     Btn::v_ghost(
                         "venice-topup-toggle",
                         Format::pick(ui.venice_topup_open, "Hide Top-Up", "Top Up…"),

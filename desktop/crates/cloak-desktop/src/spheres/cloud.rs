@@ -20,6 +20,7 @@ pub(crate) use pearl::PearlUi;
 mod schema;
 mod state;
 mod traces;
+mod zkapi;
 
 pub(super) use self::schema::CloudProviderKey;
 use self::schema::{CloudTab, build_provider_schemas, visible_cloud_tabs};
@@ -27,7 +28,7 @@ pub(super) use self::state::LiveProviderModel;
 use self::state::{CloudSphereGlobal, CloudUiState};
 use crate::spheres::settings::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
-use cloak_core::provider_registry::{CloudPrivacyTag, ProviderRegistry};
+use cloak_core::provider_registry::ProviderRegistry;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
 use cloak_ui_kit::{
@@ -53,6 +54,7 @@ pub(super) const fn cloud_provider_display_label(key: CloudProviderKey) -> &'sta
 const fn cloud_sub_route_for_tab(tab: CloudTab) -> CloudSubRoute {
     match tab {
         CloudTab::Overview => CloudSubRoute::Overview,
+        CloudTab::Wallets => CloudSubRoute::Wallets,
         CloudTab::Activity => CloudSubRoute::Activity,
         CloudTab::Provider(key) => match key {
             CloudProviderKey::Zkapi => CloudSubRoute::ZkApi,
@@ -97,9 +99,16 @@ pub(super) fn gray_brand_mark(size_px: f32, cx: &App) -> AnyElement {
 }
 
 pub(super) fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElement {
-    let is_dark = cx.theme().is_dark();
-    let logo = match key {
-        CloudProviderKey::Zkapi => return BrandMark::zk_api_circle(size_px, cx),
+    match cloud_provider_logo(key) {
+        Some(logo) => BrandMark::logo(logo, size_px, cx.theme().is_dark()),
+        None if key == CloudProviderKey::Zkapi => BrandMark::zk_api_circle(size_px, cx),
+        None => gray_brand_mark(size_px, cx),
+    }
+}
+
+pub(super) fn cloud_provider_logo(key: CloudProviderKey) -> Option<BrandLogo> {
+    Some(match key {
+        CloudProviderKey::Zkapi | CloudProviderKey::Gray => return None,
         CloudProviderKey::Near => BrandLogo::Near,
         CloudProviderKey::Phala => BrandLogo::Phala,
         CloudProviderKey::Orbio => BrandLogo::Orbio,
@@ -122,19 +131,17 @@ pub(super) fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App)
         CloudProviderKey::Malibu => BrandLogo::Malibu,
         CloudProviderKey::Antseed => BrandLogo::Antseed,
         CloudProviderKey::Chutes => BrandLogo::Chutes,
-        CloudProviderKey::Gray => return gray_brand_mark(size_px, cx),
         CloudProviderKey::Blackthorn => BrandLogo::Blackthorn,
-    };
-    BrandMark::logo(logo, size_px, is_dark)
+    })
 }
 
 pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudProviderKey])] = {
     use CloudProviderKey::*;
     &[
         (
-            "Anonymous & Unlinkable",
+            "Anonymous Network",
             PrivacyBadgeTone::AnonymousTor,
-            "Unlinkable · Tor",
+            "One-time tickets · Tor",
             &[Zkapi],
         ),
         (
@@ -147,7 +154,15 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             "Zero-Retention & Oblivious",
             PrivacyBadgeTone::PrivateCloud,
             "OHTTP / ZDR",
-            &[OpenGradient, Venice, Surplus, Fireworks, Lutheos, Fluence],
+            &[
+                OpenGradient,
+                Venice,
+                Surplus,
+                Boundless,
+                Fireworks,
+                Lutheos,
+                Fluence,
+            ],
         ),
         (
             "Direct & Gateway",
@@ -155,7 +170,6 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             "Direct / Gateway",
             &[
                 Pearl,
-                Boundless,
                 Morph,
                 Dolphin,
                 Engy,
@@ -279,6 +293,7 @@ impl WorkspaceWindow {
                 ui.selected_item_id = None;
             }
             if tab_changed {
+                ui.wallet_center.reset();
                 ui.clear_idle_wallet_setup();
             }
             ui.pearl_section = CloudSubRoute::Pearl;
@@ -319,11 +334,18 @@ impl WorkspaceWindow {
             session.security_profile
         };
         let pending_sub = self.take_cloud_route(cx);
-        let live_token_tor = (!locked).then(|| self.service.door_route_settings().token_tor);
+        let live = (!locked).then(|| self.service.door_route_settings());
+        let route_changed = |ui: &state::CloudUiState| {
+            live.as_ref().is_some_and(|rs| {
+                ui.token_tor != rs.token_tor
+                    || ui.venice_pays_with_key != (rs.venice_pays == cloak_core::VenicePays::Key)
+                    || ui.venice_all_tiers != rs.venice_all_tiers
+            })
+        };
         let (ui, stamp) = if pending_sub.is_none()
             && let Some(ui) = self.cloud_ui(cx)
             && (locked || ui.hydrated_from_config)
-            && live_token_tor.is_none_or(|t| ui.token_tor == t)
+            && !route_changed(ui)
             && !ui.needs_reconcile(epoch, generation, profile, offline, tor)
         {
             (
@@ -337,8 +359,10 @@ impl WorkspaceWindow {
             if let Some(sub) = pending_sub {
                 ui.apply_sub_route(Some(sub), None);
             }
-            if !ui.hydrated_from_config && !locked {
-                ui.hydrate_from_route_settings(&self.service.door_route_settings());
+            if !ui.hydrated_from_config
+                && let Some(rs) = live.as_ref()
+            {
+                ui.hydrate_from_route_settings(rs);
                 ui.hydrate_pearl_from_disk(&self.service.data_dir());
             } else if pending_sub.is_some()
                 && !locked
@@ -346,11 +370,13 @@ impl WorkspaceWindow {
             {
                 ui.hydrate_pearl_from_disk(&self.service.data_dir());
             }
-            if let Some(t) = live_token_tor
-                && ui.token_tor != t
+            if let Some(rs) = live.as_ref()
+                && route_changed(ui)
             {
                 detail::reset_cloud_transport(ui);
-                ui.token_tor = t;
+                ui.token_tor = rs.token_tor;
+                ui.venice_pays_with_key = rs.venice_pays == cloak_core::VenicePays::Key;
+                ui.venice_all_tiers = rs.venice_all_tiers;
             }
             let stamp = ui.reconcile_posture_persistent(epoch, generation, profile, offline, tor);
             (ui.clone(), stamp)
@@ -358,10 +384,7 @@ impl WorkspaceWindow {
 
         let tabs = visible_cloud_tabs(profile, offline);
         let privacy_ctx = ui.privacy_context(tor && tor_ready);
-        let mut taxonomy = ProviderRegistry::bundled().evaluate_taxonomy(&privacy_ctx);
-        taxonomy
-            .tags
-            .retain(|tag| tag.id != CloudPrivacyTag::Unlinkable);
+        let taxonomy = ProviderRegistry::bundled().evaluate_taxonomy(&privacy_ctx);
         let schemas = build_provider_schemas(&privacy_ctx, &taxonomy, &ui);
         let active_notice = ui
             .status_notice
@@ -378,7 +401,7 @@ impl WorkspaceWindow {
             .child(WindowStore::mount_hook(move |window, cx| {
                 CloudSphereGlobal::ensure_window_eviction(&win_id_evict, window, cx);
             }))
-            .when(!tabs.is_empty(), |el| el.child(Self::render_cloud_header_bar(&ui, &tabs, cx)))
+            .child(Self::render_cloud_header_bar(&ui, &tabs, cx))
             .when(preview != BreakUiMode::Normal, |el| {
                 el.child(div().px_4().pt_2().child(BreakUiHarness::preview_banner(
                     preview,
@@ -394,7 +417,7 @@ impl WorkspaceWindow {
                         .child(PostureBanner::new(NoticeTone::InfoBlue, note).render(cx)),
                 )
             })
-            .when(tabs.is_empty(), |el| {
+            .when(tabs.is_empty() && ui.active_tab != CloudTab::Wallets, |el| {
                 let title = Format::pick(
                     offline,
                     "Strict Offline Session is active",
@@ -453,7 +476,10 @@ impl WorkspaceWindow {
                         .child(self.provider_gallery(&ui, &schemas, &taxonomy, stamp, None, cx))),
                 )
             })
-            .when(!tabs.is_empty(), |el| {
+            .when(ui.active_tab == CloudTab::Wallets, |el| {
+                el.child(self.render_wallet_center(&ui, cx))
+            })
+            .when(!tabs.is_empty() && ui.active_tab != CloudTab::Wallets, |el| {
                 let pane = div().flex_1().min_h_0().w_full().min_w_0().overflow_hidden();
                 el.child(if ui.active_tab == CloudTab::Activity {
                     pane.child(self.render_cloud_activity_tab(&ui, cx))
@@ -500,13 +526,23 @@ impl WorkspaceWindow {
                     LucideIcon::LayoutGrid,
                     "Overview",
                 ))
-                .child(Self::cloud_provider_button(ui, None, cx))
+                .when(!tabs.is_empty(), |row| {
+                    row.child(Self::cloud_provider_button(ui, None, cx))
+                })
                 .child(tab_button(
-                    CloudTab::Activity,
-                    "cloud-tab-activity",
-                    LucideIcon::Activity,
-                    "Activity",
-                )),
+                    CloudTab::Wallets,
+                    "cloud-tab-wallets",
+                    LucideIcon::KeyRound,
+                    "Wallets",
+                ))
+                .when(!tabs.is_empty(), |row| {
+                    row.child(tab_button(
+                        CloudTab::Activity,
+                        "cloud-tab-activity",
+                        LucideIcon::Activity,
+                        "Activity",
+                    ))
+                }),
         );
         UiSurface::col()
             .id("cloud-sphere-tabs-header")
@@ -515,7 +551,7 @@ impl WorkspaceWindow {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(row)
-            .when(ui.providers_menu_open, |el| {
+            .when(!tabs.is_empty() && ui.providers_menu_open, |el| {
                 el.child(Self::render_cloud_providers_menu(ui, tabs, cx))
             })
     }

@@ -65,6 +65,24 @@ impl DesktopService {
         self.writable_gateway(generation).map(drop)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn restore_mac_connections(
+        &self,
+        generation: u64,
+        apps: Vec<cloak_core::state::ConnectedAppRecord>,
+        payments: Option<&[u8]>,
+    ) -> Result<(), String> {
+        self.change_registration(generation, |rt| {
+            if let Some(data) = payments {
+                rt.door_state.restore_mac_boundless(data)?;
+            }
+            if !apps.is_empty() {
+                rt.door_state.restore_paused_apps(apps)?;
+            }
+            Ok(())
+        })
+    }
+
     fn change_registration<T>(
         &self,
         generation: u64,

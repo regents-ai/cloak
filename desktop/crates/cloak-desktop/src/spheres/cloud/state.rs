@@ -19,7 +19,7 @@ use cloak_core::provider_registry::{CloudPrivacyTag, RuntimePrivacyContext};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::read_bounded_regular_file_if_present;
 use cloak_core::vault::WalletKind;
-use cloak_desktop_service::{ServiceSnapshot, TurnNearProof};
+use cloak_desktop_service::{BoundlessRailKind, ServiceSnapshot, TurnNearProof};
 use cloak_platform::chrome::CloudSubRoute;
 use cloak_ui_kit::WindowStore;
 use gpui_kit::component::input::InputState;
@@ -40,24 +40,6 @@ pub enum OpenGradientTab {
     #[default]
     PrivateOhttp,
     VerifiedX402,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BoundlessMethod {
-    #[default]
-    Base,
-    Tempo,
-    ApiKey,
-}
-
-impl BoundlessMethod {
-    pub const fn route_id(self) -> &'static str {
-        match self {
-            Self::Base => "boundless_x402",
-            Self::Tempo => "tempo",
-            Self::ApiKey => "boundless_key",
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +141,7 @@ pub struct ProviderVaultSnapshot {
     pub loaded: bool,
     pub configured_keys: BTreeMap<String, String>,
     pub wallet_addresses: HashMap<WalletKind, String>,
+    pub boundless_key_exportable: bool,
     pub backing_label: String,
     pub orbio_oauth_state: Option<OrbioConnectionState>,
     pub orbio_balance_label: Option<String>,
@@ -198,7 +181,6 @@ pub struct LiveBridgeQuoteView {
     pub quote: RelayBridgeQuote,
     pub circle_cctp_fee_bps: Option<u64>,
     pub policy_violation: Option<String>,
-    pub wallet_ready: bool,
     pub via_tor: bool,
     pub stamp: CloudPostureStamp,
 }
@@ -216,8 +198,6 @@ pub struct VaultDiskReport {
     pub corrupt_details: Vec<String>,
 }
 
-pub(super) use cloak_desktop_service::discover_managed_tor_endpoint_in as discover_live_tor_proxy_in;
-
 pub(super) fn mask_secret_hint(raw: &str) -> String {
     let trimmed = raw.trim();
     let count = trimmed.chars().count();
@@ -234,7 +214,7 @@ default_struct! {
     pub struct CloudUiState {
         pub active_tab: CloudTab = CloudTab::Overview,
     pub providers_menu_open: bool,
-    pub boundless_method: BoundlessMethod,
+    pub boundless_method: BoundlessRailKind = BoundlessRailKind::BaseX402,
     pub selected_tags: BTreeSet<CloudPrivacyTag>,
     pub selected_model_styles: BTreeSet<cloak_core::ModelStyleTag>,
     pub analytics_range: ActivityRangeFilter = ActivityRangeFilter::ThirtyDays,
@@ -243,6 +223,7 @@ default_struct! {
     pub last_observed_posture: Option<(u64, u64, SecurityProfile, bool, bool)>,
     pub terms_accepted: bool,
 
+    pub(super) wallet_center: super::overview::WalletCenter,
     pub vault_panel_open: bool,
     pub(super) wallet_setup: Option<super::overview::VaultAction>,
     pub vault_status_note: Option<String>,
@@ -290,7 +271,7 @@ default_struct! {
     pub near_selected_trace_idx: usize,
     pub near_exports: Option<super::traces::TraceList>,
     pub near_traces_slot: AsyncSlot,
-    pub venice_pays_with_key: bool = true,
+    pub venice_pays_with_key: bool,
     pub venice_all_tiers: bool,
     pub venice_topup_open: bool,
     pub venice_rate_tier_filter: &'static str = "All",
@@ -351,6 +332,14 @@ default_struct! {
     pub fireworks_residency: cloak_core::FireworksResidency =
         cloak_core::FireworksResidency::Global,
 
+    pub zkapi_op: AsyncSlot,
+    pub zkapi_busy_action: Option<&'static str>,
+    pub zkapi_fee_preview: Option<cloak_desktop_service::WithdrawalFeeEstimate>,
+    pub zkapi_pending_quote: Option<cloak_desktop_service::ZkApiWithdrawalQuoteView>,
+    pub zkapi_quote_stale: bool,
+    pub zkapi_status_note: Option<StampedNote>,
+    pub zkapi_error_note: Option<StampedNote>,
+
     pub selected_item_id: Option<String>,
     pub status_notice: Option<StampedNote>,
     }
@@ -367,7 +356,7 @@ impl CloudUiState {
         }
     }
 
-    pub fn select_boundless_method(&mut self, method: BoundlessMethod) {
+    pub fn select_boundless_method(&mut self, method: BoundlessRailKind) {
         if self.boundless_method != method {
             self.boundless_method = method;
             self.clear_idle_wallet_setup();
@@ -384,13 +373,13 @@ impl CloudUiState {
         let route = sub.map(|slug| slug.trim().to_ascii_lowercase());
         match route.as_deref() {
             Some("boundless_x402" | "boundless-x402") => {
-                self.select_boundless_method(BoundlessMethod::Base);
+                self.select_boundless_method(BoundlessRailKind::BaseX402);
             }
             Some("tempo" | "mpp") => {
-                self.select_boundless_method(BoundlessMethod::Tempo);
+                self.select_boundless_method(BoundlessRailKind::Tempo);
             }
             Some("boundless_key" | "boundless-key") => {
-                self.select_boundless_method(BoundlessMethod::ApiKey);
+                self.select_boundless_method(BoundlessRailKind::ApiKey);
             }
             Some("orbio_incognito") => self.orbio_mode = OrbioModeTab::Incognito,
             Some("orbio_gateway") => self.orbio_mode = OrbioModeTab::Gateway,
@@ -400,7 +389,8 @@ impl CloudUiState {
         }
         let target = match route.as_deref() {
             None => self.active_tab,
-            Some("overview" | "wallets" | "") => CloudTab::Overview,
+            Some("overview" | "") => CloudTab::Overview,
+            Some("wallets") => CloudTab::Wallets,
             Some("activity" | "usage" | "ledger") => CloudTab::Activity,
             Some("near-ai") => Provider(Key::Near),
             Some("og") => Provider(Key::OpenGradient),
@@ -442,7 +432,19 @@ impl CloudUiState {
         }
         let tab_changed = self.active_tab != target;
         if tab_changed {
+            self.wallet_center.reset();
             self.clear_idle_wallet_setup();
+            if self.active_tab == Provider(Key::Zkapi)
+                && !self.zkapi_op.busy
+                && (self.zkapi_quote_stale
+                    || self.zkapi_pending_quote.as_ref().is_some_and(|q| {
+                        chrono::Utc::now().timestamp_millis() >= q.quote.expires_at
+                            || q.quote.expires_at <= 0
+                    }))
+            {
+                self.zkapi_pending_quote = None;
+                self.zkapi_quote_stale = false;
+            }
         }
         self.active_tab = target;
         self.providers_menu_open = false;
@@ -539,6 +541,8 @@ impl CloudUiState {
         self.abort_blackthorn_op();
         self.provider_health_slot.cancel();
         self.bridge_quote.cancel();
+        self.zkapi_op.cancel();
+        self.zkapi_busy_action = None;
         self.provider_health_busy = None;
     }
 
@@ -549,6 +553,7 @@ impl CloudUiState {
         self.prime_tor = rs.prime_tor;
         self.near_require_signature = rs.near_require_signature;
         self.venice_all_tiers = rs.venice_all_tiers;
+        self.venice_pays_with_key = rs.venice_pays == cloak_core::VenicePays::Key;
         self.surplus_require_zdr = rs.surplus_require_zdr;
         self.openrouter_require_zdr = rs.openrouter_require_zdr;
         self.engy_require_zdr = rs.engy_require_zdr;
@@ -606,6 +611,7 @@ impl CloudUiState {
     }
 
     pub fn on_session_locked(&mut self) {
+        self.wallet_center.reset();
         self.abort_in_flight_network_ops();
         self.provider_key.cancel();
         self.vault_op.cancel();
@@ -614,6 +620,13 @@ impl CloudUiState {
         self.near_traces_slot.cancel();
         self.backup_save.cancel();
         self.backup_error = None;
+        self.zkapi_op.cancel();
+        self.zkapi_busy_action = None;
+        self.zkapi_fee_preview = None;
+        self.zkapi_pending_quote = None;
+        self.zkapi_quote_stale = false;
+        self.zkapi_status_note = None;
+        self.zkapi_error_note = None;
         if let Some(slot) = self.pending_vault_passphrase.take()
             && let Ok(mut g) = slot.lock()
         {
@@ -684,6 +697,8 @@ impl CloudUiState {
             &self.malibu_agent_route_note,
             &self.status_notice,
             &self.backup_error,
+            &self.zkapi_status_note,
+            &self.zkapi_error_note,
         ];
         self.provider_health
             .values()
@@ -729,9 +744,12 @@ impl CloudUiState {
         }
         let stamp = self.live_stamp(epoch, gen_id, profile, offline, tor);
         let tab_or_busy = if stamp.cloud_blocked() {
-            self.active_tab != CloudTab::Overview
+            !matches!(self.active_tab, CloudTab::Overview | CloudTab::Wallets)
                 || self.provider_health_busy.is_some()
                 || self.bridge_quote.busy
+                || self.zkapi_op.busy
+                || self.zkapi_pending_quote.is_some()
+                || self.zkapi_fee_preview.is_some()
                 || self.blackthorn_bridge_busy
                 || self.blackthorn_install_busy
                 || self.openrouter_pending_pkce.is_some()
@@ -764,9 +782,14 @@ impl CloudUiState {
             self.backup_save.cancel();
             self.clear_blackthorn_checks();
             self.near_exports = None;
+            self.zkapi_fee_preview = None;
+            self.zkapi_pending_quote = None;
+            self.zkapi_quote_stale = false;
         }
-        // Offline Cloud stays on the catalog. Only Pearl's saved data can be opened
-        // there, never the connection editor or the provider's network jobs.
+        if changed {
+            self.wallet_center.reset();
+        }
+        // Local custody and Pearl’s saved data stay available offline. Provider jobs stay off.
         let allowed = is_cloud_tab_allowed(self.active_tab, profile, offline);
         if cfg!(feature = "pack-work-markets")
             && clear
@@ -819,6 +842,8 @@ impl CloudUiState {
             &mut self.malibu_agent_route_note,
             &mut self.status_notice,
             &mut self.backup_error,
+            &mut self.zkapi_status_note,
+            &mut self.zkapi_error_note,
         ] {
             slot.take_if(|n| stamp.invalidates(n.stamp));
         }
@@ -826,11 +851,17 @@ impl CloudUiState {
     }
 
     pub fn on_break_ui_mode_changed(&mut self) {
+        self.wallet_center.reset();
         self.abort_in_flight_network_ops();
         self.csv_export_op.cancel();
         self.near_traces_slot.cancel();
         self.backup_save.cancel();
         self.backup_error = None;
+        self.zkapi_fee_preview = None;
+        self.zkapi_pending_quote = None;
+        self.zkapi_quote_stale = false;
+        self.zkapi_status_note = None;
+        self.zkapi_error_note = None;
         self.status_notice = None;
     }
 

@@ -31,11 +31,10 @@ pub fn imd_mcp_tool_definitions() -> Vec<Value> {
     const KINDS: &[&str] = &["report", "website", "research_goal"];
     const LIM: &[P] = &[P::int_range("limit", 1, 50, None)];
     build_mcp_tools(&[
-        S::strict(
+        S::no_args(
             "cloak_imd_status",
             "Read IMD capability posture, watchlist counts, cached routes, and guided \
              human/agent action graph (zero keys or financial secrets).",
-            &[], &[],
         ),
         S::strict("cloak_imd_list_workers", "Read cached or public IMD swarm worker summary (respects Offline/LocalOnly).", LIM, &[]),
         S::strict(

@@ -2,8 +2,24 @@
 
 ## Mac desktop beta
 
-For `0.12.0-beta.1`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.1` at the repository root.
+For `0.12.0-beta.4`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.4` at the repository root.
 The desktop build reads [its own release notes](../desktop/release-notes.md). The older Mac build reads `app/release-notes.md`.
+
+**Mac update walkthrough**
+
+Use an isolated profile and a disposable copy of signed Mac beta 3 (2643). Save a chat, type a draft and leave it unsent.
+
+1. Open **Cloak → Check for Updates**. Check the channel, installed build and offered build.
+2. Select **Download**. Check progress, cancel once and retry. The installed build must stay unchanged.
+3. Open **Checksum Verified**. Run the displayed command and compare all 64 characters with the matching filename in the release’s signed checksum list.
+4. Select **Install and Restart**. Confirm Cloak reopens from the original location without a Finder window or a drag to Applications.
+5. Record the builds before and after relaunch. Check the installed app signature, the saved draft and the channel. Check again for updates.
+
+For upgrades **from** Mac beta 1 (2581) or beta 2 (2623), the old updater still uses **Check Now** and **Download & Verify**.
+Open the verified disk image, quit the old app, replace it and reopen it. The in-place flow begins once the new updater is installed.
+
+In Quill, dock a detached chat with a draft and keep typing.
+Follow the [offline forecast walkthrough](quill.md#try-the-daily-list-offline) without connecting an account.
 
 Use an isolated profile on each system. Import disposable 0.11.x chats from Local → Archive, quit and repeat the import.
 Check for duplicates and confirm that the original still opens in 0.11.x. Start a local reply, pause it in Skycloak,

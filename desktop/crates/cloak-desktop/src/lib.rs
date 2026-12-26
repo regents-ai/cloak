@@ -9,6 +9,7 @@
 extern crate gpui_kit as gpui;
 
 pub mod integration_shell;
+pub mod macos_shell_bridge;
 pub(crate) mod onboarding;
 pub mod preferences_ui;
 pub mod router;
@@ -28,3 +29,11 @@ pub use state::{
 };
 pub use window_menu::install_window_actions;
 pub use workspace::WorkspaceWindow;
+
+#[cfg(all(
+    test,
+    feature = "fixture-pilot",
+    feature = "pack-regents-network",
+    feature = "pack-work-markets"
+))]
+mod workspace_journey;

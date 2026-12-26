@@ -179,6 +179,16 @@ pub struct SavedThreadView {
     pub unresolved_op_ids: Vec<String>,
     pub has_pending_save: bool,
     pub tool_review: Option<String>,
+    attachment_budget: Result<Option<usize>, &'static str>,
+}
+
+impl SavedThreadView {
+    /// Include keystrokes still in the editor, even before the next draft save.
+    pub fn attachment_issue(&self, prompt: &str) -> Option<&'static str> {
+        self.attachment_budget
+            .and_then(|limit| super::check_attachment_prompt(limit, prompt.trim()))
+            .err()
+    }
 }
 
 /// Result of [`DesktopService::chat_start_turn`] or [`DesktopService::chat_send_waiting_item`].
@@ -1078,6 +1088,9 @@ impl SavedTurn {
             .thread_by_id(id)
             .ok_or(StartTurnError::NotFound)?;
         let item_id = pending.as_ref().map(|p| p.item.id.clone());
+        if thread.pending_route_switch.is_some() || (thread.preparing_files && item_id.is_none()) {
+            return Err(StartTurnError::Busy);
+        }
         let queued = item_id
             .as_deref()
             .map(|item| waiting_attachments_for_item(&thread.save, item));
@@ -1117,6 +1130,7 @@ impl SavedTurn {
         };
         !g.meta.locked
             && scope_for_thread(g, t) == self.scope
+            && t.pending_route_switch.is_none()
             && t.save.in_flight_turn.as_ref() == Some(self)
             && self.agent_model.as_deref().is_none_or(|model| {
                 t.mode == ChatMode::Agent
@@ -1172,6 +1186,8 @@ fn build_thread_view_locked(g: &ServiceInner, thread_id: &str) -> Option<SavedTh
     let last_save_error = effective_save_error(&thread);
     let has_pending_save = thread_has_pending_save(&thread, wa.paranoid_mode);
     Some(SavedThreadView {
+        attachment_budget: super::prepare_agent_attachments(g, &thread, &thread.attachments)
+            .map(|(_, limit)| limit),
         scope,
         content_rev: s.content_rev,
         draft_rev: s.draft_rev,
@@ -1280,6 +1296,7 @@ impl WorkspaceAgentState {
                 continue;
             }
             let t = Arc::make_mut(slot);
+            t.preparing_files = false;
             t.thread_generation = t.thread_generation.saturating_add(1);
             if let Some(cancel) = self.active_cancels.get(&t.id) {
                 t.halt_run_state(true, true, false);
@@ -1870,11 +1887,10 @@ impl DesktopService {
             .save
             .check_draft(expected_draft_rev, &thread.draft)
             .map_err(StartTurnError::DraftConflict)?;
-        if thread
-            .save
-            .in_flight_turn
-            .as_ref()
-            .is_some_and(|turn| turn.item_id.is_none() && turn.expected_rev == expected_draft_rev)
+        if thread.draft_submission_busy()
+            || thread.save.in_flight_turn.as_ref().is_some_and(|turn| {
+                turn.item_id.is_none() && turn.expected_rev == expected_draft_rev
+            })
         {
             return Err(StartTurnError::Busy);
         }
@@ -2024,15 +2040,18 @@ impl DesktopService {
             Some(id) => TurnSource::Waiting(id),
             None => TurnSource::Draft(prompt),
         };
-        self.submit_saved_turn(
+        match self.submit_saved_turn(
             &turn.scope,
             turn.expected_rev,
             &turn.req_id,
             source,
             |id, text, current| self.execute_turn_internal(id, text, Some(review), Some(current)),
-        )
-        .map_err(|err| ServiceError::ExecutionBlocked(err.to_string()))?;
-        Ok(self.workspace_agent_snapshot())
+        ) {
+            Ok(_) | Err(StartTurnError::AwaitingDisclosure(_)) => {
+                Ok(self.workspace_agent_snapshot())
+            }
+            Err(err) => Err(ServiceError::ExecutionBlocked(err.to_string())),
+        }
     }
 
     fn submit_saved_turn(

@@ -1,5 +1,5 @@
 //! Shared model selection for Chat and Cloud.
-use super::{BoundlessMethod, ModelCatalog, WorkspaceWindow};
+use super::{BoundlessRailKind, ModelCatalog, WorkspaceWindow};
 use cloak_ui_kit::{Btn, UiSurface};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -106,7 +106,7 @@ impl WorkspaceWindow {
 
     pub(super) fn boundless_model_picker(
         &self,
-        method: BoundlessMethod,
+        method: BoundlessRailKind,
         allowed: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {

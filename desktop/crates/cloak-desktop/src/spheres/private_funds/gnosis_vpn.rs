@@ -22,7 +22,7 @@ use cloak_ui_kit::{
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 
-use crate::spheres::shared_integration::open_external_url_confirm_dialog;
+use crate::spheres::shared_integration::external_url_btn;
 use crate::workspace::WorkspaceWindow;
 
 use super::models::{PrivateListRow, mask_if_shielded, sanitize_untrusted as clean};
@@ -440,35 +440,29 @@ impl WorkspaceWindow {
                 Refresh,
                 cx,
             );
-            let releases_btn = Btn::act(
-                "vpn-open-releases",
-                format!("Releases v{GNOSIS_VPN_LATEST_VERSION} ↗"),
-                Btn::Ghost,
-                cx.listener(|t, _, w, cx| {
-                    open_external_url_confirm_dialog(
-                        &t.service,
-                        t.window_id.clone(),
-                        "vpn-open-releases",
-                        GNOSIS_VPN_RELEASES_URL.to_owned(),
-                        w,
-                        cx,
-                    );
-                }),
+            let releases_btn = external_url_btn(
+                self.service.clone(),
+                self.window_id.clone(),
+                (
+                    "vpn-open-releases",
+                    format!("Releases v{GNOSIS_VPN_LATEST_VERSION} ↗"),
+                    Btn::Ghost,
+                    "vpn-open-releases",
+                ),
+                GNOSIS_VPN_RELEASES_URL.to_owned(),
+                false,
             );
-            let genesis_btn = Btn::act(
-                "vpn-open-genesis",
-                "Gnosis VPN Genesis ↗",
-                Btn::Ghost,
-                cx.listener(|t, _, w, cx| {
-                    open_external_url_confirm_dialog(
-                        &t.service,
-                        t.window_id.clone(),
-                        "vpn-open-genesis",
-                        GNOSIS_VPN_GENESIS_URL.to_owned(),
-                        w,
-                        cx,
-                    );
-                }),
+            let genesis_btn = external_url_btn(
+                self.service.clone(),
+                self.window_id.clone(),
+                (
+                    "vpn-open-genesis",
+                    "Gnosis VPN Genesis ↗",
+                    Btn::Ghost,
+                    "vpn-open-genesis",
+                ),
+                GNOSIS_VPN_GENESIS_URL.to_owned(),
+                false,
             );
             let step_after_cmds = guide.steps.len() + 1;
             setup_rows.push(Row::sub(

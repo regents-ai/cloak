@@ -43,6 +43,17 @@ impl DoorGatewayRuntime {
         !st.offline && !st.suspended_by_lock && st.security_profile == SecurityProfile::PrivateCloud
     }
 
+    fn has_pending_boundless(&self) -> bool {
+        self.can_use_boundless()
+            && self.door_state.all_spend_receipts().iter().any(|r| {
+                r.boundless.as_ref().is_some_and(|p| {
+                    (r.status == SpendReceiptStatus::Ambiguous
+                        && !(p.needs_manual_tx && p.debit.is_none()))
+                        || p.refund_pending()
+                })
+            })
+    }
+
     /// A single service owns recovery across every open window. With no pending payments
     /// the worker sleeps on Door events. It can only request read-only transaction evidence.
     fn resume_boundless_payments(self: &Arc<Self>) {
@@ -54,19 +65,16 @@ impl DoorGatewayRuntime {
                 if rt.closed.load(Ordering::Acquire) {
                     break;
                 }
-                let pending = rt.can_use_boundless()
-                    && rt.door_state.all_spend_receipts().iter().any(|r| {
-                        r.boundless.as_ref().is_some_and(|p| {
-                            (r.status == SpendReceiptStatus::Ambiguous
-                                && !(p.needs_manual_tx && p.debit.is_none()))
-                                || p.refund_pending()
-                        })
-                    });
+                let _ = changes.borrow_and_update();
+                let pending = rt.has_pending_boundless();
                 if pending {
                     let _ = rt.door_state.reconcile_boundless().await;
+                    // Consume our own receipt writes before checking if any work remains.
+                    let _ = changes.borrow_and_update();
                 }
+                let still_pending = pending && rt.has_pending_boundless();
                 drop(rt);
-                if pending {
+                if still_pending {
                     tokio::time::sleep(Duration::from_secs(25)).await;
                 } else if changes.changed().await.is_err() {
                     break;
@@ -93,6 +101,7 @@ impl DesktopService {
             g.boundless.startup_error = spend.and(host).err();
         }
         rt.resume_boundless_payments();
+        rt.resume_zkapi_expiry_guard();
     }
 
     fn spawn_boundless_door_op<T, F, Fut>(
@@ -238,7 +247,8 @@ impl DesktopService {
             let is_pending = matches!(
                 receipt.status,
                 SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous
-            ) || refund_status == CloudRefundStatus::Pending;
+            ) || (receipt.boundless.is_some()
+                && event.status == CloudUsageStatus::Unresolved);
             match receipt.status {
                 SpendReceiptStatus::Released | SpendReceiptStatus::Failed => {
                     failed_or_released_count += 1;
@@ -254,8 +264,14 @@ impl DesktopService {
                         pending_ambiguous.saturating_add(receipt.authorized_max_micro_usd);
                 }
                 SpendReceiptStatus::Settled => {
-                    if refund_status == CloudRefundStatus::Pending {
+                    if is_pending {
+                        // The debit is final, but the net price can still change.
                         pending_count += 1;
+                        pending_ambiguous = pending_ambiguous.saturating_add(
+                            receipt
+                                .actual_charge_micro_usd
+                                .unwrap_or(receipt.authorized_max_micro_usd),
+                        );
                     }
                     let compute = event.compute_value_micro_usd.unwrap_or(0);
                     let diem = event.diem_credits_micro_usd.unwrap_or(0);
@@ -415,22 +431,29 @@ impl DesktopService {
         let cfg = self.door_rt().door_state.config();
         if let Some(exp) = cfg.deposit_expires {
             let now_unix = Utc::now().timestamp().max(0) as u64;
-            let (status, note) = if exp <= now_unix {
-                (
-                    "Deposit expired",
-                    "Withdraw remaining ETH in Private Funds.",
+            let status = zkapi::format_zkapi_expiry_short(exp, now_unix);
+            let date_suffix = zkapi::format_zkapi_expiry_date(exp)
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default();
+            let note = if exp <= now_unix {
+                format!(
+                    "Deposit expired{date_suffix}. Open Anon Inference to check status or withdraw."
+                )
+            } else if cfg.auto_withdraw_before_expiry {
+                format!(
+                    "Tor only{date_suffix} · Auto-withdraw 3 days before expiry. Keep Cloak and zkAPI running."
                 )
             } else {
-                ("Deposit active", "Unlinkable ticket deposit (Tor only).")
+                format!("Tor only{date_suffix} · Auto-withdraw off. Withdraw before expiry.")
             };
             wallet_rails.push(CloudRailBalanceItem {
                 rail_id: "zkapi:eth-deposit".into(),
                 rail_name: "Anon Inference (zkAPI)".into(),
                 asset_label: "ETH".into(),
-                amount_display: status.into(),
+                amount_display: status,
                 amount_micro_usd: None,
                 reserved_display: None,
-                note: note.into(),
+                note,
                 funding_kind: CloudFundingKind::WalletPayment,
                 separate_from_wallet: false,
                 freshness: CloudBalanceFreshness::Cached,
@@ -542,6 +565,13 @@ impl DesktopService {
             .wallet_address_for_kind(cloak_core::vault::WalletKind::Tempo)
             .map(str::to_owned)
             .ok_or_else(|| "No Boundless wallet found yet.".to_owned())?;
+        if store
+            .connected_address(cloak_core::vault::WalletKind::Tempo)
+            .as_ref()
+            != Some(&address)
+        {
+            return Err("Use Wallets to back up the connected account.".into());
+        }
         let key = store
             .wallet_signing_key_for_kind(cloak_core::vault::WalletKind::Tempo)
             .ok_or_else(|| "Boundless wallet private key is unavailable.".to_owned())?;
@@ -749,6 +779,19 @@ fn chain_ref_display_name(chain_ref: &str) -> String {
         "eip155:42431" => "Tempo Testnet".into(),
         "eip155:5042" => "Arc".into(),
         other => other.into(),
+    }
+}
+
+impl CloudRailBalancesSnapshot {
+    /// A menu-bar total uses the same quotes as Cloud without reading the ledger
+    /// again. Omit partial totals and never count shielded or role-isolated funds.
+    pub fn public_wallet_total(positions: &[wallet_clear_sign_core::Position]) -> Option<u64> {
+        let mut amounts = positions
+            .iter()
+            .filter(|p| p.privacy_context == wallet_clear_sign_core::PrivacyContext::Public)
+            .map(position_micro_usd);
+        let first = amounts.next()??;
+        amounts.try_fold(first, |sum, value| sum.checked_add(value?))
     }
 }
 

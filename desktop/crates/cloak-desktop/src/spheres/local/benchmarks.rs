@@ -673,6 +673,10 @@ impl WorkspaceWindow {
             cx,
         );
         let mut page = FormPageBuilder::new("local-benchmarks-page").standalone(header, cx);
+        #[cfg(all(feature = "hkv-lab", debug_assertions))]
+        if !sess.locked {
+            page = page.standalone(self.long_context_tests(read_only, cx), cx);
+        }
         if let Some(prev) = preview.filter(|_| submit_ok) {
             page = page.standalone(self.render_submit_confirm_card(prev, submitting, cx), cx);
         }

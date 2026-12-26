@@ -3,9 +3,13 @@
 //! encrypted `GateStore`, real `cloak-door` Ask / `cloak-agent-client` Agent runtime, and
 //! 3-OS Execution-Only Linux Guest controller (`PRD §4, §6-§11`).
 
+pub mod attachments;
 pub mod catalog;
+mod cloud_disclosure;
+mod comparison;
 pub mod execution_guest;
 pub mod gate_store;
+mod inbox;
 pub mod project_commit;
 pub mod protocol;
 pub mod runtime;
@@ -13,6 +17,7 @@ pub mod saved_chat;
 mod types;
 pub use types::*;
 
+use crate::domains::local_access::LocalAskContext;
 use chrono::Utc;
 use cloak_agent_client::AgentService;
 use cloak_core::agent_home::{DurableJob, JobState};
@@ -43,12 +48,12 @@ use self::project_commit::{
 };
 use self::protocol::WorkerLaunchContract;
 use self::runtime::{
-    ActiveRunCancel, AgentTurnTask, AskPrepareInput, AskTurnTask, LocalMediaAttachment,
-    LocalMediaKind, LocalModelChoice, ManagedLoopbackEndpoint, OffRuntimeServiceHandle,
-    ResolvedLocalModel, collect_live_local_models, imported_model_labels,
-    load_approved_local_engine, local_model_matches, normalize_strict_loopback_origin,
-    prepare_agent_dispatch, prepare_ask_dispatch, probe_available_disk_bytes,
-    resolve_default_local_model_choice, spawn_agent_turn, spawn_ask_turn,
+    ActiveRunCancel, AgentTurnTask, AskPrepareInput, AskTurnTask, LocalModelChoice,
+    ManagedLoopbackEndpoint, OffRuntimeServiceHandle, ResolvedLocalModel,
+    collect_live_local_models, imported_model_labels, load_approved_local_engine,
+    local_model_matches, normalize_strict_loopback_origin, prepare_agent_dispatch,
+    prepare_ask_dispatch, probe_available_disk_bytes, resolve_default_local_model_choice,
+    spawn_agent_turn, spawn_ask_turn,
 };
 use self::saved_chat::{OrphanedRecoveryRecord, SavedChatThreadMeta, hydrate_saved_chat_sidecars};
 use crate::domains::agent_home::{
@@ -60,7 +65,12 @@ use crate::service::{
     wire_to_profile,
 };
 
-const DEFAULT_CLOUD_SPEND_CAP_MICROS: u64 = 500_000;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DraftOrigin {
+    QuotedSource,
+    PredictLocal,
+    PredictCloud,
+}
 
 /// Complete multi-conversation thread state (`messages` shared via `Arc<[WorkspaceMessage]>`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -84,10 +94,13 @@ pub struct ConversationThread {
     pub selected_model: String,
     pub reasoning_effort: ReasoningEffort,
     pub locked_route: Option<RouteLock>,
+    // Session-only request for the first short forecast. Never change the global model settings.
+    direct_first_reply: bool,
     pub exclude_personal_context: bool,
     pub return_destination: Option<String>,
     pub work_task_id: Option<String>,
     pub work_source_context: Option<String>,
+    pub answer_comparison: Option<AnswerComparisonLink>,
     pub route_change_prompt: Option<String>,
     pub pending_route_switch: Option<(String, String)>,
     pub pending_route_switch_model_id: Option<String>,
@@ -95,6 +108,8 @@ pub struct ConversationThread {
     pub project_grant_id: Option<String>,
     pub messages: Arc<[WorkspaceMessage]>,
     pub attachments: Vec<ChatAttachment>,
+    /// The draft may still be typed into while its files are read off-thread.
+    pub preparing_files: bool,
     pub draft: String,
     pub(crate) save: SavedChatThreadMeta,
     pub compacted_summary: Option<String>,
@@ -380,13 +395,17 @@ impl ConversationThread {
             })
     }
 
+    pub fn draft_submission_busy(&self) -> bool {
+        self.preparing_files || self.pending_route_switch.is_some()
+    }
+
     pub(crate) fn clear_route_switch_prompt(&mut self) {
         self.route_change_prompt = None;
         self.pending_route_switch = None;
         self.pending_route_switch_model_id = None;
     }
 
-    pub(crate) fn effective_route_id(&self) -> &str {
+    pub fn effective_route_id(&self) -> &str {
         self.locked_route
             .as_ref()
             .map(|l| l.route_id.as_str())
@@ -420,7 +439,7 @@ impl ConversationThread {
         self.selected_model_id.as_deref()
     }
 
-    pub(crate) fn effective_model_name(&self) -> &str {
+    pub fn effective_model_name(&self) -> &str {
         self.locked_route
             .as_ref()
             .map(|l| l.model_name.as_str())
@@ -596,6 +615,8 @@ struct PersistedThreadMeta {
     work_task_id: Option<String>,
     #[serde(default)]
     work_source_context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer_comparison: Option<AnswerComparisonLink>,
     updated_at: String,
 }
 
@@ -615,6 +636,7 @@ impl PersistedThreadMeta {
             return_destination: t.return_destination.clone(),
             work_task_id: t.work_task_id.clone(),
             work_source_context: t.work_source_context.clone(),
+            answer_comparison: t.answer_comparison.clone(),
             updated_at: t.updated_at.clone(),
         }
     }
@@ -633,6 +655,9 @@ impl PersistedThreadMeta {
         t.return_destination = self.return_destination;
         t.work_task_id = self.work_task_id;
         t.work_source_context = self.work_source_context;
+        if self.answer_comparison.is_some() {
+            t.answer_comparison = self.answer_comparison;
+        }
         t.updated_at = self.updated_at;
     }
 }
@@ -1658,36 +1683,6 @@ impl WorkspaceAgentState {
             .map(Arc::make_mut)
     }
 
-    fn cloud_approval_current(&self, t: &ConversationThread, policy_epoch: u64) -> bool {
-        let (Some(pending), Some(grant), Some(preview)) = (
-            t.pending_cloud_prompt.as_deref(),
-            self.project_grant(t),
-            t.cloud_inspector.as_ref(),
-        ) else {
-            return false;
-        };
-        let route_id = t.effective_route_id();
-        let Some(route) = ROUTE_CATALOG.iter().find(|r| r.route_id == route_id) else {
-            return false;
-        };
-        let expected_sha = format!(
-            "sha256:{}",
-            sha256_hex(format!("{}|{route_id}|{}", grant.id, pending.trim()).as_bytes())
-        );
-        t.mode == ChatMode::Agent
-            && !grant.revoked
-            && route.is_cloud
-            && preview.route_id == route_id
-            && preview.model_name == t.effective_model_name()
-            && preview.approval_binding.as_ref().is_some_and(|b| {
-                b.policy_epoch == policy_epoch
-                    && b.destination == route.destination_host
-                    && b.artifact_or_args_sha256 == expected_sha
-                    && chrono::DateTime::parse_from_rfc3339(&b.expires_at_rfc3339)
-                        .is_ok_and(|exp| exp.with_timezone(&Utc) >= Utc::now())
-            })
-    }
-
     pub(crate) fn active_thread(&self) -> Option<&ConversationThread> {
         self.thread_by_id(&self.active_thread_id)
     }
@@ -2237,91 +2232,11 @@ impl WorkspaceAgentState {
     }
 }
 
-const LOCAL_IMAGE_WARNING: &str = "Local image — decoded on this device by vision-capable local models (never uploaded to cloud).";
-const LOCAL_VIDEO_WARNING: &str = "Local MP4 video — decoded on this device only via muse-inference or oMLX 0.8.8+ \
-     (never uploaded to cloud).";
-
-fn local_media_warning(filename: &str) -> Option<&'static str> {
-    if is_video_attachment(filename) {
-        Some(LOCAL_VIDEO_WARNING)
-    } else if is_image_attachment(filename) {
-        Some(LOCAL_IMAGE_WARNING)
-    } else {
-        None
-    }
-}
-
-fn is_image_attachment(filename: &str) -> bool {
-    let lower = filename.to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg", ".webp"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
-}
-
-fn is_video_attachment(filename: &str) -> bool {
-    filename.to_ascii_lowercase().ends_with(".mp4")
-}
-
-fn truncate_attachment_text(raw: &str, label: &str) -> (String, Option<String>) {
-    let mut chars = raw.chars();
-    let text = chars
-        .by_ref()
-        .take(MAX_CHAT_ATTACHMENT_TEXT_CHARS)
-        .collect();
-    let warning = chars
-        .next()
-        .map(|_| format!("Truncated {label} to {MAX_CHAT_ATTACHMENT_TEXT_CHARS} characters."));
-    (text, warning)
-}
-
-fn extract_attachment_payload(
-    filename: &str,
-    bytes: &[u8],
-    supported: bool,
-    base_warning: Option<String>,
-) -> Result<(Option<String>, Option<String>), String> {
-    if !supported {
-        return Ok((None, base_warning));
-    }
-    let lower = filename.to_ascii_lowercase();
-    if lower.ends_with(".pdf") {
-        cloak_core::attachments::validate_pdf_safety(bytes)?;
-        let pages = cloak_core::attachments::read_pdf_pages(bytes, MAX_CHAT_ATTACHMENT_TEXT_CHARS)?;
-        let joined = pages.join(&[], MAX_CHAT_ATTACHMENT_TEXT_CHARS);
-        let (text, warn) = truncate_attachment_text(&joined, "extracted PDF text");
-        return Ok((Some(text), warn));
-    }
-    if is_image_attachment(&lower) {
-        let ext = Path::new(&lower)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("image");
-        cloak_core::attachments::inspect_image_attachment(ext, bytes)?;
-        return Ok((None, Some(LOCAL_IMAGE_WARNING.into())));
-    }
-    if is_video_attachment(&lower) {
-        cloak_core::attachments::inspect_mp4_video_attachment(bytes)?;
-        return Ok((None, Some(LOCAL_VIDEO_WARNING.into())));
-    }
-    let raw =
-        std::str::from_utf8(bytes).map_err(|_| "Attachment is not valid UTF-8 text.".to_owned())?;
-    if bytes.len() <= MAX_AGENT_ATTACHMENT_BYTES {
-        return Ok((Some(raw.to_owned()), None));
-    }
-    let (text, warn) = truncate_attachment_text(raw, "attachment text");
-    Ok((Some(text), warn))
-}
-
-// Also cap a copy at Ask dispatch in case the chip was added in Agent mode.
-fn cap_ask_attachment(att: &mut ChatAttachment) {
-    if let Some(text) = &att.text_content
-        && text.chars().nth(MAX_CHAT_ATTACHMENT_TEXT_CHARS).is_some()
-    {
-        let (text, warning) = truncate_attachment_text(text, "attachment text");
-        att.text_content = Some(text);
-        att.warning = warning;
-    }
-}
+use self::attachments::{
+    PreparedLocalAttachment, build_local_media_attachments, cap_ask_attachment,
+    is_image_attachment, is_non_agent_binary_or_rich, is_supported_attachment, is_video_attachment,
+    local_media_warning, prepare_attachment_from_bytes,
+};
 
 /// Checks the entire batch before any draft or waiting item is consumed. Only Agent needs JSON.
 fn validate_agent_attachments(
@@ -2330,11 +2245,32 @@ fn validate_agent_attachments(
     attachments: &[ChatAttachment],
     prompt: &str,
 ) -> Result<Option<String>, &'static str> {
+    let (references, limit) = prepare_agent_attachments(g, thread, attachments)?;
+    check_attachment_prompt(limit, prompt)?;
+    Ok(references)
+}
+
+const ATTACHMENT_CONTEXT: &str =
+    "Shorten the message or remove files to fit this model’s context window.";
+
+fn check_attachment_prompt(limit: Option<usize>, prompt: &str) -> Result<(), &'static str> {
+    if limit.is_some_and(|remaining| prompt.len() > remaining) {
+        return Err(ATTACHMENT_CONTEXT);
+    }
+    Ok(())
+}
+
+/// The draft view keeps only the remaining prompt budget. Submission rebuilds the actual payload.
+fn prepare_agent_attachments(
+    g: &ServiceInner,
+    thread: &ConversationThread,
+    attachments: &[ChatAttachment],
+) -> Result<(Option<String>, Option<usize>), &'static str> {
     if attachments.iter().any(|a| !a.supported) {
-        return Err("Remove unsupported attachments before sending or queuing this message.");
+        return Err("Remove unsupported files to send.");
     }
     if attachments.is_empty() || thread.mode != ChatMode::Agent {
-        return Ok(None);
+        return Ok((None, None));
     }
     let route = thread.effective_route_id();
     let model = thread.effective_model_id();
@@ -2347,11 +2283,11 @@ fn validate_agent_attachments(
             wire_to_profile(&g.meta.security_profile),
             g.meta.offline_session_enforced,
         )
-        || (model.is_none_or(|id| id.trim().is_empty()) && name.trim().is_empty())
     {
-        return Err(
-            "To share files with Agent, select a built-in local model in a new, non-isolated chat.",
-        );
+        return Err("Agent files need a new, non-isolated chat with a built-in local model.");
+    }
+    if model.is_none_or(|id| id.trim().is_empty()) && name.trim().is_empty() {
+        return Err("Choose a built-in local model to use files in Agent.");
     }
 
     #[derive(Serialize)]
@@ -2362,9 +2298,8 @@ fn validate_agent_attachments(
         text: &'a str,
     }
 
-    const TEXT_ONLY: &str = "Agent needs complete UTF-8 text files. Remove binary files, images, PDFs and incomplete copies.";
-    const TOO_LARGE: &str =
-        "Agent attachments must fit within 32 KiB including file details and JSON formatting.";
+    const TEXT_ONLY: &str = "Use complete UTF-8 text files in Agent, or switch to Ask.";
+    const TOO_LARGE: &str = "Shorten or remove files. Agent allows 32 KiB including file details.";
     let mut copies = Vec::with_capacity(attachments.len());
     for att in attachments {
         let basename = att.filename.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -2373,9 +2308,7 @@ fn validate_agent_attachments(
             || text.is_empty()
             || text.len() as u64 != att.byte_len
             || !is_supported_attachment(basename).0
-            || basename.to_ascii_lowercase().ends_with(".pdf")
-            || is_image_attachment(basename)
-            || is_video_attachment(basename)
+            || is_non_agent_binary_or_rich(basename)
             || text.starts_with("%PDF-")
             || text
                 .chars()
@@ -2398,32 +2331,15 @@ fn validate_agent_attachments(
         return Err(TOO_LARGE);
     }
     // No tokenizer here. Budget one token per UTF-8 byte when the selected model reports a window.
-    if let Some(m) = find_local_picker_model(&g.workspace_agent.cached_local_models, model, name)
-        && m.context_tokens > 0
-        && prompt.len() + AGENT_REFERENCE_HEADER.len() + json.len() > m.context_tokens as usize
-    {
-        return Err("Shorten the message or remove files to fit this model’s context window.");
-    }
-    Ok(Some(json))
-}
-
-fn is_supported_attachment(filename: &str) -> (bool, Option<String>) {
-    let lower = filename.to_ascii_lowercase();
-    let allowed = [
-        ".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".rs", ".ts", ".tsx", ".js", ".py",
-        ".swift", ".go", ".csv", ".png", ".jpg", ".jpeg", ".webp", ".pdf", ".mp4",
-    ];
-    if allowed.iter().any(|ext| lower.ends_with(ext)) {
-        (true, None)
-    } else {
-        (
-            false,
-            Some(
-                "Unsupported file type — remove before sending or convert to text/image/PDF/MP4."
-                    .into(),
-            ),
-        )
-    }
+    let limit = find_local_picker_model(&g.workspace_agent.cached_local_models, model, name)
+        .filter(|m| m.context_tokens > 0)
+        .map(|m| {
+            (m.context_tokens as usize)
+                .checked_sub(AGENT_REFERENCE_HEADER.len() + json.len())
+                .ok_or(ATTACHMENT_CONTEXT)
+        })
+        .transpose()?;
+    Ok((Some(json), limit))
 }
 
 /// Validates a relative path strictly stays inside `root` and refuses secret/env/escape/symlink paths.
@@ -2962,6 +2878,7 @@ fn bind_project_grant_locked(
         t.pending_agent_notes.clear();
         t.clear_staged_review();
         if !stopping {
+            t.last_submission_rejected = None;
             t.run_state = AgentRunState::Ready;
         }
         t.log_event("grant", log_msg);
@@ -2976,6 +2893,16 @@ fn retention_for(saved: bool) -> GateSessionRetention {
     } else {
         GateSessionRetention::UnsavedRamOnly
     }
+}
+
+fn is_unsent_comparison_draft(t: &ConversationThread) -> bool {
+    t.answer_comparison.is_some()
+        && t.messages.is_empty()
+        && t.locked_route.is_none()
+        && !t.run_state.is_active()
+        && t.save.in_flight_turn.is_none()
+        && t.save.waiting_items.is_empty()
+        && t.attachments.is_empty()
 }
 
 impl DesktopService {
@@ -3099,6 +3026,20 @@ impl DesktopService {
         snap
     }
 
+    /// The shell only needs the active route and model readiness, including during streaming.
+    pub fn workspace_chat_route_status(&self) -> (String, bool) {
+        let g = self.lock_inner();
+        if g.meta.locked {
+            return ("local".into(), false);
+        }
+        let ws = &g.workspace_agent;
+        let route = ws
+            .active_thread()
+            .map_or("local", ConversationThread::effective_route_id);
+        let ready = !ws.effective_missing_local_model(g.meta.offline_session_enforced);
+        (route.to_owned(), ready)
+    }
+
     /// Monotonic count of real completed assistant replies (O(1), zero clones).
     pub fn workspace_completed_assistant_replies(&self) -> u64 {
         self.lock_inner()
@@ -3202,18 +3143,60 @@ impl DesktopService {
 
     /// Open a quoted source for review without sending it or carrying over other conversations.
     pub fn workspace_open_local_draft(&self, title: &str, draft: &str) -> Option<String> {
+        self.open_isolated_draft(title, draft, DraftOrigin::QuotedSource)
+    }
+
+    /// Prepare an unsent question, without a project, tools or chat history.
+    pub fn workspace_open_predict_draft(
+        &self,
+        brief: &cloak_core::predict::assist::Brief,
+        cloud: bool,
+    ) -> Option<String> {
+        let origin = if cloud {
+            DraftOrigin::PredictCloud
+        } else {
+            DraftOrigin::PredictLocal
+        };
+        self.open_isolated_draft("Predict", &brief.chat_prompt(), origin)
+    }
+
+    fn open_isolated_draft(&self, title: &str, draft: &str, origin: DraftOrigin) -> Option<String> {
         let g = self.lock_inner();
         if g.meta.locked {
             return None;
         }
-        let mut t = local_locked_thread(
-            title,
-            ChatMode::Ask,
-            g.workspace_agent.default_saved(),
-            g.workspace_agent.resolve_default_local_model_choice(),
-            "Local only",
+        let agent = &g.workspace_agent;
+        let profile = wire_to_profile(&g.meta.security_profile);
+        let active = agent.active_thread().filter(|t| match origin {
+            DraftOrigin::QuotedSource => false,
+            DraftOrigin::PredictCloud => route_by_id(t.effective_route_id()).is_cloud,
+            DraftOrigin::PredictLocal => t.effective_route_id() == "local",
+        });
+        let fallback = match origin {
+            DraftOrigin::PredictCloud if profile == SecurityProfile::AnonCloud => "zkapi",
+            DraftOrigin::PredictCloud => "near",
+            _ => "local",
+        };
+        let id = active.map_or(fallback, ConversationThread::effective_route_id);
+        let model = agent.resolve_explicit_selection(
+            id,
+            active.and_then(ConversationThread::effective_model_id),
+            active.map_or("", ConversationThread::effective_model_name),
         );
+        let saved = agent.default_saved();
+        let mut t = if origin == DraftOrigin::PredictCloud {
+            let route = route_by_id(id);
+            if !route.is_cloud || !route.is_allowed(profile, g.meta.offline_session_enforced) {
+                return None;
+            }
+            let mut t = new_empty_thread(title, ChatMode::Ask, saved, None, model);
+            t.selected_route_id = id.into();
+            t
+        } else {
+            local_locked_thread(title, ChatMode::Ask, saved, model, "Local only")
+        };
         t.exclude_personal_context = true;
+        t.direct_first_reply = origin == DraftOrigin::PredictLocal;
         t.draft = draft.to_owned();
         let id = t.id.clone();
         self.activate_isolated_draft(g, t);
@@ -3689,6 +3672,7 @@ impl DesktopService {
             && t.reasoning_effort != effort
         {
             t.reasoning_effort = effort;
+            t.direct_first_reply = false;
             t.updated_at = short_now();
             changed = true;
             should_persist = t.saved
@@ -3769,6 +3753,9 @@ impl DesktopService {
                     && (t.selected_route_id != route_id
                         || t.selected_model_id != chosen.model_id
                         || t.selected_model != chosen.display_name);
+                if !def.is_cloud && t.messages.is_empty() {
+                    t.answer_comparison = None;
+                }
                 if empty_local {
                     t.apply_local_model(chosen.model_id.clone(), chosen.display_name.clone());
                 } else {
@@ -3905,6 +3892,24 @@ impl DesktopService {
         finish_ws_update(&mut g, Some(id))
     }
 
+    pub fn workspace_legacy_restore_dismissed(&self) -> bool {
+        let g = self.lock_inner();
+        g.meta.locked || g.workspace_agent.gate_store.legacy_chat_restore_dismissed()
+    }
+
+    pub fn workspace_set_legacy_restore_dismissed(&self, dismissed: bool) -> Result<(), String> {
+        let mut g = self.lock_inner();
+        if g.meta.locked {
+            return Err("Unlock Cloak first.".into());
+        }
+        g.workspace_agent
+            .gate_store
+            .set_legacy_chat_restore_dismissed(dismissed)
+            .map_err(|e| e.to_string())?;
+        broadcast_workspace_update(&mut g, None);
+        Ok(())
+    }
+
     #[cfg(test)]
     pub fn workspace_attach_bytes_to_thread(
         &self,
@@ -3930,6 +3935,48 @@ impl DesktopService {
         )
     }
 
+    pub fn workspace_begin_attachment_read(
+        &self,
+        scope: &SaveAckScope,
+        expected_rev: u64,
+    ) -> Result<(), String> {
+        let mut g = self.lock_chat_writer(&scope.thread_id);
+        saved_chat::check_chip_edit(&g, scope, expected_rev)?;
+        let t = g
+            .workspace_agent
+            .thread_mut_by_id(&scope.thread_id)
+            .ok_or("Reopen this chat.")?;
+        if t.preparing_files || t.save.in_flight_turn.is_some() {
+            return Err("Wait for the current message or file to finish.".into());
+        }
+        t.preparing_files = true;
+        broadcast_workspace_update(&mut g, Some(scope.thread_id.clone()));
+        Ok(())
+    }
+
+    pub fn workspace_finish_attachment_read(
+        &self,
+        scope: &SaveAckScope,
+        result: Result<Vec<PreparedLocalAttachment>, String>,
+    ) -> Result<(), String> {
+        let mut g = self.lock_chat_writer(&scope.thread_id);
+        if !saved_chat::unlocked_matches_scope(&g, scope) {
+            return Err("Reopen the chat to attach files.".into());
+        }
+        let t = g
+            .workspace_agent
+            .thread_mut_by_id(&scope.thread_id)
+            .ok_or("Reopen this chat.")?;
+        if !std::mem::take(&mut t.preparing_files) {
+            return Err("File import cancelled.".into());
+        }
+        broadcast_workspace_update(&mut g, Some(scope.thread_id.clone()));
+        // Append to the latest draft under the same writer lock. Typing is independent
+        // of this read, and a send cannot consume the text before its attachments.
+        self.commit_prepared_attachments(g, &scope.thread_id, result?)
+            .map(|_| ())
+    }
+
     fn attach_bytes(
         &self,
         thread_id: &str,
@@ -3937,23 +3984,24 @@ impl DesktopService {
         bytes: &[u8],
         expected: Option<(&SaveAckScope, u64)>,
     ) -> Result<WorkspaceAgentSnapshot, String> {
-        let trimmed = filename.trim();
-        if trimmed.is_empty() {
-            return Err("Attachment filename is empty.".into());
-        }
-        if cloak_core::private_inbox::is_refused_secret_file(Path::new(trimmed)) {
-            return Err("Refused to attach a secret or private-key file.".into());
-        }
-        let byte_len = bytes.len() as u64;
-        if byte_len > MAX_CHAT_ATTACHMENT_BYTES {
-            return Err("Attachment exceeds the 25 MiB limit.".into());
-        }
-        let (supported, base_warning) = is_supported_attachment(trimmed);
-        let (text_content, warning) =
-            extract_attachment_payload(trimmed, bytes, supported, base_warning)?;
-        let mut g = self.lock_chat_writer(thread_id);
+        let data_dir = self.data_dir();
+        let cancel = AtomicBool::new(false);
+        let prepared = prepare_attachment_from_bytes(filename, bytes, &data_dir, &cancel)?;
+        let g = self.lock_chat_writer(thread_id);
         if let Some((scope, rev)) = expected {
             saved_chat::check_chip_edit(&g, scope, rev)?;
+        }
+        self.commit_prepared_attachments(g, thread_id, vec![prepared])
+    }
+
+    fn commit_prepared_attachments<'a>(
+        &'a self,
+        mut g: ChatGuard<'a>,
+        thread_id: &str,
+        prepared: Vec<PreparedLocalAttachment>,
+    ) -> Result<WorkspaceAgentSnapshot, String> {
+        if prepared.is_empty() {
+            return Err("No readable attachments were prepared.".into());
         }
         if g.meta.locked {
             return Err("Unlock Cloak before attaching files.".into());
@@ -3965,46 +4013,64 @@ impl DesktopService {
             .workspace_agent
             .thread_by_id(thread_id)
             .ok_or_else(|| "Conversation thread not found.".to_owned())?;
-        if thread.attachments.len() >= 16 {
-            return Err("At most 16 attachments are allowed per message.".into());
-        }
+        attachments::check_attachment_count(
+            thread.attachments.len().saturating_add(prepared.len()),
+        )?;
         let mode = thread.mode;
-        let att_id = short_id("att", 8);
-        let blob_ref = if g.workspace_agent.paranoid_mode {
-            let digest = sha256_hex(bytes);
-            if is_image_attachment(trimmed) || is_video_attachment(trimmed) {
-                g.workspace_agent
-                    .retain_ephemeral_media_blob(digest.clone(), bytes);
+        let mut records = Vec::with_capacity(prepared.len());
+        for item in prepared {
+            let att_id = short_id("att", 8);
+            let blob_ref = if let Some(media) = item.media_bytes {
+                if g.workspace_agent.paranoid_mode {
+                    let digest = sha256_hex(&media);
+                    if is_image_attachment(&item.filename) || is_video_attachment(&item.filename) {
+                        g.workspace_agent
+                            .retain_ephemeral_media_blob(digest.clone(), &media);
+                    }
+                    digest
+                } else {
+                    g.workspace_agent.gate_store.retain_shared_blob(&media)
+                }
+            } else if let Some(text) = item.text_content.as_deref() {
+                if g.workspace_agent.paranoid_mode {
+                    sha256_hex(text.as_bytes())
+                } else {
+                    g.workspace_agent
+                        .gate_store
+                        .retain_shared_blob(text.as_bytes())
+                }
+            } else {
+                sha256_hex(format!("{}:{}", item.filename, item.byte_len).as_bytes())
+            };
+            let mut att = ChatAttachment {
+                id: att_id,
+                filename: item.filename,
+                byte_len: item.byte_len,
+                supported: item.supported,
+                warning: item.warning,
+                blob_ref: Some(blob_ref.clone()),
+                text_content: item.text_content,
+            };
+            if mode == ChatMode::Ask {
+                cap_ask_attachment(&mut att);
             }
-            digest
-        } else {
-            g.workspace_agent.gate_store.retain_shared_blob(bytes)
-        };
-        let mut att = ChatAttachment {
-            id: att_id,
-            filename: trimmed.to_owned(),
-            byte_len,
-            supported,
-            warning,
-            blob_ref: Some(blob_ref.clone()),
-            text_content,
-        };
-        if mode == ChatMode::Ask {
-            cap_ask_attachment(&mut att);
-        }
-        let rec = PersistedAttachmentRecord::from_chat_attachment(&att);
-        if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id) {
-            t.attachments.push(att);
-            t.updated_at = short_now();
+            let rec = PersistedAttachmentRecord::from_chat_attachment(&att);
+            if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id) {
+                t.attachments.push(att);
+                t.updated_at = short_now();
+            }
+            records.push((rec, blob_ref));
         }
         g.workspace_agent.bump_search_revision();
         g = self.save_chat(g, thread_id, |g| {
-            g.workspace_agent.record_gate_json_with_blobs(
-                thread_id,
-                GateRecordKind::Attachment,
-                &rec,
-                vec![blob_ref],
-            );
+            for (rec, blob) in records {
+                g.workspace_agent.record_gate_json_with_blobs(
+                    thread_id,
+                    GateRecordKind::Attachment,
+                    &rec,
+                    vec![blob],
+                );
+            }
             saved_chat::on_chip_edit_locked(g, thread_id);
         });
         Ok(finish_ws_update(&mut g, Some(thread_id.to_owned())))
@@ -4294,6 +4360,8 @@ impl DesktopService {
                 step: 1,
             };
             t.updated_at = short_now();
+            let id = t.id.clone();
+            return finish_ws_update(&mut g, Some(id));
         }
         g.workspace_agent.snapshot(&g.meta)
     }
@@ -4333,84 +4401,6 @@ impl DesktopService {
         Some((g.workspace_agent.thread_arc(id)?.clone(), notice))
     }
 
-    /// Explicit owner decision on pre-flight Cloud Folder Disclosure (`PRD §4.2, §7.3`).
-    pub fn workspace_resolve_cloud_disclosure(
-        &self,
-        approve: bool,
-        exclude_folder: bool,
-    ) -> Result<WorkspaceAgentSnapshot, ServiceError> {
-        let (id, run_gen) = self.active_run_identity()?;
-        self.workspace_resolve_cloud_disclosure_for(&id, run_gen, approve, exclude_folder)
-    }
-
-    fn active_run_identity(&self) -> Result<(String, u64), ServiceError> {
-        let g = self.lock_inner();
-        let t = g
-            .workspace_agent
-            .active_thread()
-            .ok_or_else(|| ServiceError::NotFound("active thread".into()))?;
-        Ok((t.id.clone(), t.active_run_generation))
-    }
-
-    pub fn workspace_resolve_cloud_disclosure_for(
-        &self,
-        thread_id: &str,
-        run_gen: u64,
-        approve: bool,
-        exclude_folder: bool,
-    ) -> Result<WorkspaceAgentSnapshot, ServiceError> {
-        let (prompt, generation, saved_turn) = {
-            let mut g = self.lock_inner();
-            if g.meta.locked {
-                return Err(ServiceError::Locked(
-                    "Unlock Cloak before resolving cloud folder disclosure.".into(),
-                ));
-            }
-            let active_id = thread_id.to_owned();
-            let current = g.workspace_agent.require_thread(thread_id)?;
-            if current.active_run_generation != run_gen
-                || !matches!(current.run_state, AgentRunState::AwaitingApproval { .. })
-                || current.pending_cloud_prompt.is_none()
-            {
-                return Err(ServiceError::ExecutionBlocked(
-                    "This review is no longer active.".into(),
-                ));
-            }
-            if !approve {
-                if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id)
-                    && t.restore_cloud_draft()
-                {
-                    if exclude_folder {
-                        t.project_grant_id = None;
-                        t.mode = ChatMode::Ask;
-                    }
-                    t.last_submission_rejected = None;
-                    t.run_state = AgentRunState::Ready;
-                    t.log_event(
-                        "disclosure",
-                        if exclude_folder {
-                            "Folder excluded from cloud request; switched to Ask without sending folder files."
-                        } else {
-                            "Cloud folder disclosure declined. Nothing was sent."
-                        },
-                    );
-                }
-                return Ok(finish_ws_update(&mut g, Some(active_id)));
-            }
-            let t = g.workspace_agent.require_thread(thread_id)?;
-            let prompt = t
-                .pending_cloud_prompt
-                .clone()
-                .ok_or_else(|| ServiceError::NotFound("pending review".into()))?;
-            (prompt, t.thread_generation, t.pending_cloud_turn.clone())
-        };
-        if let Some(turn) = saved_turn {
-            return self.resume_saved_cloud_turn(&turn, &prompt, (generation, run_gen));
-        }
-        self.execute_turn_internal(thread_id, &prompt, Some((generation, run_gen)), None)
-            .map(TurnSubmissionOutcome::into_snapshot)
-    }
-
     /// Submits a user message on the active thread and returns a typed `TurnSubmissionOutcome`
     /// so callers can never mistake a pre-dispatch refusal for a dispatched turn.
     pub fn workspace_submit_turn_checked(
@@ -4428,6 +4418,18 @@ impl DesktopService {
         thread_id: &str,
         raw_prompt: &str,
     ) -> Result<TurnSubmissionOutcome, ServiceError> {
+        self.workspace_submit_turn_with_local_context(thread_id, raw_prompt, None)
+    }
+
+    /// Submits a user message to `thread_id` while keeping verified Quick Bar local folder RAG
+    /// excerpts strictly out-of-band on the private managed local wire payload (never stored in
+    /// `user_msg.content` or copied into Ask Stronger cloud drafts).
+    pub fn workspace_submit_turn_with_local_context(
+        &self,
+        thread_id: &str,
+        raw_prompt: &str,
+        prepared_context: Option<LocalAskContext>,
+    ) -> Result<TurnSubmissionOutcome, ServiceError> {
         let trimmed = raw_prompt.trim();
         if trimmed.is_empty() {
             return Ok(TurnSubmissionOutcome::rejected(
@@ -4436,7 +4438,7 @@ impl DesktopService {
                 self.workspace_agent_snapshot(),
             ));
         }
-        self.execute_turn_internal(thread_id, trimmed, None, None)
+        self.execute_turn_with_local_context(thread_id, trimmed, None, None, prepared_context)
     }
 
     fn execute_turn_internal(
@@ -4446,20 +4448,45 @@ impl DesktopService {
         approved_review: Option<(u64, u64)>,
         saved_turn: Option<&saved_chat::SavedTurn>,
     ) -> Result<TurnSubmissionOutcome, ServiceError> {
+        self.execute_turn_with_local_context(thread_id, trimmed, approved_review, saved_turn, None)
+    }
+
+    fn execute_turn_with_local_context(
+        &self,
+        thread_id: &str,
+        trimmed: &str,
+        approved_review: Option<(u64, u64)>,
+        saved_turn: Option<&saved_chat::SavedTurn>,
+        prepared_context: Option<LocalAskContext>,
+    ) -> Result<TurnSubmissionOutcome, ServiceError> {
         let waiting_id = saved_turn.and_then(|turn| turn.item_id.as_deref());
         let restore_draft_on_fail = waiting_id.is_none();
-        let (is_local_route, thread_gen) = {
+        let (start_route, start_mode, exclude_personal_pre, thread_gen) = {
             let g = self.lock_inner();
             check_turn_access(&g, thread_id)?;
             let t = g.workspace_agent.require_thread(thread_id)?;
-            (t.effective_route_id() == "local", t.thread_generation)
+            (
+                t.effective_route_id().to_owned(),
+                t.mode,
+                t.exclude_personal_context,
+                t.thread_generation,
+            )
         };
-        // Resolve live local availability strictly OFF-LOCK right before dispatch!
+        // Prepare local inputs before taking the chat writer.
+        let is_local_route = start_route == "local";
+        let is_local_ask = is_local_route && start_mode == ChatMode::Ask;
         let live_local_models = if is_local_route {
             self.refresh_local_models_off_lock()
         } else {
             Vec::new()
         };
+        let mut local = match prepared_context {
+            None if is_local_ask => {
+                Some(self.prepare_local_ask_context(trimmed, exclude_personal_pre, None)?)
+            }
+            context => context,
+        };
+        let personal = local.as_mut().and_then(LocalAskContext::take_personal);
 
         let mut g = self.lock_chat_writer(thread_id);
         check_turn_access(&g, thread_id)?;
@@ -4474,7 +4501,16 @@ impl DesktopService {
             check_turn_access(&g, thread_id)?;
         }
         let current = g.workspace_agent.require_thread(thread_id)?;
+        if local.as_ref().is_some_and(|ctx| !ctx.current(&g)) {
+            return Err(ServiceError::ExecutionBlocked(
+                "Local Access changed. Review your message and try again.".into(),
+            ));
+        }
         if current.thread_generation != thread_gen
+            || current.effective_route_id() != start_route
+            || current.mode != start_mode
+            || local.is_some() && !is_local_ask
+            || current.pending_route_switch.is_some()
             || current.save.in_flight_turn.as_ref() != saved_turn
             || approved_review.is_some_and(|identity| {
                 identity != (current.thread_generation, current.active_run_generation)
@@ -4526,6 +4562,7 @@ impl DesktopService {
         };
         let grant_opt = wa.project_grant(thread).cloned();
         let exclude_personal = thread.exclude_personal_context;
+        let direct_reply = thread.direct_first_reply && thread.messages.is_empty();
 
         // If an untouched initial local thread started in the unselected state before any model
         // was installed, resolve a newly installed/running local default now (NEVER substituting
@@ -4677,7 +4714,14 @@ impl DesktopService {
                         &e.picker.display_name,
                     )
             });
-        if route_id == "local" && missing_local_now && !explicitly_selected_installed_external {
+        let local_folder_context = local.as_mut().and_then(|ctx| ctx.folder_context(&g));
+        let apple_foundation_helper = local.as_ref().and_then(|ctx| ctx.apple.as_deref());
+        let apple_fm_can_answer = mode == ChatMode::Ask && apple_foundation_helper.is_some();
+        if route_id == "local"
+            && missing_local_now
+            && !explicitly_selected_installed_external
+            && !apple_fm_can_answer
+        {
             return Ok(reject(
                 &mut g,
                 "No local model is ready yet. Install a curated model in Local Models \
@@ -4702,69 +4746,6 @@ impl DesktopService {
                 None,
                 restore_unsent,
             ));
-        }
-
-        // Gate 4: Explicit Cloud Folder Disclosure before transmitting any folder data (`PRD §4.2`).
-        if route_def.is_cloud
-            && mode == ChatMode::Agent
-            && approved_review.is_none()
-            && let Some(grant) = grant_opt.as_ref()
-        {
-            let est_micros = route_def
-                .models
-                .first()
-                .map(|m| m.input_micro_usd_per_1k + m.output_micro_usd_per_1k)
-                .unwrap_or(1_500);
-            let op_id = short_id("op-cloud", 8);
-            let binding = build_workspace_approval_binding(
-                "cloak_cloud_folder_disclosure",
-                route_def.destination_host,
-                &sha256_hex(format!("{}|{}|{}", grant.id, route_id, trimmed).as_bytes()),
-                DEFAULT_CLOUD_SPEND_CAP_MICROS,
-                &policy_snap,
-            );
-            if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id) {
-                if saved_turn.is_none() {
-                    t.draft.clear();
-                }
-                t.last_submission_rejected = None;
-                t.active_run_generation = t.active_run_generation.saturating_add(1);
-                t.pending_cloud_prompt = Some(trimmed.to_owned());
-                t.pending_cloud_turn = saved_turn.cloned();
-                t.cloud_inspector = Some(CloudRequestPreview {
-                    operation_id: op_id,
-                    route_id: route_id.clone(),
-                    provider_name: route_def.display_name.to_owned(),
-                    destination_host: route_def.destination_host.to_owned(),
-                    model_name: model_name.clone(),
-                    eligible_categories: vec![
-                        format!("Selected project text files in '{}'", grant.name),
-                        "Your current message only".into(),
-                    ],
-                    excluded_categories: vec![
-                        "On-device AI Profile & local memory".into(),
-                        "Secret files (.env*, *.pem, *.key, SSH keys)".into(),
-                        "Other conversations & unrelated attachments".into(),
-                    ],
-                    masked_secret_count: 0,
-                    spend_cap_micros: DEFAULT_CLOUD_SPEND_CAP_MICROS,
-                    estimated_cost_micros: est_micros,
-                    approval_binding: Some(binding),
-                });
-                t.run_state = AgentRunState::AwaitingApproval {
-                    reason: format!(
-                        "Approve sending selected files from '{}' to {} before dispatch.",
-                        grant.name, route_def.display_name
-                    ),
-                };
-                t.updated_at = short_now();
-            }
-            g.workspace_agent.bump_search_revision();
-            broadcast_workspace_update(&mut g, Some(thread_id.to_owned()));
-            return Ok(TurnSubmissionOutcome::AwaitingDisclosure {
-                thread_id: thread_id.to_owned(),
-                snapshot: Box::new(g.workspace_agent.snapshot(&g.meta)),
-            });
         }
 
         // Verify hardened worker launch contract before dispatch (only update global Details
@@ -4834,32 +4815,14 @@ impl DesktopService {
             let is_local_route = route_id.eq_ignore_ascii_case("local")
                 || route_id.eq_ignore_ascii_case("external_local");
             let local_media = if is_local_route {
-                let media = turn_attachments
-                    .iter()
-                    .filter(|att| att.supported && att.text_content.is_none())
-                    .map(|att| {
-                        let kind = if is_video_attachment(&att.filename) {
-                            LocalMediaKind::VideoMp4
-                        } else if is_image_attachment(&att.filename) {
-                            let ext = Path::new(&att.filename)
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .unwrap_or("png")
-                                .to_ascii_lowercase();
-                            LocalMediaKind::Image { ext }
-                        } else {
-                            return None;
-                        };
-                        let blob_ref = att.blob_ref.as_deref()?;
-                        let bytes = g.workspace_agent.lookup_media_blob(blob_ref)?.to_vec();
-                        Some(LocalMediaAttachment {
-                            filename: att.filename.clone(),
-                            kind,
-                            bytes,
-                        })
-                    })
-                    .collect::<Option<Vec<_>>>();
-                let Some(media) = media else {
+                let Some(media) = build_local_media_attachments(
+                    &turn_attachments,
+                    &route_id,
+                    model_id.as_deref(),
+                    &model_name,
+                    &live_local_models,
+                    &g.workspace_agent,
+                ) else {
                     return Ok(reject(
                         &mut g,
                         "An attachment is unavailable. Remove it and attach the file again before sending.".into(),
@@ -4871,11 +4834,14 @@ impl DesktopService {
             } else {
                 Vec::new()
             };
+            let (has_vm_sender, has_zkapi_client) = g.probe_guest_transports();
+            let live_tor_proxy = g.discover_managed_tor_endpoint(tor_available);
             let prepared = match prepare_ask_dispatch(AskPrepareInput {
                 route_id: &route_id,
                 selected_model_id: model_id.as_deref(),
                 selected_model: &model_name,
                 reasoning_effort,
+                direct_reply,
                 prompt: trimmed,
                 attachments: &turn_attachments,
                 local_media: &local_media,
@@ -4888,9 +4854,19 @@ impl DesktopService {
                 workspace_root: &workspace_root,
                 readonly_host_dir: readonly_host_dir.as_deref(),
                 live_token_tor: g.live_token_tor(),
+                live_tor_proxy,
+                has_vm_sender,
+                has_zkapi_client,
                 managed_llama: &managed_llama,
                 managed_mlx: g.workspace_agent.managed_mlx_endpoint.as_ref(),
                 live_local_models: &live_local_models,
+                local_personal_context: personal
+                    .as_deref()
+                    .filter(|_| !exclude_personal && route_id == "local"),
+                local_folder_context: local_folder_context
+                    .as_deref()
+                    .filter(|_| !exclude_personal && route_id == "local"),
+                apple_foundation_helper,
             }) {
                 Ok(p) => p,
                 Err(reason) => {
@@ -4906,11 +4882,29 @@ impl DesktopService {
                     ));
                 }
             };
-            let task_model_label = if !model_name.trim().is_empty() {
+            let mut pref_audit = pref_audit;
+            prepared.reconcile_profile_audit(&mut pref_audit);
+            let task_model_label = if prepared.is_apple_foundation() {
+                cloak_platform::APPLE_FOUNDATION_DISPLAY_LABEL.to_owned()
+            } else if !model_name.trim().is_empty() {
                 model_name.clone()
             } else {
                 model_id.clone().unwrap_or_else(|| "local".into())
             };
+            let promote_comparison_save =
+                g.workspace_agent.thread_by_id(thread_id).is_some_and(|t| {
+                    !t.saved
+                        && t.messages.is_empty()
+                        && t.locked_route.is_none()
+                        && t.save.pending_retention.is_none()
+                        && g.workspace_agent.default_saved()
+                        && !g.door_gateway.is_paranoid_enabled()
+                        && t.answer_comparison.as_ref().is_some_and(|link| {
+                            g.workspace_agent
+                                .thread_by_id(&link.source_thread_id)
+                                .is_some_and(|src| src.saved)
+                        })
+                });
             let data_dir = active_data_dir(&g);
             let turn = dispatch(g, &task_model_label, pref_audit, upgrade_note)
                 .map_err(|(error, _)| error)?;
@@ -4931,6 +4925,7 @@ impl DesktopService {
                     original_draft: restore_unsent.unwrap_or_default().to_owned(),
                     dispatched_attachments: turn.attachments,
                     acquired_route_lock: turn.acquired_route_lock,
+                    promote_comparison_save,
                     cancel: turn.cancel,
                     managed_llama,
                 },
@@ -4959,9 +4954,7 @@ impl DesktopService {
         let Some(grant) = grant_opt else {
             return Ok(reject(
                 &mut g,
-                "Choose a project folder first \
-                 so Agent has an explicit, scoped folder grant. Your draft was preserved."
-                    .into(),
+                "Choose a folder for this task, then send again.".into(),
                 None,
                 restore_unsent,
             ));
@@ -4979,7 +4972,7 @@ impl DesktopService {
             .cloned()
             .ok_or_else(|| ServiceError::NotFound("active thread".into()))?;
         drop(g);
-        let agent_prepared = prepare_agent_dispatch(runtime::AgentPrepareInput {
+        let mut agent_prepared = prepare_agent_dispatch(runtime::AgentPrepareInput {
             service: self,
             route_id: &route_id,
             selected_model_id: model_id.as_deref(),
@@ -4996,6 +4989,22 @@ impl DesktopService {
             managed_mlx: managed_mlx.as_ref(),
             live_local_models: &live_local_models,
         });
+        let (pref_audit, transient_included_prefs) = if agent_prepared.as_ref().is_ok_and(|p| {
+            matches!(&p.upstream, runtime::PreparedAgentUpstream::Local(_)) && !p.is_local_builtin
+        }) {
+            (
+                TurnPreferenceAudit::excluded(
+                    pref_audit.preference_revision,
+                    pref_audit.available_count,
+                    "AI Profile stays in Cloak when using an external server",
+                ),
+                Vec::new(),
+            )
+        } else {
+            (pref_audit, transient_included_prefs)
+        };
+        let prior_history_notes =
+            build_agent_prior_history_notes(&thread, &transient_included_prefs);
         // Compare the captured thread after each unlocked step. A no-op Arc::make_mut
         // can change the pointer without changing the draft or dispatch inputs.
         let current = |g: &ServiceInner| {
@@ -5023,6 +5032,42 @@ impl DesktopService {
         let mut g = self.lock_chat_writer(thread_id);
         if !current(&g) {
             return Err(changed());
+        }
+        if let Ok(prepared) = &mut agent_prepared
+            && let runtime::PreparedAgentUpstream::Cloud(plan) = &mut prepared.upstream
+            && let Some(review) = CloudRequestPreview::for_dispatch(
+                plan,
+                &thread,
+                &grant,
+                trimmed,
+                &prior_history_notes,
+                &policy_snap,
+                approved_review.and(thread.cloud_inspector.as_ref()),
+            )
+        {
+            if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id) {
+                if saved_turn.is_none() && approved_review.is_none() {
+                    t.draft.clear();
+                }
+                t.last_submission_rejected = None;
+                t.active_run_generation = t.active_run_generation.saturating_add(1);
+                t.pending_cloud_prompt = Some(trimmed.to_owned());
+                t.pending_cloud_turn = saved_turn.cloned();
+                t.cloud_inspector = Some(review);
+                t.run_state = AgentRunState::AwaitingApproval {
+                    reason: format!(
+                        "Approve sending selected files from '{}' to {} before dispatch.",
+                        grant.name, route_def.display_name
+                    ),
+                };
+                t.updated_at = short_now();
+            }
+            g.workspace_agent.bump_search_revision();
+            broadcast_workspace_update(&mut g, Some(thread_id.to_owned()));
+            return Ok(TurnSubmissionOutcome::AwaitingDisclosure {
+                thread_id: thread_id.to_owned(),
+                snapshot: Box::new(g.workspace_agent.snapshot(&g.meta)),
+            });
         }
         match agent_prepared {
             Ok(prepared) => {
@@ -5108,8 +5153,6 @@ impl DesktopService {
                     }
                 };
                 t.retry_agent_job = None;
-                let prior_history_notes =
-                    build_agent_prior_history_notes(t, &transient_included_prefs);
                 let mut turn = match dispatch(g, &model_name, pref_audit, None) {
                     Ok(turn) => turn,
                     Err((error, state)) => {
@@ -6657,43 +6700,67 @@ mod review_regression_tests {
             SecurityProfile::PrivateCloud,
         ))
         .unwrap();
-        // Unlock after SecurityProfileChanged so the test can submit & approve the disclosure.
         svc.lock_inner().meta.locked = false;
         svc.workspace_grant_folder_path(proj.path().to_str().unwrap())
             .unwrap();
-        // Lock the active thread to a cloud route (`venice`) while keeping `selected_route_id`
-        // as `"local"`, simulating a route-locked thread where UI selection differs.
-        {
-            let mut g = svc.lock_inner();
-            let t = g.workspace_agent.active_thread_mut().unwrap();
-            t.selected_route_id = "local".into();
-            t.locked_route = Some(RouteLock {
-                route_id: "venice".into(),
-                model_id: Some("llama-3.3-70b".into()),
-                model_name: "Llama 3.3 70B".into(),
-                privacy_label: "Zero-retention cloud".into(),
-                is_cloud: true,
-            });
-        }
-        let outcome = svc
-            .workspace_submit_turn_checked("Inspect note.txt")
-            .unwrap();
+        // Review starts after worker and provider preparation. Use the resolved request
+        // here so a missing worker or an unconfigured provider cannot mask a route mismatch.
+        let g = svc.lock_inner();
+        let mut thread = g.workspace_agent.active_thread().unwrap().clone();
+        let grant = g.workspace_agent.project_grant(&thread).unwrap();
+        let policy = build_policy_snapshot(&g.meta).unwrap();
+        let mut plan = runtime::CloudAgentPlan {
+            route: runtime::nanocode_cloud_route("boundless_key").unwrap(),
+            model_id: "qwen/qwen3-235b-a22b".into(),
+            transport: "direct".into(),
+            policy_epoch: g.meta.policy_epoch,
+            per_request_cap: 0,
+            tor_proxy: None,
+            settings: Default::default(),
+            api_key: None,
+            wallet: None,
+            sender_bin: None,
+            data_dir: dir.path().into(),
+        };
+        thread.mode = ChatMode::Agent;
+        thread.selected_route_id = "local".into();
+        thread.locked_route = Some(RouteLock {
+            route_id: "boundless_key".into(),
+            model_id: Some(plan.model_id.clone()),
+            model_name: "Qwen3 235B".into(),
+            privacy_label: "Prepaid credits".into(),
+            is_cloud: true,
+        });
+        let prompt = "Inspect note.txt";
+        let review = CloudRequestPreview::for_dispatch(
+            &mut plan,
+            &thread,
+            grant,
+            prompt,
+            &[],
+            &policy,
+            None,
+        )
+        .expect("cloud folder request needs review");
+        assert_eq!(review.route_id, "boundless_key");
+        thread.pending_cloud_prompt = Some(prompt.into());
+        thread.cloud_inspector = Some(review);
         assert!(
-            matches!(outcome, TurnSubmissionOutcome::AwaitingDisclosure { .. }),
-            "expected AwaitingDisclosure for locked cloud Agent turn, got {outcome:?}"
+            g.workspace_agent
+                .cloud_approval_current(&thread, g.meta.policy_epoch)
         );
-        // Approving the disclosure must validate against `effective_route_id()` ("venice"), NOT
-        // fail with a spurious binding mismatch because `selected_route_id` is `"local"`.
-        let resolved = svc.workspace_resolve_cloud_disclosure(true, false).unwrap();
-        let active = resolved.active_thread.unwrap();
         assert!(
-            !matches!(
-                active.run_state,
-                AgentRunState::NeedsReview { ref reason }
-                    if reason.contains("Security policy or folder access changed")
-            ),
-            "disclosure approval must not mis-hash selected_route_id when locked_route is set: {:?}",
-            active.run_state
+            CloudRequestPreview::for_dispatch(
+                &mut plan,
+                &thread,
+                grant,
+                prompt,
+                &[],
+                &policy,
+                thread.cloud_inspector.as_ref(),
+            )
+            .is_none(),
+            "approval for the locked route must resolve without a second review"
         );
     }
 

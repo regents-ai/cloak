@@ -1,4 +1,4 @@
-//! Local clients without an automatic configuration adapter.
+//! Clients without an automatic configuration adapter, including restored Mac apps.
 use super::*;
 
 impl WorkspaceWindow {
@@ -21,13 +21,13 @@ impl WorkspaceWindow {
             let (id, rev) = (app.saved.id, app.revision);
             let wired =
                 |tool: &CodingToolUiRow| tool.registration.is_some_and(|(linked, _)| linked == id);
-            if !policy.local_only || ui.scan_snap.tools.iter().any(wired) {
+            if ui.scan_snap.tools.iter().any(wired) {
                 continue;
             }
             let action = |edit: AppRuleEdit, label: &'static str| {
                 move |t: &mut Self, cx: &mut Context<Self>| {
                     t.run_wire_op(
-                        "updating local access",
+                        "updating app access",
                         None,
                         true,
                         move |service, generation, _, _| {
@@ -63,12 +63,20 @@ impl WorkspaceWindow {
                 cx,
             )
             .accessibility_label(format!("Disconnect {}", app.saved.name));
-            page = page.sub(
-                app.saved.name.clone(),
-                Format::pick(policy.is_paused, "Paused", "Local only"),
-                Btn::pair(pause, revoke),
-                cx,
-            );
+            let scope = if policy.local_only {
+                "Local only"
+            } else {
+                policy
+                    .route
+                    .map(cloud_route_short_label)
+                    .unwrap_or("Default routing")
+            };
+            let detail = if policy.is_paused {
+                format!("Paused · {scope}")
+            } else {
+                scope.to_owned()
+            };
+            page = page.sub(app.saved.name.clone(), detail, Btn::pair(pause, revoke), cx);
         }
         if let Some(key) = &ui.one_time_lease
             && let KeyTarget::Local { port, .. } = key.target

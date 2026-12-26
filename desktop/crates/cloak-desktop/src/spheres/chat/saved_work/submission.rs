@@ -7,6 +7,7 @@ impl SavedWork {
         self.capture(w, cx);
         let Some(v) = &self.view else { return };
         if is_quitting(cx)
+            || v.thread.draft_submission_busy()
             || self.submits.contains_key(&self.thread_id)
             || self.displayed.trim().is_empty()
             || self.input.read(cx).is_composing()
@@ -16,6 +17,9 @@ impl SavedWork {
         let dirty = self.edits.get(&self.thread_id);
         if dirty.is_some_and(|e| e.conflict) {
             self.compare(w, cx);
+            return;
+        }
+        if v.attachment_issue(&self.displayed).is_some() {
             return;
         }
         self.submits.insert(

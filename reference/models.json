@@ -2718,6 +2718,72 @@
       ]
     },
     {
+      "name": "qwen4-35b-a3b-basequant-v1",
+      "role": "High-precision multimodal sparse MoE Local Llama answer model (35B / 3B active, Apache-2.0) from Qwen/Qwen4-35B-A3B via Base Compute BaseQuant V1 Medium GGUF (115/120 routed experts Q5_K, 5x IQ4_XS, BF16 token embeddings & MTP, Q8_0 LM head & 21.76 GB SSD-streamed Engram table) paired with Unsloth F16 vision projector and optional DFlash 2 drafter (>=48 GB RAM; ~26.5 GiB active working memory with lazy Engram streaming).",
+      "repo": "basecompute/Qwen4-35B-A3B-BaseQuant-V1",
+      "revision": "82b0b4cc51457f5e6e84acc2232672132b909a57",
+      "only": [
+        "Qwen4-35B-A3B-BaseQuant-V1-Medium.gguf"
+      ],
+      "vendor_files": {
+        "from": "qwen4-35b-a3b-base",
+        "paths": [
+          "tokenizer-compat/chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "answers": {
+        "label": "Qwen4 35B-A3B (BaseQuant V1 · Vision · MoE)",
+        "memory_gib": 26.5,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-12-15T07:40:28.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "Qwen/Qwen4-35B-A3B"
+      ],
+      "library": null,
+      "architectures": [
+        "Qwen4MoeForConditionalGeneration"
+      ],
+      "quantization": "BaseQuant-V1-Medium",
+      "min_engine_build": 13468,
+      "drafters": [
+        {
+          "id": "qwen4-35b-a3b-dflash2-gguf",
+          "path": "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
+          "repo": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+          "revision": "66d7eb473e4a26ce6331e7cf78a2551b439e341a",
+          "size": 240356608,
+          "sha256": "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac",
+          "specType": "draft-dflash2"
+        }
+      ],
+      "total_bytes": 49883195801,
+      "files": [
+        {
+          "path": "Qwen4-35B-A3B-BaseQuant-V1-Medium.gguf",
+          "size": 48983900704,
+          "sha256": "c896c065f468b510355f8a48fcac9e1e87379565b9f2b46f28c36de90e13de24"
+        },
+        {
+          "path": "mmproj-F16.gguf",
+          "size": 899283200,
+          "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
+          "from": "qwen4-35b-a3b-ud-q3"
+        },
+        {
+          "path": "chat_template.jinja",
+          "remote_path": "tokenizer-compat/chat_template.jinja",
+          "size": 11897,
+          "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+          "from": "qwen4-35b-a3b-base"
+        }
+      ]
+    },
+    {
       "name": "deepseek-v41-flash-1214-base",
       "role": "Base provenance checkpoint for deepseek-ai/DeepSeek-V4.1-Flash-1214 (MIT, sparse MoE + Engram n-gram architecture), supplying the official chat_template.jinja.",
       "repo": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
