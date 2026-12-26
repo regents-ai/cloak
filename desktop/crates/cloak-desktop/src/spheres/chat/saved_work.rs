@@ -1828,10 +1828,8 @@ impl Render for SavedWork {
             "Choose Stay here or New chat"
         } else if reading {
             "Reading attachments"
-        } else if let Some(issue) = file_issue {
-            issue
         } else {
-            "Enter to submit · Shift+Enter for a new line"
+            file_issue.unwrap_or("Enter to submit · Shift+Enter for a new line")
         })
         .disabled(
             v.thread.draft_submission_busy()
