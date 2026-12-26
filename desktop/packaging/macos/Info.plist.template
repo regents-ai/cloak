@@ -73,6 +73,8 @@
 				<key>default</key>
 				<string>Ask __BUNDLE_NAME__ Privately</string>
 			</dict>
+			<key>NSRequiredContext</key>
+			<dict/>
 			<key>NSMessage</key>
 			<string>askCloakPrivately</string>
 			<key>NSPortName</key>
@@ -89,6 +91,8 @@
 				<key>default</key>
 				<string>Scrub Secrets with __BUNDLE_NAME__</string>
 			</dict>
+			<key>NSRequiredContext</key>
+			<dict/>
 			<key>NSMessage</key>
 			<string>scrubSecretsWithCloak</string>
 			<key>NSPortName</key>
@@ -110,6 +114,8 @@
 				<key>default</key>
 				<string>Rewrite Privately with __BUNDLE_NAME__</string>
 			</dict>
+			<key>NSRequiredContext</key>
+			<dict/>
 			<key>NSMessage</key>
 			<string>rewritePrivatelyWithCloak</string>
 			<key>NSPortName</key>
