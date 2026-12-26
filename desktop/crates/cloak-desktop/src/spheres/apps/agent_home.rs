@@ -49,9 +49,7 @@ use cloak_ui_kit::{
     PostureBanner, Row, StatusPill, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{
-    ActiveTheme as _, button::Button, scroll::ScrollableElement as _, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, button::Button, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -915,22 +913,21 @@ impl WorkspaceWindow {
             let key = format!("agent-requests-{}", selected.unwrap_or("all"));
             let scroll = window
                 .use_keyed_state(key, cx, |_, _| {
-                    ListState::new(len, ListAlignment::Top, estimate)
-                        .with_uniform_item_height(estimate)
+                    ListState::new(0, ListAlignment::Top, estimate)
                 })
                 .read(cx)
                 .clone();
-            if scroll.item_count() != len {
-                scroll.reset_with_uniform_height(len, estimate);
-            }
             let row = cx.processor(move |_, ix: usize, _, cx| {
                 render_proposal_row(ix, &props[ix], locked, can_mut, compact, cx)
             });
-            UiSurface::group_box("agent-home-proposals-virtual", cx)
-                .relative()
-                .child(list(scroll.clone(), row).w_full().h(rems(16.25)))
-                .vertical_scrollbar(&scroll)
-                .into_any_element()
+            Self::quill_list(
+                UiSurface::group_box("agent-home-proposals-virtual", cx).h(rems(16.25)),
+                scroll,
+                len,
+                estimate,
+                row,
+            )
+            .into_any_element()
         };
         let clear_btn = selected.is_some().then(|| {
             Btn::v_ghost(

@@ -11,7 +11,8 @@ use cloak_ui_kit::{
     BrandLogo, BrandMark, Btn, FormPageBuilder, Format, MetricItem, MetricStrip, PageHeader,
     SectionTabs, UiSurface,
 };
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -19,6 +20,41 @@ use gpui_kit::*;
 mod preview;
 
 impl WorkspaceWindow {
+    pub(super) fn quill_list(
+        container: Stateful<Div>,
+        scroll: ListState,
+        count: usize,
+        estimate: Pixels,
+        row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Stateful<Div> {
+        if scroll.item_count() != count {
+            scroll.reset_with_uniform_height(count, estimate);
+        }
+        let top = scroll.logical_scroll_top();
+        let bar = Scrollbar::vertical(&scroll)
+            .mode(ScrollbarMode::Always)
+            .viewport_from_layout();
+        container
+            .group("quill-list")
+            .relative()
+            .pr_3()
+            .child(list(scroll.clone(), row).size_full())
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .invisible()
+                    .group_hover("quill-list", |style| style.visible())
+                    .child(bar),
+            )
+            .on_scroll(move |_, _, cx| {
+                // Let the page scroll only when the list has reached the edge.
+                if scroll.logical_scroll_top() != top {
+                    cx.stop_propagation();
+                }
+            })
+    }
+
     pub(super) fn quill_display(&self, _cx: &App) -> Option<QuillView> {
         #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
         if self.is_any_break_ui_active(_cx) {
@@ -127,6 +163,26 @@ impl WorkspaceWindow {
             .into_any_element()
     }
 
+    pub(super) fn quill_link(
+        id: impl Into<ElementId>,
+        label: &'static str,
+        style: Btn,
+        from: Page,
+        dest: Destination,
+        cx: &Context<Self>,
+    ) -> Button {
+        let origin = Destination::Quill { sub: from };
+        Btn::v_win_act(
+            id,
+            label,
+            style,
+            move |this, w, cx| {
+                this.navigate_with_return(from.label(), origin.clone(), dest.clone(), w, cx);
+            },
+            cx,
+        )
+    }
+
     fn quill_today(&self, cx: &mut Context<Self>) -> AnyElement {
         let preview_jobs;
         let (requests, jobs, done, failed) = if self.is_any_break_ui_active(cx) {
@@ -194,13 +250,15 @@ impl WorkspaceWindow {
                 .into_any_element()
             })
         };
-        let review = if requests > 0 {
-            format!(
-                "{} waiting for review",
-                Format::plural(requests, "request", "requests")
+        let (review, action, style) = if requests > 0 {
+            let count = Format::plural(requests, "request", "requests");
+            (
+                format!("{count} waiting for review"),
+                "Review requests",
+                Btn::Primary,
             )
         } else {
-            "Agent activity".to_owned()
+            ("Agent activity".to_owned(), "Open Agents", Btn::Secondary)
         };
         let today = Local::now().date_naive();
         let markets = match self.quill_display(cx) {
@@ -235,20 +293,21 @@ impl WorkspaceWindow {
                 )
             }
         };
-        let open = |id, label, sub, style, cx: &Context<Self>| {
-            Btn::v_win_act(
+        let refresh = Btn::view(
+            "quill-refresh",
+            "Refresh activity",
+            Btn::Ghost,
+            self.is_any_break_ui_active(cx),
+            |this: &mut Self, cx| this.trigger_agent_home_refresh(cx),
+            cx,
+        );
+        let open = |id, label, sub, style| {
+            Self::quill_link(
                 id,
                 label,
                 style,
-                move |this, w, cx| {
-                    this.navigate_with_return(
-                        "Today",
-                        Destination::Quill { sub: Page::Today },
-                        Destination::Quill { sub },
-                        w,
-                        cx,
-                    );
-                },
+                Page::Today,
+                Destination::Quill { sub },
                 cx,
             )
         };
@@ -257,14 +316,7 @@ impl WorkspaceWindow {
             .standalone(
                 PageHeader::new("Today")
                     .subtitle(day)
-                    .right(Btn::view(
-                        "quill-refresh",
-                        "Refresh activity",
-                        Btn::Ghost,
-                        self.is_any_break_ui_active(cx),
-                        |this: &mut Self, cx| this.trigger_agent_home_refresh(cx),
-                        cx,
-                    ))
+                    .right(refresh)
                     .render(cx),
                 cx,
             )
@@ -278,21 +330,7 @@ impl WorkspaceWindow {
             .sub(
                 review,
                 "Check requests, active tasks and receipts in Agents.",
-                open(
-                    "today-agents",
-                    if requests > 0 {
-                        "Review requests"
-                    } else {
-                        "Open Agents"
-                    },
-                    Page::Agents,
-                    if requests > 0 {
-                        Btn::Primary
-                    } else {
-                        Btn::Secondary
-                    },
-                    cx,
-                ),
+                open("today-agents", action, Page::Agents, style),
                 cx,
             )
             .sub(
@@ -303,7 +341,6 @@ impl WorkspaceWindow {
                     "Open Predict",
                     Page::Predict,
                     Btn::Secondary,
-                    cx,
                 ),
                 cx,
             )
@@ -315,7 +352,6 @@ impl WorkspaceWindow {
                     "Open Research",
                     Page::Research,
                     Btn::Secondary,
-                    cx,
                 ),
                 cx,
             )
@@ -358,23 +394,7 @@ impl WorkspaceWindow {
                 Destination::regents(RegentsSubRoute::Techtree),
             ),
         ] {
-            let open = Btn::v_win_act(
-                id,
-                label,
-                Btn::Secondary,
-                move |this, w, cx| {
-                    this.navigate_with_return(
-                        "Research",
-                        Destination::Quill {
-                            sub: Page::Research,
-                        },
-                        dest.clone(),
-                        w,
-                        cx,
-                    );
-                },
-                cx,
-            );
+            let open = Self::quill_link(id, label, Btn::Secondary, Page::Research, dest, cx);
             let row = UiSurface::row_wrap()
                 .gap_3()
                 .items_start()

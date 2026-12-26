@@ -8,7 +8,6 @@ use gpui_kit::component::{
     Sizable as _,
     button::Button,
     input::{Input, InputEvent},
-    scroll::{Scrollbar, ScrollbarMode},
 };
 use gpui_kit::*;
 
@@ -117,7 +116,7 @@ impl WorkspaceWindow {
                     "Review what your agent knows about you and your preferences.",
                 ),
             ] {
-                let open = Btn::v_win_act(
+                let open = Self::quill_link(
                     format!("quill-{}", target.canonical_slug()),
                     if target == LocalSubRoute::AiProfile {
                         "Open AI profile"
@@ -125,17 +124,8 @@ impl WorkspaceWindow {
                         "Open project memory"
                     },
                     Btn::Ghost,
-                    move |this, w, cx| {
-                        this.navigate_with_return(
-                            "Memory",
-                            CloakDestination::Quill {
-                                sub: QuillSubRoute::Memory,
-                            },
-                            CloakDestination::Local { sub: target },
-                            w,
-                            cx,
-                        )
-                    },
+                    QuillSubRoute::Memory,
+                    CloakDestination::Local { sub: target },
                     cx,
                 );
                 page = page.sub(name, detail, open, cx);
@@ -204,21 +194,12 @@ impl WorkspaceWindow {
             } else {
                 card = card.child(UiSurface::heading_sm("Conversation sources"))
                     .child(UiSurface::quiet("Choose a saved personal chat to match your own predictions or research from a model.",cx));
-                bar = bar.child(Btn::v_win_act(
+                bar = bar.child(Self::quill_link(
                     "quill-select-chat",
                     "Open Chat",
                     Btn::Secondary,
-                    |this, w, cx| {
-                        this.navigate_with_return(
-                            "Predict",
-                            CloakDestination::Quill {
-                                sub: QuillSubRoute::Predict,
-                            },
-                            CloakDestination::Chat { item_id: None },
-                            w,
-                            cx,
-                        );
-                    },
+                    QuillSubRoute::Predict,
+                    CloakDestination::Chat { item_id: None },
                     cx,
                 ));
             }
@@ -372,40 +353,22 @@ impl WorkspaceWindow {
         let estimate = window.rem_size() * 10.;
         let scroll = state.update(cx, |ui, _| {
             ui.quill_list
-                .get_or_insert_with(|| {
-                    ListState::new(count, ListAlignment::Top, estimate)
-                        .with_uniform_item_height(estimate)
-                })
+                .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, estimate))
                 .clone()
         });
-        if scroll.item_count() != count {
-            scroll.reset_with_uniform_height(count, estimate);
-        }
         let row = cx.processor(move |_, index: usize, _, cx| {
             Self::forecast_row(&records[index], pending, cx).into_any_element()
         });
-        card.child(
+        card.child(Self::quill_list(
             div()
                 .id("quill-journal-list")
-                .group("quill-journal")
-                .relative()
                 .w_full()
-                .pr_3()
-                .h((window.viewport_size().height * 0.55).clamp(px(200.), px(720.)))
-                .child(list(scroll.clone(), row).size_full())
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .invisible()
-                        .group_hover("quill-journal", |style| style.visible())
-                        .child(
-                            Scrollbar::vertical(&scroll)
-                                .mode(ScrollbarMode::Always)
-                                .viewport_from_layout(),
-                        ),
-                ),
-        )
+                .h((window.viewport_size().height * 0.55).clamp(px(200.), px(720.))),
+            scroll,
+            count,
+            estimate,
+            row,
+        ))
     }
 
     pub(super) fn quill_source(
