@@ -99,9 +99,16 @@ pub(super) fn gray_brand_mark(size_px: f32, cx: &App) -> AnyElement {
 }
 
 pub(super) fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElement {
-    let is_dark = cx.theme().is_dark();
-    let logo = match key {
-        CloudProviderKey::Zkapi => return BrandMark::zk_api_circle(size_px, cx),
+    match cloud_provider_logo(key) {
+        Some(logo) => BrandMark::logo(logo, size_px, cx.theme().is_dark()),
+        None if key == CloudProviderKey::Zkapi => BrandMark::zk_api_circle(size_px, cx),
+        None => gray_brand_mark(size_px, cx),
+    }
+}
+
+pub(super) fn cloud_provider_logo(key: CloudProviderKey) -> Option<BrandLogo> {
+    Some(match key {
+        CloudProviderKey::Zkapi | CloudProviderKey::Gray => return None,
         CloudProviderKey::Near => BrandLogo::Near,
         CloudProviderKey::Phala => BrandLogo::Phala,
         CloudProviderKey::Orbio => BrandLogo::Orbio,
@@ -124,10 +131,8 @@ pub(super) fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App)
         CloudProviderKey::Malibu => BrandLogo::Malibu,
         CloudProviderKey::Antseed => BrandLogo::Antseed,
         CloudProviderKey::Chutes => BrandLogo::Chutes,
-        CloudProviderKey::Gray => return gray_brand_mark(size_px, cx),
         CloudProviderKey::Blackthorn => BrandLogo::Blackthorn,
-    };
-    BrandMark::logo(logo, size_px, is_dark)
+    })
 }
 
 pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudProviderKey])] = {

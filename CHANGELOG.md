@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Pause app requests, turn on Incognito, switch cloud providers and review spending limits from the Mac menu bar.
 - Interrupted Boundless payments can reconcile sooner. Cloak asks for the transaction hash when Base needs it.
 - Choose an existing EVM payer in [Wallets & Recovery](docs/shared-wallet.md). Keep independent seeds together, add addresses and archive an account without deleting it. Existing wallets keep their keys and backups.
 - Give a registered local agent 24-hour access to an address or unsigned Base USDC drafts. Revoke access and dismiss proposals from Wallets.
