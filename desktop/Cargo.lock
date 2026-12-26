@@ -1592,6 +1592,7 @@ dependencies = [
  "cloak-agent-client",
  "cloak-core",
  "cloak-door",
+ "cloak-dory",
  "cloak-model-share",
  "cloak-pack-p2p-serving",
  "cloak-pack-peer-bridge",
@@ -1654,6 +1655,22 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "cloak-dory"
+version = "0.12.0"
+dependencies = [
+ "hex",
+ "rand 0.8.8",
+ "rayon",
+ "regex",
+ "rustix",
+ "sha2 0.11.3",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 
