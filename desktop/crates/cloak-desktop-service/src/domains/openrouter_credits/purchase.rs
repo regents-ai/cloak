@@ -30,12 +30,13 @@ impl DesktopService {
         quote: OpenRouterCreditQuote,
         token: OpenRouterTempoToken,
         via_tor: bool,
+        expected_payer: String,
     ) -> smol::channel::Receiver<Result<OpenRouterPurchaseRecord, String>> {
         let (tx, rx) = smol::channel::bounded(1);
         let svc = self.clone();
         self.runtime_bridge().spawn(async move {
             let res = svc
-                .openrouter_execute_purchase_inner(quote, token, via_tor)
+                .openrouter_execute_purchase_inner(quote, token, via_tor, expected_payer)
                 .await;
             let _ = tx.send(res).await;
         });
@@ -47,6 +48,7 @@ impl DesktopService {
         quote: OpenRouterCreditQuote,
         token: OpenRouterTempoToken,
         requested_via_tor: bool,
+        expected_payer: String,
     ) -> Result<OpenRouterPurchaseRecord, String> {
         let rt = self.door_rt();
         if self.has_external_readonly_host() {
@@ -71,10 +73,11 @@ impl DesktopService {
             (g.meta.service_generation, g.meta.policy_epoch)
         };
         let prompt = format!(
-            "Buy {} OpenRouter credits for {} {} on Tempo",
+            "Buy {} OpenRouter credits for {} {} on Tempo from {expected_payer} to {}",
             format_micro_usd(offer.credit_micro_usd),
             format_micro_usd(offer.total_micro_usd).trim_start_matches('$'),
-            offer.token.symbol()
+            offer.token.symbol(),
+            offer.recipient
         );
         let svc_presence = OffRuntimeServiceHandle::new(self.clone());
         let evidence = tokio::task::spawn_blocking(move || {
@@ -122,6 +125,11 @@ impl DesktopService {
         .await
         .map_err(|_| "Could not read wallet or Management Key.".to_owned())??;
 
+        if payer_addr != expected_payer {
+            return Err(
+                "OpenRouter payer changed. Refresh the account and review a new quote.".into(),
+            );
+        }
         // Authorize & reserve in Door's durable SpendLedger (preserves network/provider allowlists,
         // corrupt-ledger guard, clock-rollback guard, and duplicate idempotency-key guard).
         let spend_quote = SpendQuote {
@@ -227,9 +235,31 @@ impl DesktopService {
         };
 
         // Sign Tempo MPP credential in memory (`wallet_key` drops right after signing).
+        let check_dir = data_dir.clone();
+        let current = tokio::task::spawn_blocking(move || {
+            super::read_existing_credentials_readonly(&check_dir)
+                .ok()
+                .flatten()
+                .and_then(|s| s.address_for_app("openrouter.credits"))
+        })
+        .await
+        .ok()
+        .flatten();
         let sign_now = Utc::now();
-        let auth_payment = match sign_openrouter_tempo_offer(&offer, wallet_key.as_str(), sign_now)
-        {
+        let signed = {
+            let g = self.lock_inner();
+            if g.meta.locked
+                || g.meta.policy_epoch != policy_epoch
+                || g.meta.service_generation != generation
+                || current.as_deref() != Some(expected_payer.as_str())
+                || quote.is_expired(sign_now)
+            {
+                Err("The payer, session or quote changed. No payment was signed.".to_owned())
+            } else {
+                sign_openrouter_tempo_offer(&offer, wallet_key.as_str(), sign_now)
+            }
+        };
+        let auth_payment = match signed {
             Ok((signed_payer, header)) => {
                 record.payer = signed_payer;
                 WalletSigningKey::new(header)

@@ -120,6 +120,22 @@ pub fn describe_action(tool: &Value, arguments: &Value, availability: &str) -> V
     let required = domain_required_scopes(name, arguments, false);
     let mut action = describe(tool, required, availability);
     action["assignableRead"] = json!(crate::delegate_mcp::assignment::can_assign(name, arguments));
+    if matches!(name, super::shared_wallet::LIST | super::shared_wallet::PROPOSE) {
+        let proposal = name == super::shared_wallet::PROPOSE;
+        action["access"] = json!("checkWalletGrantAtUse");
+        action["walletPermission"] = json!(if proposal { "propose" } else { "receive" });
+        action["output"] = json!(if proposal { "Unsigned draft ID" } else { "Shared Base addresses" });
+        action["cost"] = json!("On device. No spending.");
+        action["reviewIn"] = json!(["Wallets"]);
+        action["verify"] = json!("Unlock Private and check this app's account permission in Wallets.");
+    }
+    if name == super::starfish::TOOL {
+        action["output"] = json!("Private Inbox draft ID only. No wallet access.");
+        action["cost"] = json!("On device. No spending.");
+        action["disclosure"]["saved"] = json!("Action, asset, amount and full address when supplied.");
+        action["verify"] = json!("Review the draft in Private Inbox before approving separately.");
+        action["reviewIn"] = json!(["Private Inbox", "Starfish"]);
+    }
     if matches!(name, "cloak_assign" | "cloak_delegate") {
         let assignment = name == "cloak_assign";
         let cloud = matches!(arguments["target"].as_str().map(str::trim), Some("cloud" | "waterfall"));
@@ -180,7 +196,8 @@ pub fn describe(tool: &Value, scopes: &[Scope], availability: &str) -> Value {
     let name = tool["name"].as_str().unwrap_or_default();
     let domain = find_domain_for_tool(name);
     let proposal = domain.is_some_and(|d| d.propose_tools.contains(&name))
-        || scopes.contains(&Scope::WriteDrafts);
+        || scopes.contains(&Scope::WriteDrafts)
+        || scopes.contains(&Scope::DraftStarfishTx);
     let output = tool.get("outputSchema").cloned().unwrap_or_else(|| {
         if proposal {
             json!("Check the returned draft or operation status")

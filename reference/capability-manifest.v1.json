@@ -78,6 +78,283 @@
   },
   "capabilities": [
     {
+      "id": "shared_wallet_accounts",
+      "pillar": "Private Funds",
+      "platform": "cross_platform_desktop",
+      "release": "source",
+      "featureGate": "none",
+      "runtimePackDependency": null,
+      "defaultState": "existing_accounts_preserved",
+      "enforcementSite": "desktop/crates/cloak-desktop-service/src/domains/shared_wallet.rs:shared_wallet_apply",
+      "sourceImplementation": "present",
+      "callerWiring": {
+        "rustCore": "wired",
+        "macos": "wired",
+        "windows": "wired",
+        "linux": "wired"
+      },
+      "behavioralVerification": {
+        "overallStatus": "awaiting_behavioral_verification",
+        "requiredPlatforms": [
+          "macos",
+          "windows",
+          "linux"
+        ],
+        "trackedFiles": [
+          "core/crates/cloak-core/src/credentials.rs",
+          "core/crates/cloak-core/src/shared_wallet.rs",
+          "core/crates/cloak-core/src/shared_wallet/backup.rs",
+          "core/crates/cloak-core/src/shared_wallet/tests.rs",
+          "core/crates/cloak-core/src/storage.rs",
+          "desktop/Cargo.lock",
+          "desktop/crates/cloak-desktop-service/src/domains/shared_wallet.rs",
+          "desktop/crates/cloak-desktop/src/spheres/cloud.rs",
+          "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center.rs",
+          "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/editor.rs"
+        ],
+        "liveFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
+        "platforms": {
+          "macos": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "windows": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "linux": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          }
+        }
+      },
+      "releasedArtifactAvailability": {
+        "released": false,
+        "artifact": null,
+        "note": "Not yet bound to a signed shipped release artifact; source-tree version strings do not establish release availability."
+      },
+      "verificationEvidence": [
+        "desktop/Cargo.lock",
+        "core/crates/cloak-core/src/credentials.rs",
+        "core/crates/cloak-core/src/storage.rs",
+        "core/crates/cloak-core/src/shared_wallet.rs",
+        "core/crates/cloak-core/src/shared_wallet/backup.rs",
+        "core/crates/cloak-core/src/shared_wallet/tests.rs",
+        "desktop/crates/cloak-desktop-service/src/domains/shared_wallet.rs",
+        "desktop/crates/cloak-desktop/src/spheres/cloud.rs",
+        "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center.rs",
+        "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/editor.rs"
+      ],
+      "statusTier": "implemented",
+      "releaseDeltaNote": "Source only. Owner-reviewed address creation, backup, recovery and per-app EVM account selection."
+    },
+    {
+      "id": "shared_wallet_agent_access",
+      "pillar": "Private Funds",
+      "platform": "cross_platform_desktop",
+      "release": "source",
+      "featureGate": "none",
+      "runtimePackDependency": null,
+      "defaultState": "denied_until_owner_grant",
+      "enforcementSite": "core/crates/cloak-door/src/context_api/shared_wallet.rs:dispatch",
+      "sourceImplementation": "present",
+      "callerWiring": {
+        "rustCore": "wired",
+        "macos": "wired",
+        "windows": "wired",
+        "linux": "wired"
+      },
+      "behavioralVerification": {
+        "overallStatus": "awaiting_behavioral_verification",
+        "requiredPlatforms": [
+          "macos",
+          "windows",
+          "linux"
+        ],
+        "trackedFiles": [
+          "core/crates/cloak-core/src/credentials.rs",
+          "core/crates/cloak-core/src/shared_wallet.rs",
+          "core/crates/cloak-core/src/shared_wallet/backup.rs",
+          "core/crates/cloak-core/src/shared_wallet/tests.rs",
+          "core/crates/cloak-core/src/storage.rs",
+          "core/crates/cloak-core/src/wallet_access.rs",
+          "core/crates/cloak-door/src/context_api.rs",
+          "core/crates/cloak-door/src/context_api/shared_wallet.rs",
+          "core/crates/cloak-door/src/context_api/tests/wallet_access.rs",
+          "core/crates/cloak-door/src/server/connected_apps.rs",
+          "desktop/Cargo.lock",
+          "desktop/crates/cloak-desktop-service/src/domains/context_backend.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/shared_wallet.rs",
+          "desktop/crates/cloak-desktop/src/spheres/cloud.rs",
+          "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center.rs",
+          "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/editor.rs",
+          "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/permissions.rs"
+        ],
+        "liveFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
+        "platforms": {
+          "macos": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "windows": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "linux": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          }
+        }
+      },
+      "releasedArtifactAvailability": {
+        "released": false,
+        "artifact": null,
+        "note": "Not yet bound to a signed shipped release artifact; source-tree version strings do not establish release availability."
+      },
+      "verificationEvidence": [
+        "desktop/Cargo.lock",
+        "core/crates/cloak-core/src/credentials.rs",
+        "core/crates/cloak-core/src/storage.rs",
+        "core/crates/cloak-core/src/shared_wallet.rs",
+        "core/crates/cloak-core/src/shared_wallet/backup.rs",
+        "core/crates/cloak-core/src/shared_wallet/tests.rs",
+        "desktop/crates/cloak-desktop-service/src/domains/shared_wallet.rs",
+        "desktop/crates/cloak-desktop/src/spheres/cloud.rs",
+        "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center.rs",
+        "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/editor.rs",
+        "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/permissions.rs",
+        "desktop/crates/cloak-desktop-service/src/domains/context_backend.rs",
+        "core/crates/cloak-core/src/wallet_access.rs",
+        "core/crates/cloak-door/src/server/connected_apps.rs",
+        "core/crates/cloak-door/src/context_api.rs",
+        "core/crates/cloak-door/src/context_api/shared_wallet.rs",
+        "core/crates/cloak-door/src/context_api/tests/wallet_access.rs"
+      ],
+      "statusTier": "implemented",
+      "releaseDeltaNote": "Source only. Expiring local app grants expose selected Base addresses and optional unsigned USDC drafts. No agent signing or execution."
+    },
+    {
+      "id": "starfish_native_wallet",
+      "pillar": "Private Funds",
+      "platform": "cross_platform_desktop",
+      "release": "source",
+      "featureGate": "pack-private-crypto",
+      "runtimePackDependency": null,
+      "defaultState": "owner_setup_required",
+      "enforcementSite": "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_wallet.rs:starfish_wallet",
+      "sourceImplementation": "present",
+      "callerWiring": {
+        "rustCore": "wired",
+        "macos": "wired",
+        "windows": "wired",
+        "linux": "wired"
+      },
+      "behavioralVerification": {
+        "overallStatus": "awaiting_behavioral_verification",
+        "requiredPlatforms": [
+          "macos",
+          "windows",
+          "linux"
+        ],
+        "trackedFiles": [
+          "core/crates/cloak-core/src/credentials.rs",
+          "core/crates/cloak-core/src/shared_wallet.rs",
+          "core/crates/cloak-core/src/shared_wallet/backup.rs",
+          "core/crates/cloak-core/src/shared_wallet/tests.rs",
+          "core/crates/cloak-core/src/starfish_live/history.rs",
+          "core/crates/cloak-core/src/storage.rs",
+          "desktop/Cargo.lock",
+          "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_wallet.rs",
+          "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit/wallet.rs",
+          "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit/wallet/native.rs",
+          "wallet/starfish-native/Cargo.toml",
+          "wallet/starfish-native/src/backup.rs",
+          "wallet/starfish-native/src/lib.rs",
+          "wallet/starfish-native/src/recovery.rs",
+          "wallet/starfish-native/src/replay.rs",
+          "wallet/starfish-native/src/spend.rs",
+          "wallet/starfish-native/src/vault.rs"
+        ],
+        "liveFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
+        "platforms": {
+          "macos": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "windows": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          },
+          "linux": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          }
+        }
+      },
+      "releasedArtifactAvailability": {
+        "released": false,
+        "artifact": null,
+        "note": "Not yet bound to a signed shipped release artifact; source-tree version strings do not establish release availability."
+      },
+      "verificationEvidence": [
+        "desktop/Cargo.lock",
+        "core/crates/cloak-core/src/credentials.rs",
+        "core/crates/cloak-core/src/storage.rs",
+        "core/crates/cloak-core/src/shared_wallet.rs",
+        "core/crates/cloak-core/src/shared_wallet/backup.rs",
+        "core/crates/cloak-core/src/shared_wallet/tests.rs",
+        "wallet/starfish-native/Cargo.toml",
+        "wallet/starfish-native/src/lib.rs",
+        "wallet/starfish-native/src/replay.rs",
+        "wallet/starfish-native/src/spend.rs",
+        "wallet/starfish-native/src/recovery.rs",
+        "wallet/starfish-native/src/backup.rs",
+        "wallet/starfish-native/src/vault.rs",
+        "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_wallet.rs",
+        "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit/wallet.rs",
+        "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit/wallet/native.rs",
+        "core/crates/cloak-core/src/starfish_live/history.rs"
+      ],
+      "statusTier": "implemented",
+      "releaseDeltaNote": "Source only. Native note scans, spend proofs and recovery preparation require user setup. The owner can initialize Starfish from a selected EVM account. No submission."
+    },
+    {
       "id": "strict_offline_pauses_updates",
       "pillar": "Security & Updates",
       "platform": "macos",

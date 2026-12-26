@@ -542,6 +542,13 @@ impl DesktopService {
             .wallet_address_for_kind(cloak_core::vault::WalletKind::Tempo)
             .map(str::to_owned)
             .ok_or_else(|| "No Boundless wallet found yet.".to_owned())?;
+        if store
+            .connected_address(cloak_core::vault::WalletKind::Tempo)
+            .as_ref()
+            != Some(&address)
+        {
+            return Err("Use Wallets to back up the connected account.".into());
+        }
         let key = store
             .wallet_signing_key_for_kind(cloak_core::vault::WalletKind::Tempo)
             .ok_or_else(|| "Boundless wallet private key is unavailable.".to_owned())?;

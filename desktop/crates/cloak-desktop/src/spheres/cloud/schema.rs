@@ -14,6 +14,7 @@ use cloak_core::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CloudTab {
     Overview,
+    Wallets,
     Provider(CloudProviderKey),
     Activity,
 }
@@ -316,10 +317,10 @@ impl CloudProviderSchema {
 
 pub fn is_cloud_tab_allowed(tab: CloudTab, profile: SecurityProfile, offline: bool) -> bool {
     if offline || profile == SecurityProfile::LocalOnly {
-        return false;
+        return tab == CloudTab::Wallets;
     }
     match tab {
-        CloudTab::Overview | CloudTab::Activity => true,
+        CloudTab::Overview | CloudTab::Activity | CloudTab::Wallets => true,
         CloudTab::Provider(key) => {
             profile == SecurityProfile::PrivateCloud
                 || (profile == SecurityProfile::AnonCloud && key == CloudProviderKey::Zkapi)
@@ -339,6 +340,7 @@ pub fn visible_cloud_tabs(profile: SecurityProfile, offline: bool) -> Vec<CloudT
             .filter(|&k| is_cloud_tab_allowed(CloudTab::Provider(k), profile, offline))
             .map(CloudTab::Provider),
     );
+    tabs.push(CloudTab::Wallets);
     tabs.push(CloudTab::Activity);
     tabs
 }

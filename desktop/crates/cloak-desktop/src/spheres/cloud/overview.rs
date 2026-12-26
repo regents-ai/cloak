@@ -4,8 +4,10 @@ mod analytics;
 mod backups;
 mod cards;
 mod wallet_backup;
+mod wallet_center;
 pub(super) use self::analytics::resolve_detail_cooldown;
 use cards::{provider_card_copy, render_card_type_dots, render_gallery_filter_bar};
+pub(super) use wallet_center::WalletCenter;
 
 use super::break_ui::build_spend_series;
 use super::schema::{
@@ -68,8 +70,8 @@ const QUOTE_SIM_ADDRESS: &str = "0x000000000000000000000000000000000000dEaD";
 const MAX_BRIDGE_HTTP_BYTES: usize = 2 * 1024 * 1024;
 const PERMIT_MAX_FUTURE_VALID_AFTER_SECS: u64 = 300;
 const PERMIT_MAX_LIFETIME_SECS: u64 = 86_400;
-const CLOUD_VAULT_SCOPE_COPY: &str =
-    "Cloud, Work, Colony, Arkhai, SEAL gas and Zama keys. Back up shielded accounts separately.";
+const CLOUD_VAULT_SCOPE_COPY: &str = "A .cloakvault saves independent Cloud, Work, Colony, Arkhai, SEAL gas and Zama keys. \
+     Back up each shared wallet as a .cloakseed in Wallets. Shielded accounts have separate backups.";
 
 fn pinned_relay_currency(asset: BridgeAsset) -> &'static str {
     match asset {
@@ -301,9 +303,11 @@ fn lookup_bridge_addresses_readonly(
         store.as_ref().and_then(|s| {
             kinds
                 .iter()
-                .find_map(|&k| s.wallet_address_for_kind(k))
+                .find_map(|&k| match k {
+                    WalletKind::Imd => s.wallet_address_for_kind(k).map(str::to_owned),
+                    _ => s.connected_address(k),
+                })
                 .filter(|a| is_valid_evm_address(a) && !is_zero_evm(a))
-                .map(str::to_owned)
         })
     });
     let ready = user.is_some() && recipient.is_some();
@@ -1390,32 +1394,50 @@ impl WorkspaceWindow {
         };
         let disabled = self.wallet_actions_disabled(ui, cx);
         let primary = match create {
-            Some(kind) => (VaultAction::Create(kind), "create", "Create Wallet"),
-            None => (VaultAction::Export, "backup", "Back Up…"),
+            Some(kind) => (VaultAction::Create(kind), "create", "Create separate key"),
+            None => (VaultAction::Export, "backup", "Backups…"),
         };
-        [primary, (VaultAction::Import, "restore", "Restore…")]
-            .map(|(action, id, label)| {
-                let active = ui.wallet_setup == Some(action);
-                Btn::v_win(
-                    format!("{prefix}-wallet-{id}"),
-                    label,
-                    Btn::active_kind(active || (ui.wallet_setup.is_none() && action == primary.0)),
-                    disabled,
-                    move |this, w, cx| {
-                        this.clear_vault_passphrase_inputs(w, cx);
-                        this.update_cloud_ui(cx, |st| {
-                            st.wallet_setup = (!active).then_some(action);
-                            st.vault_status_note = None;
-                        });
-                        if !active {
-                            this.focus_vault_passphrase(w, cx);
-                        }
-                    },
-                    cx,
-                )
-                .into_any_element()
-            })
-            .into()
+        let shared = Btn::v_win(
+            format!("{prefix}-shared-wallet"),
+            "Choose account…",
+            Btn::active_kind(ui.wallet_setup.is_none()),
+            disabled,
+            |this, _, cx| this.open_wallet_connections(cx),
+            cx,
+        );
+        let legacy = [
+            primary,
+            (VaultAction::Import, "restore", "Restore .cloakvault…"),
+        ]
+        .map(|(action, id, label)| {
+            let active = ui.wallet_setup == Some(action);
+            Btn::v_win(
+                format!("{prefix}-wallet-{id}"),
+                label,
+                Btn::active_kind(active),
+                disabled,
+                move |this, w, cx| {
+                    this.clear_vault_passphrase_inputs(w, cx);
+                    if action == VaultAction::Export {
+                        // Recovery distinguishes independent .cloakvault keys from shared .cloakseed roots.
+                        this.open_wallet_recovery(cx);
+                        return;
+                    }
+                    this.update_cloud_ui(cx, |st| {
+                        st.wallet_setup = (!active).then_some(action);
+                        st.vault_status_note = None;
+                    });
+                    if !active {
+                        this.focus_vault_passphrase(w, cx);
+                    }
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        std::iter::once(shared.into_any_element())
+            .chain(legacy)
+            .collect()
     }
 
     pub(super) fn wallet_fields(
@@ -1431,7 +1453,7 @@ impl WorkspaceWindow {
         };
         let (hint, submit) = match action {
             VaultAction::Create(WalletKind::Tempo) => (
-                "One wallet for Base and Tempo. Keep a copy off this device.",
+                "Create an independent .cloakvault key for Base and Tempo. Keep a copy offline.",
                 "Create & Back Up…",
             ),
             VaultAction::Create(kind) => (kind.title(), "Create & Back Up…"),
@@ -1492,11 +1514,13 @@ impl WorkspaceWindow {
         let mut page = FormPageBuilder::new("cloud-terms-vault-wrap")
             .section_sub(
                 "cloud-terms-vault-group",
-                "Wallet recovery",
+                "Independent keys · .cloakvault",
                 "Keep the encrypted file off this device and the passphrase somewhere separate.",
                 cx,
             )
-            .row(self.cloud_wallet_terms(ui.terms_accepted, cx))
+            .when(ui.active_tab != CloudTab::Wallets, |page| {
+                page.row(self.cloud_wallet_terms(ui.terms_accepted, cx))
+            })
             .sub(
                 "Wallet backup",
                 CLOUD_VAULT_SCOPE_COPY,

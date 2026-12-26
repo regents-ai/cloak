@@ -159,6 +159,7 @@ pub struct ProviderVaultSnapshot {
     pub loaded: bool,
     pub configured_keys: BTreeMap<String, String>,
     pub wallet_addresses: HashMap<WalletKind, String>,
+    pub boundless_key_exportable: bool,
     pub backing_label: String,
     pub orbio_oauth_state: Option<OrbioConnectionState>,
     pub orbio_balance_label: Option<String>,
@@ -243,6 +244,7 @@ default_struct! {
     pub last_observed_posture: Option<(u64, u64, SecurityProfile, bool, bool)>,
     pub terms_accepted: bool,
 
+    pub(super) wallet_center: super::overview::WalletCenter,
     pub vault_panel_open: bool,
     pub(super) wallet_setup: Option<super::overview::VaultAction>,
     pub vault_status_note: Option<String>,
@@ -400,7 +402,8 @@ impl CloudUiState {
         }
         let target = match route.as_deref() {
             None => self.active_tab,
-            Some("overview" | "wallets" | "") => CloudTab::Overview,
+            Some("overview" | "") => CloudTab::Overview,
+            Some("wallets") => CloudTab::Wallets,
             Some("activity" | "usage" | "ledger") => CloudTab::Activity,
             Some("near-ai") => Provider(Key::Near),
             Some("og") => Provider(Key::OpenGradient),
@@ -442,6 +445,7 @@ impl CloudUiState {
         }
         let tab_changed = self.active_tab != target;
         if tab_changed {
+            self.wallet_center.reset();
             self.clear_idle_wallet_setup();
         }
         self.active_tab = target;
@@ -606,6 +610,7 @@ impl CloudUiState {
     }
 
     pub fn on_session_locked(&mut self) {
+        self.wallet_center.reset();
         self.abort_in_flight_network_ops();
         self.provider_key.cancel();
         self.vault_op.cancel();
@@ -729,7 +734,7 @@ impl CloudUiState {
         }
         let stamp = self.live_stamp(epoch, gen_id, profile, offline, tor);
         let tab_or_busy = if stamp.cloud_blocked() {
-            self.active_tab != CloudTab::Overview
+            !matches!(self.active_tab, CloudTab::Overview | CloudTab::Wallets)
                 || self.provider_health_busy.is_some()
                 || self.bridge_quote.busy
                 || self.blackthorn_bridge_busy
@@ -765,8 +770,10 @@ impl CloudUiState {
             self.clear_blackthorn_checks();
             self.near_exports = None;
         }
-        // Offline Cloud stays on the catalog. Only Pearl's saved data can be opened
-        // there, never the connection editor or the provider's network jobs.
+        if changed {
+            self.wallet_center.reset();
+        }
+        // Local custody and Pearl’s saved data stay available offline. Provider jobs stay off.
         let allowed = is_cloud_tab_allowed(self.active_tab, profile, offline);
         if cfg!(feature = "pack-work-markets")
             && clear
@@ -826,6 +833,7 @@ impl CloudUiState {
     }
 
     pub fn on_break_ui_mode_changed(&mut self) {
+        self.wallet_center.reset();
         self.abort_in_flight_network_ops();
         self.csv_export_op.cancel();
         self.near_traces_slot.cancel();

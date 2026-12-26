@@ -92,6 +92,8 @@ pub(crate) fn cross_sphere_targets() -> &'static [CrossSphereSearchEntry] {
                 => ShieldCheck (0x007AFF, 0x5856D6) true => D::Cloud { sub: CloudSubRoute::Near };
             "cross-cloud-phala|Cloud · Phala|Encrypted GPU TEE inference with hardware attestation|Cloud AI"
                 => ShieldCheck (0x34C759, 0x007AFF) false => D::Cloud { sub: CloudSubRoute::Phala };
+            "cross-cloud-wallets|Wallets & Recovery|Manage accounts, app connections, backups and agent permissions|Cloud AI"
+                => KeyRound (0x34C759, 0x007AFF) false => D::Cloud { sub: CloudSubRoute::Wallets };
             "cross-cloud-venice|Cloud · Venice|Zero-retention private inference with API key or credits|Cloud AI"
                 => Cloud (0xFF9500, 0xFF3B30) false => D::Cloud { sub: CloudSubRoute::Venice };
             "cross-cloud-boundless|Cloud · Boundless|Per-call Tempo MPP inference over Tor with zero account signup|Cloud AI"
@@ -1123,13 +1125,21 @@ impl WorkspaceWindow {
             "Wallet Backup Boundaries",
             None,
         );
+        let wallets = p.jump(
+            "settings-wallet-operating",
+            "Open…",
+            SR::General,
+            D::Cloud {
+                sub: CloudSubRoute::Wallets,
+            },
+            dis,
+        );
+        p.row(
+            "Wallets & Recovery",
+            "Manage accounts, backups, app connections and agent access",
+            wallets,
+        );
         for (id, lbl, detail, sub) in [
-            (
-                "settings-wallet-operating",
-                "Operating EVM Wallets",
-                "Encrypted .cloakvault backup",
-                PrivateFundsSubRoute::Overview,
-            ),
             (
                 "settings-wallet-evm",
                 "Private Funds · EVM",
