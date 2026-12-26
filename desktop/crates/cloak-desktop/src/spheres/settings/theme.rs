@@ -7,15 +7,16 @@ use gpui_kit::{App, HighlightStyle, Hsla, StyleRefinement, Styled as _, WindowAp
 
 impl SurfaceTheme {
     pub(super) fn swatch(self, dark: bool) -> (Hsla, Hsla) {
+        const DARK_BLUE_ACCENT: u32 = 0x248aff;
         let (paper, accent) = match (self, dark) {
             (Self::WarmPaper, false) => (0xfaf2e3, 0x963a15),
             (Self::CoastalLinen, false) => (0xf0f5f7, 0x005e6a),
             (Self::HighContrast, false) => (0xffffff, 0x124bbd),
             (Self::AbyssalSlate, true) => (0x121c29, 0x29c79e),
             (Self::WarmCharcoal, true) => (0x211c1a, 0xeb9938),
-            (Self::OledMidnight, true) => (0x0a0a0d, 0x71b8ff),
+            (Self::OledMidnight, true) => (0x0a0a0d, DARK_BLUE_ACCENT),
             (_, false) => (0xf5f5f7, 0x0051b7),
-            (_, true) => (0x1c1f24, 0x73baff),
+            (_, true) => (0x1c1f24, DARK_BLUE_ACCENT),
         };
         (rgb(paper).into(), rgb(accent).into())
     }
@@ -116,7 +117,6 @@ impl Appearance {
             layer(0.066)
         };
         let over = if dark { blk } else { wht };
-        // Pale blue stays legible for links and focus rings on dark surfaces.
         let (button, label, shade) =
             if dark && (!self.tint || neutral || surf == SurfaceTheme::OledMidnight) {
                 (Hsla::from(rgb(0x007aff)), wht, blk)
