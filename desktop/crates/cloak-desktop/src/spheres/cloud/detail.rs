@@ -572,6 +572,12 @@ async fn probe_provider_health_inner(
     if ctx.key == CloudProviderKey::Blackthorn {
         return probe_blackthorn_live(ctx).await;
     }
+    if ctx.key == CloudProviderKey::Zkapi {
+        return match ctx.service.zkapi_probe_live().await {
+            Ok((summary, detail)) => Ok(ctx.ok(summary, detail)),
+            Err(err) => Err(ctx.fail("zkAPI payment service check stopped", Some(err))),
+        };
+    }
     if ctx.key == CloudProviderKey::Orbio
         && read_bounded_regular_file_if_present(
             &ctx.data_dir.join("orbio-oauth.sealed"),
@@ -955,7 +961,7 @@ async fn probe_provider_health_inner(
 
 #[derive(Clone, Copy)]
 pub(super) struct ProviderPanel<'a> {
-    schema: &'a CloudProviderSchema,
+    pub(super) schema: &'a CloudProviderSchema,
     definition: Option<&'a ProviderDefinition>,
     pub(super) ui: &'a CloudUiState,
     pub(super) stamp: CloudPostureStamp,
@@ -1157,6 +1163,11 @@ impl WorkspaceWindow {
         };
         st.abort_blackthorn_op();
         st.provider_health_slot.cancel();
+        st.zkapi_op.cancel();
+        st.zkapi_busy_action = None;
+        st.zkapi_fee_preview = None;
+        st.zkapi_pending_quote = None;
+        st.zkapi_quote_stale = false;
         st.vault_scan.cancel();
         st.provider_key.cancel();
         st.provider_health_busy = None;
@@ -2682,11 +2693,6 @@ impl WorkspaceWindow {
                 },
             )
             .when_some(schema.platform_note.clone(), |el, note| {
-                let note = if schema.key == CloudProviderKey::Zkapi && schema.platform_supported {
-                    "zkAPI requires a connected client and Tor on this device.".into()
-                } else {
-                    note
-                };
                 let tone = if schema.platform_supported { NoticeTone::Neutral } else { NoticeTone::SecurityOrange };
                 el.child(PostureBanner::note(tone, "Platform & Runtime Scope", note, cx))
             })
@@ -2937,21 +2943,7 @@ impl WorkspaceWindow {
                     .child(UiSurface::group_rows("chutes-panel", [row], cx))
                     .into_any_element();
             }
-            K::Zkapi => (
-                "zkapi-panel",
-                vec![
-                    Info(
-                        "Tor circuit requirement",
-                        "zkAPI unconditionally requires Tor; never falls back to direct HTTPS.",
-                        Format::pick(panel.schema.tor_ready, "Tor ready", "Tor disconnected"),
-                    ),
-                    Info(
-                        "Unlinkable ETH ticket pool",
-                        "Each prompt spends a fresh one-time ZK ticket with zero account linkage.",
-                        "Auto-withdraw 3d pre-expiry",
-                    ),
-                ],
-            ),
+            K::Zkapi => return self.render_zkapi_panel(panel, cx),
             K::Fireworks => return self.render_fireworks_panel(ui, cx),
             K::Lutheos => return self.render_lutheos_panel(cx),
             K::Morph => return self.render_morph_panel(cx),

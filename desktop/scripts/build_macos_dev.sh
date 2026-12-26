@@ -189,6 +189,10 @@ if [ -n "${CLOAK_DICTATION_BIN:-}" ] && [ ! -f "$CLOAK_DICTATION_BIN" ]; then
   echo "error: CLOAK_DICTATION_BIN points to missing file '$CLOAK_DICTATION_BIN'" >&2
   exit 1
 fi
+if [ -n "${CLOAK_APPLE_FM_BIN:-}" ] && [ ! -f "$CLOAK_APPLE_FM_BIN" ]; then
+  echo "error: CLOAK_APPLE_FM_BIN points to missing file '$CLOAK_APPLE_FM_BIN'" >&2
+  exit 1
+fi
 if [ -n "${CLOAK_HANDOFF_BIN:-}" ] && [ ! -f "$CLOAK_HANDOFF_BIN" ]; then
   echo "error: CLOAK_HANDOFF_BIN points to missing file '$CLOAK_HANDOFF_BIN'" >&2
   exit 1
@@ -335,8 +339,11 @@ fi
 ICON_SRC="$ROOT/desktop/packaging/assets/icons/AppIcon.icns"
 PLIST_TEMPLATE="$ROOT/desktop/packaging/macos/Info.plist.template"
 ENTITLEMENTS="$ROOT/desktop/packaging/macos/CloakGPUI.entitlements"
+PROD_ENTITLEMENTS="$ROOT/app/RegentsCloak.entitlements"
+WIDGET_ENTITLEMENTS="$ROOT/app/CloakWidgets.entitlements"
+WIDGET_PLIST_SRC="$ROOT/app/CloakWidgets.Info.plist"
 
-for req in "$ICON_SRC" "$PLIST_TEMPLATE" "$ENTITLEMENTS"; do
+for req in "$ICON_SRC" "$PLIST_TEMPLATE" "$ENTITLEMENTS" "$PROD_ENTITLEMENTS"; do
   if [ ! -f "$req" ]; then
     echo "error: missing required packaging asset '$req'" >&2
     exit 1
@@ -444,12 +451,105 @@ STAGED_CHECK_GUEST=0
 STAGED_WEB_TOOLS=0
 STAGED_TOR=0
 STAGED_WALLET=0
+STAGED_WIDGETS=0
+STAGED_APPLE_FM=0
 LLAMA_SERVER_STATUS="skipped (--no-helpers)"
 TOR_STATUS="skipped (local tor binary not found)"
 HANDOFF_STATUS="skipped (--no-helpers)"
 DICTATE_STATUS="skipped (--no-helpers)"
 CHECK_HOST_STATUS="skipped (--no-helpers)"
 WEB_TOOLS_STATUS="skipped (--no-helpers)"
+WIDGETS_STATUS="skipped (dev channel; prod builds embed CloakWidgets.appex)"
+APPLE_FM_STATUS="skipped (requires helpers and the Apple Silicon macOS 26 SDK)"
+
+build_and_stage_widgets() {
+  local sdk swiftc toolchain widget_min_macos widget_triple xcode_build
+  local bridge_src="$ROOT/app/Sources/CloakWidgetBridge/WidgetBridge.swift"
+  local widget_src="$ROOT/app/Sources/CloakWidgets/CloakWidgetBundle.swift"
+  local widget_cache="${CARGO_TARGET_DIR}/macos-widgets"
+  local bridge_obj="$widget_cache/CloakWidgetBridge.o"
+  local bridge_mod="$widget_cache/CloakWidgetBridge.swiftmodule"
+  local widget_bin="$widget_cache/CloakWidgets"
+  local widget_values="$widget_cache/CloakWidgets.swiftconstvalues"
+  local widget_bundle_id="${BUNDLE_ID}.widgets"
+  local appex="$STAGE_APP/Contents/PlugIns/CloakWidgets.appex"
+
+  for req in "$bridge_src" "$widget_src" "$WIDGET_PLIST_SRC" "$WIDGET_ENTITLEMENTS"; do
+    if [ ! -f "$req" ]; then
+      echo "error: missing required 0.11.12 widget source/asset '$req'" >&2
+      exit 1
+    fi
+  done
+
+  mkdir -p "$widget_cache"
+  sdk="$(xcrun --sdk macosx --show-sdk-path)"
+  swiftc="$(xcrun --sdk macosx --find swiftc)"
+  toolchain="${swiftc%/usr/bin/swiftc}"
+  widget_min_macos="${CLOAK_WIDGET_MIN_MACOS:-26.0}"
+  widget_triple="$(uname -m)-apple-macos${widget_min_macos}"
+  xcode_build="$(xcodebuild -version | awk '/Build version/ {print $3}')"
+
+  printf '%s\n' "$widget_src" > "$widget_cache/sources.txt"
+  printf '%s\n' "$widget_values" > "$widget_cache/values.txt"
+  printf '%s\n' '["AppIntent","AppEnum","AppShortcutsProvider","SetValueIntent","WidgetConfigurationIntent","ControlConfigurationIntent"]' \
+    > "$widget_cache/protocols.json"
+
+  local widget_sig="${widget_triple}|${xcode_build}|${widget_min_macos}"
+  local rebuild_widgets=0
+  if [ ! -f "$widget_bin" ] || [ ! -f "$widget_values" ] ||
+     [ "$(cat "$widget_cache/widget.sig" 2>/dev/null || true)" != "$widget_sig" ] ||
+     [ "$bridge_src" -nt "$widget_bin" ] || [ "$widget_src" -nt "$widget_bin" ]; then
+    rebuild_widgets=1
+  fi
+
+  if [ "$rebuild_widgets" -eq 1 ]; then
+    echo "==> Building existing 0.11.12 CloakWidgets.appex (${widget_triple})"
+    "$swiftc" -swift-version 6 -O -module-name CloakWidgetBridge -sdk "$sdk" -target "$widget_triple" \
+      -parse-as-library -whole-module-optimization -emit-module -emit-object \
+      -emit-module-path "$bridge_mod" "$bridge_src" -o "$bridge_obj"
+    "$swiftc" -swift-version 6 -O -module-name CloakWidgets -sdk "$sdk" -target "$widget_triple" \
+      -parse-as-library -whole-module-optimization -I "$widget_cache" \
+      -Xfrontend -const-gather-protocols-file -Xfrontend "$widget_cache/protocols.json" \
+      -Xfrontend -emit-const-values-path -Xfrontend "$widget_values" \
+      "$widget_src" "$bridge_obj" \
+      -framework WidgetKit -framework SwiftUI -framework AppIntents -framework AppKit \
+      -Xlinker -rpath -Xlinker /usr/lib/swift -o "$widget_bin"
+    printf '%s\n' "$widget_sig" > "$widget_cache/widget.sig"
+  fi
+
+  mkdir -p "$appex/Contents/MacOS" "$appex/Contents/Resources"
+  install -m 0755 "$widget_bin" "$appex/Contents/MacOS/CloakWidgets"
+  if [ "$BUILD_PROFILE" = "release" ]; then
+    strip -x "$appex/Contents/MacOS/CloakWidgets"
+  fi
+  python3 - "$WIDGET_PLIST_SRC" "$appex/Contents/Info.plist" \
+    "$widget_bundle_id" "$SHORT_VERSION" "$BUILD_NUMBER" "$widget_min_macos" <<'PY'
+import plistlib, sys
+from pathlib import Path
+
+src, dst, bundle_id, short_ver, build_num, min_os = sys.argv[1:7]
+parsed = plistlib.loads(Path(src).read_bytes())
+parsed["CFBundleIdentifier"] = bundle_id
+parsed["CFBundleShortVersionString"] = short_ver
+parsed["CFBundleVersion"] = build_num
+parsed["LSMinimumSystemVersion"] = min_os
+Path(dst).write_bytes(plistlib.dumps(parsed, sort_keys=False))
+PY
+  plutil -lint "$appex/Contents/Info.plist" >/dev/null
+
+  xcrun --sdk macosx appintentsmetadataprocessor \
+    --output "$appex/Contents/Resources" --toolchain-dir "$toolchain" --module-name CloakWidgets \
+    --bundle-identifier "$widget_bundle_id" --sdk-root "$sdk" --xcode-version "$xcode_build" \
+    --platform-family macOS --deployment-target "$widget_min_macos" --target-triple "$widget_triple" \
+    --source-file-list "$widget_cache/sources.txt" --swift-const-vals-list "$widget_cache/values.txt" \
+    --compile-time-extraction --no-app-shortcuts-localization --force
+  if [ ! -d "$appex/Contents/Resources/Metadata.appintents" ]; then
+    echo "error: missing WidgetKit AppIntents metadata in $appex/Contents/Resources/Metadata.appintents" >&2
+    exit 1
+  fi
+  STAGED_WIDGETS=1
+  WIDGETS_STATUS="staged 0.11.12 CloakWidgets.appex (${widget_bundle_id}) -> Contents/PlugIns/"
+}
 
 # Discover signing identity before staging optional helpers so web-tools/build.py
 # receives --codesign-identity when building with a Developer ID certificate.
@@ -495,6 +595,14 @@ sign_target() {
       ;;
   esac
 }
+
+# Widgets share the signed app's Team ID group. Dev slots keep separate identities.
+if [ "$CHANNEL" = "prod" ]; then
+  case "$SIGN_IDENTITY" in
+    *"(367G3Z7G3J)") build_and_stage_widgets ;;
+    *) WIDGETS_STATUS="skipped (requires the Regents signing team)" ;;
+  esac
+fi
 
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   install -m 0755 "$AGENT_BIN" "$STAGE_APP/Contents/Helpers/cloak-agent"
@@ -814,6 +922,26 @@ if [ -n "$WALLET_CANDIDATE" ]; then
   STAGED_WALLET=1
 fi
 
+if [ -z "${CLOAK_APPLE_FM_BIN:-}" ] && [ "$BUNDLE_HELPERS" -eq 1 ] && [ "$(uname -m)" = arm64 ]; then
+  sdk_major="$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)"
+  if [ "$sdk_major" -ge 26 ]; then
+    echo "==> Building on-device Apple Intelligence helper"
+    MACOSX_DEPLOYMENT_TARGET=26.0 SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" \
+      run_cargo "$ROOT/desktop/helpers/apple-fm" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-apple-fm
+    CLOAK_APPLE_FM_BIN="$BIN_DIR/cloak-apple-fm"
+  fi
+fi
+if [ -n "${CLOAK_APPLE_FM_BIN:-}" ]; then
+  install -m 0644 "$ROOT/desktop/helpers/apple-fm/NOTICE.txt" "$STAGE_APP/Contents/Resources/Apple-FM-Notices.txt"
+  install -m 0755 "$CLOAK_APPLE_FM_BIN" "$STAGE_APP/Contents/Helpers/cloak-apple-fm"
+  if [ "$BUILD_PROFILE" = "release" ]; then
+    strip -x "$STAGE_APP/Contents/Helpers/cloak-apple-fm" 2>/dev/null || true
+  fi
+  STAGED_HELPERS+=("cloak-apple-fm")
+  STAGED_APPLE_FM=1
+  APPLE_FM_STATUS="staged -> Contents/Helpers/cloak-apple-fm"
+fi
+
 echo "==> Helper staging summary:"
 echo "    cloak-agent / cloak-share-worker : $([ "$BUNDLE_HELPERS" -eq 1 ] && echo 'staged -> Contents/Helpers/' || echo 'skipped (--no-helpers)')"
 echo "    cloak-near / cloak-sender        : $([ "$BUNDLE_HELPERS" -eq 1 ] && echo 'staged -> Contents/Helpers/' || echo 'skipped (--no-helpers)')"
@@ -822,8 +950,10 @@ echo "    tor                              : ${TOR_STATUS}"
 echo "    cloak-wallet                     : ${WALLET_STATUS}"
 echo "    cloak-handoff                    : ${HANDOFF_STATUS}"
 echo "    cloak-dictate                    : ${DICTATE_STATUS}"
+echo "    cloak-apple-fm                   : ${APPLE_FM_STATUS}"
 echo "    cloak-check-host                 : ${CHECK_HOST_STATUS}"
 echo "    cloak-web + firecrawl-local      : ${WEB_TOOLS_STATUS}"
+echo "    CloakWidgets.appex               : ${WIDGETS_STATUS}"
 
 cp "$ICON_SRC" "$STAGE_APP/Contents/Resources/AppIcon.icns"
 if [ -d "$ROOT/agent-worker/THIRD_PARTY_LICENSES/nanocode" ]; then
@@ -928,6 +1058,9 @@ if [ "$STAGED_TOR" -eq 1 ]; then
   sign_target "$STAGE_APP/Contents/Resources/tor/libevent-2.1.7.dylib"
   sign_target "$STAGE_APP/Contents/Resources/tor/tor"
 fi
+if [ "$STAGED_WIDGETS" -eq 1 ] && [ -d "$STAGE_APP/Contents/PlugIns/CloakWidgets.appex" ]; then
+  sign_target --entitlements "$WIDGET_ENTITLEMENTS" "$STAGE_APP/Contents/PlugIns/CloakWidgets.appex"
+fi
 
 # Pin SHA-256 digests AFTER helper/sidecar signing (codesign rewrites Mach-O headers)
 # and BEFORE sealing the outer .app bundle.
@@ -1027,7 +1160,11 @@ if fragments:
 manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 PY
 
-sign_target --entitlements "$ENTITLEMENTS" "$STAGE_APP"
+OUTER_ENTITLEMENTS="$ENTITLEMENTS"
+if [ "$STAGED_WIDGETS" -eq 1 ]; then
+  OUTER_ENTITLEMENTS="$PROD_ENTITLEMENTS"
+fi
+sign_target --entitlements "$OUTER_ENTITLEMENTS" "$STAGE_APP"
 codesign --verify --deep --strict --verbose=2 "$STAGE_APP"
 
 if [ "$SIGN_MODE" = "developer_id" ]; then
@@ -1052,7 +1189,7 @@ printf '%s\n' "$PROBE_JSON"
 
 python3 - "$DISPLAY_NAME" "$BUNDLE_ID" "$CHANNEL" "$DEV_LABEL" "$BUNDLE_HELPERS" \
   "$STAGED_LLAMA_SERVER" "$STAGED_HANDOFF" "$STAGED_DICTATE" "$STAGED_CHECK_HOST" "$STAGED_CHECK_GUEST" \
-  "$STAGED_WEB_TOOLS" "$STAGED_WALLET" \
+  "$STAGED_WEB_TOOLS" "$STAGED_WALLET" "$STAGED_APPLE_FM" \
   "$STAGE_APP/Contents" "$PROBE_JSON" <<'PY'
 import hashlib, json, os, plistlib, sys
 from pathlib import Path
@@ -1070,9 +1207,10 @@ from pathlib import Path
     staged_check_guest,
     staged_web_tools,
     staged_wallet,
+    staged_apple_fm,
     contents_str,
     raw,
-) = sys.argv[1:15]
+) = sys.argv[1:17]
 contents = Path(contents_str)
 data = json.loads(raw)
 assert data["channel"] == bundle_channel, f"expected {bundle_channel} channel: {data}"
@@ -1138,6 +1276,8 @@ if staged_web_tools == "1":
     assert_pinned("Resources/web-tools/firecrawl-local", require_exec=True)
 if staged_wallet == "1":
     assert_pinned("Helpers/cloak-wallet", require_exec=True)
+if staged_apple_fm == "1":
+    assert_pinned("Helpers/cloak-apple-fm", require_exec=True)
 PY
 
 if [ "$DO_INSTALL" -eq 1 ]; then

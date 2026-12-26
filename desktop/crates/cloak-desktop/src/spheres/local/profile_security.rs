@@ -1,6 +1,7 @@
 //! Pillar 5 (`inbox`, `memory_projects`), Pillar 6 (`secrets_broker` + Local PQC Audit),
 //! and Pillar 7 (`datasets`, `archive` + Legacy Chat Continuity, `local_access`, `overview`).
 
+mod inbox;
 use crate::runtime_packs::offline_data::{DATASETS, DatasetAction};
 use crate::runtime_packs::{
     PackPolicy, RuntimePackStatus, RuntimePacksGlobal, find_spec as find_runtime_pack_spec,
@@ -17,28 +18,24 @@ use crate::spheres::local::{
     },
     content_tools::read_input_raw,
     registry::{
-        LocalPage, render_inline_mode_switch_bar, render_virtual_or_empty, render_virtual_rows,
-        render_wrapped_url_row, vrow_line,
+        LocalPage, RowActions, render_inline_mode_switch_bar, render_virtual_or_empty,
+        render_virtual_rows, render_wrapped_url_row, vrow_line,
     },
     state::{LocalUiState, local_ui_entity},
 };
-use crate::spheres::settings::SettingsAnchor;
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::{
     knowledge_history::{KnowledgeHistoryStore, KnowledgeSnapshotKind},
     pqc_audit::{self, PqcAuditMode, PqcCookbookEntry, PqcFinding, PqcStatus, PqcTlsProbeRequest},
-    private_inbox::{
-        PrivateInboxItem, PrivateInboxSource, PrivateInboxStatus, PrivateInboxStore,
-        is_refused_secret_file, safe_library_slug,
-    },
+    private_inbox::{PrivateInboxItem, PrivateInboxSource, PrivateInboxStatus, PrivateInboxStore},
     security_profile::SecurityProfile,
     storage::{
         default_data_dir, file_stamp, read_bounded_regular_file_if_present, reject_symlink_path,
     },
 };
 use cloak_desktop_service::{
-    DesktopService, LifecycleEvent, SecretsBrokerPolicyUpdate, SecretsBrokerRuntimeSnapshot,
+    DesktopService, SecretsBrokerPolicyUpdate, SecretsBrokerRuntimeSnapshot,
     domains::legacy_chat_import::{
         LegacyChatImportReport, LegacyChatSource, LegacyImportError, LegacyStoreKind,
     },
@@ -51,12 +48,12 @@ use cloak_ui_kit::{
 use gpui_kit::component::{
     ActiveTheme as _,
     button::Button,
-    input::{InputEvent, InputState},
+    input::{InputEvent, InputState, Textarea, TextareaState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use uuid::Uuid;
 
 type WinCx<'a, 'b> = &'a mut Context<'b, WorkspaceWindow>;
@@ -200,11 +197,18 @@ fn private_inbox_item_to_row(item: PrivateInboxItem) -> LocalInboxEntry {
         source_label: inbox_source_label(&item),
         status: inbox_status_str(item.status),
         created_at: item.created_at.format("%Y-%m-%d %H:%M UTC").to_string(),
-        promoted: !item.promoted_to.is_empty(),
+        promoted: item
+            .promoted_to
+            .iter()
+            .any(|target| !target.starts_with("library:")),
         title: item.title,
         preview,
         content: item.content,
-        promoted_to: item.promoted_to,
+        promoted_to: item
+            .promoted_to
+            .into_iter()
+            .filter(|t| !t.starts_with("library:"))
+            .collect(),
         is_live: true,
     }
 }
@@ -220,9 +224,15 @@ fn snapshot_kind_str(kind: KnowledgeSnapshotKind) -> &'static str {
 }
 
 #[derive(Clone)]
+pub(crate) struct InboxEdit {
+    id: String,
+    original: String,
+    input: Entity<TextareaState>,
+}
+
+#[derive(Clone)]
 enum InboxMutation {
     SetStatus(PrivateInboxStatus),
-    Promote(String),
     Delete,
 }
 
@@ -526,7 +536,7 @@ impl WorkspaceWindow {
         (!live.locked).then_some(live.service_generation)
     }
 
-    pub(super) fn local_action_generation(&self, cx: &App) -> Option<u64> {
+    pub(crate) fn local_action_generation(&self, cx: &App) -> Option<u64> {
         (!self.is_any_break_ui_active(cx))
             .then(|| self.local_unlocked_generation(cx))
             .flatten()
@@ -696,7 +706,7 @@ impl WorkspaceWindow {
         Ok(KnowledgeHistoryStore::open(&data_dir))
     }
 
-    fn sync_snapshots_from_disk(&self, force: bool, cx: &mut Context<Self>) {
+    pub(super) fn sync_snapshots_from_disk(&self, force: bool, cx: &mut Context<Self>) {
         if self.local_unlocked_generation(cx).is_none() {
             return;
         }
@@ -731,224 +741,8 @@ impl WorkspaceWindow {
         });
     }
 
-    fn apply_inbox_mutation(&mut self, id_str: &str, op: InboxMutation, cx: &mut Context<Self>) {
-        let (Ok(uid), Some(dir)) = (Uuid::parse_str(id_str), self.guard_inbox_mutation_dir(cx))
-        else {
-            return;
-        };
-        let mut store = PrivateInboxStore::open(&dir);
-        let res = match op {
-            InboxMutation::SetStatus(st) => store.set_status(uid, st).map(|_| match st {
-                PrivateInboxStatus::Archived => "Archived Private Inbox item.".into(),
-                _ => format!("Updated item status to {}.", inbox_status_str(st)),
-            }),
-            InboxMutation::Promote(slug) => store
-                .record_promotion(uid, &format!("library:{slug}"))
-                .map(|_| format!("Recorded promotion to approved Library as '{slug}'.")),
-            InboxMutation::Delete => store
-                .delete(uid)
-                .map(|()| "Deleted item from Private Inbox.".into()),
-        };
-        self.finish_inbox_mutation(res, cx);
-    }
-
-    fn finish_inbox_mutation(
-        &mut self,
-        res: Result<String, impl ToString>,
-        cx: &mut Context<Self>,
-    ) {
-        self.sync_private_inbox_from_disk(res.is_ok(), cx);
-        self.set_local_status_notice(res.unwrap_or_else(|e| e.to_string()), cx);
-    }
-
-    fn save_private_inbox_note(
-        &mut self,
-        note_input: &Option<Entity<InputState>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let body = read_input_raw(note_input, cx);
-        let Some(data_dir) = self.guard_inbox_mutation_dir(cx) else {
-            return;
-        };
-        if local_ui_entity(&self.window_id, cx)
-            .read(cx)
-            .inbox_corrupt_notice
-            .is_some()
-        {
-            let msg = "Private Inbox file needs recovery before saving new notes.";
-            return self.set_local_status_notice(msg.into(), cx);
-        }
-        let mut store = PrivateInboxStore::open(&data_dir);
-        let res = store
-            .add_item(None, body, PrivateInboxSource::Note, None)
-            .map(|added| {
-                if let Some(inp) = note_input {
-                    inp.update(cx, |s, cx| s.set_value("", window, cx));
-                }
-                format!("Saved '{}' to Private Inbox.", added.title)
-            });
-        self.finish_inbox_mutation(res, cx);
-    }
-
-    pub(crate) fn render_local_inbox_page(
-        &self,
-        narrow_320: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        self.sync_private_inbox_from_disk(false, cx);
-        let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let items = inbox_items_for_mode(&ui.inbox_items, self.break_ui_mode(cx));
-        let (refused, corrupt, scroll, sel_id, note_inp) = (
-            ui.inbox_refused_notice.clone(),
-            ui.inbox_corrupt_notice.clone(),
-            ui.inbox_scroll.clone(),
-            ui.inbox_selected_id.clone(),
-            ui.inbox_note_input.clone(),
-        );
-        let sel_entry = sel_id
-            .as_deref()
-            .and_then(|s| items.iter().find(|i| i.id == s))
-            .cloned();
-        let locked = self.session.read(cx).locked;
-        let ro = locked || self.is_any_break_ui_active(cx);
-        let note_save = note_inp.clone();
-        let actions = ActionBar::new("inbox-header-actions")
-            .secondary(Btn::v_win_act(
-                "inbox-refresh-btn",
-                "Refresh",
-                Btn::Ghost,
-                |this, _, cx| {
-                    this.sync_private_inbox_from_disk(true, cx);
-                    cx.notify();
-                },
-                cx,
-            ))
-            .secondary(Btn::v_win_act(
-                "inbox-test-secret-guard",
-                "Verify .env Guard",
-                Btn::Ghost,
-                |this, _, cx| {
-                    let (e, p) = (
-                        is_refused_secret_file(Path::new(".env.local")),
-                        is_refused_secret_file(Path::new("server.pem")),
-                    );
-                    let m = format!(
-                        "Secret-file guard active: .env.local refused={e}, server.pem refused={p}. Sensitive files are never ingested."
-                    );
-                    this.update_local_ui(cx, |s| s.inbox_refused_notice = Some(m));
-                },
-                cx,
-            ))
-            .primary(Btn::v_win_act(
-                "inbox-open-ai-profile",
-                "AI Profile",
-                Btn::Primary,
-                |t, _, cx| t.navigate_local_page(LocalPage::AiProfile, cx),
-                cx,
-            ))
-            .render(cx)
-            .into_any_element();
-        let save_btn = Btn::v_win(
-            "inbox-add-note-btn",
-            "Save Note",
-            Btn::Primary,
-            ro,
-            move |this, w, cx| this.save_private_inbox_note(&note_save, w, cx),
-            cx,
-        );
-        let list = render_virtual_or_empty(
-            items,
-            (
-                "inbox-empty-state",
-                "Private Inbox is clear",
-                "Use Save to Inbox in Quick Bar or capture a local note above. \
-                 Items stay on this device in private-inbox/items.json.",
-                None,
-            ),
-            "local-inbox-virtual",
-            (if narrow_320 { 172.0 } else { 92.0 }, 360.0),
-            &scroll,
-            cx,
-            move |_, item, _, _, cx| {
-                render_inbox_row(item, narrow_320, sel_id.as_deref(), locked, ro, cx)
-            },
-        );
-        page_form(
-            "local-inbox-page",
-            "Private Inbox",
-            "Backed directly by <data_dir>/private-inbox/items.json (0600). \
-             Notes saved from Quick Bar appear here immediately and persist across restarts.",
-            None,
-            Some(actions),
-            cx,
-        )
-        .when_some(corrupt, |f, c| {
-            f.banner(
-                Tone::ErrorRed,
-                "Private Inbox File Protected (Needs Recovery)",
-                Some(c.into()),
-                cx,
-            )
-        })
-        .when_some(refused, |f, r| {
-            f.banner(
-                Tone::SecurityOrange,
-                "Automatic Secret-File Refusal Guard",
-                Some(r.into()),
-                cx,
-            )
-        })
-        .standalone(
-            Ui::input_bar("inbox-quick-note-input", note_inp.as_ref(), save_btn),
-            cx,
-        )
-        .when_some(sel_entry, |f, e| {
-            f.standalone(render_inbox_detail_card(e, locked, cx), cx)
-        })
-        .standalone(list, cx)
-        .finish_scroll(cx)
-    }
-
     fn capture_knowledge_snapshot(&mut self, cx: &mut Context<Self>) {
-        if self.local_action_generation(cx).is_none() {
-            return;
-        }
-        let store = match self.local_snapshot_store() {
-            Ok(s) => s,
-            Err(e) => {
-                return self.set_local_status_notice(format!("Could not open snapshots: {e}"), cx);
-            }
-        };
-        let payload = serde_json::to_string_pretty(&self.service.preferences_snapshot())
-            .unwrap_or_else(|_| "{}".into());
-        let notice = match store.capture(
-            KnowledgeSnapshotKind::Combined,
-            "Manual local workspace snapshot",
-            &payload,
-        ) {
-            Ok(meta) => {
-                let id = meta.id.to_string();
-                let seen = local_ui_entity(&self.window_id, cx)
-                    .read(cx)
-                    .snapshots
-                    .iter()
-                    .any(|e| e.id == id);
-                self.sync_snapshots_from_disk(true, cx);
-                if seen {
-                    let sha: String = meta.sha256.chars().take(16).collect();
-                    format!(
-                        "Workspace unchanged since latest snapshot (sha256:{sha} deduplicated)."
-                    )
-                } else {
-                    "Captured owner-only 0600 Knowledge Snapshot \
-                     (SHA-256 deduplicated, max 50 retained)."
-                        .into()
-                }
-            }
-            Err(e) => format!("Could not capture Knowledge Snapshot: {e}"),
-        };
-        self.set_local_status_notice(notice, cx);
+        self.capture_knowledge_snapshot_v2(cx);
     }
 
     pub(crate) fn render_local_memory_and_projects(
@@ -999,14 +793,15 @@ impl WorkspaceWindow {
             (
                 "snapshots-empty",
                 "No Knowledge Snapshots saved",
-                "Choose Capture Snapshot to save your current preferences.",
+                "Choose Capture Snapshot to save your profile, local memory, and active project.",
                 None,
             ),
             "local-snapshots-virtual",
             (if narrow_320 { 110.0 } else { 76.0 }, 260.0),
             &scroll,
             cx,
-            |_, s, _, _, cx| {
+            move |this, s, _, _, cx| {
+                let controls = this.render_snapshot_restore_controls(s.id.clone(), blocked, cx);
                 vrow_line(
                     format!("snapshot-row-{}", s.id),
                     format!("[{}] {}", s.kind, end(&s.label, 48)),
@@ -1016,13 +811,7 @@ impl WorkspaceWindow {
                         mid(&s.sha256_short, 16),
                         Fmt::bytes(s.bytes)
                     ),
-                    Btn::of(
-                        format!("snapshot-rollback-{}", s.id),
-                        "Read-only",
-                        Btn::Ghost,
-                        true,
-                        |_, _, _| {},
-                    ),
+                    controls,
                     cx,
                 )
             },
@@ -1030,12 +819,13 @@ impl WorkspaceWindow {
         let mut form = page_form(
             "local-memory-projects-surface",
             "Memory & Projects",
-            "Edit local notes and review project access and saved preferences.",
+            "Edit local notes, switch your active project, and restore knowledge snapshots.",
             None,
             Some(actions),
             cx,
         )
-        .standalone(memory, cx);
+        .standalone(memory, cx)
+        .standalone(self.render_saved_projects_section(blocked, cx), cx);
         if ws.grants.is_empty() {
             form = form.standalone(
                 EmptyState::new(
@@ -1093,7 +883,8 @@ impl WorkspaceWindow {
                     plural(snap_count, "snapshot", "snapshots")
                 ),
                 Some(
-                    "Save up to 50 versions of your preferences. Saved snapshots are read-only."
+                    "Save up to 50 versions of your AI Profile, local memory, saved projects, and \
+                     active project. Restoring automatically saves a safety checkpoint first."
                         .into(),
                 ),
                 cx,
@@ -1479,6 +1270,35 @@ impl WorkspaceWindow {
         form.finish_scroll(cx)
     }
 
+    fn restore_mac_archive(&mut self, cx: &mut Context<Self>) {
+        let Some(generation) = self.local_action_generation(cx) else {
+            return;
+        };
+        let dev = crate::updater::current_bundle_identity(cx).is_dev;
+        let service = self.service.clone();
+        self.spawn_bg(
+            (generation, true, |s| &mut s.legacy_import_gen),
+            |s| {
+                s.legacy_import_running = true;
+                s.legacy_import_error = None;
+                s.status_notice = None;
+            },
+            move || service.restore_mac_archive(generation, dev),
+            |_, s, result, allowed, _| {
+                s.legacy_import_running = false;
+                if allowed {
+                    match result {
+                        Ok(()) => {
+                            s.status_notice = Some("Restored. Review connections in Apps.".into())
+                        }
+                        Err(e) => s.legacy_import_error = Some(e),
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
     fn trigger_legacy_chat_import(
         &mut self,
         path_override: String,
@@ -1532,7 +1352,11 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(crate) fn render_local_archive_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_local_archive_page(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         const KINDS: &[(Option<LegacyStoreKind>, &str)] = &[
             (None, "Auto-detect"),
             (
@@ -1544,22 +1368,6 @@ impl WorkspaceWindow {
                 "Windows / Linux (SQLite)",
             ),
         ];
-        const ARCHIVE_ACTIONS: &[(&str, &str, &str, &str, Btn)] = &[
-            (
-                "Export a Folder",
-                "Set a passphrase and keep it for when you restore the files.",
-                "archive-v2-export",
-                "Export in Files & Search",
-                Btn::Primary,
-            ),
-            (
-                "Restore a Folder",
-                "Enter the archive passphrase and choose where to create the new folder.",
-                "archive-v2-restore",
-                "Restore in Files & Search",
-                Btn::Ghost,
-            ),
-        ];
         let ro = self.session.read(cx).locked || self.is_any_break_ui_active(cx);
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
         let (running, kind) = (ui.legacy_import_running, ui.legacy_import_kind);
@@ -1569,7 +1377,8 @@ impl WorkspaceWindow {
             ui.legacy_import_path_input.clone(),
         );
         let path_btn = path_inp.clone();
-        let active_save = self.service.workspace_agent_snapshot().save_history_enabled;
+        let workspace = self.service.workspace_agent_snapshot();
+        let active_save = workspace.save_history_enabled;
         let def_dir = if crate::updater::current_bundle_identity(cx).is_dev {
             self.service.data_dir()
         } else {
@@ -1577,15 +1386,29 @@ impl WorkspaceWindow {
         };
         let def_dir = mid(&def_dir.display().to_string(), 62);
         let run_lbl = Fmt::pick(running, "Importing…", "Import chats");
-        let mut form = page_form(
+        let full_archive = self.render_full_archive_section(ro, window, cx);
+        let form = page_form(
             "local-archive-page",
             "Backup, Restore & Chat Import",
-            "Back up files from approved folders or import chats from Cloak 0.11.x.",
-            Some((".cloaklibrary v1".into(), Badge::LocalOnly)),
+            "Export or selectively restore encrypted .cloaklibrary backups, or import 0.11.x chats.",
+            Some((".cloaklibrary v1/v2".into(), Badge::LocalOnly)),
             None,
             cx,
-        )
-        .section_sub(
+        ).standalone(full_archive, cx);
+        let form =
+            if self.service.mac_archive_available() {
+                form.view_action(
+                "Earlier Mac data",
+                "Restore payment history, paired phones and app rules. Restored apps stay paused.",
+                ("mac-archive-restore", "Restore", Btn::Primary, running || ro),
+                |this, cx| this.restore_mac_archive(cx),
+                cx,
+            )
+            } else {
+                form
+            };
+
+        form.section_sub(
             "legacy-chat-import-group",
             "Chats from Cloak 0.11.x",
             "Copies chats into encrypted storage. The originals stay untouched.",
@@ -1610,14 +1433,20 @@ impl WorkspaceWindow {
         })
         .view_action(
             "Chat history",
-            "Keeps your current saving preference if you’ve set one.",
+            if workspace.paranoid_mode {
+                "Chat import is paused in Paranoid Mode."
+            } else {
+                "Keeps your current saving preference."
+            },
             (
                 "legacy-chat-import-run-btn",
                 run_lbl,
                 Btn::Primary,
-                running || ro,
+                running || ro || workspace.paranoid_mode,
             ),
-            move |this, cx| this.trigger_legacy_chat_import(read_input_raw(&path_btn, cx), kind, cx),
+            move |this, cx| {
+                this.trigger_legacy_chat_import(read_input_raw(&path_btn, cx), kind, cx)
+            },
             cx,
         )
         .when_some(err, |f, e| {
@@ -1626,88 +1455,11 @@ impl WorkspaceWindow {
         .when_some(report, |f, r| {
             f.standalone(render_legacy_import_report(r, active_save, cx), cx)
         })
-        .section_sub(
-            "archive-v2-group",
-            "Encrypted Folder Archives",
-            "Each .cloaklibrary v1 archive contains only the indexed files from one approved folder.",
-            cx,
-        );
-        for &(title, sub, id, lbl, btn_kind) in ARCHIVE_ACTIONS {
-            form = form.view_action(
-                title,
-                sub,
-                (id, lbl, btn_kind, ro),
-                |this, cx| this.navigate_local_page(LocalPage::Library, cx),
-                cx,
-            );
-        }
-        form.finish_scroll(cx)
+        .finish_scroll(cx)
     }
 
     pub(crate) fn render_local_access_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let sess = self.session.read(cx).clone();
-        let door = self.service.door_gateway_snapshot();
-        let port = door.bound_port.unwrap_or(door.configured_port);
-        let status = sess.door_status_label(door.paused, &door);
-        page_form(
-            "local-access-page",
-            "Local Access",
-            "Manage connections to this device.",
-            None,
-            None,
-            cx,
-        )
-        .bare_section("local-access-group", cx)
-        .sub(
-            "Connected Apps",
-            format!("{status} · 127.0.0.1:{port}"),
-            Btn::pair(
-                Btn::v_win_act(
-                    "local-access-open-apps",
-                    "Manage Apps",
-                    Btn::Ghost,
-                    |this, w, cx| this.select_sphere(crate::state::CloakSphere::Apps, w, cx),
-                    cx,
-                ),
-                Btn::v_win_act(
-                    "local-access-open-remote-hosts",
-                    "Remote Hosts",
-                    Btn::Ghost,
-                    |this, w, cx| {
-                        let _ = this.open_settings_at(SettingsAnchor::RemoteHosts, w, cx);
-                    },
-                    cx,
-                ),
-            ),
-            cx,
-        )
-        .view_action(
-            "Strict Offline Session",
-            "Blocks all internet connections across models, packs, websites, and cloud services.",
-            (
-                "local-access-toggle-offline",
-                Fmt::pick(
-                    sess.offline_session_enforced,
-                    "Turn Off Offline Session",
-                    "Enable Strict Offline",
-                ),
-                Btn::Primary,
-                sess.locked,
-            ),
-            |this, cx| {
-                if this.local_action_generation(cx).is_none() {
-                    return;
-                }
-                let next = !this.session.read(cx).offline_session_enforced;
-                let _ = this
-                    .service
-                    .handle_lifecycle_event(LifecycleEvent::OfflineEnforced(next));
-                this.refresh_all_stores(cx);
-                cx.notify();
-            },
-            cx,
-        )
-        .finish_scroll(cx)
+        self.render_local_access_page_impl(cx)
     }
 
     pub(crate) fn render_local_overview_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2385,145 +2137,6 @@ fn render_broker_remote_sections(
         }
     }
     form
-}
-
-fn render_inbox_detail_card(
-    entry: LocalInboxEntry,
-    locked: bool,
-    cx: WinCx<'_, '_>,
-) -> Stateful<Div> {
-    let mut sub = format!("{} · {}", entry.source_label, entry.created_at);
-    if !entry.promoted_to.is_empty() {
-        sub.push_str(&format!(" · Promoted: {}", entry.promoted_to.join(", ")));
-    }
-    let copy = copy_btn(
-        "inbox-detail-copy",
-        "Copy Full Text",
-        entry.content.clone(),
-        "Copied Private Inbox note to clipboard.",
-        locked,
-        cx,
-    );
-    let close = Btn::v_ghost(
-        "inbox-detail-close",
-        "Close",
-        |this, cx| this.update_local_ui(cx, |s| s.inbox_selected_id = None),
-        cx,
-    );
-    Ui::titled_card(
-        "inbox-selected-detail-card",
-        format!("{} · {}", entry.title, entry.status),
-        Some(sub.into()),
-        None,
-        cx,
-    )
-    .child(Ui::inset_text(entry.content, false, cx))
-    .child(Btn::pair(copy, close))
-}
-
-fn render_inbox_row(
-    item: &LocalInboxEntry,
-    narrow_320: bool,
-    selected_id: Option<&str>,
-    locked: bool,
-    read_only: bool,
-    cx: WinRef<'_, '_>,
-) -> Stateful<Div> {
-    use InboxMutation::{Delete, Promote, SetStatus};
-    use PrivateInboxStatus::{Archived, Inbox, Triaged};
-
-    let (id, is_open) = (&item.id, selected_id == Some(item.id.as_str()));
-    let next_st = if item.status == "Inbox" {
-        Triaged
-    } else {
-        Inbox
-    };
-    let ops = [
-        (
-            true,
-            "handle",
-            Fmt::pick(item.status == "Inbox", "Mark Handled", "Reopen"),
-            Btn::Ghost,
-            false,
-            SetStatus(next_st),
-        ),
-        (
-            item.status != "Archived",
-            "archive",
-            "Archive",
-            Btn::Ghost,
-            false,
-            SetStatus(Archived),
-        ),
-        (
-            true,
-            "promote",
-            Fmt::pick(item.promoted, "Promoted", "Promote"),
-            Btn::Primary,
-            item.promoted,
-            Promote(safe_library_slug(&item.title)),
-        ),
-        (true, "delete", "Delete", Btn::Danger, false, Delete),
-    ];
-    let id_open = id.clone();
-    let actions = Ui::row_wrap()
-        .gap_1()
-        .w_full()
-        .child(Btn::v_win_act(
-            format!("inbox-open-{id}"),
-            Fmt::pick(is_open, "Hide", "Open"),
-            Btn::Ghost,
-            move |this, _, cx| {
-                this.update_local_ui(cx, |s| toggle_opt(&mut s.inbox_selected_id, &id_open));
-            },
-            cx,
-        ))
-        .child(copy_btn(
-            format!("inbox-copy-{id}"),
-            "Copy",
-            item.content.clone(),
-            "Copied Private Inbox item to clipboard.",
-            locked,
-            cx,
-        ))
-        .children(ops.into_iter().filter(|(show, ..)| *show).map(
-            |(_, pre, lbl, kind, extra_dis, op)| {
-                let row_id = id.clone();
-                Btn::v_win(
-                    format!("inbox-{pre}-{id}"),
-                    lbl,
-                    kind,
-                    read_only || !item.is_live || extra_dis,
-                    move |this, _, cx| this.apply_inbox_mutation(&row_id, op.clone(), cx),
-                    cx,
-                )
-            },
-        ));
-    let full_title = format!("{} · {}", collapse_ws(&item.title), item.status);
-    let full_sub = format!(
-        "{} · {} · {}",
-        collapse_ws(&item.preview),
-        collapse_ws(&item.source_label),
-        collapse_ws(&item.created_at)
-    );
-    let row_id = format!("inbox-row-{id}");
-    if narrow_320 {
-        return Row::new(end(&full_title, 48))
-            .subtitle(end(&full_sub, 84))
-            .stacked(true)
-            .trailing(actions)
-            .render(cx)
-            .id(row_id)
-            .border_b_1()
-            .border_color(cx.theme().border);
-    }
-    vrow_line(
-        row_id,
-        end(&full_title, 64),
-        end(&full_sub, 110),
-        actions,
-        cx,
-    )
 }
 
 fn pqc_status(status: PqcStatus) -> (&'static str, Badge) {

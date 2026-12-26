@@ -271,7 +271,7 @@ impl PlatformCapabilities {
             airdrop_share: is_macos,
             app_icon_visibility_control: is_macos,
             supports_dock_reopen_without_windows: is_macos,
-            zkapi_sealed_vm: is_macos,
+            zkapi_sealed_vm: is_apple_silicon,
             offline_media_search_pack: host_os == HostOs::Windows,
             runtime_pack_os: os_str,
             runtime_pack_arch: arch_str,

@@ -456,6 +456,7 @@ impl WorkspaceWindow {
         }
         if target == CloakSphere::Local {
             self.refresh_preferences_store(cx);
+            self.refresh_local_access_if_active(cx);
             self.sync_candidate_input(window, cx);
         }
         window.focus(&self.window_focus, cx);
@@ -517,8 +518,25 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let is_dev = cx
+            .try_global::<crate::updater::AppBundleIdentity>()
+            .is_none_or(|id| id.is_dev);
         if self.external_navigation_blocked(cx) {
+            // Clear optimistic control state without executing a blocked command.
+            if cloak_platform::parse_authenticated_widget_action_url(raw_url, is_dev).is_some() {
+                crate::macos_shell_bridge::publish_widget_snapshot(&self.service, is_dev);
+            }
             return false;
+        }
+        if let Some(handled) = crate::macos_shell_bridge::handle_authenticated_widget_url(
+            raw_url,
+            is_dev,
+            &self.service.clone(),
+            self,
+            window,
+            cx,
+        ) {
+            return handled;
         }
         let parsed = match ShellCommand::parse_cloak_url(raw_url) {
             Ok(cmd) => cmd,

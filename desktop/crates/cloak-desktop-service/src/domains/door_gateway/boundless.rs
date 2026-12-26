@@ -93,6 +93,7 @@ impl DesktopService {
             g.boundless.startup_error = spend.and(host).err();
         }
         rt.resume_boundless_payments();
+        rt.resume_zkapi_expiry_guard();
     }
 
     fn spawn_boundless_door_op<T, F, Fut>(
@@ -415,22 +416,29 @@ impl DesktopService {
         let cfg = self.door_rt().door_state.config();
         if let Some(exp) = cfg.deposit_expires {
             let now_unix = Utc::now().timestamp().max(0) as u64;
-            let (status, note) = if exp <= now_unix {
-                (
-                    "Deposit expired",
-                    "Withdraw remaining ETH in Private Funds.",
+            let status = zkapi::format_zkapi_expiry_short(exp, now_unix);
+            let date_suffix = zkapi::format_zkapi_expiry_date(exp)
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default();
+            let note = if exp <= now_unix {
+                format!(
+                    "Deposit expired{date_suffix}. Open Anon Inference to check status or withdraw."
+                )
+            } else if cfg.auto_withdraw_before_expiry {
+                format!(
+                    "Tor only{date_suffix} · Auto-withdraw 3 days before expiry. Keep Cloak and zkAPI running."
                 )
             } else {
-                ("Deposit active", "Unlinkable ticket deposit (Tor only).")
+                format!("Tor only{date_suffix} · Auto-withdraw off. Withdraw before expiry.")
             };
             wallet_rails.push(CloudRailBalanceItem {
                 rail_id: "zkapi:eth-deposit".into(),
                 rail_name: "Anon Inference (zkAPI)".into(),
                 asset_label: "ETH".into(),
-                amount_display: status.into(),
+                amount_display: status,
                 amount_micro_usd: None,
                 reserved_display: None,
-                note: note.into(),
+                note,
                 funding_kind: CloudFundingKind::WalletPayment,
                 separate_from_wallet: false,
                 freshness: CloudBalanceFreshness::Cached,

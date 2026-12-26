@@ -400,6 +400,7 @@ pub(super) fn render_work_trace_section(
                     .min_w_0()
                     .items_center()
                     .gap_1p5()
+                    .child(UiSurface::quiet(format!("{}.", ix + 1), cx).font_features(tnum.clone()))
                     .child(BrandMark::icon(ic, 12.).text_color(acc))
                     .child(meta_chip(st.kind.label(), t.muted_foreground, cx))
                     .child(
@@ -408,11 +409,6 @@ pub(super) fn render_work_trace_section(
                             .font_medium()
                             .text_color(t.foreground)
                             .child(st.tool_name.clone()),
-                    )
-                    .child(
-                        UiSurface::quiet(Format::middle_truncate(&st.summary, 46), cx)
-                            .flex_1()
-                            .min_w_0(),
                     );
                 let mut right = h_flex().flex_shrink_0().items_center().gap_1p5();
                 if let Some(d) = format_step_duration_ms(st.elapsed_ms) {
@@ -426,11 +422,21 @@ pub(super) fn render_work_trace_section(
                             .font_features(tnum.clone()),
                     );
                 }
-                UiSurface::bar()
+                let mut step_box = v_flex()
                     .id(format!("{prefix}-work-trace-step-{mid}-{ix}"))
-                    .justify_between()
-                    .child(left)
-                    .child(right)
+                    .w_full()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(UiSurface::bar().justify_between().child(left).child(right));
+                if !st.summary.trim().is_empty() {
+                    step_box = step_box.child(
+                        UiSurface::quiet(st.summary.clone(), cx)
+                            .pl(px(16.))
+                            .w_full()
+                            .min_w_0(),
+                    );
+                }
+                step_box
             });
         wrap = wrap.child(
             inset_box(cx)
@@ -749,41 +755,39 @@ impl ChatCtx {
         });
     }
 
-    pub fn attach_file_path(
+    pub fn attach_files(
         &self,
         (scope, rev): (SaveAckScope, u64),
-        (path, filename): (PathBuf, String),
+        paths: Vec<PathBuf>,
         ok_msg: Option<&'static str>,
         w: &mut Window,
         cx: &mut App,
     ) {
-        let max_b = cloak_desktop_service::domains::workspace_agent::MAX_CHAT_ATTACHMENT_BYTES;
-        let cap_gen = self.service.snapshot().ok().map(|s| s.service_generation);
+        if !self.is_live_unlocked_normal(cx) {
+            return;
+        }
+        if let Err(error) = self.service.workspace_begin_attachment_read(&scope, rev) {
+            self.toast(&error, cx);
+            return;
+        }
+        self.saved_work
+            .update(cx, |composer, cx| composer.refresh(w, cx));
         let ctx = self.clone();
+        let service = self.service.clone();
         let bg = cx.background_executor().spawn(async move {
-            cloak_core::storage::read_bounded_regular_file_if_present(&path, max_b, "attachment")
+            let prepared =
+                cloak_desktop_service::domains::workspace_agent::attachments::prepare_chat_files(
+                    &paths,
+                    &service.data_dir(),
+                );
+            service.workspace_finish_attachment_read(&scope, prepared)
         });
-        w.spawn(cx, async move |cx| {
-            let out = bg.await;
-            let _ = cx.update(|_, cx| {
-                let ok = ctx.is_live_unlocked_normal(cx)
-                    && ctx.service.snapshot().is_ok_and(|s| {
-                        !s.locked
-                            && Some(s.service_generation) == cap_gen
-                            && s.service_generation == scope.service_gen
-                    });
-                if !ok {
-                    return;
+        cx.spawn(async move |cx| {
+            let result = bg.await;
+            cx.update(|cx| {
+                if ctx.is_live_unlocked_normal(cx) {
+                    ctx.toast_result(result, ok_msg, cx);
                 }
-                let res = match out {
-                    Ok(Some(b)) => ctx
-                        .service
-                        .workspace_attach_bytes_to_thread_scoped(&scope, rev, &filename, &b)
-                        .map(|_| ()),
-                    Ok(None) => Err("Selected file is no longer present.".into()),
-                    Err(e) => Err(format!("Could not read file: {e}")),
-                };
-                ctx.toast_result(res, ok_msg, cx);
             });
         })
         .detach();
@@ -1078,6 +1082,8 @@ impl ChatUiState {
             scan_gen: self.rail.scan_gen.saturating_add(1),
             ..Default::default()
         };
+        self.details_open = false;
+        self.details_tab = DetailsTab::Summary;
         self.s = ChatSessionUi::default();
         self.diff_state
             .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));

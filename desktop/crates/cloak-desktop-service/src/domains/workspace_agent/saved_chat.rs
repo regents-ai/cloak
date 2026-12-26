@@ -1078,6 +1078,9 @@ impl SavedTurn {
             .thread_by_id(id)
             .ok_or(StartTurnError::NotFound)?;
         let item_id = pending.as_ref().map(|p| p.item.id.clone());
+        if thread.preparing_files && item_id.is_none() {
+            return Err(StartTurnError::Busy);
+        }
         let queued = item_id
             .as_deref()
             .map(|item| waiting_attachments_for_item(&thread.save, item));
@@ -1280,6 +1283,7 @@ impl WorkspaceAgentState {
                 continue;
             }
             let t = Arc::make_mut(slot);
+            t.preparing_files = false;
             t.thread_generation = t.thread_generation.saturating_add(1);
             if let Some(cancel) = self.active_cancels.get(&t.id) {
                 t.halt_run_state(true, true, false);
@@ -1870,11 +1874,10 @@ impl DesktopService {
             .save
             .check_draft(expected_draft_rev, &thread.draft)
             .map_err(StartTurnError::DraftConflict)?;
-        if thread
-            .save
-            .in_flight_turn
-            .as_ref()
-            .is_some_and(|turn| turn.item_id.is_none() && turn.expected_rev == expected_draft_rev)
+        if thread.preparing_files
+            || thread.save.in_flight_turn.as_ref().is_some_and(|turn| {
+                turn.item_id.is_none() && turn.expected_rev == expected_draft_rev
+            })
         {
             return Err(StartTurnError::Busy);
         }

@@ -137,6 +137,19 @@ impl DoorState {
             Ok(())
         }).map_err(|e| e.to_string())
     }
+    /// A new list, even an empty one after revocation, supersedes the old Mac list.
+    pub fn restore_paused_apps(&self, records: Vec<ConnectedAppRecord>) -> Result<(), String> {
+        self.write_file_apps(None, |g, disk| {
+            if g.saved_apps_digest.is_none() && disk.is_empty() {
+                for mut app in records {
+                    app.policy.is_paused = true;
+                    disk.push(app);
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn edit_file_app(&self, id: Uuid, expected_revision: Uuid, desired: Option<ConnectedAppPolicy>) -> Result<(), String> {
         let revision = {
             let mut g = self.lock_inner();

@@ -426,14 +426,8 @@ pub fn build_provider_schemas(
                     "Provider route '{}' is unconfigured or unavailable in the bundled registry.",
                     key.id()
                 ))
-            } else if key == CloudProviderKey::Zkapi {
-                Some(if supported {
-                    "macOS Sealed VM ready · Tor circuit required before dispatch.".into()
-                } else {
-                    "zkAPI Sealed VM currently requires macOS Apple Silicon \
-                     (Windows Hyper-V / Linux KVM execution parity tracked separately)."
-                        .into()
-                })
+            } else if key == CloudProviderKey::Zkapi && !supported {
+                Some("Anonymous Inference requires a Mac with Apple silicon.".into())
             } else {
                 None
             };

@@ -313,9 +313,9 @@ use std::ffi::{c_char, c_void};
 #[cfg(target_os = "macos")]
 #[link(name = "objc", kind = "dylib")]
 unsafe extern "C" {
-    fn objc_getClass(name: *const c_char) -> *mut c_void;
-    fn objc_msgSend();
-    fn objc_release(obj: *mut c_void);
+    pub(crate) fn objc_getClass(name: *const c_char) -> *mut c_void;
+    pub(crate) fn objc_msgSend();
+    pub(crate) fn objc_release(obj: *mut c_void);
 }
 
 #[cfg(target_os = "macos")]
@@ -323,11 +323,15 @@ macro_rules! objc_method {
     ($vis:vis fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?) => {
         $vis unsafe fn $name(obj: *mut c_void, selector: *mut c_void, $($arg: $ty),*) $(-> $ret)? {
             type Method = unsafe extern "C" fn(*mut c_void, *mut c_void, $($ty),*) $(-> $ret)?;
-            let send = unsafe { std::mem::transmute::<unsafe extern "C" fn(), Method>(objc_msgSend) };
+            let send = unsafe {
+                std::mem::transmute::<unsafe extern "C" fn(), Method>(crate::macos::objc_msgSend)
+            };
             unsafe { send(obj, selector, $($arg),*) }
         }
     };
 }
+#[cfg(target_os = "macos")]
+pub(crate) use objc_method;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod cf {
@@ -395,9 +399,8 @@ pub(crate) mod cf {
 }
 
 #[cfg(target_os = "macos")]
-mod objc {
-    pub(super) use super::cf::CfStr;
-    use super::objc_msgSend;
+pub(crate) mod objc {
+    pub(crate) use super::cf::CfStr;
     use std::ffi::{CStr, c_char, c_void};
 
     #[link(name = "objc", kind = "dylib")]
@@ -407,10 +410,10 @@ mod objc {
         fn objc_autoreleasePoolPop(pool: *mut c_void);
     }
 
-    pub(super) struct PoolGuard(*mut c_void);
+    pub(crate) struct PoolGuard(*mut c_void);
 
     impl PoolGuard {
-        pub(super) fn push() -> Self {
+        pub(crate) fn push() -> Self {
             Self(unsafe { objc_autoreleasePoolPush() })
         }
     }
@@ -423,37 +426,84 @@ mod objc {
         }
     }
 
-    pub(super) fn cls(name: &CStr) -> *mut c_void {
+    pub(crate) fn cls(name: &CStr) -> *mut c_void {
         unsafe { super::objc_getClass(name.as_ptr()) }
     }
 
-    pub(super) fn sel(name: &CStr) -> *mut c_void {
+    pub(crate) fn sel(name: &CStr) -> *mut c_void {
         unsafe { sel_registerName(name.as_ptr()) }
     }
 
-    objc_method!(pub(super) fn msg_ptr() -> *mut c_void);
-    objc_method!(pub(super) fn msg_void());
-    objc_method!(pub(super) fn msg_isize() -> isize);
-    objc_method!(pub(super) fn msg_void_ptr(arg: *const c_void));
-    objc_method!(pub(super) fn msg_void_i8(flag: i8));
+    objc_method!(pub(crate) fn msg_ptr() -> *mut c_void);
+    objc_method!(pub(crate) fn msg_void());
+    objc_method!(pub(crate) fn msg_isize() -> isize);
+    objc_method!(pub(crate) fn msg_usize() -> usize);
+    objc_method!(pub(crate) fn msg_i8() -> i8);
+    objc_method!(pub(crate) fn msg_utf8() -> *const c_char);
+    objc_method!(pub(crate) fn msg_void_ptr(arg: *const c_void));
+    objc_method!(pub(crate) fn msg_void_i8(flag: i8));
+    objc_method!(pub(crate) fn msg_ptr_ptr(arg: *const c_void) -> *mut c_void);
+    objc_method!(pub(crate) fn msg_i8_ptr(arg: *const c_void) -> i8);
 
-    pub(super) unsafe fn send_ptr(obj: *mut c_void, s: &CStr) -> *mut c_void {
+    pub(crate) unsafe fn send_ptr(obj: *mut c_void, s: &CStr) -> *mut c_void {
         unsafe { msg_ptr(obj, sel(s)) }
     }
-    pub(super) unsafe fn send_void(obj: *mut c_void, s: &CStr) {
+    pub(crate) unsafe fn send_void(obj: *mut c_void, s: &CStr) {
         unsafe { msg_void(obj, sel(s)) }
     }
-    pub(super) unsafe fn send_isize(obj: *mut c_void, s: &CStr) -> isize {
+    pub(crate) unsafe fn send_isize(obj: *mut c_void, s: &CStr) -> isize {
         unsafe { msg_isize(obj, sel(s)) }
     }
-    pub(super) unsafe fn send_void_ptr(obj: *mut c_void, s: &CStr, arg: *const c_void) {
+    pub(crate) unsafe fn send_usize(obj: *mut c_void, s: &CStr) -> usize {
+        unsafe { msg_usize(obj, sel(s)) }
+    }
+    pub(crate) unsafe fn send_bool(obj: *mut c_void, s: &CStr) -> bool {
+        unsafe { msg_i8(obj, sel(s)) != 0 }
+    }
+    pub(crate) unsafe fn send_void_ptr(obj: *mut c_void, s: &CStr, arg: *const c_void) {
         unsafe { msg_void_ptr(obj, sel(s), arg) }
     }
-    pub(super) unsafe fn send_void_bool(obj: *mut c_void, s: &CStr, flag: bool) {
+    pub(crate) unsafe fn send_void_bool(obj: *mut c_void, s: &CStr, flag: bool) {
         unsafe { msg_void_i8(obj, sel(s), i8::from(flag)) }
     }
+    pub(crate) unsafe fn send_ptr_ptr(
+        obj: *mut c_void,
+        s: &CStr,
+        arg: *const c_void,
+    ) -> *mut c_void {
+        unsafe { msg_ptr_ptr(obj, sel(s), arg) }
+    }
+    pub(crate) unsafe fn responds_to(obj: *mut c_void, s: &CStr) -> bool {
+        !obj.is_null() && unsafe { msg_i8_ptr(obj, sel(c"respondsToSelector:"), sel(s)) != 0 }
+    }
 
-    pub(super) unsafe fn alloc_init(cls: *mut c_void) -> *mut c_void {
+    pub(crate) unsafe fn ns_string_to_rust(ns_str: *mut c_void) -> Option<String> {
+        if ns_str.is_null() {
+            return None;
+        }
+        let raw = unsafe { msg_utf8(ns_str, sel(c"UTF8String")) };
+        if raw.is_null() {
+            return None;
+        }
+        Some(
+            unsafe { CStr::from_ptr(raw) }
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+
+    pub(crate) unsafe fn autoreleased_ns_string(value: &str) -> *mut c_void {
+        let ns_string = cls(c"NSString");
+        let Ok(c_val) = std::ffi::CString::new(value) else {
+            return std::ptr::null_mut();
+        };
+        if ns_string.is_null() {
+            return std::ptr::null_mut();
+        }
+        unsafe { send_ptr_ptr(ns_string, c"stringWithUTF8String:", c_val.as_ptr().cast()) }
+    }
+
+    pub(crate) unsafe fn alloc_init(cls: *mut c_void) -> *mut c_void {
         let alloc = unsafe { send_ptr(cls, c"alloc") };
         if alloc.is_null() {
             alloc
@@ -462,7 +512,7 @@ mod objc {
         }
     }
 
-    pub(super) unsafe fn set_cf_str(obj: *mut c_void, selector: &CStr, value: &str) {
+    pub(crate) unsafe fn set_cf_str(obj: *mut c_void, selector: &CStr, value: &str) {
         if let Some(s) = CfStr::new(value) {
             unsafe { send_void_ptr(obj, selector, s.as_ptr()) };
         }
@@ -472,7 +522,7 @@ mod objc {
 #[cfg(target_os = "macos")]
 mod macos_la {
     use super::objc::{CfStr, PoolGuard, alloc_init, cls, sel, send_isize, send_ptr, send_void};
-    use super::{classify_la_error, objc_msgSend, objc_release};
+    use super::{classify_la_error, objc_release};
     use crate::{OwnerPresenceResult, PlatformError};
     use std::ffi::{CStr, c_char, c_int, c_ulong, c_void};
     use std::ptr;
@@ -1547,7 +1597,7 @@ mod macos_native_shell {
         CfStr, PoolGuard, alloc_init, cls, msg_ptr, msg_void_i8, msg_void_ptr, sel, send_isize,
         send_ptr, send_void, send_void_bool, send_void_ptr, set_cf_str,
     };
-    use super::{objc_msgSend, objc_release};
+    use super::objc_release;
     use crate::{
         NativeTrayConfig, PlatformError, TrayAction, TrayBackend, TrayEventCallback, TrayMenuState,
         TrayStatus, build_native_tray_menu, draw_regents_crown, format_tray_door_status,

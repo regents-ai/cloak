@@ -3,7 +3,7 @@
 use super::{InstallAction, VerifiedUpdate, is_newer_release};
 use cloak_core::storage::reject_symlink_path;
 use cloak_core::trust_bundle::sha256_file_hex;
-use cloak_platform::macos::MACOS_BUNDLE_ID_PROD;
+use cloak_platform::macos_move_app::verify_signature;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -29,23 +29,6 @@ fn plist(bundle: &Path, key: &str) -> Result<String, String> {
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .map(|s| s.trim().to_owned())
         .ok_or_else(|| "Couldn’t read Cloak’s app version.".into())
-}
-
-fn verify_signature(app: &Path, cdhash: Option<&str>) -> Result<(), String> {
-    let mut requirement = format!(
-        "anchor apple generic and identifier \"{MACOS_BUNDLE_ID_PROD}\" and certificate leaf[subject.OU] = \"367G3Z7G3J\" \
-         and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
-    );
-    if let Some(hash) = cdhash {
-        requirement.push_str(&format!(" and cdhash H\"{hash}\""));
-    }
-    run(
-        Command::new("/usr/bin/codesign")
-            .args(["--verify", "--deep", "--strict"])
-            .arg(format!("-R={requirement}"))
-            .arg(app),
-        "Cloak’s app signature doesn’t match the release.",
-    )
 }
 
 pub(super) fn prepare(update: &VerifiedUpdate, exe: &Path) -> Result<InstallAction, String> {

@@ -169,6 +169,15 @@ enum ArchiveAction {
     Restore(PathBuf),
 }
 
+enum ArchiveRunOutcome {
+    Message(String),
+    StageV2 {
+        preview: Box<cloak_desktop_service::ArchiveRestorePreview>,
+        pass: SecretBuf,
+        parent_dir: Option<PathBuf>,
+    },
+}
+
 impl ArchiveAction {
     fn run(
         self,
@@ -177,7 +186,7 @@ impl ArchiveAction {
         service: DesktopService,
         generation: u64,
         active: Arc<AtomicBool>,
-    ) -> Result<String, String> {
+    ) -> Result<ArchiveRunOutcome, String> {
         let check = || {
             if !active.load(Ordering::Acquire)
                 || !service
@@ -220,7 +229,10 @@ impl ArchiveAction {
                 let bytes = collection.seal(&pass)?;
                 check_grant()?;
                 save_archive(&file, &bytes)?;
-                Ok(format!("Exported encrypted folder to {}.", file.display()))
+                Ok(ArchiveRunOutcome::Message(format!(
+                    "Exported encrypted folder to {}.",
+                    file.display()
+                )))
             }
             Self::Restore(parent) => {
                 let bytes =
@@ -228,16 +240,30 @@ impl ArchiveAction {
                         .map_err(|e| e.to_string())?
                         .ok_or("The selected archive is no longer available.")?;
                 let opened = open_archive_bytes(&bytes, &pass)?;
-                let collection = opened.collection.filter(|_| opened.version == 1).ok_or(
-                    "Choose a folder archive. Full profile backups cannot be restored here.",
-                )?;
+                if opened.version == 2 {
+                    check()?;
+                    let preview = service.inspect_library_archive(&file, &pass)?;
+                    let parent_dir = preview
+                        .has_collection
+                        .then(|| inspect_approved_folder_safe(&parent))
+                        .transpose()?;
+                    check()?;
+                    return Ok(ArchiveRunOutcome::StageV2 {
+                        preview: Box::new(preview),
+                        pass,
+                        parent_dir,
+                    });
+                }
+                let collection = opened
+                    .collection
+                    .ok_or("Unsupported or damaged Library archive.")?;
                 let parent = inspect_approved_folder_safe(&parent)?;
                 check()?;
                 let restored = collection.restore(&parent)?;
-                Ok(format!(
+                Ok(ArchiveRunOutcome::Message(format!(
                     "Restored to {}. Approve this folder in Memory & Projects to search it.",
                     restored.display()
-                ))
+                )))
             }
         }
     }
@@ -385,7 +411,7 @@ pub(super) fn ensure_library_rag_observers(
     }
 }
 
-fn pick_path(
+pub(super) fn pick_path(
     cx: &App,
     directories: bool,
     prompt: &'static str,
@@ -742,7 +768,7 @@ impl WorkspaceWindow {
         rag
     }
 
-    fn trigger_manual_rag_rescan(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn trigger_manual_rag_rescan(&mut self, cx: &mut Context<Self>) {
         if !self.session.read(cx).locked {
             let grants = self.active_project_grants();
             self.launch_folder_scans(&grants, grants_signature(&grants), cx);
@@ -1233,7 +1259,7 @@ impl WorkspaceWindow {
         let service = self.service.clone();
         cx.notify();
         cx.spawn(async move |weak, cx| {
-            let result: anyhow::Result<Option<String>> = async {
+            let result: anyhow::Result<Option<ArchiveRunOutcome>> = async {
                 let (action, file) = if let Some(action) = export {
                     let save = cx.update(|cx| {
                         cx.prompt_for_new_path(&service.data_dir(), Some("Collection.cloaklibrary"))
@@ -1292,7 +1318,15 @@ impl WorkspaceWindow {
                 cx.notify();
                 if this.library_session(cx) == Some(generation) {
                     match result {
-                        Ok(Some(msg)) => this.set_local_status_notice(msg, cx),
+                        Ok(Some(ArchiveRunOutcome::Message(msg))) => {
+                            this.set_local_status_notice(msg, cx)
+                        }
+                        Ok(Some(ArchiveRunOutcome::StageV2 {
+                            preview,
+                            pass,
+                            parent_dir,
+                        })) => this
+                            .stage_v2_archive_restore_from_library(*preview, pass, parent_dir, cx),
                         Ok(None) => {}
                         Err(e) => {
                             this.set_local_status_notice(format!("Library archive error. {e}"), cx)

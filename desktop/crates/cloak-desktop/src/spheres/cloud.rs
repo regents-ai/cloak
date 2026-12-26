@@ -20,6 +20,7 @@ pub(crate) use pearl::PearlUi;
 mod schema;
 mod state;
 mod traces;
+mod zkapi;
 
 pub(super) use self::schema::CloudProviderKey;
 use self::schema::{CloudTab, build_provider_schemas, visible_cloud_tabs};

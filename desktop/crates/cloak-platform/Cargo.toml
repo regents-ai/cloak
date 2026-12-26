@@ -11,5 +11,12 @@ description = "Cross-OS platform service traits and capability descriptors for t
 serde.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix.workspace = true
+tempfile.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

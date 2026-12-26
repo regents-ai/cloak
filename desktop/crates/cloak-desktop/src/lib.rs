@@ -9,6 +9,7 @@
 extern crate gpui_kit as gpui;
 
 pub mod integration_shell;
+pub mod macos_shell_bridge;
 pub(crate) mod onboarding;
 pub mod preferences_ui;
 pub mod router;

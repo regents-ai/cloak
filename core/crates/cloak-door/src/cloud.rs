@@ -883,6 +883,14 @@ fn venice_door_body(body: &[u8], stream: bool) -> Result<Vec<u8>, DoorFailure> {
     }
     Ok(Value::Object(fields).to_string().into_bytes())
 }
+fn tempo_door_body(body: &[u8]) -> Result<Vec<u8>, DoorFailure> {
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(body) else {
+        return Err(DoorFailure::invalid("The body must be a JSON object."));
+    };
+    fields.insert("stream".into(), Value::Bool(false));
+    fields.remove("stream_options");
+    Ok(Value::Object(fields).to_string().into_bytes())
+}
 fn phala_door_body(body: &[u8]) -> Result<Vec<u8>, DoorFailure> { let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(body) else {
         return Err(DoorFailure::invalid("The body must be a JSON object.")); };
     if fields.get("model").and_then(Value::as_str).is_none_or(|m| m.trim().is_empty() || m == "cloak-local") { fields.insert("model".into(), json!(DEFAULT_PHALA_MODEL)); }
@@ -1094,6 +1102,7 @@ impl CompositeUpstreamAdapter {
     pub fn set_vm_sender_client(&self, client: Option<Arc<SenderSidecarClient>>) { if let Ok(mut g) = self.vm_sender_client.lock() { *g = client; } }
     pub fn vm_sender_client(&self) -> Option<Arc<SenderSidecarClient>> { self.vm_sender_client.lock().ok().and_then(|g| g.clone()) }
     pub fn set_zkapi_client(&self, client: Option<Arc<ZkApiClient>>) { if let Ok(mut g) = self.zkapi_client.lock() { *g = client; } }
+    pub fn zkapi_client(&self) -> Option<Arc<ZkApiClient>> { self.zkapi_client.lock().ok().and_then(|g| g.clone()) }
     pub fn sync_from_config(&self, cfg: &CloakConfig) { if let Ok(mut g) = self.settings.lock() { *g = CloudRouteSettings::from_config(cfg); } }
     fn current_settings(&self) -> CloudRouteSettings { self.settings.lock().map(|g| g.clone()).unwrap_or_default() }
     async fn build_near_client(&self, service: DoorRoute) -> Result<NearSidecarClient, DoorFailure> { match &self.near_client { Some(s) => s(service).await, None => NearSidecarClient::discover(service) } }
@@ -1113,8 +1122,15 @@ impl CompositeUpstreamAdapter {
     async fn open_venice_answer(&self, openai_body: &[u8], identity: &str, stream: bool) -> Result<(VeniceAnswer, bool), DoorFailure> {
         let s = self.current_settings();
         let body = venice_door_body(openai_body, stream)?;
-        let payer = self.venice_payer(s.venice_pays)?;
-        let sender = self.venice_sender(s.token_tor).await?;
+        let (payer, sender) = if s.token_tor {
+            let sender = self.provider_sender(true).await?;
+            let payer = self.venice_payer(s.venice_pays)?;
+            (payer, sender)
+        } else {
+            let payer = self.venice_payer(s.venice_pays)?;
+            let sender = self.provider_sender(false).await?;
+            (payer, sender)
+        };
         let client = VeniceClient::new(Arc::clone(&sender), identity, s.token_tor);
         let ans = match payer {
             VenicePayer::Key(key) => client.open_chat_answer(Some(&key), None, &body, stream).await?,
@@ -1166,23 +1182,30 @@ impl CompositeUpstreamAdapter {
         }
         Ok(writer)
     }
-    pub(crate) async fn boundless_sender(&self, via_tor: bool) -> Result<Arc<SenderSidecarClient>, DoorFailure> {
+    pub(crate) async fn provider_sender(&self, via_tor: bool) -> Result<Arc<SenderSidecarClient>, DoorFailure> {
         let tor_addr = if via_tor {
             if let Some(vm) = self.vm_sender_client() { return Ok(vm); }
             Some(self.cloak_tor.as_ref().and_then(|t| t()).ok_or_else(cloak_stopped)?)
         } else {
-            if self.helper_sender.is_some() { return self.venice_sender(false).await; }
+            if let Some(src) = &self.helper_sender {
+                return src().await.map_err(|e| DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE, "sender_sidecar_unavailable", e.message,
+                ).with_detail(e.detail));
+            }
             None
         };
-        let dir = self.data_dir.clone().ok_or_else(DoorFailure::boundless_unavailable)?;
+        let unavailable = || DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE, "sender_sidecar_unavailable", "The cloud sender is unavailable. Reopen Cloak.",
+        );
+        let dir = self.data_dir.clone().ok_or_else(unavailable)?;
         tokio::task::spawn_blocking(move || {
-            let bin = locate_sender_sidecar().ok_or_else(DoorFailure::boundless_unavailable)?;
+            let bin = locate_sender_sidecar().ok_or_else(unavailable)?;
             let client = match tor_addr {
                 Some(addr) => SenderSidecarClient::spawn_with_tor(&bin, &dir, Some(addr)),
                 None => SenderSidecarClient::spawn(&bin, &dir),
             };
             client.map(Arc::new)
-        }).await.map_err(|_| DoorFailure::boundless_unavailable())?
+        }).await.map_err(|_| unavailable())?
     }
     pub(crate) fn boundless_payer(&self) -> Result<String, DoorFailure> {
         self.credentials.lock().ok().and_then(|c| c.wallet_address_for_kind(WalletKind::Tempo).map(str::to_owned))
@@ -1198,9 +1221,6 @@ impl CompositeUpstreamAdapter {
         hex::decode_to_slice(raw.strip_prefix("0x").unwrap_or(raw), &mut *key).map_err(|_| DoorFailure::boundless_unavailable())?;
         reviewed.sign(&key).map(zeroize::Zeroizing::new).map_err(DoorFailure::invalid)
     }
-    async fn venice_sender(&self, token_tor: bool) -> Result<Arc<SenderSidecarClient>, DoorFailure> { if token_tor { return self.vm_sender_client().ok_or_else(cloak_stopped); }
-        let unavail = |w: String| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_sidecar_unavailable", w); let Some(src) = &self.helper_sender else {
-            return Err(unavail("Venice without Tor works only in the Cloak app.".into())); }; src().await.map_err(|s| unavail(s.message).with_detail(s.detail)) }
     fn load_tempo_deposit(&self) -> Result<Option<Value>, DoorFailure> {
         let Some(path) = self.tempo_deposit_path.as_ref() else { return Ok(None); };
         let bytes = match std::fs::read(path) {
@@ -1286,8 +1306,8 @@ impl CompositeUpstreamAdapter {
             return Ok(crate::openai_compat::CompatTransport::Direct { client, allow_test_loopback: false });
         }
         if via_tor {
-            Ok(crate::openai_compat::CompatTransport::via_sender(self.venice_sender(true).await?, identity, true))
-        } else if let Ok(sender) = self.venice_sender(false).await {
+            Ok(crate::openai_compat::CompatTransport::via_sender(self.provider_sender(true).await?, identity, true))
+        } else if let Ok(sender) = self.provider_sender(false).await {
             Ok(crate::openai_compat::CompatTransport::via_sender(sender, identity, false))
         } else {
             crate::openai_compat::CompatTransport::direct()
@@ -1319,8 +1339,16 @@ impl CompositeUpstreamAdapter {
         &self, openai_body: &[u8], identity: &str,
     ) -> Result<(CloudRouteSettings, SurplusCredentials, Option<String>, SurplusClient), DoorFailure> {
         let s = self.current_settings();
-        let creds = self.surplus_credentials()?;
-        let client = SurplusClient::new(self.venice_sender(s.token_tor).await?, identity, s.token_tor);
+        let (creds, sender) = if s.token_tor {
+            let sender = self.provider_sender(true).await?;
+            let creds = self.surplus_credentials()?;
+            (creds, sender)
+        } else {
+            let creds = self.surplus_credentials()?;
+            let sender = self.provider_sender(false).await?;
+            (creds, sender)
+        };
+        let client = SurplusClient::new(sender, identity, s.token_tor);
         Ok((s, creds, json_model_field(openai_body), client))
     }
 }
@@ -1343,16 +1371,14 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 DoorRoute::Venice => {
                     let s = self.current_settings();
                     self.venice_payer(s.venice_pays)?;
-                    let client = VeniceClient::new(self.venice_sender(s.token_tor).await?, fresh_64_hex_identity(), s.token_tor);
+                    let client = VeniceClient::new(self.provider_sender(s.token_tor).await?, fresh_64_hex_identity(), s.token_tor);
                     venice_door_list(&client.fetch_text_models().await?, s.venice_all_tiers)
                 }
-                DoorRoute::Tempo => self.boundless_sender(self.current_settings().token_tor).await?.list_boundless_models().await,
+                DoorRoute::Tempo => self.provider_sender(self.current_settings().token_tor).await?.list_boundless_models().await,
                 DoorRoute::Surplus | DoorRoute::BoundlessX402 => {
                     let s = self.current_settings();
                     let api_key = if route == DoorRoute::Surplus { self.surplus_credentials()?.0 } else { None };
-                    let sender = if route == DoorRoute::BoundlessX402 {
-                        self.boundless_sender(s.token_tor).await?
-                    } else { self.venice_sender(s.token_tor).await? };
+                    let sender = self.provider_sender(s.token_tor).await?;
                     Ok(SurplusClient::new(sender, fresh_64_hex_identity(), s.token_tor).for_route(route)
                         .fetch_catalog(api_key.as_deref()).await?.0)
                 }
@@ -1415,12 +1441,13 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                             StatusCode::PAYMENT_REQUIRED, "tempo_wallet_required",
                             "Boundless needs a Tempo wallet with USDC.e. Set one up in Private Cloud, then try again.",
                         ))?;
+                    let body = tempo_door_body(&openai_body)?;
                     let s = self.current_settings();
                     let _lock = self.tempo_gate.lock().await;
-                    let sender = self.boundless_sender(s.token_tor).await?;
+                    let sender = self.provider_sender(s.token_tor).await?;
                     let (deposit, deposit_path) = (self.load_tempo_deposit()?, self.tempo_deposit_path.clone());
                     crate::server::check_queued_app_request()?;
-                    sender.boundless_chat_completion(&key, deposit, &openai_body, identity, false, move |new_state| {
+                    sender.boundless_chat_completion(&key, deposit, &body, identity, false, move |new_state| {
                         if let Some(p) = &deposit_path {
                             write_owner_only_atomically(p, new_state).map_err(|e| e.to_string())
                         } else if !new_state.is_empty() && new_state.trim_ascii() != b"null" {
@@ -1562,6 +1589,11 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 route if Self::is_compat_route(route) => {
                     let (s, key, transport) = self.prepare_compat(route, identity, route != DoorRoute::Antseed).await?;
                     crate::providers::compat_stream(route, &s, &key.unwrap_or_default(), openai_body, redaction_map, transport).await
+                }
+                DoorRoute::Tempo => {
+                    let model = json_model_field(&openai_body);
+                    let raw = self.complete(route, openai_body, identity).await?;
+                    crate::provider_stream::completion_stream(raw, route.destination_host(), model, redaction_map)
                 }
                 _ => {
                     let raw = self.complete(route, openai_body, identity).await?;

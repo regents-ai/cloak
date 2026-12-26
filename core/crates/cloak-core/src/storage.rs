@@ -426,6 +426,24 @@ pub fn user_home_dir() -> Option<PathBuf> {
     #[cfg(windows)] { env_path("USERPROFILE").or_else(|| { let combined = format!("{}{}", std::env::var("HOMEDRIVE").ok()?, std::env::var("HOMEPATH").ok()?);
             (!combined.trim().is_empty()).then(|| PathBuf::from(combined)) }) }
     #[cfg(not(windows))] { std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from) } }
+pub const HANDOFF_KEY_DOMAIN: &[u8] = b"regents-cloak/phone-handoff/key/v1";
+
+/// Keep a previous Mac pairing in its original folder. The helper must see
+/// the same TLS identity, device records and revocations on every launch.
+pub fn phone_pairing_dir(root: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        let previous = root.join("conversations");
+        if !root.join("phone-handoff.sealed").try_exists().unwrap_or(true)
+            && !root.join("phone-handoff.key").try_exists().unwrap_or(true)
+            && previous.join("phone-handoff.sealed").try_exists().unwrap_or(false)
+        {
+            return previous;
+        }
+    }
+    root.to_owned()
+}
+
 /// Default owner-only application support directory for Cloak state, audit logs, and ledgers.
 pub fn default_data_dir() -> PathBuf {
     #[cfg(windows)] { env_path("LOCALAPPDATA").map(|p| p.join("Regents").join("Cloak")).unwrap_or_else(|| home_or_dot().join(".cloak")) }

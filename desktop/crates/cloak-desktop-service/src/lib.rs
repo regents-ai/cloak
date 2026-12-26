@@ -14,6 +14,8 @@ pub mod fake_worker;
 pub mod host_readonly;
 pub mod ipc;
 pub mod ledger;
+#[cfg(target_os = "macos")]
+mod mac_upgrade;
 pub mod offline_docs;
 pub mod preferences;
 pub mod runtime_bridge;
@@ -50,7 +52,11 @@ pub use domains::boundless_sessions::{
     max_boundless_session_budget_micro_usd, parse_usd_micros_checked,
     validate_boundless_session_budget,
 };
-pub use domains::door_gateway::discover_managed_tor_endpoint_in;
+pub use domains::door_gateway::{
+    PayQuote, WithdrawalFeeEstimate, ZkApiDepositSnapshot, ZkApiState, ZkApiWallet,
+    ZkApiWithdrawOutcome, ZkApiWithdrawalQuoteView, discover_managed_tor_endpoint_in,
+    format_eth_wei, format_zkapi_expiry_date, quote_expires_at_unix_secs,
+};
 pub use domains::external_mcp::{
     ExternalMcpAgentTool, ExternalMcpServerView, ExternalMcpSnapshot, ExternalMcpToolView,
     ExternalMcpUpsertRequest,
@@ -59,6 +65,10 @@ pub use domains::imd::{
     ImdPermit2Input, ImdPreflightInput, ImdQuoteInput, ImdServiceSnapshot, ImdSpendPolicyInput,
     ImdSubmitQuoteInput, imd_compare_atomic, imd_decimal_to_atomic_string,
     imd_format_atomic_display, imd_parse_watch_batch,
+};
+pub use domains::knowledge_snapshots::{
+    KnowledgeCaptureOutcome, KnowledgeRestoreOutcome, KnowledgeRollbackPayload,
+    SavedProjectsSnapshot,
 };
 pub use domains::kv_cache::{
     BUILTIN_RENEWAL_RECIPE_ID, CloudRecipeBriefPreview, DocumentRecipe, KvCacheMode,
@@ -69,7 +79,14 @@ pub use domains::kv_cache::{
     delete_document_recipe, draft_recipe_locally_from_brief, export_recipe_report_atomic,
     format_recipe_report_json, format_recipe_report_markdown, list_document_recipes_readonly,
     load_persisted_imported_models_readonly, prepare_cloud_recipe_brief_preview,
-    run_document_recipe_on_folder, save_document_recipe,
+    replace_all_document_recipes, run_document_recipe_on_folder, save_document_recipe,
+};
+pub use domains::legacy_chat_import::LegacyChatProbe;
+pub use domains::library_archive_v2::{
+    ArchiveRestoreOutcome, ArchiveRestorePreview, ArchiveRestoreSelection,
+};
+pub use domains::local_access::{
+    LOCAL_ACCESS_SETTINGS_FILE, LocalAccessSettings, LocalAccessSnapshot,
 };
 pub use domains::monerium::{
     MoneriumExecuteOrderParams, MoneriumExecutionResult, MoneriumPrepareOrderParams,
@@ -85,6 +102,9 @@ pub use domains::secrets_broker_ops::SecretsBrokerPolicyUpdate;
 pub use domains::skycloak::SkycloakSnapshot;
 pub use domains::taskmarket::{TaskmarketTapAction, TaskmarketWalletSetup};
 pub use domains::types::ContextPermissionPromptDto;
+pub use domains::workspace_agent::attachments::{
+    MAX_CHAT_MEDIA_ATTACHMENT_BYTES, PreparedLocalAttachment, prepare_attachment_from_path,
+};
 pub use domains::workspace_agent::catalog::LocalPickerModel;
 pub use domains::workspace_agent::runtime::ManagedLoopbackEndpoint;
 pub use domains::workspace_agent::saved_chat::{
@@ -93,11 +113,12 @@ pub use domains::workspace_agent::saved_chat::{
     StartTurnError, StartTurnResult, WaitingItem, WaitingItemConflict, WaitingItemError,
 };
 pub use domains::workspace_agent::{
-    AgentRunState, AppliedUndoRecord, ChatMode, ConversationThread, GuestCheckState,
-    MessageCompletionStatus, ProjectGrant, RouteLock, StagedFileEdit, StagedFileStatus,
-    StagedPatch, ThreadSidebarSummary, ToolChronologyItem, TurnNearProof, TurnPreferenceAudit,
-    TurnReceipt, TurnSubmissionOutcome, UsageKind, WorkspaceAgentSnapshot, WorkspaceMessage,
-    build_unified_diff, compute_check_binding, is_check_report_stale, validate_scoped_rel_path,
+    AgentRunState, AnswerComparisonLink, AppliedUndoRecord, ChatMode, ConversationThread,
+    GuestCheckState, MessageCompletionStatus, ProjectGrant, RouteLock, StagedFileEdit,
+    StagedFileStatus, StagedPatch, ThreadSidebarSummary, ToolChronologyItem, TurnNearProof,
+    TurnPreferenceAudit, TurnReceipt, TurnSubmissionOutcome, UsageKind, WorkspaceAgentSnapshot,
+    WorkspaceMessage, build_unified_diff, compute_check_binding, is_check_report_stale,
+    validate_scoped_rel_path,
 };
 pub use domains::zama::{ZamaActionRequest, ZamaServiceSnapshot};
 #[cfg(any(test, feature = "fixture-pilot"))]

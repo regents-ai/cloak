@@ -10,12 +10,13 @@ use crate::storage::SyncedJsonStore;
 
 const MAX_INBOX_ITEM_CHARS: usize = 64_000;
 const MAX_INBOX_TITLE_CHARS: usize = 200;
-
 #[derive(Debug, Error)]
 pub enum PrivateInboxError {
     #[error("Refused sensitive file '{0}': Private Inbox never ingests .env or key material.")] RefusedSecretFile(String),
     #[error("Private Inbox item text cannot be empty.")] EmptyContent,
     #[error("Private Inbox item not found.")] NotFound,
+    #[error("This note changed. Copy your edits and reopen it.")] Changed,
+    #[error("Use at most 64,000 characters.")] TooLong,
     #[error("Private Inbox file could not be read ({0}); stopped to protect your saved data until recovered.")] Corrupted(String),
     #[error("Storage error: {0}")] Io(#[from] std::io::Error),
     #[error("Serialization error: {0}")] Serde(#[from] serde_json::Error),
@@ -23,7 +24,16 @@ pub enum PrivateInboxError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PrivateInboxSource { Note, Clipboard, File, Pdf, ImageOcr, AudioTranscript }
+pub enum PrivateInboxSource {
+    Note,
+    Clipboard,
+    File,
+    Pdf,
+    #[serde(alias = "imageOCR")]
+    ImageOcr,
+    #[serde(alias = "audioTranscript")]
+    AudioTranscript,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -32,9 +42,18 @@ pub enum PrivateInboxStatus { #[default] Inbox, Triaged, Archived }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrivateInboxItem {
-    pub id: Uuid, pub title: String, pub content: String, pub source: PrivateInboxSource,
-    #[serde(default)] pub source_label: Option<String>, pub status: PrivateInboxStatus,
-    #[serde(default)] pub promoted_to: Vec<String>, pub created_at: DateTime<Utc>, pub updated_at: DateTime<Utc>,
+    pub id: Uuid,
+    pub title: String,
+    #[serde(alias = "body")]
+    pub content: String,
+    pub source: PrivateInboxSource,
+    #[serde(default, alias = "sourceName")]
+    pub source_label: Option<String>,
+    pub status: PrivateInboxStatus,
+    #[serde(default)]
+    pub promoted_to: Vec<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 /// Returns `true` if `path` looks like an environment secret or cryptographic key file.
@@ -89,11 +108,37 @@ impl PrivateInboxStore {
         let item = PrivateInboxItem { id: Uuid::new_v4(), title: derived_title, content: clipped, source, source_label, status: PrivateInboxStatus::Inbox, promoted_to: Vec::new(), created_at: now, updated_at: now };
         self.mutate(|items| { items.push(item.clone()); Ok(item) })
     }
+    pub fn edit_body(&mut self, id: Uuid, original: &str, text: &str) -> Result<(), PrivateInboxError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(PrivateInboxError::EmptyContent);
+        }
+        if text.chars().count() > MAX_INBOX_ITEM_CHARS {
+            return Err(PrivateInboxError::TooLong);
+        }
+        self.mutate(|items| {
+            let item = items.iter_mut().find(|i| i.id == id).ok_or(PrivateInboxError::NotFound)?;
+            if item.content != original {
+                return Err(PrivateInboxError::Changed);
+            }
+            if item.title == original.lines().next().unwrap_or_default().chars().take(72).collect::<String>() {
+                item.title = text.lines().next().unwrap_or_default().chars().take(72).collect();
+            }
+            item.content = text.to_owned();
+            item.updated_at = Utc::now();
+            Ok(())
+        })
+    }
     pub fn set_status(&mut self, id: Uuid, status: PrivateInboxStatus) -> Result<PrivateInboxItem, PrivateInboxError> {
         self.mutate(|items| {
             let item = items.iter_mut().find(|i| i.id == id).ok_or(PrivateInboxError::NotFound)?;
             item.status = status; item.updated_at = Utc::now(); Ok(item.clone())
         })
+    }
+    pub fn replace_all(&mut self, mut items: Vec<PrivateInboxItem>) -> Result<(), PrivateInboxError> {
+        items.sort_by_key(|i| std::cmp::Reverse(i.created_at));
+        let bytes = serde_json::to_vec_pretty(&items)?;
+        self.store.restore_locked(&bytes)
     }
     pub fn record_promotion(&mut self, id: Uuid, target: &str) -> Result<PrivateInboxItem, PrivateInboxError> {
         self.mutate(|items| {

@@ -12,7 +12,7 @@ impl DoorState {
     async fn recovery_sender(&self, payment_via_tor: bool) -> Result<Arc<SenderSidecarClient>, DoorFailure> {
         let cfg = self.config();
         check_route(&cfg)?;
-        self.checkout()?.cloud.boundless_sender(payment_via_tor || via_tor(&cfg)).await
+        self.checkout()?.cloud.provider_sender(payment_via_tor || via_tor(&cfg)).await
     }
     pub async fn reconcile_boundless(&self) -> Result<usize, DoorFailure> {
         let checkout = self.checkout()?;

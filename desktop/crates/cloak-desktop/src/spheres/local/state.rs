@@ -33,8 +33,9 @@ use cloak_desktop_service::domains::local_runtime::websites::{
 };
 use cloak_desktop_service::domains::preferences::OnefoldImportPreviewWithConflicts;
 use cloak_desktop_service::{
-    BUILTIN_RENEWAL_RECIPE_ID, CloudRecipeBriefPreview, DocumentRecipe, KvCacheRuntimeSnapshot,
-    PersistedImportedModel, RecipeComparisonReport, RecipeReadinessCheckItem, RecipeRunResult,
+    ArchiveRestorePreview, ArchiveRestoreSelection, BUILTIN_RENEWAL_RECIPE_ID,
+    CloudRecipeBriefPreview, DocumentRecipe, KvCacheRuntimeSnapshot, PersistedImportedModel,
+    RecipeComparisonReport, RecipeReadinessCheckItem, RecipeRunResult,
     SecretsBrokerRuntimeSnapshot,
 };
 use gpui_kit::component::VirtualListScrollHandle;
@@ -303,6 +304,8 @@ local_ui_state! {
     pub recipes_verify_gen: u64 = 1,
     pub recipes_export_gen: u64 = 1,
     pub recipes_readiness_gen: u64 = 1,
+    pub archive_v2_gen: u64 = 1,
+    pub snapshot_restore_gen: u64 = 1,
 
     // Transient notices & cross-sphere return link
     pub status_notice: Option<String>,
@@ -439,11 +442,17 @@ local_ui_state! {
     pub inbox_file_stamp: Option<(SystemTime, u64)>,
     pub inbox_corrupt_notice: Option<String>,
     pub inbox_selected_id: Option<String>,
-    pub inbox_refused_notice: Option<String>,
+    pub inbox_edit: Option<super::profile_security::InboxEdit>,
+    pub inbox_importing: Option<u64>,
+    pub profile_importing: Option<u64>,
     pub inbox_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
     pub snapshots: Vec<SnapshotRow>,
     pub snapshots_disk_loaded: bool,
     pub snapshots_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
+    pub snapshot_restore_confirm_id: Option<String>,
+    pub snapshot_restore_busy: bool,
+    pub project_name_input: Option<Entity<InputState>>,
+    pub project_notes_input: Option<Entity<InputState>>,
     pub prefs_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
     pub active_pending_guide_id: Option<String>,
     pub onefold_preview: Option<OnefoldImportPreviewWithConflicts>,
@@ -526,6 +535,18 @@ local_ui_state! {
     pub legacy_import_kind: Option<LegacyStoreKind>,
     pub legacy_import_report: Option<LegacyChatImportReport>,
     pub legacy_import_error: Option<String>,
+    pub archive_v2_busy: bool,
+    pub archive_v2_include_folder: bool,
+    pub archive_v2_selected_folder: Option<PathBuf>,
+    pub archive_v2_preview: Option<ArchiveRestorePreview>,
+    pub archive_v2_selection: ArchiveRestoreSelection,
+    pub archive_v2_verified_pass: Option<cloak_core::credentials::WalletSigningKey>,
+    pub archive_v2_notice: Option<String>,
+    pub archive_v2_error: Option<String>,
+    pub archive_v2_restored_folder: Option<PathBuf>,
+    pub archive_v2_pass_input: Option<Entity<InputState>>,
+    pub archive_v2_confirm_input: Option<Entity<InputState>>,
+    pub _archive_v2_input_subs: Vec<Subscription>,
 }
 
 impl LocalUiState {
@@ -619,6 +640,12 @@ impl LocalUiState {
         self.bench_progress = None;
         self.legacy_import_gen = self.legacy_import_gen.saturating_add(1);
         self.legacy_import_running = false;
+        self.archive_v2_gen = self.archive_v2_gen.saturating_add(1);
+        self.archive_v2_busy = false;
+        self.archive_v2_verified_pass = None;
+        self.snapshot_restore_gen = self.snapshot_restore_gen.saturating_add(1);
+        self.snapshot_restore_busy = false;
+        self.snapshot_restore_confirm_id = None;
         self.kv_cache_gen = self.kv_cache_gen.saturating_add(1);
         self.kv_cache_busy = false;
         self.pqc_audit_gen = self.pqc_audit_gen.saturating_add(1);
@@ -673,6 +700,13 @@ impl LocalUiState {
         self.capture_review = None;
         self.capture_input = None;
         self.memory = None;
+        self.inbox_edit = None;
+        self.inbox_items.clear();
+        self.inbox_selected_id = None;
+        self.inbox_disk_loaded = false;
+        self.inbox_file_stamp = None;
+        self.inbox_importing = None;
+        self.profile_importing = None;
         self.reset_translation();
         self.override_notice = None;
         self.override_gen = self.override_gen.saturating_add(1);
@@ -691,6 +725,15 @@ impl LocalUiState {
         }
         self.notebook_launch_notice = None;
         self.skycloak_notice = None;
+        self.archive_v2_preview = None;
+        self.archive_v2_selection = ArchiveRestoreSelection::default();
+        self.archive_v2_verified_pass = None;
+        self.archive_v2_notice = None;
+        self.archive_v2_error = None;
+        self.archive_v2_restored_folder = None;
+        self.archive_v2_pass_input = None;
+        self.archive_v2_confirm_input = None;
+        self._archive_v2_input_subs.clear();
         self.clear_quill();
         self.engines.cancel_all(true);
     }
@@ -1035,6 +1078,8 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
         recipes_brief_input => ("Describe clauses to find with fictional terms (e.g. auto-renewal and 30-day notice)...", 2_048),
         recipes_title_input => ("Recipe title (e.g. Lease Notice Check)", 256),
         recipes_phrases_input => ("1–12 search phrases separated by commas or newlines (e.g. renew, nonrenewal, 30 days)", 1_024),
+        project_name_input => ("New project name (e.g. Q4 Lease Review)", 80),
+        project_notes_input => ("Optional local-only project notes...", 1_500),
     };
     let engines_inputs = LocalEnginesInputs::init(window, cx);
     entity.update(cx, |st, cx| {

@@ -8,6 +8,7 @@ pub use capabilities::{
 };
 pub mod chrome;
 pub mod linux;
+pub mod local_media;
 #[cfg(not(target_os = "macos"))]
 pub mod login_item;
 #[cfg(not(target_os = "macos"))]
@@ -15,10 +16,41 @@ pub use login_item::LoginItem;
 #[cfg(target_os = "macos")]
 pub use macos::LoginItem;
 pub mod macos;
+pub mod macos_apple_fm;
 pub mod macos_keychain;
+pub mod macos_move_app;
+pub mod macos_personal_data;
+pub mod macos_services;
+pub mod macos_widget_bridge;
 pub mod migration;
 pub mod passkey;
 pub mod windows;
+
+pub use macos_apple_fm::{
+    APPLE_FOUNDATION_DISPLAY_LABEL, APPLE_FOUNDATION_MAX_PROMPT_CHARS,
+    APPLE_INTELLIGENCE_SETTINGS_URL, AppleFoundationStatus, bound_apple_foundation_prompt,
+    probe_apple_foundation_status,
+};
+pub use macos_move_app::{
+    mounted_cloak_volume_for, prompt_move_to_applications_if_needed,
+    should_prompt_move_to_applications,
+};
+pub use macos_personal_data::{
+    PersonalDataAccessStatus, PersonalDataSource, PersonalDataStatuses,
+    fetch_matching_contact_lines, fetch_open_reminder_lines, fetch_upcoming_calendar_lines,
+    personal_data_statuses, request_personal_data_access,
+};
+pub use macos_services::{
+    OsTextServiceRequest, ScrubTextFn, next_os_text_service_request, register_os_text_services,
+    shutdown_os_text_services,
+};
+pub use macos_widget_bridge::{
+    DispatchedWidgetCommand, MACOS_WIDGET_APP_GROUP, MACOS_WIDGET_DARWIN_NOTIFICATION,
+    WidgetCommandKind, WidgetSnapshotPayload, claim_widget_command_id, encode_widget_snapshot_json,
+    ensure_widget_url_token, next_widget_command_wakeup, parse_authenticated_widget_action_url,
+    register_widget_command_observer, reload_os_widgets_and_controls,
+    shutdown_widget_command_observer, take_pending_widget_command, write_widget_snapshot,
+};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

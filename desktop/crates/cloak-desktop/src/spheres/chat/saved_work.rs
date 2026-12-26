@@ -49,8 +49,13 @@ impl QuestionEdit {
         inp.is_composing() || inp.value().as_ref() != self.item.text
     }
 }
+mod attachments;
 mod quill;
+mod quit;
 mod submission;
+
+pub use quit::request_quit;
+pub(crate) use quit::save_for_update;
 
 struct Submit {
     scope: SaveAckScope,
@@ -260,6 +265,7 @@ pub(crate) struct SavedWork {
     on_deferred_close: Option<DeferredCloseHandler>,
     submits: BTreeMap<String, Submit>,
     message: Option<String>,
+    attachment_preview: Option<String>,
     editing: BTreeMap<String, QuestionEdit>,
     quill: quill::QuillState,
     temporary_only: bool,
@@ -316,7 +322,15 @@ impl SavedWork {
             });
             let in_sub = cx.subscribe_in(&input, w, |ed, _, ev: &InputEvent, w, cx| match ev {
                 InputEvent::Change => ed.capture(w, cx),
-                InputEvent::PressEnter { shift: false, .. } => ed.send(w, cx),
+                InputEvent::PressEnter { shift: false, .. } => {
+                    // The first comparison draft is a review of a local prompt leaving this Mac.
+                    let review = ed.view.as_ref().is_some_and(|v| {
+                        v.thread.answer_comparison.is_some() && v.thread.messages.is_empty()
+                    });
+                    if !review {
+                        ed.send(w, cx);
+                    }
+                }
                 _ => {}
             });
             let mut s = Self {
@@ -337,6 +351,7 @@ impl SavedWork {
                 on_deferred_close: None,
                 submits: BTreeMap::new(),
                 message: None,
+                attachment_preview: None,
                 editing: BTreeMap::new(),
                 quill: quill::QuillState::default(),
                 temporary_only,
@@ -468,10 +483,11 @@ impl SavedWork {
         }
     }
 
-    fn refresh(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn refresh(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.capture(w, cx);
         self.refresh_after_ime = false;
         if self.locked {
+            self.attachment_preview = None;
             self.view = None;
             self.clear_quill_state();
             self.show_text(w, cx);
@@ -494,6 +510,10 @@ impl SavedWork {
         {
             self.forget(&old.thread_id.clone());
         }
+        self.attachment_preview = self.attachment_preview.take().filter(|id| {
+            cur.as_ref()
+                .is_some_and(|v| v.thread.attachments.iter().any(|a| a.id == *id))
+        });
         self.view = cur;
         self.sync_quill_state(w, cx);
         if let (Some(o), Some(n)) = (&prev, &self.view)
@@ -518,6 +538,22 @@ impl SavedWork {
             {
                 e.scope = v.scope.clone();
             }
+        }
+        // A finished file read advances the draft revision without editing its text.
+        // Preserve typing through that one change. A queued send retains its original revision.
+        if let (Some(old), Some(new), Some(edit)) =
+            (&prev, &self.view, self.edits.get_mut(&self.thread_id))
+            && !self.submits.contains_key(&self.thread_id)
+            && old.scope == new.scope
+            && old.scope == edit.scope
+            && old.draft_rev == edit.expected
+            && new.draft_rev == edit.expected.saturating_add(1)
+            && old.draft == new.draft
+            && new.thread.attachments.len() > old.thread.attachments.len()
+            && new.thread.attachments.starts_with(&old.thread.attachments)
+        {
+            edit.expected = new.draft_rev;
+            edit.conflict = false;
         }
         if let Some(e) = self.edits.get_mut(&self.thread_id)
             && self.writing.as_deref() != Some(&self.thread_id)
@@ -770,6 +806,7 @@ impl SavedWork {
         let inp = self.input.read(cx);
         (v.scope.thread_id == t.id
             && v.scope.thread_gen == t.thread_generation
+            && !t.preparing_files
             && !self.edits.contains_key(&t.id)
             && !self.submits.contains_key(&t.id)
             && !inp.is_composing()
@@ -796,7 +833,7 @@ impl SavedWork {
         }
     }
     pub(super) fn has_open_edits(&self, tid: &str, owner: EntityId, cx: &App) -> bool {
-        live_editors(cx).iter().any(|ed| {
+        quit::live_editors(cx).iter().any(|ed| {
             let e = if ed.entity_id() == owner {
                 self
             } else {
@@ -1626,142 +1663,6 @@ fn question_error(e: WaitingItemError) -> String {
     .into()
 }
 
-fn attachment_list(
-    v: &SavedThreadView,
-    dis: bool,
-    w: &Window,
-    cx: &mut Context<SavedWork>,
-) -> impl IntoElement {
-    let atts = &v.thread.attachments;
-    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
-    for a in atts {
-        *totals.entry(a.filename.to_ascii_lowercase()).or_insert(0) += 1;
-    }
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-    let mut warnings: Vec<String> = atts
-        .iter()
-        .filter_map(|a| {
-            a.warning
-                .as_ref()
-                .map(|w| format!("{} · {w}", Format::middle_truncate(&a.filename, 24)))
-        })
-        .collect();
-    let agent = v.thread.mode == cloak_desktop_service::ChatMode::Agent;
-    if agent {
-        const LIMIT: usize = 32 * 1024;
-        let mut bytes = 2;
-        for a in atts.iter().filter(|a| a.supported) {
-            let name = a.filename.rsplit(['/', '\\']).next().unwrap_or_default();
-            let txt = a.text_content.as_deref().unwrap_or_default();
-            if txt.is_empty() {
-                if a.warning.is_none() {
-                    warnings.push(format!(
-                        "{} · no readable text",
-                        Format::middle_truncate(name, 20)
-                    ));
-                }
-            } else if a.warning.is_some()
-                || txt.len() as u64 != a.byte_len
-                || name.to_ascii_lowercase().ends_with(".pdf")
-                || txt.starts_with("%PDF-")
-                || txt
-                    .chars()
-                    .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
-            {
-                warnings.push(format!(
-                    "{} · needs complete UTF-8 text",
-                    Format::middle_truncate(name, 20)
-                ));
-            }
-            if a.byte_len > LIMIT as u64 {
-                bytes = LIMIT + 1;
-            } else if bytes <= LIMIT {
-                let row = serde_json::json!({
-                    "basename": name, "sha256": "0".repeat(64), "bytes": a.byte_len, "text": txt,
-                });
-                bytes += usize::from(bytes > 2) + row.to_string().len();
-            }
-        }
-        if bytes > LIMIT {
-            warnings.push(
-                "Over Agent’s 32 KiB limit with file details. Remove files or shorten the text."
-                    .into(),
-            );
-        }
-    }
-    let chips = UiSurface::row_wrap()
-        .w_full()
-        .gap_1()
-        .children(atts.iter().map(|a| {
-            let (aid, sc, rev, key) = (
-                a.id.clone(),
-                v.scope.clone(),
-                v.draft_rev,
-                a.filename.to_ascii_lowercase(),
-            );
-            let ord = {
-                let c = seen.entry(key.clone()).or_insert(0);
-                *c += 1;
-                *c
-            };
-            let cap = if agent {
-                14
-            } else if a.supported {
-                24
-            } else {
-                20
-            };
-            let base = Format::middle_truncate(&a.filename, cap);
-            let name = if totals.get(&key).copied().unwrap_or(0) > 1 {
-                format!("{base} #{ord}")
-            } else {
-                base
-            };
-            let lbl = if a.supported {
-                let lim = match (a.text_content.is_none(), a.warning.as_deref()) {
-                    (true, Some(w)) if w.contains("Local MP4 video") => " · local video",
-                    (true, Some(w)) if w.contains("Local image") => " · local vision",
-                    (true, Some(w)) if w.contains("cannot read pixels") => " · image not sent",
-                    (_, Some(w)) if w.contains("Truncated") => " · truncated",
-                    (_, Some(_)) => " · limited",
-                    _ => "",
-                };
-                format!("{name} ({}){lim} ×", Format::bytes(a.byte_len))
-            } else {
-                format!("{name} · unavailable ×")
-            };
-            Btn::of(
-                format!("chat-att-{}", a.id),
-                lbl,
-                if a.supported { Btn::Ghost } else { Btn::Danger },
-                dis,
-                cx.listener(move |t, _, w, cx| {
-                    if t.showing(&sc, cx) {
-                        t.message = t
-                            .service
-                            .workspace_remove_attachment_scoped(&sc, rev, &aid)
-                            .err();
-                        t.refresh(w, cx);
-                    }
-                }),
-            )
-            .tooltip(format!("Remove {}", a.filename))
-        }));
-    v_flex()
-        .id("chat-attachment-list")
-        .w_full()
-        .gap_1()
-        .max_h((w.viewport_size().height * 0.2).min(px(132.)))
-        .overflow_y_scroll()
-        .child(chips)
-        .when(agent, |el| {
-            el.child(UiSurface::quiet("Read-only copy · for this turn", cx))
-        })
-        .when(!warnings.is_empty(), |el| {
-            el.child(UiSurface::quiet(warnings.join(" · "), cx).w_full())
-        })
-}
-
 impl Render for SavedWork {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(v) = &self.view else {
@@ -1886,9 +1787,14 @@ impl Render for SavedWork {
             });
 
         let sc_send = sc.clone();
+        let reading = v.thread.preparing_files;
         let send_btn = comp_btn(
             send_id,
-            Format::pick(running, "Queue", "Send"),
+            if reading {
+                "Reading…"
+            } else {
+                Format::pick(running, "Queue", "Send")
+            },
             Btn::Primary,
             tight,
             cx.listener(move |t, _, w, cx| {
@@ -1908,8 +1814,17 @@ impl Render for SavedWork {
                 t.send(w, cx);
             }),
         )
-        .tooltip("Enter to submit · Shift+Enter for a new line")
-        .disabled(quitting || self.displayed.trim().is_empty() || self.submits.contains_key(&tid));
+        .tooltip(if reading {
+            "Reading attachments"
+        } else {
+            "Enter to submit · Shift+Enter for a new line"
+        })
+        .disabled(
+            reading
+                || quitting
+                || self.displayed.trim().is_empty()
+                || self.submits.contains_key(&tid),
+        );
         let mut acts = h_flex()
             .when(stack, |r| r.w_full().justify_end())
             .gap_1()
@@ -1983,8 +1898,9 @@ impl Render for SavedWork {
         if let Some(v) = &self.view
             && !v.thread.attachments.is_empty()
         {
-            root = root.child(attachment_list(
+            root = root.child(attachments::attachment_list(
                 v,
+                self.attachment_preview.as_deref(),
                 self.attachment_target(&v.thread, cx).is_none(),
                 w,
                 cx,
@@ -2033,6 +1949,7 @@ fn same_version(v: &SavedThreadView, o: &SavedThreadView) -> bool {
         && v.thread.saved == o.thread.saved
         && v.thread.title == o.thread.title
         && v.thread.messages == o.thread.messages
+        && v.thread.preparing_files == o.thread.preparing_files
         && v.thread.attachments == o.thread.attachments
         && v.thread.review_state == o.thread.review_state
         && v.tool_review == o.tool_review
@@ -2042,511 +1959,4 @@ fn same_version(v: &SavedThreadView, o: &SavedThreadView) -> bool {
 }
 fn save_failed(v: &SavedThreadView) -> bool {
     v.last_save_error.is_some()
-}
-
-#[derive(Default)]
-struct Unwritten {
-    conversations: BTreeMap<String, SavedThreadView>,
-    local: Vec<(String, &'static str, String)>,
-    missing: Vec<String>,
-}
-impl Unwritten {
-    fn is_empty(&self) -> bool {
-        self.local.is_empty() && self.conversations.is_empty() && self.missing.is_empty()
-    }
-    fn same_work(&self, r: &Self) -> bool {
-        self.local == r.local
-            && self.missing == r.missing
-            && self.conversations.len() == r.conversations.len()
-            && self
-                .conversations
-                .iter()
-                .all(|(id, v)| r.conversations.get(id).is_some_and(|o| same_version(v, o)))
-    }
-    fn add_pending(&mut self, svc: &DesktopService) {
-        for t in svc.chat_pending_save_targets() {
-            self.include(svc, &t.thread_id);
-        }
-    }
-    fn include(&mut self, svc: &DesktopService, id: &str) {
-        if self.conversations.contains_key(id) || self.missing.iter().any(|k| k == id) {
-            return;
-        }
-        match svc.chat_get_thread(id) {
-            Some(v) => _ = self.conversations.insert(id.to_owned(), v),
-            None => self.missing.push(id.to_owned()),
-        }
-    }
-    fn text(&self) -> String {
-        use std::fmt::Write as _;
-        let mut s = String::from("Cloak · Unsaved conversations\n");
-        for (id, v) in &self.conversations {
-            let _ = writeln!(s, "\n{} · {id}\n", v.thread.title);
-            for m in v.thread.messages.iter() {
-                let tag = match m.completion_status {
-                    Some(MessageCompletionStatus::Interrupted) => " (interrupted)",
-                    Some(MessageCompletionStatus::Stopped) => " (stopped)",
-                    None if m.streaming => " (partial)",
-                    None => "",
-                };
-                let _ = writeln!(s, "{}{tag}\n{}\n", m.role, m.content);
-            }
-            for (i, it) in v.waiting_items.iter().enumerate() {
-                let _ = writeln!(s, "Waiting question {}\n{}\n", i + 1, it.text);
-            }
-            let _ = writeln!(s, "Draft\n{}\n", v.draft);
-        }
-        for (id, k, body) in &self.local {
-            let _ = writeln!(s, "\n{k} · {id}\n{body}\n");
-        }
-        for id in &self.missing {
-            let _ = writeln!(
-                s,
-                "\nConversation {id} was unavailable and could not be included."
-            );
-        }
-        s
-    }
-}
-
-fn live_editors(cx: &App) -> Vec<Entity<SavedWork>> {
-    cx.try_global::<Windows>()
-        .map(|w| w.editors.iter().filter_map(WeakEntity::upgrade).collect())
-        .unwrap_or_default()
-}
-
-fn collect_editors(cx: &mut App, drain: bool) -> (bool, Unwritten) {
-    let (mut waiting, mut issues) = (false, Unwritten::default());
-    let clear_pending = drain || is_quitting(cx);
-    for ed in live_editors(cx) {
-        let _ = ed.read(cx).window.update(cx, |_, w, cx| {
-            ed.update(cx, |e, cx| {
-                if clear_pending {
-                    e.closing = None;
-                    e.cancel_pending_sends();
-                }
-                if is_quitting(cx) {
-                    e.clear_quill_state();
-                }
-                if drain && !e.locked {
-                    e.sync(w, cx);
-                }
-                waiting |= e.writing.is_some();
-                let inp = e.input.read(cx);
-                if inp.is_composing() || inp.value() != e.displayed {
-                    issues.local.push((
-                        e.thread_id.clone(),
-                        "Unfinished text",
-                        inp.value().to_string(),
-                    ));
-                }
-                for (id, edit) in &e.edits {
-                    if !drain || edit.conflict || e.locked {
-                        issues
-                            .local
-                            .push((id.clone(), "Window draft", edit.text.clone()));
-                    }
-                }
-                for edit in e.editing.values().filter(|q| q.changed(cx)) {
-                    issues.local.push((
-                        edit.scope.thread_id.clone(),
-                        "Unfinished waiting question",
-                        edit.input.read(cx).value().to_string(),
-                    ));
-                }
-            });
-        });
-    }
-    (waiting, issues)
-}
-
-pub fn request_quit(service: DesktopService, cx: &mut App) {
-    Windows::ensure(cx);
-    if is_quitting(cx) {
-        return;
-    }
-    cx.global_mut::<Windows>().quit_pending = true;
-    cx.defer(move |cx| {
-        cx.global_mut::<Windows>().quit_pending = false;
-        if !cx.global::<Windows>().quitting && !focus_existing(&Review::Quit, None, None, cx) {
-            settle(service, None, None, cx);
-        }
-    });
-}
-
-type AfterSave = Box<dyn FnOnce(bool, &mut App)>;
-
-/// An update must never discard work. If a draft needs review, leave the app running.
-pub(crate) fn save_for_update(
-    svc: DesktopService,
-    cx: &mut App,
-    ready: impl FnOnce(bool, &mut App) + 'static,
-) {
-    Windows::ensure(cx);
-    if is_quitting(cx) || focus_existing(&Review::Quit, None, None, cx) {
-        ready(false, cx);
-        return;
-    }
-    settle(svc, None, Some(Box::new(ready)), cx);
-}
-
-fn settle(
-    svc: DesktopService,
-    discard: Option<Rc<Unwritten>>,
-    mut after_save: Option<AfterSave>,
-    cx: &mut App,
-) {
-    Windows::ensure(cx);
-    cx.global_mut::<Windows>().quitting = true;
-    cx.refresh_windows();
-    cx.spawn(async move |cx| {
-        let mut attempts = BTreeMap::<String, (SavedThreadView, bool)>::new();
-        loop {
-            let mut targets = Vec::new();
-            let done = cx.update(|cx| {
-                let (writing, mut issues) = collect_editors(cx, discard.is_none());
-                if writing {
-                    return false;
-                }
-                for mut t in svc.chat_pending_save_targets() {
-                    let id = &t.thread_id;
-                    let Some(v) = svc.chat_get_thread(id) else {
-                        issues.missing.push(id.clone());
-                        continue;
-                    };
-                    if discard.is_none() && attempts.get(id).is_none_or(|(o, _)| !same_edit(&v, o))
-                    {
-                        t.target_snapshot_seq = v.latest_snapshot_seq;
-                        attempts.insert(id.clone(), (v, false));
-                        targets.push(t);
-                    } else {
-                        issues.conversations.insert(id.clone(), v);
-                    }
-                }
-                if !targets.is_empty() {
-                    return false;
-                }
-                for (id, (att, saved)) in &attempts {
-                    if !saved && svc.chat_get_thread(id).is_none_or(|v| same_edit(&v, att)) {
-                        issues.include(&svc, id);
-                    }
-                }
-                for (id, _, _) in issues.local.clone() {
-                    issues.include(&svc, &id);
-                }
-                if let Some(ready) = after_save.take() {
-                    cx.global_mut::<Windows>().quitting = false;
-                    ready(issues.is_empty(), cx);
-                    cx.refresh_windows();
-                    return true;
-                }
-                if issues.is_empty() || discard.as_ref().is_some_and(|o| issues.same_work(o)) {
-                    if !cfg!(test) {
-                        cx.quit();
-                    }
-                    return true;
-                }
-                cx.global_mut::<Windows>().quitting = false;
-                cx.refresh_windows();
-                let active = cx.active_window();
-                let mut wins = live_editors(cx);
-                wins.sort_by_key(|ed| {
-                    let e = ed.read(cx);
-                    (e.secondary && e.locked, Some(e.window) != active)
-                });
-                let rev = Rc::new(issues);
-                for ed in wins {
-                    if ed
-                        .read(cx)
-                        .window
-                        .update(cx, |_, w, cx| {
-                            w.activate_window();
-                            quit_dialog(svc.clone(), rev.clone(), discard.is_some(), w, cx);
-                        })
-                        .is_ok()
-                    {
-                        return true;
-                    }
-                }
-                crate::shared_shell::tray::dispatch_app_tray_action(
-                    cloak_platform::TrayAction::Quit,
-                    cx,
-                );
-                true
-            });
-            if done {
-                break;
-            }
-            if targets.is_empty() {
-                cx.background_executor()
-                    .timer(Duration::from_millis(20))
-                    .await;
-            } else {
-                let s = svc.clone();
-                let res = cx
-                    .background_executor()
-                    .spawn(async move { s.chat_flush_pending_saves(&targets) })
-                    .await;
-                for r in res {
-                    if let Some((att, saved)) = attempts.get_mut(&r.thread_id) {
-                        *saved = r.ok && r.target_snapshot_seq == att.latest_snapshot_seq;
-                    }
-                }
-            }
-        }
-    })
-    .detach();
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum Choice {
-    #[default]
-    Review,
-    Copy,
-    Discard,
-}
-
-#[derive(Clone)]
-struct CopyCtx {
-    svc: DesktopService,
-    wk: Rc<Unwritten>,
-    who: AnyWindowHandle,
-    ch: Entity<Choice>,
-    st: Entity<String>,
-    home: std::path::PathBuf,
-    fname: String,
-}
-
-fn spawn_copy_save(c: CopyCtx, path: Option<std::path::PathBuf>, cx: &mut App) {
-    if !is_unlocked(&c.svc) {
-        return;
-    }
-    let picker = path
-        .is_none()
-        .then(|| cx.prompt_for_new_path(&c.home, Some(&c.fname)));
-    cx.spawn(async move |cx| {
-        let path = match picker {
-            Some(rx) => rx.await.ok().and_then(Result::ok).flatten(),
-            None => path,
-        };
-        let Some(path) = path else { return };
-        let res = copy_reviewed(&c.svc, &c.wk, c.who, path, cx).await;
-        cx.update(|cx| {
-            c.st.update(cx, |v, _| *v = res.into());
-            c.ch.update(cx, |ch, _| *ch = Choice::Review);
-            cx.refresh_windows();
-        });
-    })
-    .detach();
-}
-
-fn quit_dialog(
-    svc: DesktopService,
-    items: Rc<Unwritten>,
-    changed: bool,
-    w: &mut Window,
-    cx: &mut App,
-) {
-    let (choice, status, who) = (
-        cx.new(|_| Choice::Review),
-        cx.new(|_| String::new()),
-        w.window_handle(),
-    );
-    open_review(Review::Quit, w, cx, move |dialog, w, cx| {
-        let (locked, stage) = (!is_unlocked(&svc), *choice.read(cx));
-        let choose = |next| {
-            let (c, s) = (choice.clone(), svc.clone());
-            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                if next == Choice::Copy && !is_unlocked(&s) {
-                    return;
-                }
-                c.update(cx, |v, _| *v = next);
-                cx.refresh_windows();
-            }
-        };
-        let act = |discard: bool| {
-            let (it, s) = (items.clone(), svc.clone());
-            move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
-                if is_quitting(cx) {
-                    return;
-                }
-                close_review(w, cx);
-                let (s, prev) = (s.clone(), discard.then(|| it.clone()));
-                cx.global_mut::<Windows>().quit_pending = true;
-                cx.defer(move |cx| {
-                    cx.global_mut::<Windows>().quit_pending = false;
-                    if !cx.global::<Windows>().quitting {
-                        settle(s, prev, None, cx);
-                    }
-                });
-            }
-        };
-        let mut acts = UiSurface::row_wrap().gap_2();
-        let mut body = dlg_scroll("quit-details", w).text_sm();
-        let title = match stage {
-            Choice::Review => {
-                if changed {
-                    body = body.child("The work changed. Review it again before discarding.");
-                }
-                if !items.local.is_empty() {
-                    body = body.child("An edit is still open. Cancel quit to finish it.");
-                }
-                if !locked && !items.conversations.is_empty() {
-                    let rows = items.conversations.values().map(|v| {
-                        let (lbl, tone) = if save_failed(v) {
-                            ("Save failed", NoticeTone::ErrorRed)
-                        } else {
-                            ("Unsaved work", NoticeTone::SecurityOrange)
-                        };
-                        Row::new(Format::end_truncate(&v.thread.title, 84))
-                            .status(lbl, tone, cx)
-                            .render(cx)
-                            .into_any_element()
-                    });
-                    body = body.child(UiSurface::group_rows("quit-conversations-group", rows, cx));
-                }
-                for (on, msg) in [
-                    (
-                        !items.missing.is_empty(),
-                        "A conversation is no longer available.",
-                    ),
-                    (
-                        items.conversations.values().any(save_failed),
-                        "Cloak couldn’t finish updating storage. Check free space and folder permissions, then retry.",
-                    ),
-                    (locked, "Unlock Cloak to review your work or save a copy."),
-                ] {
-                    if on {
-                        body = body.child(msg);
-                    }
-                }
-                if !status.read(cx).is_empty() {
-                    body = body.child(status.read(cx).clone());
-                }
-                let retryable = !locked
-                    && items
-                        .conversations
-                        .values()
-                        .any(|v| save_failed(v) || v.has_pending_save);
-                acts = acts
-                    .child(b_close("quit-cancel", "Cancel quit", false))
-                    .when(!locked, |a| {
-                        a.child(b_def("quit-copy", "Save a copy…", choose(Choice::Copy)))
-                    })
-                    .when(retryable, |a| {
-                        a.child(
-                            Btn::act("quit-retry", "Retry save", Btn::Primary, act(false)).small(),
-                        )
-                    })
-                    .child(
-                        Btn::ghost(
-                            "quit-discard",
-                            "Quit without saving…",
-                            choose(Choice::Discard),
-                        )
-                        .small(),
-                    );
-                "Unsaved work"
-            }
-            Choice::Discard => {
-                body = body
-                    .child("Unsaved drafts, waiting questions and partial replies will be lost.")
-                    .child("If removing history failed, a saved copy may remain on this device.");
-                acts = acts
-                    .child(b_def("discard-back", "Back", choose(Choice::Review)))
-                    .child(
-                        Btn::act(
-                            "discard-confirm",
-                            "Discard changes and quit",
-                            Btn::Danger,
-                            act(true),
-                        )
-                        .small(),
-                    );
-                "Discard unsaved work?"
-            }
-            Choice::Copy => {
-                let home = std::env::home_dir().unwrap_or_else(|| svc.data_dir());
-                let downloads = home.join("Downloads");
-                let fname = format!(
-                    "Cloak recovery {}.txt",
-                    chrono::Utc::now().format("%Y-%m-%d %H%M%S")
-                );
-                let copy_ctx = CopyCtx {
-                    svc: svc.clone(),
-                    wk: items.clone(),
-                    who,
-                    ch: choice.clone(),
-                    st: status.clone(),
-                    home,
-                    fname: fname.clone(),
-                };
-                let save = |path: Option<std::path::PathBuf>| {
-                    let cc = copy_ctx.clone();
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        spawn_copy_save(cc.clone(), path.clone(), cx)
-                    }
-                };
-                body = body.child(
-                    "Anyone with the file can read these chats, drafts and waiting questions.",
-                );
-                acts = acts
-                    .child(b_def("copy-back", "Back", choose(Choice::Review)))
-                    .child(b_def("copy-choose", "Choose location…", save(None)).disabled(locked))
-                    .when(downloads.is_dir(), |a| {
-                        a.child(
-                            Btn::act(
-                                "copy-downloads",
-                                "Save in Downloads",
-                                Btn::Primary,
-                                save(Some(downloads.join(&fname))),
-                            )
-                            .small()
-                            .disabled(locked),
-                        )
-                    });
-                "Save a plain text copy?"
-            }
-        };
-        dlg_shell(dialog, title, false, body, acts, w)
-    });
-}
-
-async fn copy_reviewed(
-    svc: &DesktopService,
-    rev: &Unwritten,
-    win: AnyWindowHandle,
-    path: std::path::PathBuf,
-    cx: &mut AsyncApp,
-) -> &'static str {
-    let current = cx.update(|cx| {
-        if cx.global::<Windows>().review.get(&Review::Quit) != Some(&win) || !is_unlocked(svc) {
-            return false;
-        }
-        let (writing, mut latest) = collect_editors(cx, false);
-        if writing {
-            return false;
-        }
-        latest.add_pending(svc);
-        for id in rev.conversations.keys().chain(&rev.missing) {
-            latest.include(svc, id);
-        }
-        latest.same_work(rev)
-    });
-    if !current {
-        return "The work changed. Select Retry to review the latest changes before copying.";
-    }
-    let text = rev.text();
-    if smol::unblock(move || save_copy(&path, &text)).await.is_ok() {
-        "Text copy saved. This doesn’t change what’s saved in Cloak."
-    } else {
-        "Couldn’t create the copy. Choose a new filename in a writable folder."
-    }
-}
-
-fn save_copy(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut f = cloak_core::storage::create_new_owner_only_file(path)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()
 }

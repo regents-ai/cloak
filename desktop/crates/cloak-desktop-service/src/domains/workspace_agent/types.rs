@@ -226,12 +226,20 @@ impl WorkTraceSummary {
     }
 
     pub fn header_label(&self) -> String {
-        let dur = self.formatted_duration();
         let redactions = self.total_redactions();
-        if redactions > 0 {
-            format!("Worked for {dur} · {redactions} scrubbed")
+        if self.elapsed_ms == 0 {
+            if redactions > 0 {
+                format!("Agent steps · {redactions} scrubbed")
+            } else {
+                "Agent steps".to_owned()
+            }
         } else {
-            format!("Worked for {dur}")
+            let dur = self.formatted_duration();
+            if redactions > 0 {
+                format!("Worked for {dur} · {redactions} scrubbed")
+            } else {
+                format!("Worked for {dur}")
+            }
         }
     }
 }
@@ -589,6 +597,28 @@ impl TurnSubmissionOutcome {
             | Self::Rejected { snapshot, .. } => *snapshot,
         }
     }
+}
+
+/// Durable link tying a stronger-model cloud chat back to the local question and reply it
+/// compares against (for both live "Ask stronger" and imported legacy continuations).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerComparisonLink {
+    pub source_thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_thread_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_message_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_model: Option<String>,
 }
 
 /// First-turn route lock preventing silent cross-provider context leakage.

@@ -49,24 +49,134 @@ pub struct PdfPages {
     pub total: usize,
 }
 
+/// Structured result from joining embedded PDF page text with optional on-device OCR text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdfJoinResult {
+    pub text: String,
+    /// 1-based page numbers where on-device OCR contributed text.
+    pub ocr_pages_used: Vec<usize>,
+    /// 1-based page numbers that had no usable text after embedded extraction and OCR.
+    pub unreadable_pages: Vec<usize>,
+    /// 1-based sparse page numbers skipped because they exceeded the 12-page OCR cap.
+    pub skipped_ocr_pages: Vec<usize>,
+    pub total_pages: usize,
+}
+
 impl PdfPages {
     /// Pages (0-indexed) with under 80 characters of own text, capped at 12.
     pub fn to_read(&self) -> Vec<usize> {
-        self.texts.iter().enumerate().filter(|(_, t)| t.chars().count() < SPARSE_PAGE_CHARS).map(|(i, _)| i).take(MAX_PDF_PAGES_READ).collect()
+        self.texts
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.chars().count() < SPARSE_PAGE_CHARS)
+            .map(|(i, _)| i)
+            .take(MAX_PDF_PAGES_READ)
+            .collect()
     }
+
     /// Joins pages under `--- Page n of total ---`, preferring longer OCR `read` text, stopping past cap+400.
     pub fn join(&self, read: &[(usize, String)], max_chars: usize) -> String {
-        let (stop_after, mut parts, mut total_chars) = (max_chars.saturating_add(PDF_OVERRUN_CHARS), Vec::new(), 0usize);
+        let (stop_after, mut parts, mut total_chars) = (
+            max_chars.saturating_add(PDF_OVERRUN_CHARS),
+            Vec::new(),
+            0usize,
+        );
         for (idx, own) in self.texts.iter().enumerate() {
-            let body = read.iter().find(|(p, _)| *p == idx).map(|(_, s)| s).filter(|s| s.chars().count() > own.chars().count()).unwrap_or(own);
+            let body = read
+                .iter()
+                .find(|(p, _)| *p == idx)
+                .map(|(_, s)| s)
+                .filter(|s| s.chars().count() > own.chars().count())
+                .unwrap_or(own);
             if !body.is_empty() {
                 let block = format!("--- Page {} of {} ---\n{body}", idx + 1, self.total);
                 total_chars += block.chars().count();
                 parts.push(block);
-                if total_chars >= stop_after { break; }
+                if total_chars >= stop_after {
+                    break;
+                }
             }
         }
         parts.join("\n\n")
+    }
+
+    /// Joins pages with explicit per-page OCR and unreadable-page accounting so callers can
+    /// inspect extracted text and flag unreadable pages clearly before sending.
+    pub fn join_with_report(
+        &self,
+        read: &[(usize, String)],
+        ocr_failed_pages: &[usize],
+        max_chars: usize,
+    ) -> PdfJoinResult {
+        let stop_after = max_chars.saturating_add(PDF_OVERRUN_CHARS);
+        let sparse_all: Vec<usize> = self
+            .texts
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.chars().count() < SPARSE_PAGE_CHARS)
+            .map(|(i, _)| i)
+            .collect();
+        let skipped_ocr_pages: Vec<usize> = sparse_all
+            .iter()
+            .skip(MAX_PDF_PAGES_READ)
+            .map(|i| i + 1)
+            .collect();
+        let mut parts = Vec::new();
+        let mut total_chars = 0usize;
+        let mut ocr_pages_used = Vec::new();
+        let mut unreadable_pages = Vec::new();
+        let mut readable_blocks = 0usize;
+
+        for (idx, own) in self.texts.iter().enumerate() {
+            let page_no = idx + 1;
+            let ocr_candidate = read
+                .iter()
+                .find(|(p, _)| *p == idx)
+                .map(|(_, s)| s.trim())
+                .filter(|s| !s.is_empty());
+            let (body, used_ocr) = match ocr_candidate {
+                Some(ocr) if ocr.chars().count() > own.chars().count() => (ocr, true),
+                _ => (own.as_str(), false),
+            };
+            if used_ocr {
+                ocr_pages_used.push(page_no);
+            }
+            if !body.is_empty() {
+                readable_blocks += 1;
+                let note = if used_ocr { " (OCR)" } else { "" };
+                let block = format!("--- Page {page_no} of {}{note} ---\n{body}", self.total);
+                total_chars += block.chars().count();
+                parts.push(block);
+                if total_chars >= stop_after {
+                    break;
+                }
+            } else if !skipped_ocr_pages.contains(&page_no) {
+                unreadable_pages.push(page_no);
+                let reason = if ocr_failed_pages.contains(&idx) {
+                    "[Unreadable page: on-device OCR could not read this page]"
+                } else {
+                    "[Unreadable page: no selectable text or OCR text found]"
+                };
+                let block = format!("--- Page {page_no} of {} ---\n{reason}", self.total);
+                total_chars += block.chars().count();
+                parts.push(block);
+                if total_chars >= stop_after {
+                    break;
+                }
+            }
+        }
+        let text = if readable_blocks == 0 {
+            String::new()
+        } else {
+            parts.join("\n\n")
+        };
+        PdfJoinResult {
+            text,
+            ocr_pages_used,
+            unreadable_pages,
+            skipped_ocr_pages,
+            total_pages: self.total,
+        }
     }
 }
 
@@ -340,6 +450,77 @@ pub fn encode_mp4_data_uri(bytes: &[u8]) -> Result<String, String> {
     Ok(format!("data:{};base64,{}", inspected.mime_type, inspected.base64_data))
 }
 
+/// Returns `true` when `bytes` begins with a valid RIFF/WAVE header.
+pub fn has_wav_header(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
+}
+
+/// Parses approximate duration in seconds from a PCM RIFF/WAVE container without panicking.
+pub fn parse_pcm_wav_duration_secs(bytes: &[u8]) -> Option<f64> {
+    if !has_wav_header(bytes) {
+        return None;
+    }
+    let (mut offset, mut byte_rate, mut data_bytes) = (12usize, None::<u32>, None::<u32>);
+    while offset + 8 <= bytes.len() {
+        let chunk_id = &bytes[offset..offset + 4];
+        let chunk_size = le32(bytes, offset + 4) as usize;
+        let body_start = offset + 8;
+        let body_end = body_start.saturating_add(chunk_size).min(bytes.len());
+        if chunk_id == b"fmt " && body_start + 12 <= body_end {
+            let rate = le32(bytes, body_start + 8);
+            if rate > 0 {
+                byte_rate = Some(rate);
+            }
+        } else if chunk_id == b"data" {
+            data_bytes = Some((body_end - body_start) as u32);
+        }
+        let padded = chunk_size.saturating_add(chunk_size & 1);
+        offset = body_start.checked_add(padded)?;
+    }
+    let (rate, len) = (byte_rate?, data_bytes?);
+    (rate > 0 && len > 0).then(|| f64::from(len) / f64::from(rate))
+}
+
+/// Validates basic ISO BMFF / QuickTime container structure (`ftyp`, `moov`, `mdat`, `wide`, `free`)
+/// for `.mov`, `.m4v`, `.m4a`, and `.mp4` media attachments before passing to local decoders.
+pub fn validate_quicktime_or_isobmff(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 8 {
+        return Err("Unreadable media file (truncated container header).".into());
+    }
+    let (mut offset, mut boxes, mut has_known_atom) = (0usize, 0usize, false);
+    while offset + 8 <= bytes.len() {
+        boxes += 1;
+        if boxes > MAX_MP4_TOP_LEVEL_BOXES {
+            return Err("Media file exceeds container box safety limit.".into());
+        }
+        let raw_size = be32(bytes, offset) as u64;
+        let box_type = &bytes[offset + 4..offset + 8];
+        if matches!(box_type, b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free") {
+            has_known_atom = true;
+        }
+        let (header_len, box_size) = if raw_size == 1 {
+            if offset + 16 > bytes.len() {
+                return Err("Truncated 64-bit media box header.".into());
+            }
+            let hi = be32(bytes, offset + 8) as u64;
+            let lo = be32(bytes, offset + 12) as u64;
+            (16u64, (hi << 32) | lo)
+        } else if raw_size == 0 {
+            (8u64, (bytes.len() - offset) as u64)
+        } else {
+            (8u64, raw_size)
+        };
+        if box_size < header_len || box_size > (bytes.len() - offset) as u64 {
+            return Err("Truncated or malformed media container box.".into());
+        }
+        offset += box_size as usize;
+    }
+    if !has_known_atom {
+        return Err("Unreadable QuickTime/ISO media container.".into());
+    }
+    Ok(())
+}
+
 /// Validates and encodes a local image as `(mime_type, "data:<mime>;base64,...")`.
 pub fn encode_image_data_uri(ext: &str, bytes: &[u8]) -> Result<(String, String), String> {
     let (mime, _, b64) = inspect_image_attachment(ext, bytes)?;
@@ -406,6 +587,10 @@ fn parse_webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 
 /// Reads a named member from a ZIP archive via its Central Directory (Stored/Deflate, capped).
 fn extract_zip_member(bytes: &[u8], target: &str) -> Result<Vec<u8>, String> {
+    read_zip_member(bytes, MAX_DECOMPRESSED_XML_BYTES, |name| name == target)
+}
+
+pub(crate) fn read_zip_member(bytes: &[u8], limit: u64, accepts: impl Fn(&str) -> bool) -> Result<Vec<u8>, String> {
     if bytes.len() < 22 { return Err("unreadable archive".into()); }
     let search_start = bytes.len().saturating_sub(65_557);
     let eocd = (search_start..=bytes.len() - 22)
@@ -430,7 +615,7 @@ fn extract_zip_member(bytes: &[u8], target: &str) -> Result<Vec<u8>, String> {
         if name_end > cd_end { return Err("unreadable archive".into()); }
         let name = std::str::from_utf8(&bytes[pos + 46..name_end]).unwrap_or("");
         pos = name_end + extra_len + comment_len;
-        if name != target { continue; }
+        if !accepts(name) { continue; }
         if local_off + 30 > bytes.len() || bytes[local_off..local_off + 4] != [0x50, 0x4B, 0x03, 0x04] {
             return Err("unreadable archive".into());
         }
@@ -438,12 +623,12 @@ fn extract_zip_member(bytes: &[u8], target: &str) -> Result<Vec<u8>, String> {
         let end = start.checked_add(comp_size).filter(|&e| e <= bytes.len()).ok_or_else(|| "unreadable archive".to_string())?;
         let compressed = &bytes[start..end];
         return match method {
-            0 if compressed.len() as u64 <= MAX_DECOMPRESSED_XML_BYTES => Ok(compressed.to_vec()),
+            0 if compressed.len() as u64 <= limit => Ok(compressed.to_vec()),
             0 => Err("archive entry too large".into()),
             8 => {
                 let mut out = Vec::new();
-                DeflateDecoder::new(compressed).take(MAX_DECOMPRESSED_XML_BYTES + 1).read_to_end(&mut out).map_err(|_| "unreadable archive".to_string())?;
-                if out.len() as u64 > MAX_DECOMPRESSED_XML_BYTES { Err("archive entry too large".into()) } else { Ok(out) }
+                DeflateDecoder::new(compressed).take(limit + 1).read_to_end(&mut out).map_err(|_| "unreadable archive".to_string())?;
+                if out.len() as u64 > limit { Err("archive entry too large".into()) } else { Ok(out) }
             }
             _ => Err("unsupported archive compression".into()),
         };

@@ -299,23 +299,49 @@ fn near_proof_rows(r: &TurnReceipt, cx: &App) -> Vec<AnyElement> {
             |d| format!("Response signature not verified: {d}"),
         )
     };
-    let hw = format!(
-        "Hardware: {} server(s), {} GPU(s){} · {sig}",
-        p.model_servers,
-        p.gpus,
-        Format::pick(p.hybrid_pqc, " · PQ-TLS", "")
-    );
+    let mut summary_parts = Vec::new();
+    if p.model_servers > 0 || p.gpus > 0 {
+        summary_parts.push(format!(
+            "Hardware: {} server(s), {} GPU(s){}",
+            p.model_servers,
+            p.gpus,
+            Format::pick(p.hybrid_pqc, " · PQ-TLS", "")
+        ));
+    } else if p.hybrid_pqc {
+        summary_parts.push("PQ-TLS".into());
+    }
+    summary_parts.push(sig);
     let fields = [
         (
             "tls",
             "gatewayTlsSha256",
-            Some(p.gateway_tls_key_sha256.as_str()),
+            (!p.gateway_tls_key_sha256.trim().is_empty())
+                .then_some(p.gateway_tls_key_sha256.as_str()),
         ),
-        ("key", "modelKey", Some(p.model_key.as_str())),
-        ("signer", "signingAddress", p.signing_address.as_deref()),
-        ("resp", "responseHash", p.response_hash.as_deref()),
+        (
+            "key",
+            "modelKey",
+            (!p.model_key.trim().is_empty()).then_some(p.model_key.as_str()),
+        ),
+        (
+            "signer",
+            "signingAddress",
+            p.signing_address
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()),
+        ),
+        (
+            "req",
+            "requestHash",
+            p.request_hash.as_deref().filter(|s| !s.trim().is_empty()),
+        ),
+        (
+            "resp",
+            "responseHash",
+            p.response_hash.as_deref().filter(|s| !s.trim().is_empty()),
+        ),
     ];
-    let mut out = vec![UiSurface::quiet(hw, cx).into_any_element()];
+    let mut out = vec![UiSurface::quiet(summary_parts.join(" · "), cx).into_any_element()];
     for (k, l, val) in fields {
         if let Some(v) = val {
             out.push(
@@ -377,10 +403,10 @@ fn tools_cloud_tab(t: &ConversationThread, cx: &App) -> Stateful<Div> {
                     .map(|s| Row::kv_sub(format!("Excluded: {s}"), "", "", cx)),
             );
     }
-    let rec_rows = t.turn_receipts.iter().rev().take(8).map(|r| {
-        let cost = r
-            .cost_micros
-            .map_or_else(|| "cost unavailable".into(), Format::usd_micros);
+    let rec_rows = t.turn_receipts.iter().rev().take(32).map(|r| {
+        let cost = super::receipt_evidence::format_receipt_cost_badge(r)
+            .map(|(c, _)| c)
+            .unwrap_or_else(|| "cost unavailable".into());
         let host = r
             .served_host
             .as_deref()

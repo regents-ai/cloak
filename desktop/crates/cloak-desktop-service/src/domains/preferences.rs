@@ -419,6 +419,78 @@ impl DesktopService {
         Ok(out)
     }
 
+    /// Exports and Inbox notes always enter the same review queue as local suggestions.
+    pub fn review_conversation_export(
+        &self,
+        generation: u64,
+        path: &std::path::Path,
+    ) -> Result<String, String> {
+        use cloak_core::{
+            ai_profile::MAX_PROFILE_IMPORT_BYTES, conversation_export, private_inbox, storage,
+        };
+        if private_inbox::is_refused_secret_file(path)
+            || storage::reject_symlink_path(path).is_err()
+        {
+            return Err("Choose an original conversation export.".into());
+        }
+        let raw = storage::read_bounded_regular_file_if_present(
+            path,
+            MAX_PROFILE_IMPORT_BYTES as u64,
+            "conversation export",
+        )
+        .map_err(|e| e.to_string())?
+        .ok_or("The export moved. Choose it again.")?;
+        let suggestions = conversation_export::suggestions(&raw)?;
+        if suggestions.items.is_empty() {
+            return Ok("No preferences found in your messages.".into());
+        }
+        let count = self
+            .suggest_local_preferences(generation, suggestions.source, suggestions.items)
+            .map_err(|e| e.to_string())?;
+        Ok(match count {
+            0 => "These preferences are already in your profile.".into(),
+            1 => "1 suggestion to review".into(),
+            n => format!("{n} suggestions to review"),
+        })
+    }
+
+    pub fn suggest_local_preferences(
+        &self,
+        generation: u64,
+        source: &str,
+        items: Vec<(AiProfileCategory, String)>,
+    ) -> Result<usize, ServiceError> {
+        let mut g = self.unlocked_pref("reviewing suggestions")?;
+        if g.meta.service_generation != generation {
+            return Err(ServiceError::ExecutionBlocked(
+                "Reopen AI Profile to continue.".into(),
+            ));
+        }
+        let mut doc = g.preferences.clone();
+        let mut added = 0;
+        for (category, text) in items {
+            let text = PrivacyShield::scrub_secrets(text.trim()).0;
+            if text.is_empty() || doc.items.iter().any(|p| p.text == text) {
+                continue;
+            }
+            let item = PreferenceItem::new_candidate(
+                category,
+                text,
+                PreferenceScope::LocalChat,
+                PreferenceSource::SuggestedFromChat {
+                    conversation_label: source.to_owned(),
+                },
+            )?;
+            doc.add_or_update_item(item);
+            added += 1;
+        }
+        if added != 0 {
+            g.persist_preferences(doc)?;
+            broadcast_workspace_update(&mut g, None);
+        }
+        Ok(added)
+    }
+
     fn commit_rev(
         &self,
         mutate: impl FnOnce(&mut PreferencesDocument) -> Result<(), ServiceError>,

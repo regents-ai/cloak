@@ -628,6 +628,10 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn sync_native_tray_state(&self, cx: &mut App) {
+        let is_dev = cx
+            .try_global::<crate::updater::AppBundleIdentity>()
+            .is_none_or(|id| id.is_dev);
+        crate::macos_shell_bridge::publish_widget_snapshot(&self.service, is_dev);
         if !tray::has_native_tray(cx) {
             return;
         }
@@ -1176,7 +1180,7 @@ impl WorkspaceWindow {
         self.drain_service_events(cx);
     }
 
-    fn push_session_notice(&self, msg: String, cx: &mut Context<Self>) {
+    pub(crate) fn push_session_notice(&self, msg: String, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| {
             s.last_notice = Some(msg);
             cx.notify();
@@ -1213,6 +1217,7 @@ impl WorkspaceWindow {
             self.pearl_ui.clear_sensitive();
             self.clear_quill_view(cx);
             self.on_voice_ui_session_locked(cx);
+            self.on_local_access_ui_session_locked(cx);
             self.on_settings_hard_lock(cx);
             crate::spheres::chat::popout::flush_all_locked_windows(self.service.clone(), cx);
         }
@@ -1352,6 +1357,9 @@ impl WorkspaceWindow {
                 self.clamp_overlays_for_posture(cx);
                 self.sync_updater_posture(cx);
                 self.sync_native_tray_state(cx);
+                if !self.session.read(cx).locked {
+                    self.refresh_local_access_if_active(cx);
+                }
             }
             ServiceEventKind::WorkspaceUpdated { thread_id, .. } => {
                 self.sync_chat_unread_state(thread_id.as_deref(), cx);
@@ -3215,6 +3223,15 @@ pub fn sync_native_tray_after_lock(
     security_profile: SecurityProfile,
     cx: &mut App,
 ) {
+    let is_dev = cx
+        .try_global::<crate::updater::AppBundleIdentity>()
+        .is_none_or(|id| id.is_dev);
+    crate::macos_shell_bridge::publish_widget_snapshot_after_lock(
+        door,
+        locked,
+        offline_session,
+        is_dev,
+    );
     if !tray::has_native_tray(cx) {
         return;
     }

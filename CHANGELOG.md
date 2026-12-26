@@ -4,6 +4,12 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Upgrading from Cloak 0.11.12 on Mac keeps Inbox notes, AI Profile items, Voice Notes, spending totals and connection preferences. Review encrypted history and saved connections in **Local → Backup & Restore**. Restored apps start paused.
+- Restore selected parts of an encrypted library backup, or return to a saved version of your memory and projects.
+- Drop a receipt, a scanned PDF or a document into Quill. Review text extracted on your Mac before sending it.
+- Compare a local answer with a cloud answer to the same question. The cloud draft leaves out your local attachments and earlier messages.
+- Check a deposit’s expiry, fees and automatic withdrawal setting in Anonymous Inference. Review the destination before confirming a withdrawal.
+- Restore Mac text Services and the widget extension for supported Macs. Opening Cloak from a disk image offers to move it to Applications.
 - On Mac, choose **Check for Updates → Download → Install and Restart** in Settings. Cloak replaces the app in place. Open **Checksum Verified** to compare the download with GitHub.
 - Cloak remembers your update channel and checks on launch or return when **Check automatically** is on.
 - Cloak’s crown is about 30% larger in the Mac menu bar.

@@ -353,7 +353,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         (Pg::Archive, Pl::OfflinePacks),
         ("local-page-archive", "local.archive"),
         "Backup & Restore",
-        "Import legacy chats here. In Files & Search, back up and restore folders with encrypted .cloaklibrary archives.",
+        "Export or restore an encrypted .cloaklibrary backup, or import chats from Cloak 0.11.x.",
         &["archive", "backup"],
         "AES-256-GCM + PBKDF2-HMAC-SHA256 cross-OS archive format",
         &[],

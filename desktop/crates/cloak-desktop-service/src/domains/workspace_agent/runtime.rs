@@ -852,7 +852,7 @@ const SURPLUS_PAYMENT_UNCERTAIN: &str = concat!(
     "Your draft was preserved."
 );
 
-fn read_surplus_payment_guard(data_dir: &Path) -> Option<SurplusPaymentGuard> {
+pub(crate) fn read_surplus_payment_guard(data_dir: &Path) -> Option<SurplusPaymentGuard> {
     let sidecar = data_dir.join(SURPLUS_GUARD_SIDECAR);
     if let Ok(Some(bytes)) =
         read_bounded_regular_file_if_present(&sidecar, 64 * 1024, SURPLUS_GUARD_SIDECAR)
@@ -870,7 +870,7 @@ fn read_surplus_payment_guard(data_dir: &Path) -> Option<SurplusPaymentGuard> {
     None
 }
 
-fn persist_surplus_payment_guard(
+pub(crate) fn persist_surplus_payment_guard(
     data_dir: &Path,
     guard: Option<SurplusPaymentGuard>,
     expected_clear: Option<&SurplusPaymentGuard>,
@@ -1659,13 +1659,19 @@ fn build_local_openai_messages(
         .iter()
         .any(|m| matches!(m.kind, LocalMediaKind::Image { .. }));
     let has_any_media = !input.local_media.is_empty();
+    let prompt_with_personal: std::borrow::Cow<'_, str> = match input.local_personal_context {
+        Some(ctx) if !ctx.trim().is_empty() => {
+            std::borrow::Cow::Owned(format!("{ctx}\n\nUser message:\n{}", input.prompt))
+        }
+        _ => std::borrow::Cow::Borrowed(input.prompt),
+    };
     if !has_any_media {
         return Ok((
             build_openai_messages(
                 input.included_prefs,
                 input.compacted_summary,
                 input.history,
-                input.prompt,
+                &prompt_with_personal,
                 input.attachments,
             ),
             false,
@@ -1739,7 +1745,7 @@ fn build_local_openai_messages(
         }
     }
 
-    let user_text = format_user_prompt_with_attachments(input.prompt, input.attachments);
+    let user_text = format_user_prompt_with_attachments(&prompt_with_personal, input.attachments);
     content_parts.push(json!({ "type": "text", "text": user_text }));
 
     let mut msgs = build_openai_messages(
@@ -1832,9 +1838,14 @@ pub(crate) struct AskPrepareInput<'a> {
     pub workspace_root: &'a Path,
     pub readonly_host_dir: Option<&'a Path>,
     pub live_token_tor: Option<bool>,
+    pub live_tor_proxy: Option<String>,
+    pub has_vm_sender: bool,
+    pub has_zkapi_client: bool,
     pub managed_llama: &'a ManagedLlamaRuntime,
     pub managed_mlx: Option<&'a ManagedLoopbackEndpoint>,
     pub live_local_models: &'a [ResolvedLocalModel],
+    pub local_personal_context: Option<&'a str>,
+    pub apple_foundation_helper: Option<&'a Path>,
 }
 
 pub(crate) struct PendingCloudPayload {
@@ -1885,7 +1896,7 @@ pub(crate) enum CloudAskProvider {
     },
     Venice {
         auth: VeniceAskAuth,
-        sender_bin: PathBuf,
+        sender_bin: Option<PathBuf>,
     },
     Attested {
         is_near: bool,
@@ -1896,7 +1907,7 @@ pub(crate) enum CloudAskProvider {
     Surplus {
         api_key: Option<String>,
         wallet: Option<(String, WalletSigningKey)>,
-        sender_bin: PathBuf,
+        sender_bin: Option<PathBuf>,
     },
     OrbioIncognito {
         profile: SecurityProfile,
@@ -1908,9 +1919,10 @@ pub(crate) enum CloudAskProvider {
     BoundlessTempo {
         payer_address: String,
         wallet_key: WalletSigningKey,
-        sender_bin: PathBuf,
+        sender_bin: Option<PathBuf>,
         transport: String,
     },
+    Zkapi,
 }
 
 pub(crate) enum PreparedAskDispatch {
@@ -1922,11 +1934,22 @@ pub(crate) enum PreparedAskDispatch {
         has_mixed_video_and_image: bool,
         approved_server_kind: Option<String>,
     },
+    AppleFoundation {
+        helper_path: PathBuf,
+        instructions: String,
+        prompt: String,
+    },
     Cloud {
         cloud: Box<PendingCloudPayload>,
         tor_proxy: Option<String>,
         provider: CloudAskProvider,
     },
+}
+
+impl PreparedAskDispatch {
+    pub(crate) const fn is_apple_foundation(&self) -> bool {
+        matches!(self, Self::AppleFoundation { .. })
+    }
 }
 
 fn prepare_cloud_provider(
@@ -1957,10 +1980,18 @@ fn prepare_cloud_provider(
         .readonly_host_dir
         .filter(|ro| *ro != input.workspace_root)
         .is_some_and(|ro| ro.join("orbio-oauth.sealed").is_file());
-    let sender_bin = |name: &str| {
-        locate_sender_sidecar().ok_or_else(|| {
+    let resolve_sender_bin = |name: &str| -> Result<Option<PathBuf>, String> {
+        if wants_tor && input.has_vm_sender {
+            return Ok(None);
+        }
+        locate_sender_sidecar().map(Some).ok_or_else(|| {
+            let extra = if wants_tor {
+                " over Tor (or a running Sealed VM sender)"
+            } else {
+                ""
+            };
             preserved(format!(
-                "{name} requires the `cloak-sender` helper, which is not installed here."
+                "{name} requires the `cloak-sender` helper{extra}, which is not installed here."
             ))
         })
     };
@@ -2130,20 +2161,8 @@ fn prepare_cloud_provider(
                 sidecar_path,
             })
         }
-        // The host sender uses clearnet. Never downgrade a Tor-required request.
-        DoorRoute::Venice | DoorRoute::Surplus if wants_tor => {
-            let name = if door_route == DoorRoute::Venice {
-                "Venice"
-            } else {
-                "Surplus"
-            };
-            Err(format!(
-                "{name} requires Tor routing under your current privacy settings, which needs the \
-                 Sealed VM sender transport. Start the Sealed VM or turn off Tor for cloud \
-                 providers in Settings — nothing was sent and your draft was preserved."
-            ))
-        }
         DoorRoute::Venice => {
+            let sender_bin = resolve_sender_bin("Venice")?;
             let auth = match cloud.settings.venice_pays {
                 VenicePays::Key => VeniceAskAuth::Key(require_key("venice", "Venice")?),
                 VenicePays::Wallet => {
@@ -2156,12 +2175,10 @@ fn prepare_cloud_provider(
                     VeniceAskAuth::Wallet { address, key }
                 }
             };
-            Ok(CloudAskProvider::Venice {
-                auth,
-                sender_bin: sender_bin("Venice")?,
-            })
+            Ok(CloudAskProvider::Venice { auth, sender_bin })
         }
         DoorRoute::Surplus => {
+            let sender_bin = resolve_sender_bin("Surplus")?;
             if read_surplus_payment_guard(input.workspace_root).is_some() {
                 return Err(SURPLUS_PAYMENT_UNCERTAIN.into());
             }
@@ -2175,16 +2192,11 @@ fn prepare_cloud_provider(
             Ok(CloudAskProvider::Surplus {
                 api_key,
                 wallet,
-                sender_bin: sender_bin("Surplus")?,
+                sender_bin,
             })
         }
-        DoorRoute::Tempo if wants_tor => Err(concat!(
-            "Boundless (Tempo) requires the Sealed VM sender transport to manage its paid ",
-            "channel over Tor. Start the Sealed VM or turn off Tor for cloud providers in ",
-            "Settings — nothing was sent and your draft was preserved."
-        )
-        .into()),
         DoorRoute::Tempo => {
+            let sender_bin = resolve_sender_bin("Boundless (Tempo)")?;
             let (payer_address, wallet_key) =
                 lookup_wallet(WalletKind::Tempo)?.ok_or_else(|| {
                     preserved_dash(
@@ -2195,16 +2207,25 @@ fn prepare_cloud_provider(
             Ok(CloudAskProvider::BoundlessTempo {
                 payer_address,
                 wallet_key,
-                sender_bin: sender_bin("Boundless (Tempo)")?,
-                transport: "direct".into(),
+                sender_bin,
+                transport: if wants_tor {
+                    "tor".into()
+                } else {
+                    "direct".into()
+                },
             })
         }
-        DoorRoute::Zkapi => Err(concat!(
-            "zkAPI Anon Inference requires the Sealed VM `cloak-pay` helper with Tor and ",
-            "unlinkable zk tickets. Start the Sealed VM in Private Cloud or switch to another ",
-            "ready route — nothing was sent and your draft was preserved."
-        )
-        .into()),
+        DoorRoute::Zkapi => {
+            if !input.has_zkapi_client {
+                return Err(concat!(
+                    "zkAPI Anon Inference requires a connected `cloak-pay` payment service over ",
+                    "Tor. No zkAPI payment client is attached in this session — nothing was sent ",
+                    "and your draft was preserved."
+                )
+                .into());
+            }
+            Ok(CloudAskProvider::Zkapi)
+        }
         _ => Err(preserved_dash(format!(
             "Cloud route '{}' is not wired in this desktop session yet. \
              Configure it in Cloud & Credits or switch to a ready route",
@@ -2219,10 +2240,9 @@ fn resolve_cloud_tor_settings(
     provider_def: &ProviderDefinition,
     canonical_id: &str,
     profile: SecurityProfile,
-    dirs: (&Path, Option<&Path>),
+    resolved_tor_proxy: Option<String>,
     tor_available: bool,
 ) -> Result<(CloudRouteSettings, bool, Option<String>), String> {
-    let (workspace_root, readonly_host_dir) = dirs;
     let mut settings = CloudRouteSettings::from_config(cfg);
     settings.security_profile = profile;
     let wants_tor = route_wants_tor(
@@ -2234,18 +2254,15 @@ fn resolve_cloud_tor_settings(
     );
     let tor_proxy = if wants_tor {
         Some(
-            crate::domains::door_gateway::discover_live_tor_proxy(
-                workspace_root,
-                readonly_host_dir,
-                tor_available,
-            )
-            .ok_or_else(|| {
-                tor_unavailable_error(
-                    &provider_def.display_name,
-                    provider_def.tor_support == TorSupportPolicy::Required,
-                    tor_available,
-                )
-            })?,
+            resolved_tor_proxy
+                .filter(|_| tor_available)
+                .ok_or_else(|| {
+                    tor_unavailable_error(
+                        &provider_def.display_name,
+                        provider_def.tor_support == TorSupportPolicy::Required,
+                        tor_available,
+                    )
+                })?,
         )
     } else {
         None
@@ -2312,14 +2329,69 @@ pub(crate) fn prepare_ask_dispatch(
     if canonical_id == "local" {
         check_local("local")?;
         let allow_ext = route_by_id("external_local").is_allowed(input.profile, input.offline);
-        let plan = resolve_builtin_local_endpoint(
+        let plan_res = resolve_builtin_local_endpoint(
             (input.selected_model_id, input.selected_model, &model_id),
             allow_ext.then_some(input.workspace_root),
             cfg.free_memory.after(),
             input.live_local_models,
             input.managed_llama,
             input.managed_mlx,
-        )?;
+        );
+        let prefers_apple_fm = input.local_media.is_empty()
+            && input.apple_foundation_helper.is_some()
+            && (plan_res.is_err()
+                || input.selected_model_id.is_none()
+                || input.selected_model_id == Some("apple-foundation"));
+        if prefers_apple_fm && let Some(helper_path) = input.apple_foundation_helper {
+            const RAG_OPEN: &str = "[Local Folder Context (RAG)]\n";
+            const RAG_CLOSE: &str = "\n[/Local Folder Context]\n\n";
+            let (folder_ctx, question) = input
+                .prompt
+                .strip_prefix(RAG_OPEN)
+                .and_then(|rest| rest.split_once(RAG_CLOSE))
+                .map_or((None, input.prompt), |(ctx, q)| (Some(ctx), q));
+            let user_part = format_user_prompt_with_attachments(question, input.attachments);
+            let personal = input
+                .local_personal_context
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let folder = folder_ctx.map(str::trim).filter(|s| !s.is_empty());
+            let cap = cloak_platform::APPLE_FOUNDATION_MAX_PROMPT_CHARS;
+            let bounded = match (personal, folder) {
+                (None, f) => cloak_platform::bound_apple_foundation_prompt(&user_part, f, cap),
+                (Some(p_ctx), Some(f_ctx)) => {
+                    let combined = format!("{p_ctx}\n\n{f_ctx}");
+                    cloak_platform::bound_apple_foundation_prompt(&user_part, Some(&combined), cap)
+                }
+                (Some(p_ctx), None) => {
+                    let sep = "\n\nUser message:\n";
+                    let u = user_part.trim();
+                    let avail = cap.saturating_sub(u.chars().count() + sep.chars().count());
+                    if avail < 40 {
+                        cloak_platform::bound_apple_foundation_prompt(u, None, cap)
+                    } else if p_ctx.chars().count() <= avail {
+                        format!("{p_ctx}{sep}{u}")
+                    } else {
+                        let cut = "\n… [truncated]";
+                        let keep = avail.saturating_sub(cut.chars().count());
+                        format!(
+                            "{}{cut}{sep}{u}",
+                            p_ctx.chars().take(keep).collect::<String>()
+                        )
+                    }
+                }
+            };
+            let instructions = "Answer concisely, accurately, and directly on this Mac. \
+                 If provided local context or file excerpts, use them faithfully and never \
+                 invent missing facts."
+                .to_owned();
+            return Ok(PreparedAskDispatch::AppleFoundation {
+                helper_path: helper_path.to_path_buf(),
+                instructions,
+                prompt: bounded,
+            });
+        }
+        let plan = plan_res?;
         return local_dispatch(LocalEndpointSpec::from_plan(
             plan,
             input.managed_mlx,
@@ -2351,7 +2423,7 @@ pub(crate) fn prepare_ask_dispatch(
         provider_def,
         canonical_id,
         input.profile,
-        (input.workspace_root, input.readonly_host_dir),
+        input.live_tor_proxy.clone(),
         input.tor_available,
     )?;
 
@@ -2387,7 +2459,10 @@ pub(crate) fn prepare_ask_dispatch(
     let mut payload_val = json!({
         "model": model_id,
         "messages": build_openai_messages(&[], input.compacted_summary, input.history, input.prompt, &[]),
-        "stream": !matches!(door_route, DoorRoute::OrbioIncognito | DoorRoute::OpenGradientVerified),
+        "stream": !matches!(
+            door_route,
+            DoorRoute::OrbioIncognito | DoorRoute::OpenGradientVerified | DoorRoute::Zkapi
+        ),
     });
     resolve_effort_for_route(&mut payload_val, input.reasoning_effort, door_route, false);
     if door_route == DoorRoute::BoundlessX402 {
@@ -2850,6 +2925,7 @@ pub(crate) fn spawn_ask_turn(
 async fn spawn_sender_cancellable(
     bin: PathBuf,
     data_dir: PathBuf,
+    tor_socks: Option<std::net::SocketAddr>,
     cancel: &ActiveRunCancel,
 ) -> Result<Arc<SenderSidecarClient>, AskFailure> {
     // Blocking startup cannot be aborted. Keep this run alive until the child is dropped and reaped.
@@ -2858,8 +2934,11 @@ async fn spawn_sender_cancellable(
         if cancelled.load(Ordering::Acquire) {
             return Err(AskFailure::NotSent("Stopped.".into()));
         }
-        let client = SenderSidecarClient::spawn(&bin, &data_dir)
-            .map_err(|e| AskFailure::preserved(e.message))?;
+        let client = match tor_socks {
+            Some(addr) => SenderSidecarClient::spawn_with_tor(&bin, &data_dir, Some(addr)),
+            None => SenderSidecarClient::spawn(&bin, &data_dir),
+        }
+        .map_err(|e| AskFailure::preserved(e.message))?;
         if cancelled.load(Ordering::Acquire) {
             return Err(AskFailure::NotSent("Stopped.".into()));
         }
@@ -2869,6 +2948,37 @@ async fn spawn_sender_cancellable(
     .map_err(|_| {
         AskFailure::StopUnconfirmed("Cloak could not confirm that the Sender helper exited.".into())
     })?
+}
+
+async fn acquire_sender_cancellable(
+    service: &DesktopService,
+    bin: Option<PathBuf>,
+    data_dir: PathBuf,
+    tor_proxy: Option<String>,
+    cancel: &ActiveRunCancel,
+) -> Result<(Option<TorSocksResolver>, Arc<SenderSidecarClient>), AskFailure> {
+    if let Some(proxy) = tor_proxy {
+        if let Some(vm) = service.sync_and_get_vm_sender_client() {
+            if cancel.is_cancelled() {
+                return Err(AskFailure::NotSent("Stopped.".into()));
+            }
+            return Ok((None, vm));
+        }
+        let (resolver, tor_addr) =
+            resolve_tor_socket_addr(&proxy, "Managed Tor").map_err(AskFailure::preserved)?;
+        let bin = bin.ok_or_else(|| {
+            AskFailure::preserved(
+                "Tor transport requires a running Sealed VM sender or the `cloak-sender` helper.",
+            )
+        })?;
+        let client = spawn_sender_cancellable(bin, data_dir, Some(tor_addr), cancel).await?;
+        return Ok((Some(resolver), client));
+    }
+    let bin = bin.ok_or_else(|| {
+        AskFailure::preserved("Direct transport requires the `cloak-sender` helper.")
+    })?;
+    let client = spawn_sender_cancellable(bin, data_dir, None, cancel).await?;
+    Ok((None, client))
 }
 
 async fn start_local_model(
@@ -3806,6 +3916,45 @@ async fn execute_ask_async(
             done.served_host = Some(local_served_host(&resolved_url, !endpoint.is_external()));
             return Ok(done);
         }
+        PreparedAskDispatch::AppleFoundation {
+            helper_path,
+            instructions,
+            prompt,
+        } => {
+            activity(format!(
+                "Answering on this Mac with {}...",
+                cloak_platform::APPLE_FOUNDATION_DISPLAY_LABEL
+            ));
+            let text = crate::domains::local_access::run_apple_foundation_answer(
+                &helper_path,
+                &instructions,
+                &prompt,
+                cancel,
+                |delta| append_stream_delta(target, delta),
+            )
+            .await
+            .map_err(|(emitted, reason)| {
+                if cancel.is_cancelled() && !emitted {
+                    AskFailure::StoppedBeforeSend("Stopped.")
+                } else if emitted {
+                    AskFailure::interrupted(reason)
+                } else {
+                    AskFailure::preserved(reason)
+                }
+            })?;
+            return Ok(AskCompletion {
+                text,
+                observed_model: Some(cloak_platform::APPLE_FOUNDATION_DISPLAY_LABEL.to_owned()),
+                observed_usage: None,
+                observed_cost_micros: None,
+                served_host: Some("This Mac (Apple Intelligence)".to_owned()),
+                verification_override: None,
+                near_proof: None,
+                repetition_guard_note: None,
+                masked_count: 0,
+                is_local: true,
+            });
+        }
         PreparedAskDispatch::Cloud {
             cloud,
             tor_proxy,
@@ -3855,6 +4004,7 @@ async fn execute_ask_async(
         } => "OpenGradient Verified send",
         CloudAskProvider::Boundless => "Boundless send",
         CloudAskProvider::BoundlessTempo { .. } => "Boundless Tempo send",
+        CloudAskProvider::Zkapi => "zkAPI Anon Inference send",
     };
     log_mask_if_any(target, cloud.masked_count, mask_label);
     let via_tor = tor_proxy.is_some();
@@ -4012,9 +4162,15 @@ async fn execute_ask_async(
             Ok(done)
         }
         CloudAskProvider::Venice { auth, sender_bin } => {
-            let sender =
-                spawn_sender_cancellable(sender_bin, data_dir.to_path_buf(), cancel).await?;
-            let client = VeniceClient::new(Arc::clone(&sender), fresh_64_hex_identity(), false);
+            let (_tor_guard, sender) = acquire_sender_cancellable(
+                service,
+                sender_bin,
+                data_dir.to_path_buf(),
+                tor_proxy,
+                cancel,
+            )
+            .await?;
+            let client = VeniceClient::new(Arc::clone(&sender), fresh_64_hex_identity(), via_tor);
             let unscrubber = Arc::new(Mutex::new(StreamingUnscrubber::new(cloud.redaction_map)));
             let streamed = Arc::new(Mutex::new(String::new()));
             let (s_cb, u_cb, t_cb, c_cb) = (
@@ -4023,7 +4179,11 @@ async fn execute_ask_async(
                 target.clone(),
                 Arc::clone(&cancel.cancelled),
             );
-            activity(format!("Streaming from Venice ({})...", cloud.model_id));
+            let route_note = if via_tor { " via Tor" } else { "" };
+            activity(format!(
+                "Streaming from Venice ({}{route_note})...",
+                cloud.model_id
+            ));
             let on_chunk = move |d: &str| {
                 if c_cb.load(Ordering::Acquire) {
                     return;
@@ -4060,7 +4220,7 @@ async fn execute_ask_async(
                     let sign_in = cancel
                         .until_stopped(sender.venice_sign_in(&key, &address, &chat_url))
                         .await?
-                        .map_err(|st| AskFailure::preserved(st.kind.words(false)))?;
+                        .map_err(|st| AskFailure::preserved(st.kind.words(via_tor)))?;
                     cancel
                         .until_stopped(client.stream_wallet_chat_completions(
                             &sign_in,
@@ -4071,9 +4231,9 @@ async fn execute_ask_async(
                         .await?
                         .map_err(|st| {
                             if st.sent {
-                                stream_error(st.kind.words(false).to_owned())
+                                stream_error(st.kind.words(via_tor).to_owned())
                             } else {
-                                AskFailure::preserved(st.kind.words(false))
+                                AskFailure::preserved(st.kind.words(via_tor))
                             }
                         })?
                 }
@@ -4096,7 +4256,7 @@ async fn execute_ask_async(
                         .and_then(|t| observed_tokens(Some(t.input), Some(t.output)))
                 }),
                 "api.venice.ai",
-                None,
+                via_tor.then(|| "Routed via Tor to api.venice.ai".into()),
             );
             completion.observed_cost_micros = reply.cost.and_then(|c| c.total_compute_micro_usd());
             Ok(completion)
@@ -4247,10 +4407,20 @@ async fn execute_ask_async(
             if read_surplus_payment_guard(data_dir).is_some() {
                 return Err(AskFailure::NotSent(SURPLUS_PAYMENT_UNCERTAIN.into()));
             }
-            let sender =
-                spawn_sender_cancellable(sender_bin, data_dir.to_path_buf(), cancel).await?;
-            activity(format!("Streaming from Surplus ({})...", cloud.model_id));
-            let surplus_client = SurplusClient::new(sender, fresh_64_hex_identity(), false);
+            let (_tor_guard, sender) = acquire_sender_cancellable(
+                service,
+                sender_bin,
+                data_dir.to_path_buf(),
+                tor_proxy,
+                cancel,
+            )
+            .await?;
+            let route_note = if via_tor { " via Tor" } else { "" };
+            activity(format!(
+                "Streaming from Surplus ({}{route_note})...",
+                cloud.model_id
+            ));
+            let surplus_client = SurplusClient::new(sender, fresh_64_hex_identity(), via_tor);
             let wallet_ref = wallet.as_ref().map(|(a, k)| (a.as_str(), k));
             let signed_guard: Arc<Mutex<Option<SurplusPaymentGuard>>> = Arc::new(Mutex::new(None));
             let signed_settle = Arc::clone(&signed_guard);
@@ -4307,13 +4477,20 @@ async fn execute_ask_async(
                     }
                     AskFailure::interrupted(msg)
                 })?;
-            let done = drain_stream_events(target, handle.rx, cancel, "Surplus", false).await?;
+            let mut done = drain_stream_events(target, handle.rx, cancel, "Surplus", false).await?;
             if let Some(persist_err) = clear_guard_err.lock().ok().and_then(|mut s| s.take()) {
                 record_payment_persist_audit(service, "surplus_guard_clear_failed", &persist_err);
                 return Err(AskFailure::MidStream {
                     partial: done.text,
                     reason: persist_err,
                 });
+            }
+            if via_tor {
+                let host = done
+                    .served_host
+                    .as_deref()
+                    .unwrap_or(DoorRoute::Surplus.destination_host());
+                done.verification_override = Some(format!("Routed via Tor to {host}"));
             }
             Ok(done)
         }
@@ -4438,8 +4615,9 @@ async fn execute_ask_async(
                     Some(&payer_address),
                 )
                 .map_err(AskFailure::preserved)?;
+            let route_note = if via_tor { " via Tor" } else { "" };
             activity(format!(
-                "Paying Boundless Tempo MPP ({})...",
+                "Paying Boundless Tempo MPP ({}{route_note})...",
                 cloud.model_id
             ));
             let raw_bytes = run_boundless_tempo_turn(
@@ -4447,6 +4625,7 @@ async fn execute_ask_async(
                 data_dir,
                 &wallet_key,
                 sender_bin,
+                tor_proxy,
                 &cloud.masked_body,
                 cancel,
             )
@@ -4457,7 +4636,7 @@ async fn execute_ask_async(
                 "Boundless (Tempo)",
                 "api.inference.boundless.network",
                 &raw_bytes,
-                "Tempo MPP channel (USDC.e)".into(),
+                format!("Tempo MPP channel (USDC.e){tor_tag}"),
                 true,
             )?;
             record_boundless_turn(
@@ -4469,6 +4648,57 @@ async fn execute_ask_async(
                 None,
             );
             Ok(completion)
+        }
+        CloudAskProvider::Zkapi => {
+            if !via_tor {
+                return Err(AskFailure::preserved(
+                    "zkAPI Anon Inference unconditionally requires Tor routing. Nothing was sent.",
+                ));
+            }
+            let zkapi = service.sync_and_get_zkapi_client().ok_or_else(|| {
+                AskFailure::preserved(
+                    "No zkAPI payment service (`cloak-pay`) is connected in this session. \
+                     Nothing was sent.",
+                )
+            })?;
+            activity(format!(
+                "Sending reviewed prompt via zkAPI Anon Inference ({} via Tor)...",
+                cloud.model_id
+            ));
+            let reply_bytes = zkapi
+                .chat_completion(
+                    &cloud.masked_body,
+                    &fresh_64_hex_identity(),
+                    cancel.wait_cancelled(),
+                )
+                .await
+                .map_err(|err| {
+                    let unsent = matches!(
+                        err.code,
+                        "funding_required"
+                            | "withdrawal_pending"
+                            | "busy"
+                            | "invalid_model"
+                            | "model_budget_unavailable"
+                            | "tor_down"
+                            | "invalid_request_error"
+                            | "pay_frame_too_large"
+                            | "pay_stream_closed"
+                            | "zkapi_unreachable"
+                    );
+                    if unsent {
+                        AskFailure::preserved(err.message)
+                    } else {
+                        AskFailure::interrupted(err.message)
+                    }
+                })?;
+            cloud.chat_json_reply(
+                "zkAPI Anon Inference",
+                "zkapi",
+                &reply_bytes,
+                "Unlinkable ZK ticket · Tor".into(),
+                false,
+            )
         }
     }?;
     completion.masked_count = masked_count;
@@ -5320,7 +5550,8 @@ async fn run_boundless_tempo_turn(
     service: &DesktopService,
     data_dir: &Path,
     wallet_key: &WalletSigningKey,
-    sender_bin: PathBuf,
+    sender_bin: Option<PathBuf>,
+    tor_proxy: Option<String>,
     masked_body: &[u8],
     cancel: &ActiveRunCancel,
 ) -> Result<Vec<u8>, DoorFailure> {
@@ -5328,9 +5559,15 @@ async fn run_boundless_tempo_turn(
     let _tempo_lock = tempo_gate.lock().await;
     let deposit_path = data_dir.join("tempo-deposit.json");
     let deposit = load_tempo_deposit_file(&deposit_path).map_err(DoorFailure::invalid)?;
-    let sender = spawn_sender_cancellable(sender_bin, data_dir.to_path_buf(), cancel)
-        .await
-        .map_err(|e| DoorFailure::invalid(e.into_message()))?;
+    let (_tor_guard, sender) = acquire_sender_cancellable(
+        service,
+        sender_bin,
+        data_dir.to_path_buf(),
+        tor_proxy,
+        cancel,
+    )
+    .await
+    .map_err(|e| DoorFailure::invalid(e.into_message()))?;
     let body = force_non_stream_json(masked_body, None).map_err(DoorFailure::invalid)?;
     let dep_write = deposit_path.clone();
     cancel
@@ -5629,14 +5866,12 @@ impl UpstreamAdapter for CloudAgentUpstream {
                             "Boundless Tempo wallet is missing.",
                         )
                     })?;
-                    let sender_bin = self.plan.sender_bin.clone().ok_or_else(|| {
-                        DoorFailure::invalid("Boundless Tempo requires `cloak-sender`.")
-                    })?;
                     let bytes = run_boundless_tempo_turn(
                         self.service.get(),
                         &self.plan.data_dir,
                         wallet_key,
-                        sender_bin,
+                        self.plan.sender_bin.clone(),
+                        self.plan.tor_proxy.clone(),
                         &protected.data,
                         &self.cancel,
                     )
@@ -5652,7 +5887,7 @@ impl UpstreamAdapter for CloudAgentUpstream {
                     (
                         bytes,
                         None,
-                        "Boundless Tempo MPP (Nanocode · 1h session)".into(),
+                        format!("Boundless Tempo MPP (Nanocode · 1h session){tor_tag}"),
                     )
                 }
                 _ => {
@@ -6162,17 +6397,11 @@ pub(crate) fn prepare_agent_dispatch(
         provider_def,
         canonical_id,
         input.profile,
-        (input.workspace_root, input.readonly_host_dir),
+        input
+            .service
+            .discover_managed_tor_endpoint(input.tor_available),
         input.tor_available,
     )?;
-    if route == DoorRoute::Tempo && wants_tor {
-        return Err(concat!(
-            "Boundless (Tempo) over Tor requires the Sealed VM sender transport. ",
-            "Start the Sealed VM, switch to Base x402 / API key, or turn off Tor for cloud ",
-            "providers in Settings — nothing was sent and your draft was preserved."
-        )
-        .into());
-    }
 
     let model_id = if wire_model.trim().is_empty() || wire_model == "cloak-local" {
         if matches!(route, DoorRoute::Fluence | DoorRoute::OffRouter) {
@@ -6213,6 +6442,25 @@ pub(crate) fn prepare_agent_dispatch(
             (Some(key), None, None)
         }
         DoorRoute::BoundlessX402 | DoorRoute::Tempo => {
+            let bin = if route == DoorRoute::Tempo {
+                let has_vm_sender = input.service.sync_and_get_vm_sender_client().is_some();
+                if wants_tor && has_vm_sender {
+                    None
+                } else {
+                    let extra = if wants_tor {
+                        " over Tor (or a running Sealed VM sender)"
+                    } else {
+                        ""
+                    };
+                    Some(locate_sender_sidecar().ok_or_else(|| {
+                        preserved(format!(
+                            "Boundless (Tempo) requires the `cloak-sender` helper{extra}, which is not installed here."
+                        ))
+                    })?)
+                }
+            } else {
+                None
+            };
             let label = if route == DoorRoute::Tempo {
                 "Tempo"
             } else {
@@ -6228,13 +6476,6 @@ pub(crate) fn prepare_agent_dispatch(
                     "Create or fund your Boundless {label} wallet in Cloud → Boundless before running Nanocode."
                 ))
             })?;
-            let bin = (route == DoorRoute::Tempo)
-                .then(|| {
-                    locate_sender_sidecar().ok_or_else(|| {
-                        preserved("Boundless (Tempo) requires the `cloak-sender` helper, which is not installed here.")
-                    })
-                })
-                .transpose()?;
             (None, Some(w), bin)
         }
         _ => return Err(preserved("This route does not support Nanocode.")),

@@ -260,6 +260,50 @@ impl SenderSidecarClient {
     pub fn with_opener(opener: SenderStreamOpener) -> Self { Self { opener, auth_token: None, _managed: Mutex::new(None) } }
     pub fn connect_tcp(addr: SocketAddr) -> Result<Self, DoorFailure> { if !addr.ip().is_loopback() { return Err(DoorFailure::invalid(HELPER_START_WORDS)
                 .with_detail(format!("refused a cloak-sender address off this device: {addr}"))); } Ok(Self::with_opener(tcp_opener(addr))) }
+    #[cfg(unix)]
+    pub fn connect_unix(path: std::path::PathBuf) -> Result<Self, DoorFailure> {
+        use std::os::unix::fs::FileTypeExt;
+        let check = |p: &Path| -> Result<(), DoorFailure> {
+            cloak_core::storage::reject_symlink_path(p).map_err(|e| {
+                DoorFailure::invalid(HELPER_START_WORDS)
+                    .with_detail(format!("refused unsafe cloak-sender socket {}: {e}", p.display()))
+            })?;
+            let is_sock = std::fs::symlink_metadata(p)
+                .ok()
+                .is_some_and(|m| m.file_type().is_socket());
+            if !is_sock || !cloak_core::storage::unix_socket_owned_by_self(p) {
+                return Err(helper_unreachable(format!(
+                    "cloak-sender socket is missing or not owned by this user: {}",
+                    p.display()
+                )));
+            }
+            Ok(())
+        };
+        check(&path)?;
+        Ok(Self::with_opener(Arc::new(move || {
+            check(&path)?;
+            let stream = std::os::unix::net::UnixStream::connect(&path).map_err(|e| {
+                helper_unreachable(format!(
+                    "connecting to cloak-sender on {}: {e}",
+                    path.display()
+                ))
+            })?;
+            let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
+            let peer = stream.try_clone().map_err(|e| {
+                helper_unreachable(format!(
+                    "holding the cloak-sender connection on {}: {e}",
+                    path.display()
+                ))
+            })?;
+            Ok(PayConnection {
+                stream: Box::new(stream),
+                hang_up: Box::new(move || {
+                    let _ = peer.shutdown(Shutdown::Both);
+                }),
+            })
+        })))
+    }
     pub fn spawn(sidecar_path: &Path, data_dir: &Path) -> Result<Self, DoorFailure> {
         Self::spawn_with_tor(sidecar_path, data_dir, None)
     }

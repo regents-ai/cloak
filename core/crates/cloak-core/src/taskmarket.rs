@@ -2648,7 +2648,12 @@ fn validate_challenge_asset_for_chain(chain_id: u64, asset: Option<&str>) -> Res
 /// Resolves Cloak's shared spend ledger path so Taskmarket shares daily/monthly caps with chat/apps (CMN-3/CMN-8).
 pub fn shared_spend_ledger_path(data_dir: &Path) -> PathBuf {
     let mac_path = data_dir.join("wallet").join("spend-receipts.json");
-    if cfg!(target_os = "macos") && (mac_path.exists() || data_dir.join("wallet").is_dir()) { mac_path } else { data_dir.join("spend-ledger.json") }
+    let shared = data_dir.join("spend-ledger.json");
+    if cfg!(target_os = "macos") && !shared.exists() && mac_path.is_file() {
+        mac_path
+    } else {
+        shared
+    }
 }
 
 impl TaskmarketController {

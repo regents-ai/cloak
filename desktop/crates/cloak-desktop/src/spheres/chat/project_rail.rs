@@ -226,7 +226,6 @@ pub(crate) fn render_project_rail(
         let rows = rail.entries.iter().enumerate().map(|(ix, e)| {
             let att = (!e.is_dir && !files_dis).then(|| {
                 let full = root_path.join(&e.rel_path);
-                let fname = e.name.clone();
                 let tgt = target.clone();
                 let c = ctx.clone();
                 Btn::ghost(
@@ -234,9 +233,9 @@ pub(crate) fn render_project_rail(
                     "+",
                     move |_, w, cx| {
                         if let Some((s, r)) = tgt.clone() {
-                            c.attach_file_path(
+                            c.attach_files(
                                 (s, r),
-                                (full.clone(), fname.clone()),
+                                vec![full.clone()],
                                 Some("Attached read-only file copy to chat."),
                                 w,
                                 cx,

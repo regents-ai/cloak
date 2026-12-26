@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::directory::{CLOAK_HANDOFF_DEFAULT_PORT, nonblank};
 
-const KEY_DOMAIN: &[u8] = b"regents-cloak/phone-handoff/key/v1";
+use cloak_core::storage::HANDOFF_KEY_DOMAIN as KEY_DOMAIN;
 const KEY_FILE: &str = "phone-handoff.key";
 const STORE_FILE: &str = "phone-handoff.sealed";
 const TAILSCALE_FILE: &str = "phone-handoff-tailscale.txt";
@@ -287,6 +287,11 @@ pub fn wallets_summary_payload(
 
 impl HandoffBridge {
     pub fn new(data_dir: PathBuf, fixture_mode: bool) -> Arc<Self> {
+        let data_dir = if fixture_mode {
+            data_dir
+        } else {
+            cloak_core::storage::phone_pairing_dir(&data_dir)
+        };
         Arc::new(Self {
             data_dir,
             fixture_mode,
@@ -421,10 +426,10 @@ impl HandoffBridge {
             return key;
         }
         if self.data_dir.join(STORE_FILE).exists() {
-            return Err(
-                "Companion pairing store exists but its sealed key is missing — refusing to overwrite."
-                    .into(),
-            );
+            if self.data_dir.ends_with("conversations") {
+                return Err("Restore your previous phone in Local → Archive, then reopen Companion.".into());
+            }
+            return Err("The pairing key is missing. Restore the original key before reconnecting.".into());
         }
         if !allow_create {
             return Err("Companion key not initialized yet.".into());

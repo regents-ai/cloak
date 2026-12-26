@@ -1276,6 +1276,8 @@ fn main() {
     let bench_withhold_focus = has_flag("--bench-withhold-focus");
     let allow_reopen = smoke_path.is_none() && bench_path.is_none() && activation_path.is_none();
 
+    let should_prompt_move_app =
+        !fixture_pilot && allow_reopen && explicit_db_dir.is_none() && readonly_host_dir.is_none();
     let ephemeral_kind = match explicit_db_dir {
         Some(_) => None,
         None if fixture_pilot => Some("pilot"),
@@ -1327,39 +1329,6 @@ fn main() {
         }
     };
 
-    let service = if fixture_pilot {
-        DesktopService::open_fixture_pilot(&db_dir)
-    } else {
-        let host_dir = readonly_host_dir.as_deref().unwrap_or(&db_dir);
-        DesktopService::open_production(&db_dir, Some(host_dir))
-    }
-    .unwrap_or_else(|err| {
-        if fixture_pilot && matches!(err, cloak_desktop_service::ServiceError::FixtureDisabled) {
-            eprintln!(
-                "cloak-desktop: --fixture-pilot is disabled in this build (compile with --features fixture-pilot)."
-            );
-            std::process::exit(2);
-        }
-        if fixture_pilot {
-            eprintln!("cloak-desktop: failed to open isolated fixture service: {err}");
-        } else {
-            eprintln!(
-                "cloak-desktop: failed to open desktop service in {}: {err}",
-                db_dir.display()
-            );
-        }
-        std::process::exit(1);
-    });
-    if fixture_pilot
-        && let Some(ref host_dir) = readonly_host_dir
-        && let Err(err) = service.attach_readonly_host_dir(host_dir)
-    {
-        eprintln!("cloak-desktop: read-only host inspection warning: {err}");
-    }
-    if let Err(err) = service.attach_instance_lock(Arc::clone(&instance_lock)) {
-        eprintln!("cloak-desktop: failed to start owner-only activation IPC listener: {err}");
-    }
-
     let first_frame_ms = Arc::new(Mutex::new(None::<f64>));
     let window_title = bundle.window_title(fixture_pilot);
     let (open_url_tx, open_url_rx) = smol::channel::unbounded::<String>();
@@ -1373,15 +1342,57 @@ fn main() {
     });
     app.on_reopen(|cx| reopen_main_window(None, cx));
 
+    let launch_is_dev = launch.app.is_dev;
     app.run(move |cx| {
         cx.set_global(launch.app);
         cx.set_global(HeldInstanceLock(Arc::clone(&instance_lock)));
+        gpui_kit::init(cx);
+        if should_prompt_move_app
+            && cloak_platform::prompt_move_to_applications_if_needed(launch_is_dev)
+        {
+            cx.quit();
+            return;
+        }
+        let service = if fixture_pilot {
+            DesktopService::open_fixture_pilot(&db_dir)
+        } else {
+            let host_dir = readonly_host_dir.as_deref().unwrap_or(&db_dir);
+            DesktopService::open_production(&db_dir, Some(host_dir))
+        }
+        .unwrap_or_else(|err| {
+            if fixture_pilot && matches!(err, cloak_desktop_service::ServiceError::FixtureDisabled) {
+                eprintln!(
+                    "cloak-desktop: --fixture-pilot is disabled in this build (compile with --features fixture-pilot)."
+                );
+                std::process::exit(2);
+            }
+            if fixture_pilot {
+                eprintln!("cloak-desktop: failed to open isolated fixture service: {err}");
+            } else {
+                eprintln!(
+                    "cloak-desktop: failed to open desktop service in {}: {err}",
+                    db_dir.display()
+                );
+            }
+            std::process::exit(1);
+        });
+        if fixture_pilot
+            && let Some(ref host_dir) = readonly_host_dir
+            && let Err(err) = service.attach_readonly_host_dir(host_dir)
+        {
+            eprintln!("cloak-desktop: read-only host inspection warning: {err}");
+        }
+        if let Err(err) = service.attach_instance_lock(Arc::clone(&instance_lock)) {
+            eprintln!("cloak-desktop: failed to start owner-only activation IPC listener: {err}");
+        }
+
         cx.on_app_quit({
             let cleanup_dir = ephemeral_db_dir.clone();
             let quit_service = service.clone();
             move |cx| {
                 #[cfg(target_os = "macos")]
                 cloak_platform::macos::automation::shutdown();
+                cloak_desktop::macos_shell_bridge::shutdown_os_bridges();
                 if cx.has_global::<MainWindowRegistry>() {
                     cx.update_global::<MainWindowRegistry, _>(|g, _| {
                         g.quitting = true;
@@ -1404,7 +1415,6 @@ fn main() {
         })
         .detach();
         let owner_pid = cx.global::<HeldInstanceLock>().0.owner_pid();
-        gpui_kit::init(cx);
         install_window_actions(service.clone(), cx);
         let win_cfg = MainWindowConfig {
             service: service.clone(),
@@ -1463,6 +1473,15 @@ fn main() {
 
         set_closed_window_tray_handler(Some(Arc::new(handle_tray_action_if_closed)), cx);
         let probe = (process_start, Arc::clone(&first_frame_ms));
+        // AppKit may dispatch a Services request as soon as launch returns.
+        let startup_widget_nav = if allow_reopen {
+            cloak_desktop::macos_shell_bridge::init_os_bridges_and_drain_startup_widget(
+                &service,
+                launch_is_dev,
+            )
+        } else {
+            None
+        };
         let open_task = open_main_window(win_cfg, Some(probe), cx);
         cx.spawn(async move |cx| {
             let opened = open_task.await;
@@ -1473,6 +1492,143 @@ fn main() {
             };
             #[cfg(target_os = "macos")]
             cx.update(|cx| macos_automation::register(service.clone(), cx));
+            if allow_reopen {
+                if let Some(dispatched) = startup_widget_nav {
+                    let _ = cx.update_window(main_window.0, |_, window, cx| {
+                        main_window.1.update(cx, |view, cx| {
+                            let _ =
+                                cloak_desktop::macos_shell_bridge::route_widget_navigation_command(
+                                    dispatched.command,
+                                    &service,
+                                    view,
+                                    window,
+                                    cx,
+                                );
+                        });
+                    });
+                }
+                let svc_for_widgets = service.clone();
+                cx.spawn(async move |cx| {
+                    while cloak_platform::next_widget_command_wakeup().await {
+                        let Some(dispatched) =
+                            cloak_platform::take_pending_widget_command(launch_is_dev, 30.0)
+                        else {
+                            continue;
+                        };
+                        if !cloak_platform::claim_widget_command_id(dispatched.id.as_deref()) {
+                            continue;
+                        }
+                        if dispatched.command.requires_url_confirmation() {
+                            let svc = svc_for_widgets.clone();
+                            let cmd = dispatched.command;
+                            let (door, snap) = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    cloak_desktop::macos_shell_bridge::apply_widget_control_command(
+                                        &svc,
+                                        cmd,
+                                        launch_is_dev,
+                                    );
+                                    (svc.door_gateway_snapshot(), svc.snapshot().ok())
+                                })
+                                .await;
+                            let svc_for_pub = svc_for_widgets.clone();
+                            cx.update(|cx| {
+                                if let Some(s) = snap {
+                                    sync_native_tray_after_lock(
+                                        &door,
+                                        s.locked,
+                                        s.offline_session_enforced,
+                                        s.security_profile,
+                                        cx,
+                                    );
+                                }
+                                if let Some((handle, view)) =
+                                    cx.global::<MainWindowRegistry>().active.clone()
+                                {
+                                    let _ = cx.update_window(handle, |_, _, cx| {
+                                        let _ = view.update(cx, |view, cx| {
+                                            cloak_desktop::macos_shell_bridge::sync_after_widget_control(
+                                                view,
+                                                cx,
+                                            );
+                                        });
+                                    });
+                                } else {
+                                    cloak_desktop::macos_shell_bridge::publish_widget_snapshot(
+                                        &svc_for_pub,
+                                        launch_is_dev,
+                                    );
+                                }
+                            });
+                        } else {
+                            let cmd = dispatched.command;
+                            let svc = svc_for_widgets.clone();
+                            cx.update(|cx| {
+                                if cx.global::<MainWindowRegistry>().active.is_none() {
+                                    reopen_main_window(None, cx);
+                                }
+                            });
+                            for _ in 0..40 {
+                                if !cx.update(|cx| cx.global::<MainWindowRegistry>().opening) {
+                                    break;
+                                }
+                                smol::Timer::after(Duration::from_millis(25)).await;
+                            }
+                            let target = cx.update(|cx| {
+                                cx.global::<MainWindowRegistry>().active.clone()
+                            });
+                            if let Some((handle, view)) = target {
+                                let _ = cx.update_window(handle, |_, window, cx| {
+                                    let _ = view.update(cx, |view, cx| {
+                                        let _ = cloak_desktop::macos_shell_bridge::route_widget_navigation_command(
+                                            cmd,
+                                            &svc,
+                                            view,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                });
+                            }
+                        }
+                    }
+                })
+                .detach();
+                let svc_for_services = service.clone();
+                cx.spawn(async move |cx| {
+                    while let Some(request) = cloak_platform::next_os_text_service_request().await {
+                        cx.update(|cx| {
+                            if cx.global::<MainWindowRegistry>().active.is_none() {
+                                reopen_main_window(None, cx);
+                            }
+                        });
+                        for _ in 0..40 {
+                            if !cx.update(|cx| cx.global::<MainWindowRegistry>().opening) {
+                                break;
+                            }
+                            smol::Timer::after(Duration::from_millis(25)).await;
+                        }
+                        let target = cx.update(|cx| {
+                            cx.global::<MainWindowRegistry>().active.clone()
+                        });
+                        if let Some((handle, view)) = target {
+                            let _ = cx.update_window(handle, |_, window, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    cloak_desktop::macos_shell_bridge::handle_text_service_request(
+                                        request,
+                                        &svc_for_services,
+                                        view,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            });
+                        }
+                    }
+                })
+                .detach();
+            }
             cx.spawn(async move |cx| {
                 while let Ok(url) = open_url_rx.recv().await {
                     cx.update(|cx| reopen_main_window(Some(url), cx));

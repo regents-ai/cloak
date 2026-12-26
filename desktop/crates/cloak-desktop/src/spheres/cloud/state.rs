@@ -351,6 +351,14 @@ default_struct! {
     pub fireworks_residency: cloak_core::FireworksResidency =
         cloak_core::FireworksResidency::Global,
 
+    pub zkapi_op: AsyncSlot,
+    pub zkapi_busy_action: Option<&'static str>,
+    pub zkapi_fee_preview: Option<cloak_desktop_service::WithdrawalFeeEstimate>,
+    pub zkapi_pending_quote: Option<cloak_desktop_service::ZkApiWithdrawalQuoteView>,
+    pub zkapi_quote_stale: bool,
+    pub zkapi_status_note: Option<StampedNote>,
+    pub zkapi_error_note: Option<StampedNote>,
+
     pub selected_item_id: Option<String>,
     pub status_notice: Option<StampedNote>,
     }
@@ -443,6 +451,17 @@ impl CloudUiState {
         let tab_changed = self.active_tab != target;
         if tab_changed {
             self.clear_idle_wallet_setup();
+            if self.active_tab == Provider(Key::Zkapi)
+                && !self.zkapi_op.busy
+                && (self.zkapi_quote_stale
+                    || self.zkapi_pending_quote.as_ref().is_some_and(|q| {
+                        chrono::Utc::now().timestamp_millis() >= q.quote.expires_at
+                            || q.quote.expires_at <= 0
+                    }))
+            {
+                self.zkapi_pending_quote = None;
+                self.zkapi_quote_stale = false;
+            }
         }
         self.active_tab = target;
         self.providers_menu_open = false;
@@ -539,6 +558,8 @@ impl CloudUiState {
         self.abort_blackthorn_op();
         self.provider_health_slot.cancel();
         self.bridge_quote.cancel();
+        self.zkapi_op.cancel();
+        self.zkapi_busy_action = None;
         self.provider_health_busy = None;
     }
 
@@ -614,6 +635,13 @@ impl CloudUiState {
         self.near_traces_slot.cancel();
         self.backup_save.cancel();
         self.backup_error = None;
+        self.zkapi_op.cancel();
+        self.zkapi_busy_action = None;
+        self.zkapi_fee_preview = None;
+        self.zkapi_pending_quote = None;
+        self.zkapi_quote_stale = false;
+        self.zkapi_status_note = None;
+        self.zkapi_error_note = None;
         if let Some(slot) = self.pending_vault_passphrase.take()
             && let Ok(mut g) = slot.lock()
         {
@@ -684,6 +712,8 @@ impl CloudUiState {
             &self.malibu_agent_route_note,
             &self.status_notice,
             &self.backup_error,
+            &self.zkapi_status_note,
+            &self.zkapi_error_note,
         ];
         self.provider_health
             .values()
@@ -732,6 +762,9 @@ impl CloudUiState {
             self.active_tab != CloudTab::Overview
                 || self.provider_health_busy.is_some()
                 || self.bridge_quote.busy
+                || self.zkapi_op.busy
+                || self.zkapi_pending_quote.is_some()
+                || self.zkapi_fee_preview.is_some()
                 || self.blackthorn_bridge_busy
                 || self.blackthorn_install_busy
                 || self.openrouter_pending_pkce.is_some()
@@ -764,6 +797,9 @@ impl CloudUiState {
             self.backup_save.cancel();
             self.clear_blackthorn_checks();
             self.near_exports = None;
+            self.zkapi_fee_preview = None;
+            self.zkapi_pending_quote = None;
+            self.zkapi_quote_stale = false;
         }
         // Offline Cloud stays on the catalog. Only Pearl's saved data can be opened
         // there, never the connection editor or the provider's network jobs.
@@ -819,6 +855,8 @@ impl CloudUiState {
             &mut self.malibu_agent_route_note,
             &mut self.status_notice,
             &mut self.backup_error,
+            &mut self.zkapi_status_note,
+            &mut self.zkapi_error_note,
         ] {
             slot.take_if(|n| stamp.invalidates(n.stamp));
         }
@@ -831,6 +869,11 @@ impl CloudUiState {
         self.near_traces_slot.cancel();
         self.backup_save.cancel();
         self.backup_error = None;
+        self.zkapi_fee_preview = None;
+        self.zkapi_pending_quote = None;
+        self.zkapi_quote_stale = false;
+        self.zkapi_status_note = None;
+        self.zkapi_error_note = None;
         self.status_notice = None;
     }
 

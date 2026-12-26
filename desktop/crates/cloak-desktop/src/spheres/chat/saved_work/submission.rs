@@ -7,6 +7,7 @@ impl SavedWork {
         self.capture(w, cx);
         let Some(v) = &self.view else { return };
         if is_quitting(cx)
+            || v.thread.preparing_files
             || self.submits.contains_key(&self.thread_id)
             || self.displayed.trim().is_empty()
             || self.input.read(cx).is_composing()

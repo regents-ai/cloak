@@ -459,6 +459,16 @@ impl SpendLedger {
                         .as_ref()
                         .map(|rep| rep.amount_micro_usd)
                         .unwrap_or(0);
+                    let net = amount
+                        .checked_sub(refund_amount)
+                        .ok_or("Conflicting refund amount.")?;
+                    // A Mac upgrade can already include the credit in its counters.
+                    let remaining = r
+                        .actual_charge_micro_usd
+                        .unwrap_or(amount)
+                        .checked_sub(net)
+                        .filter(|delta| *delta <= refund_amount)
+                        .ok_or("Conflicting refund amount.")?;
                     let (ts, app) = (r.timestamp, r.app_id);
                     if s.receipts.iter().any(|other| {
                         other.id != id
@@ -477,12 +487,10 @@ impl SpendLedger {
                         if let Some(payment) = receipt.boundless.as_mut() {
                             payment.refund = Some(tx);
                         }
-                        if let Some(net) = amount.checked_sub(refund_amount) {
-                            receipt.actual_charge_micro_usd = Some(net);
-                        }
+                        receipt.actual_charge_micro_usd = Some(net);
                     }
-                    if refund_amount > 0 {
-                        s.uncommit_spend(refund_amount, ts, app);
+                    if remaining > 0 {
+                        s.uncommit_spend(remaining, ts, app);
                     }
                 }
                 BoundlessProof::NotSigned

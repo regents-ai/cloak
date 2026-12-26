@@ -1,11 +1,15 @@
 //! Unified 7-Pillar / 17-Page Schema-Driven Local Workspace (`CloakSphere::Local`).
 
+mod archive_v2;
+mod archive_v2_ops;
 mod benchmarks;
 mod break_ui;
 mod catalog;
 mod content_tools;
 mod engines;
+mod knowledge_rollback;
 mod library;
+mod local_access;
 mod memory;
 mod model_download;
 mod models_swarm;
@@ -145,6 +149,9 @@ impl WorkspaceWindow {
         }
         if scan_models {
             self.refresh_local_models_disk_status(cx);
+        }
+        if target == LocalPage::LocalAccess {
+            self.refresh_local_access_snapshot(true, cx);
         }
         if target != prev_page || self.active_sphere != crate::state::CloakSphere::Local {
             self.refresh_local_tools(target, cx);
@@ -484,7 +491,9 @@ impl WorkspaceWindow {
             LocalPage::Datasets => self
                 .render_local_datasets_page(narrow_320, cx)
                 .into_any_element(),
-            LocalPage::Archive => self.render_local_archive_page(cx).into_any_element(),
+            LocalPage::Archive => self
+                .render_local_archive_page(window, cx)
+                .into_any_element(),
             LocalPage::LocalAccess => self.render_local_access_page(cx).into_any_element(),
             LocalPage::Overview => self.render_local_overview_page(cx).into_any_element(),
         }
@@ -535,7 +544,23 @@ impl WorkspaceWindow {
             s.active_page
         });
         if prev != BreakUiMode::Normal && next == BreakUiMode::Normal {
+            if page == LocalPage::LocalAccess {
+                self.refresh_local_access_snapshot(true, cx);
+            }
             self.refresh_local_tools(page, cx);
+        }
+    }
+
+    pub(crate) fn refresh_local_access_if_active(&self, cx: &mut Context<Self>) {
+        if self.active_sphere != crate::state::CloakSphere::Local {
+            return;
+        }
+        let is_local_access = cx
+            .try_global::<state::LocalWorkspaceGlobal>()
+            .and_then(|g| g.windows.get(&self.window_id))
+            .is_some_and(|ent| ent.read(cx).active_page == LocalPage::LocalAccess);
+        if is_local_access {
+            self.refresh_local_access_snapshot(true, cx);
         }
     }
 

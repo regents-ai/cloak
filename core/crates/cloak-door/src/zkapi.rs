@@ -1,6 +1,6 @@
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -133,7 +133,28 @@ fn stopped_failure() -> DoorFailure {
 }
 
 #[derive(Clone)]
-pub struct ZkApiClient { opener: PayStreamOpener }
+pub struct ZkApiClient {
+    opener: PayStreamOpener,
+    active_requests: Arc<AtomicUsize>,
+}
+
+struct ActiveRequestGuard(Arc<AtomicUsize>);
+impl Drop for ActiveRequestGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+async fn wait_cancel_rx(mut rx: tokio::sync::watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+}
 
 struct StoppableTcpStream { stream: TcpStream, stopped: Arc<AtomicBool>, deadline: Instant }
 impl Read for StoppableTcpStream {
@@ -155,14 +176,84 @@ impl Write for StoppableTcpStream {
     fn flush(&mut self) -> io::Result<()> { self.stream.flush() }
 }
 
+#[cfg(unix)]
+struct StoppableUnixStream {
+    stream: std::os::unix::net::UnixStream,
+    stopped: Arc<AtomicBool>,
+    deadline: Instant,
+}
+#[cfg(unix)]
+impl Read for StoppableUnixStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.stopped.load(Ordering::Acquire) {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "stopped"));
+            }
+            match self.stream.read(buf) {
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    if self.stopped.load(Ordering::Acquire) {
+                        return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "stopped"));
+                    }
+                    if Instant::now() >= self.deadline {
+                        return Err(e);
+                    }
+                }
+                other => return other,
+            }
+        }
+    }
+}
+#[cfg(unix)]
+impl Write for StoppableUnixStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+#[cfg(unix)]
+fn check_owner_unix_socket(path: &std::path::Path) -> Result<(), DoorFailure> {
+    use std::os::unix::fs::FileTypeExt;
+    cloak_core::storage::reject_symlink_path(path).map_err(|e| {
+        DoorFailure::invalid(UNREACHABLE_WORDS)
+            .with_detail(format!("refused unsafe cloak-pay socket {}: {e}", path.display()))
+    })?;
+    let is_sock = std::fs::symlink_metadata(path)
+        .ok()
+        .is_some_and(|m| m.file_type().is_socket());
+    if !is_sock || !cloak_core::storage::unix_socket_owned_by_self(path) {
+        return Err(DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "zkapi_unreachable",
+            UNREACHABLE_WORDS,
+        )
+        .with_detail(format!(
+            "cloak-pay socket is missing or not owned by this user: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 impl ZkApiClient {
-    pub fn with_opener(opener: PayStreamOpener) -> Self { Self { opener } }
+    pub fn with_opener(opener: PayStreamOpener) -> Self {
+        Self {
+            opener,
+            active_requests: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn has_active_requests(&self) -> bool {
+        self.active_requests.load(Ordering::Acquire) > 0
+    }
 
     pub fn connect_tcp(addr: SocketAddr) -> Result<Self, DoorFailure> {
         if !addr.ip().is_loopback() {
             return Err(DoorFailure::invalid(UNREACHABLE_WORDS).with_detail(format!("refused a cloak-pay address off this device: {addr}")));
         }
-        Ok(Self { opener: Arc::new(move || {
+        Ok(Self::with_opener(Arc::new(move || {
             let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).map_err(|e| {
                 DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "zkapi_unreachable", UNREACHABLE_WORDS).with_detail(format!("connecting to cloak-pay on {addr}: {e}"))
             })?;
@@ -175,10 +266,53 @@ impl ZkApiClient {
             let stop_flag = Arc::clone(&stopped);
             let wrapped = StoppableTcpStream { stream, stopped, deadline: Instant::now() + PAY_ANSWER_TIMEOUT };
             Ok(PayConnection { stream: Box::new(wrapped), hang_up: Box::new(move || { stop_flag.store(true, Ordering::Release); let _ = peer.shutdown(Shutdown::Write); let _ = peer.shutdown(Shutdown::Both); }) })
-        }) })
+        })))
+    }
+
+    #[cfg(unix)]
+    pub fn connect_unix(path: std::path::PathBuf) -> Result<Self, DoorFailure> {
+        check_owner_unix_socket(&path)?;
+        Ok(Self::with_opener(Arc::new(move || {
+            check_owner_unix_socket(&path)?;
+            let stream = std::os::unix::net::UnixStream::connect(&path).map_err(|e| {
+                DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "zkapi_unreachable",
+                    UNREACHABLE_WORDS,
+                )
+                .with_detail(format!("connecting to cloak-pay on {}: {e}", path.display()))
+            })?;
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let _ = stream.set_write_timeout(Some(PAY_ANSWER_TIMEOUT));
+            let peer = stream.try_clone().map_err(|e| {
+                DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "zkapi_unreachable",
+                    UNREACHABLE_WORDS,
+                )
+                .with_detail(format!("holding the cloak-pay connection on {}: {e}", path.display()))
+            })?;
+            let stopped = Arc::new(AtomicBool::new(false));
+            let stop_flag = Arc::clone(&stopped);
+            let wrapped = StoppableUnixStream {
+                stream,
+                stopped,
+                deadline: Instant::now() + PAY_ANSWER_TIMEOUT,
+            };
+            Ok(PayConnection {
+                stream: Box::new(wrapped),
+                hang_up: Box::new(move || {
+                    stop_flag.store(true, Ordering::Release);
+                    let _ = peer.shutdown(Shutdown::Write);
+                    let _ = peer.shutdown(Shutdown::Both);
+                }),
+            })
+        })))
     }
 
     pub async fn chat_completion(&self, openai_body: &[u8], identity: &str, stop: impl Future<Output = ()>) -> Result<Vec<u8>, DoorFailure> {
+        self.active_requests.fetch_add(1, Ordering::AcqRel);
+        let _active_guard = ActiveRequestGuard(Arc::clone(&self.active_requests));
         let body = std::str::from_utf8(openai_body).map_err(|_| DoorFailure::unreadable_request("the zkAPI chat body is not UTF-8"))?.to_string();
         let payload = serde_json::to_vec(&PayRequestPayload { identity: identity.to_string(), body })
             .map_err(|_| DoorFailure::unreadable_request("the zkAPI request frame did not serialize"))?;
@@ -187,17 +321,49 @@ impl ZkApiClient {
     }
 
     pub async fn view_deposit(&self, include_chain: bool) -> Result<Value, DoorFailure> {
+        self.view_deposit_with_stop(include_chain, std::future::pending()).await
+    }
+
+    pub async fn view_deposit_until(
+        &self,
+        include_chain: bool,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Value, DoorFailure> {
+        self.view_deposit_with_stop(include_chain, wait_cancel_rx(stop)).await
+    }
+
+    async fn view_deposit_with_stop(&self, include_chain: bool, stop: impl Future<Output = ()>) -> Result<Value, DoorFailure> {
         let payload = serde_json::to_vec(&PayViewPayload { chain: include_chain })
             .map_err(|_| DoorFailure::unreadable_request("the zkAPI view frame did not serialize"))?;
-        let ans = self.exchange(PayAsk::View, payload, |_| {}, std::future::pending()).await?;
+        let ans = self.exchange(PayAsk::View, payload, |_| {}, stop).await?;
         if ans.status != 200 { return Err(PayFrameClient::map_error_answer(&ans.body)); }
         serde_json::from_str(&ans.body).map_err(|_| DoorFailure::invalid_upstream())
     }
 
     pub async fn money_call(&self, method: &str, path: &str, body: &str) -> Result<PayAnswerPayload, DoorFailure> {
+        self.money_call_with_stop(method, path, body, std::future::pending()).await
+    }
+
+    pub async fn money_call_until(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<PayAnswerPayload, DoorFailure> {
+        self.money_call_with_stop(method, path, body, wait_cancel_rx(stop)).await
+    }
+
+    async fn money_call_with_stop(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        stop: impl Future<Output = ()>,
+    ) -> Result<PayAnswerPayload, DoorFailure> {
         let payload = serde_json::to_vec(&PayCallPayload { method: method.into(), path: path.into(), body: body.into() })
             .map_err(|_| DoorFailure::unreadable_request("the zkAPI call frame did not serialize"))?;
-        self.exchange(PayAsk::Call, payload, |_| {}, std::future::pending()).await
+        self.exchange(PayAsk::Call, payload, |_| {}, stop).await
     }
 
     pub async fn list_models(&self) -> Result<Vec<u8>, DoorFailure> {
@@ -206,7 +372,27 @@ impl ZkApiClient {
     }
 
     async fn call_as<T: DeserializeOwned>(&self, method: &str, path: &str, body: Option<Value>) -> Result<T, DoorFailure> {
-        let ans = self.money_call(method, path, &body.map(|v| v.to_string()).unwrap_or_default()).await?;
+        self.call_as_with_stop(method, path, body, std::future::pending()).await
+    }
+
+    async fn call_as_until<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<T, DoorFailure> {
+        self.call_as_with_stop(method, path, body, wait_cancel_rx(stop)).await
+    }
+
+    async fn call_as_with_stop<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        stop: impl Future<Output = ()>,
+    ) -> Result<T, DoorFailure> {
+        let ans = self.money_call_with_stop(method, path, &body.map(|v| v.to_string()).unwrap_or_default(), stop).await?;
         if !(200..300).contains(&ans.status) {
             let reason = answer_detail(&ans.body).map(|r| format!(": {r}")).unwrap_or_default();
             return Err(money_failure(format!("{method} {path} answered {}{reason}", ans.status)));
@@ -215,32 +401,58 @@ impl ZkApiClient {
     }
 
     pub async fn read_wallet(&self) -> Result<ZkApiWallet, DoorFailure> {
-        let view = serde_json::from_value(self.view_deposit(true).await?).map_err(|_| money_failure("V: the answer did not read".into()))?;
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        self.read_wallet_until(rx).await
+    }
+
+    pub async fn read_wallet_until(
+        &self,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<ZkApiWallet, DoorFailure> {
+        let view = serde_json::from_value(self.view_deposit_until(true, stop.clone()).await?)
+            .map_err(|_| money_failure("V: the answer did not read".into()))?;
         Ok(ZkApiWallet {
             view,
-            funding: self.call_as("GET", "/admin/funding/address", None).await?,
-            withdrawal: self.call_as("GET", "/admin/withdrawal", None).await?,
-            returning: self.call_as("GET", "/admin/return", None).await?,
+            funding: self.call_as_until("GET", "/admin/funding/address", None, stop.clone()).await?,
+            withdrawal: self.call_as_until("GET", "/admin/withdrawal", None, stop.clone()).await?,
+            returning: self.call_as_until("GET", "/admin/return", None, stop).await?,
         })
     }
 
     pub async fn follow_wallet(&self, retry: bool) -> Result<(ZkApiWallet, Option<DoorFailure>), DoorFailure> {
-        let mut wallet = self.read_wallet().await?;
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        self.follow_wallet_until(retry, rx).await
+    }
+
+    pub async fn follow_wallet_until(
+        &self,
+        retry: bool,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(ZkApiWallet, Option<DoorFailure>), DoorFailure> {
+        let mut wallet = self.read_wallet_until(stop.clone()).await?;
         if !retry && matches!(wallet.state(), ZkApiState::Failed { .. }) { return Ok((wallet, None)); }
-        match self.carry_on(&mut wallet, retry).await {
-            Ok(true) => Ok((self.read_wallet().await?, None)),
+        match self.carry_on(&mut wallet, retry, stop.clone()).await {
+            Ok(true) => Ok((self.read_wallet_until(stop).await?, None)),
             Ok(false) => Ok((wallet, None)),
-            Err(stop) => Ok((wallet, Some(stop))),
+            Err(stop_err) if stop_err.code == "request_stopped" => Err(stop_err),
+            Err(stop_err) => Ok((wallet, Some(stop_err))),
         }
     }
 
-    async fn carry_on(&self, wallet: &mut ZkApiWallet, allow_revert_reset: bool) -> Result<bool, DoorFailure> {
+    async fn carry_on(
+        &self,
+        wallet: &mut ZkApiWallet,
+        allow_revert_reset: bool,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<bool, DoorFailure> {
         let mut transitioned = false;
         let funding_moving = |p: &str| matches!(p, "approval_pending" | "deposit_pending" | "confirming");
         if (funding_moving(&wallet.funding.phase) || (allow_revert_reset && wallet.funding.phase == "reverted"))
             && let Some(amount) = wallet.funding.amount
         {
-            let ans: FundingStatus = self.call_as("POST", "/admin/funding/deposit", Some(json!({"amount": amount}))).await?;
+            let ans: FundingStatus = self
+                .call_as_until("POST", "/admin/funding/deposit", Some(json!({"amount": amount})), stop.clone())
+                .await?;
             transitioned |= ans.phase != wallet.funding.phase && !funding_moving(&ans.phase);
             wallet.funding = ans;
         }
@@ -248,13 +460,20 @@ impl ZkApiClient {
         if (withdrawal_moving(&wallet.withdrawal.phase) || (allow_revert_reset && wallet.withdrawal.phase == "reverted"))
             && let (Some(dest), Some(note)) = (wallet.withdrawal.destination.clone(), wallet.withdrawal.note_id)
         {
-            let ans: WithdrawalStatus = self.call_as("POST", "/admin/withdrawal", Some(json!({"destination": dest, "note_id": note}))).await?;
+            let mut payload = json!({"destination": dest, "note_id": note});
+            if allow_revert_reset
+                && wallet.withdrawal.phase == "reverted"
+                && let Some(hash) = wallet.withdrawal.transaction_hash.as_deref().filter(|h| !h.is_empty())
+            {
+                payload["retry_transaction_hash"] = json!(hash);
+            }
+            let ans: WithdrawalStatus = self.call_as_until("POST", "/admin/withdrawal", Some(payload), stop.clone()).await?;
             transitioned |= ans.phase != wallet.withdrawal.phase && !withdrawal_moving(&ans.phase);
             wallet.withdrawal = ans;
         }
         let return_moving = |p: &str| matches!(p, "return_pending" | "confirming");
         if return_moving(&wallet.returning.phase) || (allow_revert_reset && wallet.returning.phase == "reverted") {
-            let ans: ReturnStatus = self.call_as("POST", "/admin/return", None).await?;
+            let ans: ReturnStatus = self.call_as_until("POST", "/admin/return", None, stop).await?;
             transitioned |= ans.phase != wallet.returning.phase && !return_moving(&ans.phase);
             wallet.returning = ans;
         }
@@ -269,7 +488,23 @@ impl ZkApiClient {
         self.call_as("GET", "/cloak/withdrawal/fee", None).await
     }
 
+    pub async fn estimate_withdrawal_fee_until(
+        &self,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<WithdrawalFeeEstimate, DoorFailure> {
+        self.call_as_until("GET", "/cloak/withdrawal/fee", None, stop).await
+    }
+
     pub async fn quote_withdrawal(&self, wallet: &ZkApiWallet) -> Result<PayQuote, DoorFailure> {
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        self.quote_withdrawal_until(wallet, rx).await
+    }
+
+    pub async fn quote_withdrawal_until(
+        &self,
+        wallet: &ZkApiWallet,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<PayQuote, DoorFailure> {
         let note = wallet.view.wallet.note.as_ref().map(|n| u64::from(n.note_id)).or(wallet.withdrawal.note_id).ok_or_else(unread_failure)?;
         let mut payload = json!({"destination": wallet.funding.address, "note_id": note});
         if wallet.withdrawal.phase == "reverted"
@@ -277,7 +512,7 @@ impl ZkApiClient {
         {
             payload["retry_transaction_hash"] = json!(hash);
         }
-        self.call_as("POST", "/admin/withdrawal/quote", Some(payload)).await
+        self.call_as_until("POST", "/admin/withdrawal/quote", Some(payload), stop).await
     }
 
     pub async fn quote_return(&self, destination: &str, wei: &str) -> Result<PayQuote, DoorFailure> {
@@ -418,6 +653,12 @@ fn answer_detail(body: &str) -> Option<String> {
 pub enum PayPress { Quote, Approve }
 
 pub fn press_stop_words(press: PayPress, failure: &DoorFailure) -> String {
+    if failure.code == "request_stopped" {
+        return match press {
+            PayPress::Quote => "Cancelled. Nothing was sent.".into(),
+            PayPress::Approve => "Withdrawal approval was stopped. Refresh to check status.".into(),
+        };
+    }
     if failure.code == "zkapi_unread" || failure.code == "invalid_request_error" { return failure.message.clone(); }
     let (answered, detail) = (failure.code == "zkapi_failed", failure.message.to_lowercase());
     let fallback = if failure.code == "zkapi_unreachable" { UNREACHABLE_WORDS } else { FAILED_WORDS };
@@ -439,6 +680,10 @@ pub fn press_stop_words(press: PayPress, failure: &DoorFailure) -> String {
     }
 }
 
+pub fn approve_outcome_ambiguous(failure: &DoorFailure) -> bool {
+    unanswered(failure)
+}
+
 pub fn quote_went_stale(failure: &DoorFailure) -> bool {
     let d = failure.message.to_lowercase();
     failure.code == "zkapi_failed" && d.contains("quote") && (d.contains("expired") || d.contains("changed"))
@@ -447,6 +692,7 @@ pub fn quote_went_stale(failure: &DoorFailure) -> bool {
 pub fn read_stop_words(failure: &DoorFailure) -> String {
     match failure.code {
         "zkapi_unreachable" => UNREACHABLE_WORDS.into(),
+        "request_stopped" => "zkAPI status check was cancelled.".into(),
         _ if unanswered(failure) => "Couldn't load your zkAPI ETH wallet over Tor. Nothing was sent. Try again for a fresh Tor circuit.".into(),
         "funding_required" | "withdrawal_pending" | "busy" | "invalid_model"
         | "model_budget_unavailable" | "tor_down" | "invalid_request_error" | "request_cancelled" => failure.message.clone(),

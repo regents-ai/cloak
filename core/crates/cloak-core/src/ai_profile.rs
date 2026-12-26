@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
@@ -12,9 +12,9 @@ use crate::storage::SyncedJsonStore;
 
 pub const MAX_PROFILE_IMPORT_BYTES: usize = 250 * 1024 * 1024;
 const MAX_ENTRY_CHARS: usize = 1_200;
-
 #[derive(Debug, Error)]
 pub enum AiProfileError {
+    #[error("{0}")] ImportFormat(String),
     #[error("Profile entry text cannot be empty.")] EmptyContent,
     #[error("Profile entry not found.")] NotFound,
     #[error("Import file exceeds the 250 MiB limit.")] ImportTooLarge,
@@ -48,12 +48,86 @@ pub struct AiProfileEntry {
     pub source: String, pub created_at: DateTime<Utc>, pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AiProfileData { pub enabled_categories: BTreeSet<AiProfileCategory>, pub entries: Vec<AiProfileEntry> }
+pub struct AiProfileData {
+    pub enabled_categories: BTreeSet<AiProfileCategory>,
+    pub entries: Vec<AiProfileEntry>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_entry_ids: BTreeSet<Uuid>,
+}
 
 impl Default for AiProfileData {
-    fn default() -> Self { Self { enabled_categories: AiProfileCategory::ALL.into_iter().collect(), entries: Vec::new() } }
+    fn default() -> Self {
+        Self {
+            enabled_categories: AiProfileCategory::ALL.into_iter().collect(),
+            entries: Vec::new(),
+            disabled_entry_ids: BTreeSet::new(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AiProfileData {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct MacItem {
+            id: Uuid,
+            category: AiProfileCategory,
+            text: String,
+            is_enabled: bool,
+            review_state: String,
+            provenance: Source,
+            created_at: DateTime<Utc>,
+            updated_at: DateTime<Utc>,
+        }
+        #[derive(Deserialize)]
+        struct Source {
+            kind: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged, rename_all_fields = "camelCase")]
+        enum Saved {
+            Current {
+                enabled_categories: BTreeSet<AiProfileCategory>,
+                entries: Vec<AiProfileEntry>,
+                #[serde(default)]
+                disabled_entry_ids: BTreeSet<Uuid>,
+            },
+            Mac {
+                version: u32,
+                items: Vec<MacItem>,
+            },
+        }
+        let items = match Saved::deserialize(d)? {
+            Saved::Current { enabled_categories, entries, disabled_entry_ids } => {
+                return Ok(Self { enabled_categories, entries, disabled_entry_ids });
+            }
+            Saved::Mac { version: 1, items } => items,
+            Saved::Mac { .. } => return Err(serde::de::Error::custom("Unsupported profile version")),
+        };
+        let mut data = Self::default();
+        for item in items {
+            let status = match item.review_state.as_str() {
+                "approved" => AiProfileEntryStatus::Approved,
+                "dismissed" => continue,
+                _ => AiProfileEntryStatus::Pending,
+            };
+            if !item.is_enabled {
+                data.disabled_entry_ids.insert(item.id);
+            }
+            data.entries.push(AiProfileEntry {
+                id: item.id,
+                category: item.category,
+                text: item.text,
+                status,
+                source: item.provenance.kind,
+                created_at: item.created_at,
+                updated_at: item.updated_at,
+            });
+        }
+        Ok(data)
+    }
 }
 
 pub struct AiProfileStore {
@@ -88,18 +162,49 @@ impl AiProfileStore {
         self.mutate(|d| { d.entries.push(entry.clone()); Ok(entry) })
     }
     pub fn approve_entry(&mut self, id: Uuid) -> Result<AiProfileEntry, AiProfileError> {
-        self.mutate(|d| { let e = d.entries.iter_mut().find(|e| e.id == id).ok_or(AiProfileError::NotFound)?; e.status = AiProfileEntryStatus::Approved; e.updated_at = Utc::now(); Ok(e.clone()) })
+        self.mutate(|d| {
+            let e = d.entries.iter_mut().find(|e| e.id == id).ok_or(AiProfileError::NotFound)?;
+            e.status = AiProfileEntryStatus::Approved;
+            e.updated_at = Utc::now();
+            d.disabled_entry_ids.remove(&id);
+            Ok(e.clone())
+        })
+    }
+    pub fn set_entry_enabled(&mut self, id: Uuid, enabled: bool) -> Result<AiProfileEntry, AiProfileError> {
+        self.mutate(|d| {
+            let e = d.entries.iter_mut().find(|e| e.id == id).ok_or(AiProfileError::NotFound)?;
+            if enabled {
+                d.disabled_entry_ids.remove(&id);
+            } else {
+                d.disabled_entry_ids.insert(id);
+            }
+            e.updated_at = Utc::now();
+            Ok(e.clone())
+        })
+    }
+    pub fn replace_data(&mut self, data: AiProfileData) -> Result<(), AiProfileError> {
+        let bytes = serde_json::to_vec_pretty(&data)?;
+        self.store.restore_locked(&bytes)
     }
     pub fn delete_entry(&mut self, id: Uuid) -> Result<(), AiProfileError> {
-        self.mutate(|d| { let before = d.entries.len(); d.entries.retain(|e| e.id != id); if d.entries.len() == before { Err(AiProfileError::NotFound) } else { Ok(()) } })
+        self.mutate(|d| {
+            let before = d.entries.len();
+            d.entries.retain(|e| e.id != id);
+            d.disabled_entry_ids.remove(&id);
+            if d.entries.len() == before { Err(AiProfileError::NotFound) } else { Ok(()) }
+        })
     }
     pub fn set_category_enabled(&mut self, category: AiProfileCategory, enabled: bool) -> Result<AiProfileData, AiProfileError> {
         self.mutate(|d| { if enabled { d.enabled_categories.insert(category); } else { d.enabled_categories.remove(&category); } Ok(d.clone()) })
     }
     pub fn approved_entries(&self, allowed_categories: Option<&[AiProfileCategory]>) -> Vec<AiProfileEntry> {
         let d = self.store.fresh();
-        d.entries.into_iter().filter(|e| e.status == AiProfileEntryStatus::Approved)
-            .filter(|e| allowed_categories.map_or_else(|| d.enabled_categories.contains(&e.category), |c| c.contains(&e.category)))
+        let disabled = d.disabled_entry_ids;
+        let enabled_cats = d.enabled_categories;
+        d.entries
+            .into_iter()
+            .filter(|e| e.status == AiProfileEntryStatus::Approved && !disabled.contains(&e.id))
+            .filter(|e| allowed_categories.map_or_else(|| enabled_cats.contains(&e.category), |c| c.contains(&e.category)))
             .collect()
     }
     /// Context block injected STRICTLY into `DoorRoute::Local` chats when `local_use_ai_profile` is ON.
@@ -109,10 +214,22 @@ impl AiProfileStore {
     }
     pub fn import_external_bytes(&mut self, raw: &[u8], source_label: &str) -> Result<Vec<AiProfileEntry>, AiProfileError> {
         if raw.len() > MAX_PROFILE_IMPORT_BYTES { return Err(AiProfileError::ImportTooLarge); }
-        Ok(extract_candidates_from_export(raw).into_iter().take(40).filter_map(|(c, t)| self.stage_candidate(c, t, source_label).ok()).collect())
+        let json_array = raw.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[');
+        let (label, candidates) = if raw.starts_with(b"PK") || json_array {
+            let suggestions = crate::conversation_export::suggestions(raw).map_err(AiProfileError::ImportFormat)?;
+            (if source_label.trim().is_empty() { suggestions.source } else { source_label }, suggestions.items)
+        } else {
+            (source_label, extract_candidates_from_export(raw))
+        };
+        candidates.into_iter().map(|(category, text)| self.stage_candidate(category, text, label)).collect()
     }
     pub fn export_markdown(&self) -> String {
-        let approved: Vec<AiProfileEntry> = self.store.fresh().entries.into_iter().filter(|e| e.status == AiProfileEntryStatus::Approved).collect();
+        let d = self.store.fresh();
+        let approved: Vec<AiProfileEntry> = d
+            .entries
+            .into_iter()
+            .filter(|e| e.status == AiProfileEntryStatus::Approved && !d.disabled_entry_ids.contains(&e.id))
+            .collect();
         let sections = format_sections(&approved);
         if sections.is_empty() { "# Portable AI Profile\n\n".into() } else { format!("# Portable AI Profile\n\n{}\n\n", sections.join("\n\n")) }
     }
@@ -137,12 +254,6 @@ fn extract_candidates_from_export(raw: &[u8]) -> Vec<(AiProfileCategory, String)
                 let text = item.get("text")?.as_str()?.to_string();
                 let cat = item.get("category").and_then(|c| serde_json::from_value(c.clone()).ok()).unwrap_or(AiProfileCategory::WhatIveLearned);
                 Some((cat, text))
-            }).take(MAX_CANDIDATES).collect();
-        }
-        if let Some(arr) = val.as_array() {
-            return arr.iter().filter_map(|conv| {
-                let title = conv.get("title").or_else(|| conv.get("name"))?.as_str()?.trim();
-                (!title.is_empty() && title != "New chat").then(|| (AiProfileCategory::MyProjects, format!("Imported conversation topic: {title}")))
             }).take(MAX_CANDIDATES).collect();
         }
     }

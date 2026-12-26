@@ -23,7 +23,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,9 @@ use crate::domains::workspace_agent::gate_store::{
 };
 use crate::domains::workspace_agent::saved_chat::{DRAFT_SIDECAR_SUFFIX, DraftSidecar};
 use crate::domains::workspace_agent::{
-    ChatMode, RouteLock, TurnReceipt, UsageKind, WorkspaceMessage, reconstruct_thread_from_records,
+    AnswerComparisonLink, ChatMode, MessageCompletionStatus, RouteLock, TurnNearProof, TurnReceipt,
+    UsageKind, WorkTraceStep, WorkTraceStepKind, WorkTraceSummary, WorkTraceVerdict,
+    WorkspaceMessage, reconstruct_thread_from_records,
 };
 use crate::service::{DesktopService, broadcast_workspace_update};
 
@@ -211,6 +213,20 @@ pub struct UnreadableLegacyEntry {
     pub recovery_guidance: String,
 }
 
+/// Read-only non-interactive summary of importable legacy 0.11.x chat history on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyChatProbe {
+    pub store_kind: LegacyStoreKind,
+    pub source_path: PathBuf,
+    pub total_conversations: usize,
+    pub pending_conversations: usize,
+    pub already_imported: usize,
+    pub skipped_tombstoned: usize,
+    pub total_bytes: u64,
+    pub chat_saving_preference: Option<bool>,
+    pub dismissed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LegacyChatImportReport {
     pub store_kind: LegacyStoreKind,
@@ -321,6 +337,22 @@ struct PreparedImportBatch {
     unreadable_entries: Vec<UnreadableLegacyEntry>,
 }
 
+#[derive(Default)]
+struct PreparedImportExtras {
+    work_traces_by_thread: HashMap<String, BTreeMap<u64, WorkTraceSummary>>,
+    comparisons_by_thread: HashMap<String, AnswerComparisonLink>,
+}
+
+#[derive(Serialize)]
+struct WireImportedSnapshot<'a> {
+    #[serde(flatten)]
+    base: &'a ImportedThreadSnapshot,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    work_traces: &'a BTreeMap<u64, WorkTraceSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer_comparison: Option<&'a AnswerComparisonLink>,
+}
+
 impl PreparedImportBatch {
     fn empty(store_kind: LegacyStoreKind, profile: &str, source_path: &Path) -> Self {
         Self {
@@ -373,6 +405,32 @@ fn reconstruct_session(
 }
 
 impl DesktopService {
+    /// Strictly read-only, non-interactive probe checking whether legacy 0.11.x chat history
+    /// exists on disk (never touches Keychain / DPAPI / Secret Service or modifies originals).
+    pub fn probe_legacy_chat_history(&self, dev_namespace: bool) -> Option<LegacyChatProbe> {
+        let isolated = dev_namespace || self.data_dir() != default_data_dir();
+        let dir_override = isolated.then(|| self.data_dir());
+        let source = LegacyChatSource::detect_for_dir(dir_override, None, isolated);
+        let (dismissed, existing, tombstoned) = {
+            let g = self.lock_chat_history();
+            if g.meta.locked
+                || g.workspace_agent.paranoid_mode
+                || g.door_gateway.is_paranoid_enabled()
+            {
+                return None;
+            }
+            let store = &g.workspace_agent.gate_store;
+            let existing: HashSet<String> = store
+                .loaded_sessions()
+                .into_iter()
+                .map(|(id, ..)| id.to_owned())
+                .collect();
+            let tombstoned: HashSet<String> = store.tombstoned_sessions().iter().cloned().collect();
+            (store.legacy_chat_restore_dismissed(), existing, tombstoned)
+        };
+        probe_legacy_source_readonly(&source, dismissed, &existing, &tombstoned)
+    }
+
     /// Imports legacy encrypted chat history into `HostGateStore` and live workspace threads
     /// without holding the service mutex during legacy disk/Keychain I/O.
     pub fn import_legacy_chat_history(
@@ -380,14 +438,27 @@ impl DesktopService {
         source: &LegacyChatSource,
         generation: u64,
     ) -> Result<LegacyChatImportReport, LegacyImportError> {
-        let batch = read_legacy_batch_readonly(source)?;
-        let (workspace_root, committed) = {
-            let mut g = self.lock_chat_history();
+        let check_allowed = |g: &crate::service::ServiceInner| -> Result<(), LegacyImportError> {
             if g.meta.locked || g.meta.service_generation != generation {
                 return Err(LegacyImportError::GateStore(
                     "Session changed. Reopen chat import.".into(),
                 ));
             }
+            if g.workspace_agent.paranoid_mode || g.door_gateway.is_paranoid_enabled() {
+                return Err(LegacyImportError::GateStore(
+                    "Turn off Paranoid Mode before importing saved chat history.".into(),
+                ));
+            }
+            Ok(())
+        };
+        {
+            let g = self.lock_chat_history();
+            check_allowed(&g)?;
+        }
+        let (batch, extras) = read_legacy_batch_readonly(source)?;
+        let (workspace_root, committed) = {
+            let mut g = self.lock_chat_history();
+            check_allowed(&g)?;
             let ws_root = g.workspace_agent.workspace_root.clone();
             let store = &mut g.workspace_agent.gate_store;
             let candidate_ids: Vec<_> = batch
@@ -396,7 +467,7 @@ impl DesktopService {
                 .filter(|s| store.session_records(&s.id).is_none_or(|r| r.is_empty()))
                 .map(|s| s.id.clone())
                 .collect();
-            let committed = commit_batch_to_gate_store(batch, store);
+            let committed = commit_batch_with_extras(batch, &extras, store);
 
             let mut existing: HashSet<String> = g
                 .workspace_agent
@@ -405,7 +476,7 @@ impl DesktopService {
                 .map(|t| t.id.clone())
                 .collect();
             let mut max_msg_id = g.workspace_agent.next_msg_id;
-            let mut added = false;
+            let mut imported_threads = Vec::new();
             for sid in candidate_ids {
                 if g.workspace_agent.deleted_thread_ids.contains(&sid)
                     || !existing.insert(sid.clone())
@@ -419,11 +490,29 @@ impl DesktopService {
                 for m in thread.messages.iter() {
                     max_msg_id = max_msg_id.max(m.id.saturating_add(1));
                 }
-                g.workspace_agent.threads.push(Arc::new(thread));
-                added = true;
+                imported_threads.push(Arc::new(thread));
             }
             g.workspace_agent.next_msg_id = max_msg_id;
-            if added {
+            if !imported_threads.is_empty() {
+                imported_threads.sort_by(|a, b| {
+                    b.pinned
+                        .cmp(&a.pinned)
+                        .then_with(|| b.updated_at.cmp(&a.updated_at))
+                });
+                let select_first = g.workspace_agent.active_thread().is_some_and(|t| {
+                    t.messages.is_empty()
+                        && t.draft.trim().is_empty()
+                        && t.attachments.is_empty()
+                        && !t.has_pending_work()
+                });
+                let first_imported = imported_threads.first().map(|t| t.id.clone());
+                for (i, t) in imported_threads.into_iter().enumerate() {
+                    g.workspace_agent.threads.insert(i, t);
+                }
+                if select_first && let Some(tid) = first_imported {
+                    g.workspace_agent.active_thread_id = tid;
+                    g.workspace_agent.sync_worker_contract_for_active();
+                }
                 g.workspace_agent.search_revision =
                     g.workspace_agent.search_revision.wrapping_add(1);
                 broadcast_workspace_update(&mut g, None);
@@ -433,10 +522,11 @@ impl DesktopService {
 
         let (mut report, _, inserted_snapshots, saving_to_seed) = committed;
         let expected = report.imported_thread_ids.len();
-        let visible = verify_relaunch_visibility(
+        let visible = verify_relaunch_visibility_with_extras(
             &workspace_root,
             &report.imported_thread_ids,
             &inserted_snapshots,
+            &extras,
         );
         if visible < expected {
             return Err(LegacyImportError::GateStore(format!(
@@ -444,6 +534,23 @@ impl DesktopService {
             )));
         }
         report.transcripts_visible_after_relaunch = visible;
+        if report.unreadable_entries.is_empty()
+            && (report.conversations_imported > 0
+                || report.conversations_already_present > 0
+                || report.conversations_skipped_tombstoned > 0)
+        {
+            let mut g = self.lock_chat_history();
+            if !g.meta.locked
+                && g.meta.service_generation == generation
+                && !g.workspace_agent.paranoid_mode
+                && !g.door_gateway.is_paranoid_enabled()
+            {
+                let _ = g
+                    .workspace_agent
+                    .gate_store
+                    .set_legacy_chat_restore_dismissed(true);
+            }
+        }
         if let Some(saving) = saving_to_seed
             && seed_save_chat_history_if_absent(&workspace_root, saving).map_err(|err| {
                 LegacyImportError::GateStore(format!(
@@ -457,7 +564,163 @@ impl DesktopService {
     }
 }
 
-fn seed_save_chat_history_if_absent(workspace_root: &Path, saving: bool) -> io::Result<bool> {
+fn probe_legacy_source_readonly(
+    source: &LegacyChatSource,
+    dismissed: bool,
+    existing: &HashSet<String>,
+    tombstoned: &HashSet<String>,
+) -> Option<LegacyChatProbe> {
+    if reject_symlink_path(source.source_dir()).is_err() {
+        return None;
+    }
+    match source {
+        LegacyChatSource::MacOs {
+            source_dir,
+            original_profile,
+            key_source,
+        } => {
+            let conv_dir = resolve_macos_conversations_dir(source_dir)?;
+            if reject_symlink_path(&conv_dir).is_err() {
+                return None;
+            }
+            let (mut total, mut pending, mut already, mut skipped, mut bytes) = (0, 0, 0, 0, 0u64);
+            for entry in fs::read_dir(&conv_dir).ok()?.flatten() {
+                if !entry
+                    .file_name()
+                    .as_encoded_bytes()
+                    .ends_with(b".conversation")
+                {
+                    continue;
+                }
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                total += 1;
+                bytes = bytes.saturating_add(meta.len());
+                let stem = file_stem_lossy(&path);
+                let tid = Uuid::parse_str(&stem)
+                    .map(|u| deterministic_legacy_thread_id(original_profile, &upper_uuid(u)))
+                    .ok();
+                match tid {
+                    Some(id) if tombstoned.contains(&id) => skipped += 1,
+                    Some(id) if existing.contains(&id) => already += 1,
+                    _ => pending += 1,
+                }
+            }
+            if total == 0 {
+                return None;
+            }
+            let mut probe_batch = PreparedImportBatch::empty(
+                LegacyStoreKind::MacOsConversations,
+                original_profile,
+                &conv_dir,
+            );
+            #[cfg(target_os = "macos")]
+            read_macos_chat_saving(source_dir, &mut probe_batch);
+            #[cfg(target_os = "macos")]
+            if !probe_batch.unreadable_entries.is_empty() {
+                return None;
+            }
+            let _ = key_source;
+            Some(LegacyChatProbe {
+                store_kind: LegacyStoreKind::MacOsConversations,
+                source_path: conv_dir,
+                total_conversations: total,
+                pending_conversations: pending,
+                already_imported: already,
+                skipped_tombstoned: skipped,
+                total_bytes: bytes,
+                chat_saving_preference: probe_batch.chat_saving_preference,
+                dismissed,
+            })
+        }
+        LegacyChatSource::WindowsLinux {
+            source_dir,
+            original_profile,
+            ..
+        } => {
+            let db_path = if is_sqlite_path(source_dir) {
+                source_dir.to_path_buf()
+            } else {
+                source_dir.join("chat-history.sqlite3")
+            };
+            let meta = fs::symlink_metadata(&db_path).ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let mut bytes = meta.len();
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let mut name = db_path.as_os_str().to_owned();
+                name.push(suffix);
+                if let Ok(m) = fs::symlink_metadata(Path::new(&name))
+                    && m.is_file()
+                {
+                    bytes = bytes.saturating_add(m.len());
+                }
+            }
+            let scratch = tempfile::tempdir().ok()?;
+            make_owner_only_dir(scratch.path()).ok()?;
+            let db = backup_legacy_sqlite(&db_path, &scratch.path().join("probe.sqlite3")).ok()?;
+            let saving = db
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' \
+                     AND name='chat_saving' COLLATE NOCASE)",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )
+                .and_then(|exists| {
+                    if exists {
+                        db.query_row("SELECT EXISTS (SELECT 1 FROM chat_saving)", [], |r| {
+                            r.get(0)
+                        })
+                    } else {
+                        Ok(false)
+                    }
+                })
+                .ok()?;
+            let mut stmt = db.prepare("SELECT id FROM chats").ok()?;
+            let ids: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .ok()?
+                .flatten()
+                .collect();
+            if ids.is_empty() {
+                return None;
+            }
+            let (mut pending, mut already, mut skipped) = (0, 0, 0);
+            for cid in &ids {
+                let tid = deterministic_legacy_thread_id(original_profile, cid);
+                if tombstoned.contains(&tid) {
+                    skipped += 1;
+                } else if existing.contains(&tid) {
+                    already += 1;
+                } else {
+                    pending += 1;
+                }
+            }
+            Some(LegacyChatProbe {
+                store_kind: LegacyStoreKind::WindowsLinuxSqlite,
+                source_path: db_path,
+                total_conversations: ids.len(),
+                pending_conversations: pending,
+                already_imported: already,
+                skipped_tombstoned: skipped,
+                total_bytes: bytes,
+                chat_saving_preference: Some(saving),
+                dismissed,
+            })
+        }
+    }
+}
+
+pub(crate) fn seed_save_chat_history_if_absent(
+    workspace_root: &Path,
+    saving: bool,
+) -> io::Result<bool> {
     let path = workspace_root.join("settings-prefs.json");
     reject_symlink_path(&path)?;
     with_file_lock(&path, || {
@@ -484,8 +747,17 @@ type CommitBatchResult = (
     Option<bool>,
 );
 
+#[cfg(test)]
 fn commit_batch_to_gate_store(
     batch: PreparedImportBatch,
+    store: &mut HostGateStore,
+) -> Result<CommitBatchResult, LegacyImportError> {
+    commit_batch_with_extras(batch, &PreparedImportExtras::default(), store)
+}
+
+fn commit_batch_with_extras(
+    batch: PreparedImportBatch,
+    extras: &PreparedImportExtras,
     store: &mut HostGateStore,
 ) -> Result<CommitBatchResult, LegacyImportError> {
     let mut report = LegacyChatImportReport {
@@ -510,12 +782,23 @@ fn commit_batch_to_gate_store(
     };
     let (mut inserted_ids, mut inserted_snapshots, mut seen_ids) =
         (HashSet::new(), HashMap::new(), HashSet::new());
+    let empty_traces = BTreeMap::new();
 
     for snap in batch.snapshots {
         if !seen_ids.insert(snap.id.clone()) {
             continue;
         }
-        let snap_json = serde_json::to_string(&snap)
+        let traces = extras
+            .work_traces_by_thread
+            .get(&snap.id)
+            .unwrap_or(&empty_traces);
+        let comparison = extras.comparisons_by_thread.get(&snap.id);
+        let wire = WireImportedSnapshot {
+            base: &snap,
+            work_traces: traces,
+            answer_comparison: comparison,
+        };
+        let snap_json = serde_json::to_string(&wire)
             .map_err(|e| LegacyImportError::GateStore(format!("serialize snapshot: {e}")))?;
         let att_records: Vec<String> = snap
             .attachments
@@ -600,10 +883,25 @@ fn commit_batch_to_gate_store(
     Ok((report, inserted_ids, inserted_snapshots, saving_to_seed))
 }
 
+#[cfg(test)]
 fn verify_relaunch_visibility(
     workspace_root: &Path,
     expected_thread_ids: &[String],
     expected_inserted: &HashMap<String, ImportedThreadSnapshot>,
+) -> usize {
+    verify_relaunch_visibility_with_extras(
+        workspace_root,
+        expected_thread_ids,
+        expected_inserted,
+        &PreparedImportExtras::default(),
+    )
+}
+
+fn verify_relaunch_visibility_with_extras(
+    workspace_root: &Path,
+    expected_thread_ids: &[String],
+    expected_inserted: &HashMap<String, ImportedThreadSnapshot>,
+    extras: &PreparedImportExtras,
 ) -> usize {
     if expected_thread_ids.is_empty() {
         return 0;
@@ -611,7 +909,15 @@ fn verify_relaunch_visibility(
     let reopened = HostGateStore::new(workspace_root);
     expected_thread_ids
         .iter()
-        .filter(|sid| verify_session_reconstructable(&reopened, sid, expected_inserted.get(*sid)))
+        .filter(|sid| {
+            verify_session_reconstructable(
+                &reopened,
+                sid,
+                expected_inserted.get(*sid),
+                extras.work_traces_by_thread.get(*sid),
+                extras.comparisons_by_thread.get(*sid),
+            )
+        })
         .count()
 }
 
@@ -619,6 +925,8 @@ fn verify_session_reconstructable(
     store: &HostGateStore,
     session_id: &str,
     expected_inserted: Option<&ImportedThreadSnapshot>,
+    expected_traces: Option<&BTreeMap<u64, WorkTraceSummary>>,
+    expected_comparison: Option<&AnswerComparisonLink>,
 ) -> bool {
     let Some((_, last_seq, epoch, records)) = store.loaded_session(session_id) else {
         return false;
@@ -645,6 +953,8 @@ fn verify_session_reconstructable(
             || t.messages.len() != expected.messages.len()
             || t.draft != expected.draft.as_deref().unwrap_or("")
             || t.attachments.len() != expected.attachments.len()
+            || expected_traces.is_some_and(|wt| &t.work_traces != wt)
+            || expected_comparison.is_some_and(|cmp| t.answer_comparison.as_ref() != Some(cmp))
         {
             return false;
         }
@@ -661,7 +971,7 @@ fn verify_session_reconstructable(
 
 fn read_legacy_batch_readonly(
     source: &LegacyChatSource,
-) -> Result<PreparedImportBatch, LegacyImportError> {
+) -> Result<(PreparedImportBatch, PreparedImportExtras), LegacyImportError> {
     if let Err(e) = reject_symlink_path(source.source_dir()) {
         let mut batch = PreparedImportBatch::empty(
             source.store_kind(),
@@ -669,7 +979,7 @@ fn read_legacy_batch_readonly(
             source.source_dir(),
         );
         batch.skip_file(source.source_dir(), e);
-        return Ok(batch);
+        return Ok((batch, PreparedImportExtras::default()));
     }
     match source {
         LegacyChatSource::MacOs {
@@ -721,6 +1031,16 @@ fn key_err(reason: impl Into<String>, guidance: impl Into<String>) -> ResolvedMa
     ResolvedMacOsKey::MissingOrLocked(reason.into(), guidance.into())
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn earlier_mac_key(dev: bool) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
+    match read_macos_keychain_conversation_key_readonly(dev) {
+        ResolvedMacOsKey::Key(key) => Ok(zeroize::Zeroizing::new(key)),
+        ResolvedMacOsKey::MissingOrLocked(_, _) => {
+            Err("Unlock the original Mac keychain, then choose Restore again.".into())
+        }
+    }
+}
+
 fn resolve_macos_key_readonly(source: &MacOsLegacyKeySource) -> ResolvedMacOsKey {
     match source {
         MacOsLegacyKeySource::ExplicitKey(k) => ResolvedMacOsKey::Key(*k),
@@ -757,7 +1077,7 @@ fn read_macos_keychain_conversation_key_readonly(dev_namespace: bool) -> Resolve
                     "{source} item '{service}' returned an unexpected key length (expected 32 bytes)."
                 ),
                 "Verify the original 'sh.regents.cloak.conversations' Keychain item from Cloak \
-                 0.11.5; source files were left untouched.",
+                 0.11.x; source files were left untouched.",
             ),
         };
         let cancelled = || {
@@ -828,7 +1148,7 @@ fn read_macos_keychain_conversation_key_readonly(dev_namespace: bool) -> Resolve
                 if stderr.contains("could not be found") || code == Some(44) {
                     let prefix = if dp_entitlement_unavailable {
                         format!(
-                            "Signed Cloak 0.11.5 builds store '{service}' in the macOS Data \
+                            "Signed Cloak 0.11.x builds store '{service}' in the macOS Data \
                              Protection Keychain (access group {MACOS_KEYCHAIN_ACCESS_GROUP}), \
                              which requires a signed Cloak bundle with the matching Keychain \
                              access group entitlement."
@@ -917,6 +1237,10 @@ struct SwiftConversation {
     #[serde(default)]
     omit_local_context: Option<bool>,
     #[serde(default)]
+    visa_work_key: Option<String>,
+    #[serde(default)]
+    visa_boundless_model: Option<String>,
+    #[serde(default)]
     token: Option<bool>,
     #[serde(default)]
     venice: Option<Value>,
@@ -932,6 +1256,10 @@ struct SwiftConversation {
     llama: Option<bool>,
     #[serde(default, rename = "continuedFromLocalID")]
     continued_from_local_id: Option<Uuid>,
+    #[serde(default, rename = "continuedFromTurnID")]
+    continued_from_turn_id: Option<Uuid>,
+    #[serde(default)]
+    continuation_model: Option<String>,
     #[serde(default)]
     continued_from_title: Option<String>,
     #[serde(default)]
@@ -951,6 +1279,8 @@ struct SwiftTurn {
     #[serde(default)]
     answer: Option<String>,
     #[serde(default)]
+    interrupted_answer: Option<String>,
+    #[serde(default)]
     handoff_assistant_only: Option<bool>,
     #[serde(default)]
     handoff_model: Option<String>,
@@ -959,9 +1289,98 @@ struct SwiftTurn {
     #[serde(default)]
     tokens: Option<SwiftTokens>,
     #[serde(default)]
+    near_signature: Option<SwiftNearResponseSignature>,
+    #[serde(default)]
+    near_proof: Option<SwiftNearProof>,
+    #[serde(default)]
+    surplus_receipt: Option<SwiftSurplusTurnReceipt>,
+    #[serde(default)]
     attachments: Option<Vec<SwiftAttachment>>,
+    #[serde(default)]
+    cloud_usage: Option<SwiftCloudUsageReceipt>,
+    #[serde(default, rename = "cloudProviderID")]
+    cloud_provider_id: Option<String>,
+    #[serde(default, rename = "cloudModelID")]
+    cloud_model_id: Option<String>,
+    #[serde(default)]
+    boundless_network: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_swift_date")]
     answered_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SwiftCloudUsageReceipt {
+    #[serde(default)]
+    cost_source: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default, rename = "computeValueMicroUSD")]
+    compute_value_micro_usd: Option<u64>,
+    #[serde(default, rename = "diemCreditsMicroUSD")]
+    diem_credits_micro_usd: Option<u64>,
+    #[serde(default, rename = "usdCreditsMicroUSD")]
+    usd_credits_micro_usd: Option<u64>,
+    #[serde(default, rename = "ethSpentGwei")]
+    eth_spent_gwei: Option<u64>,
+    #[serde(default)]
+    rail_label: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    #[serde(default)]
+    completion_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SwiftNearResponseSignature {
+    status: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    signing_algo: Option<String>,
+    #[serde(default)]
+    signing_address: Option<String>,
+    #[serde(default)]
+    request_hash: Option<String>,
+    #[serde(default)]
+    response_hash: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SwiftNearProof {
+    #[serde(default, deserialize_with = "deserialize_opt_swift_date")]
+    passed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    model_servers: usize,
+    #[serde(default)]
+    gpus: usize,
+    #[serde(default)]
+    model_key: Option<String>,
+    #[serde(default)]
+    gateway_tls_key_sha256: Option<String>,
+    #[serde(default)]
+    tls_protocol: Option<String>,
+    #[serde(default)]
+    tls_key_exchange: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SwiftSurplusTurnReceipt {
+    #[serde(default)]
+    served_by: Option<String>,
+    #[serde(default)]
+    provider_family: Option<String>,
+    #[serde(default)]
+    buyer_cost_micro: Option<u64>,
+    #[serde(default)]
+    model_requested: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1019,70 +1438,25 @@ fn parse_timestamp(val: &Value, swift_date: bool) -> Option<DateTime<Utc>> {
 }
 
 #[cfg(target_os = "macos")]
-fn read_saved_chats(mut file: fs::File) -> io::Result<bool> {
-    use std::io::Seek;
-    use std::process::Command;
-
-    let mut plutil = |args: &[&str]| {
-        file.rewind()?;
-        Command::new("/usr/bin/plutil")
-            .args(args)
-            .arg("-")
-            .stdin(file.try_clone()?)
-            .output()
+fn read_macos_chat_saving(source_dir: &Path, batch: &mut PreparedImportBatch) {
+    let path = match crate::mac_upgrade::preferences_path(source_dir) {
+        Ok(path) => path,
+        Err(err) => return batch.skip_file(source_dir, err),
     };
-    let kind = plutil(&["-type", "savedChats"])?;
-    if !kind.status.success() {
-        let xml = plutil(&["-convert", "xml1", "-o", "-"])?;
-        if xml.status.success()
-            && String::from_utf8_lossy(&xml.stdout)
-                .split_once(r#"<plist version="1.0">"#)
-                .is_some_and(|(_, root)| root.trim_start().starts_with("<dict"))
-        {
-            return Ok(true);
-        }
-    } else if matches!(kind.stdout.trim_ascii(), b"bool" | b"integer" | b"string") {
-        let value = plutil(&["-extract", "savedChats", "raw", "-o", "-"])?;
-        if value.status.success() {
-            match value.stdout.trim_ascii() {
-                b"true" | b"1" => return Ok(true),
-                b"false" | b"0" => return Ok(false),
-                _ => {}
-            }
-        }
+    let data = cloak_core::storage::read_bounded_regular_file_if_present(
+        &path,
+        16 << 20,
+        "Mac chat settings",
+    );
+    match data.and_then(|bytes| {
+        bytes
+            .as_deref()
+            .map(crate::mac_upgrade::saved_chats)
+            .transpose()
+    }) {
+        Ok(saved) => batch.chat_saving_preference = saved,
+        Err(err) => batch.skip_file(&path, err),
     }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidData,
-        "unreadable savedChats preference",
-    ))
-}
-
-#[cfg(target_os = "macos")]
-fn read_macos_chat_saving(
-    source_dir: &Path,
-    key_source: &MacOsLegacyKeySource,
-    has_conversations: bool,
-    batch: &mut PreparedImportBatch,
-) {
-    const PLIST: &str = "sh.regents.cloak.plist";
-    let host = match key_source {
-        MacOsLegacyKeySource::SystemKeychain {
-            dev_namespace: false,
-        } => std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join("Library/Preferences").join(PLIST)),
-        _ => None,
-    };
-    for path in std::iter::once(source_dir.join(PLIST)).chain(host) {
-        match open_regular_file_no_follow(&path, "legacy preferences")
-            .and_then(|e| e.map(|(f, _)| read_saved_chats(f)).transpose())
-        {
-            Ok(None) => continue,
-            Ok(saving) => batch.chat_saving_preference = saving,
-            Err(err) => batch.skip_file(&path, err),
-        }
-        return;
-    }
-    batch.chat_saving_preference = has_conversations.then_some(true);
 }
 
 fn decrypt_swift_conversation(
@@ -1102,7 +1476,7 @@ fn decrypt_swift_conversation(
         return Err((
             aad_str,
             "Sealed .conversation file is truncated (< 28-byte AEAD header + tag).".into(),
-            "Restore this conversation from a Time Machine or .cloaklibrary backup; the damaged file was preserved untouched.",
+            "Restore this conversation from a Time Machine or device backup; the damaged file was preserved untouched.",
         ));
     }
     let payload = Payload {
@@ -1142,18 +1516,19 @@ fn read_macos_conversations_readonly(
     source_dir: &Path,
     original_profile: &str,
     key_source: &MacOsLegacyKeySource,
-) -> Result<PreparedImportBatch, LegacyImportError> {
+) -> Result<(PreparedImportBatch, PreparedImportExtras), LegacyImportError> {
     let conv_dir = resolve_macos_conversations_dir(source_dir);
     let mut batch = PreparedImportBatch::empty(
         LegacyStoreKind::MacOsConversations,
         original_profile,
         conv_dir.as_deref().unwrap_or(source_dir),
     );
+    let mut extras = PreparedImportExtras::default();
     if let Some(dir) = &conv_dir
         && let Err(e) = reject_symlink_path(dir)
     {
         batch.skip_file(dir, e);
-        return Ok(batch);
+        return Ok((batch, extras));
     }
     let mut files = Vec::new();
     if let Some(conv_dir) = &conv_dir {
@@ -1176,7 +1551,7 @@ fn read_macos_conversations_readonly(
         }
     }
     #[cfg(target_os = "macos")]
-    read_macos_chat_saving(source_dir, key_source, !files.is_empty(), &mut batch);
+    read_macos_chat_saving(source_dir, &mut batch);
     #[cfg(not(target_os = "macos"))]
     if !files.is_empty()
         && fs::symlink_metadata(source_dir.join("sh.regents.cloak.plist"))
@@ -1185,7 +1560,7 @@ fn read_macos_conversations_readonly(
         batch.chat_saving_preference = Some(true);
     }
     if files.is_empty() {
-        return Ok(batch);
+        return Ok((batch, extras));
     }
     files.sort();
 
@@ -1197,12 +1572,13 @@ fn read_macos_conversations_readonly(
                 let stem = file_stem_lossy(&path);
                 batch.push_unreadable(path, stem, len, reason.clone(), guidance.clone());
             }
-            return Ok(batch);
+            return Ok((batch, extras));
         }
     };
 
     let cipher = ChaCha20Poly1305::new_from_slice(&key)
         .map_err(|e| LegacyImportError::Source(format!("invalid ChaCha20-Poly1305 key: {e}")))?;
+    let mut decoded_convs = Vec::new();
     for (path, len) in files {
         let stem = file_stem_lossy(&path);
         let raw = match read_bounded_regular_file_if_present(&path, len, "conversation") {
@@ -1219,15 +1595,312 @@ fn read_macos_conversations_readonly(
         let byte_len = raw.len() as u64;
         batch.bytes_preserved = batch.bytes_preserved.saturating_add(byte_len);
         match decrypt_swift_conversation(&cipher, &stem, &raw) {
-            Ok(conv) => batch
-                .snapshots
-                .extend(convert_swift_conversation(original_profile, conv)),
+            Ok(conv) => decoded_convs.push(conv),
             Err((id, reason, guidance)) => {
                 batch.push_unreadable(path, id, byte_len, reason, guidance);
             }
         }
     }
-    Ok(batch)
+
+    let mut by_conv_turn: HashMap<(Uuid, Uuid), LegacyTurnLookup> = HashMap::new();
+    let mut by_conv_latest: HashMap<Uuid, LegacyTurnLookup> = HashMap::new();
+    let mut pending_links: Vec<PendingSwiftComparison> = Vec::new();
+    for conv in decoded_convs {
+        let conv_id = conv.id;
+        let cont_local = conv.continued_from_local_id;
+        let cont_turn = conv.continued_from_turn_id;
+        let cont_title = conv.continued_from_title.clone();
+        let draft_model = swift_base_draft_model(&conv).map(str::to_owned);
+        let first_q = conv
+            .turns
+            .first()
+            .map(|t| {
+                if t.original.trim().is_empty() {
+                    t.reworded.as_deref().unwrap_or("").trim()
+                } else {
+                    t.original.trim()
+                }
+            })
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                conv.draft
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(str::to_owned);
+        let Some((snap, traces, turn_records)) = convert_swift_conversation(original_profile, conv)
+        else {
+            continue;
+        };
+        let snap_id = snap.id.clone();
+        let snap_title = snap.title.clone();
+        let snap_model = snap.selected_model.clone();
+        for (turn_uuid, asst_msg_id, question, answer) in turn_records {
+            let rec = LegacyTurnLookup {
+                turn_id: upper_uuid(turn_uuid),
+                title: snap_title.clone(),
+                model: snap_model.clone(),
+                message_id: asst_msg_id,
+                question,
+                answer,
+            };
+            by_conv_turn.insert((conv_id, turn_uuid), rec.clone());
+            by_conv_latest.insert(conv_id, rec);
+        }
+        if !traces.is_empty() {
+            extras.work_traces_by_thread.insert(snap_id.clone(), traces);
+        }
+        if let Some(source_local_id) = cont_local {
+            pending_links.push(PendingSwiftComparison {
+                thread_id: snap_id,
+                source_local_id,
+                source_turn_id: cont_turn,
+                source_title: cont_title,
+                fallback_question: first_q,
+                target_model: draft_model
+                    .or_else(|| (!snap_model.trim().is_empty()).then_some(snap_model.clone())),
+            });
+        }
+        batch.snapshots.push(snap);
+    }
+
+    for link in pending_links {
+        let matched = match link.source_turn_id {
+            Some(tid) => by_conv_turn.get(&(link.source_local_id, tid)),
+            None => by_conv_latest.get(&link.source_local_id),
+        };
+        let legacy_src = upper_uuid(link.source_local_id);
+        let source_thread_id = deterministic_legacy_thread_id(original_profile, &legacy_src);
+        let cmp = AnswerComparisonLink {
+            source_thread_id,
+            source_thread_title: link
+                .source_title
+                .or_else(|| matched.map(|m| m.title.clone())),
+            source_turn_id: link
+                .source_turn_id
+                .map(upper_uuid)
+                .or_else(|| matched.map(|m| m.turn_id.clone())),
+            source_message_id: matched.map(|m| m.message_id),
+            source_model: matched
+                .map(|m| m.model.clone())
+                .filter(|s| !s.trim().is_empty()),
+            question: link
+                .fallback_question
+                .or_else(|| matched.map(|m| m.question.clone()))
+                .filter(|s| !s.trim().is_empty()),
+            local_answer: matched
+                .map(|m| m.answer.clone())
+                .filter(|s| !s.trim().is_empty()),
+            target_model: link.target_model.filter(|s| !s.trim().is_empty()),
+        };
+        extras.comparisons_by_thread.insert(link.thread_id, cmp);
+    }
+    Ok((batch, extras))
+}
+
+#[derive(Clone)]
+struct LegacyTurnLookup {
+    turn_id: String,
+    title: String,
+    model: String,
+    message_id: u64,
+    question: String,
+    answer: String,
+}
+
+struct PendingSwiftComparison {
+    thread_id: String,
+    source_local_id: Uuid,
+    source_turn_id: Option<Uuid>,
+    source_title: Option<String>,
+    fallback_question: Option<String>,
+    target_model: Option<String>,
+}
+
+fn swift_base_draft_model(conv: &SwiftConversation) -> Option<&str> {
+    if conv.visa_work_key.is_some() {
+        conv.visa_boundless_model.as_deref()
+    } else {
+        conv.continuation_model.as_deref()
+    }
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+}
+
+fn format_legacy_step_tool(raw: &str) -> (WorkTraceStepKind, String) {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "bash" | "shell" => (WorkTraceStepKind::Nanocode, "Ran".into()),
+        "read" | "read_file" => (WorkTraceStepKind::Nanocode, "Read".into()),
+        "edit" | "edit_file" => (WorkTraceStepKind::Nanocode, "Edited".into()),
+        "write" | "write_file" => (WorkTraceStepKind::Nanocode, "Wrote".into()),
+        _ if lower.starts_with("mcp__") || lower.starts_with("mcp:") => {
+            (WorkTraceStepKind::McpTool, trimmed.to_owned())
+        }
+        _ if lower.contains("privacy") || lower.contains("shield") => {
+            (WorkTraceStepKind::Route, trimmed.to_owned())
+        }
+        _ if !trimmed.is_empty() => {
+            let mut chars = trimmed.chars();
+            let label = match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "Step".into(),
+            };
+            (WorkTraceStepKind::Nanocode, label)
+        }
+        _ => (WorkTraceStepKind::Nanocode, "Step".into()),
+    }
+}
+
+fn parse_legacy_step_verdict(val: Option<&str>) -> WorkTraceVerdict {
+    match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("approved") => WorkTraceVerdict::Approved,
+        Some("masked" | "scrubbed" | "redacted") => WorkTraceVerdict::Masked,
+        Some("staged") => WorkTraceVerdict::Staged,
+        Some("blocked" | "denied" | "error" | "failed") => WorkTraceVerdict::Blocked,
+        _ => WorkTraceVerdict::Allowed,
+    }
+}
+
+fn parse_legacy_steps(raw_steps: &[Value]) -> Option<WorkTraceSummary> {
+    let mut steps = Vec::with_capacity(raw_steps.len());
+    let mut total_elapsed = 0u64;
+    for item in raw_steps {
+        let raw_tool = first_field(item, &["tool", "tool_name", "toolName", "name", "action"])
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let detail = first_field(item, &["detail", "summary"])
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let outcome = first_field(item, &["outcome", "result", "output"])
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let summary = match (detail, outcome) {
+            (Some(d), Some(o)) if d != o => format!("{d} — {o}"),
+            (Some(d), _) => d.to_owned(),
+            (None, Some(o)) => o.to_owned(),
+            (None, None) => String::new(),
+        };
+        if raw_tool.trim().is_empty() && summary.is_empty() {
+            continue;
+        }
+        let (kind, tool_name) = format_legacy_step_tool(raw_tool);
+        let elapsed_ms = first_field(
+            item,
+            &["elapsed_ms", "elapsedMs", "duration_ms", "durationMs"],
+        )
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+        total_elapsed = total_elapsed.saturating_add(elapsed_ms);
+        let verdict = parse_legacy_step_verdict(
+            first_field(item, &["verdict", "status"]).and_then(Value::as_str),
+        );
+        let redaction_count = first_field(item, &["redaction_count", "redactionCount"])
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        steps.push(WorkTraceStep {
+            kind,
+            tool_name,
+            summary,
+            elapsed_ms,
+            verdict,
+            redaction_count,
+        });
+    }
+    (!steps.is_empty()).then_some(WorkTraceSummary {
+        elapsed_ms: total_elapsed,
+        steps,
+    })
+}
+
+fn format_legacy_diem(micro: u64) -> String {
+    let whole = micro / 1_000_000;
+    let frac = (micro % 1_000_000) / 100;
+    format!("{whole}.{frac:04} DIEM")
+}
+
+fn format_legacy_eth_gwei(gwei: u64) -> String {
+    let whole = gwei / 1_000_000_000;
+    let frac = (gwei % 1_000_000_000) / 1_000;
+    if whole == 0 {
+        format!("0.{frac:06} ETH")
+    } else {
+        format!("{whole}.{frac:06} ETH")
+    }
+}
+
+fn build_near_proof_and_status(
+    proof: Option<&SwiftNearProof>,
+    sig: Option<&SwiftNearResponseSignature>,
+) -> Option<(TurnNearProof, String)> {
+    if proof.is_none() && sig.is_none() {
+        return None;
+    }
+    let signer_kind = sig
+        .and_then(|s| s.kind.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let signature_verified =
+        sig.is_some_and(|s| s.status.eq_ignore_ascii_case("verified") && signer_kind.is_some());
+    let tls_detail = proof.and_then(|p| {
+        match (
+            p.tls_protocol.as_deref().filter(|s| !s.trim().is_empty()),
+            p.tls_key_exchange
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()),
+        ) {
+            (Some(pr), Some(kx)) => Some(format!("{pr} · {kx}")),
+            (Some(pr), None) => Some(pr.to_owned()),
+            (None, Some(kx)) => Some(kx.to_owned()),
+            (None, None) => None,
+        }
+    });
+    let near_proof = TurnNearProof {
+        passed_at: proof
+            .and_then(|p| p.passed_at)
+            .map(|d| d.timestamp().max(0) as u64)
+            .unwrap_or(0),
+        model_servers: proof.map_or(0, |p| p.model_servers),
+        gpus: proof.map_or(0, |p| p.gpus),
+        model_key: proof
+            .and_then(|p| p.model_key.as_deref())
+            .unwrap_or_default()
+            .to_owned(),
+        gateway_tls_key_sha256: proof
+            .and_then(|p| p.gateway_tls_key_sha256.as_deref())
+            .unwrap_or_default()
+            .to_owned(),
+        hybrid_pqc: proof
+            .and_then(|p| p.tls_key_exchange.as_deref())
+            .is_some_and(|k| k.to_ascii_uppercase().contains("MLKEM")),
+        signature_verified,
+        signer_kind: signer_kind.clone(),
+        signing_algo: sig.and_then(|s| s.signing_algo.clone()),
+        signing_address: sig.and_then(|s| s.signing_address.clone()),
+        request_hash: sig.and_then(|s| s.request_hash.clone()),
+        response_hash: sig.and_then(|s| s.response_hash.clone()),
+        signature_detail: sig
+            .and_then(|s| s.detail.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or(tls_detail),
+    };
+    let status = if signature_verified {
+        match signer_kind.as_deref() {
+            Some("provider_tee") => "Model TEE signed".to_owned(),
+            Some("gateway") => "Gateway signed".to_owned(),
+            _ => "Response signed".to_owned(),
+        }
+    } else if sig.is_some() {
+        "Signature unavailable".to_owned()
+    } else {
+        "TEE attestation recorded".to_owned()
+    };
+    Some((near_proof, status))
 }
 
 fn file_stem_lossy(path: &Path) -> String {
@@ -1276,43 +1949,25 @@ impl ImportedThreadSnapshot {
         }
     }
 
-    fn push_message(&mut self, role: &str, content: &str, citations: Vec<String>) {
+    fn push_message_with_status(
+        &mut self,
+        role: &str,
+        content: &str,
+        citations: Vec<String>,
+        completion_status: Option<MessageCompletionStatus>,
+    ) -> u64 {
+        let id = self.messages.len() as u64 + 1;
         self.messages.push(WorkspaceMessage {
-            id: self.messages.len() as u64 + 1,
+            id,
             role: role.into(),
             content: content.into(),
             mode: self.mode,
             citations,
             streaming: false,
             created_at: self.updated_at.clone(),
-            completion_status: None,
+            completion_status,
         });
-    }
-
-    fn push_receipt(
-        &mut self,
-        id_and_ts: (String, String),
-        models: (String, Option<String>),
-        privacy_label: &str,
-        tokens: (Option<u64>, Option<u64>, Option<u64>),
-        verification_status: &str,
-    ) {
-        self.turn_receipts.push(TurnReceipt {
-            turn_id: id_and_ts.0,
-            timestamp: id_and_ts.1,
-            route_id: self.selected_route_id.clone(),
-            answering_model: models.0,
-            requested_model: None,
-            observed_model: models.1,
-            served_host: None,
-            privacy_label: privacy_label.into(),
-            usage_kind: UsageKind::Observed,
-            input_tokens: tokens.0,
-            output_tokens: tokens.1,
-            cost_micros: tokens.2,
-            verification_status: verification_status.into(),
-            near_proof: None,
-        });
+        id
     }
 
     fn finish(mut self, privacy_label: &str, is_cloud: bool) -> Option<Self> {
@@ -1343,18 +1998,50 @@ fn swift_route(conv: &SwiftConversation) -> (&str, &str, bool, &'static str) {
             true,
             "Anonymous cloud (NEAR TEE)",
         )
-    } else if conv.token == Some(true) {
-        let provider = match conv.token_provider.as_deref() {
+    } else if conv.token == Some(true) || swift_base_draft_model(conv).is_some() {
+        let raw_provider = match conv.token_provider.as_deref() {
             Some(name) if !name.is_empty() => name,
             _ if conv.surplus.is_some() => "surplus",
             _ if conv.venice.is_some() => "venice",
-            _ => "boundless",
+            _ => conv
+                .turns
+                .iter()
+                .rev()
+                .find_map(|t| t.cloud_provider_id.as_deref().filter(|s| !s.is_empty()))
+                .unwrap_or("boundless"),
+        };
+        let provider = if raw_provider == "boundless" {
+            let net = conv
+                .turns
+                .iter()
+                .rev()
+                .find_map(|t| t.boundless_network.as_deref())
+                .map(str::trim);
+            match net {
+                Some(n) if n.eq_ignore_ascii_case("base") => "boundless_x402",
+                Some(n) if n.eq_ignore_ascii_case("tempo") => "tempo",
+                _ if swift_base_draft_model(conv).is_some() => "boundless_x402",
+                _ => "tempo",
+            }
+        } else {
+            raw_provider
         };
         let model = conv
             .turns
             .iter()
             .rev()
-            .find_map(|t| t.handoff_model.as_deref())
+            .find_map(|t| {
+                t.handoff_model
+                    .as_deref()
+                    .or(t.cloud_model_id.as_deref())
+                    .or_else(|| {
+                        t.surplus_receipt
+                            .as_ref()
+                            .and_then(|s| s.model_requested.as_deref())
+                    })
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| swift_base_draft_model(conv))
             .unwrap_or(provider);
         (provider, model, true, "Private cloud")
     } else if conv.llama == Some(true) {
@@ -1364,10 +2051,157 @@ fn swift_route(conv: &SwiftConversation) -> (&str, &str, bool, &'static str) {
     }
 }
 
+fn build_swift_turn_receipt(
+    snap: &ImportedThreadSnapshot,
+    turn: &SwiftTurn,
+    turn_id: String,
+    turn_ts: String,
+    default_model: &str,
+    privacy: &str,
+) -> Option<TurnReceipt> {
+    let usage = turn.cloud_usage.as_ref();
+    let surplus = turn.surplus_receipt.as_ref();
+    let near = build_near_proof_and_status(turn.near_proof.as_ref(), turn.near_signature.as_ref());
+    if turn.tokens.is_none() && usage.is_none() && surplus.is_none() && near.is_none() {
+        return None;
+    }
+    let in_tok = turn
+        .tokens
+        .as_ref()
+        .map(|t| t.input)
+        .or_else(|| usage.and_then(|u| u.prompt_tokens));
+    let out_tok = turn
+        .tokens
+        .as_ref()
+        .map(|t| t.output)
+        .or_else(|| usage.and_then(|u| u.completion_tokens));
+    let usage_unresolved = usage.is_some_and(|u| {
+        u.status
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("unresolved"))
+            || u.cost_source
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("unknown"))
+    });
+    let usage_estimated = usage.is_some_and(|u| {
+        u.cost_source
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("estimated"))
+            || u.status
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("estimated"))
+    });
+    let paid_non_usd = usage.is_some_and(|u| {
+        u.diem_credits_micro_usd.unwrap_or(0) > 0 || u.eth_spent_gwei.unwrap_or(0) > 0
+    });
+    let cost_micros = surplus.and_then(|s| s.buyer_cost_micro).or_else(|| {
+        if usage_unresolved {
+            None
+        } else {
+            usage.and_then(|u| {
+                u.usd_credits_micro_usd.filter(|&v| v > 0).or_else(|| {
+                    (!paid_non_usd)
+                        .then_some(u.compute_value_micro_usd)
+                        .flatten()
+                })
+            })
+        }
+    });
+    let usage_kind = if usage_estimated {
+        UsageKind::Estimated
+    } else if in_tok.is_some() || out_tok.is_some() || cost_micros.is_some() {
+        UsageKind::Observed
+    } else {
+        UsageKind::Unavailable
+    };
+
+    let mut parts: Vec<String> = Vec::new();
+    let near_proof = if let Some((proof, status)) = near {
+        parts.push(status);
+        Some(proof)
+    } else {
+        None
+    };
+    if surplus.and_then(|s| s.buyer_cost_micro).is_some() {
+        parts.push("Settled".into());
+    } else if let Some(u) = usage {
+        if usage_unresolved {
+            let note = u.note.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            parts.push(note.unwrap_or("Cost unknown").to_owned());
+        } else if usage_estimated {
+            parts.push("Estimated cost".into());
+        } else if cost_micros.is_some() {
+            parts.push("Reported cost".into());
+        }
+        if let Some(diem) = u.diem_credits_micro_usd.filter(|&v| v > 0) {
+            parts.push(format_legacy_diem(diem));
+        }
+        if let Some(gwei) = u.eth_spent_gwei.filter(|&v| v > 0) {
+            parts.push(format_legacy_eth_gwei(gwei));
+        }
+        if parts.is_empty()
+            && let Some(note) = u.note.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            parts.push(note.to_owned());
+        }
+    }
+    if parts.is_empty() {
+        parts.push("Imported from macOS chat".into());
+    }
+
+    let requested_model = surplus
+        .and_then(|s| s.model_requested.as_deref())
+        .or(turn.cloud_model_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let observed_model = turn
+        .handoff_model
+        .as_deref()
+        .or_else(|| surplus.and_then(|s| s.served_by.as_deref()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let answering_model = observed_model
+        .clone()
+        .or_else(|| requested_model.clone())
+        .unwrap_or_else(|| default_model.to_owned());
+    let served_host = surplus
+        .and_then(|s| s.provider_family.as_deref())
+        .or_else(|| usage.and_then(|u| u.rail_label.as_deref()))
+        .or(turn.cloud_provider_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    Some(TurnReceipt {
+        turn_id,
+        timestamp: turn_ts,
+        route_id: snap.selected_route_id.clone(),
+        answering_model,
+        requested_model,
+        observed_model,
+        served_host,
+        privacy_label: privacy.into(),
+        usage_kind,
+        input_tokens: in_tok,
+        output_tokens: out_tok,
+        cost_micros,
+        verification_status: parts.join(" · "),
+        near_proof,
+    })
+}
+
+type ConvertedSwiftConversation = (
+    ImportedThreadSnapshot,
+    BTreeMap<u64, WorkTraceSummary>,
+    Vec<(Uuid, u64, String, String)>,
+);
+
 fn convert_swift_conversation(
     original_profile: &str,
     conv: SwiftConversation,
-) -> Option<ImportedThreadSnapshot> {
+) -> Option<ConvertedSwiftConversation> {
     let continued_from = conv.continued_from_local_id.map(|id| {
         let legacy_id = upper_uuid(id);
         LegacyContinuedFrom {
@@ -1385,7 +2219,11 @@ fn convert_swift_conversation(
         conv.created.to_rfc3339(),
         continued_from,
     );
-    if conv.turns.first().is_some_and(|t| t.steps.is_some()) {
+    if conv
+        .turns
+        .iter()
+        .any(|t| t.steps.as_ref().is_some_and(|s| !s.is_empty()))
+    {
         snap.mode = ChatMode::Agent;
     }
     let (route, model, is_cloud, privacy) = swift_route(&conv);
@@ -1394,24 +2232,55 @@ fn convert_swift_conversation(
     snap.exclude_personal_context =
         conv.omit_local_context == Some(true) || conv.taskmarket_title.is_some();
 
+    let mut work_traces = BTreeMap::new();
+    let mut turn_records = Vec::new();
     for turn in &conv.turns {
         let turn_ts = turn
             .answered_at
             .map(|d| d.to_rfc3339())
             .unwrap_or_else(|| snap.updated_at.clone());
-        if turn.handoff_assistant_only != Some(true) {
-            let prompt = if turn.original.is_empty() {
-                turn.reworded.as_deref().unwrap_or_default()
-            } else {
-                turn.original.as_str()
-            };
-            if !prompt.is_empty() {
-                snap.push_message("user", prompt, Vec::new());
-            }
+        let prompt = if turn.original.is_empty() {
+            turn.reworded.as_deref().unwrap_or_default()
+        } else {
+            turn.original.as_str()
+        };
+        if turn.handoff_assistant_only != Some(true) && !prompt.is_empty() {
+            snap.push_message_with_status("user", prompt, Vec::new(), None);
         }
-        if let Some(answer) = &turn.answer {
+        let trace = turn.steps.as_deref().and_then(parse_legacy_steps);
+        let asst_id = if let Some(answer) = &turn.answer {
             snap.updated_at.clone_from(&turn_ts);
-            snap.push_message("assistant", answer, Vec::new());
+            let mid = snap.push_message_with_status("assistant", answer, Vec::new(), None);
+            if !answer.trim().is_empty() {
+                turn_records.push((turn.id, mid, prompt.to_owned(), answer.clone()));
+            }
+            Some(mid)
+        } else if let Some(partial) = turn
+            .interrupted_answer
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            snap.updated_at.clone_from(&turn_ts);
+            Some(snap.push_message_with_status(
+                "assistant",
+                partial,
+                Vec::new(),
+                Some(MessageCompletionStatus::Interrupted),
+            ))
+        } else if trace.is_some() {
+            snap.updated_at.clone_from(&turn_ts);
+            Some(snap.push_message_with_status(
+                "assistant",
+                "(No final answer recorded)",
+                Vec::new(),
+                Some(MessageCompletionStatus::Stopped),
+            ))
+        } else {
+            None
+        };
+        if let (Some(mid), Some(tr)) = (asst_id, trace) {
+            snap.mode = ChatMode::Agent;
+            work_traces.insert(mid, tr);
         }
         for att in turn.attachments.iter().flatten() {
             snap.attachments.push(LegacyAttachmentMeta {
@@ -1422,17 +2291,16 @@ fn convert_swift_conversation(
                 detail: att.detail.clone(),
             });
         }
-        if let Some(tok) = &turn.tokens {
-            snap.push_receipt(
-                (upper_uuid(turn.id), turn_ts),
-                (
-                    turn.handoff_model.as_deref().unwrap_or(model).into(),
-                    turn.handoff_model.clone(),
-                ),
-                privacy,
-                (Some(tok.input), Some(tok.output), None),
-                "Imported from macOS 0.11.5",
-            );
+        let receipt_turn_id = asst_id
+            .map(|mid| format!("turn-{mid}"))
+            .unwrap_or_else(|| upper_uuid(turn.id));
+        if let Some(receipt) =
+            build_swift_turn_receipt(&snap, turn, receipt_turn_id, turn_ts, model, privacy)
+        {
+            if let Some(c) = receipt.cost_micros {
+                snap.estimated_cost_micros = snap.estimated_cost_micros.saturating_add(c);
+            }
+            snap.turn_receipts.push(receipt);
         }
     }
 
@@ -1471,6 +2339,7 @@ fn convert_swift_conversation(
             )
         });
     snap.finish(privacy, is_cloud)
+        .map(|done| (done, work_traces, turn_records))
 }
 
 fn imported_title(
@@ -1595,7 +2464,7 @@ fn read_winlinux_sqlite_readonly(
     source_dir: &Path,
     original_profile: &str,
     passphrase: Option<&str>,
-) -> Result<PreparedImportBatch, LegacyImportError> {
+) -> Result<(PreparedImportBatch, PreparedImportExtras), LegacyImportError> {
     let (key_dir, db_path) = if is_sqlite_path(source_dir) {
         (
             source_dir.parent().unwrap_or(Path::new(".")).to_path_buf(),
@@ -1612,6 +2481,7 @@ fn read_winlinux_sqlite_readonly(
         original_profile,
         &db_path,
     );
+    let mut extras = PreparedImportExtras::default();
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut name = db_path.as_os_str().to_owned();
         name.push(suffix);
@@ -1622,16 +2492,16 @@ fn read_winlinux_sqlite_readonly(
             }
             Ok(_) => {
                 batch.skip_file(path, "expected a regular SQLite file");
-                return Ok(batch);
+                return Ok((batch, extras));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if suffix.is_empty() {
-                    return Ok(batch);
+                    return Ok((batch, extras));
                 }
             }
             Err(e) => {
                 batch.skip_file(path, e);
-                return Ok(batch);
+                return Ok((batch, extras));
             }
         }
     }
@@ -1657,7 +2527,7 @@ fn read_winlinux_sqlite_readonly(
                 format!("Could not take a consistent copy of chat history ({e})."),
                 "Close the older Cloak app and check access to the database and its WAL files.",
             );
-            return Ok(batch);
+            return Ok((batch, extras));
         }
     };
 
@@ -1691,9 +2561,9 @@ fn read_winlinux_sqlite_readonly(
                 &mut batch,
                 "chats",
                 format!("Legacy SQLite schema unreadable: {e}"),
-                "Verify this is a Cloak 0.11.5 chat-history.sqlite3 file. The original was left untouched.",
+                "Verify this is a Cloak 0.11.x chat-history.sqlite3 file. The original was left untouched.",
             );
-            return Ok(batch);
+            return Ok((batch, extras));
         }
     };
 
@@ -1717,9 +2587,13 @@ fn read_winlinux_sqlite_readonly(
             format!("Could not read chat_messages table: {e}"),
             "Keep the SQLite file intact and verify backup integrity before retrying.",
         );
-        return Ok(batch);
+        return Ok((batch, extras));
     }
 
+    let mut latest_by_thread: HashMap<String, (String, String, u64, String, String)> =
+        HashMap::new();
+    let mut pending_links: Vec<(String, LegacyContinuedFrom, Option<String>, Option<String>)> =
+        Vec::new();
     for (chat_id, created_raw, sealed_link) in chats {
         let raw_messages = msgs_by_chat.remove(&chat_id).unwrap_or_default();
         let entry_bytes: u64 = sealed_link
@@ -1773,13 +2647,54 @@ fn read_winlinux_sqlite_readonly(
             })
             .collect();
         match decoded {
-            Ok(msgs) => batch.snapshots.extend(convert_winlinux_chat(
-                original_profile,
-                &chat_id,
-                created_raw,
-                continued_from,
-                msgs,
-            )),
+            Ok(msgs) => {
+                if let Some((snap, traces)) = convert_winlinux_chat(
+                    original_profile,
+                    &chat_id,
+                    created_raw,
+                    continued_from,
+                    msgs,
+                ) {
+                    if let Some(asst) = snap
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
+                    {
+                        let q = snap
+                            .messages
+                            .iter()
+                            .rev()
+                            .find(|m| m.id < asst.id && m.role == "user")
+                            .map(|m| m.content.clone())
+                            .unwrap_or_default();
+                        latest_by_thread.insert(
+                            snap.id.clone(),
+                            (
+                                snap.title.clone(),
+                                snap.selected_model.clone(),
+                                asst.id,
+                                q,
+                                asst.content.clone(),
+                            ),
+                        );
+                    }
+                    if !traces.is_empty() {
+                        extras.work_traces_by_thread.insert(snap.id.clone(), traces);
+                    }
+                    if let Some(cf) = snap.continued_from.clone() {
+                        let first_q = snap
+                            .messages
+                            .iter()
+                            .find(|m| m.role == "user" && !m.content.trim().is_empty())
+                            .map(|m| m.content.clone());
+                        let target = (!snap.selected_model.trim().is_empty())
+                            .then(|| snap.selected_model.clone());
+                        pending_links.push((snap.id.clone(), cf, first_q, target));
+                    }
+                    batch.snapshots.push(snap);
+                }
+            }
             Err(reason) => batch.push_unreadable(
                 db_path.clone(),
                 chat_id,
@@ -1789,7 +2704,29 @@ fn read_winlinux_sqlite_readonly(
             ),
         }
     }
-    Ok(batch)
+    for (tid, cf, first_q, target_model) in pending_links {
+        let matched = latest_by_thread.get(&cf.deterministic_thread_id);
+        let cmp = AnswerComparisonLink {
+            source_thread_id: cf.deterministic_thread_id,
+            source_thread_title: (!cf.title.trim().is_empty())
+                .then_some(cf.title)
+                .or_else(|| matched.map(|m| m.0.clone())),
+            source_turn_id: None,
+            source_message_id: matched.map(|m| m.2),
+            source_model: matched
+                .map(|m| m.1.clone())
+                .filter(|s| !s.trim().is_empty()),
+            question: first_q
+                .or_else(|| matched.map(|m| m.3.clone()))
+                .filter(|s| !s.trim().is_empty()),
+            local_answer: matched
+                .map(|m| m.4.clone())
+                .filter(|s| !s.trim().is_empty()),
+            target_model,
+        };
+        extras.comparisons_by_thread.insert(tid, cmp);
+    }
+    Ok((batch, extras))
 }
 
 fn first_field<'a>(row: &'a Value, keys: &[&str]) -> Option<&'a Value> {
@@ -1802,7 +2739,7 @@ fn convert_winlinux_chat(
     created_raw: i64,
     continued_from: Option<LegacyContinuedFrom>,
     raw_messages: Vec<Value>,
-) -> Option<ImportedThreadSnapshot> {
+) -> Option<(ImportedThreadSnapshot, BTreeMap<u64, WorkTraceSummary>)> {
     let created_dt = if created_raw.abs() >= 1_000_000_000_000 {
         Utc.timestamp_millis_opt(created_raw)
     } else {
@@ -1818,8 +2755,9 @@ fn convert_winlinux_chat(
         continued_from,
     );
     snap.messages.reserve(raw_messages.len());
+    let mut work_traces = BTreeMap::new();
 
-    for (ix, v) in raw_messages.iter().enumerate() {
+    for v in &raw_messages {
         if v["agent"].as_bool() == Some(true)
             || v["steps"].as_array().is_some_and(|s| !s.is_empty())
         {
@@ -1875,33 +2813,88 @@ fn convert_winlinux_chat(
             })
             .map(str::to_owned)
             .collect();
+        let trace = v["steps"].as_array().and_then(|s| parse_legacy_steps(s));
+        let (msg_text, msg_status) = if role == "assistant" && text.is_empty() && trace.is_some() {
+            (
+                "(No final answer recorded)",
+                Some(MessageCompletionStatus::Stopped),
+            )
+        } else {
+            (text, None)
+        };
+        let msg_id = snap.push_message_with_status(role, msg_text, citations, msg_status);
+        if role == "assistant"
+            && let Some(tr) = trace
+        {
+            snap.mode = ChatMode::Agent;
+            work_traces.insert(msg_id, tr);
+        }
+
         let in_tok = v.pointer("/tokens/input").and_then(Value::as_u64);
         let out_tok = v.pointer("/tokens/output").and_then(Value::as_u64);
-        let cost = v["costMicroUsd"].as_u64();
+        let cost = first_field(v, &["costMicroUsd", "cost_micros"]).and_then(Value::as_u64);
+        let near_proof_raw = first_field(v, &["nearProof", "near_proof"])
+            .and_then(|x| serde_json::from_value::<SwiftNearProof>(x.clone()).ok());
+        let near_sig_raw = first_field(v, &["nearSignature", "near_signature"])
+            .and_then(|x| serde_json::from_value::<SwiftNearResponseSignature>(x.clone()).ok());
+        let near = build_near_proof_and_status(near_proof_raw.as_ref(), near_sig_raw.as_ref());
         if let Some(c) = cost {
             snap.estimated_cost_micros = snap.estimated_cost_micros.saturating_add(c);
         }
-        if role == "assistant" && (in_tok.is_some() || out_tok.is_some() || cost.is_some()) {
-            let turn_id = v["id"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("turn-{}", ix + 1));
+        if role == "assistant"
+            && (in_tok.is_some() || out_tok.is_some() || cost.is_some() || near.is_some())
+        {
             let answering = if snap.selected_model.is_empty() {
                 snap.selected_route_id.clone()
             } else {
                 snap.selected_model.clone()
             };
-            let ts = snap.updated_at.clone();
+            let usage_kind = match first_field(v, &["usageKind", "costSource", "cost_source"])
+                .and_then(Value::as_str)
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("estimated") => UsageKind::Estimated,
+                Some("unavailable" | "unknown") => UsageKind::Unavailable,
+                _ if in_tok.is_some() || out_tok.is_some() || cost.is_some() => UsageKind::Observed,
+                _ => UsageKind::Unavailable,
+            };
+            let explicit_status = first_field(v, &["verificationStatus", "verification_status"])
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let (near_proof, status) = match near {
+                Some((p, s)) => (Some(p), explicit_status.unwrap_or(s)),
+                None => (
+                    None,
+                    explicit_status.unwrap_or_else(|| "Imported from previous chat".into()),
+                ),
+            };
             let privacy = winlinux_route_privacy_label(&snap.selected_route_id);
-            snap.push_receipt(
-                (turn_id, ts),
-                (answering, None),
-                privacy,
-                (in_tok, out_tok, cost),
-                "Imported from SQLite 0.11.5",
-            );
+            snap.turn_receipts.push(TurnReceipt {
+                turn_id: format!("turn-{msg_id}"),
+                timestamp: snap.updated_at.clone(),
+                route_id: snap.selected_route_id.clone(),
+                answering_model: answering,
+                requested_model: first_field(v, &["requestedModel", "requested_model"])
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                observed_model: first_field(v, &["observedModel", "observed_model"])
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                served_host: first_field(v, &["servedHost", "served_host"])
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                privacy_label: privacy.into(),
+                usage_kind,
+                input_tokens: in_tok,
+                output_tokens: out_tok,
+                cost_micros: cost,
+                verification_status: status,
+                near_proof,
+            });
         }
-        snap.push_message(role, text, citations);
     }
 
     snap.title = imported_title(
@@ -1917,6 +2910,7 @@ fn convert_winlinux_chat(
     let is_cloud = snap.selected_route_id != "local";
     let privacy = winlinux_route_privacy_label(&snap.selected_route_id);
     snap.finish(privacy, is_cloud)
+        .map(|done| (done, work_traces))
 }
 
 fn winlinux_route_privacy_label(route_id: &str) -> &'static str {

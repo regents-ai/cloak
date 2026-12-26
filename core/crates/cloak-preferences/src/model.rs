@@ -293,6 +293,9 @@ pub struct PreferencesDocument {
     pub agent_personalization_enabled: bool,
     pub enabled_categories: BTreeSet<AiProfileCategory>,
     pub items: Vec<PreferenceItem>,
+    /// Imported once, including tombstones. Removing an item must outlive the original file.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub imported_mac_items: BTreeSet<Uuid>,
     pub guides: Vec<PreferenceGuide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_agent_guide_id: Option<String>,
@@ -311,6 +314,7 @@ impl Default for PreferencesDocument {
             agent_personalization_enabled: false,
             enabled_categories,
             items: Vec::new(),
+            imported_mac_items: BTreeSet::new(),
             guides: Vec::new(),
             active_agent_guide_id: None,
             revision_counter: 1,

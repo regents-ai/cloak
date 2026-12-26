@@ -162,7 +162,7 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn set_pref_notice(&self, msg: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn set_pref_notice(&self, msg: impl Into<String>, cx: &mut Context<Self>) {
         let msg = msg.into();
         self.update_prefs(cx, |p| p.status_notice = Some(msg));
     }
@@ -346,6 +346,9 @@ impl WorkspaceWindow {
         let store = self.preferences_state(cx);
         let break_mode = self.break_ui_mode(cx);
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
+        let importing = ui
+            .profile_importing
+            .is_some_and(|g| Some(g) == self.local_action_generation(cx));
         let prefs_scroll = ui.prefs_scroll.clone();
         let capture_input = ui.capture_input.clone();
         let edit_inp = ui.pending_guide_edit_input.clone();
@@ -390,22 +393,25 @@ impl WorkspaceWindow {
         };
         let left_col = column("ai-profile-how-i-work-col")
             .when(!narrow_320, |col| col.flex_1())
-            .child(PageHeader::new("AI Profile · How I work").maybe_subtitle(Some(
-                    concat!(
-                        "Short preferences stay on this device by default. ",
-                        "Project facts like workshop times stay in your project. ",
-                        "Powered locally by Onefold v0.2.3."
-                    )
-                    .into(),
-                )).maybe_right(Some(
+            .child(PageHeader::new("AI Profile · How I work")
+                .maybe_subtitle(Some("Review suggestions from your messages. Only saved preferences are used.".into()))
+                .maybe_right(Some(Btn::pair(
+                    Btn::v_win(
+                        "ai-profile-import-export",
+                        if importing { "Reading…" } else { "ChatGPT or Claude…" },
+                        Btn::Ghost,
+                        self.proposal_blocked(cx) || importing,
+                        |this, _, cx| this.import_profile_messages(None, cx),
+                        cx,
+                    ),
                     Btn::act(
                         "ai-profile-revoke-all-btn",
                         "Revoke Active",
                         Btn::Danger,
                         cx.listener(|this, _, w, cx| this.revoke_all_active_prefs_action(w, cx)),
                     )
-                    .into_any_element(),
-                )).render(cx))
+                ).into_any_element()))
+                .render(cx))
             .when_some(store.status_notice.clone(), |el, msg| {
                 el.child(div().id("ai-profile-status-notice").child(
                     PostureBanner::note(NoticeTone::Neutral, "Preference Update", msg, cx),
@@ -552,6 +558,12 @@ impl WorkspaceWindow {
 
         div()
             .id("local-ai-profile-surface")
+            .on_drop(
+                cx.listener(|this, drop: &ExternalPaths, _, cx| match drop.paths() {
+                    [path] => this.import_profile_messages(Some(path.clone()), cx),
+                    _ => this.set_pref_notice("Drop one export at a time.", cx),
+                }),
+            )
             .flex()
             .size_full()
             .min_w_0()

@@ -1,4 +1,6 @@
 mod boundless_payment;
+mod mac_upgrade;
+mod mac_payments;
 pub use boundless_payment::{
     AppLimits, BoundlessPayment, BoundlessProof, BoundlessReservationContext,
     OperationLifecycleStage, VerifiedTransfer,
@@ -163,12 +165,16 @@ impl SpendSnapshot {
     pub fn remaining_this_month_micro_usd(&self, limit: u64) -> u64 {
         if self.corruption.is_some() { 0 } else { limit.saturating_sub(self.spent_this_month_micro_usd.saturating_add(self.reserved_this_month_micro_usd)) } } }
 #[derive(Debug, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct PersistedLedger { receipts: Vec<SpendReceipt>,
+    #[serde(default)]
+    imported_mac_receipts: bool,
     #[serde(rename = "dailyCommittedMicroUSD", alias = "dailyCommittedMicroUsd")] daily_committed_micro_usd: BTreeMap<String, u64>,
     #[serde(default, rename = "dailyCommittedByAppMicroUSD", alias = "dailyCommittedByAppMicroUsd")] daily_committed_by_app_micro_usd: Option<BTreeMap<String, u64>>,
     #[serde(default, rename = "monthlyCommittedMicroUSD", alias = "monthlyCommittedMicroUsd")] monthly_committed_micro_usd: Option<BTreeMap<String, u64>>,
     #[serde(default, rename = "monthlyCommittedByAppMicroUSD", alias = "monthlyCommittedByAppMicroUsd")] monthly_committed_by_app_micro_usd: Option<BTreeMap<String, u64>>,
     #[serde(default, deserialize_with = "de_opt_flexible_ts")] high_water_timestamp: Option<DateTime<Utc>>, }
-pub struct SpendLedger { receipts: Vec<SpendReceipt>, daily_committed_micro_usd: BTreeMap<String, u64>, daily_committed_by_app_micro_usd: BTreeMap<String, u64>,
+pub struct SpendLedger {
+    imported_mac_receipts: bool,
+    receipts: Vec<SpendReceipt>, daily_committed_micro_usd: BTreeMap<String, u64>, daily_committed_by_app_micro_usd: BTreeMap<String, u64>,
     monthly_committed_micro_usd: BTreeMap<String, u64>, monthly_committed_by_app_micro_usd: BTreeMap<String, u64>, corrupt_state: Option<CorruptLedgerState>,
     quarantined_path: Option<PathBuf>, high_water_timestamp: Option<DateTime<Utc>>, last_persistence_error: Option<String>, file: Option<PathBuf>, disk_stamp: Option<(std::time::SystemTime, u64)>, max_stored_receipts: usize, }
 fn add_micro(map: &mut BTreeMap<String, u64>, key: String, delta: u64) { if delta > 0 { *map.entry(key).or_insert(0) = map.get(&key).copied().unwrap_or(0).saturating_add(delta); }
@@ -200,6 +206,7 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         quarantine: bool,
     ) -> Self {
         let mut ledger = Self {
+            imported_mac_receipts: false,
             receipts: Vec::new(),
             daily_committed_micro_usd: BTreeMap::new(),
             daily_committed_by_app_micro_usd: BTreeMap::new(), monthly_committed_micro_usd: BTreeMap::new(), monthly_committed_by_app_micro_usd: BTreeMap::new(),
@@ -207,6 +214,7 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         let Some(path) = file.filter(|p| p.exists()) else { return ledger }; let data = match fs::read(&path) { Ok(b) => b, Err(err) => {
                 ledger.corrupt_state = Some(CorruptLedgerState { quarantined_file: None, detected_at: Utc::now(), reason: format!("unreadable file: {err}") }); return ledger; } };
         let (loaded_receipts, ld, lda, lm, lma, loaded_hwm) = if let Ok(p) = serde_json::from_slice::<PersistedLedger>(&data) {
+            ledger.imported_mac_receipts = p.imported_mac_receipts;
             (p.receipts, Some(p.daily_committed_micro_usd), p.daily_committed_by_app_micro_usd, p.monthly_committed_micro_usd, p.monthly_committed_by_app_micro_usd, p.high_water_timestamp)
         } else if let Ok(legacy) = serde_json::from_slice::<Vec<SpendReceipt>>(&data) { (legacy, None, None, None, None, None) } else {
             let quarantine = if quarantine { storage::quarantine_corrupt_file(&path, &data, "spend-ledger") } else { None };
@@ -228,6 +236,7 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         if storage::file_stamp(&path) != self.disk_stamp {
             let fresh = Self::open_internal(Some(path), self.max_stored_receipts, false, true);
             self.disk_stamp = fresh.disk_stamp;
+            self.imported_mac_receipts = fresh.imported_mac_receipts;
             if fresh.corrupt_state.is_some() { self.corrupt_state = fresh.corrupt_state; self.quarantined_path = fresh.quarantined_path; return; }
             self.receipts = fresh.receipts; self.daily_committed_micro_usd = fresh.daily_committed_micro_usd; self.daily_committed_by_app_micro_usd = fresh.daily_committed_by_app_micro_usd;
             self.monthly_committed_micro_usd = fresh.monthly_committed_micro_usd; self.monthly_committed_by_app_micro_usd = fresh.monthly_committed_by_app_micro_usd;
@@ -776,7 +785,9 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         let Some(path) = &self.file else {
             return Ok(());
         };
-        let payload = PersistedLedger { receipts: self.receipts.clone(), daily_committed_micro_usd: self.daily_committed_micro_usd.clone(),
+        let payload = PersistedLedger {
+            imported_mac_receipts: self.imported_mac_receipts,
+            receipts: self.receipts.clone(), daily_committed_micro_usd: self.daily_committed_micro_usd.clone(),
             daily_committed_by_app_micro_usd: Some(self.daily_committed_by_app_micro_usd.clone()), monthly_committed_micro_usd: Some(self.monthly_committed_micro_usd.clone()),
             monthly_committed_by_app_micro_usd: Some(self.monthly_committed_by_app_micro_usd.clone()), high_water_timestamp: self.high_water_timestamp, };
         let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| format!("serialize spend ledger: {e}"))?;

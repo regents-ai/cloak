@@ -1233,6 +1233,37 @@ pub fn delete_document_recipe(data_dir: &Path, id: &str) -> Result<bool, String>
     })
 }
 
+pub fn replace_all_document_recipes(
+    data_dir: &Path,
+    recipes: Vec<DocumentRecipe>,
+) -> Result<usize, String> {
+    let (mut seen, mut validated) = (BTreeSet::new(), Vec::new());
+    for raw in recipes {
+        let rec = DocumentRecipe::validate(&raw.title, raw.phrases)?;
+        if rec.id == BUILTIN_RENEWAL_RECIPE_ID || !seen.insert(rec.id.clone()) {
+            continue;
+        }
+        validated.push(rec);
+    }
+    with_recipes_tx(data_dir, |tx| {
+        tx.execute("DELETE FROM recipes", [])
+            .map_err(|e| format!("Could not clear saved recipes before restore: {e}"))?;
+        for rec in &validated {
+            let doc = serde_json::to_string(&StoredRecipeWire {
+                title: rec.title.clone(),
+                phrases: rec.phrases.clone(),
+            })
+            .map_err(|e| format!("Could not serialize recipe JSON: {e}"))?;
+            tx.execute(
+                "INSERT INTO recipes(name, document) VALUES(?1, ?2)",
+                params![&rec.id, &doc],
+            )
+            .map_err(|e| format!("Could not restore recipe to recipes.sqlite3: {e}"))?;
+        }
+        Ok(validated.len())
+    })
+}
+
 pub fn run_document_recipe_on_folder(
     folder_root: &Path,
     recipe: &DocumentRecipe,
@@ -2659,5 +2690,10 @@ impl DesktopService {
     pub fn recipes_delete(&self, id: &str) -> Result<bool, String> {
         self.unlocked_generation_for("deleting a recipe")?;
         delete_document_recipe(&self.data_dir(), id)
+    }
+
+    pub fn recipes_replace_all(&self, recipes: Vec<DocumentRecipe>) -> Result<usize, String> {
+        self.unlocked_generation_for("restoring recipes")?;
+        replace_all_document_recipes(&self.data_dir(), recipes)
     }
 }

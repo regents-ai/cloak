@@ -3,7 +3,9 @@
 mod break_ui;
 #[cfg(feature = "pack-peer-bridge")]
 mod children;
+mod compare_answers;
 mod details;
+mod legacy_restore;
 mod picker;
 pub(crate) mod popout;
 pub use popout::{
@@ -11,6 +13,7 @@ pub use popout::{
     is_chat_popout,
 };
 mod project_rail;
+mod receipt_evidence;
 mod review;
 pub mod saved_work;
 mod shield;
@@ -19,7 +22,13 @@ mod state;
 mod welcome;
 
 use self::break_ui::{ChatRenderData, build_worst_case_data, synth_huge_message};
+use self::compare_answers::{
+    render_ask_stronger_button, render_compare_action_button, render_comparison_banner,
+};
 use self::details::render_details_drawer;
+use self::legacy_restore::{
+    LegacyRestoreState, render_legacy_restore_banner, sync_legacy_restore_probe,
+};
 use self::picker::{
     render_missing_model_card, render_picker_brand_strip, render_route_lock_banner,
     render_two_part_route_picker,
@@ -29,6 +38,7 @@ use self::project_rail::{
     MAX_RAIL_DEPTH, MAX_RAIL_ENTRIES, render_project_rail, scan_project_files_bounded,
     should_auto_show_project_rail,
 };
+use self::receipt_evidence::{combine_details, render_message_receipt_bar};
 use self::review::{
     render_guest_check_comparison_card, render_review_card, render_uncertain_recovery_banner,
 };
@@ -182,6 +192,7 @@ pub(crate) struct ChatViewCtx<'a> {
     pub voice: &'a VoiceDomainSnapshot,
     pub sess: &'a AppSession,
     pub ui: &'a Entity<ChatUiState>,
+    pub legacy_restore: &'a Entity<LegacyRestoreState>,
     pub chat_input: &'a Entity<TextareaState>,
     pub saved_work: &'a Entity<SavedWork>,
     pub service: &'a DesktopService,
@@ -550,6 +561,9 @@ impl RenderOnce for ChatSphereSurface {
         let shield_cache = w.use_keyed_state("cloak-chat-shield-mcp", cx, |_, _| {
             ShieldMcpCache::default()
         });
+        let legacy_restore = w.use_keyed_state("cloak-chat-legacy-restore", cx, |_, _| {
+            LegacyRestoreState::default()
+        });
         let (ws, voice, sess) = (
             self.service.workspace_agent_snapshot(),
             self.service.voice_snapshot(),
@@ -558,6 +572,7 @@ impl RenderOnce for ChatSphereSurface {
         let prev_gen = ui.read(cx).last_service_generation;
         if sess.locked || (prev_gen != 0 && prev_gen != sess.service_generation) {
             shield_cache.update(cx, |c, _| c.clear());
+            legacy_restore.update(cx, |c, _| c.reset_for_lock());
             ui.update(cx, |u, cx| {
                 u.reset_for_lock(&self.service, &find_inp, w, cx);
                 u.last_service_generation = sess.service_generation;
@@ -632,6 +647,14 @@ impl RenderOnce for ChatSphereSurface {
             .and_then(|gid| ws.grants.iter().find(|g| g.id == gid));
         if bmode == BreakUiMode::Normal {
             self.sync_rail(&ui, active_g, w, cx);
+            sync_legacy_restore_probe(
+                &legacy_restore,
+                &ws,
+                (&sess, true),
+                (&self.service, &self.session),
+                w,
+                cx,
+            );
         }
         let (route, model) = self
             .service
@@ -666,6 +689,7 @@ impl RenderOnce for ChatSphereSurface {
             voice: &voice,
             sess: &sess,
             ui: &ui,
+            legacy_restore: &legacy_restore,
             chat_input: &self.chat_input,
             saved_work: &self.saved_work,
             service: &self.service,
@@ -1536,6 +1560,12 @@ fn collect_guidance_items(
             None,
         );
     }
+    if let Some(el) = render_legacy_restore_banner(vc, f.in_break, cx) {
+        items.push(el);
+    }
+    if let Some(el) = t.and_then(|tr| render_comparison_banner(tr, vc, f.in_break, cx)) {
+        items.push(el);
+    }
     if let Some(err) = vc.ws.storage_load_error.clone() {
         push_b(
             &mut items,
@@ -1546,7 +1576,12 @@ fn collect_guidance_items(
         );
     }
     if let Some(tr) = t.filter(|t| t.exclude_personal_context || t.return_destination.is_some()) {
-        let mut lbl = "Local only · Personal profile excluded".to_owned();
+        let mut lbl = Format::pick(
+            tr.effective_route_id() == "local",
+            "Local only · Personal profile excluded",
+            "Personal profile excluded",
+        )
+        .to_owned();
         if let Some(s) = tr.work_source_context.as_deref() {
             lbl.push_str(&format!(" · {s}"));
         }
@@ -1763,6 +1798,16 @@ fn render_virtualized_transcript(
         vc.ws.active_thread.clone().filter(|t| t.id == tid),
         vc.ctx(),
     );
+    let cmp_peers = live
+        .as_deref()
+        .filter(|tr| !is_huge && matches!(tr.effective_route_id(), "local" | "external_local"))
+        .map(|tr| vc.service.workspace_comparison_peers(&tr.id))
+        .unwrap_or_default();
+    let (cmp_profile, cmp_offline, cmp_disabled) = (
+        vc.sess.security_profile,
+        vc.sess.offline_session_enforced,
+        vc.sess.locked || vc.parent.read(cx).is_any_break_ui_active(cx),
+    );
     #[cfg(feature = "pack-peer-bridge")]
     let children = {
         let c = ctx.clone();
@@ -1837,6 +1882,25 @@ fn render_virtualized_transcript(
                     .tooltip(tip),
                 );
             }
+            if !is_huge && let Some(tr) = live.as_deref() {
+                if let Some(el) = render_ask_stronger_button(
+                    tr,
+                    msg,
+                    (cmp_profile, cmp_offline, cmp_disabled),
+                    &ctx,
+                ) {
+                    acts = acts.child(el);
+                }
+                if let Some(el) = render_compare_action_button(
+                    tr,
+                    msg,
+                    &cmp_peers,
+                    cmp_disabled,
+                    &ctx,
+                ) {
+                    acts = acts.child(el);
+                }
+            }
             if !is_huge && !tid.is_empty() {
                 let tf = tid.clone();
                 acts = acts.child(ctx.svc_act(format!("chat-fork-msg-{mid}"), "Fork from here", Btn::Ghost, move |s| {
@@ -1861,7 +1925,14 @@ fn render_virtualized_transcript(
                         });
                     }, cx)
                 });
-            let det = trace.or_else(|| live.as_deref().and_then(|t| sent_files(t, msg, cx)));
+            let rcpt_bar = (!is_huge)
+                .then_some(live.as_deref())
+                .flatten()
+                .and_then(|tr| {
+                    render_message_receipt_bar("chat", tr, msg, !cmp_disabled, &ctx.service, cx)
+                });
+            let det = combine_details(trace, rcpt_bar)
+                .or_else(|| live.as_deref().and_then(|t| sent_files(t, msg, cx)));
             render_message_card("chat", msg, is_huge, Some(acts.into_any_element()), det, links.clone(), cx)
         }))
 }
@@ -1958,11 +2029,7 @@ pub(super) fn attach_local_file(
         prompt: Some("Attach file to local chat".into()),
     };
     ctx.prompt_path(opts, w, cx, move |path, c, w, cx| {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        c.attach_file_path((scope, rev), (path, name), None, w, cx);
+        c.attach_files((scope, rev), vec![path], None, w, cx);
     });
 }
 
@@ -2259,6 +2326,7 @@ fn render_unified_composer(
         })
     };
     let (ctx_f, ctx_a) = (ctx.clone(), ctx.clone());
+    let drop_target = target.clone();
     let att_b = compact_icon_btn(
         (
             "chat-composer-attach-btn",
@@ -2332,7 +2400,15 @@ fn render_unified_composer(
     } else {
         vc.saved_work.clone().into_any_element()
     };
+    let drop_ctx = ctx.clone();
     UiSurface::card("chat-unified-composer", cx)
+        .when(!files_dis, |el| {
+            el.on_drop(move |files: &ExternalPaths, w, cx| {
+                if let Some(target) = drop_target.clone() {
+                    drop_ctx.attach_files(target, files.paths().to_vec(), None, w, cx);
+                }
+            })
+        })
         .flex_shrink_0()
         .max_h(relative(0.82))
         .overflow_y_scroll()

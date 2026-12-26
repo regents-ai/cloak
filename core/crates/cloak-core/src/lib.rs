@@ -47,6 +47,7 @@ pub mod colony_e2e;
 pub mod colony_runtime;
 pub mod colony_transport;
 pub mod control;
+pub mod conversation_export;
 pub mod credentials;
 pub mod darkbloom_host;
 pub mod darkbloom_mcp;
