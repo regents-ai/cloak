@@ -21,7 +21,7 @@ pub(crate) struct Asked {
     messages: Vec<Message>,
 }
 
-struct Message { value: Value, digest: [u8; 32], user: bool, draft: Option<Draft> }
+struct Message { value: Value, user: bool, has_draft: bool }
 struct Draft { indices: Option<Vec<usize>>, texts: Vec<String> }
 
 impl Asked {
@@ -45,25 +45,27 @@ impl Asked {
                 .ok_or_else(|| DoorFailure::invalid("Each message needs a role."))?;
             if !ROLES.contains(&role) { return Err(DoorFailure::invalid(format!("The role {role} is not one the provider takes."))); }
             let user = role == "user";
-            let draft = if user { select(&value)? } else { None };
-            let digest = sha256(&serde_json::to_vec(&value).unwrap_or_default());
-            Ok(Message { value, digest, user, draft })
+            let has_draft = user && parse_user_draft(&value, false)?.is_some();
+            Ok(Message { value, user, has_draft })
         }).collect::<Result<_, _>>()?;
         Ok(Self { model, streaming, messages })
     }
     pub fn has_tool_results(&self) -> bool {
         self.messages.iter().any(|m| matches!(m.value["role"].as_str(), Some("tool" | "function")))
     }
-    pub fn drafts(&self) -> usize { self.messages.iter().filter(|m| m.draft.is_some()).count() }
+    pub fn drafts(&self) -> usize { self.messages.iter().filter(|m| m.has_draft).count() }
 }
 
-fn select(message: &Value) -> Result<Option<Draft>, DoorFailure> {
+fn parse_user_draft(message: &Value, collect_texts: bool) -> Result<Option<Draft>, DoorFailure> {
     let draft = match message.get("content") {
         Some(Value::String(t)) if t.trim().is_empty() => return Ok(None),
-        Some(Value::String(t)) => Draft { indices: None, texts: vec![t.clone()] },
+        Some(Value::String(t)) => Draft {
+            indices: None,
+            texts: if collect_texts { vec![t.clone()] } else { Vec::new() },
+        },
         Some(Value::Null) => return Ok(None),
         Some(Value::Array(parts)) => {
-            let (mut indices, mut texts) = (Vec::new(), Vec::new());
+            let (mut indices, mut texts, mut has_text) = (Vec::new(), Vec::new(), false);
             for (index, part) in parts.iter().enumerate() {
                 let Value::Object(part) = part else {
                     return Err(DoorFailure::invalid("Each part of a message must be an object."));
@@ -71,7 +73,13 @@ fn select(message: &Value) -> Result<Option<Draft>, DoorFailure> {
                 match part.get("type").and_then(Value::as_str) {
                     Some("text") => match part.get("text") {
                         Some(Value::String(t)) if t.trim().is_empty() => {}
-                        Some(Value::String(t)) => { indices.push(index); texts.push(t.clone()); }
+                        Some(Value::String(t)) => {
+                            has_text = true;
+                            if collect_texts {
+                                indices.push(index);
+                                texts.push(t.clone());
+                            }
+                        }
                         _ => return Err(DoorFailure::invalid("Each text part needs its text.")),
                     },
                     Some("image_url") => {
@@ -94,8 +102,8 @@ fn select(message: &Value) -> Result<Option<Draft>, DoorFailure> {
                     )),
                 }
             }
-            if texts.is_empty() { return Ok(None); }
-            Draft { indices: Some(indices), texts }
+            if !has_text { return Ok(None); }
+            Draft { indices: collect_texts.then_some(indices), texts }
         }
         _ => return Err(DoorFailure::invalid("Each user message needs its content: text, or a list of parts.")),
     };
@@ -123,30 +131,36 @@ struct Entry { digest: [u8; 32], user: Option<Value> }
 
 impl Memory {
     pub async fn rewrite(&mut self, asked: &Asked, reword: &Reworder) -> Result<(String, Vec<Value>), DoorFailure> {
+        let digests: Vec<[u8; 32]> = asked
+            .messages
+            .iter()
+            .map(|m| sha256(&serde_json::to_vec(&m.value).unwrap_or_default()))
+            .collect();
         let continues = self.transcript.len() <= asked.messages.len()
-            && self.transcript.iter().zip(&asked.messages).all(|(e, m)| e.digest == m.digest);
+            && self.transcript.iter().zip(&digests).all(|(e, &d)| e.digest == d);
         let identity = self.identity.as_ref().filter(|_| continues).cloned().unwrap_or_else(fresh_64_hex_identity);
         let (mut messages, mut transcript, mut size) = (Vec::new(), Vec::new(), 0);
-        for (index, message) in asked.messages.iter().enumerate() {
+        for (index, (message, digest)) in asked.messages.iter().zip(digests).enumerate() {
             if !message.user {
                 messages.push(message.value.clone());
-                transcript.push(Entry { digest: message.digest, user: None });
+                transcript.push(Entry { digest, user: None });
                 continue;
             }
             let replay = continues.then(|| self.transcript.get(index)).flatten().and_then(|e| e.user.clone());
-            let user = match (replay, &message.draft) {
+            let user = match (replay, message.has_draft) {
                 (Some(r), _) => r,
-                (None, Some(draft)) => {
+                (None, true) => {
+                    let draft = parse_user_draft(&message.value, true)?.ok_or(RewriteStop::Refused)?;
                     let count = characters(&draft.texts);
                     if count > MAX_CHARACTERS { return Err(too_long(count)); }
                     draft.message(&message.value, reword(draft.texts.clone()).await?).ok_or(RewriteStop::Refused)?
                 }
-                (None, None) => message.value.clone(),
+                (None, false) => message.value.clone(),
             };
             size += serde_json::to_vec(&user).unwrap_or_default().len();
             if size > MAX_TRANSCRIPT { return Err(DoorFailure::invalid("The conversation is over 8 MiB as reworded.")); }
             messages.push(user.clone());
-            transcript.push(Entry { digest: message.digest, user: Some(user) });
+            transcript.push(Entry { digest, user: Some(user) });
         }
         self.identity = Some(identity.clone());
         self.transcript = transcript;

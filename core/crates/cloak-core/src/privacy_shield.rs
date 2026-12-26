@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::OnceLock;
+use std::ops::Bound;
+use std::sync::{Arc, OnceLock};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,9 +41,120 @@ pub enum PrivacyShieldError {
 /// Result of applying `PrivacyShield` to an outbound OpenAI JSON request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestProtection { pub data: Vec<u8>, pub masked_count: usize, pub degraded_privacy_reason: Option<String> }
+const STRUCTURED_ALIAS_PREFIXES: [&str; 5] = ["[PATH_", "[EMAIL_", "[ETH_", "[ENS_", "[IP_"];
+
+fn is_structured_alias_token(token: &str) -> bool {
+    STRUCTURED_ALIAS_PREFIXES.iter().any(|p| token.starts_with(p))
+}
+
+pub(crate) struct CompiledPrivateTerms {
+    regex: Regex,
+    canonical_by_lower: HashMap<String, String>,
+}
+
+impl CompiledPrivateTerms {
+    pub(crate) fn compile(private_terms: &[String]) -> Option<Self> {
+        if private_terms.is_empty() {
+            return None;
+        }
+        let (mut canonical_by_lower, mut cleaned) = (HashMap::new(), Vec::new());
+        for raw in private_terms {
+            let t = raw.trim();
+            if t.chars().count() >= 2 {
+                canonical_by_lower.entry(t.to_lowercase()).or_insert_with(|| {
+                    cleaned.push(t.to_string());
+                    t.to_string()
+                });
+            }
+        }
+        cleaned.sort_by_key(|b| std::cmp::Reverse(b.len()));
+        let regex = build_combined_terms_regex(&cleaned, true)?;
+        Some(Self { regex, canonical_by_lower })
+    }
+}
+
+#[derive(Debug)]
+struct CompiledAliasMatcher {
+    rev: u64,
+    path_regex: Option<Regex>,
+    path_map: HashMap<String, String>,
+    ci_regex: Option<Regex>,
+    ci_map: HashMap<String, String>,
+}
+
+impl CompiledAliasMatcher {
+    fn compile(reverse: &BTreeMap<String, String>, include_structured: bool, rev: u64) -> Self {
+        let ((mut path_terms, mut path_map), (mut ci_terms, mut ci_map)) =
+            ((Vec::new(), HashMap::new()), (Vec::new(), HashMap::new()));
+        for (alias_token, original) in reverse {
+            if original.chars().count() < 2
+                || is_alias_token(original)
+                || (!include_structured && is_structured_alias_token(alias_token))
+            {
+                continue;
+            }
+            if alias_token.starts_with("[PATH_") {
+                path_map.entry(original.clone()).or_insert_with(|| {
+                    path_terms.push(original.clone());
+                    alias_token.clone()
+                });
+            } else {
+                ci_map.entry(original.to_lowercase()).or_insert_with(|| {
+                    ci_terms.push(original.clone());
+                    alias_token.clone()
+                });
+            }
+        }
+        path_terms.sort_by_key(|b| std::cmp::Reverse(b.len()));
+        ci_terms.sort_by_key(|b| std::cmp::Reverse(b.len()));
+        Self {
+            rev,
+            path_regex: build_combined_terms_regex(&path_terms, false),
+            path_map,
+            ci_regex: build_combined_terms_regex(&ci_terms, true),
+            ci_map,
+        }
+    }
+
+    fn apply(&self, text: &str) -> (Option<String>, usize) {
+        let (mut current, mut total) = (Cow::Borrowed(text), 0usize);
+        if let Some(re) = &self.path_regex
+            && (current.contains('/') || current.contains('\\'))
+        {
+            let (u, c) = replace_non_alias_matches(&current, re, |s, st, en, val| {
+                term_word_boundaries_ok(s, st, en, val)
+                    .then(|| self.path_map.get(val).map(|a| Cow::Borrowed(a.as_str())))
+                    .flatten()
+            });
+            if let Some(u) = u {
+                current = Cow::Owned(u);
+                total += c;
+            }
+        }
+        if let Some(re) = &self.ci_regex {
+            let (u, c) = replace_non_alias_matches(&current, re, |s, st, en, val| {
+                term_word_boundaries_ok(s, st, en, val)
+                    .then(|| self.ci_map.get(&val.to_lowercase()).map(|a| Cow::Borrowed(a.as_str())))
+                    .flatten()
+            });
+            if let Some(u) = u {
+                current = Cow::Owned(u);
+                total += c;
+            }
+        }
+        (if total > 0 { Some(current.into_owned()) } else { None }, total)
+    }
+}
+
 /// Conversation/app-local reversible alias map kept strictly in memory.
 #[derive(Debug, Clone, Default)]
-pub struct RedactionMap { forward: HashMap<String, String>, reverse: BTreeMap<String, String>, counters: HashMap<String, usize> }
+pub struct RedactionMap {
+    forward: HashMap<String, String>,
+    reverse: BTreeMap<String, String>,
+    counters: HashMap<String, usize>,
+    non_structured_rev: u64,
+    non_structured_matcher: Option<Arc<CompiledAliasMatcher>>,
+}
 struct EntityRule { kind: &'static str, case_insensitive: bool, may_match: fn(&str) -> bool, regex: fn() -> &'static Regex, accept: fn(&str, usize, usize, &str) -> bool }
 fn has_valid_email_tld(val: &str) -> bool {
     let Some((_, domain)) = val.rsplit_once('@') else {
@@ -86,25 +198,85 @@ impl RedactionMap {
     pub fn is_empty(&self) -> bool { self.reverse.is_empty() }
     pub fn len(&self) -> usize { self.reverse.len() }
     pub fn aliases(&self) -> &BTreeMap<String, String> { &self.reverse }
-    pub fn mask(&mut self, text: &str, private_terms: &[String]) -> (String, usize) { self.mask_inner(text, private_terms, None).expect("regex-only masking cannot fail") }
-    pub fn mask_with_neural(&mut self, text: &str, private_terms: &[String], neural: Option<&dyn NeuralSpanDetector>) -> Result<(String, usize), NeuralDetectionError> { self.mask_inner(text, private_terms, neural) }
-    fn mask_inner(&mut self, text: &str, private_terms: &[String], neural: Option<&dyn NeuralSpanDetector>) -> Result<(String, usize), NeuralDetectionError> {
-        if text.is_empty() { return Ok((String::new(), 0)); }
-        let mut working = self.clone(); working.reserve_existing_aliases(text);
-        let (mut current, mut total) = (text.to_string(), 0usize);
-        for rule in ENTITY_RULES {
-            if (rule.may_match)(&current) {
-                let (u, c) = replace_non_alias_matches(&current, (rule.regex)(), |s, st, en, v| (rule.accept)(s, st, en, v).then(|| Cow::Owned(working.alias(v, rule.kind, rule.case_insensitive, None))));
-                current = u; total += c;
+    pub fn mask(&mut self, text: &str, private_terms: &[String]) -> (String, usize) {
+        if text.is_empty() {
+            return (String::new(), 0);
+        }
+        let compiled = CompiledPrivateTerms::compile(private_terms);
+        let (masked, count) = self.mask_direct(text, compiled.as_ref());
+        (masked.unwrap_or_else(|| text.to_string()), count)
+    }
+    pub fn mask_with_neural(
+        &mut self,
+        text: &str,
+        private_terms: &[String],
+        neural: Option<&dyn NeuralSpanDetector>,
+    ) -> Result<(String, usize), NeuralDetectionError> {
+        if text.is_empty() {
+            return Ok((String::new(), 0));
+        }
+        let compiled = CompiledPrivateTerms::compile(private_terms);
+        let Some(detector) = neural else {
+            let (masked, count) = self.mask_direct(text, compiled.as_ref());
+            return Ok((masked.unwrap_or_else(|| text.to_string()), count));
+        };
+        let mut working = self.clone();
+        let mut current = Cow::Borrowed(text);
+        let mut total = working.apply_pre_neural(&mut current, compiled.as_ref());
+        let spans = detector.detect_spans(&current)?;
+        if !spans.is_empty() {
+            let (u, c) = working.replace_neural_spans(&current, &spans);
+            if c > 0 {
+                current = Cow::Owned(u);
+                total += c;
             }
         }
-        if !private_terms.is_empty() { let (u, c) = working.replace_private_terms(&current, private_terms); current = u; total += c; }
-        if let Some(detector) = neural {
-            let spans = detector.detect_spans(&current)?;
-            if !spans.is_empty() { let (u, c) = working.replace_neural_spans(&current, &spans); current = u; total += c; }
+        total += working.apply_known_aliases_cached(&mut current);
+        *self = working;
+        Ok((current.into_owned(), total))
+    }
+    pub(crate) fn mask_in_place_compiled(
+        &mut self,
+        text: &mut String,
+        compiled_terms: Option<&CompiledPrivateTerms>,
+    ) -> usize {
+        let (masked, count) = self.mask_direct(text, compiled_terms);
+        if let Some(u) = masked {
+            *text = u;
         }
-        if !working.reverse.is_empty() { let (u, c) = working.reapply_known_aliases(&current, false); current = u; total += c; }
-        *self = working; Ok((current, total))
+        count
+    }
+    fn mask_direct(&mut self, text: &str, compiled_terms: Option<&CompiledPrivateTerms>) -> (Option<String>, usize) {
+        if text.is_empty() {
+            return (None, 0);
+        }
+        let mut current = Cow::Borrowed(text);
+        let total = self.apply_pre_neural(&mut current, compiled_terms) + self.apply_known_aliases_cached(&mut current);
+        (if total > 0 { Some(current.into_owned()) } else { None }, total)
+    }
+    fn apply_pre_neural(&mut self, current: &mut Cow<'_, str>, compiled_terms: Option<&CompiledPrivateTerms>) -> usize {
+        self.reserve_existing_aliases(current);
+        let mut total = 0usize;
+        for rule in ENTITY_RULES {
+            if (rule.may_match)(current) {
+                let (u, c) = replace_non_alias_matches(current, (rule.regex)(), |s, st, en, v| {
+                    (rule.accept)(s, st, en, v)
+                        .then(|| Cow::Owned(self.alias(v, rule.kind, rule.case_insensitive, None)))
+                });
+                if let Some(u) = u {
+                    *current = Cow::Owned(u);
+                    total += c;
+                }
+            }
+        }
+        if let Some(terms) = compiled_terms {
+            let (u, c) = self.replace_private_terms_compiled(current, terms);
+            if let Some(u) = u {
+                *current = Cow::Owned(u);
+                total += c;
+            }
+        }
+        total
     }
     fn replace_neural_spans(&mut self, text: &str, spans: &[NeuralSpan]) -> (String, usize) {
         let alias_ranges = find_alias_ranges(text);
@@ -127,7 +299,15 @@ impl RedactionMap {
         if count == 0 { return (text.to_string(), 0); }
         out.push_str(&text[copied_up_to..]); (out, count)
     }
-    pub fn apply_existing_aliases(&self, text: &str) -> String { if text.is_empty() || self.reverse.is_empty() { text.to_string() } else { self.reapply_known_aliases(text, true).0 } }
+    pub fn apply_existing_aliases(&self, text: &str) -> String {
+        if text.is_empty() || self.reverse.is_empty() {
+            return text.to_string();
+        }
+        CompiledAliasMatcher::compile(&self.reverse, true, 0)
+            .apply(text)
+            .0
+            .unwrap_or_else(|| text.to_string())
+    }
     pub fn restore(&self, text: &str) -> String { self.restore_counting(text).0 }
     pub fn restore_counting(&self, text: &str) -> (String, usize) {
         if self.reverse.is_empty() || text.is_empty() { return (text.to_string(), 0); }
@@ -146,7 +326,13 @@ impl RedactionMap {
         out.push_str(&text[copied_up_to..]); (out, restored)
     }
     pub fn is_alias_prefix(&self, candidate: &str) -> bool {
-        candidate.starts_with('[') && !self.reverse.is_empty() && candidate.len() <= 28 && self.reverse.keys().any(|a| a.starts_with(candidate) && candidate.len() < a.len())
+        if !candidate.starts_with('[') || self.reverse.is_empty() || candidate.len() > 28 {
+            return false;
+        }
+        self.reverse
+            .range::<str, _>((Bound::Excluded(candidate), Bound::Unbounded))
+            .next()
+            .is_some_and(|(a, _)| a.starts_with(candidate))
     }
     fn reserve_existing_aliases(&mut self, text: &str) {
         let bytes = text.as_bytes(); let mut cursor = 0usize;
@@ -162,53 +348,76 @@ impl RedactionMap {
         }
     }
     fn alias(&mut self, original: &str, kind: &str, case_insensitive_key: bool, canonical_original: Option<&str>) -> String {
-        let lookup_key = if case_insensitive_key { format!("{kind}:{}", original.to_lowercase()) } else { format!("{kind}:{original}") };
-        if let Some(existing) = self.forward.get(&lookup_key) { return existing.clone(); }
+        let lookup_key = if case_insensitive_key {
+            format!("{kind}:{}", original.to_lowercase())
+        } else {
+            format!("{kind}:{original}")
+        };
+        if let Some(existing) = self.forward.get(&lookup_key) {
+            return existing.clone();
+        }
         let mut next = self.counters.get(kind).copied().unwrap_or(0) + 1;
         let mut token = format!("[{kind}_{next}]");
-        while self.reverse.contains_key(&token) { next += 1; token = format!("[{kind}_{next}]"); }
-        self.counters.insert(kind.to_string(), next); self.forward.insert(lookup_key, token.clone());
-        self.reverse.insert(token.clone(), canonical_original.unwrap_or(original).to_string()); token
-    }
-    fn replace_private_terms(&mut self, text: &str, private_terms: &[String]) -> (String, usize) {
-        let (mut canonical_by_lower, mut cleaned) = (HashMap::new(), Vec::new());
-        for raw in private_terms {
-            let t = raw.trim();
-            if t.chars().count() >= 2 { canonical_by_lower.entry(t.to_lowercase()).or_insert_with(|| { cleaned.push(t.to_string()); t.to_string() }); }
+        while self.reverse.contains_key(&token) {
+            next += 1;
+            token = format!("[{kind}_{next}]");
         }
-        cleaned.sort_by_key(|b| std::cmp::Reverse(b.len()));
-        let Some(combined) = build_combined_terms_regex(&cleaned, true) else { return (text.to_string(), 0); };
-        replace_non_alias_matches(text, &combined, |s, start, end, val| {
-            if is_alias_token(val) || !term_word_boundaries_ok(s, start, end, val) { return None; }
-            Some(Cow::Owned(self.alias(val, "ENTITY", true, canonical_by_lower.get(&val.to_lowercase()).map(String::as_str))))
+        let stored_original = canonical_original.unwrap_or(original);
+        if stored_original.chars().count() >= 2
+            && !is_alias_token(stored_original)
+            && !is_structured_alias_token(&token)
+        {
+            self.non_structured_rev += 1;
+        }
+        self.counters.insert(kind.to_string(), next);
+        self.forward.insert(lookup_key, token.clone());
+        self.reverse.insert(token.clone(), stored_original.to_string());
+        token
+    }
+    fn replace_private_terms_compiled(
+        &mut self,
+        text: &str,
+        terms: &CompiledPrivateTerms,
+    ) -> (Option<String>, usize) {
+        replace_non_alias_matches(text, &terms.regex, |s, start, end, val| {
+            if is_alias_token(val) || !term_word_boundaries_ok(s, start, end, val) {
+                return None;
+            }
+            let canonical = terms.canonical_by_lower.get(&val.to_lowercase()).map(String::as_str);
+            Some(Cow::Owned(self.alias(val, "ENTITY", true, canonical)))
         })
     }
-    fn reapply_known_aliases(&self, text: &str, include_structured: bool) -> (String, usize) {
-        if self.reverse.is_empty() { return (text.to_string(), 0); }
-        const STRUCTURED: [&str; 5] = ["[PATH_", "[EMAIL_", "[ETH_", "[ENS_", "[IP_"];
-        let ((mut path_terms, mut path_map), (mut ci_terms, mut ci_map)) = ((Vec::new(), HashMap::new()), (Vec::new(), HashMap::new()));
-        for (alias_token, original) in &self.reverse {
-            if original.chars().count() < 2 || is_alias_token(original) || (!include_structured && STRUCTURED.iter().any(|p| alias_token.starts_with(p))) { continue; }
-            if alias_token.starts_with("[PATH_") { path_map.entry(original.clone()).or_insert_with(|| { path_terms.push(original.clone()); alias_token.clone() }); }
-            else { ci_map.entry(original.to_lowercase()).or_insert_with(|| { ci_terms.push(original.clone()); alias_token.clone() }); }
+    fn apply_known_aliases_cached(&mut self, current: &mut Cow<'_, str>) -> usize {
+        if self.non_structured_rev == 0 {
+            return 0;
         }
-        let apply = |text: &str, terms: &mut Vec<String>, map: &HashMap<String, String>, ci: bool| -> (String, usize) {
-            if terms.is_empty() { return (text.to_string(), 0); }
-            terms.sort_by_key(|b| std::cmp::Reverse(b.len()));
-            let Some(re) = build_combined_terms_regex(terms, ci) else { return (text.to_string(), 0); };
-            replace_non_alias_matches(text, &re, |s, st, en, val| term_word_boundaries_ok(s, st, en, val).then(|| (if ci { map.get(&val.to_lowercase()) } else { map.get(val) }).map(|a| Cow::Borrowed(a.as_str()))).flatten())
+        if self
+            .non_structured_matcher
+            .as_ref()
+            .is_none_or(|m| m.rev != self.non_structured_rev)
+        {
+            self.non_structured_matcher = Some(Arc::new(CompiledAliasMatcher::compile(
+                &self.reverse,
+                false,
+                self.non_structured_rev,
+            )));
+        }
+        let Some(matcher) = &self.non_structured_matcher else {
+            return 0;
         };
-        let (mut current, mut total) = (text.to_string(), 0usize);
-        if !path_terms.is_empty() && (current.contains('/') || current.contains('\\')) { let (u, c) = apply(&current, &mut path_terms, &path_map, false); current = u; total += c; }
-        if !ci_terms.is_empty() { let (u, c) = apply(&current, &mut ci_terms, &ci_map, true); current = u; total += c; }
-        (current, total)
+        let (u, c) = matcher.apply(current);
+        if let Some(u) = u {
+            *current = Cow::Owned(u);
+        }
+        c
     }
 }
 /// Chunk-boundary-safe incremental alias restorer for streamed assistant responses.
 #[derive(Debug, Clone)]
-pub struct StreamingUnscrubber { map: RedactionMap, pending: String }
+pub struct StreamingUnscrubber { map: Arc<RedactionMap>, pending: String }
 impl StreamingUnscrubber {
-    pub fn new(map: RedactionMap) -> Self { Self { map, pending: String::new() } }
+    pub fn new(map: RedactionMap) -> Self { Self::from_arc(Arc::new(map)) }
+    pub fn from_arc(map: Arc<RedactionMap>) -> Self { Self { map, pending: String::new() } }
     pub fn push(&mut self, chunk: &str) -> String {
         if chunk.is_empty() { return String::new(); }
         self.pending.push_str(chunk);
@@ -293,41 +502,112 @@ impl PrivacyShield {
     pub fn protect_request_json(body: &[u8], map: &mut RedactionMap, policy: &PrivacyShieldPolicy) -> Result<RequestProtection, PrivacyShieldError> {
         Self::protect_request_json_with_neural(body, map, policy, None)
     }
-    pub fn protect_request_json_with_neural(body: &[u8], map: &mut RedactionMap, policy: &PrivacyShieldPolicy, neural_detector: Option<&dyn NeuralSpanDetector>) -> Result<RequestProtection, PrivacyShieldError> {
-        let passthrough = |degraded_privacy_reason| RequestProtection { data: body.to_vec(), masked_count: 0, degraded_privacy_reason };
-        if !policy.is_active() { return Ok(passthrough(None)); }
+    pub fn protect_request_json_with_neural(
+        body: &[u8],
+        map: &mut RedactionMap,
+        policy: &PrivacyShieldPolicy,
+        neural_detector: Option<&dyn NeuralSpanDetector>,
+    ) -> Result<RequestProtection, PrivacyShieldError> {
+        let passthrough = |degraded_privacy_reason| RequestProtection {
+            data: body.to_vec(),
+            masked_count: 0,
+            degraded_privacy_reason,
+        };
+        if !policy.is_active() {
+            return Ok(passthrough(None));
+        }
         let block_if_secrets = |findings: Vec<SecretFinding>| -> Result<(), PrivacyShieldError> {
-            if findings.is_empty() { return Ok(()); }
-            let kinds: Vec<String> = findings.into_iter().map(|f| f.kind).collect();
-            Err(PrivacyShieldError::SecretBlocked { message: Self::secret_blocked_message(&kinds), kinds })
-        };
-        if policy.block_secrets {
-            let (mut seen, mut findings) = (HashSet::new(), Vec::new());
-            if scan_json_stream_for_secrets(body, &mut seen, &mut findings).is_err() {
-                for f in Self::detect_secrets(&String::from_utf8_lossy(body)) { if seen.insert(f.kind.clone()) { findings.push(f); } }
+            if findings.is_empty() {
+                return Ok(());
             }
-            block_if_secrets(findings)?;
-        }
-        let Ok(Value::Object(mut root)) = serde_json::from_slice::<Value>(body) else {
-            return Err(PrivacyShieldError::InvalidJson("Blocked before sending: outbound request JSON could not be parsed safely by Privacy Shield.".into()));
+            let kinds: Vec<String> = findings.into_iter().map(|f| f.kind).collect();
+            Err(PrivacyShieldError::SecretBlocked {
+                message: Self::secret_blocked_message(&kinds),
+                kinds,
+            })
         };
-        if policy.block_secrets {
+        let invalid_json_err = || {
+            PrivacyShieldError::InvalidJson(
+                "Blocked before sending: outbound request JSON could not be parsed safely by Privacy Shield.".into(),
+            )
+        };
+        let block_or_invalid = |mut seen: HashSet<String>, mut findings: Vec<SecretFinding>| -> PrivacyShieldError {
+            for f in Self::detect_secrets(&String::from_utf8_lossy(body)) {
+                if seen.insert(f.kind.clone()) {
+                    findings.push(f);
+                }
+            }
+            block_if_secrets(findings).err().unwrap_or_else(invalid_json_err)
+        };
+        if !policy.mask_entities {
             let (mut seen, mut findings) = (HashSet::new(), Vec::new());
-            for (k, val) in &root { collect_secrets_in_str(k, &mut seen, &mut findings); collect_secrets_in_value(val, &mut seen, &mut findings); }
-            block_if_secrets(findings)?;
+            return match scan_json_stream_for_secrets(body, &mut seen, &mut findings) {
+                Ok(is_object) => {
+                    block_if_secrets(findings)?;
+                    if is_object { Ok(passthrough(None)) } else { Err(invalid_json_err()) }
+                }
+                Err(_) => Err(block_or_invalid(seen, findings)),
+            };
         }
-        if !policy.mask_entities { return Ok(passthrough(None)); }
-        let mut neural_ctx = NeuralMaskContext::new(policy.neural_pii, policy.neural_pii_failure_policy, neural_detector)?;
+        let mut root = if policy.block_secrets {
+            let (mut seen, mut findings) = (HashSet::new(), Vec::new());
+            match parse_json_scanning_secrets(body, &mut seen, &mut findings) {
+                Ok(val) => {
+                    block_if_secrets(findings)?;
+                    match val {
+                        Value::Object(obj) => obj,
+                        _ => return Err(invalid_json_err()),
+                    }
+                }
+                Err(_) => return Err(block_or_invalid(seen, findings)),
+            }
+        } else {
+            let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(body) else {
+                return Err(invalid_json_err());
+            };
+            root
+        };
+        let compiled_terms = CompiledPrivateTerms::compile(&policy.private_terms);
+        let terms_ref = compiled_terms.as_ref();
+        let mut neural_ctx =
+            NeuralMaskContext::new(policy.neural_pii, policy.neural_pii_failure_policy, neural_detector)?;
         let (mut working_map, mut total_masked) = (map.clone(), 0usize);
-        if let Some(Value::Array(messages)) = root.get_mut("messages") { for obj in messages.iter_mut().filter_map(Value::as_object_mut) { total_masked += mask_message(obj, &mut working_map, &policy.private_terms, &mut neural_ctx)?; } }
-        if let Some(Value::Array(tools)) = root.get_mut("tools") { for obj in tools.iter_mut().filter_map(Value::as_object_mut) { total_masked += mask_tool_definition(obj, &mut working_map, &policy.private_terms); } }
-        if let Some(Value::Array(functions)) = root.get_mut("functions") { for obj in functions.iter_mut().filter_map(Value::as_object_mut) { total_masked += mask_function_spec(obj, &mut working_map, &policy.private_terms); } }
-        for top_key in ["system", "instructions"] { if let Some(val) = root.get_mut(top_key) { total_masked += mask_text_or_parts(val, false, &mut working_map, &policy.private_terms, &mut neural_ctx)?; } }
-        if let Some(input_val) = root.get_mut("input") { total_masked += mask_responses_input(input_val, &mut working_map, &policy.private_terms, &mut neural_ctx)?; }
-        if let Some(metadata) = root.get_mut("metadata") { total_masked += mask_value_strings_recursively(metadata, &mut working_map, &policy.private_terms); }
-        let degraded_privacy_reason = neural_ctx.degraded_reason; *map = working_map;
-        if total_masked == 0 { return Ok(passthrough(degraded_privacy_reason)); }
-        let encoded = serde_json::to_vec(&Value::Object(root)).map_err(|_| PrivacyShieldError::EncodeFailed("Blocked before sending: Privacy Shield could not re-encode the masked request.".into()))?;
+        if let Some(Value::Array(messages)) = root.get_mut("messages") {
+            for obj in messages.iter_mut().filter_map(Value::as_object_mut) {
+                total_masked += mask_message(obj, &mut working_map, terms_ref, &mut neural_ctx)?;
+            }
+        }
+        if let Some(Value::Array(tools)) = root.get_mut("tools") {
+            for obj in tools.iter_mut().filter_map(Value::as_object_mut) {
+                total_masked += mask_tool_definition(obj, &mut working_map, terms_ref);
+            }
+        }
+        if let Some(Value::Array(functions)) = root.get_mut("functions") {
+            for obj in functions.iter_mut().filter_map(Value::as_object_mut) {
+                total_masked += mask_function_spec(obj, &mut working_map, terms_ref);
+            }
+        }
+        for top_key in ["system", "instructions"] {
+            if let Some(val) = root.get_mut(top_key) {
+                total_masked += mask_text_or_parts(val, false, &mut working_map, terms_ref, &mut neural_ctx)?;
+            }
+        }
+        if let Some(input_val) = root.get_mut("input") {
+            total_masked += mask_responses_input(input_val, &mut working_map, terms_ref, &mut neural_ctx)?;
+        }
+        if let Some(metadata) = root.get_mut("metadata") {
+            total_masked += mask_value_strings_recursively(metadata, &mut working_map, terms_ref);
+        }
+        let degraded_privacy_reason = neural_ctx.degraded_reason;
+        *map = working_map;
+        if total_masked == 0 {
+            return Ok(passthrough(degraded_privacy_reason));
+        }
+        let encoded = serde_json::to_vec(&Value::Object(root)).map_err(|_| {
+            PrivacyShieldError::EncodeFailed(
+                "Blocked before sending: Privacy Shield could not re-encode the masked request.".into(),
+            )
+        })?;
         Ok(RequestProtection { data: encoded, masked_count: total_masked, degraded_privacy_reason })
     }
     /// Restores aliases ONLY inside human-facing assistant text, NEVER inside `tool_calls` or `function_call` arguments.
@@ -540,19 +820,23 @@ fn find_labeled_seed_phrase_spans(text: &str, stop_at_first: bool) -> Vec<(usize
 fn find_bare_bip39_24_spans(text: &str, stop_at_first: bool) -> Vec<(usize, usize)> {
     if text.len() < 95 { return Vec::new(); }
     let (idx, bytes) = (bip39_index(), text.as_bytes());
-    let (mut spans, mut run) = (Vec::<(usize, usize)>::new(), Vec::<(usize, usize, [u8; 8])>::new());
-    let flush = |run: &mut Vec<(usize, usize, [u8; 8])>, spans: &mut Vec<(usize, usize)>| -> bool {
-        let hit = run.len() >= 24 && run.iter().any(|w| w.2 != run[0].2);
+    let mut spans = Vec::<(usize, usize)>::new();
+    let (mut run_len, mut first_start, mut last_end) = (0usize, 0usize, 0usize);
+    let (mut first_word, mut has_distinct) = ([0u8; 8], false);
+    let flush = |run_len: &mut usize, first_start: usize, last_end: usize, has_distinct: bool, spans: &mut Vec<(usize, usize)>| -> bool {
+        let hit = *run_len >= 24 && has_distinct;
         if hit {
-            let span_start = leading_list_prefix_start(bytes, run[0].0).unwrap_or(run[0].0);
-            spans.push((span_start, run[run.len() - 1].1));
+            let span_start = leading_list_prefix_start(bytes, first_start).unwrap_or(first_start);
+            spans.push((span_start, last_end));
         }
-        run.clear(); hit
+        *run_len = 0;
+        hit
     };
     let mut i = 0;
     while i < bytes.len() {
         if !bytes[i].is_ascii_alphabetic() { i += 1; continue; }
-        let start = i; while i < bytes.len() && bytes[i].is_ascii_alphabetic() { i += 1; }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_alphabetic() { i += 1; }
         let (end, len) = (i, i - start);
         let bad_prev = start > 0
             && (bytes[start - 1].is_ascii_digit()
@@ -562,19 +846,35 @@ fn find_bare_bip39_24_spans(text: &str, stop_at_first: bool) -> Vec<(usize, usiz
             || bad_prev
             || (end < bytes.len() && (bytes[end].is_ascii_digit() || matches!(bytes[end], b'_' | b'-' | b'/' | b'@' | b':')))
         {
-            if !run.is_empty() && flush(&mut run, &mut spans) && stop_at_first { return spans; }
+            if run_len > 0 && flush(&mut run_len, first_start, last_end, has_distinct, &mut spans) && stop_at_first {
+                return spans;
+            }
             continue;
         }
         let mut buf = [0u8; 8];
         for j in 0..len { buf[j] = bytes[start + j].to_ascii_lowercase(); }
         if !is_bip39_word(idx, &buf[..len]) {
-            if !run.is_empty() && flush(&mut run, &mut spans) && stop_at_first { return spans; }
+            if run_len > 0 && flush(&mut run_len, first_start, last_end, has_distinct, &mut spans) && stop_at_first {
+                return spans;
+            }
             continue;
         }
-        if let Some(&(_, prev_end, _)) = run.last() && !is_seed_separator(&text[prev_end..start]) && flush(&mut run, &mut spans) && stop_at_first { return spans; }
-        run.push((start, end, buf));
+        if run_len > 0 && !is_seed_separator(&text[last_end..start])
+            && flush(&mut run_len, first_start, last_end, has_distinct, &mut spans) && stop_at_first
+        {
+            return spans;
+        }
+        if run_len == 0 {
+            first_start = start;
+            first_word = buf;
+            has_distinct = false;
+        } else if buf != first_word {
+            has_distinct = true;
+        }
+        last_end = end;
+        run_len += 1;
     }
-    if !run.is_empty() { flush(&mut run, &mut spans); }
+    if run_len > 0 { flush(&mut run_len, first_start, last_end, has_distinct, &mut spans); }
     spans
 }
 fn secret_rules() -> &'static [SecretRule] {
@@ -636,31 +936,128 @@ fn is_binary_media_base64_data_uri(value: &str) -> bool {
 fn collect_secrets_in_str(s: &str, seen: &mut HashSet<String>, findings: &mut Vec<SecretFinding>) {
     for f in PrivacyShield::detect_secrets(s) { if seen.insert(f.kind.clone()) { findings.push(f); } }
 }
-fn collect_secrets_in_value(value: &Value, seen: &mut HashSet<String>, findings: &mut Vec<SecretFinding>) {
-    match value {
-        Value::String(s) if !is_binary_media_base64_data_uri(s) => collect_secrets_in_str(s, seen, findings),
-        Value::Array(arr) => arr.iter().for_each(|v| collect_secrets_in_value(v, seen, findings)),
-        Value::Object(map) => for (k, v) in map { collect_secrets_in_str(k, seen, findings); collect_secrets_in_value(v, seen, findings); },
-        _ => {}
-    }
-}
-fn scan_json_stream_for_secrets(body: &[u8], seen: &mut HashSet<String>, findings: &mut Vec<SecretFinding>) -> Result<(), serde_json::Error> {
+fn scan_json_stream_for_secrets(
+    body: &[u8],
+    seen: &mut HashSet<String>,
+    findings: &mut Vec<SecretFinding>,
+) -> Result<bool, serde_json::Error> {
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
-    struct Scanner<'a> { seen: &'a mut HashSet<String>, findings: &'a mut Vec<SecretFinding> }
-    impl<'de> DeserializeSeed<'de> for Scanner<'_> { type Value = (); fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> { d.deserialize_any(self) } }
-    impl<'de> Visitor<'de> for Scanner<'_> {
-        type Value = ();
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON value") }
-        fn visit_bool<E>(self, _: bool) -> Result<(), E> { Ok(()) }
-        fn visit_i64<E>(self, _: i64) -> Result<(), E> { Ok(()) }
-        fn visit_u64<E>(self, _: u64) -> Result<(), E> { Ok(()) }
-        fn visit_f64<E>(self, _: f64) -> Result<(), E> { Ok(()) }
-        fn visit_unit<E>(self) -> Result<(), E> { Ok(()) }
-        fn visit_str<E>(self, v: &str) -> Result<(), E> { if !is_binary_media_base64_data_uri(v) { collect_secrets_in_str(v, self.seen, self.findings); } Ok(()) }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> { while seq.next_element_seed(Scanner { seen: self.seen, findings: self.findings })?.is_some() {} Ok(()) }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> { while map.next_key_seed(Scanner { seen: self.seen, findings: self.findings })?.is_some() { map.next_value_seed(Scanner { seen: self.seen, findings: self.findings })?; } Ok(()) }
+    struct Scanner<'a> {
+        seen: &'a mut HashSet<String>,
+        findings: &'a mut Vec<SecretFinding>,
+        is_key: bool,
     }
-    let mut de = serde_json::Deserializer::from_slice(body); Scanner { seen, findings }.deserialize(&mut de)?; de.end()
+    impl<'de> DeserializeSeed<'de> for Scanner<'_> {
+        type Value = bool;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+    impl<'de> Visitor<'de> for Scanner<'_> {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<bool, E> { Ok(false) }
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> { Ok(false) }
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> { Ok(false) }
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> { Ok(false) }
+        fn visit_unit<E>(self) -> Result<bool, E> { Ok(false) }
+        fn visit_str<E>(self, v: &str) -> Result<bool, E> {
+            if self.is_key || !is_binary_media_base64_data_uri(v) {
+                collect_secrets_in_str(v, self.seen, self.findings);
+            }
+            Ok(false)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq
+                .next_element_seed(Scanner { seen: self.seen, findings: self.findings, is_key: false })?
+                .is_some()
+            {}
+            Ok(false)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            while map
+                .next_key_seed(Scanner { seen: self.seen, findings: self.findings, is_key: true })?
+                .is_some()
+            {
+                map.next_value_seed(Scanner { seen: self.seen, findings: self.findings, is_key: false })?;
+            }
+            Ok(true)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(body);
+    let is_obj = Scanner { seen, findings, is_key: false }.deserialize(&mut de)?;
+    de.end()?;
+    Ok(is_obj)
+}
+fn parse_json_scanning_secrets(
+    body: &[u8],
+    seen: &mut HashSet<String>,
+    findings: &mut Vec<SecretFinding>,
+) -> Result<Value, serde_json::Error> {
+    use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+    struct ValueScanner<'a> {
+        seen: &'a mut HashSet<String>,
+        findings: &'a mut Vec<SecretFinding>,
+    }
+    impl<'de> DeserializeSeed<'de> for ValueScanner<'_> {
+        type Value = Value;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+    impl<'de> Visitor<'de> for ValueScanner<'_> {
+        type Value = Value;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_bool<E>(self, v: bool) -> Result<Value, E> { Ok(Value::Bool(v)) }
+        fn visit_i64<E>(self, v: i64) -> Result<Value, E> { Ok(Value::Number(v.into())) }
+        fn visit_u64<E>(self, v: u64) -> Result<Value, E> { Ok(Value::Number(v.into())) }
+        fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+            Ok(serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number))
+        }
+        fn visit_unit<E>(self) -> Result<Value, E> { Ok(Value::Null) }
+        fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+            if !is_binary_media_base64_data_uri(v) {
+                collect_secrets_in_str(v, self.seen, self.findings);
+            }
+            Ok(Value::String(v.to_owned()))
+        }
+        fn visit_string<E>(self, v: String) -> Result<Value, E> {
+            if !is_binary_media_base64_data_uri(&v) {
+                collect_secrets_in_str(&v, self.seen, self.findings);
+            }
+            Ok(Value::String(v))
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+            let mut vec = Vec::new();
+            while let Some(elem) = seq.next_element_seed(ValueScanner {
+                seen: self.seen,
+                findings: self.findings,
+            })? {
+                vec.push(elem);
+            }
+            Ok(Value::Array(vec))
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+            let mut obj = serde_json::Map::new();
+            while let Some(k) = map.next_key::<String>()? {
+                collect_secrets_in_str(&k, self.seen, self.findings);
+                let v = map.next_value_seed(ValueScanner {
+                    seen: self.seen,
+                    findings: self.findings,
+                })?;
+                obj.insert(k, v);
+            }
+            Ok(Value::Object(obj))
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(body);
+    let val = ValueScanner { seen, findings }.deserialize(&mut de)?;
+    de.end()?;
+    Ok(val)
 }
 fn scrub_secrets_in_value(value: &mut Value, count: &mut usize) {
     match value {
@@ -687,71 +1084,164 @@ impl<'a> NeuralMaskContext<'a> {
         let reason = err.user_message();
         match failure_policy { NeuralPIIFailurePolicy::Block => Err(Self::blocked_err(reason)), NeuralPIIFailurePolicy::AllowDegradedRegexOnly => Ok(Self { detector: None, failure_policy, degraded_reason: Some(reason) }) }
     }
-    fn mask_in_place(&mut self, map: &mut RedactionMap, text: &mut String, private_terms: &[String]) -> Result<usize, PrivacyShieldError> {
-        let (masked, replaced) = match self.detector {
-            None => map.mask(text, private_terms),
-            Some(det) => match map.mask_with_neural(text, private_terms, Some(det)) {
-                Ok(res) => res,
+    fn mask_in_place(
+        &mut self,
+        map: &mut RedactionMap,
+        text: &mut String,
+        compiled_terms: Option<&CompiledPrivateTerms>,
+    ) -> Result<usize, PrivacyShieldError> {
+        if text.is_empty() {
+            return Ok(0);
+        }
+        let mut current = Cow::Borrowed(text.as_str());
+        let mut total = map.apply_pre_neural(&mut current, compiled_terms);
+        if let Some(det) = self.detector {
+            match det.detect_spans(&current) {
+                Ok(spans) if !spans.is_empty() => {
+                    let (u, c) = map.replace_neural_spans(&current, &spans);
+                    if c > 0 {
+                        current = Cow::Owned(u);
+                        total += c;
+                    }
+                }
+                Ok(_) => {}
                 Err(err) => {
                     let reason = err.user_message();
                     match self.failure_policy {
                         NeuralPIIFailurePolicy::Block => return Err(Self::blocked_err(reason)),
-                        NeuralPIIFailurePolicy::AllowDegradedRegexOnly => { self.detector = None; self.degraded_reason = Some(reason); map.mask(text, private_terms) }
+                        NeuralPIIFailurePolicy::AllowDegradedRegexOnly => {
+                            self.detector = None;
+                            self.degraded_reason = Some(reason);
+                        }
                     }
                 }
-            },
-        };
-        if replaced > 0 { *text = masked; }
-        Ok(replaced)
+            }
+        }
+        total += map.apply_known_aliases_cached(&mut current);
+        if total > 0 {
+            let owned = current.into_owned();
+            *text = owned;
+        }
+        Ok(total)
     }
 }
-fn mask_str_in_place(text: &mut String, map: &mut RedactionMap, terms: &[String]) -> usize { let (m, n) = map.mask(text, terms); if n > 0 { *text = m; } n }
-fn restore_in_place(text: &mut String, map: &RedactionMap) -> usize { let r = map.restore(text); if r != *text { *text = r; 1 } else { 0 } }
-fn mask_text_or_parts(val: &mut Value, require_text_type: bool, map: &mut RedactionMap, terms: &[String], neural: &mut NeuralMaskContext<'_>) -> Result<usize, PrivacyShieldError> {
+fn mask_str_in_place(text: &mut String, map: &mut RedactionMap, terms: Option<&CompiledPrivateTerms>) -> usize {
+    map.mask_in_place_compiled(text, terms)
+}
+fn restore_in_place(text: &mut String, map: &RedactionMap) -> usize {
+    let r = map.restore(text);
+    if r != *text { *text = r; 1 } else { 0 }
+}
+fn mask_text_or_parts(
+    val: &mut Value,
+    require_text_type: bool,
+    map: &mut RedactionMap,
+    terms: Option<&CompiledPrivateTerms>,
+    neural: &mut NeuralMaskContext<'_>,
+) -> Result<usize, PrivacyShieldError> {
     let mut count = 0usize;
     match val {
         Value::String(text) => count += neural.mask_in_place(map, text, terms)?,
         Value::Array(parts) => for obj in parts.iter_mut().filter_map(Value::as_object_mut) {
-            if require_text_type && !matches!(obj.get("type").and_then(Value::as_str), Some("text" | "input_text" | "output_text")) { continue; }
+            if require_text_type
+                && !matches!(
+                    obj.get("type").and_then(Value::as_str),
+                    Some("text" | "input_text" | "output_text")
+                )
+            {
+                continue;
+            }
             if let Some(Value::String(text)) = obj.get_mut("text") { count += neural.mask_in_place(map, text, terms)?; }
         },
         _ => {}
     }
     Ok(count)
 }
-fn mask_message(message: &mut serde_json::Map<String, Value>, map: &mut RedactionMap, terms: &[String], neural: &mut NeuralMaskContext<'_>) -> Result<usize, PrivacyShieldError> {
+fn mask_message(
+    message: &mut serde_json::Map<String, Value>,
+    map: &mut RedactionMap,
+    terms: Option<&CompiledPrivateTerms>,
+    neural: &mut NeuralMaskContext<'_>,
+) -> Result<usize, PrivacyShieldError> {
     let mut count = 0usize;
     if let Some(content) = message.get_mut("content") { count += mask_text_or_parts(content, true, map, terms, neural)?; }
     if let Some(Value::Array(calls)) = message.get_mut("tool_calls") {
-        for args in calls.iter_mut().filter_map(|c| c.get_mut("function").and_then(Value::as_object_mut).and_then(|f| f.get_mut("arguments"))) { if let Value::String(s) = args { count += mask_str_in_place(s, map, terms); } }
+        for args in calls.iter_mut().filter_map(|c| {
+            c.get_mut("function")
+                .and_then(Value::as_object_mut)
+                .and_then(|f| f.get_mut("arguments"))
+        }) {
+            if let Value::String(s) = args {
+                count += mask_str_in_place(s, map, terms);
+            }
+        }
     }
-    if let Some(Value::String(args)) = message.get_mut("function_call").and_then(Value::as_object_mut).and_then(|f| f.get_mut("arguments")) { count += mask_str_in_place(args, map, terms); }
-    for key in ["reasoning_content", "reasoning", "name", "refusal"] { if let Some(Value::String(text)) = message.get_mut(key) { count += neural.mask_in_place(map, text, terms)?; } }
+    if let Some(Value::String(args)) = message
+        .get_mut("function_call")
+        .and_then(Value::as_object_mut)
+        .and_then(|f| f.get_mut("arguments"))
+    {
+        count += mask_str_in_place(args, map, terms);
+    }
+    for key in ["reasoning_content", "reasoning", "name", "refusal"] {
+        if let Some(Value::String(text)) = message.get_mut(key) { count += neural.mask_in_place(map, text, terms)?; }
+    }
     Ok(count)
 }
-fn mask_tool_definition(tool: &mut serde_json::Map<String, Value>, map: &mut RedactionMap, terms: &[String]) -> usize {
+fn mask_tool_definition(
+    tool: &mut serde_json::Map<String, Value>,
+    map: &mut RedactionMap,
+    terms: Option<&CompiledPrivateTerms>,
+) -> usize {
     let mut count = 0usize;
     if let Some(Value::String(d)) = tool.get_mut("description") { count += mask_str_in_place(d, map, terms); }
     if let Some(Value::Object(fn_obj)) = tool.get_mut("function") { count += mask_function_spec(fn_obj, map, terms); }
     if let Some(Value::Object(schema)) = tool.get_mut("input_schema") { count += mask_schema_doc_fields(schema, map, terms); }
     count
 }
-fn mask_function_spec(fn_obj: &mut serde_json::Map<String, Value>, map: &mut RedactionMap, terms: &[String]) -> usize {
+fn mask_function_spec(
+    fn_obj: &mut serde_json::Map<String, Value>,
+    map: &mut RedactionMap,
+    terms: Option<&CompiledPrivateTerms>,
+) -> usize {
     let mut count = 0usize;
     if let Some(Value::String(d)) = fn_obj.get_mut("description") { count += mask_str_in_place(d, map, terms); }
     if let Some(Value::Object(params)) = fn_obj.get_mut("parameters") { count += mask_schema_doc_fields(params, map, terms); }
     count
 }
-fn mask_schema_doc_fields(schema: &mut serde_json::Map<String, Value>, map: &mut RedactionMap, terms: &[String]) -> usize {
+fn mask_schema_doc_fields(
+    schema: &mut serde_json::Map<String, Value>,
+    map: &mut RedactionMap,
+    terms: Option<&CompiledPrivateTerms>,
+) -> usize {
     let mut count = 0usize;
-    for k in ["description", "title", "default"] { if let Some(Value::String(t)) = schema.get_mut(k) { count += mask_str_in_place(t, map, terms); } }
-    if let Some(Value::Array(ex)) = schema.get_mut("examples") { for item in ex.iter_mut() { if let Value::String(t) = item { count += mask_str_in_place(t, map, terms); } } }
-    for k in ["properties", "$defs", "definitions"] { if let Some(Value::Object(e)) = schema.get_mut(k) { for obj in e.values_mut().filter_map(Value::as_object_mut) { count += mask_schema_doc_fields(obj, map, terms); } } }
-    for k in ["items", "additionalProperties"] { if let Some(Value::Object(obj)) = schema.get_mut(k) { count += mask_schema_doc_fields(obj, map, terms); } }
-    for k in ["anyOf", "oneOf", "allOf"] { if let Some(Value::Array(list)) = schema.get_mut(k) { for obj in list.iter_mut().filter_map(Value::as_object_mut) { count += mask_schema_doc_fields(obj, map, terms); } } }
+    for k in ["description", "title", "default"] {
+        if let Some(Value::String(t)) = schema.get_mut(k) { count += mask_str_in_place(t, map, terms); }
+    }
+    if let Some(Value::Array(ex)) = schema.get_mut("examples") {
+        for item in ex.iter_mut() { if let Value::String(t) = item { count += mask_str_in_place(t, map, terms); } }
+    }
+    for k in ["properties", "$defs", "definitions"] {
+        if let Some(Value::Object(e)) = schema.get_mut(k) {
+            for obj in e.values_mut().filter_map(Value::as_object_mut) { count += mask_schema_doc_fields(obj, map, terms); }
+        }
+    }
+    for k in ["items", "additionalProperties"] {
+        if let Some(Value::Object(obj)) = schema.get_mut(k) { count += mask_schema_doc_fields(obj, map, terms); }
+    }
+    for k in ["anyOf", "oneOf", "allOf"] {
+        if let Some(Value::Array(list)) = schema.get_mut(k) {
+            for obj in list.iter_mut().filter_map(Value::as_object_mut) { count += mask_schema_doc_fields(obj, map, terms); }
+        }
+    }
     count
 }
-fn mask_responses_input(val: &mut Value, map: &mut RedactionMap, terms: &[String], neural: &mut NeuralMaskContext<'_>) -> Result<usize, PrivacyShieldError> {
+fn mask_responses_input(
+    val: &mut Value,
+    map: &mut RedactionMap,
+    terms: Option<&CompiledPrivateTerms>,
+    neural: &mut NeuralMaskContext<'_>,
+) -> Result<usize, PrivacyShieldError> {
     let mut count = 0usize;
     match val {
         Value::String(text) => count += neural.mask_in_place(map, text, terms)?,
@@ -759,10 +1249,16 @@ fn mask_responses_input(val: &mut Value, map: &mut RedactionMap, terms: &[String
             match item {
                 Value::String(text) => count += neural.mask_in_place(map, text, terms)?,
                 Value::Object(obj) => match obj.get("type").and_then(Value::as_str).unwrap_or("") {
-                    "function_call" => { if let Some(Value::String(a)) = obj.get_mut("arguments") { count += mask_str_in_place(a, map, terms); } }
-                    "function_call_output" => { if let Some(o) = obj.get_mut("output") { count += mask_text_or_parts(o, false, map, terms, neural)?; } }
+                    "function_call" => {
+                        if let Some(Value::String(a)) = obj.get_mut("arguments") { count += mask_str_in_place(a, map, terms); }
+                    }
+                    "function_call_output" => {
+                        if let Some(o) = obj.get_mut("output") { count += mask_text_or_parts(o, false, map, terms, neural)?; }
+                    }
                     _ => {
-                        if obj.contains_key("content") || obj.contains_key("role") { count += mask_message(obj, map, terms, neural)?; }
+                        if obj.contains_key("content") || obj.contains_key("role") {
+                            count += mask_message(obj, map, terms, neural)?;
+                        }
                         if let Some(Value::String(t)) = obj.get_mut("text") { count += neural.mask_in_place(map, t, terms)?; }
                     }
                 },
@@ -773,7 +1269,11 @@ fn mask_responses_input(val: &mut Value, map: &mut RedactionMap, terms: &[String
     }
     Ok(count)
 }
-fn mask_value_strings_recursively(val: &mut Value, map: &mut RedactionMap, terms: &[String]) -> usize {
+fn mask_value_strings_recursively(
+    val: &mut Value,
+    map: &mut RedactionMap,
+    terms: Option<&CompiledPrivateTerms>,
+) -> usize {
     match val {
         Value::String(t) => mask_str_in_place(t, map, terms),
         Value::Array(arr) => arr.iter_mut().fold(0, |a, i| a + mask_value_strings_recursively(i, map, terms)),
@@ -804,19 +1304,44 @@ fn overlaps_sorted_ranges(start: usize, end: usize, ranges: &[(usize, usize)], i
     while *index < ranges.len() { let (a_s, a_e) = ranges[*index]; if a_e <= start { *index += 1; } else { return a_s < end; } }
     false
 }
-fn replace_non_alias_matches<'a, F: FnMut(&str, usize, usize, &str) -> Option<Cow<'a, str>>>(text: &str, regex: &Regex, mut on_match: F) -> (String, usize) {
+fn replace_non_alias_matches<'a, F: FnMut(&str, usize, usize, &str) -> Option<Cow<'a, str>>>(
+    text: &str,
+    regex: &Regex,
+    mut on_match: F,
+) -> (Option<String>, usize) {
+    let Some(first) = regex.find(text) else {
+        return (None, 0);
+    };
     let alias_ranges = find_alias_ranges(text);
-    let (mut out, mut copied, mut pos, mut a_idx, mut count) = (String::new(), 0, 0, 0, 0);
-    while pos <= text.len() {
-        let Some(m) = regex.find_at(text, pos) else { break };
+    let (mut out, mut copied, mut a_idx, mut count) = (String::new(), 0, 0, 0);
+    let mut next_match = Some(first);
+    while let Some(m) = next_match {
         let (st, en, val) = (m.start(), m.end(), m.as_str());
         let adv = || text[st..].chars().next().map(|ch| st + ch.len_utf8());
-        if st == en || overlaps_sorted_ranges(st, en, &alias_ranges, &mut a_idx) { let Some(n) = adv() else { break }; pos = n; continue; }
-        let Some(rep) = on_match(text, st, en, val) else { let Some(n) = adv() else { break }; pos = n; continue; };
-        if count == 0 { out.reserve(text.len()); }
-        out.push_str(&text[copied..st]); out.push_str(&rep); copied = en; pos = en; count += 1;
+        let pos = if st == en || overlaps_sorted_ranges(st, en, &alias_ranges, &mut a_idx) {
+            let Some(n) = adv() else { break };
+            n
+        } else if let Some(rep) = on_match(text, st, en, val) {
+            if count == 0 {
+                out.reserve(text.len());
+            }
+            out.push_str(&text[copied..st]);
+            out.push_str(&rep);
+            copied = en;
+            count += 1;
+            en
+        } else {
+            let Some(n) = adv() else { break };
+            n
+        };
+        next_match = if pos <= text.len() { regex.find_at(text, pos) } else { None };
     }
-    if count == 0 { (text.to_string(), 0) } else { out.push_str(&text[copied..]); (out, count) }
+    if count == 0 {
+        (None, 0)
+    } else {
+        out.push_str(&text[copied..]);
+        (Some(out), count)
+    }
 }
 fn is_ascii_word_byte(b: u8) -> bool { b.is_ascii_alphanumeric() || b == b'_' }
 fn is_email_local_byte(b: u8) -> bool { b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-') }

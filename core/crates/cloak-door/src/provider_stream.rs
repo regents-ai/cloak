@@ -1,6 +1,7 @@
 //! Hardened incremental SSE streaming (`StreamEvent`) with live text-only PII alias restoration
 //! (never restoring aliases inside `tool_calls` arguments) and OpenAI SSE frame encoding.
 
+use std::sync::Arc;
 use cloak_core::{NormalizedTokenUsage, RedactionMap, StreamingUnscrubber};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -51,10 +52,12 @@ pub struct IncrementalSseTranslator {
 
 impl IncrementalSseTranslator {
     pub fn new(served_host: impl Into<String>, model: Option<String>, redaction_map: Option<RedactionMap>) -> Self {
-        let reasoning_unscrubber = redaction_map.clone().map(StreamingUnscrubber::new);
+        let shared = redaction_map.map(Arc::new);
+        let unscrubber = shared.as_ref().map(|m| StreamingUnscrubber::from_arc(Arc::clone(m)));
+        let reasoning_unscrubber = shared.map(StreamingUnscrubber::from_arc);
         Self {
             parser: ChatStream::new(model),
-            unscrubber: redaction_map.map(StreamingUnscrubber::new),
+            unscrubber,
             reasoning_unscrubber,
             served_host: served_host.into(),
             started: false,
