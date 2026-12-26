@@ -83,6 +83,10 @@ Minimal Ubuntu 24.04 images need system fonts for the first window. Install
 `libxkbcommon-x11-0` and `libxcb1`. For an isolated X11 desktop without a GPU,
 use Xvfb with `libvulkan1` and `mesa-vulkan-drivers`.
 
+Saving encrypted chats on Ubuntu also needs a session D-Bus and an unlocked
+Secret Service keyring such as GNOME Keyring. Install `libsecret-tools` for
+`secret-tool` and `libglib2.0-bin` for `gdbus`.
+
 Optional inference engines have additional host requirements.
 
 - The Linux x86_64 mlx-serve pack needs CUDA 13 and `libdns_sd.so.1`. On Ubuntu 24.04 the latter comes from `libavahi-compat-libdnssd1`.
