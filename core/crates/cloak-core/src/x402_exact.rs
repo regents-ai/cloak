@@ -499,7 +499,7 @@ pub fn parse_x402_settlement_response(
             .map(str::to_owned)
     };
     X402SettlementInfo {
-        success: from_hdr.as_ref().map_or(true, |h| h.success),
+        success: from_hdr.as_ref().is_none_or(|h| h.success),
         transaction: str_field("transaction")
             .or_else(|| from_hdr.as_ref().and_then(|h| h.transaction.clone())),
         network: str_field("network").or_else(|| from_hdr.as_ref().and_then(|h| h.network.clone())),
