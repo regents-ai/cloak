@@ -628,38 +628,45 @@ impl PlatformCapabilities {
         }
     }
 
+    /// Shell and command for checking the SHA-256 of a local file.
+    pub fn file_checksum_command(&self, path: &str) -> (&'static str, String) {
+        match self.host_os {
+            HostOs::Windows => (
+                "PowerShell",
+                format!(
+                    "(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash",
+                    path.replace('\'', "''")
+                ),
+            ),
+            HostOs::MacOs => (
+                "Terminal",
+                format!("shasum -a 256 '{}'", path.replace('\'', "'\\''")),
+            ),
+            HostOs::Linux | HostOs::Other => (
+                "Terminal",
+                format!("sha256sum '{}'", path.replace('\'', "'\\''")),
+            ),
+        }
+    }
+
     /// Returns shell-escaped verification commands to fingerprint the running executable.
     pub fn app_fingerprint_commands(&self, path: &str) -> Vec<(&'static str, String)> {
         if path.is_empty() {
             return Vec::new();
         }
-        match self.host_os {
-            HostOs::Windows => vec![(
-                "App fingerprint",
-                format!(
-                    "Get-FileHash -Algorithm SHA256 -LiteralPath '{}'",
-                    path.replace('\'', "''")
-                ),
-            )],
-            HostOs::MacOs => {
-                let escaped = path.replace('\'', "'\\''");
-                vec![
-                    ("App fingerprint", format!("shasum -a 256 '{escaped}'")),
-                    (
-                        "Apple signature",
-                        format!("codesign -dvv --strict '{escaped}'"),
-                    ),
-                    (
-                        "Check signature",
-                        format!("codesign --verify --verbose '{escaped}'"),
-                    ),
-                ]
-            }
-            HostOs::Linux | HostOs::Other => {
-                let escaped = path.replace('\'', "'\\''");
-                vec![("App fingerprint", format!("sha256sum '{escaped}'"))]
-            }
+        let mut commands = vec![("App fingerprint", self.file_checksum_command(path).1)];
+        if self.host_os == HostOs::MacOs {
+            let escaped = path.replace('\'', "'\\''");
+            commands.push((
+                "Apple signature",
+                format!("codesign -dvv --strict '{escaped}'"),
+            ));
+            commands.push((
+                "Check signature",
+                format!("codesign --verify --verbose '{escaped}'"),
+            ));
         }
+        commands
     }
 
     // ---- Unified updater helpers ----

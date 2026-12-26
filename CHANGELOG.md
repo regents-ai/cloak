@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Mac, choose **Check for Updates → Download → Install and Restart** in Settings. Cloak replaces the app in place. Open **Checksum Verified** to compare the download with GitHub.
+- Cloak remembers your update channel and checks on launch or return when **Check automatically** is on.
 - Cloak’s crown is about 30% larger in the Mac menu bar.
 - Windows and Linux build scripts now default to 0.12.0-beta.2. Their public downloads have separate release dates.
 - Reduce stack use during CLI startup so Windows development builds can open commands reliably.

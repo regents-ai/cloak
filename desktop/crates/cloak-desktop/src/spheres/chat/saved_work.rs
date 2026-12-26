@@ -2169,12 +2169,33 @@ pub fn request_quit(service: DesktopService, cx: &mut App) {
     cx.defer(move |cx| {
         cx.global_mut::<Windows>().quit_pending = false;
         if !cx.global::<Windows>().quitting && !focus_existing(&Review::Quit, None, None, cx) {
-            settle(service, None, cx);
+            settle(service, None, None, cx);
         }
     });
 }
 
-fn settle(svc: DesktopService, discard: Option<Rc<Unwritten>>, cx: &mut App) {
+type AfterSave = Box<dyn FnOnce(bool, &mut App)>;
+
+/// An update must never discard work. If a draft needs review, leave the app running.
+pub(crate) fn save_for_update(
+    svc: DesktopService,
+    cx: &mut App,
+    ready: impl FnOnce(bool, &mut App) + 'static,
+) {
+    Windows::ensure(cx);
+    if is_quitting(cx) || focus_existing(&Review::Quit, None, None, cx) {
+        ready(false, cx);
+        return;
+    }
+    settle(svc, None, Some(Box::new(ready)), cx);
+}
+
+fn settle(
+    svc: DesktopService,
+    discard: Option<Rc<Unwritten>>,
+    mut after_save: Option<AfterSave>,
+    cx: &mut App,
+) {
     Windows::ensure(cx);
     cx.global_mut::<Windows>().quitting = true;
     cx.refresh_windows();
@@ -2212,6 +2233,12 @@ fn settle(svc: DesktopService, discard: Option<Rc<Unwritten>>, cx: &mut App) {
                 }
                 for (id, _, _) in issues.local.clone() {
                     issues.include(&svc, &id);
+                }
+                if let Some(ready) = after_save.take() {
+                    cx.global_mut::<Windows>().quitting = false;
+                    ready(issues.is_empty(), cx);
+                    cx.refresh_windows();
+                    return true;
                 }
                 if issues.is_empty() || discard.as_ref().is_some_and(|o| issues.same_work(o)) {
                     if !cfg!(test) {
@@ -2349,7 +2376,7 @@ fn quit_dialog(
                 cx.defer(move |cx| {
                     cx.global_mut::<Windows>().quit_pending = false;
                     if !cx.global::<Windows>().quitting {
-                        settle(s, prev, cx);
+                        settle(s, prev, None, cx);
                     }
                 });
             }

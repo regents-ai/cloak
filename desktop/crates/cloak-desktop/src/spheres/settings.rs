@@ -333,6 +333,14 @@ impl WorkspaceWindow {
                 })
     }
 
+    pub(crate) fn settings_updates(
+        &self,
+        cx: &mut App,
+    ) -> (Option<cloak_platform::UpdateChannel>, bool) {
+        let prefs = self.settings_entry(cx).1;
+        (prefs.update_channel, prefs.auto_check_updates)
+    }
+
     pub(crate) fn settings_door_bootstrap_prefs(
         wid: &str,
         db: &Path,
@@ -1166,16 +1174,22 @@ impl WorkspaceWindow {
         f: impl FnOnce(&mut SettingsUiState, &mut PersistedSettings) -> (R, bool),
     ) -> (R, bool) {
         let db = self.service.db_path();
-        let (prev_save, prev_hidden) = {
+        let observed = |cx: &mut App| {
             let p = SettingsGlobal::ensure(&self.window_id, &db, cx).1;
-            (p.save_chat_history, p.hidden_spheres.clone())
+            (
+                p.save_chat_history,
+                p.hidden_spheres.clone(),
+                (p.update_channel, p.auto_check_updates),
+            )
         };
+        let (prev_save, prev_hidden, prev_updates) = observed(cx);
         let out = SettingsGlobal::mutate_both_checked(&self.window_id, &db, cx, f);
         if out.1 {
-            let (next_save, next_hidden) = {
-                let p = SettingsGlobal::ensure(&self.window_id, &db, cx).1;
-                (p.save_chat_history, p.hidden_spheres.clone())
-            };
+            let (next_save, next_hidden, next_updates) = observed(cx);
+            if next_updates != prev_updates {
+                self.sync_update_preferences(cx);
+                self.sync_native_tray_state(cx);
+            }
             if next_save != prev_save
                 && let Some(enabled) = next_save
                 && !self.service.door_gateway_snapshot().paranoid.enabled
