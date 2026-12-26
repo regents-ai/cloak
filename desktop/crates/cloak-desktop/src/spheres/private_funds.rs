@@ -1,4 +1,4 @@
-//! Unified Schema-Driven Private Funds Sphere (All 11 Rails Across 3 OSes).
+//! Accounts, payments and private money in the shared desktop workspace.
 
 #[cfg(feature = "pack-private-crypto")]
 mod aztec;
@@ -45,9 +45,10 @@ use crate::workspace::WorkspaceWindow;
 
 use self::models::rail_rows_for_mode_with_live;
 use self::state::{
-    ActivePrivateModal, PrivateFundsUiState, StagedConfirmEffect, WalletRead, active_rail_readonly,
-    ensure_window_eviction, ensure_window_inputs, scrub_owned_clipboard_if_matching,
-    sync_inputs_for_rail, update_window_state, with_window_state,
+    ActivePrivateModal, PrivateFundsUiState, StagedConfirmEffect, WalletRead,
+    ensure_window_eviction, ensure_window_inputs, money_destination,
+    scrub_owned_clipboard_if_matching, sync_inputs_for_rail, update_window_state,
+    with_window_state,
 };
 
 fn sync_pending_rail_inputs(window: &mut Window, cx: &mut Context<WorkspaceWindow>, win_id: &str) {
@@ -93,6 +94,20 @@ fn rail_value_card(rail: PrivateFundsRailId) -> Option<cloak_ui_kit::Integration
         R::Coinbase => "coinbase",
         R::Railgun | R::Tacit | R::NativeSignerDefi => rail.key(),
     })
+}
+
+pub(super) fn coinbase_mark(size: f32) -> AnyElement {
+    use cloak_ui_kit::{BrandMark, LucideIcon};
+    BrandMark::squircle(LucideIcon::Landmark, 0x2674ff, 0x004bd8, size).into_any_element()
+}
+
+fn is_account(rail: PrivateFundsRailId) -> bool {
+    matches!(
+        rail,
+        PrivateFundsRailId::Coinbase
+            | PrivateFundsRailId::NativeSignerDefi
+            | PrivateFundsRailId::Monerium
+    )
 }
 
 const fn private_funds_sub_route_for_rail(rail: PrivateFundsRailId) -> PrivateFundsSubRoute {
@@ -374,9 +389,8 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn current_private_funds_destination(&self, cx: &App) -> CloakDestination {
-        let rail = active_rail_readonly(cx, &self.window_id);
         CloakDestination::PrivateFunds {
-            sub: private_funds_sub_route_for_rail(rail),
+            sub: money_destination(cx, &self.window_id),
         }
     }
 
@@ -636,7 +650,7 @@ impl WorkspaceWindow {
         })
         .maybe_tx_section(shared_list);
         if show_sidebar {
-            wb = wb.sidebar(self.render_rail_sidebar(st.active_rail, cx));
+            wb = wb.sidebar(self.render_rail_sidebar(&st, cx));
         }
         let body = wb.render().flex_1().min_h_0();
         v_flex()
@@ -892,6 +906,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let win_id = self.window_id.clone();
+        let from = self.current_private_funds_destination(cx);
         let prev = with_window_state(cx, &win_id, |s| s.active_rail);
         if prev != target {
             self.apply_rail_change_lifecycle(target, cx);
@@ -916,9 +931,7 @@ impl WorkspaceWindow {
             sync_inputs_for_rail(window, cx, &win_id, target);
             sync_pending_rail_inputs(window, cx, &win_id);
             self.record_sub_navigation(
-                CloakDestination::PrivateFunds {
-                    sub: private_funds_sub_route_for_rail(prev),
-                },
+                from,
                 CloakDestination::PrivateFunds {
                     sub: private_funds_sub_route_for_rail(target),
                 },

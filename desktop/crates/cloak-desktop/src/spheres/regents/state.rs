@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cloak_core::diagnostics::redact_diagnostic_text;
+use cloak_core::predict::desk::Mode;
 use cloak_core::regents_account::PendingDeviceLink;
 use cloak_core::regents_work;
 use cloak_core::scrub_engine::ScrubEngine;
@@ -72,6 +73,7 @@ pub(crate) struct RegentsInputs {
 #[derive(Default)]
 pub(crate) struct RegentsFlags {
     pub active_slug: RegentsSlug,
+    pub prediction: Option<Mode>,
     pub is_visible: bool,
     pub filter_query: String,
     pub selected_result_id: Option<String>,
@@ -255,6 +257,11 @@ impl RegentsWorkbenchView {
 
     pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>) {
         let previous = self.st.active_slug;
+        self.st.prediction = (sub == Some("predict")).then(|| match item_id {
+            Some("chainagent") => Mode::Chainagent,
+            Some("combined") => Mode::Combined,
+            _ => Mode::Predict,
+        });
         let target = sub.map(RegentsSlug::from_slug).unwrap_or(previous);
         let changed = previous != target;
         self.invalidate_in_flight();
@@ -271,7 +278,9 @@ impl RegentsWorkbenchView {
             self.st.siwa_read_only = false;
         }
         self.st.active_slug = target;
-        if let Some(id) = item_id.filter(|s| !s.is_empty()) {
+        if self.st.prediction.is_some() {
+            self.st.selected_result_id = None;
+        } else if let Some(id) = item_id.filter(|s| !s.is_empty()) {
             self.st.selected_result_id = Some(id.to_owned());
         } else if changed {
             self.st.selected_result_id = None;
@@ -695,7 +704,13 @@ impl RegentsWorkbenchView {
     }
 
     pub(crate) fn current_nav_destination(&self) -> CloakDestination {
-        CloakDestination::regents(regents_sub_route_for_slug(self.st.active_slug))
+        let route = RegentsSubRoute::Predict;
+        match self.st.prediction {
+            Some(Mode::Predict) => CloakDestination::regents(route),
+            Some(Mode::Chainagent) => CloakDestination::regents_item(route, "chainagent"),
+            Some(Mode::Combined) => CloakDestination::regents_item(route, "combined"),
+            None => CloakDestination::regents(regents_sub_route_for_slug(self.st.active_slug)),
+        }
     }
 
     pub(crate) fn select_slug(

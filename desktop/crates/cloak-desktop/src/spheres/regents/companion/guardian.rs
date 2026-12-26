@@ -27,7 +27,7 @@ impl RegentsWorkbenchView {
         if !private_unlocked {
             return Btn::act(
                 "phone-guardian-unlock",
-                "Open Private",
+                "Open Money",
                 Btn::Ghost,
                 cx.listener(|t, _, w, cx| {
                     let dest = CloakDestination::PrivateFunds {
@@ -119,7 +119,7 @@ impl RegentsWorkbenchView {
         };
         if !request_allowed(&snap, true) || !snap.private_unlocked {
             self.companion.dismiss_guardian();
-            return self.fail("Unlock Private and reconnect Phone Companion.", cx);
+            return self.fail("Unlock Money and reconnect Phone Companion.", cx);
         }
         let pass = ZeroizingText::new(read_opt_input(&self.companion.guardian_input, cx));
         if pass.trim().chars().count() < WalletRecoveryVault::MINIMUM_PASSPHRASE_LENGTH {

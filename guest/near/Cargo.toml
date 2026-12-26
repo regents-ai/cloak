@@ -33,5 +33,19 @@ sha3 = { version = "0.12", default-features = false }
 webpki-roots = "1"
 x509-cert = { version = "0.3.0", default-features = false }
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 strip = true
+
+[profile.verify]
+inherits = "release"
+opt-level = 0
+debug-assertions = false
+debug = 0
+lto = "off"
+codegen-units = 16

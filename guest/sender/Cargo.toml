@@ -31,5 +31,19 @@ vsock = "0.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 tokio = { version = "1", features = ["net", "io-util"] }
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 strip = true
+
+[profile.verify]
+inherits = "release"
+opt-level = 0
+debug-assertions = false
+debug = 0
+lto = "off"
+codegen-units = 16

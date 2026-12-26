@@ -217,7 +217,14 @@ impl WorkspaceWindow {
                     st.wallet_setup = None;
                 }
                 if changed {
-                    this.trigger_cloud_vault_scan(true, cx);
+                    let in_wallets = st.active_tab == CloudTab::Wallets;
+                    if in_wallets {
+                        st.wallet_center.refresh_recovery();
+                    }
+                    this.invalidate_wallet_routes(cx);
+                    if !in_wallets {
+                        this.trigger_cloud_vault_scan(true, cx);
+                    }
                 }
                 cx.notify();
             });

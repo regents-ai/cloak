@@ -3,7 +3,7 @@ use chrono::{DateTime, Datelike, FixedOffset, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Forecast {
+pub struct Forecast {
     pub subject: String,
     pub by: NaiveDate,
     pub yes: bool,
@@ -101,11 +101,11 @@ fn parse(sentence: &str, sent: DateTime<FixedOffset>, index: usize) -> Option<Fo
     None
 }
 
-pub(super) fn sentence(text: &str, n: usize) -> Option<&str> {
+pub fn sentence(text: &str, n: usize) -> Option<&str> {
     text.split_inclusive(". ").nth(n).map(str::trim)
 }
 
-pub(super) fn suggest(text: &str, sent: DateTime<FixedOffset>) -> Option<Forecast> {
+pub fn suggest(text: &str, sent: DateTime<FixedOffset>) -> Option<Forecast> {
     if text.len() > 640 || text.contains(['?', '\n', '\r', '"', '“', '”', '`', '>', '<', '!', ';'])
     {
         return None;

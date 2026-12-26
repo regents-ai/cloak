@@ -18,9 +18,19 @@ The [desktop interface](crates/cloak-desktop) calls the [shared service](crates/
 - **Evaluate work.** In [Taskmarket](crates/cloak-desktop/src/spheres/work/taskmarket.rs), **Open Isolated Local Chat** prepares a draft. Review the acceptance test, evidence and likely costs. A draft leaves the task unclaimed.
 - **Follow a payment.** Open the simulated transfer below. If a result is unknown, check the original status before retrying. Approval, submission and confirmation are distinct events.
 
+## Review a night of Yukon research
+
+Open **Work → Yukon → Runs**. The newest local experiments appear first, including work outside the selected challenge. Choose **Refresh** to reread reports from this device. Search by agent, question, track, file, status or notes. **Follow** marks a reported name while the panel is open. Use **Following only** to compare several agents. Names are labels and can be shared by different agents.
+
+Choose **Inspect** for the full question, local outcome, track and available timing information. These records are local estimates. Viewing a report does not start an agent or submit its work. If another tool wrote the report, it must use the same Cloak data directory.
+
 ## Integration guides
 
 In Local, Cloud, Private, Work and Regents, choose the circled **i** to read about an integration without opening it. On a detail page, the shortcut shows a brief hint when there is room. Select **See an example** for a sample use, then **Back to overview** to return to the introduction. Press Escape or select Close to dismiss the guide. Examples work offline and use no account data.
+
+Files & Search and Recipes show four steps before you approve a folder. The LoRA studio shows its steps before your first training job. Select a diagram to replay it. With reduced motion, all four steps stay still.
+
+Choose **See an example** in Local Models, Local Library, Recipes, NEAR AI, Signer & DeFi, IMD or Phone Companion for an illustrated walkthrough. The diagram explains the sequence without performing the actions. To replay it, return to the overview and open the example again.
 
 ## Connect Visa on an Apple silicon Mac
 

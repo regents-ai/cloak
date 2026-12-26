@@ -1113,7 +1113,7 @@ impl WorkspaceWindow {
         narrow_320: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let policy = PackPolicy::from_session(self.session.read(cx));
+        let policy = self.session.read(cx).pack_policy();
         let snap = RuntimePacksGlobal::sync_and_snapshot(
             &self.window_id,
             &self.service.data_dir(),
@@ -1135,6 +1135,7 @@ impl WorkspaceWindow {
                 levels.insert(id.to_owned(), lvl);
             }
         }
+        let policy = policy.for_display(self.service.door_tor_ready());
         let tor_ready = policy.downloads_allowed() && policy.tor_available;
         let connection = if policy.offline {
             "Offline session"
@@ -1198,17 +1199,12 @@ impl WorkspaceWindow {
         }
         if policy.profile == SecurityProfile::AnonCloud && !policy.offline {
             let (tone, title, body) = if tor_ready {
-                (
-                    Tone::InfoBlue,
-                    "Anonymous Cloud Active · Runtime Packs Route Over Tor",
-                    "All runtime pack downloads route strictly over Tor while Anonymous Cloud is active.",
-                )
+                (Tone::InfoBlue, "Anon only", "Pack downloads use Tor.")
             } else {
                 (
                     Tone::SecurityOrange,
-                    "Start Tor to Install Runtime Packs in Anonymous Cloud",
-                    "Clearnet downloads are blocked in Anonymous Cloud. \
-                     Start Tor to install, or verify on-disk packs offline.",
+                    "Tor is off",
+                    "Start Tor to download packs. You can still verify installed files offline.",
                 )
             };
             form = form.banner(tone, title, Some(body.into()), cx);
@@ -1470,7 +1466,7 @@ impl WorkspaceWindow {
         if !ui_ent.read(cx).local_models_dir_scanned {
             self.refresh_local_models_disk_status(cx);
         }
-        let policy = PackPolicy::from_session(self.session.read(cx));
+        let policy = self.session.read(cx).pack_policy();
         let p_snap = RuntimePacksGlobal::sync_and_snapshot(
             &self.window_id,
             &self.service.data_dir(),
@@ -2465,26 +2461,16 @@ fn render_offline_pack_group(
     let mut matching = packs.iter().filter(|p| p.group == group).peekable();
     matching.peek()?;
     let checking = RuntimePackStatus::Refreshing(BreakUiMode::Normal);
-    let tor_body = "Private Money packs never download directly on clearnet. \
-                    Tor must be running and Offline Session must be off.";
-    let mut section = Ui::col()
-        .child(Ui::section_header(
-            group.title(),
-            Some(group.subtitle().into()),
-            cx,
-        ))
-        .when(group == OfflinePackGroup::PrivateMoneyTor, |el| {
-            el.child(PostureBanner::note(
-                Tone::InfoBlue,
-                "Strict Tor-Only Boundary · Private Money Packs",
-                tor_body,
-                cx,
-            ))
-        });
+    let mut section = Ui::col().child(Ui::section_header(
+        group.title(),
+        Some(group.subtitle().into()),
+        cx,
+    ));
     for pack in matching {
         let pid = &pack.id;
         let (title, summary, foot, controls) = if let Some(spec) = find_runtime_pack_spec(pid) {
-            let view = pack_action_view(spec, statuses.get(spec.id).unwrap_or(&checking), policy);
+            let status = statuses.get(spec.id).unwrap_or(&checking);
+            let view = pack_action_view(spec, status, policy);
             let ctrl = WorkspaceWindow::render_runtime_pack_action_btn(
                 spec,
                 &view,
@@ -2492,11 +2478,13 @@ fn render_offline_pack_group(
                 Btn::Primary,
                 cx,
             );
-            let foot = Fmt::pick(
-                policy.requires_tor_for(spec),
-                "Download via Tor only",
-                "Checked against the app’s manifest before use",
-            );
+            let foot = if status.is_on_disk() {
+                "On this device"
+            } else if status.unpublished() {
+                Fmt::pick(view.can_remove, "Incomplete files", "")
+            } else {
+                Fmt::pick(policy.requires_tor_for(spec), "Tor only", "Direct HTTPS")
+            };
             (
                 pack_title(pack, spec.title, &view.status_label),
                 view.summary_note,
@@ -2527,12 +2515,14 @@ fn render_offline_pack_group(
             }),
             cx,
         )
-        .child(
-            Ui::bar()
-                .justify_between()
-                .child(Ui::quiet(foot, cx))
-                .child(controls),
-        )
+        .when(!foot.is_empty(), |card| {
+            card.child(
+                Ui::bar()
+                    .justify_between()
+                    .child(Ui::quiet(foot, cx))
+                    .child(controls),
+            )
+        })
         .child(render_wrapped_url_row(
             format!("pack-url-{pid}"),
             "Source",

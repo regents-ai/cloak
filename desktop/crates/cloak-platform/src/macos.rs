@@ -1594,15 +1594,14 @@ pub use macos_carbon_hotkeys::MacOsCarbonHotkeyBackend;
 #[cfg(target_os = "macos")]
 mod macos_native_shell {
     use super::objc::{
-        CfStr, PoolGuard, alloc_init, cls, msg_ptr, msg_void_i8, msg_void_ptr, sel, send_isize,
-        send_ptr, send_void, send_void_bool, send_void_ptr, set_cf_str,
+        CfStr, PoolGuard, alloc_init, cls, sel, send_isize, send_ptr, send_void, send_void_bool,
+        send_void_ptr, set_cf_str,
     };
     use super::objc_release;
     use crate::{
-        NativeTrayConfig, PlatformError, TrayAction, TrayBackend, TrayEventCallback, TrayMenuState,
-        TrayStatus, build_native_tray_menu, draw_regents_crown, format_tray_door_status,
+        NativeTrayConfig, PlatformError, TrayBackend, TrayEventCallback, TrayMenuState, TrayStatus,
+        draw_regents_crown, format_tray_door_status,
     };
-    use std::collections::BTreeMap;
     use std::ffi::{CStr, c_char, c_int, c_ulong, c_void};
     use std::process::{Command, Stdio};
     use std::ptr;
@@ -1627,20 +1626,6 @@ mod macos_native_shell {
 
     #[link(name = "objc", kind = "dylib")]
     unsafe extern "C" {
-        fn objc_lookUpClass(name: *const c_char) -> *mut c_void;
-        fn objc_allocateClassPair(
-            superclass: *mut c_void,
-            name: *const c_char,
-            extra_bytes: usize,
-        ) -> *mut c_void;
-        fn objc_registerClassPair(cls: *mut c_void);
-        fn objc_disposeClassPair(cls: *mut c_void);
-        fn class_addMethod(
-            cls: *mut c_void,
-            name: *mut c_void,
-            imp: *const c_void,
-            types: *const c_char,
-        ) -> i8;
         fn objc_retain(obj: *mut c_void) -> *mut c_void;
     }
 
@@ -1656,24 +1641,21 @@ mod macos_native_shell {
     }
 
     objc_method!(fn msg_void_isize(val: isize));
-    objc_method!(fn msg_ptr_isize(val: isize) -> *mut c_void);
     objc_method!(fn msg_ptr_f64(val: f64) -> *mut c_void);
     objc_method!(fn msg_ptr_2(a: *const c_void, b: *const c_void) -> *mut c_void);
     objc_method!(fn msg_ptr_3(a: *const c_void, b: *const c_void, c: *const c_void) -> *mut c_void);
     objc_method!(fn has_suffix(suffix: *const c_void) -> i8);
     objc_method!(fn is_main() -> i8);
 
-    unsafe fn msg_void_bool(obj: *mut c_void, s: *mut c_void, flag: bool) {
-        unsafe { msg_void_i8(obj, s, i8::from(flag)) }
-    }
-
     fn load_framework(slot: &OnceLock<bool>, path: &CStr) -> bool {
         *slot.get_or_init(|| !unsafe { dlopen(path.as_ptr(), RTLD_LAZY) }.is_null())
     }
 
+    #[repr(C)]
+    struct NSSize(f64, f64);
+    objc_method!(fn set_size(size: NSSize));
+
     unsafe fn regents_crown_image(image_class: *mut c_void, running: bool) -> *mut c_void {
-        #[repr(C)]
-        struct NSSize(f64, f64);
         // Center 44 × 26 pixels of artwork in an 18-point-high Retina image.
         const WIDTH: usize = 46;
         const HEIGHT: usize = 36;
@@ -1699,7 +1681,6 @@ mod macos_native_shell {
             isize,
         ) -> *mut c_void;
         objc_method!(fn bitmap_initializer(method: *mut c_void) -> Option<InitBitmap>);
-        objc_method!(fn set_size(size: NSSize));
 
         let rep = unsafe {
             let class = cls(c"NSBitmapImageRep");
@@ -1756,150 +1737,22 @@ mod macos_native_shell {
         !c.is_null() && unsafe { is_main(c, sel(c"isMainThread")) != 0 }
     }
 
-    fn tray_dispatch_map() -> &'static Mutex<BTreeMap<usize, TrayEventCallback>> {
-        static MAP: OnceLock<Mutex<BTreeMap<usize, TrayEventCallback>>> = OnceLock::new();
-        MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
-    }
-
-    unsafe extern "C" fn on_tray_menu_item(
-        this: *mut c_void,
-        _cmd: *mut c_void,
-        sender: *mut c_void,
-    ) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _pool = PoolGuard::push();
-            if this.is_null() || sender.is_null() {
-                return;
-            }
-            let Some(action) = TrayAction::from_tag(unsafe { send_isize(sender, c"tag") }) else {
-                return;
-            };
-            if let Some(cb) = tray_dispatch_map()
-                .lock()
-                .ok()
-                .and_then(|m| m.get(&(this as usize)).cloned())
-            {
-                cb(action);
-            }
-        }));
-    }
-
-    fn ensure_tray_target_class() -> *mut c_void {
-        static CLS: OnceLock<usize> = OnceLock::new();
-        *CLS.get_or_init(|| {
-            let name = c"CloakNativeTrayTarget";
-            let existing = unsafe { objc_lookUpClass(name.as_ptr()) };
-            if !existing.is_null() {
-                return existing as usize;
-            }
-            let ns_object = cls(c"NSObject");
-            if ns_object.is_null() {
-                return 0;
-            }
-            let c = unsafe { objc_allocateClassPair(ns_object, name.as_ptr(), 0) };
-            if c.is_null() {
-                return 0;
-            }
-            let imp = on_tray_menu_item as *const () as *const c_void;
-            if unsafe { class_addMethod(c, sel(c"cloakTrayAction:"), imp, c"v@:@".as_ptr()) } == 0 {
-                unsafe { objc_disposeClassPair(c) };
-                return 0;
-            }
-            unsafe { objc_registerClassPair(c) };
-            c as usize
-        }) as *mut c_void
-    }
+    mod menu;
 
     struct MacOsTrayInner {
         status_item: *mut c_void,
-        menu: *mut c_void,
-        target: *mut c_void,
+        panel: objc2::rc::Retained<menu::CloakTrayPanel>,
         display_name: String,
         dev_badge: Option<String>,
         is_dev: bool,
-        menu_populated: bool,
-        last_state: Option<TrayMenuState>,
     }
 
     unsafe impl Send for MacOsTrayInner {}
 
     impl MacOsTrayInner {
-        unsafe fn populate_menu(&mut self, entries: Vec<crate::TrayMenuEntry>) {
-            unsafe { send_void(self.menu, c"removeAllItems") };
-            let item_cls = cls(c"NSMenuItem");
-            if item_cls.is_null() {
-                return;
-            }
-            let (act, alloc_s, init_s, sep_s, add_s, tgt_s, tag_s, en_s) = (
-                sel(c"cloakTrayAction:"),
-                sel(c"alloc"),
-                sel(c"initWithTitle:action:keyEquivalent:"),
-                sel(c"separatorItem"),
-                sel(c"addItem:"),
-                sel(c"setTarget:"),
-                sel(c"setTag:"),
-                sel(c"setEnabled:"),
-            );
-            for entry in entries {
-                if entry.is_separator {
-                    let sep = unsafe { msg_ptr(item_cls, sep_s) };
-                    if !sep.is_null() {
-                        unsafe { msg_void_ptr(self.menu, add_s, sep) };
-                    }
-                    continue;
-                }
-                let (Some(title), Some(key)) =
-                    (CfStr::new(&entry.label), CfStr::new(entry.key_equivalent))
-                else {
-                    continue;
-                };
-                let alloc = unsafe { msg_ptr(item_cls, alloc_s) };
-                if alloc.is_null() {
-                    continue;
-                }
-                let mi = unsafe { msg_ptr_3(alloc, init_s, title.as_ptr(), act, key.as_ptr()) };
-                if !mi.is_null() {
-                    unsafe {
-                        msg_void_ptr(mi, tgt_s, self.target);
-                        msg_void_isize(mi, tag_s, entry.tag as isize);
-                        msg_void_bool(mi, en_s, entry.enabled);
-                        msg_void_ptr(self.menu, add_s, mi);
-                        objc_release(mi);
-                    }
-                }
-            }
-            self.menu_populated = true;
-        }
-
         unsafe fn apply_state(&mut self, state: &TrayMenuState) {
-            if self.last_state.as_ref() == Some(state) {
+            if !self.panel.update(state) {
                 return;
-            }
-            let entries = build_native_tray_menu(state, true);
-            let sel_enabled = sel(c"setEnabled:");
-            let mut updated_in_place = self.menu_populated
-                && self.last_state.as_ref().is_some_and(|old| {
-                    build_native_tray_menu(old, true)
-                        .iter()
-                        .map(|e| e.tag)
-                        .eq(entries.iter().map(|e| e.tag))
-                });
-            if updated_in_place {
-                let sel_by_tag = sel(c"itemWithTag:");
-                for entry in entries.iter().filter(|e| !e.is_separator) {
-                    let mi = unsafe { msg_ptr_isize(self.menu, sel_by_tag, entry.tag as isize) };
-                    if mi.is_null() {
-                        updated_in_place = false;
-                        break;
-                    }
-                    unsafe {
-                        set_cf_str(mi, c"setTitle:", &entry.label);
-                        msg_void_bool(mi, sel_enabled, entry.enabled);
-                    }
-                }
-            }
-            if !updated_in_place {
-                unsafe { self.populate_menu(entries) };
             }
             let button = unsafe { send_ptr(self.status_item, c"button") };
             if button.is_null() {
@@ -1960,7 +1813,6 @@ mod macos_native_shell {
                 msg_void_isize(button, sel(c"setImagePosition:"), img_pos);
                 set_cf_str(button, c"setToolTip:", &tooltip);
             }
-            self.last_state = Some(state.clone());
         }
     }
 
@@ -1981,14 +1833,7 @@ mod macos_native_shell {
             if unsafe { NSApp }.is_null() {
                 return Err("NSApplication is not initialized.");
             }
-            let (bar_cls, menu_cls, target_cls) = (
-                cls(c"NSStatusBar"),
-                cls(c"NSMenu"),
-                ensure_tray_target_class(),
-            );
-            if bar_cls.is_null() || menu_cls.is_null() || target_cls.is_null() {
-                return Err("AppKit status bar classes are unavailable.");
-            }
+            let bar_cls = cls(c"NSStatusBar");
             let bar = unsafe { send_ptr(bar_cls, c"systemStatusBar") };
             if bar.is_null() {
                 return Err("NSStatusBar.systemStatusBar returned null.");
@@ -2004,19 +1849,20 @@ mod macos_native_shell {
                 return Err("macOS refused to allocate NSStatusItem.");
             }
             unsafe { objc_retain(item) };
-            let (menu, target) = unsafe { (alloc_init(menu_cls), alloc_init(target_cls)) };
-            if menu.is_null() || target.is_null() {
+            // NSStatusItem owns its NSStatusBarButton for the lifetime of the tray.
+            let button = unsafe {
+                send_ptr(item, c"button")
+                    .cast::<objc2_app_kit::NSButton>()
+                    .as_ref()
+            };
+            let Some(button) = button else {
                 unsafe {
-                    for p in [menu, target] {
-                        if !p.is_null() {
-                            objc_release(p);
-                        }
-                    }
                     send_void_ptr(bar, c"removeStatusItem:", item);
                     objc_release(item);
                 }
-                return Err("Failed to allocate NSMenu or tray target.");
-            }
+                return Err("macOS did not provide a menu bar button.");
+            };
+            let panel = menu::CloakTrayPanel::attach(button, callback);
             let bundle_id = if config.bundle_id.trim().is_empty() {
                 super::MACOS_BUNDLE_ID_PROD
             } else {
@@ -2029,24 +1875,16 @@ mod macos_native_shell {
                 .map(|c| format!("DEV {c}"));
             unsafe {
                 set_cf_str(item, c"setAutosaveName:", &autosave);
-                send_void_bool(menu, c"setAutoenablesItems:", false);
-            }
-            if let Ok(mut map) = tray_dispatch_map().lock() {
-                map.insert(target as usize, callback);
             }
             let mut inner = MacOsTrayInner {
                 status_item: item,
-                menu,
-                target,
+                panel,
                 display_name: config.display_name,
                 dev_badge,
                 is_dev: config.is_dev || config.dev_letter.is_some(),
-                menu_populated: false,
-                last_state: None,
             };
             unsafe {
                 inner.apply_state(&config.initial_state);
-                send_void_ptr(inner.status_item, c"setMenu:", inner.menu);
                 send_void_bool(inner.status_item, c"setVisible:", true);
             }
             Ok((inner, format!("macOS NSStatusItem ({autosave})")))
@@ -2082,6 +1920,9 @@ mod macos_native_shell {
             if let Ok(guard) = self.inner.lock()
                 && let Some(inner) = guard.as_ref()
             {
+                if !visible {
+                    inner.panel.close();
+                }
                 unsafe { send_void_bool(inner.status_item, c"setVisible:", visible) };
             }
         }
@@ -2102,7 +1943,7 @@ mod macos_native_shell {
     fn release_tray_inner(inner: MacOsTrayInner) {
         let _pool = PoolGuard::push();
         unsafe {
-            send_void_ptr(inner.status_item, c"setMenu:", ptr::null());
+            inner.panel.close();
             let bar_cls = cls(c"NSStatusBar");
             if !bar_cls.is_null() {
                 let bar = send_ptr(bar_cls, c"systemStatusBar");
@@ -2110,8 +1951,6 @@ mod macos_native_shell {
                     send_void_ptr(bar, c"removeStatusItem:", inner.status_item);
                 }
             }
-            objc_release(inner.menu);
-            objc_release(inner.target);
             objc_release(inner.status_item);
         }
     }
@@ -2129,9 +1968,6 @@ mod macos_native_shell {
             let Some(inner) = self.inner.lock().ok().and_then(|mut g| g.take()) else {
                 return;
             };
-            if let Ok(mut map) = tray_dispatch_map().lock() {
-                map.remove(&(inner.target as usize));
-            }
             if is_main_thread() {
                 release_tray_inner(inner);
             } else {

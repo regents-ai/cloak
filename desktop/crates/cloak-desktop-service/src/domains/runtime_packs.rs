@@ -69,6 +69,13 @@ pub struct PackPolicy {
 }
 
 impl PackPolicy {
+    // Keep the session policy intact for in-progress jobs. Only the download controls
+    // need to distinguish an allowed Tor connection from a running proxy.
+    pub fn for_display(mut self, tor_connected: bool) -> Self {
+        self.tor_available &= tor_connected;
+        self
+    }
+
     pub fn from_snapshot(s: &ServiceSnapshot) -> Self {
         Self {
             service_generation: s.service_generation,

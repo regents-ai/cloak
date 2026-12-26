@@ -24,6 +24,11 @@ echo "[1/8] git diff whitespace/conflict check ($BASE)"
 git diff --check "$MERGE_BASE"
 echo "DIFF_CHECK_OK"
 
+# The catalog, source and formatting checks are independent. Keep output and failure order stable.
+logs="$(mktemp -d "${TMPDIR:-/tmp}/cloak-prepush.XXXXXXXX")"
+trap 'rm -f "$logs"/{catalog,source,format}; rmdir "$logs"' EXIT
+
+(
 echo "[2/8] Production LOC & formal spec ceiling"
 python3 scripts/check_budgets.py
 
@@ -35,7 +40,10 @@ python3 scripts/codegen_contracts.py --check
 
 echo "[5/8] Release notes / CHANGELOG / formal count parity"
 python3 scripts/check_release_readiness.py --ci
+) >"$logs/catalog" 2>&1 &
+catalog=$!
 
+(
 echo "[6/8] Cloak static guards (public copy, anti-LOC-gaming, GPUI tripwires, no-Swift)"
 if [ -d desktop/crates ]; then
   python3 scripts/check_cloak_guards.py --base "$BASE" --no-swift
@@ -52,7 +60,10 @@ if [ -d desktop/crates ]; then
 else
   echo "GPUI_CHECKS_SKIPPED (desktop/crates not present)"
 fi
+) >"$logs/source" 2>&1 &
+source=$!
 
+(
 echo "[8/8] Rust GPUI workspace & changed-file rustfmt check (edition 2024; zero Swift required)"
 if command -v cargo >/dev/null 2>&1 && [ -f desktop/Cargo.toml ]; then
   cargo fmt --manifest-path desktop/Cargo.toml \
@@ -84,6 +95,15 @@ if command -v rustfmt >/dev/null 2>&1; then
 else
   echo "RUSTFMT_SKIPPED (rustfmt not on PATH)"
 fi
+) >"$logs/format" 2>&1 &
+format=$!
+
+status=0
+for group in catalog source format; do
+  wait "${!group}" || { rc=$?; if [ "$status" -eq 0 ]; then status=$rc; fi; }
+  cat "$logs/$group"
+done
+if [ "$status" -ne 0 ]; then exit "$status"; fi
 
 ELAPSED_S="$(python3 -c "import time; print(f'{(time.monotonic_ns() - ${START_NS}) / 1e9:.2f}s')")"
 echo "PREPUSH_FAST_OK (${ELAPSED_S})"

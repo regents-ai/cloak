@@ -7,9 +7,7 @@ use super::super::break_ui::{
     preview_provider_cooldown,
 };
 use super::super::schema::{CloudProviderKey, CloudProviderSchema};
-use super::super::state::{
-    BoundlessMethod, CloudPostureStamp, CloudUiState, OpenGradientTab, OrbioModeTab,
-};
+use super::super::state::{CloudPostureStamp, CloudUiState, OpenGradientTab, OrbioModeTab};
 use crate::spheres::shared_integration::{ensure, redacted_error};
 use crate::workspace::WorkspaceWindow;
 use chrono::Utc;
@@ -45,7 +43,7 @@ fn provider_has_live_config(key: CloudProviderKey, ui: &CloudUiState) -> bool {
             OpenGradientTab::PrivateOhttp => has_key || vault.opengradient_auth_present,
             OpenGradientTab::VerifiedX402 => wallet(WalletKind::OpenGradient),
         },
-        CloudProviderKey::Boundless if ui.boundless_method != BoundlessMethod::ApiKey => {
+        CloudProviderKey::Boundless if ui.boundless_method.requires_wallet_payment() => {
             wallet(WalletKind::Tempo)
         }
         CloudProviderKey::Venice if !ui.venice_pays_with_key => wallet(WalletKind::Venice),
@@ -359,34 +357,20 @@ pub(crate) fn render_rail_balance_groups(
 }
 
 pub(crate) fn render_spend_breakdown_strip(snap: &CloudActivitySnapshot, cx: &App) -> Div {
-    let settled_total = snap
-        .settled_wallet_micro_usd
-        .saturating_add(snap.settled_account_credits_micro_usd);
-    let settled_sub = if snap.settled_diem_credits_micro_usd > 0 {
-        format!(
-            "Wallet {} · Acct {} · {} DIEM",
-            Format::usd_micros(snap.settled_wallet_micro_usd),
-            Format::usd_micros(snap.settled_account_credits_micro_usd),
-            cloak_core::spend_guard::format_diem(snap.settled_diem_credits_micro_usd)
-        )
-    } else {
-        format!(
-            "Wallet {} · Account {}",
-            Format::usd_micros(snap.settled_wallet_micro_usd),
-            Format::usd_micros(snap.settled_account_credits_micro_usd)
-        )
+    let wallet = snap.settled_wallet_micro_usd;
+    let account = snap.settled_account_credits_micro_usd;
+    let diem = snap.settled_diem_credits_micro_usd;
+    let settled_total = wallet.saturating_add(account);
+    let settled_sub = match (wallet, account) {
+        (0, 0) => "No USD charges",
+        (0, _) => "Account credit",
+        (_, 0) => "Wallet",
+        _ => "After refunds",
     };
     let pending_total = snap
         .pending_reserved_micro_usd
         .saturating_add(snap.pending_ambiguous_micro_usd);
-    let pending_sub = if snap.pending_count > 0 {
-        format!(
-            "{} active/unresolved",
-            Format::plural(snap.pending_count, "item", "items")
-        )
-    } else {
-        "No pending holds".into()
-    };
+    let pending_sub = Format::plural(snap.pending_count, "request", "requests");
     let estimated_total = snap
         .estimated_wallet_micro_usd
         .saturating_add(snap.estimated_account_credits_micro_usd);
@@ -415,7 +399,7 @@ pub(crate) fn render_spend_breakdown_strip(snap: &CloudActivitySnapshot, cx: &Ap
             cx,
         ));
     }
-    wrap.child(MetricStrip::render(
+    wrap = wrap.child(MetricStrip::render(
         [
             MetricItem::new("Settled", Format::usd_micros(settled_total))
                 .subtitle(settled_sub)
@@ -431,7 +415,22 @@ pub(crate) fn render_spend_breakdown_strip(snap: &CloudActivitySnapshot, cx: &Ap
             .subtitle(refunded_sub),
         ],
         cx,
-    ))
+    ));
+    let mut split = Vec::new();
+    if wallet > 0 && account > 0 {
+        split.push(format!("Wallet {}", Format::usd_micros(wallet)));
+        split.push(format!("Account {}", Format::usd_micros(account)));
+    }
+    if diem > 0 {
+        split.push(format!(
+            "{} DIEM",
+            cloak_core::spend_guard::format_diem(diem)
+        ));
+    }
+    if !split.is_empty() {
+        wrap = wrap.child(UiSurface::quiet(split.join(" · "), cx));
+    }
+    wrap
 }
 
 pub(crate) fn retention_scope_label(snap: &CloudActivitySnapshot) -> String {
@@ -449,10 +448,14 @@ pub(crate) fn render_cloud_receipt_row(
     cx: &App,
 ) -> AnyElement {
     let ev = &row.event;
-    let cost = row
-        .actual_charge_micro_usd
-        .or(ev.compute_value_micro_usd)
+    let cost = ev
+        .compute_value_micro_usd
         .map(Format::usd_micros)
+        .or_else(|| {
+            row.actual_charge_micro_usd
+                .filter(|_| row.is_pending && ev.funding_kind == CloudFundingKind::WalletPayment)
+                .map(|amount| format!("{} upfront", Format::usd_micros(amount)))
+        })
         .unwrap_or_else(|| "Cost unknown".into());
     let (status_lbl, status_tone) = if row.is_pending {
         ("Pending", NoticeTone::SecurityOrange)
@@ -497,7 +500,10 @@ pub(crate) fn render_cloud_receipt_row(
         .items_center()
         .child(StatusPill::label(funding_lbl, NoticeTone::Neutral, cx))
         .children(refund_pill)
-        .child(StatusPill::label(status_lbl, status_tone, cx))
+        .children(
+            (row.refund_status != CloudRefundStatus::Pending)
+                .then(|| StatusPill::label(status_lbl, status_tone, cx)),
+        )
         .child(UiSurface::heading_xs(cost).font_features(ThemeTokens::tabular_nums()));
     let mut sub_parts = vec![
         Format::end_truncate(&ev.app_name, 28),
@@ -506,9 +512,21 @@ pub(crate) fn render_cloud_receipt_row(
     if let Some(tx) = row.tx_hash.as_deref().filter(|s| !s.is_empty()) {
         sub_parts.push(format!("tx {}", Format::middle_truncate(tx, 14)));
     }
-    if let Some(note) = ev.note.as_deref().filter(|s| !s.is_empty()) {
+    if row.refund_status == CloudRefundStatus::None
+        && let Some(note) = ev.note.as_deref().filter(|s| !s.is_empty())
+    {
         sub_parts.push(Format::end_truncate(note, 36));
     }
+    let rail = match ev.rail_label.split_once(" · ") {
+        Some((prefix, asset))
+            if prefix.ends_with(" account")
+                && ev.funding_kind == CloudFundingKind::AccountCredit =>
+        {
+            asset
+        }
+        Some((prefix, detail)) if prefix.eq_ignore_ascii_case(&row.provider_name) => detail,
+        _ => ev.rail_label.as_str(),
+    };
     VirtualList::row(
         ("cloud-act-row", ix),
         50.0,
@@ -516,7 +534,7 @@ pub(crate) fn render_cloud_receipt_row(
         format!(
             "{} · {} · {}",
             Format::end_truncate(&row.provider_name, 24),
-            Format::end_truncate(&ev.rail_label, 24),
+            Format::end_truncate(rail, 24),
             Format::middle_truncate(&ev.model, 32)
         ),
         Some(sub_parts.join(" · ").into()),

@@ -2,7 +2,6 @@ mod models;
 
 use super::detail::ProviderPanel;
 use super::schema::{CloudProviderKey, CloudTab};
-use super::state::BoundlessMethod;
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 use crate::state::{CloakSphere, GuardToken};
 use crate::workspace::WorkspaceWindow;
@@ -117,10 +116,10 @@ impl BoundlessUi {
     }
 }
 
-fn method_button(method: BoundlessMethod, selected: bool, busy: bool, cx: &App) -> Button {
+fn method_button(method: BoundlessRailKind, selected: bool, busy: bool, cx: &App) -> Button {
     let tok = ThemeTokens::of(cx);
     let (label, hint, fill, border): (&str, &str, Hsla, Hsla) = match method {
-        BoundlessMethod::Base => (
+        BoundlessRailKind::BaseX402 => (
             "Base",
             "Pay per request in USDC on Base",
             rgb(0x0000ff).into(),
@@ -130,13 +129,13 @@ fn method_button(method: BoundlessMethod, selected: bool, busy: bool, cx: &App) 
                 rgb(0x0000ff).into()
             },
         ),
-        BoundlessMethod::Tempo => (
+        BoundlessRailKind::Tempo => (
             "Tempo",
             "USDC.e deposit channel on Tempo",
             rgb(0xffffff).into(),
             tok.fg.opacity(if tok.dark { 0.72 } else { 0.42 }),
         ),
-        BoundlessMethod::ApiKey => (
+        BoundlessRailKind::ApiKey => (
             "API Key",
             "Pay with your Boundless account API key",
             if tok.dark {
@@ -148,7 +147,7 @@ fn method_button(method: BoundlessMethod, selected: bool, busy: bool, cx: &App) 
         ),
     };
     let light_ink = if selected {
-        method != BoundlessMethod::Tempo
+        method != BoundlessRailKind::Tempo
     } else {
         tok.dark
     };
@@ -168,13 +167,13 @@ fn method_button(method: BoundlessMethod, selected: bool, busy: bool, cx: &App) 
         .hover(if selected { bg } else { ink.opacity(0.08) })
         .active(if selected { bg } else { ink.opacity(0.14) });
     let mark = match method {
-        BoundlessMethod::Tempo => {
+        BoundlessRailKind::Tempo => {
             BrandMark::logo_sized(BrandLogo::TempoWordmark, 54., 12., light_ink)
         }
-        BoundlessMethod::Base | BoundlessMethod::ApiKey => h_flex()
+        BoundlessRailKind::BaseX402 | BoundlessRailKind::ApiKey => h_flex()
             .gap(px(5.))
             .text_color(ink)
-            .child(if method == BoundlessMethod::Base {
+            .child(if method == BoundlessRailKind::BaseX402 {
                 BrandMark::logo(BrandLogo::Base, 14., light_ink)
             } else {
                 BrandMark::icon(LucideIcon::KeyRound, 13.)
@@ -260,8 +259,8 @@ fn tour_steps(track: BoundlessTourTrack) -> &'static [(&'static str, &'static st
             ),
             (
                 "One shared self-custodial wallet",
-                "Your Boundless wallet lives in Cloak's local encrypted vault. You can copy its \
-                 address, bridge USDC in Private Funds, or export the private key after verifying it's you.",
+                "Your Boundless wallet lives in Cloak's encrypted storage. You can copy its \
+                 address, bridge USDC in Money or back up your account in Wallets.",
                 "Funds",
             ),
             (
@@ -291,8 +290,8 @@ fn tour_steps(track: BoundlessTourTrack) -> &'static [(&'static str, &'static st
                 "Tempo",
             ),
             (
-                "Fund and bridge from Private Funds",
-                "Move Base USDC or ETH into Tempo USDC.e from Private Funds or Cloud Overview, \
+                "Fund and bridge from Money",
+                "Move Base USDC or ETH into Tempo USDC.e from Money or Cloud Overview, \
                  using the same self-custodial Boundless wallet.",
                 "Funds",
             ),
@@ -370,7 +369,7 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    pub(super) fn boundless_header(&self, selected: BoundlessMethod, cx: &Context<Self>) -> Div {
+    pub(super) fn boundless_header(&self, selected: BoundlessRailKind, cx: &Context<Self>) -> Div {
         let busy = self.session.read(cx).locked
             || self.boundless_ui.verifying.is_some()
             || self.service.boundless_review().is_some();
@@ -403,7 +402,7 @@ impl WorkspaceWindow {
                             Btn::Ghost,
                             move |this, w, cx| {
                                 this.boundless_ui.tour_track = match selected {
-                                    BoundlessMethod::Tempo => BoundlessTourTrack::TempoMpp,
+                                    BoundlessRailKind::Tempo => BoundlessTourTrack::TempoMpp,
                                     _ => BoundlessTourTrack::BaseX402,
                                 };
                                 this.boundless_ui.tour_step = 0;
@@ -438,11 +437,11 @@ impl WorkspaceWindow {
                     .gap(px(8.))
                     .flex_wrap()
                     .items_center()
-                    .child(button(BoundlessMethod::Base))
+                    .child(button(BoundlessRailKind::BaseX402))
                     .child(divider())
-                    .child(button(BoundlessMethod::Tempo))
+                    .child(button(BoundlessRailKind::Tempo))
                     .child(divider())
-                    .child(button(BoundlessMethod::ApiKey))
+                    .child(button(BoundlessRailKind::ApiKey))
                     .child(div().flex_1())
                     .child(method_info(cx)),
             )
@@ -578,7 +577,7 @@ impl WorkspaceWindow {
             let (jump_label, jump_sphere) = match jump_target {
                 "Base" => ("Open Boundless · Base", CloakSphere::Cloud),
                 "Tempo" => ("Open Boundless · Tempo", CloakSphere::Cloud),
-                "Funds" => ("Open Private Funds", CloakSphere::PrivateFunds),
+                "Funds" => ("Open Money", CloakSphere::PrivateFunds),
                 "Apps" => ("Open Connected Apps", CloakSphere::Apps),
                 _ => ("Open Chat", CloakSphere::Chat),
             };
@@ -637,9 +636,9 @@ impl WorkspaceWindow {
                                         jump_owner.update(cx, |this, cx| {
                                             if matches!(jump_target, "Base" | "Tempo") {
                                                 let m = if jump_target == "Base" {
-                                                    BoundlessMethod::Base
+                                                    BoundlessRailKind::BaseX402
                                                 } else {
-                                                    BoundlessMethod::Tempo
+                                                    BoundlessRailKind::Tempo
                                                 };
                                                 this.update_cloud_ui(cx, |ui| {
                                                     ui.select_boundless_method(m);
@@ -875,8 +874,9 @@ impl WorkspaceWindow {
             |w, res, _| {
                 w.boundless_ui.reconciling = false;
                 w.boundless_ui.reconcile_note = Some(match res {
-                    Ok(0) => "Checked Base RPC — all receipts are up to date.".into(),
-                    Ok(n) => format!("Updated {n} Base receipt(s) from on-chain confirmation."),
+                    Ok(0) => "No new receipt checks.".into(),
+                    Ok(1) => "Checked 1 Base receipt.".into(),
+                    Ok(n) => format!("Checked {n} Base receipts."),
                     Err(e) => e,
                 });
             },
@@ -999,7 +999,11 @@ impl WorkspaceWindow {
             .collect()
     }
 
-    fn boundless_wallet(&self, method: BoundlessMethod, cx: &mut Context<Self>) -> FormPageBuilder {
+    fn boundless_wallet(
+        &self,
+        method: BoundlessRailKind,
+        cx: &mut Context<Self>,
+    ) -> FormPageBuilder {
         let form = FormPageBuilder::new("boundless-wallet")
             .gap(12.)
             .bare_section("boundless-funding", cx);
@@ -1018,7 +1022,7 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        if method == BoundlessMethod::ApiKey {
+        if method == BoundlessRailKind::ApiKey {
             return form;
         }
         let Some(addr) = st
@@ -1029,6 +1033,7 @@ impl WorkspaceWindow {
         else {
             return form.row(self.tempo_wallet_setup(cx));
         };
+        let can_export = st.vault_snapshot.boundless_key_exportable;
         let export_busy = self.boundless_ui.export_busy;
         let export_error = self.boundless_ui.export_error.clone();
         let short = format!(
@@ -1064,8 +1069,10 @@ impl WorkspaceWindow {
             .items_center()
             .child(copy)
             .children(self.wallet_actions("boundless", None, cx))
-            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
-            .child(export);
+            .when(can_export, |row| {
+                row.child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
+                    .child(export)
+            });
         form.sub("Wallet Address", short, actions, cx)
             .when_some(self.wallet_fields("boundless", cx), FormPageBuilder::row)
             .when_some(export_error, |f, err| {
@@ -1076,7 +1083,7 @@ impl WorkspaceWindow {
     pub(super) fn render_boundless_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let allowed = self.boundless_allowed(cx);
         let network = allowed && self.boundless_scope(cx).is_some();
-        let rows = self.boundless_model_picker(BoundlessMethod::Base, allowed, cx);
+        let rows = self.boundless_model_picker(BoundlessRailKind::BaseX402, allowed, cx);
         let mut history = if allowed {
             self.service.boundless_activity()
         } else {
@@ -1175,7 +1182,7 @@ impl WorkspaceWindow {
             }
         }
 
-        let mut form = self.boundless_wallet(BoundlessMethod::Base, cx);
+        let mut form = self.boundless_wallet(BoundlessRailKind::BaseX402, cx);
         let session_rows = if allowed {
             self.render_boundless_task_session_rows(
                 "boundless-stop-session",
@@ -1208,8 +1215,8 @@ impl WorkspaceWindow {
         let active_session = allowed
             .then(|| self.service.boundless_snapshot().active_session)
             .flatten();
-        let rows = self.boundless_model_picker(BoundlessMethod::Tempo, allowed, cx);
-        self.boundless_wallet(BoundlessMethod::Tempo, cx)
+        let rows = self.boundless_model_picker(BoundlessRailKind::Tempo, allowed, cx);
+        self.boundless_wallet(BoundlessRailKind::Tempo, cx)
             .row(self.token_tor_switch_row("boundless-tempo-token-tor-switch", panel, cx))
             .when_some(active_session, |f, sess| {
                 let rem = Format::countdown(sess.remaining_secs as i64);
@@ -1248,7 +1255,7 @@ impl WorkspaceWindow {
 
     pub(super) fn render_boundless_api_key_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let rows =
-            self.boundless_model_picker(BoundlessMethod::ApiKey, self.boundless_allowed(cx), cx);
+            self.boundless_model_picker(BoundlessRailKind::ApiKey, self.boundless_allowed(cx), cx);
         v_flex()
             .id("boundless-api-key")
             .w_full()

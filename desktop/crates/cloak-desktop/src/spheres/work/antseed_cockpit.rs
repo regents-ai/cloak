@@ -759,6 +759,9 @@ impl WorkWorkbenchView {
             }
             AntCmd::SelectX402Wallet(kind) => {
                 self.local.antseed_cockpit.selected_x402_wallet = Some(kind);
+                if self.break_ui_mode(cx) == BreakUiMode::Normal {
+                    self.load_antseed_wallet_async(cx);
+                }
                 cx.notify();
             }
             AntCmd::OpenPrivateFunds => self.nav_to(
@@ -988,7 +991,7 @@ impl WorkWorkbenchView {
             ),
             (
                 "antseed-handoff-wallet",
-                lbl("Private Funds", funds, ""),
+                lbl("Money", funds, ""),
                 CloakDestination::PrivateFunds {
                     sub: PrivateFundsSubRoute::Overview,
                 },

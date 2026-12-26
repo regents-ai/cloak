@@ -1739,7 +1739,7 @@ impl RegentsWorkbenchView {
             GuardianStatus::Empty if !cfg!(feature = "pack-private-crypto") => {
                 "Backups require the Private pack."
             }
-            GuardianStatus::Empty if !sess.private_unlocked => "Unlock Private to back up wallets.",
+            GuardianStatus::Empty if !sess.private_unlocked => "Unlock Money to back up wallets.",
             GuardianStatus::Empty => "No backup staged on this computer.",
             GuardianStatus::Staged => "Encrypted backup staged on this computer.",
             GuardianStatus::ConfirmClear => {
@@ -1826,7 +1826,7 @@ impl RegentsWorkbenchView {
         };
         let open_az = Btn::act(
             "regents-open-aztec-zktls",
-            format!("Open Private → Aztec ({badge})"),
+            format!("Open Money → Private Money → Aztec ({badge})"),
             Btn::Ghost,
             cx.listener(|t, _, w, cx| {
                 let dest = CloakDestination::PrivateFunds {
@@ -1875,7 +1875,7 @@ impl RegentsWorkbenchView {
             ),
             (
                 "agents-open-private-funds",
-                "Open Private Funds",
+                "Open Money",
                 CloakSphere::PrivateFunds,
             ),
         ];

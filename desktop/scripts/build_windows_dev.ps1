@@ -184,13 +184,7 @@ try {
                     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $StageBins $_.Name)
                 }
             }
-            $StageTor = Join-Path $StageDir "tor"
-            New-Item -ItemType Directory -Force -Path $StageTor | Out-Null
-            Copy-Item -LiteralPath $TorSrc -Destination (Join-Path $StageTor "tor.exe")
-            Get-ChildItem -LiteralPath $CandidateTorDir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
-                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $StageTor $_.Name)
-            }
-            $TorStatus = "staged from $TorSrc -> binaries\tor.exe, tor\tor.exe"
+            $TorStatus = "staged from $TorSrc -> binaries\tor.exe"
             break
         }
 
@@ -302,8 +296,7 @@ try {
         "binaries\cloak-wallet.exe",
         "web-tools\cloak-web.exe",
         "web-tools\firecrawl-local.exe",
-        "llama-runtime\llama-server.exe",
-        "tor\tor.exe"
+        "llama-runtime\llama-server.exe"
     )
     $LlamaStage = Join-Path $StageDir "llama-runtime"
     if (Test-Path -LiteralPath $LlamaStage) {
@@ -337,11 +330,17 @@ try {
         $DefaultWinPacks = Join-Path $Root "desktop\packaging\runtime-packs-windows.json"
         if (Test-Path -LiteralPath $DefaultWinPacks) { $DefaultWinPacks } else { "" }
     }
-    if ($EffectivePacksManifest -ne "") {
-        if (-not (Test-Path -LiteralPath $EffectivePacksManifest)) {
-            throw "Missing RuntimePacksManifest file: $EffectivePacksManifest"
+    $PackManifests = @()
+    if ($EffectivePacksManifest) { $PackManifests += $EffectivePacksManifest }
+    if ($env:CLOAK_RUNTIME_PACK_FRAGMENTS_DIR) {
+        $PackManifests += @(Get-ChildItem -LiteralPath $env:CLOAK_RUNTIME_PACK_FRAGMENTS_DIR -File -Filter "*.manifest-fragment.json" |
+            Sort-Object Name | Select-Object -ExpandProperty FullName)
+    }
+    foreach ($PackManifest in $PackManifests) {
+        if (-not (Test-Path -LiteralPath $PackManifest)) {
+            throw "Missing RuntimePacksManifest file: $PackManifest"
         }
-        $PmDoc = Get-Content -LiteralPath $EffectivePacksManifest -Raw | ConvertFrom-Json
+        $PmDoc = Get-Content -LiteralPath $PackManifest -Raw | ConvertFrom-Json
         if ($PmDoc.pins) {
             foreach ($ep in $PmDoc.pins) {
                 if ($ep.part -and -not $SeenParts.ContainsKey($ep.part)) {
@@ -350,8 +349,9 @@ try {
                 }
             }
         }
-        $PacksList = if ($PmDoc.runtimePacks) { $PmDoc.runtimePacks } elseif ($PmDoc.runtime_packs) { $PmDoc.runtime_packs } else { @() }
-        foreach ($rp in $PacksList) { $RuntimePacks += $rp }
+        foreach ($rp in @($PmDoc.runtimePacks) + @($PmDoc.runtime_packs)) {
+            if ($rp.id -and $rp.id -notin $RuntimePacks.id) { $RuntimePacks += $rp }
+        }
     }
 
     $ManifestObj = [ordered]@{

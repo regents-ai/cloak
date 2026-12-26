@@ -1,0 +1,394 @@
+//! Paper predictions. The caller supplies local, consented evidence and the
+//! current network policy. No chat text is sent to the two external services.
+pub mod assist;
+pub mod chains;
+pub mod daily;
+pub mod desk;
+pub mod forecast;
+pub mod matching;
+pub mod products;
+pub mod replay;
+
+use chrono::{DateTime, Local, NaiveDate};
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+pub const GRADES: [u8; 3] = [95, 98, 100];
+pub const SIZES: [u32; 5] = [200, 100, 50, 25, 0];
+pub const BANKROLLS: [u32; 3] = [100, 1000, 10000];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    Conviction,
+    Research,
+}
+impl Lane {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Conviction => "Conviction",
+            Self::Research => "External Research",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Limit {
+    pub grade: u8,
+    pub bps: u32,
+}
+impl Default for Limit {
+    fn default() -> Self {
+        Self { grade: 98, bps: 0 }
+    }
+}
+
+pub struct Row {
+    pub id: String,
+    pub title: String,
+    pub closes: DateTime<Local>,
+    pub binary: bool,
+    pub evidence: Vec<Evidence>,
+    pub cents: u32,
+    pub conflict: bool,
+    pub reason: Option<&'static str>,
+}
+pub struct Evidence {
+    pub lane: Lane,
+    pub thread: String,
+    pub message: u64,
+    pub attribution: String,
+    pub quote: String,
+    pub grade: u8,
+    pub yes: bool,
+}
+
+impl Limit {
+    pub fn share(bps: u32) -> String {
+        if bps == 0 {
+            "Watch".into()
+        } else {
+            format!("{}.{:02}%", bps / 100, bps % 100)
+        }
+    }
+
+    pub fn label(self, lane: Lane) -> String {
+        format!(
+            "{}  ·  ≥ {}  ·  {}",
+            lane.name(),
+            self.grade,
+            Self::share(self.bps)
+        )
+    }
+}
+
+impl Evidence {
+    fn side(&self) -> &'static str {
+        if self.yes { "Yes" } else { "No" }
+    }
+
+    pub fn label(&self) -> String {
+        format!(
+            "{}  ·  {}  ·  Match {}",
+            self.lane.name(),
+            self.side(),
+            self.grade
+        )
+    }
+}
+
+impl Row {
+    pub fn allocation(&self) -> String {
+        match (self.evidence.first(), self.reason) {
+            (None, _) if self.binary => "No matching forecast".into(),
+            (None, _) => "Browse only · no clear Yes or No question".into(),
+            (_, Some(reason)) => format!("{reason} · No allocation"),
+            (Some(e), None) => format!(
+                "Paper {}  ·  ${}.{:02}",
+                e.side(),
+                self.cents / 100,
+                self.cents % 100
+            ),
+        }
+    }
+
+    pub fn deadline(&self) -> String {
+        format!(
+            "{}  ·  Closes {}",
+            self.id,
+            self.closes.format("%b %-d, %Y %H:%M\u{a0}%Z")
+        )
+    }
+}
+
+pub struct Market {
+    pub id: String,
+    pub title: String,
+    pub closes: DateTime<Local>,
+    key: Option<Vec<String>>,
+    release: Option<(String, NaiveDate)>,
+}
+
+impl Market {
+    pub fn new(id: &str, title: &str, closes: DateTime<Local>) -> Self {
+        let release = title
+            .strip_prefix("Will ")
+            .and_then(|s| s.strip_suffix('?'))
+            .and_then(|s| s.split_once(" be "))
+            .and_then(|(name, pred)| {
+                forecast::suggest(
+                    &format!("{name} will be {pred}."),
+                    Local::now().fixed_offset(),
+                )
+            })
+            .map(|f| (f.subject.to_lowercase(), f.by));
+        Self {
+            id: id.into(),
+            title: title.into(),
+            closes,
+            key: matching::key(title),
+            release,
+        }
+    }
+
+    fn parse(v: &Value) -> Option<Self> {
+        if !v.get("status")?.as_str()?.eq_ignore_ascii_case("open") {
+            return None;
+        }
+        let id = v.get("event")?.as_str()?;
+        let title = v.get("name")?.as_str()?.trim();
+        if !crate::coinbase_cli::prediction::market_id(id)
+            || title.is_empty()
+            || title.len() > 300
+            || title.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let closes = chains::time(v.get("closesAt")?)?.with_timezone(&Local);
+        (closes > Local::now()).then(|| Self::new(id, title, closes))
+    }
+}
+
+fn catalogue(json: Value) -> Result<Vec<Market>, String> {
+    let events = json
+        .get("events")
+        .and_then(Value::as_array)
+        .ok_or("Coinbase returned an unfamiliar market list.")?;
+    let mut seen = BTreeSet::new();
+    let mut markets: Vec<_> = events
+        .iter()
+        .take(100)
+        .filter_map(Market::parse)
+        .filter(|m| seen.insert(m.id.clone()))
+        .collect();
+    if markets.is_empty() && !events.is_empty() {
+        return Err("No open events with a usable closing time.".into());
+    }
+    markets.sort_by_key(|m| m.closes);
+    Ok(markets)
+}
+
+impl Market {
+    pub fn paper_row(
+        &self,
+        evidence: Vec<Evidence>,
+        limits: &[Limit; 2],
+        bankroll: u32,
+        remaining: u32,
+        needs_refresh: bool,
+    ) -> Row {
+        let conflict = evidence.windows(2).any(|pair| pair[0].yes != pair[1].yes);
+        let mut cents = 0;
+        // One event, one budget. Agreement never doubles exposure.
+        let mut qualified = false;
+        for e in &evidence {
+            let limit = limits[e.lane as usize];
+            if e.grade < limit.grade {
+                continue;
+            }
+            qualified = true;
+            if limit.bps > 0 {
+                let amount = bankroll * limit.bps / 100;
+                cents = if cents == 0 {
+                    amount
+                } else {
+                    amount.min(cents)
+                };
+            }
+        }
+        let reason = if conflict {
+            Some("Forecasts disagree")
+        } else if needs_refresh {
+            Some("Refresh to resume sizing")
+        } else if !qualified {
+            Some("Below your match threshold")
+        } else if cents == 0 {
+            Some("Watch only")
+        } else if cents > remaining {
+            Some("Outside the remaining paper bankroll")
+        } else {
+            None
+        };
+        if reason.is_some() {
+            cents = 0;
+        }
+        Row {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            closes: self.closes,
+            binary: self.key.is_some(),
+            evidence,
+            cents,
+            conflict,
+            reason,
+        }
+    }
+}
+
+// The daily list belongs to Predict. It can refresh or be discarded without
+// resetting the agent's watches. No conversation text is stored here.
+#[derive(Default)]
+pub struct EventList {
+    pub limits: [Limit; 2],
+    pub bankroll: Option<u32>,
+    pub markets: Vec<Market>,
+    pub attempt: Option<NaiveDate>,
+    pub error: Option<String>,
+    loaded: Option<DateTime<Local>>,
+    samples: bool,
+}
+
+#[derive(Default)]
+pub struct Board {
+    pub desk: desk::Desk,
+    pub limits: [Limit; 2],
+    pub bankroll: u32,
+    pub rows: Vec<Row>,
+    pub loaded: Option<DateTime<Local>>,
+    pub stale: bool,
+    pub samples: bool,
+    pub busy: bool,
+    pub refresh_due: bool,
+    pub blocked: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Board {
+    pub fn overview(&self) -> Option<String> {
+        let when = self.loaded?.format("%b %-d, %H:%M");
+        let list = if self.samples {
+            "Fictional samples"
+        } else {
+            "Coinbase"
+        };
+        if self.rows.is_empty() {
+            return Some(format!("{list} · {when} · No open events"));
+        }
+        let matched = self.rows.iter().filter(|r| !r.evidence.is_empty()).count();
+        Some(format!(
+            "{list}  ·  {when}  ·  {matched} of {} matched",
+            self.rows.len()
+        ))
+    }
+
+    pub fn assigned_cents(&self) -> u32 {
+        self.rows.iter().map(|r| r.cents).sum()
+    }
+}
+
+impl Market {
+    pub fn samples() -> Vec<Self> {
+        let closes = DateTime::parse_from_rfc3339("2030-02-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Local);
+        [
+            ("atlas4", "Will Atlas 4 be public by January 31, 2030?"),
+            ("atlas5", "Will Atlas 5 be public by January 31, 2030?"),
+            ("nova", "Will Nova ship 10,000 units by January 31, 2030?"),
+        ]
+        .map(|(id, name)| Market::new(id, name, closes))
+        .into()
+    }
+}
+
+impl EventList {
+    pub fn install(&mut self, markets: Vec<Market>, samples: bool) {
+        self.loaded = Some(Local::now());
+        self.samples = samples;
+        self.error = None;
+        self.markets = markets;
+    }
+
+    pub fn clear(&mut self) {
+        self.markets.clear();
+        self.loaded = None;
+        self.attempt = None;
+        self.error = None;
+        self.samples = false;
+    }
+
+    pub fn contains_open(&self, id: &str) -> bool {
+        !self.samples
+            && self
+                .markets
+                .iter()
+                .any(|m| m.id == id && m.closes > Local::now())
+    }
+
+    /// Only ask the owner for eligible evidence when markets are in scope.
+    pub fn board(
+        &self,
+        desk: &desk::Desk,
+        mode: desk::Mode,
+        busy: bool,
+        paused: bool,
+        blocked: Option<String>,
+        evidence: impl Fn(usize, NaiveDate) -> Vec<Evidence>,
+    ) -> Board {
+        let mut view = Board {
+            desk: desk.snapshot(mode),
+            busy,
+            blocked,
+            ..Board::default()
+        };
+        if !mode.markets() {
+            view.blocked = view
+                .blocked
+                .map(|_| "Use Normal Web with Offline Session off to check Chainagent.".to_owned());
+            return view;
+        }
+
+        let now = Local::now();
+        let today = now.date_naive();
+        view.error = self.error.clone();
+        view.limits = self.limits;
+        view.bankroll = self.bankroll.unwrap_or(1000);
+        view.loaded = self.loaded;
+        view.samples = self.samples;
+        view.stale = !self.samples && self.loaded.is_some_and(|t| t.date_naive() != today);
+        if view.stale {
+            view.refresh_due =
+                !paused && !busy && desk.review.is_none() && self.attempt != Some(today);
+            return view;
+        }
+
+        let mut remaining = view.bankroll * 100;
+        for (i, market) in self
+            .markets
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.closes > now)
+        {
+            let row = market.paper_row(
+                evidence(i, today),
+                &self.limits,
+                view.bankroll,
+                remaining,
+                self.error.is_some(),
+            );
+            remaining -= row.cents;
+            view.rows.push(row);
+        }
+        view.rows.sort_by_key(|r| r.evidence.is_empty());
+        view
+    }
+}
