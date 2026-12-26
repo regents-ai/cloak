@@ -2,8 +2,8 @@
 
 use super::ChatViewCtx;
 use super::state::{DetailsTab, inset_box};
-use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::workspace_agent::compute_context_usage_estimate;
+use cloak_desktop_service::domains::workspace_agent::runtime::chat_route_uses_tor;
 use cloak_desktop_service::{ConversationThread, ProjectGrant, TurnReceipt, UsageKind};
 use cloak_ui_kit::{
     Btn, FormPageBuilder, Format, InspectorDrawer, NoticeTone, Row, SectionTabs, StatusPill,
@@ -65,19 +65,8 @@ fn route_guarantees(eff: &str, vc: &ChatViewCtx<'_>) -> ((String, bool), String,
     let local = matches!(eff, "local" | "external_local");
     let rs = vc.service.door_route_settings();
     let door = vc.service.door_gateway_snapshot();
-    let tor = !local
-        && (vc.sess.security_profile == SecurityProfile::AnonCloud
-            || eff == "zkapi"
-            || match eff {
-                "near" => rs.near_tor,
-                "orbio_incognito" | "orbio_gateway" => rs.orbio_tor,
-                "prime_inference" => rs.prime_tor,
-                "pearl" => rs.pearl_tor,
-                "blackthorn" => rs.blackthorn_tor,
-                "gray" => rs.gray_via_tor,
-                "antseed" => false,
-                _ => rs.token_tor,
-            });
+    let tor = chat_route_uses_tor(eff, vc.sess.security_profile, &rs);
+    let connected = door.cover_traffic.tor_available;
     let net = if eff == "external_local" {
         (
             "Network: Loopback server · May forward requests".into(),
@@ -88,12 +77,12 @@ fn route_guarantees(eff: &str, vc: &ChatViewCtx<'_>) -> ((String, bool), String,
     } else if tor {
         (
             Format::pick(
-                vc.sess.tor_available,
-                "Network: Tor · Provider can not see your IP",
-                "Network: Tor required (Tor not running)",
+                connected,
+                "Network: Tor connected",
+                "Network: Tor required (disconnected)",
             )
             .into(),
-            !vc.sess.tor_available,
+            !connected,
         )
     } else {
         (

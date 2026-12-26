@@ -34,6 +34,25 @@ pub(crate) fn pick<T>(cond: bool, t: T, f: T) -> T {
     if cond { t } else { f }
 }
 
+/// A live daemon alone does not mean a model is serving requests.
+#[cfg(feature = "pack-p2p-serving")]
+pub(crate) fn darkbloom_serving(ws_id: EntityId, cx: &App) -> Option<bool> {
+    let view = SphereViewRegistry::<WorkWorkbenchView>::get(ws_id, cx)?;
+    let work = view.read(cx);
+    let session = work.session.read(cx);
+    let db = &work.darkbloom;
+    Some(
+        db.is_live_connected()
+            && !session.offline_session_enforced
+            && work.is_work_tab_live_running(schema::WorkTabId::Darkbloom, session, cx)
+            && db
+                .telemetry
+                .status
+                .as_ref()
+                .is_some_and(cloak_pack_p2p_serving::darkbloom::st_serving),
+    )
+}
+
 pub(crate) fn remove_work_view(ws_id: EntityId, cx: &mut App) {
     SphereViewRegistry::<WorkWorkbenchView>::remove(ws_id, cx);
 }
@@ -72,7 +91,7 @@ impl WorkspaceWindow {
         let funds_ent = self.funds.clone();
         let initial_visible = self.active_sphere == CloakSphere::Work && !self.help_open;
         let win_id = self.window_id.clone();
-        SphereViewRegistry::get_or_insert(ws_id, cx, |cx| {
+        let work = SphereViewRegistry::get_or_insert(ws_id, cx, |cx| {
             let mut view = WorkWorkbenchView::new(
                 (shell, ws_id, win_id),
                 svc,
@@ -90,7 +109,20 @@ impl WorkspaceWindow {
                     this.on_shell_notified(vis, cx);
                 }));
             view
-        })
+        });
+        #[cfg(feature = "pack-p2p-serving")]
+        if cloak_platform::PlatformCapabilities::current().is_macos() {
+            let mut serving = false;
+            cx.observe(&work, move |ws, _, cx| {
+                let active = darkbloom_serving(ws_id, cx).unwrap_or(false);
+                if active != serving {
+                    serving = active;
+                    ws.sync_native_tray_state(cx);
+                }
+            })
+            .detach();
+        }
+        work
     }
 
     pub(crate) fn should_activate_taskmarket_draft(&self, cx: &App) -> bool {

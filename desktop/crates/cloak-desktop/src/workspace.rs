@@ -622,11 +622,11 @@ impl WorkspaceWindow {
         ws
     }
 
-    pub(crate) fn sync_native_tray_state(&self, cx: &mut App) {
+    pub(crate) fn sync_native_tray_state(&self, cx: &mut Context<Self>) {
         let is_dev = cx
             .try_global::<crate::updater::AppBundleIdentity>()
             .is_none_or(|id| id.is_dev);
-        crate::macos_shell_bridge::publish_widget_snapshot(&self.service, is_dev);
+        crate::macos_shell_bridge::publish_snapshot_for_window(&self.service, is_dev, Some(cx));
         if !tray::has_native_tray(cx) {
             return;
         }

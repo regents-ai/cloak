@@ -1096,6 +1096,21 @@ fn check_profile_allows_provider(
     Ok(())
 }
 
+/// Use the dispatcher's transport choice for the route currently shown in Chat and the Mac widget.
+pub fn chat_route_uses_tor(
+    route_id: &str,
+    profile: SecurityProfile,
+    settings: &CloudRouteSettings,
+) -> bool {
+    let Some(route) = map_route_to_door(route_id).filter(|route| route.is_cloud()) else {
+        return false;
+    };
+    let Some(provider) = super::catalog::provider_definition(route_id) else {
+        return false;
+    };
+    route_wants_tor(route, provider, route_by_id(route_id), profile, settings)
+}
+
 /// Blackthorn's Tor preference applies only to remote policy checks.
 fn route_wants_tor(
     door_route: DoorRoute,

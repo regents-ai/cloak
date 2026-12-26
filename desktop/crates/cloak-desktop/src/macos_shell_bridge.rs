@@ -5,7 +5,9 @@
 //! cleanly with zero raw `#[cfg(target_os = ...)]` branches in `cloak-desktop`.
 
 use crate::workspace::WorkspaceWindow;
+use cloak_core::CoverLiveState;
 use cloak_core::security_profile::SecurityProfile;
+use cloak_desktop_service::domains::workspace_agent::runtime::chat_route_uses_tor;
 use cloak_desktop_service::service::{DesktopService, DoorGatewayConfig, DoorGatewaySnapshot};
 use cloak_platform::chrome::ShellCommand;
 use cloak_platform::{
@@ -26,39 +28,41 @@ fn build_widget_snapshot_from_door(
     offline: bool,
     active_mode: &str,
     local_ready: bool,
+    via_tor: bool,
 ) -> WidgetSnapshotPayload {
-    let running = !locked && !offline && !door.suspended && door.running && !door.paused;
-    let starting = !locked
-        && !offline
-        && !door.suspended
-        && door.enabled
-        && !door.paused
-        && !door.running
-        && door.last_error.is_none()
-        && door.policy_error.is_none();
-    let needs_attention =
-        !locked && !offline && (door.last_error.is_some() || door.policy_error.is_some());
-
-    let (phase_raw, phase_title) = if locked {
-        ("paused", "Locked")
+    let offline = offline || door.offline_session_enforced;
+    let inactive = if locked {
+        Some(("paused", "Locked"))
     } else if offline {
-        ("paused", "Offline")
-    } else if running {
-        ("running", "Running")
-    } else if starting {
-        ("preparing", "Starting…")
-    } else if needs_attention {
-        ("needsAttention", "Needs attention")
+        Some(("paused", "Offline"))
+    } else if !door.security_profile.allows_any_cloud() {
+        Some(("paused", "Local only"))
+    } else if door.paused || door.suspended || !door.enabled {
+        Some(("paused", "Paused"))
+    } else if door.last_error.is_some() || door.policy_error.is_some() {
+        Some(("needsAttention", "Needs attention"))
+    } else if !door.running {
+        Some(("preparing", "Starting…"))
     } else {
-        ("paused", "Paused")
+        None
     };
-
+    let cover = &door.cover_traffic;
+    // The shared widget treats "running" as a Tor claim. Its other active
+    // state keeps Pause available while the listener is on without Tor.
+    let (phase_raw, phase_title) = inactive.unwrap_or(match (via_tor, cover.tor_available) {
+        (true, true) => ("running", "Running"),
+        (true, false) => ("preparing", "Tor disconnected"),
+        (false, _) if active_mode == "local" => ("preparing", "Local"),
+        (false, _) => ("preparing", "Direct connection"),
+    });
     WidgetSnapshotPayload {
         phase_raw: phase_raw.to_owned(),
         phase_title: phase_title.to_owned(),
         start_step_title: None,
-        cover_enabled: door.cover_traffic.configured_enabled
-            || door.cover_traffic.required_by_policy,
+        cover_enabled: inactive.is_none()
+            && cover.tor_available
+            && cover.effective_enabled
+            && cover.live_state == CoverLiveState::Active,
         active_mode: active_mode.to_owned(),
         local_ready,
         anon_v_expiry_days: None,
@@ -72,6 +76,14 @@ fn build_widget_snapshot_from_door(
 /// Publishes the live operational status snapshot to the shared macOS widget App Group and
 /// requests a WidgetKit timeline refresh (no-op for dev builds and non-macOS hosts).
 pub fn publish_widget_snapshot(service: &DesktopService, is_dev: bool) {
+    publish_snapshot_for_window(service, is_dev, None);
+}
+
+pub(crate) fn publish_snapshot_for_window(
+    service: &DesktopService,
+    is_dev: bool,
+    window: Option<&Context<WorkspaceWindow>>,
+) {
     let snap = service.snapshot().ok();
     let locked = snap.as_ref().is_none_or(|s| s.locked);
     if locked {
@@ -82,25 +94,34 @@ pub fn publish_widget_snapshot(service: &DesktopService, is_dev: bool) {
     }
     let door = service.door_gateway_snapshot();
     let offline = snap.as_ref().is_some_and(|s| s.offline_session_enforced);
-    let (active_mode, local_ready) = if locked {
-        ("local", false)
+    let (active_mode, local_ready, via_tor) = if locked {
+        ("local", false, false)
     } else {
         let ws = service.workspace_agent_snapshot();
-        let mode = match ws
+        let route = ws
             .active_thread
             .as_ref()
-            .map(|t| t.selected_route_id.as_str())
-        {
-            Some("near") => "near",
-            Some("zkapi") => "v",
-            Some("local" | "external_local") | None => "local",
-            Some(_) => "token",
+            .map_or("local", |t| t.effective_route_id());
+        let mode = match route {
+            "near" => "near",
+            "zkapi" => "v",
+            "local" | "external_local" => "local",
+            _ => "token",
         };
         let ready = !ws.missing_local_model || service.cached_apple_foundation_ready();
-        (mode, ready)
+        let via_tor =
+            chat_route_uses_tor(route, door.security_profile, &service.door_route_settings());
+        (mode, ready, via_tor)
     };
     let mut payload =
-        build_widget_snapshot_from_door(&door, locked, offline, active_mode, local_ready);
+        build_widget_snapshot_from_door(&door, locked, offline, active_mode, local_ready, via_tor);
+    #[cfg(feature = "pack-p2p-serving")]
+    if !locked && !offline && !door.suspended && !door.offline_session_enforced {
+        payload.serving_active =
+            window.and_then(|cx| crate::spheres::work::darkbloom_serving(cx.entity_id(), cx));
+    }
+    #[cfg(not(feature = "pack-p2p-serving"))]
+    let _ = window;
     if !locked {
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         payload.anon_v_expiry_days = service
@@ -125,7 +146,7 @@ pub fn publish_widget_snapshot_after_lock(
     if is_dev {
         return;
     }
-    let payload = build_widget_snapshot_from_door(door, locked, offline, "local", false);
+    let payload = build_widget_snapshot_from_door(door, locked, offline, "local", false, false);
     write_widget_snapshot(is_dev, &payload);
     reload_os_widgets_and_controls(is_dev);
 }
@@ -152,7 +173,8 @@ pub fn apply_widget_control_command(
     let allows_cloud = !snap.offline_session_enforced
         && !matches!(snap.security_profile, SecurityProfile::LocalOnly);
     let door = service.door_gateway_snapshot();
-    let running_or_starting = !door.paused && !door.suspended && (door.running || door.enabled);
+    let running_or_starting =
+        allows_cloud && !door.paused && !door.suspended && (door.running || door.enabled);
 
     match cmd {
         WidgetCommandKind::Start => {
@@ -337,7 +359,7 @@ pub fn handle_authenticated_widget_url(
         return Some(true);
     }
     let ok = route_widget_navigation_command(dispatched.command, service, view, window, cx);
-    publish_widget_snapshot(service, is_dev);
+    publish_snapshot_for_window(service, is_dev, Some(cx));
     Some(ok)
 }
 
