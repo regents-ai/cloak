@@ -63,7 +63,6 @@ define_brand_logos! {
         Phala => "phala.png", TILE;
         Boundless => "boundless.png", TEMPLATE;
         Venice => "venice.png", TILE_BORDER;
-        Surplus => "surplus.png", TILE_BORDER;
         Chutes => "chutes.png", TEMPLATE;
         Orbio => "orbio.png", PLAIN;
         Prime => "prime.png", TEMPLATE;
@@ -95,6 +94,7 @@ define_brand_logos! {
         Seal => "seal.png", PLAIN;
     ],
     extra: [
+        Surplus => "surplus.png", "../assets/surplus.png", PLAIN;
         Blackthorn => "blackthorn.png", "../assets/blackthorn.png", TILE;
         Dolphin => "dolphin.png", "../../../packaging/assets/logos/dolphin.png", TILE;
         Fireworks => "fireworks.png", "../../../packaging/assets/logos/fireworks.png", TILE_BORDER;

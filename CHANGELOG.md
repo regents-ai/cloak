@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Each integration example now has its own title. The Surplus, Morph, Fluence, OffRouter and Fireworks logos are clearer.
 - Mac builds now use Rust for the desktop, dictation, hardware checks and AppleScript. Use the menu bar or AppleScript for quick actions. Desktop widgets and native Shortcuts actions are retired.
 
 - Choose which account pays for Antseed or OpenRouter without losing your draft. Wallets now shows pending payments and credit delivery separately.
