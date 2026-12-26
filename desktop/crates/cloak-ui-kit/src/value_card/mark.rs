@@ -131,16 +131,18 @@ impl Mark {
 
     // Some brands ship on a solid tile. Isolate the foreground channel from
     // those tiles instead of treating the entire opaque square as a logo.
-    fn coverage(self, [b, g, r, a]: [u8; 4]) -> f32 {
+    fn coverage(self, [_, g, r, a]: [u8; 4]) -> f32 {
         use BrandLogo::*;
-        let (b, g, r) = (b as f32 / 255., g as f32 / 255., r as f32 / 255.);
+        let (g, r) = (g as f32 / 255., r as f32 / 255.);
         let ink = match self {
             Self::Brand(Near | Malibu | Bio | Yukon) => (r - 0.15) * 1.3,
             Self::Brand(Blackthorn | Dolphin) => (g - 0.53) * 2.25,
             Self::Brand(Phala | Techtree) => (0.65 - g) * 2.,
             Self::Brand(Morph) => (g - 0.10) * 1.6,
-            Self::Brand(Venice | Imd | Fireworks | Lutheos) => 1. - r,
-            Self::Brand(Surplus) => (0.91 - b) * 2.5,
+            Self::Brand(Venice | Imd | Lutheos | Fluence) => 1. - r,
+            Self::Brand(Fireworks) => (0.97 - r) * 1.25,
+            // Keep the shaded left pane above the animated contour's halfway cutoff.
+            Self::Brand(OffRouter) => (g - 0.02) * 8.,
             Self::Brand(Poidh) => (r - 0.40) * 1.9,
             Self::Brand(Taskmarket) => (g - 0.25) * 1.55,
             Self::Brand(Railgun) => (g - 0.10) * 1.65,

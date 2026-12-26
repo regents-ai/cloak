@@ -154,6 +154,7 @@ pub struct IntegrationCard {
     pub name: &'static str,
     pub headline: &'static str,
     pub line: &'static str,
+    pub example_headline: &'static str,
     pub example: &'static str,
     mark: Mark,
     accent: u32,
@@ -245,7 +246,12 @@ impl IntegrationCard {
         };
         ValueCard {
             name: self.name.into(),
-            headline: if showing { "Example" } else { self.headline }.into(),
+            headline: if showing {
+                self.example_headline
+            } else {
+                self.headline
+            }
+            .into(),
             line: if showing { self.example } else { self.line }.into(),
             action: if showing {
                 "Back to overview"
