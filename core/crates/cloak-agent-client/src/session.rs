@@ -39,19 +39,20 @@ const STOP_GRACE_PERIOD: Duration = Duration::from_secs(3);
 const WORKER_RELEASE_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_SOURCE_EXCERPT_BYTES: usize = 64 * 1024;
 
-pub const SAMPLE_PROJECT_NAME: &str = "Juniper Pottery";
-pub const SAMPLE_PROMPT: &str = "Check the workshop time on my homepage against the event notes. Suggest a fix if the times differ.";
+pub const SAMPLE_PROJECT_NAME: &str = "Download page";
+pub const SAMPLE_PROMPT: &str =
+    "Check the download version against the release notes. Show me the correction before saving.";
 
 const SAMPLE_INDEX_MD: &str = concat!(
-    "# Juniper Pottery\n\n",
-    "Small-batch stoneware made in our neighborhood studio.\n\n",
-    "## Upcoming Workshop\n\n",
-    "Join our wheel-throwing workshop this Saturday at 10 am at the studio.\n",
+    "# Download page\n\n",
+    "Install the desktop app for your platform.\n\n",
+    "## Current version\n\n",
+    "Download version 2.3.0 for Mac, Windows or Linux.\n",
 );
 
-const SAMPLE_WORKSHOP_MD: &str = concat!(
-    "# Studio Event Notes\n\n",
-    "Wheel-throwing workshop — Saturday at 2 pm (moved from morning for kiln unloading).\n",
+const SAMPLE_RELEASES_MD: &str = concat!(
+    "# Release notes\n\n",
+    "Desktop app version 2.3.1 fixes a startup issue on all platforms.\n",
 );
 
 /// Host-verified file content read during the active session for Review source evidence.
@@ -700,8 +701,8 @@ impl AgentService {
         Ok(st.snapshot())
     }
 
-    /// Creates an isolated ephemeral copy of the built-in Juniper Pottery sample project
-    /// (`index.md` + `workshop.md`) without requesting access to any personal folder.
+    /// Creates a temporary project for checking a download page
+    /// (`index.md` + `releases.md`) without requesting access to any personal folder.
     /// The temporary copy is automatically deleted on `clear()` or drop.
     pub fn choose_sample_project(
         &self,
@@ -736,12 +737,12 @@ impl AgentService {
         }
 
         let tmp = tempfile::Builder::new()
-            .prefix("cloak-juniper-pottery-")
+            .prefix("cloak-agent-draft-")
             .tempdir()
             .map_err(|e| AgentClientError::Io(e.to_string()))?;
         std::fs::write(tmp.path().join("index.md"), SAMPLE_INDEX_MD)
             .map_err(|e| AgentClientError::Io(e.to_string()))?;
-        std::fs::write(tmp.path().join("workshop.md"), SAMPLE_WORKSHOP_MD)
+        std::fs::write(tmp.path().join("releases.md"), SAMPLE_RELEASES_MD)
             .map_err(|e| AgentClientError::Io(e.to_string()))?;
 
         let session_gen = self.next_generation.fetch_add(1, Ordering::AcqRel);
@@ -750,7 +751,7 @@ impl AgentService {
         *st = SessionState::empty(session_gen);
         st.grant = Some(grant);
         st.is_sample_project = true;
-        st.sample_files = vec!["index.md".into(), "workshop.md".into()];
+        st.sample_files = vec!["index.md".into(), "releases.md".into()];
         st.suggested_prompt = Some(SAMPLE_PROMPT.to_owned());
         st._sample_dir = Some(tmp);
         st.pinned_model = Some(model);

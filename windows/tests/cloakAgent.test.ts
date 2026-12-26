@@ -61,10 +61,10 @@ test("Cloak Agent active phase and observed stage labels never fabricate token a
   );
 });
 
-test("Juniper Pottery sample UX copy and stale conflict wording match spec", () => {
+test("Temporary project UX copy and stale conflict wording match spec", () => {
   assert.equal(
     agentPrimaryActionLabel({ isSampleProject: true, messages: [] }),
-    "Check times",
+    "Check version",
   );
   assert.equal(
     agentPrimaryActionLabel({

@@ -38,8 +38,7 @@ use crate::host_readonly::{OAuthCallbackParams, ReadOnlyHostSnapshot, inspect_re
 use crate::ledger::AttemptRecord;
 use crate::ledger::{HostLedger, ServiceMeta};
 #[cfg(any(test, feature = "fixture-pilot"))]
-use crate::preferences::seed_juniper_pottery_preferences;
-use crate::preferences::{JuniperAgentRun, JuniperProjectFixture};
+use crate::preferences::fixture_preferences;
 use crate::runtime_bridge::RuntimeBridge;
 
 pub(crate) struct ServiceInner {
@@ -66,8 +65,6 @@ pub(crate) struct ServiceInner {
     pub(crate) preferences: PreferencesDocument,
     pub(crate) ephemeral_chat_notes:
         BTreeMap<(String, u64), Vec<crate::domains::preferences::EphemeralChatPreference>>,
-    pub(crate) juniper_project: JuniperProjectFixture,
-    pub(crate) last_juniper_run: Option<JuniperAgentRun>,
     pub(crate) pending_share_plan: Option<PendingSharePlan>,
     pub(crate) disposable_apps_home: PathBuf,
     pub(crate) cloak_onefold_data_dir: PathBuf,
@@ -275,7 +272,7 @@ impl DesktopService {
         #[cfg(any(test, feature = "fixture-pilot"))]
         let preferences = match preferences {
             None if fixture_mode => {
-                let seeded = seed_juniper_pottery_preferences();
+                let seeded = fixture_preferences();
                 ledger.save_preferences(&seeded)?;
                 Some(seeded)
             }
@@ -345,8 +342,6 @@ impl DesktopService {
             db_path,
             preferences,
             ephemeral_chat_notes: BTreeMap::new(),
-            juniper_project: JuniperProjectFixture::default(),
-            last_juniper_run: None,
             pending_share_plan: None,
             disposable_apps_home,
             cloak_onefold_data_dir,

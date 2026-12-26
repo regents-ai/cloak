@@ -274,13 +274,13 @@ mod imp {
 
     pub fn build_context_packs(mode: BreakUiMode) -> Vec<ContextPackRow> {
         const ROWS: &[&str] = &[
-            "pack-juniper|Juniper Pottery|3|sha256:4a9c71e2b8f014c9d3a108f2e6b7c5412a8e910f|1|ReadProjects · WritePackHandoffs",
+            "pack-release|Release review|3|sha256:4a9c71e2b8f014c9d3a108f2e6b7c5412a8e910f|1|ReadProjects · WritePackHandoffs",
             "pack-gpui|Regents Cloak Desktop Rebuild|11|sha256:9c18d4e07f5a3b2c1d8e6f4a0921b3c7d5e8f1a2|7|ReadLibraryFiles · ReadProjects",
         ];
         Format::pipe_parse(&ROWS[..take_n(mode, 2, 2)], 6, |p| ContextPackRow {
             id: p[0].into(),
-            title: if mode == BreakUiMode::WorstCase && p[0] == "pack-juniper" {
-                format!("Juniper Pottery · {}", H::WORST_NAME)
+            title: if mode == BreakUiMode::WorstCase && p[0] == "pack-release" {
+                format!("{} · {}", p[1], H::WORST_NAME)
             } else {
                 p[1].into()
             },

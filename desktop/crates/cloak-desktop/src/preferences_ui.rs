@@ -1,5 +1,5 @@
 //! GPUI Kit 1.0 surfaces for AI Profile (`Local -> AI Profile -> How I work`, Onefold v0.2.3),
-//! Chat/Agent preference disclosure & Juniper Pottery two-tool check, and
+//! Chat/Agent preference disclosure and
 //! Connected Apps optional Onefold sharing (`Save a copy in this app`).
 
 use crate::spheres::local::{
@@ -198,10 +198,8 @@ impl WorkspaceWindow {
 
     pub(crate) fn refresh_preferences_store(&mut self, cx: &mut Context<Self>) {
         let doc = self.service.preferences_snapshot();
-        let last_run = self.service.last_juniper_run();
         self.update_prefs(cx, |store| {
             store.doc = doc;
-            store.last_juniper_run = last_run;
         });
     }
 
@@ -289,49 +287,6 @@ impl WorkspaceWindow {
             input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
         }
         self.update_local_ui(cx, |s| s.capture_review = None);
-    }
-
-    pub fn run_juniper_check_action(&mut self, cx: &mut Context<Self>) {
-        let active_tid = self.service.workspace_agent_snapshot().active_thread_id;
-        match self.service.run_juniper_pottery_check(None) {
-            Ok(run) => {
-                self.update_prefs(cx, |p| {
-                    p.last_juniper_run = Some(run);
-                    p.juniper_run_thread_id = (!active_tid.is_empty()).then_some(active_tid);
-                });
-                self.refresh_preferences_store(cx);
-            }
-            Err(err) => self.set_pref_notice(err.to_string(), cx),
-        }
-    }
-
-    pub fn apply_juniper_patch_action(&mut self, cx: &mut Context<Self>) {
-        let Some(run) = self.prefs.read(cx).last_juniper_run.clone() else {
-            return;
-        };
-        match self
-            .service
-            .apply_juniper_patch(&run.run_id, &run.pinned_revision)
-        {
-            Ok(updated) => self.update_prefs(cx, |p| p.last_juniper_run = Some(updated)),
-            Err(err) => self.set_pref_notice(err.to_string(), cx),
-        }
-    }
-
-    pub fn revoke_juniper_preferences_action(&mut self, cx: &mut Context<Self>) {
-        let Some(run) = self.prefs.read(cx).last_juniper_run.clone() else {
-            return;
-        };
-        match self.service.revoke_active_agent_preferences(&run.run_id) {
-            Ok(updated) => {
-                self.update_prefs(cx, |p| {
-                    p.last_juniper_run = Some(updated);
-                    p.status_notice = Some("Changes apply to new conversations.".into());
-                });
-                self.refresh_preferences_store(cx);
-            }
-            Err(err) => self.set_pref_notice(err.to_string(), cx),
-        }
     }
 
     /// Surface 1: `Local -> AI Profile -> How I work` (Onefold v0.2.3).
@@ -1237,7 +1192,7 @@ impl WorkspaceWindow {
     }
 
     /// Surface 2 (embedded inside `CloakSphere::Chat`): field-scoped toggles, compact summary,
-    /// `Details -> Preferences used` with 3-bucket provenance, and Juniper Pottery Check card.
+    /// Show which preferences were included, available, or excluded.
     pub(crate) fn render_chat_preferences_header(
         &self,
         cx: &mut Context<Self>,
@@ -1276,18 +1231,12 @@ impl WorkspaceWindow {
             Some(_) => "Preferences off".into(),
             None => "Preferences excluded".into(),
         };
-        let active_juniper_run = store.last_juniper_run.as_ref().filter(|_| {
-            store
-                .juniper_run_thread_id
-                .as_deref()
-                .is_none_or(|tid| tid == active_tid)
-        });
-        let prefs_changed = active_juniper_run.is_some_and(|run| {
-            !run.revoked
-                && provenance
-                    .as_ref()
-                    .is_some_and(|rep| rep.revision != run.pinned_revision)
-        });
+        let prefs_changed = provenance.is_some()
+            && thread.as_ref().is_some_and(|thread| {
+                let audit = &thread.preference_audit;
+                !audit.included_items.is_empty()
+                    && audit.preference_revision != store.doc.revision_counter
+            });
 
         let tokens = ThemeTokens::of(cx);
         let panel = |id: &'static str| {
@@ -1331,12 +1280,6 @@ impl WorkspaceWindow {
                                 p.show_preferences_used_details = !p.show_preferences_used_details;
                             });
                         }),
-                    ))
-                    .child(Btn::act(
-                        "juniper-run-check",
-                        "Check Juniper Pottery",
-                        Btn::Primary,
-                        cx.listener(|this, _, _, cx| this.run_juniper_check_action(cx)),
                     )),
             )
             .when(store.show_preferences_used_details, |el| {
@@ -1392,15 +1335,6 @@ impl WorkspaceWindow {
                     "Use updated preferences in a new chat",
                     Btn::Primary,
                     cx.listener(|this, _, window, cx| {
-                        let prev_tid = this.service.workspace_agent_snapshot().active_thread_id;
-                        if !prev_tid.is_empty() {
-                            this.update_prefs(cx, |p| {
-                                if p.last_juniper_run.is_some() && p.juniper_run_thread_id.is_none()
-                                {
-                                    p.juniper_run_thread_id = Some(prev_tid);
-                                }
-                            });
-                        }
                         if this.start_new_local_chat(None, window, cx) {
                             this.refresh_preferences_store(cx);
                             this.set_pref_notice(
@@ -1413,48 +1347,11 @@ impl WorkspaceWindow {
                 el.child(
                     PostureBanner::new(
                         NoticeTone::InfoBlue,
-                        "Preferences changed since this conversation started. Active runs keep their initial preferences.",
+                        "Preferences have changed since the last message. Current work keeps its original preferences.",
                     )
                     .action(new_chat_btn)
                     .render(cx)
                     .id("chat-prefs-updated-banner"),
-                )
-            })
-            .when_some(active_juniper_run, |el, run| {
-                el.child(
-                    panel("juniper-run-card")
-                        .gap_1()
-                        .child(UiSurface::heading_xs(
-                            "Juniper Pottery Check · Tools: read_file, propose_patch",
-                        ))
-                        .child(div().text_xs().child(run.reply_text.clone()))
-                        .child(
-                            div()
-                                .p_1()
-                                .rounded(px(ThemeTokens::RADIUS_INPUT))
-                                .bg(tokens.card_surface)
-                                .text_xs()
-                                .child(run.proposed_diff.clone()),
-                        )
-                        .when_some(run.notice.clone(), |el, note| el.child(UiSurface::quiet(note, cx)))
-                        .child(Btn::pair(
-                            Btn::of(
-                                "juniper-apply-patch",
-                                Format::pick(run.patch_applied, "Applied", "Apply"),
-                                Btn::Primary,
-                                run.patch_applied || run.patch_invalidated,
-                                cx.listener(|this, _, _, cx| this.apply_juniper_patch_action(cx)),
-                            ),
-                            Btn::of(
-                                "juniper-revoke-prefs",
-                                "Revoke & Stop",
-                                Btn::Ghost,
-                                run.revoked,
-                                cx.listener(|this, _, _, cx| {
-                                    this.revoke_juniper_preferences_action(cx)
-                                }),
-                            ),
-                        )),
                 )
             })
             .when_some(store.status_notice.clone(), |el, msg| {

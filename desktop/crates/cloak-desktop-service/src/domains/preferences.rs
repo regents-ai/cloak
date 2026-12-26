@@ -19,9 +19,6 @@ use uuid::Uuid;
 
 use crate::domains::types::{SaveAckScope, ServiceError};
 use crate::domains::workspace_agent::saved_chat::matches_scope;
-use crate::preferences::{
-    JUNIPER_REVOKED_NOTICE, JuniperAgentRun, apply_juniper_run_patch, execute_juniper_pottery_check,
-};
 use crate::service::{DesktopService, ServiceInner, broadcast_workspace_update};
 
 /// Maximum characters preserved in Rust `AiProfileStore` records without truncation.
@@ -88,7 +85,6 @@ pub struct RevocationReport {
     pub new_revision_counter: u64,
     pub revoked_revisions_count: usize,
     pub cleared_ephemeral_count: usize,
-    pub invalidated_juniper_run: bool,
     pub invalidated_share_plan: bool,
     pub notice: String,
 }
@@ -296,11 +292,6 @@ fn normalize_ws_lower(s: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn revoke_juniper_run(run: &mut JuniperAgentRun) {
-    (run.patch_invalidated, run.revoked, run.notice) =
-        (true, true, Some(JUNIPER_REVOKED_NOTICE.to_owned()));
-}
-
 fn prov_row(
     id: String,
     label: impl Into<String>,
@@ -325,14 +316,6 @@ impl ServiceInner {
         self.preferences = proposed;
         self.pending_share_plan = None;
         Ok(())
-    }
-
-    fn juniper_run(&self, id: &str) -> Result<JuniperAgentRun, ServiceError> {
-        self.last_juniper_run
-            .as_ref()
-            .filter(|r| r.run_id == id)
-            .cloned()
-            .ok_or_else(|| ServiceError::NotFound(id.to_owned()))
     }
 
     fn apply_revocation(
@@ -370,7 +353,6 @@ impl DesktopService {
         pub fn preferences_snapshot(&self) -> PreferencesDocument { preferences }
         pub fn disposable_apps_home(&self) -> PathBuf { disposable_apps_home }
         pub fn cloak_onefold_data_dir(&self) -> PathBuf { cloak_onefold_data_dir }
-        pub fn last_juniper_run(&self) -> Option<JuniperAgentRun> { last_juniper_run }
     }
 
     pub fn quarantined_spend_ledger(&self) -> Option<PathBuf> {
@@ -843,49 +825,6 @@ impl DesktopService {
         })
     }
 
-    pub fn run_juniper_pottery_check(
-        &self,
-        req_override: Option<ResolveRequest>,
-    ) -> Result<JuniperAgentRun, ServiceError> {
-        let mut g = self.unlocked_pref("running the Juniper check")?;
-        let req = req_override.unwrap_or_else(|| {
-            ResolveRequest::for_local_agent(g.preferences.active_agent_guide_id.clone())
-        });
-        let run = execute_juniper_pottery_check(&g.preferences, &g.juniper_project, &req)?;
-        g.last_juniper_run = Some(run.clone());
-        Ok(run)
-    }
-
-    pub fn apply_juniper_patch(
-        &self,
-        run_id: &str,
-        expected_revision: &str,
-    ) -> Result<JuniperAgentRun, ServiceError> {
-        let g = &mut *self.unlocked_pref("applying Juniper changes")?;
-        let mut run = g.juniper_run(run_id)?;
-        apply_juniper_run_patch(
-            &g.preferences,
-            &mut g.juniper_project,
-            &mut run,
-            expected_revision,
-        )?;
-        g.last_juniper_run = Some(run.clone());
-        Ok(run)
-    }
-
-    pub fn revoke_active_agent_preferences(
-        &self,
-        run_id: &str,
-    ) -> Result<JuniperAgentRun, ServiceError> {
-        let mut g = self.lock_inner();
-        let mut run = g.juniper_run(run_id)?;
-        g.apply_revocation([run.pinned_revision.clone()], false)?;
-        revoke_juniper_run(&mut run);
-        g.last_juniper_run = Some(run.clone());
-        self.finish_preference_revocation(g);
-        Ok(run)
-    }
-
     fn finish_preference_revocation(&self, mut g: MutexGuard<'_, ServiceInner>) {
         let sessions = g.workspace_agent.take_all_agent_sessions();
         broadcast_workspace_update(&mut g, None);
@@ -907,16 +846,9 @@ impl DesktopService {
                 revs.insert(r.revision);
             }
         }
-        if let Some(run) = &g.last_juniper_run {
-            revs.insert(run.pinned_revision.clone());
-        }
         let revoked_revisions_count = revs.len();
-        let (invalidated_share_plan, invalidated_juniper_run) =
-            (g.pending_share_plan.is_some(), g.last_juniper_run.is_some());
+        let invalidated_share_plan = g.pending_share_plan.is_some();
         let (new_revision_counter, cleared_ephemeral_count) = g.apply_revocation(revs, true)?;
-        if let Some(run) = &mut g.last_juniper_run {
-            revoke_juniper_run(run);
-        }
         self.finish_preference_revocation(g);
         let why = match reason.trim() {
             "" => "Revoked active preferences.",
@@ -926,7 +858,6 @@ impl DesktopService {
             new_revision_counter,
             revoked_revisions_count,
             cleared_ephemeral_count,
-            invalidated_juniper_run,
             invalidated_share_plan,
             notice: format!(
                 "{why} Active runs and caches were invalidated (rev {new_revision_counter}). \

@@ -71,7 +71,7 @@ cargo +1.100.1 run --locked -p cloak-desktop --features fixture-pilot -- \
 4. Open **`p3` (Simulated Test Transfer)**: verify initial focus is NOT on confirm (pressing `Enter` does nothing), tick the explicit risk acknowledgment checkbox, click **Confirm test transfer**, then restart with the same `--db <path>` flag — exactly one confirmed result survives restart with unchanged holds.
 5. Open **`p2` (Private two-transaction fixture)**: observe Tx 1 (`Submitted`) and Tx 2 (`OutcomeUnknown` displaying `"We couldn’t confirm whether it was sent. Check status before trying again."`) with zero note material and no generic retry button.
 6. Switch to **Chat** or keep the streaming chat replay active throughout steps 1–5 — caret, scroll position, and responsiveness remain smooth while reviews open and mutate.
-7. Open **Local** (**AI Profile · How I work**): review the editable Juniper Pottery candidate (*"Save this preference?"* — `"Show the change first. Use everyday language."`, default scope `On this device · Cloak Agent`), save it (confirming zero external app files are touched), optionally select the **Writing** guide, then switch to **Chat**, run **Check Juniper Pottery**, inspect **Details · Preferences used**, verify only explicit **Apply** edits `homepage.md`, and optionally preview/apply/check/remove external sharing to Claude Code inside the isolated disposable app home under **Apps**.
+7. Open **Local → AI Profile → How I work** in the disposable profile. Edit and save a preference. In **Chat**, review **Details → Preferences used**. In **Apps**, preview sharing with Claude Code, then apply, check, and remove the copy in the isolated app home.
 
 ---
 

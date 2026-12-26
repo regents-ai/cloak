@@ -760,31 +760,13 @@ impl WorkspaceWindow {
             ui.snapshots_scroll.clone(),
         );
         let blocked = self.session.read(cx).locked || self.is_any_break_ui_active(cx);
-        let actions = Btn::pair(
-            Btn::v_win(
-                "local-projects-try-sample",
-                "Try sample (Juniper Pottery)",
-                Btn::Primary,
-                blocked,
-                |this, _, cx| {
-                    if this.local_action_generation(cx).is_some() {
-                        let msg = match this.service.workspace_try_juniper_sample() {
-                            Ok(_) => "Opened Juniper Pottery sample in a new local chat.".into(),
-                            Err(e) => format!("Could not open Juniper sample: {e}"),
-                        };
-                        this.set_local_status_notice(msg, cx);
-                    }
-                },
-                cx,
-            ),
-            Btn::v_win(
-                "local-snapshot-capture",
-                "Capture Snapshot",
-                Btn::Ghost,
-                blocked,
-                |this, _, cx| this.capture_knowledge_snapshot(cx),
-                cx,
-            ),
+        let actions = Btn::v_win(
+            "local-snapshot-capture",
+            "Capture Snapshot",
+            Btn::Primary,
+            blocked,
+            |this, _, cx| this.capture_knowledge_snapshot(cx),
+            cx,
         )
         .into_any_element();
         let snap_count = snaps.len();
@@ -831,7 +813,7 @@ impl WorkspaceWindow {
                 EmptyState::new(
                     "projects-grants-empty",
                     "No project folders granted yet",
-                    "Use Try sample above or grant a project folder in Chat Agent mode.",
+                    "Choose a project folder in Chat using Agent mode.",
                 )
                 .render(cx),
                 cx,

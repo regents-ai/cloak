@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Chat and Local.** Removed the preset project and scripted replies. Chat shows your actual preferences and project changes.
+
 - Quill’s feather now uses the Regents crown’s 13 squares in the sidebar and Customize Sidebar.
 - In dark mode, blue buttons use white labels on solid blue. Selected icons, links and focus rings
   use a deeper blue. Custom teal and orange tints stay the same.

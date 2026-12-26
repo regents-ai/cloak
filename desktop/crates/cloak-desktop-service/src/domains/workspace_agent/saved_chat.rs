@@ -4366,7 +4366,7 @@ mod saved_chat_rev1_1_tests {
     }
 
     #[test]
-    fn st1_attachments_isolate_blobs_waiting_items_cloud_and_juniper_opens_fresh_thread() {
+    fn st1_attachments_isolate_blobs_waiting_items_cloud_and_new_project() {
         let (_dir, svc, tid_a) = open_test_service();
         let tid_b = svc
             .workspace_start_new_chat_for_route("local", "", None)
@@ -4474,42 +4474,47 @@ mod saved_chat_rev1_1_tests {
             Err(StartTurnError::Rejected(_))
         ));
 
-        // 4. Juniper sample opens a fresh local-only Agent thread without overwriting active chat.
+        // 4. Opening a project in a fresh Agent thread preserves the previous chat.
         let _ = svc.workspace_select_thread(&tid_a);
         let before_title = svc.workspace_thread_by_id(&tid_a).unwrap().title.clone();
-        let snap = svc.workspace_try_juniper_sample().expect("juniper sample");
+        let project = tempfile::tempdir().unwrap();
+        svc.workspace_new_thread(ChatMode::Agent, None)
+            .expect("new project");
+        let snap = svc
+            .workspace_grant_folder_path(project.path().to_str().unwrap())
+            .expect("temporary project");
         assert_ne!(snap.active_thread_id, tid_a);
         let orig = svc.workspace_thread_by_id(&tid_a).unwrap();
         assert_eq!(orig.title, before_title);
         assert_eq!(orig.project_grant_id, None);
         assert_eq!(svc.chat_get_thread(&tid_a).unwrap().draft, "draft-C");
-        let jun_id = snap.active_thread_id;
-        let jun = svc.workspace_thread_by_id(&jun_id).unwrap();
-        assert_eq!(jun.mode, ChatMode::Agent);
-        assert!(jun.project_grant_id.is_some());
+        let project_id = snap.active_thread_id;
+        let project_thread = svc.workspace_thread_by_id(&project_id).unwrap();
+        assert_eq!(project_thread.mode, ChatMode::Agent);
+        assert!(project_thread.project_grant_id.is_some());
 
-        // 5. The locked sample cannot receive direct or previously queued Agent attachments.
-        svc.workspace_attach_bytes_to_thread(&jun_id, "outside.txt", b"Workshop at 4:45 pm")
+        // 5. Agent mode rejects direct and queued attachments without losing them.
+        svc.workspace_attach_bytes_to_thread(&project_id, "outside.txt", b"New version")
             .unwrap();
-        let rj = svc.chat_get_thread(&jun_id).unwrap().draft_rev;
+        let rj = svc.chat_get_thread(&project_id).unwrap().draft_rev;
         let vj = svc
-            .chat_edit_draft(&jun_id, rj, "Check workshop time")
+            .chat_edit_draft(&project_id, rj, "Check the release notes")
             .unwrap();
         assert!(matches!(
             svc.chat_start_turn(
-                &jun_id,
+                &project_id,
                 vj.draft_rev,
                 "req-st1-agent-dir",
-                "Check workshop time"
+                "Check the release notes"
             ),
             Err(StartTurnError::Rejected(_))
         ));
         assert_eq!(
-            svc.chat_get_thread(&jun_id).unwrap().draft,
-            "Check workshop time"
+            svc.chat_get_thread(&project_id).unwrap().draft,
+            "Check the release notes"
         );
         assert_eq!(
-            svc.workspace_thread_by_id(&jun_id)
+            svc.workspace_thread_by_id(&project_id)
                 .unwrap()
                 .attachments
                 .len(),
@@ -4521,16 +4526,19 @@ mod saved_chat_rev1_1_tests {
         );
         svc.workspace_set_mode(ChatMode::Ask);
         let qj = svc
-            .chat_queue_draft(&jun_id, svc.chat_get_thread(&jun_id).unwrap().draft_rev)
+            .chat_queue_draft(
+                &project_id,
+                svc.chat_get_thread(&project_id).unwrap().draft_rev,
+            )
             .unwrap();
         svc.workspace_set_mode(ChatMode::Agent);
         let wi_j = qj.waiting_items[0].clone();
         assert!(matches!(
-            svc.chat_send_waiting_item(&jun_id, &wi_j.id, wi_j.rev, "req-st1-agent-q"),
+            svc.chat_send_waiting_item(&project_id, &wi_j.id, wi_j.rev, "req-st1-agent-q"),
             Err(StartTurnError::Rejected(_))
         ));
         assert!(
-            svc.chat_get_thread(&jun_id)
+            svc.chat_get_thread(&project_id)
                 .unwrap()
                 .waiting_items
                 .iter()
@@ -4627,7 +4635,7 @@ mod saved_chat_rev1_1_tests {
     }
 
     #[test]
-    fn waiting_item_sync_completion_and_juniper_sample_preserve_independent_draft() {
+    fn waiting_item_sync_completion_and_project_preserve_independent_draft() {
         let (_dir, svc, tid) = open_test_service();
         let v1 = svc.chat_edit_draft(&tid, 0, "queued check").unwrap();
         let q = svc.chat_queue_draft(&tid, v1.draft_rev).unwrap();
@@ -4636,7 +4644,7 @@ mod saved_chat_rev1_1_tests {
             .chat_edit_draft(&tid, q.draft_rev, "keep my independent draft")
             .unwrap();
 
-        // Simulate a synchronous completion (like Juniper disposable sample) that calls
+        // Simulate a synchronous completion that calls
         // `start_turn` and finishes Ready before `finish_saved_turn` acquires the lock.
         let sent = svc
             .chat_send_waiting_item_impl(&vd.scope, &wi.id, wi.rev, "req-sync-wi", |t, _p, _| {
