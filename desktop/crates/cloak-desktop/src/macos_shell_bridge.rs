@@ -26,11 +26,18 @@ fn build_widget_snapshot_from_door(
     door: &DoorGatewaySnapshot,
     locked: bool,
     offline: bool,
-    active_mode: &str,
+    route: &str,
     local_ready: bool,
     via_tor: bool,
 ) -> WidgetSnapshotPayload {
     let offline = offline || door.offline_session_enforced;
+    let active_mode = match route {
+        _ if locked => "local",
+        "near" => "near",
+        "zkapi" => "v",
+        "local" | "external_local" => "local",
+        _ => "token",
+    };
     let inactive = if locked {
         Some(("paused", "Locked"))
     } else if offline {
@@ -51,8 +58,10 @@ fn build_widget_snapshot_from_door(
     // state keeps Pause available while the listener is on without Tor.
     let (phase_raw, phase_title) = inactive.unwrap_or(match (via_tor, cover.tor_available) {
         (true, true) => ("running", "Running"),
-        (true, false) => ("preparing", "Tor disconnected"),
-        (false, _) if active_mode == "local" => ("preparing", "Local"),
+        (true, false) => ("needsAttention", "Tor disconnected"),
+        (false, _) if route == "external_local" => ("preparing", "Local server"),
+        (false, true) if active_mode == "local" => ("running", "Local"),
+        (false, false) if active_mode == "local" => ("preparing", "Local"),
         (false, _) => ("preparing", "Direct connection"),
     });
     WidgetSnapshotPayload {
@@ -64,7 +73,7 @@ fn build_widget_snapshot_from_door(
             && cover.effective_enabled
             && cover.live_state == CoverLiveState::Active,
         active_mode: active_mode.to_owned(),
-        local_ready,
+        local_ready: !locked && route == "local" && local_ready,
         anon_v_expiry_days: None,
         serving_active: None,
         serving_model: None,
@@ -94,27 +103,16 @@ pub(crate) fn publish_snapshot_for_window(
     }
     let door = service.door_gateway_snapshot();
     let offline = snap.as_ref().is_some_and(|s| s.offline_session_enforced);
-    let (active_mode, local_ready, via_tor) = if locked {
-        ("local", false, false)
-    } else {
-        let ws = service.workspace_agent_snapshot();
-        let route = ws
-            .active_thread
-            .as_ref()
-            .map_or("local", |t| t.effective_route_id());
-        let mode = match route {
-            "near" => "near",
-            "zkapi" => "v",
-            "local" | "external_local" => "local",
-            _ => "token",
-        };
-        let ready = !ws.missing_local_model || service.cached_apple_foundation_ready();
-        let via_tor =
-            chat_route_uses_tor(route, door.security_profile, &service.door_route_settings());
-        (mode, ready, via_tor)
-    };
+    let (route, local_ready) = service.workspace_chat_route_status();
+    let ready = !locked && (local_ready || service.cached_apple_foundation_ready());
+    let via_tor = !locked
+        && chat_route_uses_tor(
+            &route,
+            door.security_profile,
+            &service.door_route_settings(),
+        );
     let mut payload =
-        build_widget_snapshot_from_door(&door, locked, offline, active_mode, local_ready, via_tor);
+        build_widget_snapshot_from_door(&door, locked, offline, &route, ready, via_tor);
     #[cfg(feature = "pack-p2p-serving")]
     if !locked && !offline && !door.suspended && !door.offline_session_enforced {
         payload.serving_active =
@@ -143,7 +141,8 @@ pub fn publish_widget_snapshot_after_lock(
     if locked {
         cloak_platform::macos_services::clear_pending_os_text_service_requests();
     }
-    if is_dev {
+    // Unlocked callers publish the full snapshot, including the current chat route.
+    if is_dev || !locked {
         return;
     }
     let payload = build_widget_snapshot_from_door(door, locked, offline, "local", false, false);
@@ -152,22 +151,16 @@ pub fn publish_widget_snapshot_after_lock(
 }
 
 /// Applies a background widget/Control Center operational command against `DesktopService`.
-/// Returns `true` if `cmd` is a control command (handled or refused with snapshot republication),
-/// or `false` if `cmd` is a foreground navigation command.
-pub fn apply_widget_control_command(
-    service: &DesktopService,
-    cmd: WidgetCommandKind,
-    is_dev: bool,
-) -> bool {
+/// Returns true for controls, including refusals. The caller then publishes the latest
+/// snapshot once, with the active window's status when available.
+pub fn apply_widget_control_command(service: &DesktopService, cmd: WidgetCommandKind) -> bool {
     if !cmd.requires_url_confirmation() {
         return false;
     }
     let Ok(snap) = service.snapshot() else {
-        publish_widget_snapshot(service, is_dev);
         return true;
     };
     if snap.locked {
-        publish_widget_snapshot(service, is_dev);
         return true;
     }
     let allows_cloud = !snap.offline_session_enforced
@@ -233,8 +226,6 @@ pub fn apply_widget_control_command(
         }
         _ => return false,
     }
-    // Always republish actual state (even when refused) so optimistic widget labels never stick.
-    publish_widget_snapshot(service, is_dev);
     true
 }
 
@@ -352,10 +343,8 @@ pub fn handle_authenticated_widget_url(
     if !claim_widget_command_id(dispatched.id.as_deref()) {
         return Some(true);
     }
-    if apply_widget_control_command(service, dispatched.command, is_dev) {
-        view.refresh_all_stores(cx);
-        view.sync_native_tray_state(cx);
-        cx.notify();
+    if apply_widget_control_command(service, dispatched.command) {
+        sync_after_widget_control(view, cx);
         return Some(true);
     }
     let ok = route_widget_navigation_command(dispatched.command, service, view, window, cx);
@@ -433,7 +422,7 @@ pub fn init_os_bridges_and_drain_startup_widget(
     let mut deferred_nav = None;
     if let Some(dispatched) = take_pending_widget_command(is_dev, 300.0)
         && claim_widget_command_id(dispatched.id.as_deref())
-        && !apply_widget_control_command(service, dispatched.command, is_dev)
+        && !apply_widget_control_command(service, dispatched.command)
     {
         deferred_nav = Some(dispatched);
     }
@@ -445,7 +434,6 @@ pub fn init_os_bridges_and_drain_startup_widget(
 /// after a background widget or Control Center control command completes.
 pub fn sync_after_widget_control(view: &mut WorkspaceWindow, cx: &mut Context<WorkspaceWindow>) {
     view.refresh_all_stores(cx);
-    view.sync_native_tray_state(cx);
     cx.notify();
 }
 

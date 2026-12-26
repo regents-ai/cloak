@@ -39,6 +39,9 @@ pub(crate) fn pick<T>(cond: bool, t: T, f: T) -> T {
 pub(crate) fn darkbloom_serving(ws_id: EntityId, cx: &App) -> Option<bool> {
     let view = SphereViewRegistry::<WorkWorkbenchView>::get(ws_id, cx)?;
     let work = view.read(cx);
+    if !work.is_visible {
+        return None;
+    }
     let session = work.session.read(cx);
     let db = &work.darkbloom;
     Some(

@@ -1566,11 +1566,7 @@ fn main() {
                             let (door, snap) = cx
                                 .background_executor()
                                 .spawn(async move {
-                                    cloak_desktop::macos_shell_bridge::apply_widget_control_command(
-                                        &svc,
-                                        cmd,
-                                        launch_is_dev,
-                                    );
+                                    cloak_desktop::macos_shell_bridge::apply_widget_control_command(&svc, cmd);
                                     (svc.door_gateway_snapshot(), svc.snapshot().ok())
                                 })
                                 .await;

@@ -3094,6 +3094,20 @@ impl DesktopService {
         snap
     }
 
+    /// The shell only needs the active route and model readiness, including during streaming.
+    pub fn workspace_chat_route_status(&self) -> (String, bool) {
+        let g = self.lock_inner();
+        if g.meta.locked {
+            return ("local".into(), false);
+        }
+        let ws = &g.workspace_agent;
+        let route = ws
+            .active_thread()
+            .map_or("local", ConversationThread::effective_route_id);
+        let ready = !ws.effective_missing_local_model(g.meta.offline_session_enforced);
+        (route.to_owned(), ready)
+    }
+
     /// Monotonic count of real completed assistant replies (O(1), zero clones).
     pub fn workspace_completed_assistant_replies(&self) -> u64 {
         self.lock_inner()

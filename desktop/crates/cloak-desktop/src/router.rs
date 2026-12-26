@@ -524,7 +524,11 @@ impl WorkspaceWindow {
         if self.external_navigation_blocked(cx) {
             // Clear optimistic control state without executing a blocked command.
             if cloak_platform::parse_authenticated_widget_action_url(raw_url, is_dev).is_some() {
-                crate::macos_shell_bridge::publish_widget_snapshot(&self.service, is_dev);
+                crate::macos_shell_bridge::publish_snapshot_for_window(
+                    &self.service,
+                    is_dev,
+                    Some(cx),
+                );
             }
             return false;
         }

@@ -1102,13 +1102,23 @@ pub fn chat_route_uses_tor(
     profile: SecurityProfile,
     settings: &CloudRouteSettings,
 ) -> bool {
-    let Some(route) = map_route_to_door(route_id).filter(|route| route.is_cloud()) else {
-        return false;
-    };
     let Some(provider) = super::catalog::provider_definition(route_id) else {
         return false;
     };
-    route_wants_tor(route, provider, route_by_id(route_id), profile, settings)
+    let Some(route) = provider
+        .door_route
+        .or_else(|| map_route_to_door(&provider.id))
+    else {
+        return false;
+    };
+    route.is_cloud()
+        && route_wants_tor(
+            route,
+            provider,
+            route_by_id(&provider.id),
+            profile,
+            settings,
+        )
 }
 
 /// Blackthorn's Tor preference applies only to remote policy checks.
