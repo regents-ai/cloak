@@ -943,11 +943,11 @@
           "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit.rs",
           "reference/fixtures/tacit-pay.v1.json"
         ],
-        "liveFilesSha256": "sha256:4287a0a7d2ffcc5dc66b5fc5391ea80e40eb6c3103e9a425b6cdacae9efad6d6",
+        "liveFilesSha256": "sha256:ce27f8f9bf2ecb367a184b20662cfaa4667d2bc671b3c09466f6a72d63a2c0ff",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:4287a0a7d2ffcc5dc66b5fc5391ea80e40eb6c3103e9a425b6cdacae9efad6d6",
+            "expectedFilesSha256": "sha256:ce27f8f9bf2ecb367a184b20662cfaa4667d2bc671b3c09466f6a72d63a2c0ff",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -955,7 +955,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:4287a0a7d2ffcc5dc66b5fc5391ea80e40eb6c3103e9a425b6cdacae9efad6d6",
+            "expectedFilesSha256": "sha256:ce27f8f9bf2ecb367a184b20662cfaa4667d2bc671b3c09466f6a72d63a2c0ff",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -963,7 +963,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:4287a0a7d2ffcc5dc66b5fc5391ea80e40eb6c3103e9a425b6cdacae9efad6d6",
+            "expectedFilesSha256": "sha256:ce27f8f9bf2ecb367a184b20662cfaa4667d2bc671b3c09466f6a72d63a2c0ff",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -971,7 +971,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:4287a0a7d2ffcc5dc66b5fc5391ea80e40eb6c3103e9a425b6cdacae9efad6d6",
+            "expectedFilesSha256": "sha256:ce27f8f9bf2ecb367a184b20662cfaa4667d2bc671b3c09466f6a72d63a2c0ff",
             "command": null,
             "suite": null,
             "configuration": null,

@@ -2,7 +2,10 @@ use cloak_core::tacit_pay::{check_address, review};
 use serde_json::Value;
 
 fn vectors() -> Value {
-    serde_json::from_str(include_str!("../../../../reference/fixtures/tacit-pay.v1.json")).unwrap()
+    serde_json::from_str(include_str!(
+        "../../../../reference/fixtures/tacit-pay.v1.json"
+    ))
+    .unwrap()
 }
 
 #[test]

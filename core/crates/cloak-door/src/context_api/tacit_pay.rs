@@ -75,7 +75,12 @@ pub(super) async fn dispatch(
             ContextPermissionScope::DraftTacitPay,
             "Save the ETH amount and comparison code without the address. No wallet access or payment.",
         ),
-        _ => return Err(DoorFailure::bad_request("unknown_tool", "Unknown Pay tool.")),
+        _ => {
+            return Err(DoorFailure::bad_request(
+                "unknown_tool",
+                "Unknown Pay tool.",
+            ));
+        }
     };
     let grant = authorize_scope_grant(backend, app_id, app_name, scope, detail).await?;
     if grant.allowed_output_folder.is_some() {
