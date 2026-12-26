@@ -7,71 +7,88 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  loc-budgets:
-    name: Production LOC Ceiling & Formal Specs
+  budgets-and-guards:
+    name: LOC Budgets, Memory Smoke, Release Readiness & Cloak Guards
     runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Enforce production LOC ceiling (tests & formal uncapped) and formal spec preservation
-        run: |
-          PYTHONPATH=scripts python3 -m unittest scripts/test_check_budgets.py
-          python3 scripts/check_budgets.py
-
-  memory-smoke:
-    name: MemoryGovernor & 4-Regime Memory Invariants (Smoke)
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Verify MemoryGovernor and 4-regime memory invariants (smoke)
-        run: python3 scripts/bench_memory.py --smoke
-
-  release-readiness:
-    name: Release CHANGELOG, Notes & Docs/Formal Count Parity
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Verify release CHANGELOG, release-notes & docs/formal count parity
-        run: python3 scripts/check_release_readiness.py --ci
-
-  cloak-guards:
-    name: Static Cloak Guards & Script Unit Tests
-    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
-      - name: Enforce static Cloak guards, GPUI unity/parity checks, and Python gate tests
+      - name: Run all 4 fast budget, memory, release-readiness & guard checks in parallel
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          NO_SWIFT_FLAG=""
-          if [ -d desktop/crates ]; then
-            NO_SWIFT_FLAG="--no-swift"
-          fi
-          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.base_ref }}" ]; then
-            python3 scripts/check_cloak_guards.py --base "origin/${{ github.base_ref }}" $NO_SWIFT_FLAG
-          else
-            python3 scripts/check_cloak_guards.py $NO_SWIFT_FLAG
-          fi
-          if [ -d desktop/crates ]; then
-            python3 scripts/gpui/check_3os_unity.py --check
-            python3 scripts/gpui/collect_inventory.py --check
-            python3 scripts/gpui/check_parity.py
-            python3 scripts/gpui/check_offline_docs.py --all-platforms
-          fi
-          (
-            for t in scripts/test_*.py scripts/ci/test_*.py; do
-              echo "=== $t ==="
-              PYTHONPATH=scripts python3 "$t" 2>&1
-            done
-          ) | python3 scripts/assert_tests_ran.py --min 50
+          set -uo pipefail
+          log_dir="$(mktemp -d)"
+          pids=()
+          titles=()
+
+          start() {
+            titles+=("$1")
+            shift
+            "$@" > "$log_dir/${#pids[@]}" 2>&1 &
+            pids+=($!)
+          }
+
+          start "Production LOC Ceiling & Formal Specs" bash -euo pipefail -c '
+            PYTHONPATH=scripts python3 -m unittest scripts/test_check_budgets.py
+            python3 scripts/check_budgets.py
+          '
+
+          start "MemoryGovernor & 4-Regime Memory Invariants (Smoke)" bash -euo pipefail -c '
+            python3 scripts/bench_memory.py --smoke
+          '
+
+          start "Release CHANGELOG, Notes & Docs/Formal Count Parity" bash -euo pipefail -c '
+            python3 scripts/check_release_readiness.py --ci
+          '
+
+          start "Static Cloak Guards & Script Unit Tests" bash -euo pipefail -c '
+            NO_SWIFT_FLAG=""
+            if [ -d desktop/crates ]; then
+              NO_SWIFT_FLAG="--no-swift"
+            fi
+            if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_REF}" ]; then
+              python3 scripts/check_cloak_guards.py --base "origin/${BASE_REF}" $NO_SWIFT_FLAG
+            else
+              python3 scripts/check_cloak_guards.py $NO_SWIFT_FLAG
+            fi
+            if [ -d desktop/crates ]; then
+              python3 scripts/gpui/check_3os_unity.py --check
+              python3 scripts/gpui/collect_inventory.py --check
+              python3 scripts/gpui/check_parity.py
+              python3 scripts/gpui/check_offline_docs.py --all-platforms
+            fi
+            (
+              for t in scripts/test_*.py scripts/ci/test_*.py; do
+                echo "=== $t ==="
+                PYTHONPATH=scripts python3 "$t" 2>&1
+              done
+            ) | python3 scripts/assert_tests_ran.py --min 50
+          '
+
+          failed=0
+          for i in "${!pids[@]}"; do
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::${titles[$i]} (exit $status)"
+            cat "$log_dir/$i"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::${titles[$i]} failed with exit code $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
