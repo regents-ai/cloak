@@ -4586,8 +4586,15 @@ async fn execute_ask_async(
             wallet,
             sender_bin,
         } => {
-            let surplus_gate = service.door_surplus_gate();
-            let _surplus_lock = surplus_gate.lock().await;
+            let _payment = if wallet.is_some() {
+                Some(
+                    cancel
+                        .until_stopped_before_send(service.door_surplus_gate().lock_owned())
+                        .await?,
+                )
+            } else {
+                None
+            };
             if read_surplus_payment_guard(data_dir).is_some() {
                 return Err(AskFailure::NotSent(SURPLUS_PAYMENT_UNCERTAIN.into()));
             }
