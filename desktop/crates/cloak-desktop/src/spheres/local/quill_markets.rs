@@ -1,11 +1,11 @@
 //! Today's read-only event list and paper budgets.
 use super::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
+use cloak_desktop_service::domains::quill::daily::desk::Action;
 use cloak_desktop_service::domains::quill::{
     QuillAction::Markets,
     daily::{BANKROLLS, Board, Change, GRADES, Lane, Limit, Row, SIZES},
 };
-use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute};
 use cloak_ui_kit::{Btn, Format, UiSurface};
 use gpui_kit::*;
 
@@ -92,7 +92,7 @@ impl WorkspaceWindow {
         ),cx))
     }
 
-    fn market_row(row: Row, cx: &mut Context<Self>) -> Div {
+    fn market_row(row: Row, online: bool, cx: &mut Context<Self>) -> Div {
         let mut card = UiSurface::col()
             .child(UiSurface::divider(cx))
             .child(UiSurface::selectable_text(
@@ -108,6 +108,15 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ));
+        if online {
+            card = card.child(UiSurface::row_wrap().child(Self::prediction_read(
+                format!("open-market-{}", row.id),
+                "View contracts",
+                Action::Open(row.id.clone()),
+                false,
+                cx,
+            )));
+        }
         if row.evidence.is_empty() {
             return card.child(UiSurface::quiet(
                 if row.binary {
@@ -184,51 +193,37 @@ impl WorkspaceWindow {
         let state = local_ui_entity(&self.window_id, cx);
         let selected = state.read(cx).quill_sizing;
         let all = state.read(cx).quill_show_all;
-        let mut panel = UiSurface::col()
-            .child(UiSurface::divider(cx))
-            .child(UiSurface::heading_sm("Today’s markets"));
+        let mut panel = UiSurface::col().child(UiSurface::divider(cx));
         if paused {
             return panel.child(UiSurface::quiet(
-                "Discovery and daily refresh are paused.",
+                "Local discovery is paused. Existing Chainagent watches continue until stopped.",
                 cx,
             ));
         }
         let blocked = b.blocked.as_deref();
         let started = b.refresh_due && blocked.is_none() && self.refresh_quill(cx);
         let mut controls = UiSurface::row_wrap();
-        if b.busy || started {
-            controls = controls.child(UiSurface::quiet("Loading Coinbase events…", cx));
-        } else {
-            controls = controls.child(Btn::view(
-                "load-markets",
-                if b.loaded.is_some() && !b.samples {
-                    "Refresh Coinbase"
+        if !b.busy && !started && (!b.samples || b.error.is_some()) {
+            controls = controls.child(Self::quill_control(
+                "sample-list",
+                if b.samples {
+                    "Resume sample markets"
                 } else {
-                    "Load Coinbase markets"
+                    "Try sample markets"
                 },
-                Btn::Secondary,
-                blocked.is_some(),
-                |this: &mut Self, cx| {
-                    this.refresh_quill(cx);
-                    cx.notify();
-                },
+                Btn::Ghost,
+                Markets(Change::Samples),
                 cx,
             ));
-            if !b.samples || b.error.is_some() {
-                controls = controls.child(Self::quill_control(
-                    "sample-list",
-                    if b.samples {
-                        "Resume sample markets"
-                    } else {
-                        "Try sample markets"
-                    },
-                    Btn::Ghost,
-                    Markets(Change::Samples),
-                    cx,
-                ));
-            }
         }
-        if b.loaded.is_some() || b.busy || started || b.error.is_some() {
+        if b.loaded.is_some()
+            || b.busy
+            || started
+            || b.error.is_some()
+            || b.desk.account.is_some()
+            || b.desk.watches.is_some()
+            || b.desk.h100.is_some()
+        {
             controls = controls.child(Self::quill_control(
                 "stop-list",
                 "Clear list and matches",
@@ -238,30 +233,9 @@ impl WorkspaceWindow {
             ));
         }
         panel = panel.child(controls);
-        if let Some(reason) = blocked {
-            let reason = reason
-                .strip_prefix("operation cannot execute: ")
-                .unwrap_or(reason);
-            panel = panel.child(UiSurface::quiet(reason.to_owned(), cx));
-        } else {
-            panel = panel.child(UiSurface::quiet(
-                concat!(
-                    "Once loaded, Coinbase markets refresh when you visit Predict on a new day. ",
-                    "No chat text or search terms are sent."
-                ),
-                cx,
-            ));
-        }
-        if let Some(err) = &b.error {
-            let detail = err
-                .strip_prefix("operation cannot execute: ")
-                .unwrap_or(err);
-            let message = if b.loaded.is_some() {
-                format!("Paper amounts paused. {detail}")
-            } else {
-                detail.to_owned()
-            };
-            panel = panel.child(UiSurface::quiet(message, cx));
+        if blocked.is_none() {
+            panel = panel.child(UiSurface::quiet_wrap(
+                "Your chats stay on this device. Loaded markets refresh when you visit on a new day.",cx));
         }
         let mut options = UiSurface::row_wrap();
         for lane in [Lane::Conviction, Lane::Research] {
@@ -328,37 +302,14 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ));
-        if !b.samples && matched > 0 {
-            panel = panel
-                .child(UiSurface::row_wrap().child(Btn::ghost(
-                    "quill-coinbase",
-                    "Open Coinbase",
-                    cx.listener(|this, _, w, cx| {
-                        if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
-                            this.navigate_with_return(
-                                "Predict",
-                                this.current_destination(cx),
-                                CloakDestination::PrivateFunds {
-                                    sub: PrivateFundsSubRoute::Coinbase,
-                                },
-                                w,
-                                cx,
-                            );
-                        }
-                    }),
-                )))
-                .child(
-                    UiSurface::quiet(
-                        "No order is sent. Review rules, prices and fees on Coinbase.",
-                        cx,
-                    )
-                    .w_full(),
-                );
-        }
         let count = b.rows.len();
         let visible = if all { count } else { count.min(5) };
         for row in b.rows.into_iter().take(visible) {
-            panel = panel.child(Self::market_row(row, cx));
+            panel = panel.child(Self::market_row(
+                row,
+                !b.samples && !b.busy && blocked.is_none(),
+                cx,
+            ));
         }
         if count > 5 {
             panel = panel.child(Btn::view(

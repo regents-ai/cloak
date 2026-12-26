@@ -1,41 +1,14 @@
 //! Intraday, in-memory matching. Only explicit journal saves outlive the session.
 use super::{
-    DesktopService, ServiceInner, Source, available, broadcast_workspace_update, forecast, matching,
+    DesktopService, ServiceInner, Source, available, broadcast_workspace_update, matching,
 };
 use crate::domains::coinbase::{CoinbaseScope, check_posture};
 use chrono::{DateTime, Local, NaiveDate};
-use serde_json::Value;
+use cloak_core::predict::Market;
+pub use cloak_core::predict::{BANKROLLS, Evidence, GRADES, Lane, Limit, Row, SIZES, desk};
+use desk::Action;
 use std::collections::BTreeSet;
 use uuid::Uuid;
-
-pub const GRADES: [u8; 3] = [95, 98, 100];
-pub const SIZES: [u32; 5] = [200, 100, 50, 25, 0];
-pub const BANKROLLS: [u32; 3] = [100, 1000, 10000];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Lane {
-    Conviction,
-    Research,
-}
-impl Lane {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Conviction => "Conviction",
-            Self::Research => "External Research",
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct Limit {
-    pub grade: u8,
-    pub bps: u32,
-}
-impl Default for Limit {
-    fn default() -> Self {
-        Self { grade: 98, bps: 0 }
-    }
-}
 
 #[derive(Clone)]
 pub enum Change {
@@ -44,9 +17,11 @@ pub enum Change {
     Ignore(String, u64),
     Samples,
     Clear,
+    Prepare(desk::Prepare),
 }
 
 pub struct Board {
+    pub desk: desk::Desk,
     pub limits: [Limit; 2],
     pub bankroll: u32,
     pub rows: Vec<Row>,
@@ -58,108 +33,6 @@ pub struct Board {
     pub blocked: Option<String>,
     pub error: Option<String>,
 }
-pub struct Row {
-    pub id: String,
-    pub title: String,
-    pub closes: DateTime<Local>,
-    pub binary: bool,
-    pub evidence: Vec<Evidence>,
-    pub cents: u32,
-    pub conflict: bool,
-    pub reason: Option<&'static str>,
-}
-pub struct Evidence {
-    pub lane: Lane,
-    pub thread: String,
-    pub message: u64,
-    pub attribution: String,
-    pub quote: String,
-    pub grade: u8,
-    pub yes: bool,
-}
-
-pub(super) struct Market {
-    id: String,
-    title: String,
-    closes: DateTime<Local>,
-    pub(super) key: Option<Vec<String>>,
-    pub(super) release: Option<(String, NaiveDate)>,
-}
-
-impl Market {
-    fn new(id: &str, title: &str, closes: DateTime<Local>) -> Self {
-        let release = title
-            .strip_prefix("Will ")
-            .and_then(|s| s.strip_suffix('?'))
-            .and_then(|s| s.split_once(" be "))
-            .and_then(|(name, pred)| {
-                forecast::suggest(
-                    &format!("{name} will be {pred}."),
-                    Local::now().fixed_offset(),
-                )
-            })
-            .map(|f| (f.subject.to_lowercase(), f.by));
-        Self {
-            id: id.into(),
-            title: title.into(),
-            closes,
-            key: matching::key(title),
-            release,
-        }
-    }
-
-    fn parse(v: &Value) -> Option<Self> {
-        if !v.get("status")?.as_str()?.eq_ignore_ascii_case("open") {
-            return None;
-        }
-        let id = v.get("event")?.as_str()?;
-        let title = v.get("name")?.as_str()?.trim();
-        if id.is_empty()
-            || id.len() > 128
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
-            || title.is_empty()
-            || title.len() > 300
-            || title.chars().any(char::is_control)
-        {
-            return None;
-        }
-        let raw = v.get("closesAt")?;
-        let closes = if let Some(s) = raw.as_str().filter(|s| s.contains('T')) {
-            DateTime::parse_from_rfc3339(s).ok()?.with_timezone(&Local)
-        } else {
-            let n = raw.as_i64().or_else(|| raw.as_str()?.parse().ok())?;
-            if n > 10_000_000_000 {
-                DateTime::from_timestamp_millis(n)?
-            } else {
-                DateTime::from_timestamp_secs(n)?
-            }
-            .with_timezone(&Local)
-        };
-        (closes > Local::now()).then(|| Self::new(id, title, closes))
-    }
-}
-
-fn catalogue(json: Value) -> Result<Vec<Market>, String> {
-    let events = json
-        .get("events")
-        .and_then(Value::as_array)
-        .ok_or("Coinbase returned an unfamiliar market list.")?;
-    let mut seen = BTreeSet::new();
-    let mut markets: Vec<_> = events
-        .iter()
-        .take(100)
-        .filter_map(Market::parse)
-        .filter(|m| seen.insert(m.id.clone()))
-        .collect();
-    if markets.is_empty() && !events.is_empty() {
-        return Err("No open events with a usable closing time.".into());
-    }
-    markets.sort_by_key(|m| m.closes);
-    Ok(markets)
-}
-
 struct Observation {
     source: Source,
     model: Option<String>,
@@ -168,6 +41,7 @@ struct Observation {
 
 #[derive(Default)]
 pub(super) struct Daily {
+    desk: desk::Desk,
     pub(super) research: BTreeSet<String>,
     observations: Vec<Observation>,
     limits: [Limit; 2],
@@ -207,6 +81,7 @@ impl Daily {
 
     pub(super) fn pause(&mut self) {
         self.observations.clear();
+        self.desk = desk::Desk::default();
         if self.request.take().is_some() {
             self.attempt = None;
         }
@@ -247,7 +122,11 @@ impl Daily {
             }
             Change::Bankroll(n) if BANKROLLS.contains(&n) => q.bankroll = Some(n),
             Change::Ignore(thread, message) => q.ignore(&thread, message),
+            Change::Prepare(what) if q.request.is_none() && !g.skycloak.quill.paused => {
+                q.desk.prepare(what)?
+            }
             Change::Samples => {
+                q.desk = desk::Desk::default();
                 let closes = DateTime::parse_from_rfc3339("2030-02-01T00:00:00Z")
                     .unwrap()
                     .with_timezone(&Local);
@@ -290,9 +169,6 @@ impl Daily {
             .filter(|(_, m)| !stale && m.closes > now)
         {
             let mut evidence: Vec<Evidence> = Vec::new();
-            let mut conflict = false;
-            let mut side = None;
-            let mut cents = 0;
             for (o, h) in self.observations.iter().rev().flat_map(|o| {
                 o.hits
                     .iter()
@@ -313,9 +189,6 @@ impl Daily {
                 else {
                     continue;
                 };
-                if side.replace(h.yes).is_some_and(|s| s != h.yes) {
-                    conflict = true;
-                }
                 // Keep the evidence that actually qualifies for a budget. Prefer the latest on ties.
                 if let Some(index) = evidence
                     .iter()
@@ -336,56 +209,22 @@ impl Daily {
                     attribution: format!("{author} · {}", src.sent.format("%H:%M")),
                 });
             }
-            // One event, one budget. Agreement never doubles exposure.
-            let mut qualified = false;
-            for e in &evidence {
-                let limit = self.limits[e.lane as usize];
-                if e.grade < limit.grade {
-                    continue;
-                }
-                qualified = true;
-                if limit.bps > 0 {
-                    let amount = bankroll * limit.bps / 100;
-                    cents = if cents == 0 {
-                        amount
-                    } else {
-                        amount.min(cents)
-                    };
-                }
-            }
-            let reason = if conflict {
-                Some("Forecasts disagree")
-            } else if self.error.is_some() {
-                Some("Refresh to resume sizing")
-            } else if !qualified {
-                Some("Below your match threshold")
-            } else if cents == 0 {
-                Some("Watch only")
-            } else if cents > remaining {
-                Some("Outside the remaining paper bankroll")
-            } else {
-                None
-            };
-            if reason.is_some() {
-                cents = 0;
-            }
-            remaining -= cents;
-            rows.push(Row {
-                id: m.id.clone(),
-                title: m.title.clone(),
-                closes: m.closes,
-                binary: m.key.is_some(),
+            let row = m.paper_row(
                 evidence,
-                cents,
-                conflict,
-                reason,
-            });
+                &self.limits,
+                bankroll,
+                remaining,
+                self.error.is_some(),
+            );
+            remaining -= row.cents;
+            rows.push(row);
         }
         rows.sort_by_key(|r| r.evidence.is_empty());
         let blocked = check_posture(&g.meta, None, true)
             .err()
             .map(|e| e.to_string());
         Board {
+            desk: self.desk.snapshot(),
             blocked,
             bankroll,
             rows,
@@ -397,6 +236,7 @@ impl Daily {
             error: self.error.clone(),
             refresh_due: !g.skycloak.quill.paused
                 && stale
+                && self.desk.review.is_none()
                 && self.attempt != Some(today)
                 && self.request.is_none(),
         }
@@ -406,9 +246,15 @@ impl Daily {
 pub struct Request {
     ticket: Uuid,
     scope: CoinbaseScope,
+    action: desk::Action,
 }
+
 impl DesktopService {
     pub fn quill_begin_refresh(&self) -> Option<Request> {
+        self.quill_begin_read(Action::Catalogue)
+    }
+
+    pub fn quill_begin_read(&self, action: Action) -> Option<Request> {
         let mut g = self.lock_inner();
         if !available(&g) || g.skycloak.quill.paused {
             return None;
@@ -422,37 +268,88 @@ impl DesktopService {
             return None;
         }
         let ticket = Uuid::new_v4();
+        if matches!(action, Action::Catalogue) {
+            daily.attempt = Some(Local::now().date_naive())
+        }
         daily.request = Some(ticket);
-        daily.attempt = Some(Local::now().date_naive());
+        daily.desk.notice = None;
+        let req = Request {
+            ticket,
+            scope,
+            action,
+        };
         broadcast_workspace_update(&mut g, None);
-        Some(Request { ticket, scope })
+        Some(req)
     }
 
     pub fn quill_refresh_markets(&self, req: Request) {
         let check = |g: &ServiceInner| {
-            if !available(g) || g.skycloak.quill.daily.request != Some(req.ticket) {
+            if !available(g)
+                || g.skycloak.quill.paused
+                || g.skycloak.quill.daily.request != Some(req.ticket)
+            {
                 return Err("Market refresh cancelled.".to_owned());
             }
             check_posture(&g.meta, Some(req.scope), true).map_err(|e| e.to_string())
         };
-        let posture = check(&self.lock_inner());
-        let result = posture
-            .and_then(|posture| {
-                cloak_core::coinbase_cli::open_prediction_events(&self.data_dir(), posture)
-            })
-            .and_then(catalogue);
+        let (mut desk, known) = {
+            let g = self.lock_inner();
+            let daily = &g.skycloak.quill.daily;
+            let known = match &req.action {
+                Action::Open(id) => {
+                    !daily.samples
+                        && daily
+                            .markets
+                            .iter()
+                            .any(|m| &m.id == id && m.closes > Local::now())
+                }
+                _ => false,
+            };
+            (daily.desk.clone(), known)
+        };
+        let result = desk.read(&self.data_dir(), &req.action, known, || {
+            check(&self.lock_inner())
+        });
         let mut g = self.lock_inner();
         if g.skycloak.quill.daily.request != Some(req.ticket) {
             return;
         }
-        match check(&g).and(result) {
-            Ok(list) => Daily::install(&mut g, list, false),
-            Err(error) => {
-                let daily = &mut g.skycloak.quill.daily;
-                daily.request = None;
-                daily.error = Some(error);
+        let allowed = check(&g);
+        let daily = &mut g.skycloak.quill.daily;
+        daily.request = None;
+        if let Err(message) = allowed {
+            daily.desk = desk::Desk::default();
+            daily.error = Some(message);
+        } else {
+            if daily.desk.connection_changed(&desk) {
+                daily.markets.clear();
+                daily.loaded = None;
+                daily.attempt = None;
+                daily.samples = false;
+            }
+            daily.desk = desk;
+            match result {
+                Ok(Some(list)) => Daily::install(&mut g, list, false),
+                Ok(None) => {}
+                Err(message) if matches!(req.action, Action::Catalogue) => {
+                    daily.error = Some(message)
+                }
+                Err(message) => daily.desk.notice = Some(message),
             }
         }
+        broadcast_workspace_update(&mut g, None);
+    }
+
+    pub(crate) fn forget_prediction_connection(&self) {
+        let mut g = self.lock_inner();
+        let daily = &mut g.skycloak.quill.daily;
+        daily.request = None;
+        daily.desk = desk::Desk::default();
+        daily.markets.clear();
+        daily.loaded = None;
+        daily.attempt = None;
+        daily.error = None;
+        daily.samples = false;
         broadcast_workspace_update(&mut g, None);
     }
 }

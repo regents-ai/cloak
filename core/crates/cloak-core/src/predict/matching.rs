@@ -1,10 +1,10 @@
 //! Evidence matching is deliberately local. These are grades of textual agreement,
 //! never probabilities, prices or authorizations. A question alone cannot supply a side.
-use super::{daily::Market, forecast};
+use super::{Market, forecast};
 use chrono::{DateTime, FixedOffset};
 use std::ops::Range;
 
-pub(super) struct Hit {
+pub struct Hit {
     pub market: usize,
     pub grade: u8,
     pub yes: bool,
@@ -116,7 +116,7 @@ fn excerpts(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
         })
 }
 
-pub(super) fn compare(text: &str, markets: &[Market], time: DateTime<FixedOffset>) -> Vec<Hit> {
+pub fn compare(text: &str, markets: &[Market], time: DateTime<FixedOffset>) -> Vec<Hit> {
     if markets.is_empty() || text.len() > 65_536 || text.contains("```") {
         return vec![];
     }

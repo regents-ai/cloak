@@ -62,6 +62,7 @@ impl WorkspaceWindow {
                             QuillAction::Markets(Change::Clear) => {
                                 ui.quill_sizing = None;
                                 ui.quill_show_all = false;
+                                ui.quill_question = None;
                             }
                             _ => {}
                         }
@@ -88,8 +89,8 @@ impl WorkspaceWindow {
         } else {
             (
                 "quill-predict-page",
-                "Predict",
-                "Match conversations to markets on this device. Paper sizing only. No money moves.",
+                "Cloak {Predict}",
+                "Compare Coinbase prices with evidence from Chainagent. Paper only. No money moves.",
             )
         };
         let mut page = FormPageBuilder::new(id)
@@ -175,6 +176,13 @@ impl WorkspaceWindow {
             ));
         }
         if !memory {
+            if !view.paused {
+                card = card.child(self.prediction_desk(&view.board, window, cx));
+                if view.board.desk.review.is_some() {
+                    return card;
+                }
+                card = card.child(UiSurface::divider(cx));
+            }
             let mut bar = UiSurface::row_wrap();
             if view.eligible {
                 let status = if view.paused {
@@ -240,7 +248,7 @@ impl WorkspaceWindow {
                     if view.paused {
                         "Resume discovery"
                     } else {
-                        "Pause all discovery"
+                        "Pause local discovery"
                     },
                     Btn::Secondary,
                     QuillAction::Pause(!view.paused),

@@ -15,6 +15,7 @@ mod profile_security;
 mod quill;
 mod quill_markets;
 mod quill_replay;
+mod quill_watches;
 mod recipes;
 mod registry;
 mod skycloak;
