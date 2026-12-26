@@ -29,6 +29,9 @@ The dev scripts look for Tor in `CLOAK_TOR_DIR` first. Linux and Windows then se
 Build the native `cloak-zcash-wallet` on the target OS. The reviewed worker revision is
 `fe47da75a5553c507e41b8c0a4d73469ca9d3baf`. It supports Orchard on testnet.
 Use `cargo build --locked --release --bin cloak-zcash-wallet` in that checkout.
+On Linux x86-64, build against the oldest supported system libraries or use
+`--target x86_64-unknown-linux-musl` with a matching C compiler for a standalone executable.
+For the latter, use the binary under `target/x86_64-unknown-linux-musl/release/`.
 Sign the executable before packaging on platforms that require it.
 
 From the Cloak root, point `WORKER` at the worker checkout and `OUT` at an empty staging directory.
@@ -42,12 +45,11 @@ python3 desktop/scripts/package_zcash_runtime_pack.py \
 
 The archive contains the worker and its notices. The companion manifest pins both files and the archive.
 For local verification, extract it under a disposable profile’s `runtime-packs/` directory.
-Use the following inputs when building the desktop package.
-
-- **macOS and Linux** — set `CLOAK_RUNTIME_PACK_FRAGMENTS_DIR` to `$OUT`.
-  On Apple Silicon, also pass `--runtime-packs-manifest desktop/packaging/runtime-packs-macos-arm64.json` to keep the other packs.
-- **Windows** — pass the generated `.manifest-fragment.json` file to `-RuntimePacksManifest`.
-  For a combined manifest, include its entries in the existing `pins` and `runtimePacks` arrays.
+Keep a separate output directory for each target OS and architecture.
+Set `CLOAK_RUNTIME_PACK_FRAGMENTS_DIR` to that directory when building Cloak.
+On Windows use `$env:CLOAK_RUNTIME_PACK_FRAGMENTS_DIR = $OUT`. Passing a fragment as
+`-RuntimePacksManifest` replaces the default list, including mlx-serve.
+On Apple Silicon, also pass `--runtime-packs-manifest desktop/packaging/runtime-packs-macos-arm64.json` to keep the other packs.
 
 For a separately approved release, pass `--release-tag` with the intended GitHub tag to the packaging command.
 This records the download URL. The command never uploads files.

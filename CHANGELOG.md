@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Windows now checks the Tor executable it installs and keeps the default downloads when optional packs are added.
 - Quill’s Memory page now opens AI Profile on the first click, even before you visit Local.
 - Agent keeps your draft and clears the folder reminder when you grant access.
 - In Settings, the connection badge opens Connections. Choose Normal Web below Check Now when Local only or Anon only pauses updates.
