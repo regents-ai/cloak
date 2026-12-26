@@ -453,9 +453,17 @@ test("Audit §3: post-auth policy re-checks, strict offline enforcement, and hon
     resolve(repoRoot, "desktop/crates/cloak-desktop-service/src/domains/openrouter_credits/purchase.rs"),
     "utf8",
   );
+  const recheck = gpuiOpenrouter.slice(
+    gpuiOpenrouter.indexOf("let recheck ="),
+    gpuiOpenrouter.indexOf("request_owner_presence(&prompt, generation)"),
+  );
+  assert.match(recheck, /openrouter_net_posture\(requested_via_tor\)\? != posture/);
+  assert.match(recheck, /quote\.validate_for_tempo_offer\(token, Utc::now\(\)\)\?/);
+  const quote = readFileSync(resolve(repoRoot, "core/crates/cloak-core/src/openrouter_credits.rs"), "utf8");
+  assert.match(quote, /fn validate_for_tempo_offer\([\s\S]*?self\.is_expired\(now\)/);
   assert.match(
     gpuiOpenrouter,
-    /request_owner_presence\(&prompt, generation\)[\s\S]*?openrouter_net_posture\([\s\S]*?quote\.is_expired\(after_auth\)/,
+    /request_owner_presence\(&prompt, generation\)[\s\S]*?pending_presence_nonces\.remove[\s\S]*?recheck\(\)\?;/,
   );
   assert.match(gpuiOpenrouter, /OpenRouterPurchasePhase::PossiblySent[\s\S]*?submit_openrouter_tempo_purchase\(/);
 

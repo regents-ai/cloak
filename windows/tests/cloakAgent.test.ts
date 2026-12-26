@@ -139,7 +139,7 @@ test("AgentView and ChatView expose stable test IDs, Chat default, and zero fail
     savedWork: readGpui("desktop/crates/cloak-desktop/src/spheres/chat/saved_work.rs"),
     review: readGpui("desktop/crates/cloak-desktop/src/spheres/chat/review.rs"),
     sidebar: readGpui("desktop/crates/cloak-desktop/src/spheres/chat/sidebar.rs"),
-    projects: readGpui("desktop/crates/cloak-desktop/src/spheres/local/profile_security.rs"),
+    projects: readGpui("desktop/crates/cloak-desktop/src/spheres/local/knowledge_rollback.rs"),
     types: readGpui("desktop/crates/cloak-desktop-service/src/domains/workspace_agent/types.rs"),
   };
 
@@ -159,7 +159,7 @@ test("AgentView and ChatView expose stable test IDs, Chat default, and zero fail
   }
 
   for (const [src, label, id] of [
-    [gpuiFiles.projects, "profile_security.rs", "local-projects-try-sample"],
+    [gpuiFiles.projects, "knowledge_rollback.rs", "project-create-active-btn"],
     [gpuiFiles.chat, "chat.rs", "chat-folder-browse-btn"],
     [gpuiFiles.chat, "chat.rs", "chat-folder-grant-submit"],
     [gpuiFiles.chat, "chat.rs", "chat-mode-ask"],
