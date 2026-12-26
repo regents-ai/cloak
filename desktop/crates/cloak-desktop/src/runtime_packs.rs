@@ -85,6 +85,13 @@ impl PackPolicy {
     pub(crate) fn requires_tor_for(self, pack: RuntimePackSpec) -> bool {
         self.to_service().requires_tor_for(pack)
     }
+
+    // Keep the session policy intact for in-progress jobs. Only the download controls
+    // need to distinguish an allowed Tor connection from a running proxy.
+    pub(crate) fn for_display(mut self, tor_connected: bool) -> Self {
+        self.tor_available &= tor_connected;
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +182,17 @@ impl RuntimePackStatus {
         matches!(self, Self::InstalledNeedsReinstall { .. })
     }
 
+    pub(crate) fn unpublished(&self) -> bool {
+        matches!(
+            self,
+            Self::Unpublished
+                | Self::InstalledNeedsReinstall {
+                    unpublished: true,
+                    ..
+                }
+        )
+    }
+
     pub(crate) fn bytes_on_disk(&self) -> Option<u64> {
         match self {
             Self::InstalledUnverified { bytes_on_disk }
@@ -199,8 +217,17 @@ impl RuntimePackStatus {
                 "Installed (Verified {sha_prefix}… · {})",
                 Format::bytes(*bytes_on_disk)
             ),
-            Self::InstalledNeedsReinstall { bytes_on_disk, .. } => {
-                format!("Needs Reinstall ({})", Format::bytes(*bytes_on_disk))
+            Self::InstalledNeedsReinstall {
+                bytes_on_disk,
+                unpublished,
+                ..
+            } => {
+                let state = Format::pick(
+                    *unpublished,
+                    "Unavailable for this build",
+                    "Needs Reinstall",
+                );
+                format!("{state} ({})", Format::bytes(*bytes_on_disk))
             }
             Self::Cancelling => "Cancelling…".into(),
             Self::Removing => "Removing…".into(),
@@ -266,18 +293,12 @@ pub(crate) fn pack_action_view_for_availability(
     let has_disk_files = on_disk || needs_reinstall;
     let needs_tor_now = policy.requires_tor_for(pack);
     let blocked_avail = linux_vm_availability.filter(|a| !a.can_download_pack());
-    let unpublished = !on_disk
-        && (matches!(
-            st,
-            RuntimePackStatus::Unpublished
-                | RuntimePackStatus::InstalledNeedsReinstall {
-                    unpublished: true,
-                    ..
-                }
-        ) || matches!(
-            blocked_avail,
-            Some(HostIsolatedCheckAvailability::PackNotPublishedYet(_))
-        ));
+    let unpublished = st.unpublished()
+        || (!on_disk
+            && matches!(
+                blocked_avail,
+                Some(HostIsolatedCheckAvailability::PackNotPublishedYet(_))
+            ));
     let mode = match st {
         RuntimePackStatus::Refreshing(mode) => *mode,
         _ => BreakUiMode::Normal,
@@ -700,7 +721,12 @@ impl WorkspaceWindow {
             .statuses
             .get(pack.id)
             .unwrap_or(&RuntimePackStatus::NotInstalled);
-        let view = pack_action_view(pack, st, policy);
+        let connected = self
+            .service
+            .door_gateway_snapshot()
+            .cover_traffic
+            .tor_available;
+        let view = pack_action_view(pack, st, policy.for_display(connected));
         let source_url = snap
             .card_meta
             .get(pack.id)

@@ -794,11 +794,7 @@ impl WorkspaceWindow {
             policy,
             cx,
         );
-        // A session may allow Tor while its proxy is still offline.
-        let display_policy = PackPolicy {
-            tor_available: policy.tor_available && tor_connected,
-            ..policy
-        };
+        let display_policy = policy.for_display(tor_connected);
         let mut rows = Vec::new();
         if break_mode == BM::Empty {
             rows.push(

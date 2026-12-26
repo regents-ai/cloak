@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Offline Packs shows when Tor needs to start and lets you remove incomplete files even if a download is unavailable.
 - Windows now checks the Tor executable it installs and keeps the default downloads when optional packs are added.
 - Quill’s Memory page now opens AI Profile on the first click, even before you visit Local.
 - Agent keeps your draft and clears the folder reminder when you grant access.
