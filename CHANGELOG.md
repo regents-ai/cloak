@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Codex profiles use your Connected Apps port when no Cloak address is set. Cloak flags a missing profile before showing run commands.
 - If a chat can’t be saved, the quit dialog explains how to keep your work open.
 - Development builds keep their toolbar and sidebar icons when moved to another computer.
 - Offline Packs shows when Tor needs to start and lets you remove incomplete files even if a download is unavailable.
