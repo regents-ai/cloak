@@ -1,0 +1,818 @@
+//! Docked voice and Quick Bar controls. State and cancellation stay with the workspace window.
+
+use super::*;
+use cloak_ui_kit::BrandMark;
+
+pub(super) fn render_quick_bar_strip(
+    win: &WorkspaceWindow,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceWindow>,
+) -> (Option<Button>, AnyElement) {
+    win.sync_quick_dictation(window, cx);
+    let state = win.shell_overlay_state(cx).expect("quick bar state");
+    let live = state.call.is_some();
+    let capture = state
+        .call
+        .as_ref()
+        .map(|c| &c.mic)
+        .or(state.quick_dictation.as_ref());
+    let owned_gen = capture.map(DictationSession::generation);
+    let listening = owned_gen.is_some();
+    let level = capture.and_then(DictationSession::input_level);
+    let voice = win.service.voice_snapshot();
+    let stopping = matches!(
+        voice.dictation_state,
+        DictationState::Listening { stopping: true, generation } if owned_gen == Some(generation)
+    );
+    let busy = !listening && matches!(voice.dictation_state, DictationState::Listening { .. });
+    let qb = state.quick_bar.clone();
+    let es = qb.spanish();
+    let label = |en, spanish| Format::pick(es, spanish, en);
+    let (profile, offline) = win.live_posture_core(cx);
+    let shell_profile = from_core_profile(profile);
+    let effective_route = qb.effective_route(profile, offline);
+    let in_review = qb.review.is_some();
+    let allowed = QuickBarModel::allowed_routes(shell_profile, offline);
+    let demo = qb.sample_attached();
+    let routes = (allowed.len() > 1 && !demo && !in_review && !listening).then(|| {
+        let owner = cx.entity();
+        let route_label = move |route: &str| match (es, route) {
+            (true, "near") => "Nube",
+            (true, "zkapi") => "Anón.",
+            _ => quick_bar_route_label(route),
+        };
+        let name = route_label(effective_route);
+        Button::new("quick-bar-route")
+            .ghost()
+            .label(name)
+            .icon(LucideIcon::ChevronDown)
+            .accessibility_label(format!("{} · {name}", label("Ask", "Preguntar")))
+            .tooltip(label("Answer with", "Responder con"))
+            .dropdown_menu(move |menu, window, _| {
+                allowed.iter().copied().fold(menu, |menu, route| {
+                    let pick = window.listener_for(&owner, move |this, _, _, cx| {
+                        if this.quick_bar_actions_allowed(cx) {
+                            this.select_quick_bar_route(route, cx);
+                        }
+                    });
+                    menu.item(
+                        PopupMenuItem::new(route_label(route))
+                            .checked(route == effective_route)
+                            .on_click(pick),
+                    )
+                })
+            })
+    });
+
+    let input_el: AnyElement = match qb.input {
+        _ if live => div()
+            .id("voice-transcript")
+            .w_full()
+            .min_w_0()
+            .child(UiSurface::selectable_text(
+                "voice-words",
+                qb.model.draft.clone(),
+                cx,
+            ))
+            .test_support()
+            .into_any_element(),
+        Some(ref inp) => Textarea::new(inp)
+            .accessibility_id("quick-bar-input")
+            .aria_label(label("Quick Bar message", "Pregunta"))
+            .w_full()
+            .into_any_element(),
+        None => UiSurface::quiet("Quick Bar initializing…", cx).into_any_element(),
+    };
+    let preparing = state.quick_bar_prepare.is_some();
+    let run = win.inspect_quick_bar_run(qb.active_run.as_ref(), qb.active_run_service_gen, cx);
+    let has_panel = run.activity_label.is_some()
+        || run.answer_text.is_some()
+        || run.error_text.is_some()
+        || run.cancelled;
+    let has_draft = !qb.model.draft.trim().is_empty()
+        || qb
+            .input
+            .as_ref()
+            .is_some_and(|i| !i.read(cx).value().trim().is_empty());
+
+    let lang_menu = (win.service.platform_capabilities().native_dictation_helper
+        && voice.live_mic_available)
+        .then(|| {
+            let owner = cx.entity();
+            let current = qb.language.map(|lang| lang.locale);
+            let title = label("Dictation language", "Idioma de dictado");
+            Button::new("quick-bar-language")
+                .ghost()
+                .icon(LucideIcon::Languages)
+                .label(
+                    current
+                        .and_then(|tag| tag.split_once('-'))
+                        .map_or("".into(), |(code, _)| code.to_uppercase()),
+                )
+                .accessibility_label(title)
+                .tooltip(title)
+                .disabled(
+                    listening
+                        || preparing
+                        || qb.attached_selection.is_some() && effective_route != "local",
+                )
+                .dropdown_menu(move |menu, window, _| {
+                    std::iter::once(None)
+                        .chain(SPEECH_LANGUAGES.iter().map(Some))
+                        .fold(menu, |menu, language| {
+                            let name = language
+                                .map_or(if es { "Sistema" } else { "System" }, |lang| lang.label);
+                            let selected = language.map(|lang| lang.locale) == current;
+                            let pick = window.listener_for(&owner, move |this, _, w, cx| {
+                                let input = ShellOverlayGlobal::mutate(&this.window_id, cx, |st| {
+                                    if st.quick_dictation.is_none() && st.quick_bar.model.visible {
+                                        st.quick_bar.language = language;
+                                        st.quick_bar.last_status = None;
+                                    }
+                                    st.quick_bar.input.clone()
+                                });
+                                if let Some(input) = input {
+                                    let spanish =
+                                        language.is_some_and(|lang| lang.locale == "es-ES");
+                                    let placeholder = Format::pick(
+                                        spanish,
+                                        "Pregunta a Cloak…",
+                                        "Ask Cloak anything…",
+                                    );
+                                    input.update(cx, |s, cx| s.set_placeholder(placeholder, w, cx));
+                                    w.focus(&input.read(cx).focus_handle(cx), cx);
+                                }
+                                cx.notify();
+                            });
+                            menu.item(PopupMenuItem::new(name).checked(selected).on_click(pick))
+                        })
+                })
+        });
+    let can_call = !has_draft
+        && effective_route == "local"
+        && run.activity_label.is_none()
+        && win.service.local_conversation_available();
+    let mic_label = if live {
+        label("End voice", "Terminar voz")
+    } else if listening {
+        label("Stop dictation", "Detener dictado")
+    } else if busy {
+        label("Mic in use", "Micrófono en uso")
+    } else if can_call {
+        label("Start local voice", "Iniciar voz local")
+    } else {
+        label("Dictate", "Dictar")
+    };
+    let mic = (voice.live_mic_available || listening).then(|| {
+        Btn::symbol(
+            "quick-bar-mic",
+            mic_label,
+            if live {
+                LucideIcon::AudioLines
+            } else if listening {
+                LucideIcon::Square
+            } else {
+                LucideIcon::Mic
+            },
+            cx.listener(|this, _, window, cx| this.toggle_quick_dictation(window, cx)),
+        )
+        .tooltip(if listening || busy || can_call {
+            mic_label
+        } else {
+            label(
+                "Dictate · Hold Ctrl ⇧ Space",
+                "Dictar · Mantén Ctrl ⇧ Espacio",
+            )
+        })
+        .disabled(
+            stopping
+                || busy
+                || in_review
+                || preparing && !live
+                || (!listening
+                    && (win.active_review.is_some() || win.is_settings_recording_shortcut(cx))),
+        )
+        .when(listening, |b| b.primary())
+    });
+    let sample = (!has_draft
+        && !listening
+        && !preparing
+        && !has_panel
+        && effective_route == "local"
+        && (qb.attached_selection.is_none() || demo))
+        .then(|| {
+            if !demo {
+                return Btn::symbol(
+                    "quick-bar-example",
+                    label("Try voice", "Probar voz"),
+                    LucideIcon::TextQuote,
+                    cx.listener(|this, _, w, cx| this.try_voice_example(w, cx)),
+                );
+            }
+            if voice.local_wav_import_available {
+                return Btn::interactive(
+                    "quick-bar-example",
+                    cx.listener(|this, _, w, cx| this.play_voice_example(w, cx)),
+                )
+                .small()
+                .outline()
+                .icon(LucideIcon::Play)
+                .label(label("Play example", "Reproducir ejemplo"))
+                .tooltip(label(
+                    "Transcribe a sample and ask locally",
+                    "Transcribir y preguntar en local",
+                ))
+                .disabled(busy || voice.playback_state.active_turn().is_some());
+            }
+            Btn::symbol(
+                "quick-bar-example",
+                label("Use sample question", "Usar pregunta de ejemplo"),
+                LucideIcon::TextQuote,
+                cx.listener(move |this, _, w, cx| {
+                    if !this.quick_bar_actions_allowed(cx) {
+                        return;
+                    }
+                    let prompt = Format::pick(
+                        es,
+                        "¿Con cuánta antelación debo avisar?",
+                        "How many days of written notice are required?",
+                    );
+                    let input = this.ensure_quick_bar_input(w, cx);
+                    input.update(cx, |i, cx| i.set_value(prompt, w, cx));
+                    w.focus(&input.read(cx).focus_handle(cx), cx);
+                }),
+            )
+        });
+    let missing = effective_route == "local"
+        && has_draft
+        && !listening
+        && !preparing
+        && win.service.workspace_agent_snapshot().missing_local_model;
+    let selection_bar = qb.attached_selection.as_ref().map(|sel| {
+        h_flex()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .id("quick-bar-quote")
+                    .max_h(px(86.))
+                    .overflow_y_scroll()
+                    .border_l_2()
+                    .border_color(cx.theme().border)
+                    .pl_2()
+                    .child(UiSurface::selectable_text(
+                        "quick-bar-selection",
+                        sel.clone(),
+                        cx,
+                    )),
+            )
+            .child(
+                Btn::symbol(
+                    "quick-bar-clear-selection",
+                    label("Remove selection", "Quitar selección"),
+                    LucideIcon::X,
+                    cx.listener(|this, _, _, cx| {
+                        ShellOverlayGlobal::mutate(&this.window_id, cx, |st| {
+                            st.quick_bar_prepare = None;
+                            st.quick_bar.attached_selection = None;
+                        });
+                        cx.notify();
+                    }),
+                )
+                .disabled(listening),
+            )
+    });
+    let source = qb
+        .source
+        .as_ref()
+        .filter(|_| has_panel || in_review)
+        .map(|quote| {
+            div()
+                .id("quick-bar-source")
+                .max_h(px(86.))
+                .overflow_y_scroll()
+                .when(qb.source.as_deref() != Some(SAMPLE_CLAUSE), |q| {
+                    q.child(UiSurface::quiet(label("Source", "Fuente"), cx))
+                })
+                .child(UiSurface::selectable_text(
+                    "quick-bar-source-text",
+                    quote.to_string(),
+                    cx,
+                ))
+        });
+    let speech_active = voice
+        .playback_state
+        .active_turn()
+        .is_some_and(|turn| qb.speech_id().as_deref() == Some(turn));
+    let speaking = speech_active
+        && matches!(
+            voice.playback_state,
+            cloak_desktop_service::domains::voice::PlaybackState::Playing { .. }
+        );
+    let answered = run.answer_text.is_some()
+        && run.activity_label.is_none()
+        && run.error_text.is_none()
+        && !run.cancelled;
+    let sent = qb
+        .last_prompt
+        .as_ref()
+        .filter(|_| has_panel && !in_review)
+        .map(|prompt| {
+            let question = qb
+                .source
+                .as_deref()
+                .and_then(|source| prompt.strip_suffix(&format!("\n\n```\n{source}\n```")))
+                .unwrap_or(prompt);
+            let (id, hint) = if answered {
+                ("voice-answered", label("Answered", "Respondido"))
+            } else {
+                ("voice-sent", label("Sent", "Enviado"))
+            };
+            let tick = || BrandMark::icon(LucideIcon::Check, 14.).text_color(cx.theme().primary);
+            h_flex()
+                .id("quick-bar-question")
+                .gap_2()
+                .w_full()
+                .items_start()
+                .child(div().flex_1().min_w_0().child(UiSurface::selectable_text(
+                    "voice-example-question",
+                    question.to_owned(),
+                    cx,
+                )))
+                .child(
+                    h_flex()
+                        .id(id)
+                        .flex_shrink_0()
+                        .pt_1()
+                        .child(tick())
+                        .when(answered, |row| row.child(div().ml(px(-7.)).child(tick())))
+                        .tooltip(UiSurface::hint(hint))
+                        .test_support(),
+                )
+        });
+    let inline_panel = (has_panel && !in_review).then(|| {
+        render_quick_bar_inline_panel(
+            run,
+            &qb,
+            speech_active,
+            listening || preparing,
+            live,
+            has_draft,
+            cx,
+        )
+    });
+    let close = Btn::symbol(
+        "quick-bar-close",
+        if live {
+            label("End voice", "Terminar voz")
+        } else if listening || in_review {
+            label("Cancel", "Cancelar")
+        } else {
+            label("Close Quick Bar", "Cerrar barra")
+        },
+        if live {
+            LucideIcon::Square
+        } else {
+            LucideIcon::X
+        },
+        cx.listener(|this, _, window, cx| this.escape_quick_bar(window, cx)),
+    );
+    let narrow = window.viewport_size().width < px(660.);
+    let has_content = has_draft || !demo && qb.attached_selection.is_some();
+    let transcript = live
+        .then(|| qb.last_sent_thread_id.clone())
+        .flatten()
+        .map(|tid| {
+            Btn::symbol(
+                "voice-history",
+                label("Show conversation", "Ver conversación"),
+                LucideIcon::MessageSquare,
+                cx.listener(move |this, _, w, cx| {
+                    if this.voice_call(cx) {
+                        this.navigate_destination(
+                            CloakDestination::Chat {
+                                item_id: Some(tid.clone()),
+                            },
+                            w,
+                            cx,
+                        );
+                    }
+                }),
+            )
+        });
+    let actions = UiSurface::row_wrap()
+        .gap_1()
+        .when_some(qb.review.as_ref(), |row, _| {
+            row.child(
+                Btn::symbol(
+                    "quick-bar-save-review",
+                    label("Save draft to Inbox", "Guardar borrador"),
+                    LucideIcon::Inbox,
+                    cx.listener(|this, _, w, cx| this.finish_quick_review(true, w, cx)),
+                )
+                .primary(),
+            )
+        })
+        .when(!in_review, |row| {
+            row.when(
+                (qb.offer_mac_mic || demo && !has_draft)
+                    && !listening
+                    && !preparing
+                    && voice.live_mic_available,
+                |r| {
+                    let (id, title, trigger) = if qb.offer_mac_mic {
+                        (
+                            "voice-try-mac-mic",
+                            label("Try Mac mic", "Probar micrófono del Mac"),
+                            MicTrigger::MacMic,
+                        )
+                    } else {
+                        (
+                            "voice-example-ask",
+                            if can_call {
+                                label("Speak", "Hablar")
+                            } else {
+                                label("Dictate", "Dictar")
+                            },
+                            MicTrigger::Button,
+                        )
+                    };
+                    let click = cx
+                        .listener(move |this, _, w, cx| this.start_quick_dictation(trigger, w, cx));
+                    r.child(
+                        Btn::interactive(id, click)
+                            .small()
+                            .primary()
+                            .icon(LucideIcon::Mic)
+                            .label(title)
+                            .disabled(busy)
+                            .when(qb.offer_mac_mic, |b| {
+                                b.tooltip(label("Use for this session", "Solo para esta sesión"))
+                            }),
+                    )
+                },
+            )
+            .when(!live && demo && preparing, |r| {
+                r.child(UiSurface::quiet(
+                    if has_draft {
+                        label("Asking…", "Preguntando…")
+                    } else {
+                        label("Transcribing…", "Transcribiendo…")
+                    },
+                    cx,
+                ))
+            })
+            .when(missing, |r| {
+                r.child(
+                    Btn::interactive(
+                        "voice-example-models",
+                        cx.listener(|this, _, w, cx| {
+                            this.navigate_destination(
+                                CloakDestination::Local {
+                                    sub: cloak_platform::chrome::LocalSubRoute::Models,
+                                },
+                                w,
+                                cx,
+                            );
+                        }),
+                    )
+                    .small()
+                    .primary()
+                    .label(label("Choose a local model", "Elegir modelo local")),
+                )
+            })
+            .children(sample)
+            .children(routes)
+            .when(!listening, |row| row.children(lang_menu))
+            .when(listening, |row| {
+                let (status_id, status) = if stopping {
+                    ("voice-finishing", label("Finishing…", "Terminando…"))
+                } else if live && speaking {
+                    ("voice-speaking", label("Speaking…", "Hablando…"))
+                } else if live && speech_active {
+                    (
+                        "voice-rendering",
+                        label("Preparing voice…", "Preparando voz…"),
+                    )
+                } else if live && preparing {
+                    ("voice-asking", label("Asking…", "Preguntando…"))
+                } else if level.is_none() {
+                    ("voice-starting", label("Starting…", "Iniciando…"))
+                } else {
+                    ("voice-listening", label("Listening…", "Escuchando…"))
+                };
+                row.when_some(
+                    level.filter(|_| {
+                        !stopping
+                            && !cx.reduce_motion()
+                            && win.service.platform_capabilities().native_dictation_helper
+                    }),
+                    |row, peak| {
+                        row.child(h_flex().gap(px(2.)).h(px(20.)).children(
+                            [2., 3., 5., 3., 2.].into_iter().map(|scale| {
+                                div()
+                                    .rounded_full()
+                                    .w(px(2.5))
+                                    .bg(cx.theme().primary)
+                                    .h(px(3. + scale * f32::from(peak) * 0.65))
+                            }),
+                        ))
+                    },
+                )
+                .child(
+                    div()
+                        .id(status_id)
+                        .child(UiSurface::quiet(status, cx))
+                        .test_support(),
+                )
+            })
+            .when(has_draft && !listening && !missing, |row| {
+                row.child(qb_action_btn(
+                    "quick-bar-save-inbox",
+                    label("Save to Inbox", "Guardar"),
+                    LucideIcon::Inbox,
+                    preparing,
+                    WorkspaceWindow::save_quick_bar_draft_to_private_inbox,
+                    cx,
+                ))
+            })
+            .when(
+                !listening && !preparing && !missing && (!demo || has_draft),
+                |row| {
+                    row.child(qb_action_btn(
+                        "quick-bar-open-in-chat",
+                        label("Open in Chat", "Abrir en Chat"),
+                        LucideIcon::MessageSquare,
+                        preparing,
+                        WorkspaceWindow::open_quick_bar_in_chat,
+                        cx,
+                    ))
+                },
+            )
+            .when(has_content && !missing && !listening && !preparing, |row| {
+                row.child(
+                    qb_action_btn(
+                        "quick-bar-send",
+                        label("Send", "Enviar"),
+                        LucideIcon::ArrowUp,
+                        false,
+                        WorkspaceWindow::submit_quick_bar_send,
+                        cx,
+                    )
+                    .primary(),
+                )
+            })
+        })
+        .children(transcript)
+        .child(close);
+    let editor = match qb.review.as_ref() {
+        Some(editor) => Textarea::new(editor)
+            .accessibility_id("quick-bar-draft")
+            .aria_label(label("Draft", "Borrador"))
+            .w_full()
+            .h(px(92.))
+            .into_any_element(),
+        None => input_el,
+    };
+    let strip = v_flex()
+        .id("quick-bar-surface")
+        .w_full()
+        .flex_shrink_0()
+        .max_h((window.viewport_size().height * 0.46).max(px(152.)))
+        .overflow_y_scroll()
+        .px_4()
+        .py_2()
+        .gap_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().background)
+        .on_action(
+            cx.listener(|this, _: &gpui_kit::base::input::Escape, window, cx| {
+                this.escape_quick_bar(window, cx);
+            }),
+        )
+        .children(selection_bar)
+        .child(if narrow {
+            v_flex().gap_1().child(editor).child(actions.justify_end())
+        } else {
+            h_flex()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(editor))
+                .child(actions)
+        })
+        .when_some(qb.last_status, |el, msg| {
+            el.child(
+                UiSurface::quiet(msg, cx)
+                    .id("quick-bar-status")
+                    .test_support(),
+            )
+        })
+        .children(source)
+        .children(sent)
+        .children(inline_panel)
+        .test_support()
+        .into_any_element();
+    (mic, strip)
+}
+
+type QbAct = fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) -> bool;
+
+fn qb_action_btn(
+    id: &'static str,
+    lbl: &'static str,
+    icon: LucideIcon,
+    disabled: bool,
+    run: QbAct,
+    cx: &Context<WorkspaceWindow>,
+) -> Button {
+    Btn::symbol(
+        id,
+        lbl,
+        icon,
+        cx.listener(move |this, _, window, cx| {
+            let _ = run(this, window, cx);
+        }),
+    )
+    .disabled(disabled)
+}
+
+fn render_quick_bar_inline_panel(
+    run: QuickBarRunView,
+    qb: &QuickBarOverlayState,
+    speech_active: bool,
+    busy: bool,
+    live: bool,
+    has_draft: bool,
+    cx: &Context<WorkspaceWindow>,
+) -> AnyElement {
+    let t = cx.theme();
+    let es = qb.spanish();
+    let label = |en, spanish| Format::pick(es, spanish, en);
+    let completed = run.activity_label.is_none() && run.error_text.is_none() && !run.cancelled;
+    UiSurface::rounded("quick-bar-answer-panel", cx)
+        .p_2p5()
+        .gap_1p5()
+        .border_color(if run.error_text.is_some() {
+            t.warning
+        } else {
+            t.border
+        })
+        .when_some(run.activity_label, |el, activity| {
+            let lbl = div()
+                .id("quick-bar-activity")
+                .text_xs()
+                .font_semibold()
+                .text_color(t.primary)
+                .child(activity)
+                .test_support();
+            let stop = run.stop_run.map(|target| {
+                Btn::act(
+                    "quick-bar-stop",
+                    if live {
+                        label("Stop reply", "Detener respuesta")
+                    } else {
+                        label("Stop", "Detener")
+                    },
+                    Btn::Danger,
+                    cx.listener(move |this, _, _, cx| {
+                        if this
+                            .shell_overlay_state(cx)
+                            .and_then(|st| st.quick_bar.active_run.as_ref())
+                            == Some(&target)
+                        {
+                            let _ = this
+                                .service
+                                .workspace_stop_thread_run(&target.0, Some(target.1));
+                            this.refresh_all_stores(cx);
+                            cx.notify();
+                        }
+                    }),
+                )
+            });
+            el.child(UiSurface::bar().justify_between().child(lbl).children(stop))
+        })
+        .when_some(run.error_text, |el, err| {
+            el.child(
+                div()
+                    .id("quick-bar-error")
+                    .w_full()
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .child(
+                        UiSurface::selectable_text("quick-bar-error-content", err, cx)
+                            .text_color(t.warning),
+                    )
+                    .test_support(),
+            )
+        })
+        .when(run.cancelled, |el| {
+            el.child(
+                UiSurface::quiet(label("Request stopped.", "Solicitud detenida."), cx)
+                    .id("quick-bar-cancelled")
+                    .test_support(),
+            )
+        })
+        .when_some(run.answer_text, |el, answer| {
+            let text = div()
+                .id("quick-bar-answer-text")
+                .w_full()
+                .max_h(px(200.))
+                .overflow_y_scroll()
+                .child(if completed {
+                    TextView::markdown("quick-bar-answer-content", answer.clone())
+                        .w_full()
+                        .min_w_0()
+                        .selectable(true)
+                        .selection_format(SelectionFormat::SourceAcrossStyles)
+                        .image_source(|_| "icons/image-off.svg".into())
+                        .link(|_, _| None)
+                        .into_any_element()
+                } else {
+                    UiSurface::selectable_text("quick-bar-answer-content", answer.clone(), cx)
+                        .into_any_element()
+                })
+                .test_support();
+            let note = UiSurface::quiet(run.footer.unwrap_or_default(), cx);
+            if !completed {
+                return el.child(text).child(note);
+            }
+            if live {
+                return el.child(text);
+            }
+            let language = qb.language.or_else(|| {
+                (qb.source.as_deref() == Some(SAMPLE_CLAUSE)).then_some(&SPEECH_LANGUAGES[0])
+            });
+            let spoken = answer.clone();
+            let speech_id = qb.speech_id();
+            let read_label = if speech_active {
+                label("Stop reading", "Detener lectura")
+            } else {
+                label("Read aloud", "Leer en voz alta")
+            };
+            let read = Button::new("quick-bar-speak")
+                .ghost()
+                .icon(if speech_active {
+                    LucideIcon::Square
+                } else {
+                    LucideIcon::Volume2
+                })
+                .disabled((busy && !speech_active) || speech_id.is_none())
+                .accessibility_label(read_label)
+                .tooltip(read_label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(id) = speech_id.as_deref() else {
+                        return;
+                    };
+                    if !this
+                        .shell_overlay_state(cx)
+                        .is_some_and(|st| st.quick_bar.speech_id().as_deref() == Some(id))
+                    {
+                        return;
+                    }
+                    if speech_active {
+                        this.service.voice_stop_playback_for(Some(id));
+                    } else if this.quick_bar_actions_allowed(cx) {
+                        match this.service.voice_speak_reply(id, &spoken, language, false) {
+                            Ok(_) => this.set_quick_bar_status("", cx),
+                            Err(reason) => this.set_quick_bar_status(&reason, cx),
+                        }
+                    }
+                }));
+            let copy = Button::new("quick-bar-copy-answer")
+                .ghost()
+                .icon(LucideIcon::Copy)
+                .tooltip(label("Copy", "Copiar"))
+                .accessibility_label(label("Copy answer", "Copiar respuesta"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(answer.clone()));
+                    this.set_quick_bar_status(Format::pick(es, "Copiado.", "Copied."), cx);
+                }));
+            let review = Btn::symbol(
+                "quick-bar-review",
+                label("Edit draft", "Editar borrador"),
+                LucideIcon::Pencil,
+                cx.listener(|this, _, w, cx| this.edit_quick_answer(w, cx)),
+            )
+            .disabled(busy || has_draft);
+            let save = qb_action_btn(
+                "quick-bar-save-answer-inbox",
+                label("Save answer", "Guardar respuesta"),
+                LucideIcon::Inbox,
+                busy,
+                WorkspaceWindow::save_quick_bar_to_private_inbox,
+                cx,
+            );
+            el.child(text).child(
+                UiSurface::row_wrap().justify_between().child(note).child(
+                    UiSurface::row_wrap()
+                        .child(read)
+                        .child(copy)
+                        .child(review)
+                        .child(save),
+                ),
+            )
+        })
+        .test_support()
+        .into_any_element()
+}

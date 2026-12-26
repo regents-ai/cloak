@@ -28,6 +28,17 @@ Check the folder name and the files in scope. Where file suggestions are availab
 
 Choosing a folder lets Cloak read eligible files locally. Before sending anything to a provider, check the destination and content in the review. Stay in local mode if you want the material to remain on this device.
 
+## Talk or dictate in Quick Bar {#quick-bar-dictation}
+
+1. With a local model running on macOS 26, open [Voice & Translate](cloak://local/voice) and choose **Try voice**.
+2. Choose **Speak** and ask how much notice the agreement requires. Pause for an answer. One check means sent and two mean answered.
+3. Ask a follow-up or interrupt the reply. Say “Stop listening”, press Escape or use the stop square to end the call.
+4. Edit the answer and save it to Private Inbox, or open the conversation in Chat.
+
+**Play example** leaves the microphone off. To review a draft before sending it, hold **Control+Shift+Space** to dictate. Windows and Linux support typing.
+
+In [Voice & Translate](cloak://local/voice), save a note before asking a local model for a summary and tasks. If a recording ends early, check the transcript before saving. Choose two different languages to translate text offline.
+
 ## Delegate one task from a local agent {#delegate-a-task}
 
 1. Open [Connected Apps](cloak://apps/apps) and start the listener. Under **Coding Agents**, connect the tool you use. For another client, choose **Add Local App** and copy its MCP settings before choosing **Done**.

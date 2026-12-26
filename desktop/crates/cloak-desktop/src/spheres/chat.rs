@@ -58,9 +58,7 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::format_micro_usd;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::domains::external_mcp::WorkspaceMcpTools;
-use cloak_desktop_service::domains::voice::{
-    DictationState, PlaybackState, VoiceDomainSnapshot, VoicePackState,
-};
+use cloak_desktop_service::domains::voice::{PlaybackState, VoiceDomainSnapshot, VoicePackState};
 use cloak_desktop_service::domains::workspace_agent::catalog::route_by_id;
 use cloak_desktop_service::domains::workspace_agent::project_commit::ReviewState;
 use cloak_desktop_service::domains::workspace_agent::{
@@ -164,7 +162,7 @@ impl ChatCtx {
     pub fn switch_thread(&self, next_id: String, w: &mut Window, cx: &mut App) {
         let prev_id = self.ui.read(cx).active_draft_thread_id.clone();
         self.ui.update(cx, |u, cx| {
-            u.on_thread_changed(next_id.clone(), &self.service, w, cx);
+            u.on_thread_changed(next_id.clone(), w, cx);
             cx.notify();
         });
         self.parent.update(cx, |ws, cx| {
@@ -304,56 +302,12 @@ impl ChatSphereSurface {
         );
     }
 
-    fn sync_voice(
+    fn sync_playback(
         &self,
         ui: &Entity<ChatUiState>,
         voice: &cloak_desktop_service::domains::voice::VoiceDomainSnapshot,
-        w: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(gen_id) = ui.read(cx).dictation_generation {
-            let cur = self.chat_input.read(cx).value().to_string();
-            let last = ui.read(cx).s.last_synced_dictated_draft.clone();
-            let apply_draft = |next: String, w: &mut Window, cx: &mut App| {
-                self.saved_work
-                    .update(cx, |e, cx| e.set_draft(next.clone(), w, cx));
-                ui.update(cx, |u, _| u.s.last_synced_dictated_draft = next);
-            };
-            match &voice.dictation_state {
-                DictationState::Listening {
-                    composed_draft,
-                    generation,
-                    ..
-                } if *generation == gen_id => {
-                    if cur != last {
-                        self.service.voice_sync_live_draft(gen_id, &cur);
-                        ui.update(cx, |u, _| u.s.last_synced_dictated_draft = cur);
-                    } else if composed_draft != &last {
-                        apply_draft(composed_draft.clone(), w, cx);
-                    }
-                }
-                DictationState::Error { reason } => {
-                    let msg = reason.clone();
-                    ui.update(cx, |u, _| {
-                        u.dictation_generation = None;
-                        u.s.status_toast = Some(msg);
-                    });
-                }
-                DictationState::Idle => {
-                    if let Some((dg, fd)) = &voice.dictation_last_completed
-                        && *dg == gen_id
-                        && cur == last
-                        && fd != &last
-                    {
-                        apply_draft(fd.clone(), w, cx);
-                    }
-                    ui.update(cx, |u, _| u.dictation_generation = None);
-                }
-                DictationState::Listening { .. } => {
-                    ui.update(cx, |u, _| u.dictation_generation = None)
-                }
-            }
-        }
         match &voice.playback_state {
             PlaybackState::Error { reason }
                 if ui.read(cx).s.last_playback_error.as_deref() != Some(reason.as_str()) =>
@@ -575,7 +529,7 @@ impl RenderOnce for ChatSphereSurface {
             shield_cache.update(cx, |c, _| c.clear());
             legacy_restore.update(cx, |c, _| c.reset_for_lock());
             ui.update(cx, |u, cx| {
-                u.reset_for_lock(&self.service, &find_inp, w, cx);
+                u.reset_for_lock(&find_inp, w, cx);
                 u.last_service_generation = sess.service_generation;
             });
         } else if prev_gen == 0 {
@@ -623,13 +577,13 @@ impl RenderOnce for ChatSphereSurface {
         if bmode == BreakUiMode::Normal {
             if ui.read(cx).active_draft_thread_id != ws.active_thread_id {
                 let tid = ws.active_thread_id.clone();
-                ui.update(cx, |u, cx| u.on_thread_changed(tid, &self.service, w, cx));
+                ui.update(cx, |u, cx| u.on_thread_changed(tid, w, cx));
                 self.saved_work
                     .update(cx, |e, cx| e.bind(&ws.active_thread_id, w, cx));
             }
             self.sync_search(&ui, &ws, w, cx);
         }
-        self.sync_voice(&ui, &voice, w, cx);
+        self.sync_playback(&ui, &voice, cx);
         let toast = ui.read(cx).s.status_toast.clone();
         let live_tid = (bmode == BreakUiMode::Normal && !ws.active_thread_id.is_empty())
             .then_some(ws.active_thread_id.as_str());
@@ -1868,74 +1822,15 @@ fn render_virtualized_transcript(
         }))
 }
 
-fn finish_dictation(
-    c: &ChatCtx,
-    draft: Option<String>,
-    clear: bool,
-    msg: &str,
-    w: &mut Window,
-    cx: &mut App,
-) {
-    if let Some(d) = &draft {
-        c.saved_work
-            .update(cx, |e, cx| e.set_draft(d.clone(), w, cx));
-    }
-    c.ui.update(cx, |u, _| {
-        u.dictation_generation = None;
-        if clear {
-            u.s.last_synced_dictated_draft.clear();
-        } else if let Some(d) = draft {
-            u.s.last_synced_dictated_draft = d;
-        }
-    });
-    c.toast(msg, cx);
-}
-
 fn dictation_toggle(vc: &ChatViewCtx<'_>) -> impl Fn(&mut Window, &mut App) + use<> {
-    let (ctx, inp) = (vc.ctx(), vc.chat_input.clone());
-    move |w, cx| {
+    let ctx = vc.ctx();
+    move |_, cx| {
         let ws = ctx.parent.read(cx);
-        if ws.session.read(cx).locked || ws.is_any_break_ui_active(cx) || ws.is_quick_bar_open(cx) {
+        if ws.session.read(cx).locked || ws.is_any_break_ui_active(cx) {
             return;
         }
-        let voice = ctx.service.voice_snapshot();
-        if let DictationState::Listening { generation, .. } = voice.dictation_state {
-            if ctx.ui.read(cx).dictation_generation == Some(generation) {
-                let draft = ctx.service.voice_stop_dictation();
-                finish_dictation(
-                    &ctx,
-                    Some(draft),
-                    false,
-                    "Stopped on-device dictation. Draft preserved.",
-                    w,
-                    cx,
-                );
-            }
-            return;
-        }
-        let msg = if !voice.live_mic_available {
-            voice
-                .dictation_capability
-                .unavailable_reason
-                .unwrap_or_else(|| "On-device dictation is unavailable.".into())
-        } else {
-            match ctx.service.voice_start_dictation(&inp.read(cx).value()) {
-                Ok(DictationState::Listening {
-                    generation,
-                    composed_draft,
-                    ..
-                }) => {
-                    ctx.ui.update(cx, |u, _| {
-                        u.dictation_generation = Some(generation);
-                        u.s.last_synced_dictated_draft = composed_draft;
-                    });
-                    "Listening on this device. Existing draft preserved.".into()
-                }
-                Ok(_) => return,
-                Err(e) => e,
-            }
-        };
-        ctx.toast(msg, cx);
+        ctx.saved_work
+            .update(cx, |editor, cx| editor.toggle_dictation(cx));
     }
 }
 
@@ -1962,21 +1857,6 @@ pub(super) fn attach_local_file(
     ctx.prompt_path(opts, w, cx, move |path, c, w, cx| {
         c.attach_files((scope, rev), vec![path], None, w, cx);
     });
-}
-
-fn compact_icon_btn(
-    (id, lbl, icon, tip): (&'static str, &'static str, LucideIcon, SharedString),
-    (tight, dis, pri): (bool, bool, bool),
-    f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Button {
-    let b = Button::new(id).xsmall().disabled(dis).on_click(f).map(|b| {
-        if tight {
-            b.icon(icon).tooltip(tip).accessibility_label(lbl)
-        } else {
-            b.label(lbl).tooltip(tip)
-        }
-    });
-    if pri { b.primary() } else { b.ghost() }
 }
 
 fn render_reasoning_effort_popover(
@@ -2126,60 +2006,6 @@ fn render_composer_footer_bar(
         .child(meter)
 }
 
-fn dictation_banner(is_chat_dict: bool, ctx: &ChatCtx, cx: &App) -> Stateful<Div> {
-    let stop = ctx.act(
-        "chat-dictation-stop-btn",
-        "Stop",
-        Btn::Primary,
-        move |c, w, cx| {
-            let draft = c.service.voice_stop_dictation();
-            finish_dictation(
-                c,
-                is_chat_dict.then_some(draft),
-                false,
-                "Dictation stopped; draft preserved.",
-                w,
-                cx,
-            );
-        },
-    );
-    let acts = h_flex()
-        .flex_shrink_0()
-        .gap_1()
-        .child(stop)
-        .when(is_chat_dict, |r| {
-            r.child(ctx.act(
-                "chat-dictation-cancel-btn",
-                "Cancel",
-                Btn::Ghost,
-                |c, w, cx| {
-                    let restored = c.service.voice_cancel_dictation();
-                    finish_dictation(
-                        c,
-                        Some(restored),
-                        true,
-                        "Dictation cancelled; original draft restored.",
-                        w,
-                        cx,
-                    );
-                },
-            ))
-        });
-    let msg = Format::pick(
-        is_chat_dict,
-        "Listening on this device — appending to your current draft.",
-        "On-device dictation active in Local -> Voice (Chat draft untouched).",
-    );
-    banner(
-        NoticeTone::InfoBlue,
-        msg,
-        None,
-        Some(acts.into_any_element()),
-        cx,
-    )
-    .id("chat-dictation-active-bar")
-}
-
 fn render_unified_composer(
     t: Option<&ConversationThread>,
     g: Option<&ProjectGrant>,
@@ -2220,36 +2046,13 @@ fn render_unified_composer(
     let par = vc.parent.read(cx);
     let in_break = par.is_any_break_ui_active(cx);
     let files_dis = par.session.read(cx).locked || in_break || target.is_none();
-    let owned_gen = vc.ui.read(cx).dictation_generation;
-    let is_chat_dict = matches!(vc.voice.dictation_state, DictationState::Listening { generation, .. } if owned_gen == Some(generation));
-    let (is_any_dict, dict_ok, dictate) = (
-        matches!(vc.voice.dictation_state, DictationState::Listening { .. }),
-        vc.voice.live_mic_available,
+    let dictation = vc.saved_work.read(cx).dictation_controls(
+        vc.saved_work.clone(),
+        vc.voice,
+        in_break || par.session.read(cx).locked,
         dictation_toggle(vc),
+        cx,
     );
-    let dict_lbl = if is_chat_dict {
-        "Stop Dictation"
-    } else if dict_ok {
-        "Dictate"
-    } else if vc.voice.dictation_capability.os == "linux" {
-        "Dictate (Unavailable on Linux)"
-    } else {
-        "Dictate (Unavailable)"
-    };
-    let dict_tip: SharedString = if is_chat_dict {
-        "Stop on-device dictation and keep your draft".into()
-    } else if dict_ok {
-        "Dictate on this device (appends to your current draft)".into()
-    } else {
-        vc.voice
-            .dictation_capability
-            .unavailable_reason
-            .clone()
-            .unwrap_or_else(|| {
-                "On-device dictation runtime is not bundled in this build yet.".into()
-            })
-            .into()
-    };
     let mode_btn = |id: &'static str, lbl: &'static str, m: ChatMode| {
         ctx.choice(id, lbl, mode == m, move |c, _, cx| {
             let _ = c.service.workspace_set_mode(m);
@@ -2258,47 +2061,22 @@ fn render_unified_composer(
     };
     let (ctx_f, ctx_a) = (ctx.clone(), ctx.clone());
     let drop_target = target.clone();
-    let att_b = compact_icon_btn(
-        (
-            "chat-composer-attach-btn",
-            "+ Attach",
-            LucideIcon::Paperclip,
-            "Attach a file to this chat".into(),
-        ),
-        (tight, files_dis, false),
+    let att_b = Btn::symbol(
+        "chat-composer-attach-btn",
+        "Attach a file",
+        LucideIcon::Paperclip,
         move |_, w, cx| {
             if let Some((s, r)) = target.clone() {
                 attach_local_file(&ctx_a, s, r, w, cx);
             }
         },
-    );
-    let fld_b = compact_icon_btn(
-        (
-            "chat-composer-folder-btn",
-            "Folder",
-            LucideIcon::Folder,
-            "Choose a folder".into(),
-        ),
-        (tight, false, false),
+    )
+    .disabled(files_dis);
+    let fld_b = Btn::symbol(
+        "chat-composer-folder-btn",
+        "Choose a folder",
+        LucideIcon::Folder,
         move |_, _, cx| ctx_f.ui_set(cx, |u| u.s.folder_picker_open = !u.s.folder_picker_open),
-    );
-    let dic_b = compact_icon_btn(
-        (
-            "chat-composer-dictate-btn",
-            dict_lbl,
-            if is_chat_dict {
-                LucideIcon::Square
-            } else {
-                LucideIcon::Mic
-            },
-            dict_tip,
-        ),
-        (
-            tight,
-            (!dict_ok || is_any_dict) && !is_chat_dict,
-            is_chat_dict,
-        ),
-        move |_, w, cx| dictate(w, cx),
     );
     let mut row = h_flex()
         .gap(px(if tight { 2. } else { 4. }))
@@ -2316,7 +2094,7 @@ fn render_unified_composer(
             vc,
             cx,
         ))
-        .child(dic_b);
+        .children(dictation);
     if let Some(g) = g.filter(|g| !g.revoked) {
         let gid = g.id.clone();
         row = row.child(ctx.svc_act(
@@ -2351,9 +2129,6 @@ fn render_unified_composer(
             }
         })
         .child(UiSurface::bar().justify_between().child(row))
-        .when(is_any_dict, |c| {
-            c.child(dictation_banner(is_chat_dict, &ctx, cx))
-        })
         .when_some(
             t.and_then(|t| render_boundless_composer_bar(t, mode, tight, in_break, vc, cx)),
             |c, b| c.child(b),

@@ -492,6 +492,23 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         records,
     )
 
+    quick_bar = "desktop/crates/cloak-desktop/src/router/command_wheel.rs"
+    quick_panel = "desktop/crates/cloak-desktop/src/router/command_wheel/quick_bar.rs"
+    voice_call = "desktop/crates/cloak-desktop/src/router/command_wheel/conversation.rs"
+    voice_service = "desktop/crates/cloak-desktop-service/src/domains/voice.rs"
+    dictate_helper = "desktop/helpers/macos-dictate/cloak-dictate.swift"
+    quick_impl = "voice_dictate_in" in _read(voice_service)
+    quick_mac = (
+        quick_impl and "quick-bar-mic" in _read(quick_bar)
+        and "quick-bar-mic" in _read(quick_panel) and "PARTIAL:" in _read(dictate_helper)
+    )
+    quick_ok, quick_behav = evaluate_behavioral_verification(
+        "quick_bar_dictation",
+        ["macos"],
+        [quick_bar, quick_panel, voice_call, voice_service, dictate_helper, "desktop/scripts/build_macos_dev.sh"],
+        records,
+    )
+
     capabilities = [
         wallet_capability(
             "shared_wallet_accounts", account_files, f"{service}/shared_wallet.rs:shared_wallet_apply",
@@ -821,6 +838,32 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             ],
             "statusTier": status_tier(visa_impl, visa_wired, visa_ok),
             "releaseDeltaNote": "Work supports Visa drafts and review on Mac, Windows and Linux. Live Visa CLI connection, screened task search and owner-reviewed free submissions require an Apple silicon Mac with a verified installation. Purchases are off.",
+        },
+        {
+            "id": "quick_bar_dictation",
+            "pillar": "Local Voice",
+            "platform": "macos",
+            "release": "source",
+            "featureGate": "none",
+            "runtimePackDependency": "macos_on_device_speech",
+            "defaultState": "user_initiated",
+            "enforcementSite": voice_service + ":voice_dictate_in",
+            "sourceImplementation": "present" if quick_impl else "absent",
+            "callerWiring": {
+                "macos": "wired" if quick_mac else "absent",
+                "windows": "pending",
+                "linux": "pending",
+            },
+            "behavioralVerification": quick_behav,
+            "releasedArtifactAvailability": _unreleased_artifact_note(),
+            "verificationEvidence": [quick_bar, quick_panel, voice_call, voice_service, dictate_helper],
+            "statusTier": status_tier(quick_impl, quick_mac, quick_ok),
+            "releaseDeltaNote": (
+                "Mac dictation needs an installed speech language and microphone access. "
+                "Start local voice in an empty Local Quick Bar on macOS 26. End voice to stop listening. "
+                "Hold Control-Shift-Space to dictate for review. Cloud requires Send. "
+                "The Windows and Linux builds do not bundle a live microphone helper."
+            ),
         },
     ]
 

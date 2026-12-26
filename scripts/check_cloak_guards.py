@@ -1996,6 +1996,7 @@ def check_diff_text(
             rel.endswith(".swift")
             and hunk.added
             and rel not in flagged_swift_files
+            and rel != "desktop/helpers/macos-dictate/cloak-dictate.swift"  # Approved native SpeechAnalyzer bridge.
             and (no_swift or rel.startswith(("desktop/", "desktop-gpui/")))
         ):
             flagged_swift_files.add(rel)

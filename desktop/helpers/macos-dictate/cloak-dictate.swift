@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Darwin
 import Foundation
 import Speech
@@ -29,6 +30,11 @@ private func sanitizeSingleLine(_ text: String) -> String {
         .replacingOccurrences(of: "\n", with: " ")
         .replacingOccurrences(of: "\r", with: " ")
         .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+private func inputOpen() -> Bool {
+    var descriptor = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    return poll(&descriptor, 1, 0) == 0
 }
 
 private func stdinIsPipeOrSocket() -> Bool {
@@ -104,39 +110,16 @@ private func requestMicrophoneAuthorization() -> AVAuthorizationStatus {
     return box.current()
 }
 
-private func makeOnDeviceRecognizer() -> SFSpeechRecognizer {
-    var candidates: [SFSpeechRecognizer] = []
-    if let preferred = SFSpeechRecognizer(locale: Locale.current) {
-        candidates.append(preferred)
+private func makeOnDeviceRecognizer(_ locale: Locale) -> SFSpeechRecognizer {
+    guard let recognizer = SFSpeechRecognizer(locale: locale),
+          recognizer.locale.language.languageCode == locale.language.languageCode,
+          recognizer.supportsOnDeviceRecognition else {
+        failAndExit("On-device dictation isn’t installed for this language.", code: 4)
     }
-    if let fallback = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
-        !candidates.contains(where: { $0.locale.identifier == fallback.locale.identifier })
-    {
-        candidates.append(fallback)
+    guard recognizer.isAvailable else {
+        failAndExit("Enable Dictation in System Settings → Keyboard, or type instead.", code: 4)
     }
-    guard !candidates.isEmpty else {
-        failAndExit(
-            "Apple Speech recognizer could not be initialized on this Mac.",
-            code: 4
-        )
-    }
-    if let ready = candidates.first(where: { $0.isAvailable && $0.supportsOnDeviceRecognition }) {
-        return ready
-    }
-    if candidates.allSatisfy({ !$0.isAvailable }) {
-        failAndExit(
-            "Apple Speech recognition is currently unavailable on this Mac. "
-                + "Check Dictation in System Settings > Keyboard.",
-            code: 4
-        )
-    }
-    let tried = candidates.map { $0.locale.identifier }.joined(separator: ", ")
-    failAndExit(
-        "On-device Apple Speech recognition is not installed for (\(tried)). "
-            + "Enable on-device Dictation in System Settings > Keyboard "
-            + "(Cloak never uploads cloud audio).",
-        code: 4
-    )
+    return recognizer
 }
 
 private func ensureSpeechAuthorized() {
@@ -200,7 +183,6 @@ private final class LiveStreamSession: @unchecked Sendable {
     private var intSource: DispatchSourceSignal?
     private var stopRequested = false
     private var finished = false
-    private var emittedFinal = false
     private var lastTranscript = ""
 
     init(recognizer: SFSpeechRecognizer) {
@@ -230,8 +212,10 @@ private final class LiveStreamSession: @unchecked Sendable {
         }
 
         engine.prepare()
+        guard inputOpen() else { exit(0) }
         do {
             try engine.start()
+            writeStdout("READY\n")
         } catch {
             inputNode.removeTap(onBus: 0)
             failAndExit(
@@ -287,7 +271,7 @@ private final class LiveStreamSession: @unchecked Sendable {
                         break
                     }
                 }
-                self?.stateQueue.async {
+                self?.stateQueue.async { [weak self] in
                     self?.requestCleanStopLocked()
                 }
             }
@@ -295,21 +279,19 @@ private final class LiveStreamSession: @unchecked Sendable {
     }
 
     private func handleRecognitionEvent(result: SFSpeechRecognitionResult?, error: Error?) {
+        let text = result.map { sanitizeSingleLine($0.bestTranscription.formattedString) }
+        let final = result?.isFinal ?? false
         stateQueue.async { [weak self] in
             guard let self, !self.finished else {
                 return
             }
-            if let result {
-                let text = sanitizeSingleLine(result.bestTranscription.formattedString)
-                if result.isFinal {
-                    if !text.isEmpty {
-                        writeStdout("FINAL: \(text)\n")
-                        self.lastTranscript = text
-                        self.emittedFinal = true
-                    } else if !self.lastTranscript.isEmpty && !self.emittedFinal {
-                        writeStdout("FINAL: \(self.lastTranscript)\n")
-                        self.emittedFinal = true
+            if let text {
+                if final {
+                    if text.isEmpty {
+                        writeStderr("No speech detected. Try again.")
+                        self.finishAndExitLocked(code: 5)
                     }
+                    writeStdout("FINAL: \(text)\n")
                     self.finishAndExitLocked(code: 0)
                 }
                 if !text.isEmpty && text != self.lastTranscript {
@@ -318,17 +300,8 @@ private final class LiveStreamSession: @unchecked Sendable {
                 }
             }
             if let error {
-                if self.stopRequested {
-                    if !self.lastTranscript.isEmpty && !self.emittedFinal {
-                        writeStdout("FINAL: \(self.lastTranscript)\n")
-                        self.emittedFinal = true
-                    }
-                    self.finishAndExitLocked(code: 0)
-                } else {
-                    let desc = error.localizedDescription
-                    writeStderr("On-device dictation stopped unexpectedly: \(desc)")
-                    self.finishAndExitLocked(code: 1)
-                }
+                writeStderr(self.stopRequested ? "Check your draft or try again." : error.localizedDescription)
+                self.finishAndExitLocked(code: 1)
             }
         }
     }
@@ -344,11 +317,8 @@ private final class LiveStreamSession: @unchecked Sendable {
             guard let self, !self.finished else {
                 return
             }
-            if !self.lastTranscript.isEmpty && !self.emittedFinal {
-                writeStdout("FINAL: \(self.lastTranscript)\n")
-                self.emittedFinal = true
-            }
-            self.finishAndExitLocked(code: 0)
+            writeStderr(self.lastTranscript.isEmpty ? "No speech detected. Try again." : "Check your draft before saving.")
+            self.finishAndExitLocked(code: 1)
         }
     }
 
@@ -384,7 +354,7 @@ private final class LiveStreamSession: @unchecked Sendable {
     }
 }
 
-private func transcribeWavFile(path: String) -> Never {
+private func transcribeWavFile(path: String, locale: Locale) -> Never {
     let url = URL(fileURLWithPath: path)
     var isDir: ObjCBool = false
     guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
@@ -393,7 +363,7 @@ private func transcribeWavFile(path: String) -> Never {
         failAndExit("WAV file was not found: \(path)", code: 5)
     }
     ensureSpeechAuthorized()
-    let recognizer = makeOnDeviceRecognizer()
+    let recognizer = makeOnDeviceRecognizer(locale)
     let request = SFSpeechURLRecognitionRequest(url: url)
     request.requiresOnDeviceRecognition = true
     request.shouldReportPartialResults = false
@@ -404,7 +374,6 @@ private func transcribeWavFile(path: String) -> Never {
     let stateQueue = DispatchQueue(label: "sh.regents.cloak.dictate.wav")
     final class WavState: @unchecked Sendable {
         var done = false
-        var best = ""
         var task: SFSpeechRecognitionTask?
     }
     let state = WavState()
@@ -427,31 +396,20 @@ private func transcribeWavFile(path: String) -> Never {
     intr.resume()
 
     let task = recognizer.recognitionTask(with: request) { result, error in
+        let final = result?.isFinal == true ? result?.bestTranscription.formattedString : nil
         stateQueue.async {
             guard !state.done else {
                 return
             }
-            if let result {
-                let text = result.bestTranscription.formattedString
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty {
-                    state.best = text
-                }
-                if result.isFinal {
-                    state.done = true
-                    if !state.best.isEmpty {
-                        writeStdout("\(state.best)\n")
-                        exit(0)
-                    }
-                    failAndExit("No speech was detected in this WAV recording.", code: 1)
-                }
+            if let final {
+                state.done = true
+                let text = final.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty { failAndExit("No speech detected in this file.", code: 5) }
+                writeStdout("\(text)\n")
+                exit(0)
             }
             if let error {
                 state.done = true
-                if !state.best.isEmpty {
-                    writeStdout("\(state.best)\n")
-                    exit(0)
-                }
                 failAndExit(
                     "On-device WAV transcription failed: \(error.localizedDescription)",
                     code: 1
@@ -468,12 +426,228 @@ private func transcribeWavFile(path: String) -> Never {
     exit(0)
 }
 
+#if compiler(>=6.2)
+// SpeechAnalyzer runs on device without the Siri or Keyboard Dictation service.
+private enum InputFailure: Error {
+    case noDevice, conversion, interrupted, overflow
+}
+
+private func micLevel(_ buffer: AVAudioPCMBuffer) -> Int {
+    guard let samples = buffer.floatChannelData?[0] else { return 0 }
+    var peak: Float = 0
+    for frame in 0..<Int(buffer.frameLength) {
+        peak = max(peak, abs(samples[frame * buffer.stride]))
+    }
+    // Five steps, from a quiet room to speech close to the mic.
+    return min(5, Int(log10(1 + min(peak, 1) * 20_000) * 1.35))
+}
+
+@available(macOS 26, *)
+private func transcriber(for requested: Locale) async -> SpeechTranscriber {
+    guard SpeechTranscriber.isAvailable,
+          let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested),
+          await SpeechTranscriber.installedLocales.contains(where: { $0.identifier == locale.identifier })
+    else {
+        if requested.language.languageCode?.identifier == "es" {
+            failAndExit("El dictado en español no está disponible. Puedes escribir la pregunta.")
+        }
+        let name = Locale.current.localizedString(forIdentifier: requested.identifier) ?? requested.identifier
+        failAndExit("On-device speech for \(name) isn’t installed. Choose another language or type.", code: 4)
+    }
+    return SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+}
+
+// The tap's input is reusable. Copy and resample each block before handing it off.
+@available(macOS 26, *)
+private func convertedInput(_ buffer: AVAudioPCMBuffer, using converter: AVAudioConverter) throws -> AnalyzerInput? {
+    let format = converter.outputFormat
+    let frames = ceil(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate) + 32
+    guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else {
+        throw InputFailure.conversion
+    }
+    var pending: AVAudioPCMBuffer? = buffer
+    var error: NSError?
+    let status = converter.convert(to: out, error: &error) { _, flag in
+        flag.pointee = pending == nil ? .noDataNow : .haveData
+        defer { pending = nil }
+        return pending
+    }
+    guard error == nil, status != .error else { throw InputFailure.conversion }
+    return out.frameLength == 0 ? nil : AnalyzerInput(buffer: out)
+}
+
+@available(macOS 26, *)
+private func macMicrophone() -> AudioDeviceID? {
+    guard let devices = try? AudioHardwareSystem.shared.devices else { return nil }
+    return devices.first { device in
+        (try? device.transportType) == kAudioDeviceTransportTypeBuiltIn &&
+        (try? device.isAlive) == true &&
+        (try? device.inputStreamConfiguration)?.contains { $0.mNumberChannels > 0 } == true
+    }?.id
+}
+
+@available(macOS 26, *)
+private func microphone(
+    _ analyzer: SpeechAnalyzer, _ module: SpeechTranscriber, macMic: Bool, live: Bool
+) async throws -> CMTime? {
+    guard inputOpen() else { return nil }
+    guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        failAndExit("Allow microphone access for Cloak in System Settings → Privacy & Security → Microphone.", code: 3)
+    }
+    guard inputOpen() else { return nil }
+    let engine = AVAudioEngine()
+    let node = engine.inputNode
+    if live {
+        // Keep listening through a spoken answer. Use the system echo canceller
+        // instead of muting the mic, so the listener can interrupt.
+        try node.setVoiceProcessingEnabled(true)
+        node.voiceProcessingOtherAudioDuckingConfiguration = .init(
+            enableAdvancedDucking: false, duckingLevel: .min
+        )
+        if !macMic, let input = try? AudioHardwareSystem.shared.defaultInputDevice,
+           let other = macMicrophone(), input.id != other {
+            writeStdout("TRY_BUILTIN\n")
+        }
+    }
+    // This selection lasts one capture. Leave the system default and other apps alone.
+    if macMic {
+        guard let device = macMicrophone() else { throw InputFailure.noDevice }
+        let unit = node.auAudioUnit
+        try unit.setDeviceID(device)
+        guard unit.deviceID == device else { throw InputFailure.noDevice }
+    }
+    let native = node.outputFormat(forBus: 0)
+    guard native.channelCount > 0, native.sampleRate > 0,
+          let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module], considering: native),
+          let converter = AVAudioConverter(from: native, to: format)
+    else { throw InputFailure.noDevice }
+    try await analyzer.prepareToAnalyze(in: format)
+    guard inputOpen() else { return nil }
+
+    let (stream, feed) = AsyncThrowingStream<(AnalyzerInput, Int), Error>.makeStream(
+        bufferingPolicy: .bufferingOldest(80)
+    )
+    node.installTap(onBus: 0, bufferSize: 2048, format: native) { buffer, _ in
+        do {
+            if let next = try convertedInput(buffer, using: converter),
+               case .dropped = feed.yield((next, micLevel(buffer))) {
+                feed.finish(throwing: InputFailure.overflow)
+            }
+        } catch {
+            feed.finish(throwing: error)
+        }
+    }
+    defer {
+        node.removeTap(onBus: 0)
+        engine.stop()
+        feed.finish()
+    }
+    engine.prepare()
+    guard inputOpen() else { return nil }
+    try engine.start()
+    let changed = NotificationCenter.default.addObserver(
+        forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+    ) { _ in feed.finish(throwing: InputFailure.interrupted) }
+    defer { NotificationCenter.default.removeObserver(changed) }
+    DispatchQueue.global(qos: .userInitiated).async {
+        while readLine() != nil {}
+        engine.stop()
+        feed.finish()
+    }
+    // The first level means the mic is delivering audio. Never write to a pipe on its realtime thread.
+    return try await analyzer.analyzeSequence(stream.map { input, level in
+        writeStdout("LEVEL: \(level)\n")
+        return input
+    })
+}
+
+@available(macOS 26, *)
+private func transcribe(_ file: URL?, locale: Locale, macMic: Bool, live: Bool) async throws {
+    let module = await transcriber(for: locale)
+    if live, let code = locale.language.languageCode {
+        writeStdout("LANGUAGE: \(code.identifier)\n")
+    }
+    let analyzer = SpeechAnalyzer(modules: [module])
+    let results = Task {
+        var finalText = [String]()
+        var heardSpeech = false
+        for try await event in module.results {
+            let part = sanitizeSingleLine(String(event.text.characters))
+            if part.isEmpty { continue }
+            heardSpeech = true
+            if file == nil {
+                writeStdout((event.isFinal ? "FINAL: " : "PARTIAL: ") + part + "\n")
+            } else if event.isFinal {
+                finalText.append(part)
+            }
+        }
+        if !heardSpeech && file == nil {
+            if !macMic, let input = try? AudioHardwareSystem.shared.defaultInputDevice,
+               let other = macMicrophone(), input.id != other {
+                writeStdout("TRY_BUILTIN\n")
+            }
+            failAndExit("No speech detected.", code: 5)
+        }
+        return finalText
+    }
+    do {
+        let end: CMTime?
+        if let file {
+            end = try await analyzer.analyzeSequence(from: AVAudioFile(forReading: file))
+        } else {
+            end = try await microphone(analyzer, module, macMic: macMic, live: live)
+        }
+        if let end { try await analyzer.finalizeAndFinish(through: end) }
+        else { await analyzer.cancelAndFinishNow() }
+        let pieces = try await results.value
+        if file != nil {
+            guard !pieces.isEmpty else { failAndExit("No speech detected in this file.", code: 5) }
+            writeStdout(pieces.joined(separator: " ") + "\n")
+        }
+    } catch {
+        results.cancel()
+        await analyzer.cancelAndFinishNow()
+        throw error
+    }
+}
+
+#endif
+
+// Use the installed system voice for a live conversation. Pipe the words
+// through stdin so no transcript appears in the process list or on disk.
+private final class Reader: NSObject, AVSpeechSynthesizerDelegate {
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        exit(0)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        exit(1)
+    }
+}
+
+private func speak(_ locale: Locale) -> Never {
+    let bytes = FileHandle.standardInput.readDataToEndOfFile()
+    guard let text = String(data: bytes, encoding: .utf8), !text.isEmpty else {
+        failAndExit("There is nothing to read aloud.")
+    }
+    let utterance = AVSpeechUtterance(string: text)
+    utterance.voice = AVSpeechSynthesisVoice(language: locale.identifier(.bcp47))
+    let speech = AVSpeechSynthesizer()
+    let reader = Reader()
+    speech.delegate = reader
+    speech.speak(utterance)
+    withExtendedLifetime((speech, reader)) { dispatchMain() }
+}
+
 private func printUsage() {
     let text = """
         cloak-dictate — Regents Cloak on-device macOS speech helper (zero cloud audio)
         Usage:
-          cloak-dictate --stream       Stream live mic on-device (PARTIAL:/FINAL: lines)
+          cloak-dictate --speak       Speak text from stdin using an installed Mac voice.
+          cloak-dictate --live [--built-in]     Keep listening for follow-ups on macOS 26 or later.
+          cloak-dictate --stream [--built-in]   Stream live mic on-device (LEVEL:/PARTIAL:/FINAL: lines)
           cloak-dictate --wav <path>   Transcribe local PCM WAV file on-device
+          Add --locale <tag> to choose a language (e.g. fr-FR).
           cloak-dictate --version      Print helper version
         """
     writeStdout("\(text)\n")
@@ -485,24 +659,65 @@ if args.isEmpty || args.contains("--help") || args.contains("-h") {
     exit(0)
 }
 if args.contains("--version") {
-    writeStdout("cloak-dictate 0.1.0 (macOS on-device Apple Speech)\n")
+    writeStdout("cloak-dictate 0.2.0 (macOS on-device Apple Speech)\n")
     exit(0)
 }
-if args[0] == "--stream" {
-    ensureSpeechAuthorized()
-    ensureMicrophoneAuthorized()
-    let recognizer = makeOnDeviceRecognizer()
-    let session = LiveStreamSession(recognizer: recognizer)
-    session.start()
-    withExtendedLifetime(session) {
-        RunLoop.main.run()
-    }
-    exit(0)
+let audioFile: URL?
+var remaining = args.dropFirst()
+switch args[0] {
+case "--stream", "--live", "--speak":
+    guard stdinIsPipeOrSocket() else { failAndExit("Start dictation in Cloak.", code: 64) }
+    audioFile = nil
+case "--wav":
+    guard let path = remaining.popFirst(), !path.isEmpty else { failAndExit("Missing WAV path.", code: 64) }
+    audioFile = URL(fileURLWithPath: path)
+default:
+    failAndExit("Use --live, --stream, --speak, --wav <file> or --help.", code: 64)
 }
-if args[0] == "--wav" {
-    guard args.count >= 2, !args[1].isEmpty else {
-        failAndExit("Missing WAV file path after --wav.", code: 64)
-    }
-    transcribeWavFile(path: args[1])
+let macMic = audioFile == nil && remaining.first == "--built-in"
+if macMic { remaining.removeFirst() }
+let locale: Locale
+if remaining.isEmpty {
+    locale = .current
+} else if remaining.popFirst() == "--locale", let tag = remaining.popFirst(), !tag.isEmpty, remaining.isEmpty {
+    locale = Locale(identifier: tag)
+} else {
+    failAndExit("Expected --locale <language>.", code: 64)
 }
-failAndExit("Unknown argument '\(args[0])'. Use --stream, --wav <path>, or --help.", code: 64)
+
+if args[0] == "--speak" { speak(locale) }
+
+#if compiler(>=6.2)
+if #available(macOS 26, *), SpeechTranscriber.isAvailable {
+    Task {
+        do {
+            try await transcribe(audioFile, locale: locale, macMic: macMic, live: args[0] == "--live")
+            exit(0)
+        } catch InputFailure.interrupted {
+            failAndExit("Microphone changed. Check the draft, then try again.")
+        } catch InputFailure.noDevice {
+            failAndExit("No microphone available. Connect one or type instead.")
+        } catch {
+            let message = audioFile == nil
+                ? "Couldn’t finish dictation. Check the draft."
+                : "Couldn’t transcribe this audio on this Mac."
+            failAndExit(message)
+        }
+    }
+    dispatchMain()
+}
+#endif
+
+if args[0] == "--live" { failAndExit("Live Voice needs macOS 26. Hold Control-Shift-Space to dictate.") }
+if macMic { failAndExit("This Mac uses the system microphone.", code: 4) }
+if let file = audioFile { transcribeWavFile(path: file.path, locale: locale) }
+guard inputOpen() else { exit(0) }
+ensureSpeechAuthorized()
+guard inputOpen() else { exit(0) }
+ensureMicrophoneAuthorized()
+guard inputOpen() else { exit(0) }
+private let session = LiveStreamSession(recognizer: makeOnDeviceRecognizer(locale))
+session.start()
+withExtendedLifetime(session) {
+    RunLoop.main.run()
+}

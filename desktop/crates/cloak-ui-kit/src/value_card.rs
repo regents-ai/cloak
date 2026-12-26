@@ -20,7 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::controls::{CraftLayoutExt as _, a11y_btn, h_row, v_col};
+use crate::controls::{CraftLayoutExt as _, h_row, v_col};
 use crate::{BrandMark, LucideIcon, ThemeTokens, a11y_id_from_element_id};
 
 /// A single action in the current Cloak theme. The panel is decorative.
@@ -171,26 +171,26 @@ impl IntegrationCard {
 
     /// The trigger is separate from the tile's Open, Pin and website actions.
     fn trigger(self, id: impl Into<ElementId>, name: SharedString) -> Button {
-        a11y_btn(id)
-            .accessibility_label(format!("More about {name}"))
-            .tooltip("More info")
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                let name = name.clone();
-                let example = cx.new(|_| false);
-                window.open_dialog(cx, move |dialog, _, cx| {
-                    let body = self.face(format!("example-{}", self.id), example.clone(), cx);
-                    dialog
-                        .entrance(DialogEntrance::None)
-                        .centered()
-                        .width(px(326.))
-                        .p(px(12.))
-                        .title(name.clone())
-                        // Enter already activates the focused card. Keep the dialog open.
-                        .on_ok(|_, _, _| false)
-                        .child(div().w_full().flex_shrink_0().child(body))
-                });
-            })
+        let label = format!("More about {name}");
+        crate::Btn::interactive(id, move |_, window, cx| {
+            cx.stop_propagation();
+            let name = name.clone();
+            let example = cx.new(|_| false);
+            window.open_dialog(cx, move |dialog, _, cx| {
+                let body = self.face(format!("example-{}", self.id), example.clone(), cx);
+                dialog
+                    .entrance(DialogEntrance::None)
+                    .centered()
+                    .width(px(326.))
+                    .p(px(12.))
+                    .title(name.clone())
+                    // Enter already activates the focused card. Keep the dialog open.
+                    .on_ok(|_, _, _| false)
+                    .child(div().w_full().flex_shrink_0().child(body))
+            });
+        })
+        .accessibility_label(label)
+        .tooltip(self.headline)
     }
 
     /// Show a card’s walkthrough outside the dialog with the same name and colors.
@@ -211,19 +211,8 @@ impl IntegrationCard {
             .child(BrandMark::icon(LucideIcon::Info, 16.))
     }
 
-    /// A single focus target, including the mark, caption and info icon.
-    pub fn guide(self, cx: &App) -> Button {
-        let art = self
-            .mark
-            .art(20., ThemeTokens::of(cx).dark, rgb(self.accent), cx);
-        self.trigger(format!("guide-{}", self.id), self.name.into())
-            .small()
-            .outline()
-            .max_w_full()
-            .h(px(32.))
-            .child(art)
-            .child(div().text_sm().min_w_0().truncate().child(self.headline))
-            .child(BrandMark::icon(LucideIcon::Info, 15.))
+    pub fn guide(self, _cx: &App) -> Button {
+        self.info_for(format!("guide-{}", self.id), self.name)
     }
 
     fn face(self, id: impl Into<ElementId>, state: Entity<bool>, cx: &mut App) -> impl IntoElement {
