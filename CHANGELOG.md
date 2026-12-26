@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Cloak’s crown is about 30% larger in the Mac menu bar.
 - Windows and Linux build scripts now default to 0.12.0-beta.2. Their public downloads have separate release dates.
 - Reduce stack use during CLI startup so Windows development builds can open commands reliably.
 
