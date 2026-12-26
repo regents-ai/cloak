@@ -5,6 +5,7 @@ pub mod chains;
 pub mod daily;
 pub mod desk;
 pub mod forecast;
+pub mod h100;
 pub mod matching;
 pub mod products;
 pub mod replay;

@@ -26,7 +26,7 @@ impl WorkspaceWindow {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> Button {
-        let style = if matches!(action, Action::Confirm(_)) {
+        let style = if matches!(action, Action::Confirm(_) | Action::PaperH100) {
             Btn::Primary
         } else {
             Btn::Secondary
@@ -146,7 +146,7 @@ impl WorkspaceWindow {
                 Page::Example => {
                     body = body
                         .child(subhead("H100 rental prices", cx))
-                        .child(self.h100_example(d, mode, disabled, cx))
+                        .child(self.h100_example(b, mode, disabled, cx))
                 }
                 Page::Home => {
                     if first {
@@ -277,11 +277,13 @@ impl WorkspaceWindow {
             let sync =
                 Self::prediction_read("predict-sync", "My watches", Action::Sync, disabled, cx);
             more = more.child(sync);
-            if b.desk.can_try_h100() && b.loaded.is_none() && !b.desk.browsing() && text.is_empty()
-            {
-                let example = Page::Example.button("predict-example", "Try H100", mode, cx);
-                more = more.child(example);
-            }
+        }
+        if (mode.markets() || b.desk.can_try_h100())
+            && !b.desk.browsing()
+            && (text.is_empty() || text.to_ascii_lowercase().contains("h100"))
+        {
+            let example = Page::Example.button("predict-example", "Try H100", mode, cx);
+            more = more.child(example);
         }
         if mode.markets() {
             more = more.child(Page::Options.button("predict-options", "Options", mode, cx));
@@ -395,36 +397,41 @@ impl WorkspaceWindow {
         panel
     }
 
-    fn h100_example(&self, desk: &Desk, mode: Mode, disabled: bool, cx: &mut Context<Self>) -> Div {
-        let mut panel = UiSurface::col();
-        let mut actions = UiSurface::row_wrap().child(Self::prediction_read(
-            "predict-h100",
-            "Check evidence",
-            Action::H100,
-            disabled,
-            cx,
-        ));
-        if !disabled && chrono::Utc::now() < h100_cutoff() {
-            actions = actions.child(Self::quill_control(
-                "track-h100",
-                "Watch H100",
-                Btn::Secondary,
-                Markets(Change::Prepare(Prepare::H100)),
-                cx,
-            ));
-        }
+    fn h100_example(
+        &self,
+        board: &Board,
+        mode: Mode,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let desk = &board.desk;
+        let mut panel = UiSurface::col()
+            .gap_3()
+            .child(div().text_xl().font_semibold().child(H100_QUESTION));
         if mode.markets() {
-            actions = actions.child(Self::search_h100(H100_ID, disabled, cx));
+            panel = panel.child(self.paper_h100(board, disabled, cx));
         }
-        panel = panel
-            .child(actions.child(self.open_chain(H100_ID.into(), disabled)))
-            .child(UiSurface::quiet_wrap(H100_QUESTION, cx))
-            .child(UiSurface::quiet_wrap(
-                "Ornn’s final daily prices decide the March average under Polymarket rules.",
+        if mode.watches() {
+            let mut actions = UiSurface::row_wrap().child(Self::prediction_read(
+                "predict-h100",
+                "Check Chainagent",
+                Action::H100,
+                disabled,
                 cx,
             ));
-        if let Some(w) = &desk.h100 {
-            panel = panel.child(Self::watch_details(w, cx));
+            if desk.can_try_h100() && !disabled && chrono::Utc::now() < h100_cutoff() {
+                actions = actions.child(Self::quill_control(
+                    "track-h100",
+                    "Watch H100",
+                    Btn::Secondary,
+                    Markets(Change::Prepare(Prepare::H100)),
+                    cx,
+                ));
+            }
+            panel = panel.child(actions.child(self.open_chain(H100_ID.into(), disabled)));
+            if let Some(w) = &desk.h100 {
+                panel = panel.child(Self::watch_details(w, cx));
+            }
         }
         panel
     }

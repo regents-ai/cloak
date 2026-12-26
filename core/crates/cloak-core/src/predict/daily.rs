@@ -258,7 +258,10 @@ impl Daily {
             return;
         }
         // A watch read may outlive a market clear or sign-out. Never restore old account data.
-        if !ticket.source.markets() && desk.connection_changed(&self.desk) {
+        if !ticket.source.markets()
+            && (desk.connection_changed(&self.desk)
+                || (desk.paper.is_some() && self.desk.paper.is_none()))
+        {
             desk.clear_markets();
         } else if self.desk.connection_changed(&desk) {
             self.list.clear();

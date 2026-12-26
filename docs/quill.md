@@ -71,7 +71,13 @@ These are paper amounts that update with the settings and evidence. No price, fi
 
 ## Follow a question in Cloak {Predict}
 
-In **Chainagent** or **Together**, choose **Try H100 → Watch H100** to review the March 2027 example. **Check evidence** reads the public chain without starting a watch. Only finalized March prices count. The rounded average must exceed $2.60 per GPU hour. The [H100 example](https://chainagent.ai/chains/8b611c48-c5f8-46ff-bef5-6107cd166610) follows Polymarket rules. In **Together**, **Find H100 on Coinbase** runs a separate search and can return no matches.
+In **Predict** or **Together**, choose **Try H100 → Run on device**. This checks the [Ornn H100 SXM rental index](https://data.ornn.com/markets/h100-sxm) once. Use Normal Web for the public data. No hosted watch or Coinbase login is needed for the forecast. Run again to refresh.
+
+Cloak counts a price only after Ornn publishes the next day. A local model chooses the last 7 or 30 confirmed days as a guide, or declines to make a call. Cloak uses that average for the remaining March days, keeps the first confirmed March values it sees on this device, then rounds the full month to cents. A rounded average of $2.60 answers **No**. The [daily rules](https://polymarket.com/event/h100-average-rental-price-in-march-2027) require **more than** $2.60. A projection is conditional. It carries no probability or stake. When the history is long enough, Cloak shows how both baselines compared with the last 31 confirmed days. If the model waits, you can still see each scenario.
+
+The same button checks a public [Kalshi event](https://api.elections.kalshi.com/trade-api/v2/events/KXH100MS-27MAR) and, if connected, searches Coinbase for March 2027 H100 GPU rentals. The [related Coinbase listing](https://www.coinbase.com/predictions/event/KXH100MS-27MAR) uses hourly observations. A signed-in device can still lack market access. The price check works independently. A possible match needs a separate review.
+
+In **Chainagent** or **Together**, **Try H100 → Check Chainagent** reads the [public example](https://chainagent.ai/chains/8b611c48-c5f8-46ff-bef5-6107cd166610). Choose **Watch H100** to review a separate hosted watch.
 
 To follow another question, type it and choose a date within a year using YYYY-MM-DD in UTC. Leave the date blank for a 30-day manual watch or use **Ask AI** to work from the event date. Choose **Review question**. A listing is optional. Include a measurable outcome, deadline and deciding source if you know it. For example, “Will the port authority reopen the east terminal by January 31?”
 

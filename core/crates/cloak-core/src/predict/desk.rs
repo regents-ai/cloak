@@ -39,6 +39,7 @@ pub struct Desk {
     pub listing: Option<Listing>,
     pub quote: Option<Quote>,
     pub h100: Option<Watch>,
+    pub paper: Option<super::h100::Run>,
     pub watches: Option<Vec<Watch>>,
     pub review: Option<Review>,
     pub notice: Option<String>,
@@ -60,6 +61,7 @@ pub enum Action {
     Price(String),
     Reprice(Uuid),
     H100,
+    PaperH100,
     Sync,
     Confirm(Uuid),
 }
@@ -271,6 +273,7 @@ impl Desk {
     }
 
     fn disconnect(&mut self) {
+        self.paper = None;
         self.connection = None;
         self.account = None;
         self.listing = None;
@@ -298,6 +301,11 @@ impl Desk {
         check: impl Fn() -> Result<CoinbasePosture, String>,
     ) -> Result<Option<Vec<Market>>, String> {
         self.notice_for = self.source(action);
+        if matches!(action, Action::PaperH100) {
+            self.paper = None;
+            self.paper = Some(super::h100::Run::check(dir, check)?);
+            return Ok(None);
+        }
         let result = self.request(dir, action, in_catalogue, check);
         match result {
             Ok(Update::Events(list)) => {
@@ -358,7 +366,7 @@ impl Desk {
                     Action::Price(_) => self.quote = None,
                     Action::Sync => self.watches = None,
                     Action::H100 => self.h100 = None,
-                    Action::Confirm(_) => {}
+                    Action::Confirm(_) | Action::PaperH100 => {}
                 }
                 return Err(message);
             }

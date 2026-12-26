@@ -1,5 +1,6 @@
 //! Owner-only forecast journal. Never projected into a worker, transcript, notes or IPC.
 pub mod daily;
+mod h100;
 mod store;
 use cloak_core::predict::forecast;
 pub use cloak_core::predict::{chains, products, replay};

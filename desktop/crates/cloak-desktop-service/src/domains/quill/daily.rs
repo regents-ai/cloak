@@ -86,6 +86,11 @@ impl DesktopService {
         let result = desk.read(&self.data_dir(), &req.action, known, || {
             check(&self.lock_inner())
         });
+        if matches!(req.action, Action::PaperH100)
+            && let Some(paper) = desk.paper.as_mut()
+        {
+            super::h100::assess(self, paper, || check(&self.lock_inner()).is_ok());
+        }
         let mut g = self.lock_inner();
         let allowed = check(&g).map(|_| ());
         let inner = &mut *g;

@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Cloak {Predict}** can run the March H100 example with a local model. It shows confirmed Ornn prices, the assumption behind each paper projection and whether Coinbase could verify a related contract. Checking prices works without a Coinbase account.
+
 ## v0.12.0-beta.4 (macOS Beta) — 2026-12-26
 
 On beta 3, choose **Cloak → Check for Updates → Download → Install and Restart**.
