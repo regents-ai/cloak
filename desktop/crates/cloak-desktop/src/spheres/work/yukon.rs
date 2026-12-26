@@ -40,9 +40,9 @@ use cloak_pack_work_markets::yukon::{
 pub(crate) use cloak_pack_work_markets::yukon_view::YukonSubTab;
 #[cfg(feature = "pack-work-markets")]
 use cloak_pack_work_markets::yukon_view::{
-    SLOT_CHECKOUT_INPUTS, SLOT_FRONTIER_CHART, SLOT_LEDGER_INPUTS, SLOT_NOTICES, SLOT_PARETO_CHART,
-    SLOT_PREFLIGHT_INPUTS, SLOT_RECEIPTS_VLIST, SLOT_SEARCH, SLOT_TRACKS_VLIST, YukonCmd,
-    YukonViewInput, build_yukon_blocks,
+    ResearchFocus, SLOT_CHECKOUT_INPUTS, SLOT_FRONTIER_CHART, SLOT_LEDGER_INPUTS, SLOT_NOTICES,
+    SLOT_PARETO_CHART, SLOT_PREFLIGHT_INPUTS, SLOT_RECEIPTS_VLIST, SLOT_RESEARCH_SEARCH,
+    SLOT_SEARCH, SLOT_TRACKS_VLIST, YukonCmd, YukonViewInput, build_yukon_blocks,
 };
 #[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::Btn::{Ghost, Primary};
@@ -74,6 +74,8 @@ use uuid::Uuid;
 
 #[cfg(feature = "pack-work-markets")]
 const IN_SEARCH: usize = 0;
+#[cfg(feature = "pack-work-markets")]
+const IN_RESEARCH: usize = 12;
 #[cfg(feature = "pack-work-markets")]
 const IN_DIR: usize = 1;
 #[cfg(feature = "pack-work-markets")]
@@ -111,6 +113,7 @@ type YukonDs = (
 #[cfg(feature = "pack-work-markets")]
 #[derive(Default)]
 struct YukonUi {
+    research: ResearchFocus,
     tab: YukonSubTab,
     filter: u8,
     lens: u8,
@@ -227,6 +230,9 @@ impl YukonPanelView {
                 self.browse.cancel();
                 self.approve.cancel();
                 self.ui.tab = tab;
+                if tab == YukonSubTab::Runs && self.unlocked(cx) {
+                    self.refresh_research();
+                }
                 self.ui.clear_armed = false;
                 cx.notify();
             }
@@ -257,6 +263,43 @@ impl YukonPanelView {
             }
             SetLens(l) => {
                 self.ui.lens = l;
+                cx.notify();
+            }
+            RefreshResearch => {
+                if self.unlocked(cx) {
+                    self.refresh_research();
+                }
+                cx.notify();
+            }
+            Watch(name) => {
+                let f = &mut self.ui.research;
+                if !f.watched.remove(&name) {
+                    f.watched.insert(name);
+                }
+                if f.watched.is_empty() {
+                    f.only_watched = false;
+                }
+                cx.notify();
+            }
+            WatchedOnly => {
+                let f = &mut self.ui.research;
+                f.only_watched = !f.only_watched;
+                f.page = 0;
+                cx.notify();
+            }
+            TrackOnly => {
+                let f = &mut self.ui.research;
+                f.track_only = !f.track_only;
+                f.page = 0;
+                cx.notify();
+            }
+            ResearchPage(n) => {
+                self.ui.research.page = n;
+                cx.notify();
+            }
+            InspectResult(id) => {
+                let selected = &mut self.ui.research.selected;
+                *selected = (*selected != Some(id)).then_some(id);
                 cx.notify();
             }
             AddLedger => {
@@ -342,6 +385,14 @@ impl YukonPanelView {
             self._subs.push(
                 cx.subscribe(&fields[IN_SEARCH], |_, _, ev: &InputEvent, cx| {
                     if matches!(ev, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }),
+            );
+            self._subs.push(
+                cx.subscribe(&fields[IN_RESEARCH], |this, _, ev: &InputEvent, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        this.ui.research.page = 0;
                         cx.notify();
                     }
                 }),
@@ -806,6 +857,13 @@ impl YukonPanelView {
             Err(e) => self.notices.error = Some(e.message),
         }
         cx.notify();
+    }
+
+    fn refresh_research(&mut self) {
+        match self.service.yukon_list_shared_ledger(None) {
+            Ok(entries) => self.ledger = entries,
+            Err(e) => self.notices.error = Some(e.message),
+        }
     }
 
     fn del_ledger(&mut self, id: Uuid, cx: &mut Cx) {
@@ -1550,7 +1608,10 @@ impl Render for YukonPanelView {
             .ui
             .receipt
             .and_then(|rid| ds.2.iter().find(|r| r.id == rid));
+        let query = self.inp(IN_RESEARCH, true, cx);
         let inp = YukonViewInput {
+            focus: &self.ui.research,
+            search: &query,
             tab: self.ui.tab,
             filter: self.ui.filter,
             lens: self.ui.lens,
@@ -1596,6 +1657,9 @@ impl Render for YukonPanelView {
             let bs = self.notices.banners(cx);
             (!bs.is_empty()).then(|| UiSurface::col().children(bs).into_any_element())
         };
+        let mut research_search = self.ui.inputs.as_ref().map(|ins| {
+            SearchInput::field("research-search", &ins[IN_RESEARCH], None, cx).into_any_element()
+        });
         let mut search_el = self
             .ui
             .inputs
@@ -1659,6 +1723,7 @@ impl Render for YukonPanelView {
             Self::exec_cmd,
             move |slot, _| match slot {
                 SLOT_NOTICES => notices_el.take(),
+                SLOT_RESEARCH_SEARCH => research_search.take(),
                 SLOT_SEARCH => search_el.take(),
                 SLOT_TRACKS_VLIST => tracks_el.take(),
                 SLOT_FRONTIER_CHART => frontier_el.take(),

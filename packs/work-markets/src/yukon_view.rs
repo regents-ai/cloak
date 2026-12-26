@@ -19,6 +19,7 @@ use cloak_pack_sdk::view_model::{
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+pub const SLOT_RESEARCH_SEARCH: u8 = 9;
 pub const SLOT_NOTICES: u8 = 0;
 pub const SLOT_SEARCH: u8 = 1;
 pub const SLOT_TRACKS_VLIST: u8 = 2;
@@ -59,6 +60,12 @@ pub enum YukonCmd {
     InspectCheckout,
     StageCandidate,
     SetLens(u8),
+    RefreshResearch,
+    Watch(String),
+    WatchedOnly,
+    TrackOnly,
+    ResearchPage(usize),
+    InspectResult(Uuid),
     AddLedger,
     DelLedger(Uuid),
     RunPreflight,
@@ -69,7 +76,18 @@ pub enum YukonCmd {
     CancelClear,
 }
 
+#[derive(Default)]
+pub struct ResearchFocus {
+    pub watched: BTreeSet<String>,
+    pub only_watched: bool,
+    pub track_only: bool,
+    pub page: usize,
+    pub selected: Option<Uuid>,
+}
+
 pub struct YukonViewInput<'a> {
+    pub focus: &'a ResearchFocus,
+    pub search: &'a str,
     pub tab: YukonSubTab,
     pub filter: u8,
     pub lens: u8,
@@ -323,18 +341,201 @@ fn build_challenges(page: &mut ViewPage<YukonCmd>, i: &YukonViewInput<'_>) {
     }
 }
 
-fn build_runs(page: &mut ViewPage<YukonCmd>, i: &YukonViewInput<'_>) {
+fn research_overview(page: &mut ViewPage<YukonCmd>, i: &YukonViewInput<'_>) {
     use YukonCmd::*;
-    let tk = i.selected.map(|t| t.id.hyphenated().to_string());
-    let ledger: Vec<_> = i
+    const PAGE: usize = 8;
+    let f = i.focus;
+    let track = i.selected.map(|t| t.id.to_string());
+    let q = i.search.trim().to_lowercase();
+    let mut rows: Vec<_> = i
         .ledger
         .iter()
         .filter(|e| {
-            tk.as_deref()
-                .is_none_or(|k| e.track_id.eq_ignore_ascii_case(k) || e.track_id == "general")
+            let agent = e.recorded_by.as_deref().unwrap_or_default();
+            (!f.track_only
+                || track
+                    .as_ref()
+                    .is_none_or(|id| e.track_id.eq_ignore_ascii_case(id)))
+                && (!f.only_watched || f.watched.contains(agent))
+                && (q.is_empty()
+                    || [
+                        agent,
+                        &e.hypothesis,
+                        &e.target_file,
+                        &e.notes,
+                        &e.status,
+                        &e.track_id,
+                    ]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&q)))
         })
-        .take(12)
         .collect();
+    rows.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+    let count = rows.len();
+    let running = rows
+        .iter()
+        .filter(|e| e.status.eq_ignore_ascii_case("running"))
+        .count();
+    let now = f.page.min(count.saturating_sub(1) / PAGE);
+    let ghost = |key: &str, label: &str, cmd| {
+        ViewAction::ghost(format!("research-{key}"), label, false, cmd)
+    };
+    page.sec(
+        "research-overview",
+        Some("Research activity"),
+        Some("Local reports from this device. Results have not been verified by Yukon.".into()),
+        |r| {
+            if i.has_inputs {
+                r.slot(SLOT_RESEARCH_SEARCH);
+            }
+            let mut actions = vec![ghost("refresh", "Refresh", RefreshResearch)];
+            if track.is_some() {
+                actions.push(ghost(
+                    "scope",
+                    if f.track_only {
+                        "All tracks"
+                    } else {
+                        "Selected track"
+                    },
+                    TrackOnly,
+                ));
+            }
+            if !f.watched.is_empty() {
+                actions.push(ghost(
+                    "following",
+                    if f.only_watched {
+                        "Everyone"
+                    } else {
+                        "Following only"
+                    },
+                    WatchedOnly,
+                ));
+            }
+            let scope = if f.track_only && track.is_some() {
+                "Selected track"
+            } else {
+                "All tracks"
+            };
+            let who = if f.only_watched {
+                "Following only"
+            } else {
+                "Everyone"
+            };
+            r.acts(
+                format!(
+                    "{} · {running} running",
+                    plural(count, "experiment", "experiments")
+                ),
+                format!("{scope} · {who} · Following {}", f.watched.len()),
+                actions,
+            );
+            if rows.is_empty() {
+                r.kv(
+                    if i.ledger.is_empty() {
+                        "No experiments yet"
+                    } else {
+                        "No matching experiments"
+                    },
+                    if i.ledger.is_empty() {
+                        "Record a hypothesis below or refresh after a local run."
+                    } else {
+                        "Try a shorter search or widen the filters."
+                    },
+                    "",
+                );
+            }
+            for e in rows.iter().skip(now * PAGE).take(PAGE) {
+                let agent = e.recorded_by.as_deref().unwrap_or_default();
+                let selected = f.selected == Some(e.id);
+                let mut actions = vec![ghost(
+                    &format!("detail-{}", e.id),
+                    if selected { "Close" } else { "Inspect" },
+                    InspectResult(e.id),
+                )];
+                if !agent.is_empty() {
+                    actions.push(ghost(
+                        &format!("follow-{}", e.id),
+                        if f.watched.contains(agent) {
+                            "Unfollow"
+                        } else {
+                            "Follow"
+                        },
+                        Watch(agent.into()),
+                    ));
+                }
+                let name = if agent.is_empty() {
+                    "Unattributed"
+                } else {
+                    agent
+                };
+                let result = match e.status.as_str() {
+                    "win" => "Local improvement",
+                    "deadEnd" => "No improvement",
+                    "planned" => "Planned",
+                    "running" => "Running",
+                    "promoted" => "Promoted",
+                    other => other,
+                };
+                let when = chrono::DateTime::parse_from_rfc3339(&e.created_at)
+                    .map(|stamp| {
+                        stamp
+                            .with_timezone(&Utc)
+                            .format("%b %d, %H:%M UTC")
+                            .to_string()
+                    })
+                    .unwrap_or_else(|_| e.created_at.clone());
+                let timing = e
+                    .median_ms()
+                    .map(|v| format!(" · {v:.2} ms median"))
+                    .unwrap_or_default();
+                r.acts(
+                    end_truncate(&e.hypothesis, 64),
+                    format!("{name} · {result}{timing} · {when}"),
+                    actions,
+                );
+                if selected {
+                    r.kv("Question", &e.hypothesis, "");
+                    if !e.notes.is_empty() {
+                        r.kv("Report", &e.notes, "");
+                    }
+                    if let Some(ms) = e.baseline_ms {
+                        r.kv(
+                            "Baseline",
+                            format!("{ms:.2} ms"),
+                            plural(e.trials_ms.len(), "trial", "trials"),
+                        );
+                    }
+                    r.kv("Track", &e.track_id, &e.lens);
+                    r.act(
+                        "Local record",
+                        &e.target_file,
+                        ghost(&format!("remove-{}", e.id), "Remove", DelLedger(e.id)),
+                    );
+                }
+            }
+            if count > PAGE {
+                let mut nav = vec![];
+                if now > 0 {
+                    nav.push(ghost("previous", "Previous", ResearchPage(now - 1)));
+                }
+                if (now + 1) * PAGE < count {
+                    nav.push(ghost("next", "Next", ResearchPage(now + 1)));
+                }
+                r.acts(
+                    format!("Page {} of {}", now + 1, count.div_ceil(PAGE)),
+                    "",
+                    nav,
+                );
+            }
+        },
+    );
+}
+
+fn build_runs(page: &mut ViewPage<YukonCmd>, i: &YukonViewInput<'_>) {
+    use YukonCmd::*;
+    if !i.locked {
+        research_overview(page, i);
+    }
     page.banner(
         None,
         ViewTone::Neutral,
@@ -418,7 +619,7 @@ fn build_runs(page: &mut ViewPage<YukonCmd>, i: &YukonViewInput<'_>) {
     );
     page.sec(
         "yukon-shared-ledger",
-        Some("Local Owner-Only Research Ledger"),
+        Some("Record a local experiment"),
         Some("Persisted locally in yukon/ledger.json; readable offline.".into()),
         |r| {
             if i.has_inputs {
@@ -438,31 +639,6 @@ fn build_runs(page: &mut ViewPage<YukonCmd>, i: &YukonViewInput<'_>) {
                         AddLedger,
                     ),
                 );
-            }
-            if ledger.is_empty() {
-                r.kv(
-                    "Shared Research Ledger (yukon/ledger.json)",
-                    "No local hypotheses recorded for this track yet.",
-                    "0 entries",
-                );
-            } else {
-                for (ix, e) in ledger.into_iter().enumerate() {
-                    let timing = e
-                        .median_ms()
-                        .map(|m| format!("p50 {m:.2} ms (unverified)"))
-                        .or_else(|| e.baseline_ms.map(|b| format!("base {b:.2} ms")))
-                        .unwrap_or_else(|| "no trials".into());
-                    r.act(
-                        end_truncate(&e.hypothesis, 52),
-                        format!("{} · {} · {timing} · {}", e.lens, e.status, e.target_file),
-                        ViewAction::ghost(
-                            format!("yukon-del-ledger-{ix}"),
-                            "Remove",
-                            false,
-                            DelLedger(e.id),
-                        ),
-                    );
-                }
             }
         },
     );
