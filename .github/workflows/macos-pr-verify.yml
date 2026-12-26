@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -37,6 +37,13 @@ jobs:
         with:
           key: macos-arm64-ffi
           workspaces: core -> target
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: app/.build
+          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/Package.resolved', 'app/Package.swift') }}
+          restore-keys: swiftpm-${{ runner.os }}-${{ runner.arch }}-
 
       # Inspect Rust bitcode with the exact LLVM version that produced it.
       # Limit the tool override to the symbol scan, leaving SwiftPM's PATH intact.
