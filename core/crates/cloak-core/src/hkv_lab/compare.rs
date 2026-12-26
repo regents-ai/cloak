@@ -47,6 +47,7 @@ pub struct ArmSummary {
 
 #[derive(Serialize, Debug)]
 pub struct PairSummary {
+    pub arm_indices: [usize; 2],
     pub group_id: String,
     pub target_total_tokens: u32,
     pub workload: String,
@@ -80,6 +81,7 @@ pub struct Comparison {
     pub exclusions: BTreeMap<String, usize>,
     pub arms: Vec<ArmSummary>,
     pub pairs: Vec<PairSummary>,
+    pub unpaired_arm_indices: Vec<usize>,
     pub units: BTreeMap<&'static str, &'static str>,
     pub decision: &'static str,
 }
@@ -136,7 +138,7 @@ fn arm_summary(rows: &[&Trial]) -> ArmSummary {
     }
 }
 
-fn pair_summary(pairs: &[Pair<'_>]) -> PairSummary {
+fn pair_summary(pairs: &[Pair<'_>], arm_indices: [usize; 2]) -> PairSummary {
     let (base, hkv) = pairs[0];
     let ratios = |metric: &str| {
         range(pairs.iter().filter_map(|(a, b)| {
@@ -149,6 +151,7 @@ fn pair_summary(pairs: &[Pair<'_>]) -> PairSummary {
         .iter()
         .filter_map(|(a, b)| Some((a.quality.as_ref()?, b.quality.as_ref()?)));
     PairSummary {
+        arm_indices,
         group_id: hkv.group_id.clone(),
         target_total_tokens: hkv.case.target_total_tokens,
         workload: hkv.case.workload.clone(),
@@ -354,7 +357,31 @@ pub(super) fn summarize(
         }
     }
     let arms = cells.values().map(|v| arm_summary(v)).collect();
-    let pairs: Vec<_> = pairs.values().map(|v| pair_summary(v)).collect();
+    let positions: BTreeMap<_, _> = cells.keys().enumerate().map(|(i, key)| (*key, i)).collect();
+    let position = |r: &Trial| {
+        positions[&(
+            r.group_id.as_str(),
+            r.case.target_total_tokens,
+            r.case.workload.as_str(),
+            r.arm.as_str(),
+            r.case.start.as_str(),
+            r.identity.as_ref().map(|i| &i.setup),
+            &r.tuning,
+        )]
+    };
+    let pairs: Vec<_> = pairs
+        .values()
+        .map(|v| pair_summary(v, [position(v[0].0), position(v[0].1)]))
+        .collect();
+    let mut unmatched = vec![true; cells.len()];
+    for index in pairs.iter().flat_map(|p| p.arm_indices) {
+        unmatched[index] = false;
+    }
+    let unpaired_arm_indices = unmatched
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, present)| present.then_some(i))
+        .collect();
     let matched_pairs = pairs.iter().map(|p| p.matched).sum();
     let decision = if source == "fixture" {
         "fixture_only"
@@ -386,6 +413,7 @@ pub(super) fn summarize(
         exclusions,
         arms,
         pairs,
+        unpaired_arm_indices,
         units: [
             ("_us", "microseconds"),
             ("_bytes", "bytes"),

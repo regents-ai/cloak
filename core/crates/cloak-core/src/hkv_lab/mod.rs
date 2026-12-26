@@ -176,7 +176,7 @@ fn corroborate(path: &Path, rows: &[Trial], report_hash: &[u8]) -> Result<Record
             || i.setup.template_sha256 != e.template_sha256
             || i.setup.model_limit != e.model_limit
             || i.setup.engine != "mlx_lm"
-            || i.setup.engine_version != e.mlx_lm
+            || i.setup.engine_version != e.mlx_lm.split(".dev").next().unwrap_or_default()
             || i.setup.weight_format != "mlx4"
             || i.hkv_commit.as_deref() != r.hkv().then_some(e.hkv_commit.as_str())
         {

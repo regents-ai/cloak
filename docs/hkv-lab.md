@@ -1,6 +1,6 @@
 # Long-context tests
 
-Use this developer tool to compare synthetic inference trials on one machine. It never reads a chat,
+Use this developer tool to compare synthetic inference trials on one machine. The viewer never reads a chat,
 starts a model, signs a receipt or shares a result. A saved benchmark from **Local → Benchmarks**
 uses a different format and cannot be imported here.
 
@@ -55,3 +55,63 @@ Only a complete campaign can merit review. One self-reported run cannot establis
 other machines. None of these commands change app settings, raise context limits, enable disk-backed
 chat or publish results. Build without the feature to omit the commands. Release builds omit them
 even if the feature is selected.
+
+## Open a report in Cloak
+
+Build a development app with `cargo +1.100.1 build --locked --manifest-path desktop/Cargo.toml -p cloak-desktop --features hkv-lab`.
+In an unlocked disposable profile choose **Local → Benchmarks → Long-context tests → Open local report**.
+Select the bundled `fixture-only.ndjson` or a trial report. Use **Next** to inspect each baseline or
+unmatched group. **Details** shows identifiers and reasons for exclusions. The comparison uses
+medians over matched observations. Individual panels summarize all completed trials for that arm.
+The lab reads only the selected file. Closing the report, leaving Benchmarks or locking Cloak clears it.
+
+## Run an isolated example
+
+The external supervisor runs on Python 3.12. It is separate from the desktop package. The mock
+worker uses only the standard library. With Python 3.12 and uv already installed, choose an unused
+output path for each invocation.
+
+```sh
+uv run --offline --frozen --project scripts/hkv_lab python -B scripts/hkv_lab/run.py \
+  --mock --output ./hkv-example
+"$cli" hkv-lab compare --file ./hkv-example/smoke-4096.ndjson --json
+```
+
+Add `--profile resume --target 131072` to exercise reopening after a worker restart. On macOS,
+`--check-sandbox` also applies the worker sandbox to this example. Even a complete mock run
+contains fictional data. Scheduled trials without prerequisites record reasons for skipping.
+
+## Run the optional MLX experiment
+
+Use an idle Apple Silicon Mac with the pinned engine dependencies already provisioned in the
+lab environment. The separate `mlx` extra in [the lockfile](../scripts/hkv_lab/uv.lock) fixes the
+HorizonKV and MLX-LM revisions. No weights are supplied or downloaded. Use only an independently
+verified, read-only copy of `mlx-community/Qwen4-35B-A3B-4bit-text`. Place its lock **outside**
+the model directory. The JSON object must contain exactly these fields.
+
+- `model` is that exact identifier.
+- `revision` is the full 40-character lowercase hexadecimal upstream revision.
+- `files` lists every artifact once. Each object has a flat relative `path`, integer `bytes` and
+  lowercase `sha256`. Include weights, indexes, config, tokenizer and the chat template.
+  Links, executable model code, unlisted files and changes to the files are rejected.
+
+Set device-specific ceilings for working memory and temporary disk space, both in GiB.
+Start with the small smoke experiment. A report directory must be new.
+
+```sh
+uv run --frozen --offline --project scripts/hkv_lab --extra mlx python -B scripts/hkv_lab/run.py \
+  --profile smoke --model-root "$HKV_MODEL_ROOT" --model-lock "$HKV_MODEL_LOCK" \
+  --ram-gib "$HKV_RAM_GIB" --disk-gib "$HKV_DISK_GIB" --output "$HKV_OUTPUT"
+```
+
+The supervisor generates synthetic inputs. It checks the sandbox before loading weights, then
+watches the worker, disk use, memory pressure and time. Each worker can write only into its own
+temporary trial directory. The supervisor removes that directory after the trial, including
+unencrypted synthetic cache files. An interrupted cleanup is retried on the next launch for
+identified abandoned trials. Reports and their evidence files remain in the chosen directory.
+Use `--evidence` with the matching comparison to inspect corroborated runs. A report alone
+does not establish readiness. Windows, Linux and Intel Macs can run the example and read reports.
+
+Keep the million-token stress run opt-in. Four simultaneous decoders are unsupported by the
+pinned single-batch adapter. A session switch measures serial work. This experiment never
+connects to an installed chat worker or changes the defaults for a model.

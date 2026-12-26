@@ -14,6 +14,8 @@ pub mod door_gateway;
 pub mod external_mcp;
 pub mod frontier_local_models;
 pub mod gnosis_vpn;
+#[cfg(all(feature = "hkv-lab", debug_assertions))]
+pub mod hkv_lab;
 pub mod host_fs_ops;
 pub mod host_projection;
 pub mod imd;

@@ -8,6 +8,7 @@ publish = false
 description = "UI-agnostic Regents Cloak desktop application service, SQLite WAL host ledger, and recovery state machine."
 
 [features]
+hkv-lab = ["cloak-core/hkv-lab"]
 default = []
 pack-p2p-serving = ["dep:cloak-pack-p2p-serving"]
 pack-peer-bridge = ["dep:cloak-pack-peer-bridge"]

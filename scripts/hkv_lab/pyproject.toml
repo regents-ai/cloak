@@ -1,0 +1,15 @@
+[project]
+name = "cloak-hkv-lab"
+version = "0.1.0"
+description = "External synthetic long-context experiment for Cloak developers"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[project.optional-dependencies]
+mlx = [
+    "mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@bd0c171d51c5791b9640688ae23b915cf3fdf4b5 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "horizonkv @ git+https://github.com/ashhart/HKV.git@29b30469a6405ccbc18466fe9efe968bd89a033c ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+[tool.uv]
+package = false

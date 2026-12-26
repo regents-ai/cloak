@@ -53,6 +53,22 @@ jobs:
           fixture=tests/hkv/fixtures/fixture-only.ndjson
           "$cli" hkv-lab validate --file "$fixture" --json
           "$cli" hkv-lab compare --file "$fixture" --json
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - name: Provision the lab interpreter
+        run: uv python install 3.12.14
+      - name: Exercise the offline worker without a model
+        shell: bash
+        run: |
+          set -eo pipefail
+          lab() {
+            uv run --frozen --offline --python 3.12.14 --project scripts/hkv_lab \
+              python -B scripts/hkv_lab/run.py --mock "$@"
+          }
+          lab --output hkv-example
+          lab --profile resume --target 131072 --output hkv-resume
+          for file in hkv-example/*.ndjson hkv-resume/*.ndjson; do
+            core/target/debug/cloak hkv-lab compare --file "$file" --json
+          done
 
   macos-arm64:
     name: macOS arm64 (GPUI Clippy, Tests & Dev Bundle Check)

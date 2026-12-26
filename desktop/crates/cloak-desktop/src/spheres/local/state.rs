@@ -230,16 +230,16 @@ pub(crate) struct RecipePreviewResult {
 
 // Keep nonstandard defaults beside their fields so a new field only needs one declaration.
 macro_rules! local_ui_state {
-    ($name:ident, $($vis:vis $field:ident: $ty:ty $(= $initial:expr)?,)*) => {
+    ($name:ident, $($(#[$attr:meta])* $vis:vis $field:ident: $ty:ty $(= $initial:expr)?,)*) => {
         /// Per-window UI state entity for `CloakSphere::Local`.
         pub(crate) struct $name {
-            $($vis $field: $ty,)*
+            $($(#[$attr])* $vis $field: $ty,)*
         }
 
         impl Default for $name {
             fn default() -> Self {
                 Self {
-                    $($field: local_ui_state!(@init $($initial)?),)*
+                    $($(#[$attr])* $field: local_ui_state!(@init $($initial)?),)*
                 }
             }
         }
@@ -277,6 +277,8 @@ local_ui_state! {
     pub download_gen: u64 = 1,
     pub model_disk_scan_gen: u64 = 1,
     pub import_gen: u64 = 1,
+    #[cfg(all(feature = "hkv-lab", debug_assertions))]
+    pub(super) hkv_lab: super::hkv_lab::Viewer,
     pub benchmark_gen: u64 = 1,
     pub bench_submit_gen: u64 = 1,
     pub legacy_import_gen: u64 = 1,
@@ -551,6 +553,17 @@ local_ui_state! {
 }
 
 impl LocalUiState {
+    pub(super) fn finish_page_change(&mut self, previous: LocalPage) {
+        if previous != self.active_page {
+            match previous {
+                LocalPage::Engines => self.engines.cancel_server_scan(),
+                #[cfg(all(feature = "hkv-lab", debug_assertions))]
+                LocalPage::Benchmarks => self.hkv_lab.clear(),
+                _ => {}
+            }
+        }
+    }
+
     pub(super) fn invalidate_pqc_probe(&mut self) {
         self.pqc_probe_gen = self.pqc_probe_gen.saturating_add(1);
         self.pqc_probe_running = false;
@@ -632,6 +645,8 @@ impl LocalUiState {
     }
 
     fn cancel_workspace_jobs(&mut self) {
+        #[cfg(all(feature = "hkv-lab", debug_assertions))]
+        self.hkv_lab.clear();
         let _ = self.cancel_online_jobs(true);
         if let Some(mut bench) = self.active_benchmark.take() {
             bench.request_cancel();
