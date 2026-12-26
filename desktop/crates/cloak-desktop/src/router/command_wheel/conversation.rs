@@ -1,4 +1,4 @@
-//! One foreground, local Ask conversation. Dictation in notes and Chat stays draft-only.
+//! One explicitly started local Ask conversation. Dictation in notes and Chat stays draft-only.
 use super::*;
 use cloak_desktop_service::domains::voice::{PlaybackState, VoiceInput};
 use std::time::Instant;
@@ -17,7 +17,17 @@ pub(super) struct VoiceCall {
     service_generation: u64,
     turn: Turn,
     echo: Option<(String, Instant)>,
+    parked_draft: String,
+    indicator: Option<std::sync::Arc<cloak_platform::NativeTrayHandle>>,
     _task: Task<()>,
+}
+
+impl Drop for VoiceCall {
+    fn drop(&mut self) {
+        if let Some(tray) = &self.indicator {
+            tray.voice_level(None);
+        }
+    }
 }
 
 fn words(text: &str) -> String {
@@ -80,12 +90,24 @@ impl WorkspaceWindow {
             .is_some_and(|s| s.call.is_some())
     }
 
+    pub(crate) fn voice_visible_in_menu(&self, cx: &App) -> bool {
+        self.shell_overlay_state(cx)
+            .and_then(|st| st.call.as_ref())
+            .is_some_and(|call| call.indicator.is_some())
+    }
+
     pub(super) fn start_call(&mut self, mac: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(st) = self.shell_overlay_state(cx) else {
             return;
         };
         let lang = st.quick_bar.language;
         let service_generation = self.session.read(cx).service_generation;
+        let ongoing = st.quick_bar.active_run_service_gen == Some(service_generation)
+            && st
+                .quick_bar
+                .active_run
+                .as_ref()
+                .is_some_and(|run| self.resumable_voice_thread(run));
         let mic = match self.service.voice_start_conversation(lang, mac) {
             Ok(mic) => mic,
             Err(reason) => return self.set_quick_bar_status(&reason, cx),
@@ -114,10 +136,15 @@ impl WorkspaceWindow {
                 }
             }
         });
+        let indicator = crate::shared_shell::tray::voice_indicator(cx);
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
-            st.detach_quick_bar_run();
+            if !ongoing {
+                st.detach_quick_bar_run();
+            }
             st.quick_bar.last_status = None;
             st.call = Some(VoiceCall {
+                indicator,
+                parked_draft: std::mem::take(&mut st.quick_bar.model.draft),
                 mic,
                 service_generation,
                 turn: Turn::Listening,
@@ -137,7 +164,15 @@ impl WorkspaceWindow {
             st.quick_bar.offer_mac_mic = st.quick_bar.active_run.is_none()
                 && st.quick_bar.model.draft.is_empty()
                 && st.call.as_ref().is_some_and(|c| c.mic.offer_mac_mic());
-            st.call = None;
+            if let Some(mut call) = st.call.take()
+                && !call.parked_draft.is_empty()
+            {
+                if !st.quick_bar.model.draft.is_empty() {
+                    call.parked_draft.push('\n');
+                    call.parked_draft.push_str(&st.quick_bar.model.draft);
+                }
+                st.quick_bar.model.draft = std::mem::take(&mut call.parked_draft);
+            }
             st.quick_bar_prepare = None;
             (st.quick_bar.input.clone(), st.quick_bar.model.draft.clone())
         });
@@ -153,7 +188,16 @@ impl WorkspaceWindow {
             return;
         };
         let Some(call) = st.call.as_ref() else { return };
-        if call.service_generation != self.session.read(cx).service_generation
+        let peak = if cx.reduce_motion() {
+            2
+        } else {
+            call.mic.input_level().unwrap_or_default()
+        };
+        if call
+            .indicator
+            .as_ref()
+            .is_some_and(|tray| !tray.voice_level(Some(peak)))
+            || call.service_generation != self.session.read(cx).service_generation
             || !st.quick_bar.model.visible
             || self.active_review.is_some()
             || self.active_context_prompt.is_some()
@@ -292,6 +336,7 @@ impl WorkspaceWindow {
                 else {
                     return self.end_call(window, cx);
                 };
+                qb.transcript_scroll.scroll_to_bottom();
                 let lang = qb.language.or_else(|| call.mic.speech_language());
                 let status = self.service.voice_speak_reply(&id, &reply, lang, true);
                 ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {

@@ -251,26 +251,13 @@ impl WorkspaceWindow {
         };
         let narrow_320 = LayoutTier::from_viewport(width, window.rem_size()).is_compact();
         let has_subpages = active_pillar.pages.len() > 1;
-        let voice_example = active_page == LocalPage::Voice;
         let guide = || {
-            if voice_example {
-                let click = cx.listener(|this, _, w, cx| this.try_voice_example(w, cx));
-                let icon = cloak_ui_kit::LucideIcon::AudioLines;
-                let id = "guide-local_voice";
-                return Some(if narrow_320 {
-                    Btn::symbol(id, "Try voice", icon, click)
-                } else {
-                    Btn::interactive(id, click)
-                        .outline()
-                        .icon(icon)
-                        .label("Try voice")
-                        .tooltip("Ask a local model about a sample agreement")
-                });
-            }
-            active_spec.value_card().map(|card| card.info_button())
+            (active_page != LocalPage::Voice)
+                .then(|| active_spec.value_card().map(|card| card.info_button()))
+                .flatten()
         };
-        let reserved = if voice_example && !narrow_320 {
-            px(130.)
+        let reserved = if active_page == LocalPage::Voice {
+            px(0.)
         } else {
             px(40.)
         };
@@ -498,6 +485,15 @@ impl WorkspaceWindow {
             }
             self.refresh_local_tools(page, cx);
         }
+    }
+
+    pub(crate) fn on_local_voice_page(&self, cx: &App) -> bool {
+        self.active_sphere == crate::state::CloakSphere::Local
+            && !self.help_open
+            && cx
+                .try_global::<state::LocalWorkspaceGlobal>()
+                .and_then(|g| g.windows.get(&self.window_id))
+                .is_some_and(|ent| ent.read(cx).active_page == LocalPage::Voice)
     }
 
     pub(crate) fn refresh_local_access_if_active(&self, cx: &mut Context<Self>) {

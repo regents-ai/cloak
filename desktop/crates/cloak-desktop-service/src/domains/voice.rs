@@ -682,6 +682,7 @@ impl DictationRuntime {
 struct DictationDraft {
     // None until audio actually reaches the recognizer. No samples or levels are persisted.
     input_level: Option<u8>,
+    pitch_hz: u16,
     offer_mac_mic: bool,
     language: Option<&'static SpeechLanguage>,
     finalized_at: Option<Instant>,
@@ -712,6 +713,10 @@ impl DictationSession {
 
     pub fn input_level(&self) -> Option<u8> {
         self.updates.borrow().input_level
+    }
+
+    pub fn input_pitch(&self) -> f32 {
+        (f32::from(self.updates.borrow().pitch_hz.saturating_sub(75)) / 345.).min(1.)
     }
 
     pub fn speech_language(&self) -> Option<&'static SpeechLanguage> {
@@ -753,7 +758,7 @@ impl DictationSession {
         }
         // A loud sound may be a second clause, but background noise alone
         // must not keep postponing a completed question.
-        let grace = Duration::from_millis(if draft.resumed { 1500 } else { 700 });
+        let grace = Duration::from_millis(if draft.resumed { 1250 } else { 480 });
         if !dc.has_partial && draft.finalized_at.is_some_and(|at| at.elapsed() >= grace) {
             drop(draft);
             updates.send_modify(|draft| {
@@ -2349,11 +2354,16 @@ impl DesktopService {
                         continue;
                     }
                     if line == "READY" || line.starts_with("LEVEL:") {
-                        let level = line
-                            .strip_prefix("LEVEL:")
-                            .and_then(|value| value.trim().parse::<u8>().ok())
+                        let mut fields = line.split_ascii_whitespace().skip(1);
+                        let level = fields
+                            .next()
+                            .and_then(|n| n.parse::<u8>().ok())
                             .unwrap_or(0)
                             .min(5);
+                        let pitch = fields
+                            .next()
+                            .and_then(|n| n.parse::<u16>().ok())
+                            .unwrap_or(0);
                         let changed = dc.updates.as_ref().is_some_and(|sender| {
                             sender.send_if_modified(|draft| {
                                 // A new burst of speech can precede the next partial.
@@ -2363,6 +2373,9 @@ impl DesktopService {
                                 {
                                     draft.resumed = true;
                                 }
+                                // The call samples pitch on its normal tick. Only a level
+                                // change needs to wake other workspace views.
+                                draft.pitch_hz = pitch;
                                 draft.input_level.replace(level) != Some(level)
                             })
                         });

@@ -1655,7 +1655,11 @@ mod macos_native_shell {
     struct NSSize(f64, f64);
     objc_method!(fn set_size(size: NSSize));
 
-    unsafe fn regents_crown_image(image_class: *mut c_void, running: bool) -> *mut c_void {
+    unsafe fn regents_crown_image(
+        image_class: *mut c_void,
+        running: bool,
+        voice: Option<u8>,
+    ) -> *mut c_void {
         // Center 44 × 26 pixels of artwork in an 18-point-high Retina image.
         const WIDTH: usize = 46;
         const HEIGHT: usize = 36;
@@ -1719,7 +1723,20 @@ mod macos_native_shell {
         }
         let mut pixels: Bitmap = [[[0; 4]; WIDTH]; HEIGHT];
         let ink = [0, 0, 0, if running { 255 } else { 192 }];
-        draw_regents_crown(1, 5, 8, 9, |x, y| pixels[y][x] = ink);
+        if let Some(level) = voice {
+            // A fixed-width template keeps the button still as the level changes.
+            for (i, scale) in [1, 3, 4, 2, 1].into_iter().enumerate() {
+                let half = 3 + scale * (usize::from(level.min(5)) + 1) / 2;
+                for row in &mut pixels[18 - half..18 + half] {
+                    row[i * 6..i * 6 + 4].fill([0, 0, 0, 255]);
+                }
+            }
+            for row in &mut pixels[12..24] {
+                row[33..45].fill([0, 0, 0, 255]);
+            }
+        } else {
+            draw_regents_crown(1, 5, 8, 9, |x, y| pixels[y][x] = ink);
+        }
         unsafe {
             data.cast::<Bitmap>().write(pixels);
             let image = alloc_init(image_class);
@@ -1742,6 +1759,7 @@ mod macos_native_shell {
     struct MacOsTrayInner {
         status_item: *mut c_void,
         panel: objc2::rc::Retained<menu::CloakTrayPanel>,
+        visible: bool,
         display_name: String,
         dev_badge: Option<String>,
         is_dev: bool,
@@ -1751,21 +1769,28 @@ mod macos_native_shell {
 
     impl MacOsTrayInner {
         unsafe fn apply_state(&mut self, state: &TrayMenuState) {
-            if !self.panel.update(state) {
-                return;
+            if self.panel.update(state) {
+                unsafe { self.paint_button(state) };
             }
+        }
+
+        unsafe fn paint_button(&self, state: &TrayMenuState) {
+            let voice = self.panel.voice();
             let button = unsafe { send_ptr(self.status_item, c"button") };
             if button.is_null() {
                 return;
             }
             let img_cls = cls(c"NSImage");
             let img = if !img_cls.is_null()
-                && let Some(desc) = CfStr::new("Cloak")
-            {
+                && let Some(desc) = CfStr::new(if voice.is_some() {
+                    "Stop voice"
+                } else {
+                    "Cloak"
+                }) {
                 let mut raw = if state.locked {
                     ptr::null_mut()
                 } else {
-                    unsafe { regents_crown_image(img_cls, state.door_running) }
+                    unsafe { regents_crown_image(img_cls, state.door_running, voice) }
                 };
                 if !raw.is_null() {
                     unsafe { send_void_ptr(raw, c"setAccessibilityDescription:", desc.as_ptr()) };
@@ -1797,7 +1822,9 @@ mod macos_native_shell {
                 (None, false) => ("Cloak".into(), NS_NO_IMAGE),
             };
             let (door_line, _) = format_tray_door_status(state);
-            let tooltip = if self.is_dev {
+            let tooltip = if voice.is_some() {
+                format!("{} · Stop voice", self.display_name)
+            } else if self.is_dev {
                 format!(
                     "{} (isolated local test build) · {door_line}",
                     self.display_name
@@ -1879,6 +1906,7 @@ mod macos_native_shell {
             let mut inner = MacOsTrayInner {
                 status_item: item,
                 panel,
+                visible: true,
                 display_name: config.display_name,
                 dev_badge,
                 is_dev: config.is_dev || config.dev_letter.is_some(),
@@ -1917,14 +1945,48 @@ mod macos_native_shell {
                 return;
             }
             let _pool = PoolGuard::push();
-            if let Ok(guard) = self.inner.lock()
-                && let Some(inner) = guard.as_ref()
+            if let Ok(mut guard) = self.inner.lock()
+                && let Some(inner) = guard.as_mut()
             {
                 if !visible {
                     inner.panel.close();
                 }
-                unsafe { send_void_bool(inner.status_item, c"setVisible:", visible) };
+                inner.visible = visible;
+                unsafe {
+                    send_void_bool(
+                        inner.status_item,
+                        c"setVisible:",
+                        visible || inner.panel.voice().is_some(),
+                    )
+                };
             }
+        }
+
+        pub fn voice_level(&self, level: Option<u8>) -> bool {
+            if !is_main_thread() {
+                return false;
+            }
+            let _pool = PoolGuard::push();
+            let Ok(guard) = self.inner.lock() else {
+                return false;
+            };
+            let Some(inner) = guard.as_ref() else {
+                return false;
+            };
+            if level.is_some() && inner.panel.stop_requested() {
+                return false;
+            }
+            let was_active = inner.panel.voice().is_some();
+            if let Some(state) = inner.panel.change_voice(level) {
+                unsafe {
+                    inner.paint_button(&state);
+                    if !inner.visible && level.is_some() != was_active {
+                        send_void_bool(inner.status_item, c"setVisible:", level.is_some());
+                    }
+                }
+            }
+            let expected = inner.visible || level.is_some();
+            unsafe { super::objc::send_bool(inner.status_item, c"isVisible") == expected }
         }
 
         pub fn update(&self, state: &TrayMenuState) {

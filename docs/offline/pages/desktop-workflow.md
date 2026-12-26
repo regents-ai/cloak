@@ -30,14 +30,14 @@ Choosing a folder lets Cloak read eligible files locally. Before sending anythin
 
 ## Talk or dictate in Quick Bar {#quick-bar-dictation}
 
-1. With a local model running on macOS 26, open [Voice & Translate](cloak://local/voice) and choose **Try voice**.
-2. Choose **Speak** and ask how much notice the agreement requires. Pause for an answer. One check means sent and two mean answered.
-3. Ask a follow-up or interrupt the reply. Say “Stop listening”, press Escape or use the stop square to end the call.
-4. Edit the answer and save it to Private Inbox, or open the conversation in Chat.
+1. Open [Local → Voice](cloak://local/voice) on macOS 26 or later with a local model ready. Choose **Play example** to hear a question about a sample agreement. The microphone stays off.
+2. Tap the microphone. Allow microphone access if asked. Ask “How many weeks is that?” and pause. A single check means sent. Two mean answered.
+3. Keep talking or interrupt the reply. The microphone stays on when you switch apps. Click the menu bar wave to stop from any app. In Cloak, tap the crown or press Escape. You can also say “Stop listening.”
+4. Use **Show conversation** for the full thread. Edit a reply and save it to Private Inbox if you want to keep it there.
 
-**Play example** leaves the microphone off. To review a draft before sending it, hold **Control+Shift+Space** to dictate. Windows and Linux support typing.
+Hold **Control+Shift+Space** to dictate a draft without sending. Locking Cloak or your Mac ends the call. Windows and Linux support typing.
 
-In [Voice & Translate](cloak://local/voice), save a note before asking a local model for a summary and tasks. If a recording ends early, check the transcript before saving. Choose two different languages to translate text offline.
+In [Local → Voice](cloak://local/voice), save a note before asking a local model for a summary and tasks. If a recording ends early, check the transcript before saving. Choose two different languages to translate text offline.
 
 ## Delegate one task from a local agent {#delegate-a-task}
 

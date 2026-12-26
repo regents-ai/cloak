@@ -833,6 +833,18 @@ impl NativeTrayHandle {
         let _ = visible;
     }
 
+    /// A live call owns the menu bar Stop button until it releases it with None.
+    /// False means the button was pressed or is unavailable.
+    pub fn voice_level(&self, level: Option<u8>) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.inner.voice_level(level);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = level;
+            false
+        }
+    }
+
     pub fn update(&self, state: &TrayMenuState) {
         self.inner.update(state);
     }

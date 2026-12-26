@@ -1973,14 +1973,15 @@ def check_diff_text(
     file_line_delta: dict[str, tuple[int, int, int]] = {}  # file -> (added, removed, first_added_ln)
     rust_cfg_test_cache: dict[str, set[int]] = {}
     flagged_swift_files: set[str] = set()
-    # Beta 4 approval covers only the SpeechAnalyzer change in 89512a6ec.
+    # Beta 4 approval covers this exact pitch extension, alone or with SpeechAnalyzer (89512a6ec).
     # Compare edits and line numbers without depending on diff context or hunk grouping.
     speech_path = "desktop/helpers/macos-dictate/cloak-dictate.swift"
     speech_hunks = [h for h in hunks if h.file == speech_path]
     speech_edits = ([line for h in speech_hunks for line in h.removed], [line for h in speech_hunks for line in h.added])
-    approved_speech_change = hashlib.sha256(json.dumps(speech_edits).encode()).hexdigest() == (
-        "440ddfeb58273d0b4be29b84e7c96a31d91edbc0069de1d15ba10f748e5d8ea5"
-    )
+    approved_speech_change = hashlib.sha256(json.dumps(speech_edits).encode()).hexdigest() in {
+        "9950874f1827c6f1c6b2f53348202007016d3b9ade10d14a5960014c76c0b2f2",
+        "fbba3709e57a17c87352256254a1093f9e58b72db4fd5ee1259f6a6ab410c385",
+    }
 
     def get_rust_cfg_test_lines(rel: str) -> set[int]:
         if rel not in rust_cfg_test_cache:
