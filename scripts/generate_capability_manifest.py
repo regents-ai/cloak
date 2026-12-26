@@ -463,7 +463,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         "service.starfish_wallet(" in "".join(_read(f"{sf_panel}/wallet/native.rs").split()),
         "Action::UseEvm(" in _read(f"{sf_panel}/wallet/native.rs"),
         "shared_wallet::tacit_signature(" in _read(sf_service),
-        "spend::prove(" in _read(sf_service),
+        "spend::prove_while_active(" in _read(sf_service),
         "self.verify_wallet_owner(" in _read(sf_service),
     ))
 
