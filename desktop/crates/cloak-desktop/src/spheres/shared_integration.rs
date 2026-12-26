@@ -5,12 +5,14 @@
 //! - All async tasks carry monotonic generation tokens, abort handles, and session lock/epoch fences.
 //! - Sensitive clipboard writes use salted digests + automatic timer/teardown scrub.
 
+mod payer;
 #[cfg(any(
     feature = "pack-private-crypto",
     feature = "pack-work-markets",
     feature = "pack-p2p-serving"
 ))]
 mod wallet_backup;
+pub(crate) use payer::{PayerTask, choose_payer, show_receive};
 #[cfg(any(
     feature = "pack-private-crypto",
     feature = "pack-work-markets",

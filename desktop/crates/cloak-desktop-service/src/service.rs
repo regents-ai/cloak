@@ -55,6 +55,7 @@ pub(crate) struct ServiceInner {
     pub(crate) presence_lock_epoch: u64,
     pub(crate) boundless_verified: Option<(String, std::time::Instant)>,
     pub(crate) pending_presence_nonces: BTreeSet<String>,
+    pub(crate) wallet_recovery: Arc<std::sync::Once>,
     pub(crate) active_prover: Option<ProverLeaseHandle>,
     pub(crate) governor: MemoryGovernor,
     pub(crate) subscribers: Vec<Arc<Mutex<EventSubscriber>>>,
@@ -329,6 +330,7 @@ impl DesktopService {
             presence_lock_epoch: 0,
             boundless_verified: None,
             pending_presence_nonces: BTreeSet::new(),
+            wallet_recovery: Arc::new(std::sync::Once::new()),
             active_prover: None,
             governor,
             subscribers: Vec::new(),
@@ -408,6 +410,7 @@ impl DesktopService {
             canon_dir != canon_ro
         });
         if !fixture_mode && !external_readonly {
+            svc.prepare_wallet_accounts();
             svc.resume_payments_on_startup();
             svc.start_local_ipc(dir);
         }

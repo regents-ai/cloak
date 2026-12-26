@@ -4,8 +4,8 @@
 use super::*;
 use crate::spheres::shared_integration::{open_external_url_confirm_dialog, qr_detail_row};
 use cloak_core::antseed_x402::{
-    ANTSEED_X402_EXPIRY_GRACE_SECS, ANTSEED_X402_SWEEP_FEE_MICRO_USD, AntseedDepositWatchSnapshot,
-    AntseedPendingTopupSummary, build_antseed_deposit_qr_uri, parse_antseed_topup_usd,
+    ANTSEED_X402_SWEEP_FEE_MICRO_USD, AntseedDepositWatchSnapshot, AntseedPendingTopupSummary,
+    build_antseed_deposit_qr_uri, parse_antseed_topup_usd,
 };
 use cloak_core::x402_exact::{
     CloakEvmWalletOption, format_usdc_micro_usd_display, parse_usdc_decimal_bounded, unix_now_secs,
@@ -57,6 +57,7 @@ pub(super) fn preview_use_bundle(mode: BreakUiMode) -> UsePreviewBundle {
             recent_logs: Vec::new(),
         };
         let wallet = AntseedDesktopWalletSnapshot {
+            preferred_payer: (!f.empty_mode).then(|| "tempo".into()),
             cli_ready: !f.empty_mode,
             wallet_address: f.wallet_address,
             usdc_balance: f.usdc_balance,
@@ -70,7 +71,7 @@ pub(super) fn preview_use_bundle(mode: BreakUiMode) -> UsePreviewBundle {
             pending_x402_topup: f.pending_x402_topup,
             deposit_watch: f.deposit_watch,
             ants_summary: f.ants_summary,
-            error: None,
+            ..Default::default()
         };
         UsePreviewBundle {
             runtime: Some(runtime),
@@ -94,6 +95,10 @@ pub(super) struct X402SlotSnapshot {
     pub(super) topup_enabled: Option<bool>,
     pub(super) evm_wallets: Vec<CloakEvmWalletOption>,
     pub(super) sel_wallet: Option<String>,
+    payer_label: Option<String>,
+    resume: bool,
+    history_error: bool,
+    gateway_buyer: Option<String>,
     pub(super) pending: Option<AntseedPendingTopupSummary>,
     pub(super) watch: Option<AntseedDepositWatchSnapshot>,
     pub(super) buyer_addr: Option<String>,
@@ -116,10 +121,7 @@ impl X402SlotSnapshot {
         (disabled, busy, locked): (bool, bool, bool),
     ) -> Self {
         let g = w.and_then(|x| x.gateway.as_ref());
-        let evm_wallets = w
-            .map(|x| x.cloak_evm_wallets.clone())
-            .or_else(|| rt.map(|r| r.cloak_evm_wallets.clone()))
-            .unwrap_or_default();
+        let evm_wallets = w.map(|x| x.cloak_evm_wallets.clone()).unwrap_or_default();
         let (qr_uri, qr_matrix) = if preview.wallet.is_some() {
             let u = w.and_then(|x| x.deposit_qr_uri.clone());
             let m = u.as_deref().and_then(|s| QrCard::encode(s.as_bytes()));
@@ -137,10 +139,14 @@ impl X402SlotSnapshot {
                 || g.is_some_and(|p| p.key_configured),
             topup_enabled: g.and_then(|p| p.topup_enabled),
             evm_wallets,
-            sel_wallet: w.and(ck.selected_x402_wallet.clone()),
+            sel_wallet: w.and_then(|w| w.preferred_payer.clone()),
+            payer_label: w.and_then(|w| w.payer_label.clone()),
+            resume: w.is_some_and(|w| w.resume_supported),
+            history_error: w.is_some_and(|w| w.payment_history_error),
+            gateway_buyer: g.and_then(|v| v.buyer_address.clone()),
             pending: w
-                .and_then(|x| x.pending_x402_topup.clone())
-                .or_else(|| rt.and_then(|r| r.pending_x402_topup.clone())),
+                .map(|x| x.pending_x402_topup.clone())
+                .unwrap_or_else(|| rt.and_then(|r| r.pending_x402_topup.clone())),
             watch: watch.cloned(),
             buyer_addr: w.and_then(|x| x.wallet_address.clone()),
             qr_matrix,
@@ -350,20 +356,11 @@ impl WorkWorkbenchView {
 
     pub(crate) fn load_antseed_wallet_async(&mut self, cx: &mut Cx) {
         let (svc, lk) = (self.service.clone(), self.session.read(cx).locked);
-        let payer = self.local.antseed_cockpit.selected_x402_wallet.clone();
         self.spawn_slot(
             |c| &mut c.wallet_slot,
             (None, true, Some(lk)),
-            move || svc.antseed_read_desktop_wallet_status(payer.as_deref()),
+            move || svc.antseed_read_desktop_wallet_status(),
             |t, w, cx| {
-                let selected = &mut t.local.antseed_cockpit.selected_x402_wallet;
-                if !w
-                    .cloak_evm_wallets
-                    .iter()
-                    .any(|a| Some(&a.kind) == selected.as_ref())
-                {
-                    *selected = None;
-                }
                 if let Some(dw) = w.deposit_watch.clone() {
                     t.local.antseed_cockpit.deposit_watch = Some(dw);
                 }
@@ -391,7 +388,7 @@ impl WorkWorkbenchView {
                 | "gateway_key_setup"
                 | "x402_topup"
                 | "x402_resume_pending"
-                | "x402_clear_expired_pending"
+                | "x402_check_status"
         );
         let svc = self.service.clone();
         self.spawn_slot(
@@ -433,34 +430,60 @@ impl WorkWorkbenchView {
         cx.notify();
     }
 
-    fn run_antseed_x402_topup(&mut self, cx: &mut Cx) {
-        let raw = read_inp(&self.local.antseed_cockpit.x402_amount_input, cx);
-        let amt = if raw.trim().is_empty() {
+    fn antseed_payment_request(&self, action: &str, cx: &Cx) -> AntseedActionRequest {
+        let input = read_inp(&self.local.antseed_cockpit.x402_amount_input, cx);
+        let amount = if input.trim().is_empty() {
             "5".into()
         } else {
-            raw
+            input
         };
-        self.run_antseed_owner_action(
-            AntseedActionRequest {
-                action: "x402_topup".into(),
-                amount_usdc: Some(amt),
-                payout_wallet: self
-                    .local
-                    .antseed_cockpit
-                    .wallet
-                    .loaded()
-                    .and_then(|w| w.wallet_address.clone()),
-                payer_wallet_kind: self.local.antseed_cockpit.selected_x402_wallet.clone(),
-                expected_payer: self.local.antseed_cockpit.wallet.loaded().and_then(|w| {
-                    let kind = self.local.antseed_cockpit.selected_x402_wallet.as_ref()?;
+        let w = self.local.antseed_cockpit.wallet.loaded();
+        let kind = w.and_then(|w| w.preferred_payer.as_deref());
+        AntseedActionRequest {
+            action: action.into(),
+            amount_usdc: Some(amount),
+            payout_wallet: w.and_then(|w| w.gateway.as_ref()?.buyer_address.clone()),
+            payer_wallet_kind: kind.map(str::to_owned),
+            expected_payer: w
+                .and_then(|w| {
                     w.cloak_evm_wallets
                         .iter()
-                        .find(|v| &v.kind == kind)
-                        .map(|v| v.address.clone())
-                }),
-                ..Default::default()
-            },
+                        .find(|a| Some(a.kind.as_str()) == kind)
+                })
+                .map(|a| a.address.clone()),
+            expected_payer_id: w.and_then(|w| w.payer_id),
+            wallet_revision: w.map(|w| w.wallet_revision),
+            ..Default::default()
+        }
+    }
+    fn choose_antseed_payer(&mut self, w: &mut Window, cx: &mut Cx) {
+        use crate::spheres::shared_integration::{PayerTask, choose_payer};
+        let req = self.antseed_payment_request("x402_topup", cx);
+        let draft = req
+            .amount_usdc
+            .and_then(|s| parse_antseed_topup_usd(&s).ok())
+            .map_or_else(
+                || "Choose account".into(),
+                |(_, amount)| format!("{amount} USDC"),
+            );
+        choose_payer(
+            &self.service,
+            &self.window_id,
+            PayerTask::Antseed,
+            draft,
+            w,
             cx,
+            |t, result, cx| {
+                let ck = &mut t.local.antseed_cockpit;
+                ck.wallet_slot.cancel();
+                ck.wallet = LiveLoadState::NotLoaded;
+                ck.action_note = Some(match result {
+                    Ok(()) => (true, "Payer saved for future Antseed top-ups.".into()),
+                    Err(e) => (false, e),
+                });
+                t.load_antseed_wallet_async(cx);
+                cx.notify();
+            },
         );
     }
 
@@ -539,7 +562,7 @@ impl WorkWorkbenchView {
             });
             let note = match &parsed {
                 Ok((m, _)) => format!(
-                    "{} sent · -$0.05 seller relay fee → {} credits · Top-ups never raise spend limits.",
+                    "{} USDC · Estimated fee $0.05 · Expected credit {}",
                     format_usdc_micro_usd_display(*m),
                     format_usdc_micro_usd_display(
                         m.saturating_sub(ANTSEED_X402_SWEEP_FEE_MICRO_USD)
@@ -608,109 +631,96 @@ impl WorkWorkbenchView {
         let sel = snap
             .evm_wallets
             .iter()
-            .find(|w| snap.sel_wallet.as_deref() == Some(w.kind.as_str()));
-        let insufficient = sel
-            .and_then(|w| w.usdc_micro)
-            .zip(parsed.as_ref().ok().map(|(m, _)| *m))
-            .is_some_and(|(bal, need)| bal < need);
-        let w_row = if snap.evm_wallets.is_empty() {
-            UiSurface::row_wrap()
-                .child(UiSurface::quiet("No eligible Base account available.", cx))
-                .child(cmd_btn(
-                    "antseed-open-private-funds",
-                    "Set Up Cloak Wallet →",
-                    Ghost,
-                    false,
-                    AntCmd::OpenPrivateFunds,
-                    cx,
-                ))
-        } else {
-            let chips = snap.evm_wallets.iter().map(|w| {
-                let active = snap.sel_wallet.as_deref() == Some(w.kind.as_str());
-                let bal = w
-                    .usdc_micro
-                    .map(format_usdc_micro_usd_display)
-                    .map(|b| format!(" · {b}"))
-                    .unwrap_or_default();
-                let k = w.kind.clone();
-                Btn::toggle(
-                    SharedString::from(format!("antseed-x402-wallet-{}", w.kind)),
-                    format!(
-                        "{} · {}{bal}",
-                        AntseedDesktopWalletSnapshot::payer_label(&w.kind),
-                        Format::middle_truncate(&w.address, 12)
-                    ),
-                    active,
-                    cx.listener(move |t, _, w, cx| {
-                        t.exec_ant_cmd(AntCmd::SelectX402Wallet(k.clone()), w, cx)
-                    }),
-                )
-            });
-            UiSurface::row_wrap()
+            .find(|w| snap.sel_wallet.as_deref() == Some(&w.kind));
+        let mut row = UiSurface::row_wrap();
+        if let Some(payer) = sel {
+            let addr = payer.address.clone();
+            let name = snap.payer_label.as_deref().unwrap_or("Account");
+            row = row
                 .child(UiSurface::quiet(
-                    pick(sel.is_none(), "Choose an account", "Pay from"),
+                    format!(
+                        "Pay from {name} · {} · USDC on Base",
+                        Format::middle_truncate(&addr, 14)
+                    ),
                     cx,
                 ))
-                .children(chips)
-                .when(insufficient, |r| {
-                    r.child(StatusPill::label(
-                        "Insufficient Base USDC",
-                        NoticeTone::SecurityOrange,
-                        cx,
-                    ))
-                    .child(cmd_btn(
-                        "antseed-fund-private-funds",
-                        "Fund from Money →",
-                        Ghost,
-                        false,
-                        AntCmd::OpenPrivateFunds,
-                        cx,
-                    ))
-                })
-        };
-        card = card.child(w_row);
-        if let Some(p) = &snap.pending {
-            let now = unix_now_secs().unwrap_or(0);
-            let grace = p
-                .valid_before
-                .saturating_add(ANTSEED_X402_EXPIRY_GRACE_SECS);
-            let expired = now > grace;
-            let steps = stage_states(
-                snap.watch.as_ref().map_or(2, |w| w.stage.max(2)),
-                ["Signed", "Relayer", "Base Tx", "Credited"],
-            );
-            let meta = if expired {
-                format!(
-                    "${} authorization expired on Base. Verify nonce and clear lock before retrying.",
-                    p.amount_usd_display
-                )
+                .child(Btn::of(
+                    "antseed-check-balance",
+                    "Check balance",
+                    Ghost,
+                    snap.disabled,
+                    cx.listener(|t, _, _, cx| {
+                        t.run_antseed_owner_action(
+                            t.antseed_payment_request("x402_balance", cx),
+                            cx,
+                        )
+                    }),
+                ))
+                .child(Btn::of(
+                    "antseed-receive",
+                    "Receive USDC on Base…",
+                    Ghost,
+                    snap.locked || snap.busy,
+                    cx.listener(move |t, _, w, cx| {
+                        crate::spheres::shared_integration::show_receive(
+                            &t.service, &addr, None, w, cx,
+                        )
+                    }),
+                ));
+        }
+        row = row.child(Btn::of(
+            "antseed-payer",
+            if sel.is_some() {
+                "Change payer…"
             } else {
-                format!(
-                    "${} pending · {} until expiry · Resending checks the same payment (charged once).",
-                    p.amount_usd_display,
-                    Format::countdown(grace.saturating_sub(now) as i64),
-                )
-            };
-            card = card
-                .child(UiSurface::step_progress("antseed-x402-steps", &steps, cx))
-                .child(UiSurface::quiet(meta, cx))
+                "Choose payer…"
+            },
+            Ghost,
+            snap.locked || snap.busy,
+            cx.listener(|t, _, w, cx| t.choose_antseed_payer(w, cx)),
+        ));
+        card = card.child(row);
+        if let Some(buyer) = snap.gateway_buyer.as_ref() {
+            card = card.child(UiSurface::quiet_wrap(
+                format!("Antseed buyer and USDC recipient · {buyer}"),
+                cx,
+            ));
+        }
+        if snap.history_error {
+            return card.child(UiSurface::quiet_wrap(
+                "Payment history unavailable. Keep the original receipt for support.",
+                cx,
+            ));
+        }
+        if let Some(p) = &snap.pending {
+            let now = unix_now_secs().unwrap_or(u64::MAX);
+            let resume = snap.resume && now < p.valid_before && p.retry_after_secs == 0;
+            return card
+                .child(UiSurface::quiet_wrap(
+                    format!(
+                        "Original payment · {} USDC on Base · {} → {}",
+                        p.amount_usd_display, p.payer, p.pay_to
+                    ),
+                    cx,
+                ))
+                .child(UiSurface::quiet_wrap(p.last_message.clone(), cx))
                 .child(
                     UiSurface::row_wrap()
                         .child(cmd_btn(
-                            "antseed-x402-resume-pending",
-                            "Check / Resume Pending",
+                            "antseed-x402-status",
+                            "Check status",
                             Primary,
                             snap.disabled,
-                            AntCmd::PlainAct("x402_resume_pending"),
+                            AntCmd::PlainAct("x402_check_status"),
                             cx,
                         ))
-                        .when(expired, |r| {
-                            r.child(cmd_btn(
-                                "antseed-x402-clear-expired",
-                                "Clear Expired Pending…",
+                        .when(resume, |row| {
+                            row.child(cmd_btn(
+                                "antseed-x402-resume-pending",
+                                "Resume payment…",
                                 Ghost,
                                 snap.disabled,
-                                AntCmd::PlainAct("x402_clear_expired_pending"),
+                                AntCmd::PlainAct("x402_resume_pending"),
                                 cx,
                             ))
                         }),
@@ -718,7 +728,7 @@ impl WorkWorkbenchView {
         }
         let pay_lbl = match parsed {
             Ok((m, _)) if !snap.busy => {
-                format!("Top Up {} via x402…", format_usdc_micro_usd_display(*m))
+                format!("Review {} top-up…", format_usdc_micro_usd_display(*m))
             }
             _ if snap.busy => "Settling…".into(),
             _ => "Top Up via x402…".into(),
@@ -727,8 +737,8 @@ impl WorkWorkbenchView {
             || !gw_ready
             || snap.pending.is_some()
             || sel.is_none()
-            || parsed.is_err()
-            || insufficient;
+            || snap.gateway_buyer.is_none()
+            || parsed.is_err();
         card.child(
             UiSurface::row_wrap()
                 .child(Btn::of(
@@ -736,7 +746,9 @@ impl WorkWorkbenchView {
                     pay_lbl,
                     Primary,
                     blocked,
-                    cx.listener(|t, _, _, cx| t.run_antseed_x402_topup(cx)),
+                    cx.listener(|t, _, _, cx| {
+                        t.run_antseed_owner_action(t.antseed_payment_request("x402_topup", cx), cx)
+                    }),
                 ))
                 .when_some(snap.tx_url.clone(), |r, u| {
                     r.child(ext_btn(

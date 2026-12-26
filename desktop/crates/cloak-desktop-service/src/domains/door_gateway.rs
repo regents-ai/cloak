@@ -2615,6 +2615,19 @@ impl DesktopService {
         }
     }
 
+    /// The gallery only needs presence, never an API key or a wallet signer.
+    pub(super) fn openrouter_key_presence(&self) -> (bool, bool) {
+        let Some(rt) = self.lock_inner().door_gateway.get() else {
+            return (false, false);
+        };
+        let store = lock_unpoison(&rt.credentials);
+        let billing = cloak_core::openrouter_credits::OPENROUTER_MANAGEMENT_KEY_ID;
+        (
+            store.provider_api_key(billing).is_some(),
+            store.provider_api_key("openrouter").is_some(),
+        )
+    }
+
     pub(super) fn door_rt(&self) -> Arc<DoorGatewayRuntime> {
         self.lock_inner()
             .door_gateway
@@ -3274,6 +3287,11 @@ impl DesktopService {
         self.lock_inner().boundless_verified = None;
         self.door_rt().door_state.cancel_boundless_review();
         self.door_gateway_refresh_store();
+        // Saving the first API key creates credentials.enc after startup. Refresh
+        // its empty public account list here, never when drawing the wallet list.
+        if !cloak_core::shared_wallet::has_routing_state(&self.data_dir()) {
+            self.prepare_wallet_accounts();
+        }
     }
 
     pub(super) fn door_gateway_refresh_store(&self) {

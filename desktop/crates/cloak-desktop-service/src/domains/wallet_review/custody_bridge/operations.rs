@@ -2,11 +2,11 @@
 //! ERC-20 allowances, Safe/DeFi, Tor ENS resolution, seed/vault backups, Tacit, and
 //! multi-rail runtime status probing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use cloak_core::credentials::{EncryptedCredentialStore, keccak256};
+use cloak_core::credentials::{CredentialError, EncryptedCredentialStore, keccak256};
 use cloak_core::hardware_policy::{
     HardwareTransport, HardwareVendor, evaluate_hardware_policy, hardware_challenge_message,
     hardware_derivation_path,
@@ -18,7 +18,7 @@ use cloak_core::starfish_live::StarfishLiveSnapshot;
 use cloak_core::storage::{
     SecretStore, make_owner_only_dir, reject_symlink_path, write_owner_only_atomically,
 };
-use cloak_core::vault::{WalletRecoveryVault, is_valid_evm_address};
+use cloak_core::vault::{VaultError, WalletRecoveryVault, is_valid_evm_address};
 use cloak_core::zama::{has_verified_valid_wrapper, load_zama_journal_read_only};
 use rand::RngCore;
 use serde::Deserialize;
@@ -130,6 +130,67 @@ fn validate_seed_words(raw: &str, expected_words: usize) -> Result<String, Servi
 
 // Matches the worker’s database name under CLOAK_ZCASH_DATA_DIR.
 const ZCASH_DATABASE: &str = "zcash/wallet-testnet.sqlite";
+const CLOAKVAULT_COVERS: &str =
+    "Covers independent Cloud, Work, Colony, Arkhai, SEAL gas, and Zama keys only.";
+
+fn plural_word(count: usize, one: &'static str, many: &'static str) -> &'static str {
+    if count == 1 { one } else { many }
+}
+
+/// Read-only shared phrase root scope summary (never opens credentials or signing keys).
+fn shared_root_scope_note(data_dir: &Path) -> String {
+    const SEPARATE: &str = "Shared phrase roots need a separate .cloakseed backup in \
+        Cloud → Wallets → Recovery; shielded recovery words stay separate.";
+    if !cloak_core::shared_wallet::has_routing_state(data_dir) {
+        return SEPARATE.to_owned();
+    }
+    let Ok(view) = cloak_core::shared_wallet::public_snapshot(data_dir) else {
+        return "Couldn’t check shared phrase roots — back up any shared wallets separately \
+            as .cloakseed in Cloud → Wallets → Recovery; shielded recovery words stay separate."
+            .to_owned();
+    };
+    let mut roots: BTreeMap<Uuid, (usize, Option<u32>)> = BTreeMap::new();
+    for account in &view.accounts {
+        let Some(wallet_id) = account.wallet_id else {
+            continue;
+        };
+        let entry = roots
+            .entry(wallet_id)
+            .or_insert((0, account.backed_up_count));
+        entry.0 += 1;
+        if account.index == 0 {
+            entry.1 = account.backed_up_count;
+        }
+    }
+    let total = roots.len();
+    if total == 0 {
+        return SEPARATE.to_owned();
+    }
+    let need_backup = roots
+        .values()
+        .filter(|&&(count, covered)| covered.is_none_or(|n| (n as usize) < count))
+        .count();
+    let root_word = plural_word(total, "shared phrase root", "shared phrase roots");
+    let verb = plural_word(total, "is", "are");
+    let detail = if need_backup == 0 {
+        if total == 1 {
+            "back it up separately as .cloakseed in Cloud → Wallets → Recovery".to_owned()
+        } else {
+            "back up each separately as .cloakseed in Cloud → Wallets → Recovery".to_owned()
+        }
+    } else if total == 1 {
+        "it needs a current .cloakseed backup in Cloud → Wallets → Recovery".to_owned()
+    } else {
+        format!(
+            "{need_backup} of {total} {} a current .cloakseed backup in Cloud → Wallets → Recovery",
+            plural_word(need_backup, "needs", "need")
+        )
+    };
+    format!(
+        "{total} {root_word} in this profile {verb} not included — {detail}; \
+         shielded recovery words stay separate."
+    )
+}
 fn zcash_wallet_exists(data_dir: &Path) -> bool {
     crate::domains::wallet_review::is_regular_non_symlink(&data_dir.join(ZCASH_DATABASE))
 }
@@ -1519,21 +1580,32 @@ impl DesktopService {
     ) -> Result<VaultBackupResult, ServiceError> {
         Self::require_backup_passphrase(passphrase)?;
         self.authorize_recovery(presence, ".cloakvault backup export")?;
-        let dest =
-            Self::prepare_backup_dest(&self.data_dir(), "Regents-Cloak-Wallets", "cloakvault")?;
+        let data_dir = self.data_dir();
+        let dest = Self::prepare_backup_dest(&data_dir, "Regents-Cloak-Wallets", "cloakvault")?;
         let summary = self
             .open_verified_credential_store()?
             .export_cloakvault(passphrase, &dest)
-            .map_err(|e| worker_err(e.to_string()))?;
-        self.record_custody_success(
-            "cloakvault_export",
-            "Exported encrypted 0600 .cloakvault recovery backup.",
-        );
+            .map_err(|e| match e {
+                CredentialError::Vault(VaultError::EmptyEntries) => worker_err(format!(
+                    "No readable independent Cloud, Work, Colony, Arkhai, SEAL gas, or Zama keys \
+                     to export in .cloakvault. {}",
+                    shared_root_scope_note(&data_dir)
+                )),
+                other => worker_err(other.to_string()),
+            })?;
+        if !summary.partial {
+            self.record_custody_success(
+                "cloakvault_export",
+                "Exported encrypted 0600 .cloakvault recovery backup.",
+            );
+        }
+        let scope = shared_root_scope_note(&data_dir);
         Ok(VaultBackupResult {
             path: summary.path,
+            partial: summary.partial,
             entry_count: summary.entry_count,
             sha256_prefix: summary.sha256_prefix,
-            summary: summary.summary,
+            summary: format!("{} {CLOAKVAULT_COVERS} {scope}", summary.summary),
         })
     }
 
@@ -1552,7 +1624,15 @@ impl DesktopService {
         reject_symlink_path(source_path)
             .map_err(|e| blocked(format!("Refused unsafe backup path: {e}")))?;
         self.authorize_recovery(presence, ".cloakvault backup restore")?;
-        self.import_verified_archive(source_path, passphrase, None)
+        let mut restored = self.import_verified_archive(source_path, passphrase, None)?;
+        if !restored.summary.ends_with('.') {
+            restored.summary.push('.');
+        }
+        restored.summary.push_str(
+            " Restores independent .cloakvault entries only; shared phrase roots (.cloakseed), \
+             app connections, and protocol or payment records stay separate.",
+        );
+        Ok(restored)
     }
 
     pub(crate) fn import_verified_archive(
@@ -1608,6 +1688,7 @@ impl DesktopService {
         );
         Ok(VaultBackupResult {
             path: dest.display().to_string(),
+            partial: false,
             entry_count: 1,
             sha256_prefix: hex::encode(&Sha256::digest(&bytes)[..8]),
             summary: format!("Saved encrypted 0600 Zcash backup to {}", dest.display()),

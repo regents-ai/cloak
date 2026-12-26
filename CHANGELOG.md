@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Choose which account pays for Antseed or OpenRouter without losing your draft. Wallets now shows pending payments and credit delivery separately.
+
 - The optional HorizonKV lab uses 0.2.1, measures the active cache without double counting and checks saved Qwen trials on restart.
 
 ## v0.12.0-beta.4 (macOS Beta) — 2026-12-26

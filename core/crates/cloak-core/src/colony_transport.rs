@@ -116,7 +116,7 @@ async fn read_bounded_body(mut resp: reqwest::Response, max_bytes: usize) -> Res
         })
 }
 
-async fn json_rpc_call(
+pub(crate) async fn json_rpc_call(
     rpcs: &[String],
     method: &str,
     params: Value,

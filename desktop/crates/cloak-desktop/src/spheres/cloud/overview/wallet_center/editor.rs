@@ -7,7 +7,6 @@ use cloak_ui_kit::InputCap;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Form {
     Create,
-    Fresh,
     Import,
     Restore,
     Backup(Uuid),
@@ -16,43 +15,40 @@ pub(super) enum Form {
 impl Form {
     fn title(self) -> &'static str {
         match self {
-            Self::Create => "Create wallet",
-            Self::Fresh => "Start fresh",
+            Self::Create => "New wallet",
             Self::Import => "Import phrase",
             Self::Restore => "Restore .cloakseed",
-            Self::Backup(_) => "Back up wallet",
+            Self::Backup(_) => "Back up .cloakseed",
         }
     }
 
     fn explanation(self) -> &'static str {
         match self {
             Self::Create => {
-                "Save a new encrypted .cloakseed backup and keep its password \
-                    separately. Cloak verifies the file before adding the wallet."
-            }
-            Self::Fresh => {
-                "Creates an independent wallet. Your other accounts, funds and \
-                    connections stay where they are. After creation, choose Make default \
-                    and reconnect apps individually."
+                "Creates a separate wallet root and saves a verified encrypted .cloakseed backup. \
+                Existing accounts, funds, and app connections stay untouched; choose Make default \
+                or reconnect apps individually afterward."
             }
             Self::Import => {
-                "Use an English BIP39 phrase without an extra BIP39 passphrase. Cloak \
-                    starts with the first standard Ethereum address. Verify it before use. \
-                    Keep your original backup."
+                "Adds a separate wallet from an English BIP39 phrase without an extra BIP39 \
+                passphrase. Cloak starts at address #1 (m/44'/60'/0'/0/0); use Add address \
+                afterward to reach later indices. Verify the address before funding."
             }
             Self::Restore => {
-                "Restore one encrypted wallet with its saved address range. App \
-                    connections and agent permissions stay on the original device."
+                "Restores one shared wallet root and its saved address range from a .cloakseed \
+                file under fresh local IDs. App connections, agent permissions, unsigned drafts, \
+                and payment history are not in this file. Existing accounts stay unchanged."
             }
             Self::Backup(_) => {
-                "Save this wallet with its current address range. Keep the encrypted \
-                    file and password separately."
+                "Saves this shared wallet root and all of its currently derived addresses into \
+                one encrypted .cloakseed file. Keep the file and password separate. Connections, \
+                grants, and payment history stay on this device."
             }
         }
     }
 
     fn writes(self) -> bool {
-        matches!(self, Self::Create | Self::Fresh | Self::Backup(_))
+        matches!(self, Self::Create | Self::Backup(_))
     }
 }
 
@@ -69,8 +65,8 @@ impl Editor {
         let mut field = |title: &'static str, cap: usize, masked: bool| {
             cx.new(|cx| InputCap::capped_input(w, cx, title, cap).masked(masked))
         };
-        let name = matches!(form, Form::Create | Form::Fresh | Form::Import)
-            .then(|| field("Wallet name", 96, false));
+        let name =
+            matches!(form, Form::Create | Form::Import).then(|| field("Wallet name", 96, false));
         let hint = if form == Form::Import {
             "Recovery words in order"
         } else {
@@ -99,15 +95,72 @@ impl Editor {
         }
     }
 
-    pub(super) fn render(&self, scope: Scope, cx: &mut Context<WorkspaceWindow>) -> Stateful<Div> {
+    pub(super) fn render(
+        &self,
+        snapshot: &Snapshot,
+        scope: Scope,
+        cx: &mut Context<WorkspaceWindow>,
+    ) -> Stateful<Div> {
         let submit = match self.form {
             Form::Import => "Import wallet",
-            Form::Restore => "Choose backup…",
-            _ => "Save encrypted backup…",
+            Form::Restore => "Choose .cloakseed…",
+            Form::Create | Form::Backup(_) => "Save encrypted .cloakseed…",
+        };
+        let backup_scope = match self.form {
+            Form::Backup(wallet_id) => {
+                let mut count = 0usize;
+                let mut root = None;
+                for account in &snapshot.accounts {
+                    if account.wallet_id == Some(wallet_id) {
+                        count += 1;
+                        if account.index == 0 || root.is_none() {
+                            root = Some(account);
+                        }
+                    }
+                }
+                let name = root.map_or("Shared wallet", |a| a.label.as_str());
+                let prev = match root.and_then(|a| a.backed_up_count) {
+                    Some(n) => format!("last verified backup covered {n} of {count}"),
+                    None => "prior backup coverage unknown".to_owned(),
+                };
+                Some(format!(
+                    "Scope · {name} · {} ({prev}; verified on save).",
+                    Format::plural(count, "address", "addresses")
+                ))
+            }
+            _ => None,
         };
         UiSurface::card("wallet-editor", cx)
             .child(UiSurface::heading_sm(self.form.title()))
             .child(UiSurface::quiet(self.form.explanation(), cx))
+            .when_some(backup_scope, |panel, note| {
+                panel.child(UiSurface::quiet(note, cx))
+            })
+            .when(self.form == Form::Restore, |panel| {
+                panel.child(
+                    UiSurface::bar()
+                        .justify_between()
+                        .child(UiSurface::quiet(
+                            "Have a .cloakvault for independent keys, or a .cloakstar / shielded \
+                            backup?",
+                            cx,
+                        ))
+                        .child(Btn::v_win_act(
+                            "wallet-restore-open-vault",
+                            "Open .cloakvault recovery",
+                            Btn::Ghost,
+                            |v: &mut WorkspaceWindow, w, cx| {
+                                if let Some(form) =
+                                    v.overview_ui_mut(cx).wallet_center.editor.take()
+                                {
+                                    form.clear(w, cx);
+                                }
+                                v.open_cloakvault_recovery(cx);
+                            },
+                            cx,
+                        )),
+                )
+            })
             .when_some(self.name.as_ref(), |panel, name| {
                 panel.child(Input::new(name).id("wallet-name").w_full())
             })
@@ -159,7 +212,6 @@ impl Panel<'_> {
                     Form::Create => "create".into(),
                     Form::Import => "import".into(),
                     Form::Restore => "restore".into(),
-                    Form::Fresh => "fresh".into(),
                 }
             ),
             form.title(),
@@ -201,7 +253,7 @@ fn validate_editor(
     secret: &str,
     matches: bool,
 ) -> Result<(), &'static str> {
-    if matches!(form, Form::Create | Form::Fresh | Form::Import) && name.is_empty() {
+    if matches!(form, Form::Create | Form::Import) && name.is_empty() {
         return Err("Enter a wallet name.");
     }
     if form == Form::Import {
@@ -291,7 +343,7 @@ impl WorkspaceWindow {
                 };
                 let passphrase = std::mem::take(&mut *secret);
                 let action = match form {
-                    Form::Create | Form::Fresh => Mutation::Create {
+                    Form::Create => Mutation::Create {
                         label,
                         path,
                         passphrase,
@@ -316,7 +368,7 @@ mod tests {
     use super::{Form, Uuid, validate_editor};
     #[test]
     fn creation_checks_password_confirmation_and_import_uses_the_phrase() {
-        assert!(validate_editor(Form::Fresh, "Business", "long enough pass", false).is_err());
+        assert!(validate_editor(Form::Create, "Business", "long enough pass", false).is_err());
         assert!(validate_editor(Form::Create, "Personal", "short", true).is_err());
         assert!(validate_editor(Form::Backup(Uuid::nil()), "", "long enough pass", true).is_ok());
         assert!(validate_editor(Form::Import, "Study", &"word ".repeat(12), false).is_ok());

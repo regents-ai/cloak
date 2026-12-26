@@ -58,7 +58,6 @@ pub enum AntCmd {
     CopyCliInstall(String),
     CopyText(&'static str, String),
     SetFundingMethod(u8),
-    SelectX402Wallet(String),
     OpenPrivateFunds,
     RefreshRuntime,
 }
@@ -113,7 +112,6 @@ pub struct AntseedViewInput<'a> {
     pub os_name: &'a str,
     pub show_diagnostics: bool,
     pub funding_method: u8,
-    pub selected_x402_wallet: Option<&'a str>,
     pub via_tor: bool,
     pub tor_required: bool,
     pub tor_available: bool,

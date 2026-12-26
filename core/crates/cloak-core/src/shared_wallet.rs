@@ -5,7 +5,9 @@ mod backup;
 #[cfg(test)]
 mod tests;
 
-use crate::credentials::{EncryptedCredentialStore, WalletSigningKey, derive_eip55_address};
+use crate::credentials::{
+    EncryptedCredentialStore, VaultWalletSummary, WalletSigningKey, derive_eip55_address,
+};
 use crate::storage::{self, SecretStore};
 use crate::vault::WalletKind;
 use bip32::{DerivationPath, XPrv};
@@ -28,6 +30,8 @@ pub fn has_routing_state(dir: &Path) -> bool {
         .any(|file| !matches!(dir.join(file).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
 }
 const AAD: &[u8] = b"cloak-shared-accounts-v1";
+// A previous writer must refuse the envelope instead of dropping the new fields.
+const V2: &[u8] = b"cloak-shared-accounts-v2\0";
 const LIMIT: u64 = 4 * 1024 * 1024;
 const MAX_ADDRESSES: u32 = 4096;
 const LOCKED: &str = "Could not unlock shared wallets. Existing wallets have been kept.";
@@ -47,18 +51,33 @@ pub struct Account {
     pub address: String,
     pub archived: bool,
     pub default: bool,
+    /// Number of children covered by the last verified recovery file, when known.
+    #[serde(default)]
+    pub backed_up_count: Option<u32>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionState {
+    Inherited,
+    Chosen,
+    Disconnected,
+    Unconfigured,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Connection {
     pub app: String,
     pub label: String,
     pub account_id: Option<Uuid>,
+    pub asset_network: &'static str,
+    pub state: ConnectionState,
 }
 #[derive(Clone, Debug)]
 pub struct View {
     pub revision: u64,
     pub accounts: Vec<Account>,
     pub connections: Vec<Connection>,
+    pub preferred_antseed: Option<String>,
 }
 
 // Shipped provider adapters only. Additional packs can declare independent slots.
@@ -102,21 +121,9 @@ pub const PAYMENT_SLOTS: &[(&str, WalletKind, &str)] = &[
         WalletKind::Tempo,
         "OpenRouter · Tempo credits",
     ),
-    (
-        "antseed.tempo",
-        WalletKind::Tempo,
-        "Antseed · Base payment 1 (Tempo)",
-    ),
-    (
-        "antseed.surplus",
-        WalletKind::Surplus,
-        "Antseed · Base payment 2 (Surplus)",
-    ),
-    (
-        "antseed.venice",
-        WalletKind::Venice,
-        "Antseed · Base payment 3 (Venice)",
-    ),
+    ("antseed.tempo", WalletKind::Tempo, "Antseed · top up 1"),
+    ("antseed.surplus", WalletKind::Surplus, "Antseed · top up 2"),
+    ("antseed.venice", WalletKind::Venice, "Antseed · top up 3"),
 ];
 
 #[derive(Serialize, Deserialize)]
@@ -125,6 +132,8 @@ struct Root {
     label: String,
     sealed: Vec<u8>,
     addresses: Vec<Address>,
+    #[serde(default)]
+    backed_up_count: Option<u32>,
 }
 #[derive(Serialize, Deserialize)]
 struct Address {
@@ -144,7 +153,14 @@ struct Registry {
     archived: BTreeSet<Uuid>,
     #[serde(default)]
     archived_generation: BTreeMap<Uuid, u64>,
-    // Absent = compatibility mapping. Explicit None = disconnected, never fall through.
+    // In v1 only, absence meant "use the first legacy wallet of that kind".
+    // A v2 profile always has a public list, even when there are no legacy keys.
+    #[serde(default)]
+    legacy: Option<Vec<VaultWalletSummary>>,
+    #[serde(default)]
+    inherited: BTreeSet<String>,
+    #[serde(default)]
+    preferred_antseed: Option<String>,
     apps: BTreeMap<String, Option<Binding>>,
 }
 
@@ -204,18 +220,27 @@ fn load(dir: &Path) -> Result<Registry, String> {
         }
         return Ok(Registry::default());
     };
+    decode(dir, &bytes)
+}
+
+fn decode(dir: &Path, bytes: &[u8]) -> Result<Registry, String> {
+    let v2 = bytes.strip_prefix(V2);
     let raw = Zeroizing::new(
         SecretStore::new(dir)
-            .unprotect(&bytes, AAD)
+            .unprotect(v2.unwrap_or(bytes), if v2.is_some() { V2 } else { AAD })
             .map_err(|_| LOCKED)?,
     );
-    serde_json::from_slice(&raw).map_err(|_| LOCKED.into())
+    let reg: Registry = serde_json::from_slice(&raw).map_err(|_| LOCKED)?;
+    if v2.is_some() != reg.legacy.is_some() {
+        return Err(LOCKED.into());
+    }
+    Ok(reg)
 }
 fn credentials(dir: &Path) -> Result<EncryptedCredentialStore, String> {
     EncryptedCredentialStore::open(dir.join("credentials.enc"), SecretStore::new(dir))
         .map_err(|_| LOCKED.into())
 }
-fn eligible(kind: WalletKind) -> bool {
+pub(crate) fn eligible(kind: WalletKind) -> bool {
     PROVIDERS.iter().any(|(_, k, _)| *k == kind)
 }
 impl Registry {
@@ -228,7 +253,14 @@ impl Registry {
         store: &EncryptedCredentialStore,
         slots: impl Iterator<Item = Role<'a>>,
     ) -> View {
-        let legacy = store.list_wallets();
+        self.project_rows(&store.list_wallets(), slots)
+    }
+
+    fn project_rows<'a>(
+        &self,
+        legacy: &[VaultWalletSummary],
+        slots: impl Iterator<Item = Role<'a>>,
+    ) -> View {
         let mut accounts: Vec<_> = legacy
             .iter()
             .filter(|w| eligible(w.kind))
@@ -237,6 +269,7 @@ impl Registry {
                 label: w.label.clone(),
                 address: w.address.clone(),
                 wallet_id: None,
+                backed_up_count: None,
                 index: 0,
                 archived: self.archived.contains(&w.id),
                 default: self.default == Some(w.id),
@@ -255,44 +288,87 @@ impl Registry {
                     label,
                     index: i as u32,
                     wallet_id: Some(root.id),
+                    backed_up_count: root.backed_up_count,
                     archived: self.archived.contains(&a.id),
                     default: self.default == Some(a.id),
                 });
             }
         }
         let by_id: BTreeMap<_, _> = accounts.iter().map(|a| (a.id, a)).collect();
-        let connections = slots
+        let connections: Vec<_> = slots
             .map(
                 |Role {
                      app,
-                     legacy: kind,
                      label,
+                     legacy: kind,
                  }| {
-                    let account_id = match self.apps.get(app) {
-                        None => kind
-                            .and_then(|k| legacy.iter().find(|w| w.kind == k))
-                            .filter(|w| !self.archived.contains(&w.id))
-                            .map(|w| w.id),
-                        Some(binding) => binding.as_ref().and_then(|b| {
-                            by_id
-                                .get(&b.id)
-                                .filter(|a| !a.archived && a.address == b.address)
-                                .map(|a| a.id)
-                        }),
+                    use ConnectionState::*;
+                    let (account_id, state) = match self.apps.get(app) {
+                        Some(Some(b)) => match by_id.get(&b.id) {
+                            Some(a) if !a.archived && a.address == b.address => (
+                                Some(b.id),
+                                if self.inherited.contains(app) {
+                                    Inherited
+                                } else {
+                                    Chosen
+                                },
+                            ),
+                            _ => (None, Unavailable),
+                        },
+                        Some(None) => (None, Disconnected),
+                        None if self.legacy.is_none() => {
+                            match kind.and_then(|k| legacy.iter().find(|w| w.kind == k)) {
+                                Some(w) if !self.archived.contains(&w.id) => {
+                                    (Some(w.id), Inherited)
+                                }
+                                _ => (None, Unconfigured),
+                            }
+                        }
+                        None => (None, Unconfigured),
+                    };
+                    let asset_network = match app {
+                        "openrouter.credits" => "OUSD or USDC.e · Tempo",
+                        "tempo" => "USDC.e · Tempo",
+                        "opengradient" => "OPG · Base",
+                        "arc" => "Quote address only",
+                        "arkhai" => "Escrow · network in review",
+                        "venice" | "surplus" | "antseed.tempo" | "antseed.surplus"
+                        | "antseed.venice" => "USDC · Base",
+                        _ => "No payment role",
                     };
                     Connection {
                         app: app.to_owned(),
                         label: label.to_owned(),
                         account_id,
+                        state,
+                        asset_network,
                     }
                 },
             )
             .collect();
+        let preferred_antseed = self
+            .preferred_antseed
+            .as_ref()
+            .filter(|app| {
+                connections
+                    .iter()
+                    .any(|c| &c.app == *app && c.account_id.is_some() && is_antseed(app))
+            })
+            .cloned();
         View {
             accounts,
             connections,
+            preferred_antseed,
             revision: self.revision,
         }
+    }
+
+    fn bind(&mut self, app: String, binding: Option<Binding>) {
+        self.inherited.remove(&app);
+        if self.preferred_antseed.as_ref() == Some(&app) {
+            self.preferred_antseed = None;
+        }
+        self.apps.insert(app, binding);
     }
 
     fn key(
@@ -323,9 +399,54 @@ impl Registry {
     }
 }
 
-pub fn snapshot(dir: &Path) -> Result<View, String> {
-    Ok(load(dir)?.view(&credentials(dir)?))
+pub fn is_antseed(app: &str) -> bool {
+    PAYMENT_SLOTS
+        .iter()
+        .any(|(slot, _, _)| slot.starts_with("antseed.") && *slot == app)
 }
+
+impl View {
+    pub fn active_account(&self, app: &str) -> Option<&Account> {
+        let id = self
+            .connections
+            .iter()
+            .find(|c| {
+                c.app == app
+                    && matches!(
+                        c.state,
+                        ConnectionState::Chosen | ConnectionState::Inherited
+                    )
+            })?
+            .account_id?;
+        self.accounts.iter().find(|a| !a.archived && a.id == id)
+    }
+}
+
+pub fn snapshot(dir: &Path) -> Result<View, String> {
+    let reg = load(dir)?;
+    match &reg.legacy {
+        Some(rows) => Ok(reg.project_rows(rows, roles())),
+        None => Ok(reg.view(&credentials(dir)?)),
+    }
+}
+
+/// Listing must never open credentials or resolve a signing key.
+pub fn public_snapshot(dir: &Path) -> Result<View, String> {
+    let reg = load(dir)?;
+    match reg.legacy.as_deref() {
+        Some(rows) => Ok(reg.project_rows(rows, roles())),
+        None if !has_routing_state(dir)
+            && !dir
+                .join("credentials.enc")
+                .try_exists()
+                .map_err(|_| LOCKED)? =>
+        {
+            Ok(reg.project_rows(&[], roles()))
+        }
+        None => Err("Unlock your profile to load wallet accounts.".into()),
+    }
+}
+
 pub fn accounts(dir: &Path) -> Result<Vec<Account>, String> {
     Ok(snapshot(dir)?.accounts)
 }
@@ -334,10 +455,11 @@ pub fn accounts_with_generations(
     dir: &Path,
 ) -> Result<(Vec<Account>, BTreeMap<Uuid, u64>), String> {
     let reg = load(dir)?;
-    Ok((
-        reg.view(&credentials(dir)?).accounts,
-        reg.archived_generation,
-    ))
+    let view = match &reg.legacy {
+        Some(rows) => reg.project_rows(rows, roles()),
+        None => reg.view(&credentials(dir)?),
+    };
+    Ok((view.accounts, reg.archived_generation))
 }
 
 /// Borrow secrets from the owner prompt. No action can be serialized or logged.
@@ -366,6 +488,8 @@ pub enum Change<'a> {
     Unarchive(Uuid),
     Connect(&'a str, Uuid),
     Disconnect(&'a str),
+    AntseedPayer(&'a str, Uuid),
+    ConnectAntseed(&'a str, Uuid),
 }
 
 pub(crate) fn protect(dir: &Path, raw: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
@@ -397,6 +521,7 @@ impl Registry {
             label: name,
             sealed: protect(dir, entropy, id.as_bytes())?,
             addresses: Vec::new(),
+            backed_up_count: None,
         };
         let used: BTreeSet<_> = view
             .accounts
@@ -435,6 +560,7 @@ impl Registry {
                 let name = checked_name(label)?;
                 self.add_root(dir, view, &name, &*entropy, 1)?;
                 backup::save(path, passphrase, &name, &*entropy, 1)?;
+                self.roots.last_mut().ok_or(BAD)?.backed_up_count = Some(1);
             }
             Change::Import { label, phrase } => {
                 let words = Mnemonic::parse_in(bip39::Language::English, phrase)
@@ -445,13 +571,18 @@ impl Registry {
             Change::Restore { path, passphrase } => {
                 let (name, entropy, n) = backup::read(path, passphrase)?;
                 self.add_root(dir, view, &name, &entropy, n)?;
+                self.roots.last_mut().ok_or(BAD)?.backed_up_count = Some(n);
             }
             Change::Backup {
                 wallet_id,
                 path,
                 passphrase,
             } => {
-                let root = self.roots.iter().find(|r| r.id == wallet_id).ok_or(STALE)?;
+                let root = self
+                    .roots
+                    .iter_mut()
+                    .find(|r| r.id == wallet_id)
+                    .ok_or(STALE)?;
                 backup::save(
                     path,
                     passphrase,
@@ -459,6 +590,7 @@ impl Registry {
                     &root.entropy(dir)?,
                     root.addresses.len() as u32,
                 )?;
+                root.backed_up_count = Some(root.addresses.len() as u32);
             }
             Change::NewAddress(id) => {
                 let root = self.roots.iter_mut().find(|r| r.id == id).ok_or(STALE)?;
@@ -477,7 +609,7 @@ impl Registry {
                 active(id)?;
                 // Never promote the next account, including legacy same-kind duplicates.
                 for c in view.connections.iter().filter(|c| c.account_id == Some(id)) {
-                    self.apps.insert(c.app.clone(), None);
+                    self.bind(c.app.clone(), None);
                 }
                 if self.default == Some(id) {
                     self.default = None
@@ -488,19 +620,214 @@ impl Registry {
             }
             Change::Unarchive(id) => {
                 account(id)?;
-                self.archived.remove(&id);
+                if self.archived.remove(&id) {
+                    // Older archives may predate generation tracking.
+                    self.archived_generation
+                        .entry(id)
+                        .or_insert(self.revision.checked_add(1).ok_or(STALE)?);
+                }
             }
             Change::Connect(app, id) => {
                 let address = active(id)?.address.clone();
-                self.apps
-                    .insert(app_name(app)?, Some(Binding { id, address }));
+                self.bind(app_name(app)?, Some(Binding { id, address }));
             }
             Change::Disconnect(app) => {
-                self.apps.insert(app_name(app)?, None);
+                self.bind(app_name(app)?, None);
+            }
+            Change::ConnectAntseed(app, id) => {
+                if !is_antseed(app) {
+                    return Err(STALE.into());
+                }
+                self.change(dir, view, Change::Connect(app, id))?;
+                self.preferred_antseed = Some(app.to_owned());
+            }
+            Change::AntseedPayer(app, id) => {
+                active(id)?;
+                if !is_antseed(app)
+                    || !view
+                        .connections
+                        .iter()
+                        .any(|c| c.app == app && c.account_id == Some(id))
+                {
+                    return Err(STALE.into());
+                }
+                self.preferred_antseed = Some(app.to_owned());
             }
         }
         Ok(())
     }
+}
+
+impl Registry {
+    /// Pin v1 compatibility exactly once. A later import cannot fill an empty slot.
+    fn refresh(&mut self, store: &EncryptedCredentialStore) -> Result<bool, String> {
+        if store.is_locked() {
+            return Err(LOCKED.into());
+        }
+        let rows: Vec<_> = store
+            .list_wallets()
+            .into_iter()
+            .filter(|w| eligible(w.kind))
+            .collect();
+        if self.legacy.as_ref() == Some(&rows) {
+            return Ok(false);
+        }
+        if let Some(prior) = &self.legacy {
+            // The store only appends. Never accept a truncated or substituted vault.
+            let current: BTreeMap<_, _> = rows.iter().map(|r| (r.id, r)).collect();
+            if prior.iter().any(|w| {
+                !current
+                    .get(&w.id)
+                    .is_some_and(|r| r.address == w.address && r.kind == w.kind)
+            }) {
+                return Err(LOCKED.into());
+            }
+            self.revision = self.revision.checked_add(1).ok_or(STALE)?;
+            self.legacy = Some(rows);
+        } else {
+            let before = self.project_rows(&rows, roles());
+            let addresses: BTreeMap<_, _> =
+                before.accounts.iter().map(|a| (a.id, &a.address)).collect();
+            if addresses.len() != before.accounts.len() {
+                return Err(BAD.into());
+            }
+            for c in &before.connections {
+                if c.state == ConnectionState::Inherited {
+                    let id = c.account_id.ok_or(BAD)?;
+                    self.apps.insert(
+                        c.app.clone(),
+                        Some(Binding {
+                            id,
+                            address: addresses[&id].clone(),
+                        }),
+                    );
+                    self.inherited.insert(c.app.clone());
+                }
+            }
+            self.legacy = Some(rows);
+            let after = self.project_rows(self.legacy.as_deref().ok_or(BAD)?, roles());
+            if before.connections != after.connections || before.accounts != after.accounts {
+                return Err(BAD.into());
+            }
+        }
+        Ok(true)
+    }
+
+    fn save(&self, dir: &Path, check: &impl Fn() -> Result<(), String>) -> Result<(), String> {
+        let raw = Zeroizing::new(serde_json::to_vec(self).map_err(|_| BAD)?);
+        let mut sealed = V2.to_vec();
+        sealed.extend(protect(dir, &raw, V2)?);
+        if sealed.len() as u64 > LIMIT {
+            return Err("Shared wallet storage is full.".into());
+        }
+        let verified = decode(dir, &sealed)?;
+        if Zeroizing::new(serde_json::to_vec(&verified).map_err(|_| BAD)?) != raw {
+            return Err(BAD.into());
+        }
+        let marker = dir.join(MARKER);
+        let marked = marker.try_exists().map_err(|_| LOCKED)?;
+        check()?;
+        // Single authoritative commit. An interrupted marker write is repaired at next unlock.
+        storage::write_owner_only_atomically(&dir.join(FILE), &sealed).map_err(|_| LOCKED)?;
+        if !marked {
+            storage::write_owner_only_atomically(&marker, b"v2").map_err(|_| LOCKED)?;
+        }
+        Ok(())
+    }
+}
+
+fn update(
+    dir: &Path,
+    expected: Option<u64>,
+    check: impl Fn() -> Result<(), String>,
+    change: impl FnOnce(&mut Registry, &View) -> Result<bool, String>,
+) -> Result<(), String> {
+    check()?;
+    let path = dir.join(FILE);
+    storage::reject_symlink_path(&path).map_err(|_| LOCKED)?;
+    storage::with_file_lock(&path, || -> std::io::Result<Result<(), String>> {
+        Ok((|| {
+            let mut reg = load(dir)?;
+            let before_revision = reg.revision;
+            if reg.legacy.is_none() {
+                if crate::SpendLedger::open_readonly(Some(dir.join("spend-ledger.json")), 200)
+                    .is_corrupted()
+                {
+                    return Err("Repair the spend history before updating wallet accounts.".into());
+                }
+                crate::wallet_access::WalletAccess::at(dir).check_saved_access()?;
+                crate::openrouter_credits::OpenRouterCreditJournal::list_readonly(dir)?;
+                crate::antseed_x402::read_pending_x402_topup_readonly(dir)?;
+            }
+            let refreshed = reg.refresh(&credentials(dir)?)?;
+            if expected
+                .is_some_and(|revision| revision != before_revision || revision != reg.revision)
+            {
+                // Persist a refreshed v2 projection without committing the unapproved edit so
+                // the next read sees the new accounts and revision instead of looping on STALE.
+                if refreshed && reg.revision != before_revision {
+                    check()?;
+                    reg.save(dir, &check)?;
+                }
+                return Err(STALE.into());
+            }
+            let view = reg.project_rows(reg.legacy.as_deref().ok_or(BAD)?, roles());
+            let changed = change(&mut reg, &view)?;
+            check()?;
+            if changed {
+                reg.revision = reg.revision.checked_add(1).ok_or(STALE)?;
+            }
+            if changed || refreshed || !dir.join(MARKER).try_exists().map_err(|_| LOCKED)? {
+                reg.save(dir, &check)?;
+            }
+            Ok(())
+        })())
+    })
+    .map_err(|_| LOCKED)?
+}
+
+/// Run only on authorized setup or unlock. No discovery from a read path.
+pub fn prepare_on_unlock(dir: &Path, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    if !has_routing_state(dir)
+        && !dir
+            .join("credentials.enc")
+            .try_exists()
+            .map_err(|_| LOCKED)?
+    {
+        return Ok(());
+    }
+    update(dir, None, check, |_, _| Ok(false))
+}
+
+/// Freeze the original mapping before the first restored key is written.
+pub(crate) fn before_restore(dir: &Path) -> Result<(), String> {
+    update(dir, None, || Ok(()), |_, _| Ok(false))
+}
+
+/// Only the provider explicitly chosen during new wallet setup is connected.
+/// Other roles, including any secondary consumer, stay as they were.
+pub(crate) fn provider_created(dir: &Path, wallet: &VaultWalletSummary) -> Result<(), String> {
+    let app = PROVIDERS
+        .iter()
+        .find(|(_, kind, _)| *kind == wallet.kind)
+        .ok_or(BAD)?
+        .0;
+    update(
+        dir,
+        None,
+        || Ok(()),
+        |reg, view| {
+            if view
+                .connections
+                .iter()
+                .any(|c| c.app == app && c.state == ConnectionState::Unconfigured)
+            {
+                reg.change(dir, view, Change::Connect(app, wallet.id))?;
+                return Ok(true);
+            }
+            Ok(false)
+        },
+    )
 }
 
 /// The caller supplies a fresh owner-presence and session check. Read and modify under
@@ -511,43 +838,19 @@ pub fn apply(
     op: Change<'_>,
     check: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    check()?;
-    let path = dir.join(FILE);
-    storage::reject_symlink_path(&path).map_err(|_| LOCKED)?;
-    storage::with_file_lock(&path, || -> std::io::Result<Result<(), String>> {
-        Ok((|| {
-            let mut reg = load(dir)?;
-            if revision != reg.revision {
-                return Err(STALE.into());
-            }
-            let view = reg.view(&credentials(dir)?);
-            let backup_only = matches!(op, Change::Backup { .. });
-            let connecting = matches!(op, Change::Connect(..));
-            reg.change(dir, &view, op)?;
-            check()?;
-            if backup_only {
-                return Ok(());
-            }
-            reg.revision = reg.revision.checked_add(1).ok_or(STALE)?;
-            let bytes = Zeroizing::new(serde_json::to_vec(&reg).map_err(|_| BAD)?);
-            let sealed = protect(dir, &bytes, AAD)?;
-            if sealed.len() as u64 > LIMIT {
-                return Err("Shared wallet storage is full.".into());
-            }
-            check()?;
-            if connecting {
-                EncryptedCredentialStore::ensure_provider_store(dir).map_err(|_| LOCKED)?;
-                check()?;
-            }
-            storage::write_owner_only_atomically(&path, &sealed).map_err(|_| LOCKED)?;
-            let marker = dir.join(MARKER);
-            if !marker.try_exists().map_err(|_| LOCKED)? {
-                storage::write_owner_only_atomically(&marker, b"v1").map_err(|_| LOCKED)?;
-            }
-            Ok(())
-        })())
+    // Setup and restore already own the credentials lock. Never acquire it inside
+    // the registry lock in the other direction.
+    if matches!(op, Change::Connect(..) | Change::ConnectAntseed(..)) {
+        check()?;
+        if revision != load(dir)?.revision {
+            return Err(STALE.into());
+        }
+        EncryptedCredentialStore::ensure_provider_store(dir).map_err(|_| LOCKED)?;
+    }
+    update(dir, Some(revision), &check, |reg, view| {
+        reg.change(dir, view, op)?;
+        Ok(true)
     })
-    .map_err(|_| LOCKED)?
 }
 
 /// Identity message from Tacit revision 7bacc0a, dapp/identity-message.js.

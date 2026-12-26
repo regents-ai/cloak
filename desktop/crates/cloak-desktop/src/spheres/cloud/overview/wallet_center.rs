@@ -1,6 +1,7 @@
 //! Local account manager. The service is the only source of addresses, bindings and grants.
 //! Public snapshots are per window. Wallet material never enters the snapshots or notices.
 mod accounts;
+mod activity;
 mod editor;
 mod permissions;
 
@@ -11,7 +12,9 @@ use cloak_core::shared_wallet::Account;
 use cloak_core::wallet_access::Access;
 use cloak_desktop_service::domains::shared_wallet::{Action as Mutation, Snapshot};
 use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute as Rail};
+use cloak_ui_kit::{InputCap, SearchInput};
 use gpui_kit::component::button::Button;
+use gpui_kit::component::input::InputEvent;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -22,10 +25,25 @@ enum Page {
     #[default]
     Accounts,
     Apps,
+    Activity,
     Agents,
     Grants,
     Proposals,
     Recovery,
+}
+
+impl Page {
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Accounts => "accounts",
+            Self::Apps => "apps",
+            Self::Activity => "activity",
+            Self::Agents => "agents",
+            Self::Grants => "grants",
+            Self::Proposals => "proposals",
+            Self::Recovery => "recovery",
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -38,6 +56,8 @@ pub(in crate::spheres::cloud) struct WalletCenter {
     pending_password: Option<Arc<std::sync::Mutex<Option<SecretBuf>>>>,
     status: Option<Result<String, String>>,
     offset: usize,
+    search_query: String,
+    search_reset_gen: u64,
 }
 
 fn active_account(accounts: &[Account], selected: Option<Uuid>) -> Option<&Account> {
@@ -54,6 +74,7 @@ impl WalletCenter {
             || self.editor.is_some()
             || self.operation.busy
             || self.status.is_some()
+            || !self.search_query.is_empty()
     }
 
     pub(in crate::spheres::cloud) fn reset(&mut self) {
@@ -67,8 +88,14 @@ impl WalletCenter {
         self.snapshot = None;
         self.selected = None;
         self.status = None;
-        self.offset = 0;
+        self.clear_search();
         self.page = Page::Accounts;
+    }
+
+    fn clear_search(&mut self) {
+        self.search_query.clear();
+        self.offset = 0;
+        self.search_reset_gen = self.search_reset_gen.saturating_add(1);
     }
 
     pub(super) fn refresh_recovery(&mut self) {
@@ -77,6 +104,9 @@ impl WalletCenter {
     }
 
     fn select(&mut self, id: Option<Uuid>, page: Page) {
+        if self.page != page {
+            self.clear_search();
+        }
         self.selected = id;
         self.page = page;
         self.offset = 0;
@@ -98,6 +128,7 @@ struct Panel<'a> {
     snapshot: &'a Snapshot,
     scope: Scope,
     disabled: bool,
+    roots: accounts::RootIndex<'a>,
 }
 
 // Withdrawing access must stay available even if the session terms are unchecked.
@@ -110,22 +141,38 @@ fn requires_terms(action: &Mutation) -> bool {
 
 fn confirmation(action: &Mutation) -> &'static str {
     match action {
-        Mutation::Create { .. } => "Wallet added. Keep the verified backup and password separate.",
-        Mutation::Backup { .. } => "Backup saved and verified.",
-        Mutation::Restore { .. } | Mutation::Import { .. } => {
-            "Wallet added. Verify the address before funding it."
+        Mutation::Create { .. } => {
+            "New wallet created. Keep the verified .cloakseed backup and password separate."
         }
-        Mutation::NewAddress { .. } => "Address added. Back up again to include the new address.",
-        Mutation::Archive { .. } => "Account archived. You can unarchive it under Accounts.",
-        Mutation::Unarchive { .. } => "Account restored. Reconnect each app as needed.",
-        Mutation::Default { .. } => "Default account updated. Existing connections are unchanged.",
+        Mutation::Backup { .. } => "Verified .cloakseed backup saved.",
+        Mutation::Restore { .. } => {
+            "Wallet restored with fresh local IDs. Verify each address and reconnect apps as needed."
+        }
+        Mutation::Import { .. } => {
+            "Wallet imported at address #1. Verify the address before funding it."
+        }
+        Mutation::NewAddress { .. } => {
+            "Address added to this wallet root. Save a new .cloakseed backup to include it."
+        }
+        Mutation::Archive { .. } => {
+            "Account archived. Connections and agent permissions were revoked; funds stay on-chain."
+        }
+        Mutation::Unarchive { .. } => {
+            "Account restored to visibility. Reconnect apps and grants manually if needed."
+        }
+        Mutation::Default { .. } => {
+            "Default updated for future connections. Existing connections and spending rules are unchanged."
+        }
+        Mutation::AntseedPayer { .. } => "Antseed payer saved. No funds moved.",
         Mutation::Connect { .. } => "Connection updated. No funds moved.",
-        Mutation::Disconnect { .. } => "Wallet disconnected from this app.",
+        Mutation::Disconnect { .. } => {
+            "Wallet disconnected from this app. Existing funds, approvals, and agent grants stay separate."
+        }
         Mutation::Grant { .. } => {
-            "Access granted for 24 hours. Revoke at any time under Permissions."
+            "Access granted for 24 hours. Revoke at any time under Agents → Permissions."
         }
         Mutation::Revoke { .. } => "Access revoked.",
-        Mutation::Dismiss { .. } => "Proposal dismissed. No funds moved.",
+        Mutation::Dismiss { .. } => "Unsigned proposal dismissed. No funds moved.",
     }
 }
 
@@ -172,7 +219,7 @@ impl Panel<'_> {
 
 impl WorkspaceWindow {
     // A new address must never be displayed with a previous payer’s balance or quote.
-    pub(super) fn invalidate_wallet_routes(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::spheres::cloud) fn invalidate_wallet_routes(&mut self, cx: &mut Context<Self>) {
         self.openrouter_credits_ui.invalidate_network_state();
         self.boundless_ui.clear_sensitive();
         let windows = &mut cx.default_global::<CloudSphereGlobal>().0.windows;
@@ -193,6 +240,47 @@ impl WorkspaceWindow {
     pub(super) fn open_wallet_recovery(&mut self, cx: &mut Context<Self>) {
         self.select_cloud_tab(CloudTab::Wallets, cx);
         self.update_cloud_ui(cx, |ui| ui.wallet_center.page = Page::Recovery);
+    }
+
+    fn open_cloakvault_recovery(&self, cx: &mut Context<Self>) {
+        self.update_cloud_ui(cx, |ui| {
+            ui.wallet_center.editor = None;
+            ui.wallet_center.status = None;
+            ui.wallet_center
+                .select(ui.wallet_center.selected, Page::Recovery);
+            ui.vault_panel_open = true;
+        });
+    }
+
+    fn set_wallet_search(&self, page: Page, reset_gen: u64, query: String, cx: &mut Context<Self>) {
+        if self.session.read(cx).locked || self.active_sphere != CloakSphere::Cloud {
+            return;
+        }
+        let should_update = self.cloud_state(cx).is_some_and(|ui| {
+            ui.active_tab == CloudTab::Wallets
+                && ui.wallet_center.page == page
+                && ui.wallet_center.snapshot.is_some()
+                && ui.wallet_center.search_reset_gen == reset_gen
+                && ui.wallet_center.search_query != query
+        });
+        if !should_update {
+            return;
+        }
+        self.update_cloud_ui(cx, |ui| {
+            ui.wallet_center.search_query = query;
+            ui.wallet_center.offset = 0;
+        });
+    }
+
+    fn clear_wallet_search(&self, cx: &mut Context<Self>) {
+        if self.session.read(cx).locked || self.active_sphere != CloakSphere::Cloud {
+            return;
+        }
+        self.update_cloud_ui(cx, |ui| {
+            if ui.active_tab == CloudTab::Wallets {
+                ui.wallet_center.clear_search();
+            }
+        });
     }
 
     fn wallet_scope(&self, cx: &App) -> Option<Scope> {
@@ -228,11 +316,18 @@ impl WorkspaceWindow {
             change.as_ref(),
             Some(
                 Mutation::Connect { .. }
+                    | Mutation::AntseedPayer { .. }
                     | Mutation::Disconnect { .. }
                     | Mutation::Archive { .. }
                     | Mutation::Unarchive { .. }
             )
         );
+        if matches!(
+            change.as_ref(),
+            Some(Mutation::Archive { account_id }) if scope.selected != Some(*account_id)
+        ) {
+            return;
+        }
         if change.as_ref().is_some_and(|action| {
             (!ui.terms_accepted && requires_terms(action)) || center.snapshot.is_none()
         }) {
@@ -295,12 +390,22 @@ impl WorkspaceWindow {
                                 {
                                     let existing: std::collections::HashSet<_> =
                                         previous.accounts.iter().map(|a| a.id).collect();
-                                    if let Some(new) =
-                                        snapshot.accounts.iter().find(|a| !existing.contains(&a.id))
+                                    if let Some((pos, new)) = snapshot
+                                        .accounts
+                                        .iter()
+                                        .enumerate()
+                                        .find(|(_, a)| !existing.contains(&a.id))
                                     {
+                                        center.clear_search();
                                         center.select(Some(new.id), Page::Accounts);
+                                        center.offset = (pos / PAGE_SIZE) * PAGE_SIZE;
                                     }
                                 }
+                            }
+                            if let Some(id) = center.selected
+                                && !snapshot.accounts.iter().any(|a| a.id == id && !a.archived)
+                            {
+                                center.selected = None;
                             }
                             center.snapshot = Some(Arc::new(snapshot));
                         }
@@ -358,7 +463,9 @@ impl WorkspaceWindow {
         );
         page = page.child(
             PageHeader::new("Wallets & Recovery")
-                .subtitle("Manage accounts on this device. Each wallet has its own backup.")
+                .subtitle(
+                    "Owner-only accounts on this device. Each wallet keeps its own keys and backup.",
+                )
                 .right(refresh)
                 .render(cx),
         );
@@ -385,18 +492,41 @@ impl WorkspaceWindow {
         }
         if let (Some(snapshot), Some(scope)) = (c.snapshot.as_deref(), scope) {
             if let Some(form) = c.editor.as_ref() {
-                page = page.child(form.render(scope, cx));
+                page = page.child(form.render(snapshot, scope, cx));
             } else {
+                let (profile, offline) = {
+                    let sess = self.session.read(cx);
+                    (sess.security_profile, sess.offline_session_enforced)
+                };
+                let activity_nav = (
+                    cfg!(feature = "pack-p2p-serving")
+                        && !self.is_sphere_hidden(CloakSphere::Work, cx),
+                    is_cloud_tab_allowed(
+                        CloudTab::Provider(CloudProviderKey::OpenRouter),
+                        profile,
+                        offline,
+                    ) && !self.is_sphere_hidden(CloakSphere::Cloud, cx),
+                );
+                let panel = Panel {
+                    snapshot,
+                    scope,
+                    disabled: !ui.terms_accepted,
+                    roots: accounts::RootIndex::new(snapshot),
+                };
+                if let Some(summary) = panel.attention_summary(cx) {
+                    page = page.child(summary);
+                }
                 let tabs = [
                     (Page::Accounts, "Accounts"),
                     (Page::Apps, "Connected apps"),
+                    (Page::Activity, "Activity"),
                     (Page::Agents, "Agents"),
                     (Page::Recovery, "Recovery"),
                 ];
-                page = page.child(UiSurface::row_wrap().children(
-                    tabs.into_iter().enumerate().map(|(i, (p, label))| {
+                page = page.child(UiSurface::row_wrap().children(tabs.into_iter().map(
+                    |(p, label)| {
                         Btn::v_choice(
-                            ("wallet-section", i),
+                            format!("wallet-section-{}", p.id()),
                             label,
                             c.page == p
                                 || (p == Page::Agents
@@ -409,30 +539,39 @@ impl WorkspaceWindow {
                             },
                             cx,
                         )
-                    }),
-                ));
-                let panel = Panel {
-                    snapshot,
-                    scope,
-                    disabled: !ui.terms_accepted,
-                };
+                    },
+                )));
                 let account = active_account(&snapshot.accounts, c.selected);
                 if matches!(c.page, Page::Accounts | Page::Agents | Page::Apps) {
                     if !ui.terms_accepted {
                         page = page.child(self.cloud_wallet_terms(false, cx));
                     }
                     if let Some(account) = account {
-                        page = page.child(panel.address(account, c.page, cx));
+                        let explicit = c.selected == Some(account.id);
+                        page = page.child(panel.address(account, explicit, c.page, cx));
                     } else if c.page != Page::Accounts {
                         page = page.child(UiSurface::quiet(
-                            "Create, import or unarchive an account under Accounts first.",
+                            "Create, import, restore, or unarchive an account under Accounts first.",
                             cx,
                         ));
                     }
                 }
                 page = match c.page {
-                    Page::Accounts => page.child(panel.accounts(account, c.offset, cx)),
+                    Page::Accounts => page.child(panel.accounts(
+                        c.selected,
+                        &c.search_query,
+                        c.search_reset_gen,
+                        c.offset,
+                        cx,
+                    )),
                     Page::Apps => page.child(panel.connections(account, c.offset, cx)),
+                    Page::Activity => page.child(panel.activity(
+                        &c.search_query,
+                        c.search_reset_gen,
+                        c.offset,
+                        activity_nav,
+                        cx,
+                    )),
                     Page::Agents | Page::Grants | Page::Proposals => {
                         page.child(panel.agent_access(c.page, account, c.offset, cx))
                     }
@@ -457,10 +596,91 @@ impl WorkspaceWindow {
 
 const PAGE_SIZE: usize = 10;
 
+struct SearchBoxState {
+    input: Entity<InputState>,
+    _sub: Subscription,
+}
+
+#[derive(IntoElement)]
+struct WalletSearchField {
+    parent: WeakEntity<WorkspaceWindow>,
+    page: Page,
+    generation: u64,
+    epoch: u64,
+    reset_gen: u64,
+    placeholder: &'static str,
+    initial_query: String,
+    has_query: bool,
+}
+
+impl RenderOnce for WalletSearchField {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let slug = self.page.id();
+        let key = format!(
+            "wallet-search-{slug}-{}-{}-{}",
+            self.generation, self.epoch, self.reset_gen
+        );
+        let ws = self.parent.clone();
+        let (page, reset_gen, ph, initial) = (
+            self.page,
+            self.reset_gen,
+            self.placeholder,
+            self.initial_query,
+        );
+        let state = window.use_keyed_state(key, cx, move |w, cx| {
+            let input = cx.new(|cx| {
+                let mut st = InputCap::capped_input(w, cx, ph, 120);
+                if !initial.is_empty() {
+                    st.set_value(initial, w, cx);
+                }
+                st
+            });
+            let _sub = cx.subscribe(
+                &input,
+                move |_: &mut SearchBoxState, ent, ev: &InputEvent, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        let next = ent.read(cx).value().to_string();
+                        let _ =
+                            ws.update(cx, |v, cx| v.set_wallet_search(page, reset_gen, next, cx));
+                    }
+                },
+            );
+            SearchBoxState { input, _sub }
+        });
+        let input = state.read(cx).input.clone();
+        let field =
+            SearchInput::labeled(format!("wallet-{slug}-search-input"), &input, ph, None, cx)
+                .flex_1()
+                .min_w(px(180.));
+        UiSurface::bar().child(field).when(self.has_query, |row| {
+            let ws_clear = self.parent;
+            row.child(Btn::act(
+                format!("wallet-{slug}-search-clear"),
+                "Clear",
+                Btn::Ghost,
+                move |_, w, cx| {
+                    input.update(cx, |s, cx| s.set_value("", w, cx));
+                    let _ = ws_clear.update(cx, |v, cx| v.clear_wallet_search(cx));
+                },
+            ))
+        })
+    }
+}
+
+fn clamp_page_offset(offset: usize, total: usize) -> usize {
+    if total == 0 {
+        return 0;
+    }
+    let last_page = ((total - 1) / PAGE_SIZE) * PAGE_SIZE;
+    ((offset / PAGE_SIZE) * PAGE_SIZE).min(last_page)
+}
+
 fn pager(offset: usize, total: usize, cx: &mut Context<WorkspaceWindow>) -> Div {
-    let start = if offset >= total { 0 } else { offset };
+    let start = clamp_page_offset(offset, total);
     let mut bar = UiSurface::row_wrap();
     if total > PAGE_SIZE {
+        let page_num = start / PAGE_SIZE + 1;
+        let page_count = total.div_ceil(PAGE_SIZE);
         for (label, pos) in [
             ("Previous", start.checked_sub(PAGE_SIZE)),
             (
@@ -480,7 +700,11 @@ fn pager(offset: usize, total: usize, cx: &mut Context<WorkspaceWindow>) -> Div 
             ));
         }
         bar = bar.child(UiSurface::quiet(
-            format!("{}–{} of {total}", start + 1, total.min(start + PAGE_SIZE)),
+            format!(
+                "{}–{} of {total} · Page {page_num} of {page_count}",
+                start + 1,
+                total.min(start + PAGE_SIZE)
+            ),
             cx,
         ));
     }
@@ -504,6 +728,7 @@ mod tests {
             default: false,
             archived: false,
             wallet_id: None,
+            backed_up_count: None,
         };
         let shared = Account {
             id: Uuid::new_v4(),

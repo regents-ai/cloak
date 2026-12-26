@@ -1327,7 +1327,13 @@ impl WorkspaceWindow {
             "Choose account…",
             Btn::active_kind(ui.wallet_setup.is_none()),
             disabled,
-            |this, _, cx| this.open_wallet_connections(cx),
+            move |this, w, cx| {
+                if prefix == "or-tempo" {
+                    this.choose_router_payer(w, cx)
+                } else {
+                    this.open_wallet_connections(cx)
+                }
+            },
             cx,
         );
         let legacy = [

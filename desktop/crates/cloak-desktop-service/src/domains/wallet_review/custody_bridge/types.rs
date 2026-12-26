@@ -548,6 +548,8 @@ pub struct ZcashRestoreResult {
 #[serde(rename_all = "camelCase")]
 pub struct VaultBackupResult {
     pub path: String,
+    #[serde(default)]
+    pub partial: bool,
     pub entry_count: usize,
     pub sha256_prefix: String,
     pub summary: String,

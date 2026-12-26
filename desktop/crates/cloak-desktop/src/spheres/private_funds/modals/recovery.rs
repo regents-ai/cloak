@@ -2,6 +2,18 @@
 
 use super::*;
 
+const VAULT_BACKUP_SCOPE_COPY: &str = "Save each shared wallet separately as a .cloakseed in Cloud → Wallets → Recovery. \
+    Keep your shielded recovery words separately. App connections and payment records stay on this device.";
+
+fn is_backup_attention_note(note: &str) -> bool {
+    note.contains("Partial backup")
+        || note.contains("Couldn’t read")
+        || note.contains("Couldn’t restore")
+        || note.contains("Couldn’t check")
+        || note.contains("current .cloakseed backup")
+        || note.contains("No readable independent")
+}
+
 impl WorkspaceWindow {
     pub(super) fn render_seed_recovery_modal(
         &self,
@@ -58,7 +70,7 @@ impl WorkspaceWindow {
                 let prompt = Format::pick(
                     zc,
                     "Export your encrypted Zcash backup.",
-                    "Back up independent wallets. Shared wallets need a separate .cloakseed.",
+                    "Back up independent wallets to .cloakvault. Shared wallets need a separate .cloakseed.",
                 );
                 t.run_seed_job(prompt, SeedJob::Export { zcash: zc, pass }, cx);
             },
@@ -101,9 +113,18 @@ impl WorkspaceWindow {
                 cx,
             )
             .when_some(st.recovery.status_note.clone(), |p, note| {
+                let warn = is_backup_attention_note(&note);
                 p.banner(
-                    NoticeTone::InfoBlue,
-                    "Vault & Seed Status",
+                    if warn {
+                        NoticeTone::SecurityOrange
+                    } else {
+                        NoticeTone::InfoBlue
+                    },
+                    if warn {
+                        "Backup or restore needs attention"
+                    } else {
+                        "Vault & Seed Status"
+                    },
                     Some(note.into()),
                     cx,
                 )
@@ -195,21 +216,56 @@ impl WorkspaceWindow {
                     cx,
                 )
             } else {
-                p.sub("Wallet backup",
-                    "Independent wallets only. Save a .cloakseed for each shared wallet in Wallets → Recovery. \
-                     Keep your shielded recovery words separately.",
-                    Btn::pair(export, rst_evm), cx)
+                p.sub(
+                    "Independent keys · .cloakvault",
+                    VAULT_BACKUP_SCOPE_COPY,
+                    Btn::pair(export, rst_evm),
+                    cx,
+                )
             };
         }
-        p.when_some(st.recovery.last_backup.as_ref(), |p, bkp| {
-            p.row(readout_row(
+        if let Some(bkp) = st.recovery.last_backup.as_ref() {
+            let (title, tag) = if bkp.partial {
+                (
+                    "Last encrypted backup (partial)",
+                    format!(
+                        "Partial · {}",
+                        Format::plural(bkp.entry_count, "entry", "entries")
+                    ),
+                )
+            } else {
+                (
+                    "Last encrypted backup",
+                    Format::plural(bkp.entry_count, "entry", "entries"),
+                )
+            };
+            p = p.row(readout_row(
                 "pf-vault-last-backup",
-                "Last encrypted backup",
+                title,
                 format!("{} · SHA-256 {}…", bkp.path, bkp.sha256_prefix),
-                Format::plural(bkp.entry_count, "entry", "entries"),
+                tag,
                 cx,
-            ))
-        })
-        .finish(cx)
+            ));
+            if (bkp.partial || is_backup_attention_note(&bkp.summary))
+                && !st
+                    .recovery
+                    .status_note
+                    .as_deref()
+                    .is_some_and(|n| n.starts_with(&bkp.summary))
+            {
+                let banner_title = if bkp.partial {
+                    "Last backup was partial"
+                } else {
+                    "Last backup needs attention"
+                };
+                p = p.banner(
+                    NoticeTone::SecurityOrange,
+                    banner_title,
+                    Some(bkp.summary.clone().into()),
+                    cx,
+                );
+            }
+        }
+        p.finish(cx)
     }
 }

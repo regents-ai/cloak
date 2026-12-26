@@ -8,11 +8,17 @@ use std::path::PathBuf;
 use uuid::Uuid;
 use zeroize::Zeroize;
 
+mod activity;
+pub use activity::ActivityRow;
+
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub revision: u64,
     pub accounts: Vec<Account>,
     pub connections: Vec<Connection>,
+    pub preferred_antseed: Option<String>,
+    pub activity: Vec<ActivityRow>,
+    pub activity_issues: Vec<String>,
     pub agents: Vec<(Uuid, String)>,
     registrations: std::collections::BTreeMap<Uuid, [u8; 32]>,
     pub grants: Vec<AgentGrant>,
@@ -53,6 +59,11 @@ pub enum Action {
     Connect {
         app: String,
         account_id: Uuid,
+    },
+    AntseedPayer {
+        app: String,
+        account_id: Uuid,
+        reconnect: bool,
     },
     Disconnect {
         app: String,
@@ -127,6 +138,35 @@ impl Action {
                 address(account_id)?,
                 provider(app)?
             ),
+            Self::AntseedPayer {
+                app,
+                account_id,
+                reconnect,
+            } => {
+                let role = s
+                    .connections
+                    .iter()
+                    .find(|c| c.app == *app && shared_wallet::is_antseed(app))
+                    .ok_or(STALE)?;
+                let next = address(account_id)?;
+                if *reconnect {
+                    let prior = role
+                        .account_id
+                        .as_ref()
+                        .map(address)
+                        .transpose()?
+                        .unwrap_or("No active account");
+                    format!(
+                        "Change {} from {prior} to {next} for future USDC top-ups on Base",
+                        role.label
+                    )
+                } else {
+                    if role.account_id != Some(*account_id) {
+                        return Err(STALE.into());
+                    }
+                    format!("Use {next} for future Antseed USDC top-ups on Base")
+                }
+            }
             Self::Disconnect { app } => format!("Disconnect the wallet from {}", provider(app)?),
             Self::Grant {
                 app_id,
@@ -168,10 +208,42 @@ impl DesktopService {
         Ok((g.meta.service_generation, g.meta.policy_epoch))
     }
 
+    pub(crate) fn prepare_wallet_accounts(&self) {
+        let Ok(session) = self.shared_session() else {
+            return;
+        };
+        let dir = self.data_dir();
+        let result = shared_wallet::prepare_on_unlock(&dir, || {
+            (self.shared_session()? == session)
+                .then_some(())
+                .ok_or_else(|| STALE.to_owned())
+        });
+        if self.shared_session().ok() != Some(session) {
+            return;
+        }
+        // The first writable unlock may follow a locked startup. Subsequent unlocks
+        // must not treat an in-progress purchase in this session as interrupted.
+        let recovery = self.lock_inner().wallet_recovery.clone();
+        recovery.call_once(|| {
+            if cloak_core::antseed_x402::reconcile_antseed_local(&dir).is_err() {
+                eprintln!("Antseed payment history needs attention.");
+            }
+            if self.reconcile_openrouter_on_startup().is_err() {
+                eprintln!("OpenRouter payment history needs attention.");
+            }
+        });
+        if result.is_err() {
+            eprintln!(
+                "Could not refresh wallet account metadata. Existing connections were preserved."
+            );
+        }
+    }
+
     fn read_wallets(&self) -> Result<(Snapshot, u64), String> {
         let session = self.shared_session()?;
         let dir = self.data_dir();
-        let view = shared_wallet::snapshot(&dir)?;
+        let view = shared_wallet::public_snapshot(&dir)?;
+        let (activity, activity_issues) = activity::read(&dir);
         let access = WalletAccess::at(&dir);
         let (grants, pending) = access.owner_snapshot()?;
         let (apps, err) = self.connected_app_rules();
@@ -210,6 +282,9 @@ impl DesktopService {
                 revision,
                 accounts: view.accounts,
                 connections: view.connections,
+                preferred_antseed: view.preferred_antseed,
+                activity,
+                activity_issues,
                 agents,
                 registrations,
                 grants,
@@ -256,7 +331,7 @@ impl DesktopService {
                 Change::Archive(id) => boundless_payer == Some(*id),
                 _ => false,
             };
-            let connecting = matches!(&op, Change::Connect(..));
+            let connecting = matches!(&op, Change::Connect(..) | Change::ConnectAntseed(..));
             shared_wallet::apply(&dir, version, op, check)?;
             if changed {
                 self.revoke_boundless_session("Boundless payer changed");
@@ -294,12 +369,21 @@ impl DesktopService {
                 apply(Change::Archive(*account_id))?;
                 access.revoke_account(*account_id)?;
             }
-            Action::Unarchive { account_id } => {
-                // Even after a crash between archive and revoke no old grants can return.
-                access.revoke_account(*account_id)?;
-                apply(Change::Unarchive(*account_id))?;
-            }
+            // The archive generation keeps old grants retired. A stale request
+            // must never remove a grant issued after another window unarchived.
+            Action::Unarchive { account_id } => apply(Change::Unarchive(*account_id))?,
             Action::Connect { app, account_id } => apply(Change::Connect(app, *account_id))?,
+            Action::AntseedPayer {
+                app,
+                account_id,
+                reconnect,
+            } => {
+                if *reconnect {
+                    apply(Change::ConnectAntseed(app, *account_id))?;
+                } else {
+                    apply(Change::AntseedPayer(app, *account_id))?;
+                }
+            }
             Action::Disconnect { app } => apply(Change::Disconnect(app))?,
             Action::Grant {
                 app_id,

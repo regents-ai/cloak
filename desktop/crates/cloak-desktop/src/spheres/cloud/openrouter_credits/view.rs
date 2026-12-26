@@ -2,28 +2,193 @@
 
 use super::super::schema::CloudProviderKey;
 use super::super::state::{CloudPostureStamp, CloudUiState};
-use crate::spheres::shared_integration::open_external_url_confirm_dialog;
-use crate::state::CloakSphere;
+use crate::spheres::shared_integration::external_url_btn;
 use crate::workspace::WorkspaceWindow;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use cloak_core::credentials::WalletSigningKey as SecretBuf;
 use cloak_core::openrouter_credits::{
     OPENROUTER_CREDIT_PRESETS_MICRO_USD, OPENROUTER_DOCS_URL, OPENROUTER_LINK_CLI_DOCS_URL,
     OPENROUTER_MANAGEMENT_KEYS_URL, OPENROUTER_SUPPORT_URL, OpenRouterPurchasePhase,
-    OpenRouterTempoToken,
+    OpenRouterPurchaseRecord, OpenRouterTempoToken,
 };
 use cloak_core::spend_guard::format_micro_usd;
 use cloak_desktop_service::OpenRouterCreditsServiceSnapshot;
 use cloak_ui_kit::{
-    BrandLogo, BrandMark, Btn, FormPageBuilder, Format, InputCap, LucideIcon, NoticeTone, Row,
-    StatusPill, ThemeTokens, UiSurface,
+    ActionBar, BrandLogo, BrandMark, Btn, ConfirmSheet, FormPageBuilder, Format, InputCap,
+    LucideIcon, NoticeTone, PostureBanner, Row, StatusPill, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, h_flex, input::Input, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, WindowExt as _, h_flex,
+    input::{Input, InputEvent},
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{AmountChoice, phase_pill, quote_remaining_label, support_summary_text, token_amount};
+use super::{
+    AmountChoice, OpenRouterUiContext, balance_status_text, quote_remaining_label, record_tone,
+    token_amount,
+};
+
+fn phase_display_label(rec: &OpenRouterPurchaseRecord) -> &'static str {
+    if rec.evidence_conflict {
+        "Needs help"
+    } else if rec.phase == OpenRouterPurchasePhase::Credited {
+        "Credited"
+    } else if rec.is_definitive_non_payment() {
+        "No payment made"
+    } else if rec.phase == OpenRouterPurchasePhase::Processing {
+        if rec.is_debit_confirmed() {
+            "Paid · waiting for credits"
+        } else {
+            "Processing · transfer unconfirmed"
+        }
+    } else if matches!(
+        rec.phase,
+        OpenRouterPurchasePhase::Failed | OpenRouterPurchasePhase::NeedsSupport
+    ) {
+        "Needs help"
+    } else {
+        rec.phase.label()
+    }
+}
+
+fn phase_pill(rec: &OpenRouterPurchaseRecord, cx: &App) -> AnyElement {
+    StatusPill::label(phase_display_label(rec), record_tone(rec), cx).into_any_element()
+}
+
+fn can_run_status_lookup(rec: &OpenRouterPurchaseRecord, now: DateTime<Utc>) -> bool {
+    if !rec.is_unresolved()
+        || rec.evidence_conflict
+        || rec.phase == OpenRouterPurchasePhase::Reserved
+    {
+        return false;
+    }
+    if rec.phase == OpenRouterPurchasePhase::NeedsSupport && rec.purchase_id.is_none() {
+        return rec.has_valid_original_request() && rec.is_within_idempotency_window(now);
+    }
+    true
+}
+
+fn next_action_hint(
+    rec: &OpenRouterPurchaseRecord,
+    now: DateTime<Utc>,
+    has_mgmt_key: bool,
+    tor_missing: bool,
+) -> &'static str {
+    if rec.evidence_conflict {
+        "Conflicting evidence · do not pay again · contact OpenRouter Support"
+    } else if rec.phase == OpenRouterPurchasePhase::Credited {
+        "Receipt saved"
+    } else if rec.is_definitive_non_payment() {
+        "No payment made · safe to request a fresh quote"
+    } else if rec.phase == OpenRouterPurchasePhase::Reserved {
+        "Payment being prepared · wait before starting another top-up"
+    } else if tor_missing {
+        "Original purchase used Tor · start Tor to check status"
+    } else if !has_mgmt_key {
+        "Save the original Management Key to check status, or contact OpenRouter Support"
+    } else if rec.next_retry_at.is_some_and(|t| t > now) {
+        "Wait ~1 min before checking status again (unpaid check only)"
+    } else if rec.purchase_id.is_some() {
+        "Check status (unpaid lookup — no new transfer)"
+    } else if rec.first_request_at.is_none() {
+        "Original request time missing · do not pay again · contact OpenRouter Support"
+    } else if !rec.has_valid_original_request() {
+        "Original request details incomplete · do not pay again · contact OpenRouter Support"
+    } else if rec.is_within_idempotency_window(now) {
+        "Recover status within 24h (unpaid lookup — no new transfer)"
+    } else {
+        "24h lookup window closed · do not pay again · contact OpenRouter Support"
+    }
+}
+
+/// Default local support summary: omits IDs, addresses, hashes, timing, raw errors, and keys.
+fn redacted_support_summary(rec: &OpenRouterPurchaseRecord) -> String {
+    [
+        "OpenRouter Credit Purchase (Redacted Summary)".to_owned(),
+        format!(
+            "Requested credits: {}",
+            format_micro_usd(rec.credit_micro_usd)
+        ),
+        format!(
+            "Quoted amount: {} on Tempo (Chain {})",
+            token_amount(rec.total_micro_usd, rec.token),
+            rec.chain_id
+        ),
+        format!("Transfer: {}", rec.transfer_label()),
+        format!("Delivery: {}", rec.delivery_label()),
+        format!("Status: {}", phase_display_label(rec)),
+        "Identifiers, addresses, hashes, timing, and raw provider messages omitted.".to_owned(),
+    ]
+    .join("\n")
+}
+
+/// Revealed non-secret support references (explicitly confirmed locally; never includes secrets).
+fn revealed_support_fields(rec: &OpenRouterPurchaseRecord) -> Vec<(&'static str, String)> {
+    let mut fields = vec![
+        ("Requested credits", format_micro_usd(rec.credit_micro_usd)),
+        (
+            "Quoted amount",
+            format!(
+                "{} on Tempo (Chain {})",
+                token_amount(rec.total_micro_usd, rec.token),
+                rec.chain_id
+            ),
+        ),
+    ];
+    if !rec.fee_payer
+        && let Some(net_fee) = rec.network_fee_micro_usd
+        && net_fee > 0
+    {
+        fields.push((
+            "Tempo network fee",
+            format!("Up to {} (self-paid)", token_amount(net_fee, rec.token)),
+        ));
+    }
+    fields.extend([
+        (
+            "Transfer / Delivery",
+            format!("{} · {}", rec.transfer_label(), rec.delivery_label()),
+        ),
+        ("Idempotency-Key", rec.idempotency_key.clone()),
+        (
+            "Purchase ID",
+            rec.purchase_id
+                .clone()
+                .unwrap_or_else(|| "Unavailable".into()),
+        ),
+        (
+            "Tempo Tx Hash",
+            rec.tx_hash.clone().unwrap_or_else(|| "Unavailable".into()),
+        ),
+        ("Original payer", rec.payer.clone()),
+        ("Deposit recipient", rec.recipient.clone()),
+        (
+            "Evidence updated",
+            format!("{} UTC", rec.updated_at.format("%Y-%m-%d %H:%M:%S")),
+        ),
+    ]);
+    for (label, time) in [
+        ("First request", rec.first_request_at),
+        ("Transfer confirmed", rec.debit_confirmed_at),
+        ("Credits delivered", rec.credited_at),
+    ] {
+        if let Some(t) = time {
+            fields.push((label, t.format("%Y-%m-%d %H:%M:%S UTC").to_string()));
+        }
+    }
+    fields
+}
+
+fn revealed_support_ids_text(rec: &OpenRouterPurchaseRecord) -> String {
+    let mut lines = vec!["OpenRouter Credit Purchase (Support References)".to_owned()];
+    for (k, v) in revealed_support_fields(rec) {
+        lines.push(format!("{k}: {v}"));
+    }
+    lines.join("\n")
+}
 
 impl WorkspaceWindow {
     pub(in crate::spheres::cloud) fn render_openrouter_panel(
@@ -48,6 +213,279 @@ impl WorkspaceWindow {
             .into_any_element()
     }
 
+    fn open_openrouter_support_ids_dialog(
+        &mut self,
+        rec: OpenRouterPurchaseRecord,
+        stamp: CloudPostureStamp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.openrouter_credits_ui.revealed_support_record = None;
+        let rec_id = rec.id;
+        let _ = ConfirmSheet::view_dialog(
+            "OpenRouter Support Details",
+            520.0,
+            window,
+            cx,
+            move |dialog, owner, w, cx| {
+                let valid = !owner.read(cx).session.read(cx).locked
+                    && owner.read(cx).live_cloud_stamp(cx) == Some(stamp);
+                let revealed = valid
+                    && owner.read(cx).openrouter_credits_ui.revealed_support_record
+                        == Some((rec_id, stamp));
+                let body = ConfirmSheet::clamped_scroll("or-support-ids-scroll", w).gap_2();
+                let body = if !valid {
+                    body.child(PostureBanner::note(
+                        NoticeTone::Neutral,
+                        "Session changed",
+                        "Close this dialog to return to OpenRouter.",
+                        cx,
+                    ))
+                } else if !revealed {
+                    body.child(PostureBanner::note(
+                        NoticeTone::SecurityOrange,
+                        "Support identifiers are hidden by default",
+                        "Revealing displays the Idempotency-Key, Purchase ID, Tempo tx hash, \
+                         original payer, deposit recipient, and timestamps locally. Secret keys \
+                         and raw provider errors are never shown or sent automatically.",
+                        cx,
+                    ))
+                } else {
+                    let rows = revealed_support_fields(&rec)
+                        .into_iter()
+                        .map(|(k, v)| Row::kv(k, None, v, cx));
+                    body.child(PostureBanner::note(
+                        NoticeTone::Neutral,
+                        "Local support references (never sent automatically)",
+                        "Share only what OpenRouter Support requests. Secret keys are omitted.",
+                        cx,
+                    ))
+                    .child(UiSurface::group_rows(
+                        "or-support-ids-rows",
+                        rows,
+                        cx,
+                    ))
+                };
+
+                let close_owner = owner.clone();
+                let mut footer = ActionBar::new("or-support-ids-footer").secondary(Btn::ghost(
+                    "or-support-ids-close",
+                    "Close",
+                    move |_, w, cx| {
+                        close_owner.update(cx, |this, cx| {
+                            this.openrouter_credits_ui.revealed_support_record = None;
+                            cx.notify();
+                        });
+                        w.close_dialog(cx);
+                    },
+                ));
+                if valid && !revealed {
+                    let (redacted_owner, reveal_owner, rec_copy) =
+                        (owner.clone(), owner.clone(), rec.clone());
+                    footer = footer
+                        .secondary(Btn::of(
+                            "or-support-copy-redacted",
+                            "Copy Redacted Summary",
+                            Btn::Secondary,
+                            false,
+                            move |_, w, cx| {
+                                if !redacted_owner.read(cx).session.read(cx).locked
+                                    && redacted_owner.read(cx).live_cloud_stamp(cx) == Some(stamp)
+                                {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        redacted_support_summary(&rec_copy),
+                                    ));
+                                    redacted_owner.update(cx, |this, cx| {
+                                        this.openrouter_credits_ui.status_note = Some((
+                                            NoticeTone::Neutral,
+                                            "Copied redacted support summary to clipboard.".into(),
+                                            stamp,
+                                        ));
+                                        cx.notify();
+                                    });
+                                }
+                                w.close_dialog(cx);
+                            },
+                        ))
+                        .primary(Btn::of(
+                            "or-support-reveal-btn",
+                            "Reveal Support IDs",
+                            Btn::Primary,
+                            false,
+                            move |_, _, cx| {
+                                reveal_owner.update(cx, |this, cx| {
+                                    if !this.session.read(cx).locked
+                                        && this.live_cloud_stamp(cx) == Some(stamp)
+                                    {
+                                        this.openrouter_credits_ui.revealed_support_record =
+                                            Some((rec_id, stamp));
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                } else if valid && revealed {
+                    let (copy_owner, rec_copy) = (owner.clone(), rec.clone());
+                    footer = footer.primary(Btn::of(
+                        "or-support-copy-ids-btn",
+                        "Copy Support IDs",
+                        Btn::Primary,
+                        false,
+                        move |_, w, cx| {
+                            if !copy_owner.read(cx).session.read(cx).locked
+                                && copy_owner.read(cx).live_cloud_stamp(cx) == Some(stamp)
+                            {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    revealed_support_ids_text(&rec_copy),
+                                ));
+                                copy_owner.update(cx, |this, cx| {
+                                    this.openrouter_credits_ui.revealed_support_record = None;
+                                    this.openrouter_credits_ui.status_note = Some((
+                                        NoticeTone::Neutral,
+                                        "Copied OpenRouter support IDs to clipboard.".into(),
+                                        stamp,
+                                    ));
+                                    cx.notify();
+                                });
+                            }
+                            w.close_dialog(cx);
+                        },
+                    ));
+                }
+                dialog
+                    .overlay_closable(true)
+                    .child(body)
+                    .footer(footer.render(cx))
+            },
+        );
+    }
+
+    fn render_openrouter_purchase_row(
+        &self,
+        rec: &OpenRouterPurchaseRecord,
+        context: &OpenRouterUiContext,
+        now: DateTime<Utc>,
+        locked: bool,
+        net_disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let stamp = context.stamp;
+        let has_mgmt_key = context.has_management_key;
+        let ui = &self.openrouter_credits_ui;
+        let rec_id = rec.id;
+        let polling = ui.polling_record_id == Some(rec_id);
+        let wait_active = rec.next_retry_at.is_some_and(|t| t > now);
+        let tor_missing = rec.via_tor && !stamp.tor_available;
+        let prefix = if rec.phase == OpenRouterPurchasePhase::Credited {
+            "+"
+        } else {
+            ""
+        };
+        let fee_note = if !rec.fee_payer
+            && let Some(nf) = rec.network_fee_micro_usd
+            && nf > 0
+        {
+            format!(" (+ up to {} gas)", token_amount(nf, rec.token))
+        } else {
+            String::new()
+        };
+        let title = format!(
+            "{prefix}{} OpenRouter credits · {}{fee_note} on Tempo",
+            format_micro_usd(rec.credit_micro_usd),
+            token_amount(rec.total_micro_usd, rec.token),
+        );
+        let mut detail_lines = vec![
+            format!(
+                "Transfer: {} · Delivery: {} · Evidence {} UTC",
+                rec.transfer_label(),
+                rec.delivery_label(),
+                rec.updated_at.format("%Y-%m-%d %H:%M")
+            ),
+            format!(
+                "Original payer {} · Recipient {} · Provider: OpenRouter billing account",
+                Format::middle_truncate(&rec.payer, 16),
+                Format::middle_truncate(&rec.recipient, 16),
+            ),
+        ];
+        if rec.is_unresolved() || rec.phase == OpenRouterPurchasePhase::Failed {
+            detail_lines.push(format!(
+                "Next: {}",
+                next_action_hint(rec, now, has_mgmt_key, tor_missing)
+            ));
+        }
+
+        let summary_payload = redacted_support_summary(rec);
+        let rec_for_ids = rec.clone();
+        let actions = UiSurface::row_wrap()
+            .gap_1()
+            .child(phase_pill(rec, cx))
+            .when(can_run_status_lookup(rec, now), |el| {
+                let lbl = if polling {
+                    "Checking…"
+                } else if rec.purchase_id.is_some() {
+                    "Check Status"
+                } else {
+                    "Recover Status"
+                };
+                el.child(Btn::view(
+                    format!("or-poll-{rec_id}"),
+                    lbl,
+                    Btn::Ghost,
+                    net_disabled || polling || wait_active || !has_mgmt_key || tor_missing,
+                    move |this, cx| {
+                        this.poll_or_recover_openrouter_purchase(rec_id, cx);
+                    },
+                    cx,
+                ))
+            })
+            .child(Btn::view(
+                format!("or-copy-summary-{rec_id}"),
+                "Copy Summary",
+                Btn::Ghost,
+                locked,
+                move |this, cx| {
+                    if !this.session.read(cx).locked && this.live_cloud_stamp(cx) == Some(stamp) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(summary_payload.clone()));
+                        this.openrouter_credits_ui.status_note = Some((
+                            NoticeTone::Neutral,
+                            "Copied redacted support summary to clipboard.".into(),
+                            stamp,
+                        ));
+                        cx.notify();
+                    }
+                },
+                cx,
+            ))
+            .child(Btn::v_win(
+                format!("or-support-ids-{rec_id}"),
+                "Support IDs…",
+                Btn::Ghost,
+                locked,
+                move |this, w, cx| {
+                    this.open_openrouter_support_ids_dialog(rec_for_ids.clone(), stamp, w, cx);
+                },
+                cx,
+            ))
+            .when(
+                rec.is_unresolved() || rec.phase == OpenRouterPurchasePhase::Failed,
+                |el| {
+                    el.child(external_url_btn(
+                        self.service.clone(),
+                        self.window_id.clone(),
+                        (
+                            format!("or-support-{rec_id}"),
+                            "Support",
+                            Btn::Ghost,
+                            "or-support-link",
+                        ),
+                        OPENROUTER_SUPPORT_URL.into(),
+                        false,
+                    ))
+                },
+            );
+        Row::sub(title, detail_lines.join("\n"), actions, cx)
+    }
+
     fn render_openrouter_credits_section(
         &self,
         stamp: CloudPostureStamp,
@@ -55,19 +493,20 @@ impl WorkspaceWindow {
     ) -> AnyElement {
         let snap: OpenRouterCreditsServiceSnapshot = self.service.openrouter_credits_snapshot();
         let ui = &self.openrouter_credits_ui;
+        let ctx = self.openrouter_ui_context(&snap, stamp, cx);
         let blocked = self.openrouter_net_blocked(stamp, cx);
         let net_disabled = blocked.is_some();
         let locked = self.session.read(cx).locked;
-        let via_tor = self.openrouter_via_tor(stamp, cx);
+        let via_tor = ctx.via_tor;
         let live_bal = ui
             .balances
             .as_ref()
-            .filter(|(_, s)| *s == stamp)
+            .filter(|(_, c)| *c == ctx)
             .map(|(b, _)| b);
         let live_quote = ui
             .active_quote
             .as_ref()
-            .filter(|(_, s)| *s == stamp)
+            .filter(|(_, c)| *c == ctx)
             .map(|(q, _)| q);
         let tok = ThemeTokens::of(cx);
 
@@ -113,21 +552,17 @@ impl WorkspaceWindow {
                 },
             )
             .child(div().flex_1())
-            .child(Btn::v_win_act(
-                "or-credits-docs-btn",
-                "MPP Docs",
-                Btn::Ghost,
-                |this, w, cx| {
-                    open_external_url_confirm_dialog(
-                        &this.service,
-                        this.window_id.clone(),
-                        "or-credits-docs-btn",
-                        OPENROUTER_DOCS_URL.into(),
-                        w,
-                        cx,
-                    );
-                },
-                cx,
+            .child(external_url_btn(
+                self.service.clone(),
+                self.window_id.clone(),
+                (
+                    "or-credits-docs-btn",
+                    "MPP Docs",
+                    Btn::Ghost,
+                    "or-credits-docs-btn",
+                ),
+                OPENROUTER_DOCS_URL.into(),
+                false,
             ));
 
         // 2. Account Management Key row (billing:write)
@@ -139,21 +574,17 @@ impl WorkspaceWindow {
         };
         let mgmt_controls = UiSurface::row_wrap()
             .gap_1()
-            .child(Btn::v_win_act(
-                "or-mgmt-create-link",
-                "Create Key…",
-                Btn::Ghost,
-                |this, w, cx| {
-                    open_external_url_confirm_dialog(
-                        &this.service,
-                        this.window_id.clone(),
-                        "or-mgmt-create-link",
-                        OPENROUTER_MANAGEMENT_KEYS_URL.into(),
-                        w,
-                        cx,
-                    );
-                },
-                cx,
+            .child(external_url_btn(
+                self.service.clone(),
+                self.window_id.clone(),
+                (
+                    "or-mgmt-create-link",
+                    "Create Key…",
+                    Btn::Ghost,
+                    "or-mgmt-create-link",
+                ),
+                OPENROUTER_MANAGEMENT_KEYS_URL.into(),
+                false,
             ))
             .child(Btn::of(
                 "or-mgmt-edit-btn",
@@ -237,19 +668,24 @@ impl WorkspaceWindow {
             setup_rows.push(editor.into_any_element());
         }
 
-        // A previous request may have completed before a switch in another window.
+        // 3. Tempo payer row (preserves finished inline payer picker & receive guidance)
         let tempo_bal = live_bal
             .and_then(|b| b.tempo.as_ref())
             .filter(|balance| snap.tempo_wallet_address.as_ref() == Some(&balance.address));
         let wallet_sub = match (&snap.tempo_wallet_address, tempo_bal) {
+            (Some(addr), Some(tb)) if tb.rpc_error.is_some() => format!(
+                "{} · Tempo balance unavailable (RPC error) · Refresh to retry",
+                Format::middle_truncate(addr, 18),
+            ),
             (Some(addr), Some(tb)) => format!(
-                "{} · OUSD {} · USDC.e {} (Tempo Chain 4217)",
+                "{} · OUSD {} · USDC.e {} · checked {} UTC (Tempo Chain 4217)",
                 Format::middle_truncate(addr, 18),
                 format_micro_usd(tb.ousd_micro_usd).trim_start_matches('$'),
                 format_micro_usd(tb.usdce_micro_usd).trim_start_matches('$'),
+                tb.checked_at.format("%H:%M"),
             ),
             (Some(addr), None) => format!(
-                "{} · OpenRouter account (OUSD / USDC.e on Tempo, chain 4217)",
+                "{} · Balance not checked yet (OUSD / USDC.e on Tempo, chain 4217)",
                 Format::middle_truncate(addr, 20),
             ),
             (None, _) => {
@@ -267,26 +703,17 @@ impl WorkspaceWindow {
                     Self::refresh_openrouter_credits_balances,
                     cx,
                 ))
-                .child(Btn::view(
-                    "or-tempo-copy-addr",
-                    "Copy Address",
-                    Btn::Ghost,
-                    locked,
-                    move |this, cx| {
-                        if !this.session.read(cx).locked {
-                            cx.write_to_clipboard(ClipboardItem::new_string(addr.clone()));
-                        }
-                    },
-                    cx,
-                ))
                 .child(Btn::v_win(
-                    "or-tempo-fund-btn",
-                    "Fund Wallet",
+                    "or-tempo-receive",
+                    "Receive on Tempo…",
                     Btn::Ghost,
                     locked,
-                    |this, w, cx| {
-                        let _ = this.navigate_destination(
-                            Self::default_destination_for_sphere(CloakSphere::PrivateFunds),
+                    move |this, w, cx| {
+                        let token = this.openrouter_credits_ui.selected_token;
+                        crate::spheres::shared_integration::show_receive(
+                            &this.service,
+                            &addr,
+                            Some(token),
                             w,
                             cx,
                         );
@@ -300,7 +727,17 @@ impl WorkspaceWindow {
             }
         } else {
             setup_rows.push(UiSurface::quiet(wallet_sub, cx).into_any_element());
-            setup_rows.push(self.tempo_wallet_setup(cx));
+            setup_rows.push(
+                Btn::v_win(
+                    "or-choose-payer",
+                    "Choose account…",
+                    Btn::Secondary,
+                    locked,
+                    Self::choose_router_payer,
+                    cx,
+                )
+                .into_any_element(),
+            );
         }
 
         // 4. Purchase controls row (Presets + Custom USD + Token selector + Preview Quote)
@@ -320,7 +757,7 @@ impl WorkspaceWindow {
                             cx.listener(move |this, _, _, cx| {
                                 this.openrouter_credits_ui.amount_choice =
                                     AmountChoice::Preset(micros);
-                                this.openrouter_credits_ui.active_quote = None;
+                                this.openrouter_credits_ui.invalidate_quote();
                                 cx.notify();
                             }),
                         )
@@ -332,19 +769,27 @@ impl WorkspaceWindow {
                 ui.amount_choice == AmountChoice::Custom,
                 cx.listener(|this, _, w, cx| {
                     this.openrouter_credits_ui.amount_choice = AmountChoice::Custom;
-                    this.openrouter_credits_ui.active_quote = None;
+                    this.openrouter_credits_ui.invalidate_quote();
                     let inp = this
                         .openrouter_credits_ui
                         .custom_amount_input
                         .get_or_insert_with(|| {
-                            cx.new(|cx| {
+                            let inp = cx.new(|cx| {
                                 InputCap::capped_input(
                                     w,
                                     cx,
                                     "USD amount (min 5.00, e.g. 15.00)",
                                     16,
                                 )
+                            });
+                            cx.subscribe(&inp, |this, _, ev: &InputEvent, cx| {
+                                if matches!(ev, InputEvent::Change) {
+                                    this.openrouter_credits_ui.invalidate_quote();
+                                    cx.notify();
+                                }
                             })
+                            .detach();
+                            inp
                         })
                         .clone();
                     w.focus(&inp.focus_handle(cx), cx);
@@ -422,80 +867,85 @@ impl WorkspaceWindow {
             );
         setup_rows.push(buy_box.into_any_element());
 
-        // 5. Active Quote preview row (if present)
+        // 5. Active Quote preview row (if present and bound to live context)
         if let Some(quote) = live_quote {
             let expired = quote.is_expired(Utc::now());
-            let selected_offer = quote.preferred_offer(ui.selected_token).cloned();
             let countdown = quote_remaining_label(quote);
-            if let Some(offer) = selected_offer {
-                let insufficient = tempo_bal
-                    .filter(|tb| tb.rpc_error.is_none())
-                    .is_some_and(|tb| tb.balance_for(offer.token) < offer.total_micro_usd);
+            let offer = quote.offer_for(ui.selected_token);
+            let dismiss = Btn::view(
+                "or-dismiss-quote-btn",
+                Format::pick(offer.is_some(), "Cancel", "Dismiss"),
+                Btn::Ghost,
+                ui.pay_busy,
+                |this: &mut WorkspaceWindow, cx| {
+                    this.openrouter_credits_ui.invalidate_quote();
+                    cx.notify();
+                },
+                cx,
+            );
+            if let Some(offer) = offer {
+                let net_fee = offer.max_network_fee();
+                let max_debit = offer.max_debit();
+                let bal_note =
+                    balance_status_text(tempo_bal, offer.token, max_debit.as_ref().ok().copied());
                 let quote_for_dlg = quote.clone();
                 let offer_for_dlg = offer.clone();
-                let summary = format!(
-                    "Buy {} credits · Fee {} · {countdown}",
-                    format_micro_usd(offer.credit_micro_usd),
-                    format_micro_usd(offer.fee_micro_usd),
-                );
-                let detail = if insufficient {
+                let ctx_for_dlg = ctx.clone();
+                let fee_summary = if offer.fee_payer {
                     format!(
-                        "Tempo wallet {} balance is below {}. Fund your Tempo wallet or switch tokens.",
-                        offer.token.symbol(),
-                        token_amount(offer.total_micro_usd, offer.token)
+                        "Buy {} credits · Platform fee {} · Gas sponsored · {countdown}",
+                        format_micro_usd(offer.credit_micro_usd),
+                        format_micro_usd(offer.fee_micro_usd),
                     )
                 } else {
                     format!(
-                        "{} · Deposit {} · Unpaid quotes never charge.",
-                        Format::pick(
-                            offer.fee_payer,
-                            "Gas sponsored by Tempo",
-                            "Gas paid in token on Tempo"
-                        ),
-                        Format::middle_truncate(&offer.recipient, 20)
+                        "Buy {} credits · Platform fee {} · Tempo fee up to {} · {countdown}",
+                        format_micro_usd(offer.credit_micro_usd),
+                        format_micro_usd(offer.fee_micro_usd),
+                        token_amount(net_fee, offer.token),
                     )
                 };
-                let payer = snap.tempo_wallet_address.clone();
+                let detail = format!(
+                    "Balance: {bal_note} · Deposit {} · Unpaid quotes never charge.",
+                    Format::middle_truncate(&offer.recipient, 20),
+                );
                 let quote_actions = UiSurface::row_wrap()
                     .gap_1()
                     .child(Btn::v_win(
                         "or-review-pay-btn",
                         Format::pick(ui.pay_busy, "Verifying…", "Review & Pay…"),
                         Btn::Primary,
-                        net_disabled || expired || ui.pay_busy || payer.is_none(),
+                        net_disabled
+                            || expired
+                            || ui.pay_busy
+                            || ctx.payer_address.is_none()
+                            || max_debit.is_err(),
                         move |this, w, cx| {
-                            let Some(payer) = payer.clone() else {
-                                return;
-                            };
                             this.open_openrouter_pay_confirm_dialog(
                                 quote_for_dlg.clone(),
                                 offer_for_dlg.clone(),
-                                payer,
-                                stamp,
+                                ctx_for_dlg.clone(),
                                 w,
                                 cx,
                             );
                         },
                         cx,
                     ))
-                    .child(Btn::view(
-                        "or-dismiss-quote-btn",
-                        "Cancel",
-                        Btn::Ghost,
-                        ui.pay_busy,
-                        |this, cx| {
-                            this.openrouter_credits_ui.active_quote = None;
-                            cx.notify();
-                        },
-                        cx,
-                    ));
+                    .child(dismiss);
                 setup_rows.push(
                     v_flex()
                         .gap_1()
-                        .child(div().px_3().pt_2().child(super::quote_total(&offer)))
-                        .child(Row::sub(summary, detail, quote_actions, cx))
+                        .child(div().px_3().pt_2().child(super::quote_total(offer)))
+                        .child(Row::sub(fee_summary, detail, quote_actions, cx))
                         .into_any_element(),
                 );
+            } else {
+                setup_rows.push(Row::sub(
+                    format!("{} not included in this quote", ui.selected_token.symbol()),
+                    "Select an offered token or request a fresh quote.",
+                    dismiss,
+                    cx,
+                ));
             }
             if let Some(ref stripe) = quote.stripe_offer {
                 let card_total = stripe
@@ -505,108 +955,36 @@ impl WorkspaceWindow {
                 setup_rows.push(Row::sub(
                     format!("Card option also offered ({card_total})"),
                     "OpenRouter offered Stripe Link MPP for this quote (US/Canada Link accounts via link-cli).",
-                    Btn::v_win_act(
-                        "or-link-cli-docs",
-                        "Link CLI Guide",
-                        Btn::Ghost,
-                        |this, w, cx| {
-                            open_external_url_confirm_dialog(
-                                &this.service,
-                                this.window_id.clone(),
-                                "or-link-cli-docs",
-                                OPENROUTER_LINK_CLI_DOCS_URL.into(),
-                                w,
-                                cx,
-                            );
-                        },
-                        cx,
-                    ),
+                    external_url_btn(
+        self.service.clone(),
+        self.window_id.clone(),
+        ("or-link-cli-docs","Link CLI Guide",Btn::Ghost,"or-link-cli-docs"),
+        OPENROUTER_LINK_CLI_DOCS_URL.into(),
+        false,
+    ),
                     cx,
                 ));
             }
         }
 
-        // 6. Recent Purchases & Recovery rows
-        let mut history_rows: Vec<AnyElement> = Vec::new();
-        for rec in snap.purchases.iter().take(6) {
-            let rec_id = rec.id;
-            let polling = ui.polling_record_id == Some(rec_id);
-            let copy_payload = support_summary_text(rec);
-            let title = format!(
-                "+{} OpenRouter credits · {}",
-                format_micro_usd(rec.credit_micro_usd),
-                token_amount(rec.total_micro_usd, rec.token)
-            );
-            let mut sub_parts = vec![rec.status_message.clone()];
-            if let Some(ref pid) = rec.purchase_id {
-                sub_parts.push(format!("ID {pid}"));
-            }
-            if let Some(ref tx) = rec.tx_hash {
-                sub_parts.push(format!("Tx {}", Format::middle_truncate(tx, 18)));
-            }
-            let actions = UiSurface::row_wrap()
-                .gap_1()
-                .child(phase_pill(rec.phase, cx))
-                .when(
-                    rec.phase.is_active() || rec.phase == OpenRouterPurchasePhase::NeedsSupport,
-                    |el| {
-                        let lbl = if polling {
-                            "Checking…"
-                        } else if rec.purchase_id.is_some() {
-                            "Check Status"
-                        } else {
-                            "Recover Status"
-                        };
-                        el.child(Btn::view(
-                            format!("or-poll-{rec_id}"),
-                            lbl,
-                            Btn::Ghost,
-                            net_disabled || polling,
-                            move |this, cx| {
-                                this.poll_or_recover_openrouter_purchase(rec_id, cx);
-                            },
-                            cx,
-                        ))
-                    },
-                )
-                .child(Btn::view(
-                    format!("or-copy-rec-{rec_id}"),
-                    "Copy IDs",
-                    Btn::Ghost,
-                    locked,
-                    move |this, cx| {
-                        if !this.session.read(cx).locked {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy_payload.clone()));
-                        }
-                    },
-                    cx,
-                ))
-                .when(
-                    matches!(
-                        rec.phase,
-                        OpenRouterPurchasePhase::NeedsSupport | OpenRouterPurchasePhase::Failed
-                    ),
-                    |el| {
-                        el.child(Btn::v_win_act(
-                            format!("or-support-{rec_id}"),
-                            "Support",
-                            Btn::Ghost,
-                            |this, w, cx| {
-                                open_external_url_confirm_dialog(
-                                    &this.service,
-                                    this.window_id.clone(),
-                                    "or-support-link",
-                                    OPENROUTER_SUPPORT_URL.into(),
-                                    w,
-                                    cx,
-                                );
-                            },
-                            cx,
-                        ))
-                    },
-                );
-            history_rows.push(Row::sub(title, sub_parts.join(" · "), actions, cx));
-        }
+        // 6. Every unresolved / needs-support purchase first, then six recent closed purchases
+        let now = Utc::now();
+        let mut render_row = |rec: &OpenRouterPurchaseRecord| {
+            self.render_openrouter_purchase_row(rec, &ctx, now, locked, net_disabled, cx)
+        };
+        let unresolved_rows: Vec<_> = snap
+            .purchases
+            .iter()
+            .filter(|rec| rec.is_unresolved())
+            .map(&mut render_row)
+            .collect();
+        let closed_rows: Vec<_> = snap
+            .purchases
+            .iter()
+            .filter(|rec| !rec.is_unresolved())
+            .take(6)
+            .map(render_row)
+            .collect();
 
         let mut form = FormPageBuilder::new("openrouter-credits-mpp")
             .gap(12.0)
@@ -633,22 +1011,32 @@ impl WorkspaceWindow {
         form = form
             .bare_section("openrouter-credits-setup", cx)
             .rows(setup_rows);
-        if !history_rows.is_empty() {
+        let pending = unresolved_rows.len();
+        if pending > 0 {
             form = form
                 .section(
-                    "openrouter-credits-history",
-                    "Recent OpenRouter Credit Purchases",
+                    "openrouter-credits-unresolved",
+                    format!("Needs attention ({pending})"),
                     cx,
                 )
-                .rows(history_rows);
-        } else {
+                .rows(unresolved_rows);
+        }
+        if !closed_rows.is_empty() {
+            form = form
+                .section("openrouter-credits-history", "Recent purchases", cx)
+                .rows(closed_rows);
+        } else if pending == 0 {
             form = form.standalone(
                 h_flex()
                     .gap_1p5()
                     .items_center()
-                    .child(BrandMark::icon(LucideIcon::Info, 13.).text_color(cx.theme().muted_foreground))
+                    .child(
+                        BrandMark::icon(LucideIcon::Info, 13.)
+                            .text_color(cx.theme().muted_foreground),
+                    )
                     .child(UiSurface::quiet(
-                        "Each Tempo purchase is saved locally before signing so interrupted top-ups recover safely without paying twice.",
+                        "Each Tempo purchase is saved locally before signing so interrupted \
+                         top-ups recover safely without paying twice.",
                         cx,
                     ))
                     .into_any_element(),

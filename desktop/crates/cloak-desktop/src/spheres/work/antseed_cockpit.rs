@@ -114,7 +114,6 @@ pub(crate) struct AntseedCockpitState {
     pub payout_wallet_input: Option<Entity<InputState>>,
     pub ants_amount_input: Option<Entity<InputState>>,
     pub x402_amount_input: Option<Entity<InputState>>,
-    pub selected_x402_wallet: Option<String>,
     pub funding_method: u8,
     pub deposit_qr_matrix: Option<std::sync::Arc<QrMatrix>>,
     pub deposit_qr_uri_cached: Option<String>,
@@ -152,7 +151,6 @@ impl AntseedCockpitState {
             self.deposit_qr_matrix = None;
             self.deposit_qr_uri_cached = None;
             self.deposit_watch = None;
-            self.selected_x402_wallet = None;
             self.last_console_url = None;
             self.last_x402_tx_url = None;
             self.ledger = LiveLoadState::NotLoaded;
@@ -757,13 +755,6 @@ impl WorkWorkbenchView {
             AntCmd::SetFundingMethod(method) => {
                 self.set_antseed_funding_method(method, cx);
             }
-            AntCmd::SelectX402Wallet(kind) => {
-                self.local.antseed_cockpit.selected_x402_wallet = Some(kind);
-                if self.break_ui_mode(cx) == BreakUiMode::Normal {
-                    self.load_antseed_wallet_async(cx);
-                }
-                cx.notify();
-            }
             AntCmd::OpenPrivateFunds => self.nav_to(
                 CloakDestination::PrivateFunds {
                     sub: PrivateFundsSubRoute::Overview,
@@ -1083,7 +1074,6 @@ impl WorkWorkbenchView {
             os_name: self.service.platform_capabilities().os,
             show_diagnostics: ck.show_diagnostics,
             funding_method: ck.funding_method,
-            selected_x402_wallet: ck.selected_x402_wallet.as_deref(),
             via_tor: self.antseed_via_tor(s),
             tor_required: s.security_profile == SecurityProfile::AnonCloud,
             tor_available: s.tor_available,
@@ -1165,7 +1155,7 @@ impl WorkWorkbenchView {
             w_eff,
             watch_eff,
             &preview,
-            (disabled, busy, s.locked),
+            (disabled || view_input.via_tor, busy, s.locked),
         );
         let mut handoffs_opt = Some(self.render_handoffs(&view_input, wpos, cx));
         render_view_blocks_with_slots(

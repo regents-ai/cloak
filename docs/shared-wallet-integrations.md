@@ -1,8 +1,29 @@
 # Shared wallets across Cloak integrations
 
-**Proposal for 0.12.x follow-up work.** Each of the 25 rows links to a code or documentation baseline in beta `bcbb4c4`. The current refactor separately covers Starfish, Venice, Tempo, Arc, Surplus, OpenGradient, Arkhai and owner-selected payers for Antseed x402 and OpenRouter. The first two proposals extend those payer connections. The remaining 23 cover other workflows. Release coverage, upstream compatibility and live settlement remain unverified.
+## Choose a payer
 
-Start with interrupted Antseed and OpenRouter payments. Once the owner has chosen a payer, they should be able to recover a pending charge without switching accounts or paying twice. Test this handoff before expanding to dedicated wallets, private balances and contracts.
+- In Antseed, choose **Choose payer** for USDC on Base. In OpenRouter, choose **Choose account** for credits on Tempo.
+- Check the address, network and asset. Saving a choice affects future payments for that role. It leaves the draft and earlier receipts in place.
+- To use the same public address in both apps, select it in each. Balances stay on their original networks. Reusing an address can link your activity across apps.
+- Open **Wallets → Connected apps** to check which account each app uses. A missing connection needs an explicit choice.
+
+## Check a payment after an interruption
+
+1. Open **Wallets → Activity**. Unresolved payments appear ahead of recent history. Check the original payer, amount and recipient.
+2. Open the original app and choose **Check status**. This checks evidence without sending another payment. Payment and credit delivery appear separately.
+3. If Antseed offers **Resume payment**, review the original authorization before continuing. This action can send a payment. An expired authorization alone cannot settle the earlier payment.
+4. For OpenRouter, use the original billing account. Without a purchase ID, Cloak can repeat the unpaid lookup for up to 24 hours from the first request. If the record needs help, keep the receipt and contact support before paying again.
+
+## Recovery and access
+
+Use **Wallets → Recovery** to check which addresses each backup covers. Back up separate roots independently.
+Restoring addresses does not restore app permissions or payment history. Preserve the original profile while a payment is unresolved.
+Local agents retain their existing, explicitly granted access. Changing a payer grants no signing permission.
+
+## Coverage and proposed extensions
+
+The first two rows describe the recovery flows in this development build. Live settlement and release coverage remain unverified.
+The other 23 rows are proposals. Links identify the original code or documentation baseline in beta `bcbb4c4`.
 
 ## One account picker, several kinds of authority
 

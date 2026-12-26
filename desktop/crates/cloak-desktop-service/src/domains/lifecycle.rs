@@ -958,6 +958,9 @@ impl DesktopService {
                 self.gnosis_vpn_enforce_policy_teardown_async(gnosis_reason);
             }
             self.model_share_enforce_policy_teardown_async(cur_profile, cur_offline);
+            if matches!(door_action, Some(DoorLifecycleAction::Unlocked)) {
+                self.prepare_wallet_accounts();
+            }
             if let Some(action) = door_action {
                 self.door_gateway_handle_lifecycle(action);
             }

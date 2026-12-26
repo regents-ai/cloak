@@ -197,6 +197,10 @@ impl WalletAccess {
         }
     }
 
+    pub(crate) fn check_saved_access(&self) -> Result<(), String> {
+        self.load().map(|_| ())
+    }
+
     fn load(&self) -> Result<Ledger, String> {
         storage::reject_symlink_path(&self.path).map_err(|_| LOCKED)?;
         let Some(raw) =

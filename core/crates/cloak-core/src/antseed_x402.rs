@@ -19,9 +19,21 @@ use crate::credentials::WalletSigningKey;
 use crate::integration_kit::{IntegrationHttp, TypedStore};
 use crate::work_http::build_strict_loopback_client;
 use crate::x402_exact::{
-    X402ExactPolicy, build_base_usdc_eip681_uri, check_base_usdc_authorization_used,
-    parse_usdc_decimal_bounded, parse_x402_settlement_response, sign_exact_base_usdc_payment,
-    unix_now_secs, validate_exact_base_usdc_challenge,
+    X402ExactPolicy, build_base_usdc_eip681_uri, parse_usdc_decimal_bounded,
+    sign_exact_base_usdc_payment, unix_now_secs, validate_exact_base_usdc_challenge,
+};
+
+mod evidence;
+mod journal;
+mod payment;
+pub use evidence::payer_balance;
+
+pub use journal::{
+    TopupReceipt, TransferState, read_pending_x402_topup_readonly, reconcile_antseed_local,
+    topup_history,
+};
+pub use payment::{
+    TopupRequest, TopupReview, check_topup_status, execute_topup, review_resume, review_topup,
 };
 
 pub const ANTSEED_GATEWAY_PORT: u16 = 8379;
@@ -67,26 +79,6 @@ pub struct AntseedGatewayProbe {
     pub detail: Option<String>,
 }
 
-/// Durable single-charge lock persisted `0600` before wire dispatch so a `202 pending`,
-/// timeout, or restart always resends the exact same `PAYMENT-SIGNATURE` instead of
-/// signing a second EIP-3009 nonce.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AntseedPendingTopupRecord {
-    pub schema_version: u32,
-    pub nonce_hex: String,
-    pub payer: String,
-    pub pay_to: String,
-    pub amount_micro_usd: u64,
-    pub amount_usd_display: String,
-    pub valid_after: u64,
-    pub valid_before: u64,
-    pub payment_signature_header: String,
-    pub created_at: String,
-    pub retry_after_secs: u64,
-    pub last_message: String,
-}
-
 /// Redacted summary safe for UI state and snapshots (never includes `PAYMENT-SIGNATURE`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,45 +92,6 @@ pub struct AntseedPendingTopupSummary {
     pub created_at: String,
     pub retry_after_secs: u64,
     pub last_message: String,
-}
-
-impl From<&AntseedPendingTopupRecord> for AntseedPendingTopupSummary {
-    fn from(r: &AntseedPendingTopupRecord) -> Self {
-        Self {
-            nonce_hex: r.nonce_hex.clone(),
-            payer: r.payer.clone(),
-            pay_to: r.pay_to.clone(),
-            amount_micro_usd: r.amount_micro_usd,
-            amount_usd_display: r.amount_usd_display.clone(),
-            valid_before: r.valid_before,
-            created_at: r.created_at.clone(),
-            retry_after_secs: r.retry_after_secs,
-            last_message: r.last_message.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AntseedX402TopupOutcome {
-    Paid {
-        topped_up_usd: String,
-        buyer_address: String,
-        transaction: String,
-        payer: String,
-        credits_available: String,
-    },
-    Pending {
-        nonce_hex: String,
-        amount_usd: String,
-        retry_after_secs: u64,
-        valid_before: u64,
-        message: String,
-    },
-    Refused {
-        code: String,
-        message: String,
-    },
 }
 
 pub fn parse_antseed_topup_usd(raw: &str) -> Result<(u64, String), String> {
@@ -215,7 +168,9 @@ pub fn parse_buyer_deposit_watch_snapshot(
     let detail = str_any(&["message", "detail", "lastError", "error"])
         .or_else(|| pending.map(|p| p.last_message.clone()));
 
-    let (stage, stage_label) = if raw_state.contains("credit")
+    let (stage, stage_label) = if pending.is_some() {
+        (2, "Check top-up status")
+    } else if raw_state.contains("credit")
         || raw_state.contains("confirm")
         || raw_state.contains("settled")
         || raw_state.contains("complete")
@@ -231,7 +186,6 @@ pub fn parse_buyer_deposit_watch_snapshot(
     } else if raw_state.contains("detect")
         || raw_state.contains("receiv")
         || raw_state.contains("pend")
-        || pending.is_some()
     {
         (2, "Relayer / Detected")
     } else if mode_active || dep.is_some() {
@@ -249,64 +203,6 @@ pub fn parse_buyer_deposit_watch_snapshot(
         basescan_tx_url,
         available_usd,
         wallet_usd,
-    }
-}
-
-/// Clears a persisted `pending-x402-topup.json` lock ONLY after `valid_before + 60s` so an
-/// in-flight EIP-3009 authorization can never execute after clearing, optionally checking
-/// Base Mainnet USDC `authorizationState(address,bytes32)` first to report settlement honestly.
-pub async fn clear_expired_pending_x402_topup(
-    data_dir: &Path,
-    check_onchain: bool,
-) -> Result<(bool, String), String> {
-    let Some(record) = read_pending_x402_topup_readonly(data_dir)? else {
-        return Ok((false, "No pending Antseed x402 top-up is stored.".into()));
-    };
-    let now = unix_now_secs()?;
-    let safe_after = record
-        .valid_before
-        .saturating_add(ANTSEED_X402_EXPIRY_GRACE_SECS);
-    if now <= safe_after {
-        let wait = safe_after.saturating_sub(now);
-        return Err(format!(
-            "Pending ${} authorization is still within its validity window ({wait}s left). \
-             Click Check / Resume Pending so you are never charged twice.",
-            record.amount_usd_display
-        ));
-    }
-    let settled = if check_onchain {
-        check_base_usdc_authorization_used(&record.payer, &record.nonce_hex)
-            .await
-            .ok()
-    } else {
-        None
-    };
-    clear_pending_x402_topup(data_dir);
-    match settled {
-        Some(true) => Ok((
-            true,
-            format!(
-                "Base USDC confirmed the ${} authorization was settled on-chain. \
-                 Cleared pending lock and refreshed credits.",
-                record.amount_usd_display
-            ),
-        )),
-        Some(false) => Ok((
-            false,
-            format!(
-                "Base USDC confirmed the expired ${} authorization was unused ($0.00 charged). \
-                 Cleared pending lock — ready for a fresh top-up.",
-                record.amount_usd_display
-            ),
-        )),
-        None => Ok((
-            false,
-            format!(
-                "Cleared expired ${} authorization lock (validity window elapsed on Base). \
-                 Refresh Wallet to verify final balance.",
-                record.amount_usd_display
-            ),
-        )),
     }
 }
 
@@ -333,33 +229,6 @@ pub fn validate_loopback_console_url(raw: &str) -> Result<String, String> {
 
 fn pending_topup_path(data_dir: &Path) -> PathBuf {
     data_dir.join(PENDING_TOPUP_REL_PATH)
-}
-
-/// Strictly side-effect-free read of any in-flight Antseed x402 top-up record.
-pub fn read_pending_x402_topup_readonly(
-    data_dir: &Path,
-) -> Result<Option<AntseedPendingTopupRecord>, String> {
-    TypedStore::<AntseedPendingTopupRecord>::new(pending_topup_path(data_dir))
-        .load_opt_read_only()
-        .map_err(|e| format!("Could not read pending Antseed x402 top-up state: {e}"))
-}
-
-fn save_pending_x402_topup(
-    data_dir: &Path,
-    record: &AntseedPendingTopupRecord,
-) -> Result<(), String> {
-    let path = pending_topup_path(data_dir);
-    if let Some(parent) = path.parent() {
-        crate::storage::make_owner_only_dir(parent)
-            .map_err(|e| format!("Could not prepare Antseed state dir: {e}"))?;
-    }
-    TypedStore::<AntseedPendingTopupRecord>::new(path)
-        .save_atomic(record)
-        .map_err(|e| format!("Could not persist pending Antseed x402 top-up state: {e}"))
-}
-
-fn clear_pending_x402_topup(data_dir: &Path) {
-    let _ = std::fs::remove_file(pending_topup_path(data_dir));
 }
 
 fn collect_headers(resp: &reqwest::Response) -> BTreeMap<String, String> {
@@ -555,251 +424,6 @@ pub async fn probe_antseed_gateway(
         out.wallet_usd = str_or_num("/balance/wallet_usd");
     }
     out
-}
-
-async fn submit_signed_topup(
-    client: &reqwest::Client,
-    data_dir: &Path,
-    gateway_api_key: &str,
-    record: &mut AntseedPendingTopupRecord,
-) -> Result<AntseedX402TopupOutcome, String> {
-    let body = json!({ "amount_usd": record.amount_usd_display });
-    let resp = match client
-        .post(ANTSEED_GATEWAY_TOPUP_URL)
-        .bearer_auth(gateway_api_key.trim())
-        .header("payment-signature", &record.payment_signature_header)
-        .json(&body)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            record.last_message = format!(
-                "Lost contact with Antseed gateway while settling ({e}). Resume to resend the exact same signature."
-            );
-            let _ = save_pending_x402_topup(data_dir, record);
-            return Ok(AntseedX402TopupOutcome::Pending {
-                nonce_hex: record.nonce_hex.clone(),
-                amount_usd: record.amount_usd_display.clone(),
-                retry_after_secs: record.retry_after_secs.max(15),
-                valid_before: record.valid_before,
-                message: record.last_message.clone(),
-            });
-        }
-    };
-
-    let status = resp.status().as_u16();
-    let headers = collect_headers(&resp);
-    let mut resp = resp;
-    let bytes = IntegrationHttp::read_bounded(&mut resp, MAX_GATEWAY_RESPONSE_BYTES)
-        .await
-        .map_err(|e| format!("Antseed gateway top-up response error: {e}"))?;
-
-    if status == 200 {
-        clear_pending_x402_topup(data_dir);
-        let settled = parse_x402_settlement_response(&headers, &bytes);
-        let parsed = serde_json::from_slice::<Value>(&bytes).ok();
-        let data = parsed
-            .as_ref()
-            .and_then(|v| v.get("data"))
-            .or(parsed.as_ref());
-        let field = |k: &str| {
-            data.and_then(|d| d.get(k))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        };
-        return Ok(AntseedX402TopupOutcome::Paid {
-            topped_up_usd: settled
-                .amount
-                .unwrap_or_else(|| record.amount_usd_display.clone()),
-            buyer_address: field("buyer_address").unwrap_or_else(|| record.pay_to.clone()),
-            transaction: settled.transaction.unwrap_or_default(),
-            payer: settled.payer.unwrap_or_else(|| record.payer.clone()),
-            credits_available: field("credits_available")
-                .unwrap_or_else(|| "within about a minute".into()),
-        });
-    }
-
-    if status == 202 {
-        let retry_after = parse_retry_after(&headers, &bytes);
-        let (_, msg) = extract_gateway_error(&bytes);
-        record.retry_after_secs = retry_after;
-        record.last_message = if msg.is_empty() {
-            "Payment was handed to Antseed seller relayers and has not landed yet. Resending the same payment is charged at most once."
-                .into()
-        } else {
-            msg
-        };
-        let _ = save_pending_x402_topup(data_dir, record);
-        return Ok(AntseedX402TopupOutcome::Pending {
-            nonce_hex: record.nonce_hex.clone(),
-            amount_usd: record.amount_usd_display.clone(),
-            retry_after_secs: retry_after,
-            valid_before: record.valid_before,
-            message: record.last_message.clone(),
-        });
-    }
-
-    if status == 402 {
-        clear_pending_x402_topup(data_dir);
-        let (code, raw_msg) = extract_gateway_error(&bytes);
-        let (norm_code, message) = humanize_topup_error(&code, &raw_msg);
-        return Ok(AntseedX402TopupOutcome::Refused {
-            code: norm_code,
-            message,
-        });
-    }
-
-    if matches!(status, 400 | 401 | 403 | 501) {
-        let (code, raw_msg) = extract_gateway_error(&bytes);
-        let (norm_code, mut message) = humanize_topup_error(&code, &raw_msg);
-        if status == 403 || status == 501 {
-            clear_pending_x402_topup(data_dir);
-        } else if status == 401 {
-            message = format!(
-                "{message} (Gateway key rejected; rotate/re-create key or wait for expiry to clear pending lock.)"
-            );
-        }
-        return Ok(AntseedX402TopupOutcome::Refused {
-            code: norm_code,
-            message,
-        });
-    }
-
-    let (_, raw_msg) = extract_gateway_error(&bytes);
-    record.last_message = if raw_msg.is_empty() {
-        format!(
-            "Gateway answered HTTP {status}; payment status is still pending. Resume to recheck without double-charging."
-        )
-    } else {
-        format!("Gateway HTTP {status}: {raw_msg}. Resume to recheck without double-charging.")
-    };
-    let _ = save_pending_x402_topup(data_dir, record);
-    Ok(AntseedX402TopupOutcome::Pending {
-        nonce_hex: record.nonce_hex.clone(),
-        amount_usd: record.amount_usd_display.clone(),
-        retry_after_secs: record.retry_after_secs.max(15),
-        valid_before: record.valid_before,
-        message: record.last_message.clone(),
-    })
-}
-
-/// Executes a new decentralized x402 top-up against local `http://127.0.0.1:8379/v1/key/topup`
-/// using Cloak's shared Base x402 primitive and existing EVM wallet, persisting the signed
-/// authorization BEFORE wire dispatch so a retry or crash never signs a second nonce.
-pub async fn execute_antseed_x402_topup(
-    data_dir: &Path,
-    gateway_api_key: &str,
-    payer_address: &str,
-    current_signer: impl FnOnce() -> Result<WalletSigningKey, String>,
-    amount_raw: &str,
-    expected_pay_to: Option<&str>,
-) -> Result<AntseedX402TopupOutcome, String> {
-    if let Some(pending) = read_pending_x402_topup_readonly(data_dir)? {
-        let expired = unix_now_secs().is_ok_and(|now| {
-            now > pending
-                .valid_before
-                .saturating_add(ANTSEED_X402_EXPIRY_GRACE_SECS)
-        });
-        return Err(if expired {
-            concat!(
-                "An earlier Antseed x402 top-up expired on Base. Click Clear Expired Pending ",
-                "to verify its on-chain nonce status before starting a new top-up."
-            )
-            .into()
-        } else {
-            concat!(
-                "An earlier Antseed x402 top-up is still pending confirmation. ",
-                "Use Check / Resume Pending Top-Up so the same payment is never charged twice."
-            )
-            .into()
-        });
-    }
-    let key = gateway_api_key.trim();
-    if key.is_empty() {
-        return Err(
-            "Create a Cloak Antseed Gateway key (--allow-topup) before running an x402 top-up."
-                .into(),
-        );
-    }
-    let (amount_micro, amount_display) = parse_antseed_topup_usd(amount_raw)?;
-    let client =
-        build_strict_loopback_client(Some(Duration::from_secs(3)), Duration::from_secs(90))
-            .map_err(|e| format!("Could not initialize loopback x402 client: {e}"))?;
-
-    let mut challenge_resp = client
-        .post(ANTSEED_GATEWAY_TOPUP_URL)
-        .bearer_auth(key)
-        .json(&json!({ "amount_usd": amount_display }))
-        .send()
-        .await
-        .map_err(|_| {
-            "Antseed Gateway is not reachable on 127.0.0.1:8379. Start Antseed Gateway first."
-                .to_owned()
-        })?;
-    let status = challenge_resp.status().as_u16();
-    let headers = collect_headers(&challenge_resp);
-    let body = IntegrationHttp::read_bounded(&mut challenge_resp, MAX_GATEWAY_RESPONSE_BYTES)
-        .await
-        .map_err(|e| format!("Could not read gateway 402 challenge: {e}"))?;
-
-    if status != 402 {
-        let (code, raw_msg) = extract_gateway_error(&body);
-        let (norm_code, message) = humanize_topup_error(&code, &raw_msg);
-        return Ok(AntseedX402TopupOutcome::Refused {
-            code: norm_code,
-            message,
-        });
-    }
-
-    let policy = X402ExactPolicy {
-        expected_amount_micro_usd: Some(amount_micro),
-        min_micro_usd: ANTSEED_X402_MIN_MICRO_USD,
-        max_micro_usd: ANTSEED_X402_MAX_MICRO_USD,
-        expected_pay_to,
-        require_eip3009: true,
-        min_timeout_secs: 120,
-        max_timeout_secs: 300,
-        clock_skew_secs: 30,
-    };
-    let terms = validate_exact_base_usdc_challenge(&headers, &body, &policy)?;
-    let signed = sign_exact_base_usdc_payment(&current_signer()?, payer_address, terms, &policy)?;
-
-    let mut record = AntseedPendingTopupRecord {
-        schema_version: 1,
-        nonce_hex: signed.transfer.nonce_hex,
-        payer: signed.transfer.from,
-        pay_to: signed.transfer.to,
-        amount_micro_usd: amount_micro,
-        amount_usd_display: amount_display,
-        valid_after: signed.transfer.valid_after,
-        valid_before: signed.transfer.valid_before,
-        payment_signature_header: signed.payment_signature_header.as_str().to_owned(),
-        created_at: Utc::now().to_rfc3339(),
-        retry_after_secs: 15,
-        last_message: "Submitted signed EIP-3009 payment to Antseed seller relayers.".into(),
-    };
-    save_pending_x402_topup(data_dir, &record)?;
-    submit_signed_topup(&client, data_dir, key, &mut record).await
-}
-
-/// Resends the exact persisted `PAYMENT-SIGNATURE` from an in-flight `202 pending` or
-/// interrupted top-up so Antseed's chain-verified `recall()` resolves it without double-charging.
-pub async fn resume_pending_antseed_x402_topup(
-    data_dir: &Path,
-    gateway_api_key: &str,
-) -> Result<AntseedX402TopupOutcome, String> {
-    let key = gateway_api_key.trim();
-    if key.is_empty() {
-        return Err("Cloak Antseed Gateway key is missing.".into());
-    }
-    let Some(mut record) = read_pending_x402_topup_readonly(data_dir)? else {
-        return Err("No pending Antseed x402 top-up to resume.".into());
-    };
-    let client =
-        build_strict_loopback_client(Some(Duration::from_secs(3)), Duration::from_secs(90))
-            .map_err(|e| format!("Could not initialize loopback x402 client: {e}"))?;
-    submit_signed_topup(&client, data_dir, key, &mut record).await
 }
 
 /// Dev-only `/break-ui` preview fixture bundle for `Work -> Antseed -> Use` (`1=Empty`,

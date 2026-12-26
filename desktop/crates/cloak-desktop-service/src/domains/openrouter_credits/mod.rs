@@ -13,15 +13,16 @@ use chrono::Utc;
 use cloak_core::credentials::{EncryptedCredentialStore, WalletSigningKey};
 use cloak_core::openrouter_credits::{
     OPENROUTER_CREDITS_PURCHASES_URL, OPENROUTER_CREDITS_URL, OPENROUTER_MANAGEMENT_KEY_ID,
-    OPENROUTER_TEMPO_RPC_URL, OpenRouterAccountCredits, OpenRouterCreditJournal,
-    OpenRouterCreditQuote, OpenRouterPurchaseRecord, OpenRouterTempoWalletBalances,
-    build_openrouter_http_client, fetch_openrouter_account_credits,
+    OPENROUTER_TEMPO_RPC_URL, OpenRouterAccountContinuity, OpenRouterAccountCredits,
+    OpenRouterCreditJournal, OpenRouterCreditQuote, OpenRouterPurchaseRecord,
+    OpenRouterTempoWalletBalances, build_openrouter_http_client, fetch_openrouter_account_credits,
     fetch_openrouter_tempo_balances, request_openrouter_credit_quote,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::{SecretStore, with_file_lock};
 use cloak_core::vault::WalletKind;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::domains::door_gateway::discover_live_tor_proxy;
 use crate::domains::workspace_agent::runtime::OffRuntimeServiceHandle;
@@ -33,6 +34,8 @@ pub struct OpenRouterCreditsServiceSnapshot {
     pub has_management_key: bool,
     pub management_key_hint: Option<String>,
     pub has_api_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo_wallet_account_id: Option<Uuid>,
     pub tempo_wallet_address: Option<String>,
     pub purchases: Vec<OpenRouterPurchaseRecord>,
     pub journal_error: Option<String>,
@@ -46,7 +49,7 @@ pub struct OpenRouterLiveBalances {
     pub via_tor: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenRouterNetPosture {
     via_tor: bool,
     tor_proxy: Option<String>,
@@ -99,15 +102,42 @@ fn load_credits_reader_key_readonly(data_dir: &Path) -> Result<Option<WalletSign
     Ok(key)
 }
 
-fn load_tempo_wallet_readonly(data_dir: &Path) -> Result<(String, WalletSigningKey), String> {
+/// Resolves the connected `openrouter.credits` public `(account_id, address)` without unsealing
+/// any signing keys.
+pub(super) fn resolve_openrouter_payer_account_readonly(data_dir: &Path) -> Option<(Uuid, String)> {
+    let view = cloak_core::shared_wallet::public_snapshot(data_dir).ok()?;
+    let acct = view.active_account("openrouter.credits")?;
+    Some((acct.id, acct.address.clone()))
+}
+
+pub(super) fn load_tempo_wallet_with_account_readonly(
+    data_dir: &Path,
+) -> Result<(Uuid, String, WalletSigningKey), String> {
+    let before = resolve_openrouter_payer_account_readonly(data_dir);
     let store = read_existing_credentials_readonly(data_dir)?
         .ok_or_else(|| "Create or unlock a Tempo wallet first.".to_owned())?;
-    store
+    let (addr, key) = store
         .signer_for_app("openrouter.credits")
-        .ok_or_else(|| "Connect a wallet to OpenRouter in Cloud → Wallets first.".to_owned())
+        .ok_or_else(|| "Connect a wallet to OpenRouter in Cloud → Wallets first.".to_owned())?;
+    let after = resolve_openrouter_payer_account_readonly(data_dir);
+    if before != after {
+        return Err("OpenRouter payer changed. Refresh the account and review a new quote.".into());
+    }
+    let (account_id, _) = after
+        .filter(|(_, a)| a.eq_ignore_ascii_case(&addr))
+        .ok_or("Connect a payer and get a new quote.")?;
+    Ok((account_id, addr, key))
 }
 
 impl DesktopService {
+    fn openrouter_session(&self, via_tor: bool) -> Result<(u64, u64, bool), String> {
+        let g = self.lock_inner();
+        if g.meta.locked || g.fixture_mode {
+            return Err("Unlock Cloak before using OpenRouter.".into());
+        }
+        Ok((g.meta.service_generation, g.meta.policy_epoch, via_tor))
+    }
+
     fn openrouter_net_posture(
         &self,
         requested_via_tor: bool,
@@ -157,6 +187,47 @@ impl DesktopService {
     /// Strictly side-effect-free snapshot of OpenRouter Management Key status, shared Tempo
     /// wallet address, and persisted credit purchase journal.
     pub fn openrouter_credits_snapshot(&self) -> OpenRouterCreditsServiceSnapshot {
+        let (locked, fixture_mode, data_dir, generation) = {
+            let g = self.lock_inner();
+            let dir = g
+                .db_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| g.workspace_agent.workspace_root.clone());
+            (
+                g.meta.locked,
+                g.fixture_mode,
+                dir,
+                g.meta.service_generation,
+            )
+        };
+        if locked || fixture_mode {
+            return OpenRouterCreditsServiceSnapshot::default();
+        }
+        let mut snap = OpenRouterCreditsServiceSnapshot::default();
+        (snap.has_management_key, snap.has_api_key) = self.openrouter_key_presence();
+        snap.management_key_hint = snap.has_management_key.then(|| "••••••".into());
+        if let Some((acct_id, addr)) = resolve_openrouter_payer_account_readonly(&data_dir) {
+            snap.tempo_wallet_account_id = Some(acct_id);
+            snap.tempo_wallet_address = Some(addr);
+        }
+        match OpenRouterCreditJournal::list_readonly(&data_dir) {
+            Ok(records) => snap.purchases = records,
+            Err(err) => snap.journal_error = Some(err),
+        }
+        let g = self.lock_inner();
+        if g.meta.locked || g.meta.service_generation != generation {
+            return OpenRouterCreditsServiceSnapshot::default();
+        }
+        snap
+    }
+
+    /// Side-effect-free check of whether the currently saved OpenRouter Management Key matches
+    /// the original account identity recorded for `record_id` (exposes zero secrets/fingerprints).
+    pub fn openrouter_account_continuity(
+        &self,
+        record_id: Uuid,
+    ) -> Result<OpenRouterAccountContinuity, String> {
         let (locked, fixture_mode, data_dir) = {
             let g = self.lock_inner();
             let dir = g
@@ -167,22 +238,12 @@ impl DesktopService {
             (g.meta.locked, g.fixture_mode, dir)
         };
         if locked || fixture_mode {
-            return OpenRouterCreditsServiceSnapshot::default();
+            return Ok(OpenRouterAccountContinuity::MissingKey);
         }
-        let mut snap = OpenRouterCreditsServiceSnapshot::default();
-        if let Ok(Some(store)) = read_existing_credentials_readonly(&data_dir) {
-            if let Some(raw) = store.provider_api_key(OPENROUTER_MANAGEMENT_KEY_ID) {
-                snap.has_management_key = true;
-                snap.management_key_hint = Some(mask_key_hint(raw));
-            }
-            snap.has_api_key = store.provider_api_key("openrouter").is_some();
-            snap.tempo_wallet_address = store.address_for_app("openrouter.credits");
-        }
-        match OpenRouterCreditJournal::list_readonly(&data_dir) {
-            Ok(records) => snap.purchases = records,
-            Err(err) => snap.journal_error = Some(err),
-        }
-        snap
+        let Ok(key) = load_management_key_readonly(&data_dir) else {
+            return Ok(OpenRouterAccountContinuity::MissingKey);
+        };
+        OpenRouterCreditJournal::check_account_continuity(&data_dir, record_id, key.as_str())
     }
 
     /// Saves or clears the account-level OpenRouter Management Key in encrypted `credentials.enc`.
@@ -364,16 +425,15 @@ impl DesktopService {
     ) -> Result<OpenRouterLiveBalances, String> {
         let posture = self.openrouter_net_posture(requested_via_tor)?;
         let data_dir = self.data_dir();
-        let (wallet_addr, reader_key) = tokio::task::spawn_blocking(move || {
-            let addr = read_existing_credentials_readonly(&data_dir)
-                .ok()
-                .flatten()
-                .and_then(|s| s.address_for_app("openrouter.credits"));
-            let key = load_credits_reader_key_readonly(&data_dir).ok().flatten();
-            (addr, key)
-        })
-        .await
-        .map_err(|_| "Could not read local credentials.".to_owned())?;
+        let session = self.openrouter_session(posture.via_tor)?;
+        let wallets = cloak_core::shared_wallet::public_snapshot(&data_dir)?;
+        let wallet_addr = wallets
+            .active_account("openrouter.credits")
+            .map(|a| a.address.clone());
+        let reader_key =
+            tokio::task::spawn_blocking(move || load_credits_reader_key_readonly(&data_dir))
+                .await
+                .map_err(|_| "Could not read local credentials.".to_owned())??;
 
         let tempo = if let Some(addr) = wallet_addr {
             match build_openrouter_http_client(
@@ -416,6 +476,13 @@ impl DesktopService {
             (None, None)
         };
 
+        if session != self.openrouter_session(posture.via_tor)?
+            || wallets.revision
+                != cloak_core::shared_wallet::public_snapshot(&self.data_dir())?.revision
+            || posture != self.openrouter_net_posture(requested_via_tor)?
+        {
+            return Err("Account or connection changed. Refresh balances.".into());
+        }
         Ok(OpenRouterLiveBalances {
             tempo,
             account_credits,
@@ -448,15 +515,28 @@ impl DesktopService {
     ) -> Result<OpenRouterCreditQuote, String> {
         let posture = self.openrouter_net_posture(requested_via_tor)?;
         let data_dir = self.data_dir();
+        let session = self.openrouter_session(posture.via_tor)?;
+        let wallets = cloak_core::shared_wallet::public_snapshot(&data_dir)?;
         let mgmt_key = tokio::task::spawn_blocking(move || load_management_key_readonly(&data_dir))
             .await
             .map_err(|_| "Could not load Management Key.".to_owned())??;
+
         let client = build_openrouter_http_client(
             OPENROUTER_CREDITS_PURCHASES_URL,
             posture.via_tor,
-            posture.tor_proxy,
+            posture.tor_proxy.clone(),
         )
         .await?;
-        request_openrouter_credit_quote(&client, &mgmt_key, amount_raw).await
+        let quote =
+            request_openrouter_credit_quote(&client, &mgmt_key, amount_raw, &wallets, session)
+                .await?;
+        let current = self.openrouter_net_posture(requested_via_tor)?;
+        let data_dir = self.data_dir();
+        quote.verify_review(
+            load_management_key_readonly(&data_dir)?.as_str(),
+            &cloak_core::shared_wallet::public_snapshot(&data_dir)?,
+            self.openrouter_session(current.via_tor)?,
+        )?;
+        Ok(quote)
     }
 }

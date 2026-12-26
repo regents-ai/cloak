@@ -1,5 +1,17 @@
 //! Explicit app links and time-limited permissions. Proposals are never executable here.
 use super::*;
+use cloak_core::shared_wallet::ConnectionState;
+use std::collections::HashMap;
+
+fn connection_state_label(state: ConnectionState) -> &'static str {
+    match state {
+        ConnectionState::Chosen => "Chosen",
+        ConnectionState::Inherited => "Inherited",
+        ConnectionState::Disconnected => "Disconnected",
+        ConnectionState::Unconfigured => "Unconfigured",
+        ConnectionState::Unavailable => "Unavailable",
+    }
+}
 
 fn amount(micro: u64) -> String {
     format!("{}.{:06} USDC", micro / 1_000_000, micro % 1_000_000)
@@ -24,22 +36,46 @@ impl Panel<'_> {
         cx: &mut Context<WorkspaceWindow>,
     ) -> Div {
         let links = &self.snapshot.connections;
-        let start = if offset >= links.len() { 0 } else { offset };
+        let by_id: HashMap<Uuid, &Account> =
+            self.snapshot.accounts.iter().map(|a| (a.id, a)).collect();
+        let start = clamp_page_offset(offset, links.len());
         let mut page = UiSurface::col()
             .gap_2()
             .child(UiSurface::heading_sm("App connections"))
             .child(UiSurface::quiet(
-                "Using one address across apps can link your activity. Changing an account \
-                leaves funds and existing approvals at the previous address.",
+                "Connecting an app assigns one role only — it does not grant local agent access \
+                or change on-chain approvals. Unchecked on-chain allowances are unknown here. \
+                Using one address across apps can link activity.",
                 cx,
             ));
         for link in links.iter().skip(start).take(PAGE_SIZE) {
-            let old = self
-                .snapshot
-                .accounts
-                .iter()
-                .find(|a| Some(a.id) == link.account_id);
-            let current = old.map_or_else(|| "Disconnected".to_string(), |a| a.address.clone());
+            let old = link.account_id.and_then(|id| by_id.get(&id).copied());
+            let state_label = connection_state_label(link.state);
+            let current = match (link.state, old) {
+                (ConnectionState::Chosen | ConnectionState::Inherited, Some(a)) => {
+                    format!("{state_label} · {} · {}", a.label, a.address)
+                }
+                (ConnectionState::Unavailable, _) => {
+                    "Unavailable · Bound account is archived or missing. Choose another account \
+                    or disconnect."
+                        .to_owned()
+                }
+                (ConnectionState::Disconnected, _) => {
+                    "Disconnected · No active account until you connect one.".to_owned()
+                }
+                (ConnectionState::Unconfigured, _) => {
+                    "Unconfigured · Choose an account to connect this role.".to_owned()
+                }
+                (_, None) => state_label.to_owned(),
+            };
+            let mut title = if link.asset_network.is_empty() {
+                link.label.clone()
+            } else {
+                format!("{} · {}", link.label, link.asset_network)
+            };
+            if self.snapshot.preferred_antseed.as_deref() == Some(link.app.as_str()) {
+                title.push_str(" · Preferred");
+            }
             let mut actions = UiSurface::row_wrap();
             if let Some(account) = selected
                 && link.account_id != Some(account.id)
@@ -50,9 +86,10 @@ impl Panel<'_> {
                     format!("wallet-link-{app}"),
                     "Use account",
                     format!(
-                        "Connect {} to {}?\nCurrent account · {current}\nReusing an address \
-                        may link activity across apps. No funds will move.",
-                        link.label, account.address
+                        "Connect {} ({}) to {} ({})?\nCurrent · {current}\nReusing an address \
+                        may link activity across apps. No funds move and agent access stays \
+                        separate.",
+                        link.label, link.asset_network, account.label, account.address
                     ),
                     move || Mutation::Connect {
                         app: app.clone(),
@@ -61,21 +98,21 @@ impl Panel<'_> {
                     cx,
                 ));
             }
-            if link.account_id.is_some() {
+            if link.account_id.is_some() || link.state == ConnectionState::Unavailable {
                 let app = link.app.clone();
                 actions = actions.child(self.change(
                     format!("wallet-unlink-{app}"),
                     "Disconnect",
                     format!(
-                        "Disconnect {} from {current}? Existing funds, on-chain approvals \
-                        and agent permissions stay in place.",
+                        "Disconnect {}?\nCurrent · {current}\nExisting funds, on-chain approvals, \
+                        and agent permissions stay separate.",
                         link.label
                     ),
                     move || Mutation::Disconnect { app: app.clone() },
                     cx,
                 ));
             }
-            page = page.child(Row::sub(link.label.clone(), current, actions, cx));
+            page = page.child(Row::sub(title, current, actions, cx));
         }
         page.child(pager(start, links.len(), cx))
             .when(cfg!(feature = "pack-private-crypto"), |page| {
@@ -143,10 +180,10 @@ impl Panel<'_> {
                 cx,
             ));
         }
-        let start = if offset >= total { 0 } else { offset };
+        let start = clamp_page_offset(offset, total);
         let mut body = UiSurface::col().gap_2().child(tabs).child(UiSurface::quiet(
-            "Unlock Private to use agent tools. Access lasts 24 hours. Agents cannot \
-                see keys, sign or transfer funds.",
+            "Separate from app connections. Unlock Private to use agent tools. Access lasts 24 \
+            hours. Agents cannot see keys, sign, or transfer funds.",
             cx,
         ));
         match page {
@@ -228,8 +265,9 @@ impl Panel<'_> {
             }
             Page::Proposals => {
                 body = body.child(UiSurface::quiet(
-                    "All accounts · Unsigned drafts only. Verify the destination \
-                    independently. Dismissing a draft never sends money.",
+                    "All accounts · Unsigned agent drafts only (not payment receipts — see \
+                    Activity for payments). Verify the destination independently. Dismissing \
+                    never sends money.",
                     cx,
                 ));
                 if total == 0 {

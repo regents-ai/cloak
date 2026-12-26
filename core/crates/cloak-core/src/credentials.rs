@@ -465,6 +465,12 @@ impl EncryptedCredentialStore {
         backup: Option<(&Path, &str)>,
     ) -> Result<VaultWalletSummary, CredentialError> {
         self.ensure_unlocked()?;
+        let setup = backup.is_some() && crate::shared_wallet::eligible(kind);
+        let dir = self.path.parent().ok_or(CredentialError::Backup("Choose a wallet profile."))?;
+        if setup {
+            crate::shared_wallet::before_restore(dir)
+                .map_err(|_| CredentialError::Backup("Open Wallets and check existing accounts before creating this wallet."))?;
+        }
         let (address, private_key_hex) = generate_secp256k1_evm_keypair();
         let clean = label.trim();
         let wallet = StoredWallet {
@@ -485,6 +491,10 @@ impl EncryptedCredentialStore {
         if let Err(err) = self.persist() {
             self.payload.wallets.pop();
             return Err(err);
+        }
+        if setup {
+            crate::shared_wallet::provider_created(dir, &summary)
+                .map_err(|_| CredentialError::Backup("Wallet saved. Reopen Wallets to check the connection."))?;
         }
         Ok(summary)
     }
@@ -741,6 +751,11 @@ impl EncryptedCredentialStore {
             }
         }
 
+        let restoring_accounts = incoming.iter().any(|w| crate::shared_wallet::eligible(w.kind));
+        if restoring_accounts {
+            crate::shared_wallet::before_restore(&dir)
+                .map_err(|_| CredentialError::Backup("Check existing wallet connections first. Nothing restored."))?;
+        }
         let original = self.payload.wallets.len();
         for entry in incoming {
             self.payload.wallets.push(StoredWallet {
@@ -756,6 +771,9 @@ impl EncryptedCredentialStore {
         if imported_count > 0 && let Err(err) = self.persist() {
             self.payload.wallets.truncate(original);
             return Err(err);
+        }
+        if restoring_accounts && crate::shared_wallet::prepare_on_unlock(&dir, || Ok(())).is_err() {
+            not_restored.push("Wallet list refresh · reopen Wallets to verify the imported accounts".into());
         }
         let mut wallets = self.list_wallets();
         for (entry, existed) in dedicated {
