@@ -643,13 +643,12 @@ pub struct AntseedAgentJournal {
 
 pub fn antseed_mcp_tool_definitions() -> Vec<Value> {
     build_mcp_tools(&[
-        McpToolSpec::strict(
+        McpToolSpec::no_args(
             "cloak_antseed_health",
             concat!(
                 "Read-only Plane A operational health for Antseed buyer, seller, and native Colony worker ",
                 "(never exposes owner wallet addresses, balances, stakes, or earnings; cannot alter Security Profile)."
             ),
-            &[], &[],
         ),
         McpToolSpec::strict(
             "cloak_antseed_market_search",

@@ -333,38 +333,29 @@ mod enabled {
         }
     }
 
-    const BASE_X402_WALLET_KINDS: [(WalletKind, &str); 3] = [
-        (WalletKind::Tempo, "tempo"),
-        (WalletKind::Surplus, "surplus"),
-        (WalletKind::Venice, "venice"),
+    // Ordered Base payers. IDs are persisted, labels are for display only.
+    const BASE_X402_WALLETS: [(WalletKind, &str, &str); 3] = [
+        (WalletKind::Tempo, "tempo", "Boundless"),
+        (WalletKind::Surplus, "surplus", "Surplus"),
+        (WalletKind::Venice, "venice", "Venice"),
     ];
 
-    fn wallet_kind_from_id(id: &str) -> Option<WalletKind> {
-        match id.trim().to_ascii_lowercase().as_str() {
-            "tempo" | "boundless" => Some(WalletKind::Tempo),
-            "surplus" => Some(WalletKind::Surplus),
-            "venice" => Some(WalletKind::Venice),
-            _ => None,
+    impl AntseedDesktopWalletSnapshot {
+        pub fn payer_label(id: &str) -> &'static str {
+            BASE_X402_WALLETS
+                .into_iter()
+                .find(|(_, key, _)| *key == id)
+                .map_or("Cloak EVM", |(_, _, label)| label)
         }
     }
 
-    fn wallet_kind_id(kind: WalletKind) -> &'static str {
-        match kind {
-            WalletKind::Tempo => "tempo",
-            WalletKind::Surplus => "surplus",
-            WalletKind::Venice => "venice",
-            _ => "evm",
-        }
-    }
-
-    /// Reuses Cloak's existing encrypted Base EVM wallets (`WalletKind::Tempo` from Boundless,
-    /// `WalletKind::Surplus`, or `WalletKind::Venice`) without creating a separate wallet store.
+    /// Reuse encrypted Base accounts without creating a separate wallet store.
     fn list_base_x402_wallets_readonly(
         data_dir: &Path,
         ro: Option<&Path>,
     ) -> Vec<CloakEvmWalletOption> {
         let mut out = Vec::new();
-        for (kind, id) in BASE_X402_WALLET_KINDS {
+        for (kind, id, _) in BASE_X402_WALLETS {
             if let Ok(Some((addr, _))) = load_provider_wallet_readonly(kind, data_dir, ro) {
                 out.push(CloakEvmWalletOption {
                     kind: id.to_owned(),
@@ -380,17 +371,23 @@ mod enabled {
         preferred: Option<&str>,
         data_dir: &Path,
         ro: Option<&Path>,
-    ) -> Result<(WalletKind, String, WalletSigningKey), String> {
+    ) -> Result<(&'static str, String, WalletSigningKey), String> {
         if let Some(pref) = preferred.filter(|s| !s.trim().is_empty()) {
-            let kind = wallet_kind_from_id(pref)
+            let requested = match pref.trim() {
+                s if s.eq_ignore_ascii_case("boundless") => "tempo",
+                s => s,
+            };
+            let (kind, id, _) = BASE_X402_WALLETS
+                .into_iter()
+                .find(|(_, id, _)| id.eq_ignore_ascii_case(requested))
                 .ok_or_else(|| format!("Unsupported Cloak Base EVM wallet kind '{pref}'."))?;
             let (addr, key) = load_provider_wallet_readonly(kind, data_dir, ro)?
                 .ok_or_else(|| format!("{} is not set up in Cloak yet.", kind.title()))?;
-            return Ok((kind, addr, key));
+            return Ok((id, addr, key));
         }
-        for (kind, _) in BASE_X402_WALLET_KINDS {
+        for (kind, id, _) in BASE_X402_WALLETS {
             if let Some((addr, key)) = load_provider_wallet_readonly(kind, data_dir, ro)? {
-                return Ok((kind, addr, key));
+                return Ok((id, addr, key));
             }
         }
         Err(concat!(
@@ -398,6 +395,11 @@ mod enabled {
             "Surplus, or Venice wallet in Cloud / Private Funds, or scan the Base USDC QR code."
         )
         .into())
+    }
+
+    fn pending_topup_summary(dir: &Path) -> Option<AntseedPendingTopupSummary> {
+        let record = read_pending_x402_topup_readonly(dir).ok()??;
+        Some(AntseedPendingTopupSummary::from(&record))
     }
 
     fn load_antseed_gateway_key_readonly(
@@ -634,11 +636,7 @@ mod enabled {
                 .flatten();
             let gateway_key_configured = gw_key.is_some();
             let gateway_key_hint = gw_key.as_deref().map(mask_gateway_key_hint);
-            let pending_x402_topup = read_pending_x402_topup_readonly(&dir)
-                .ok()
-                .flatten()
-                .as_ref()
-                .map(AntseedPendingTopupSummary::from);
+            let pending_x402_topup = pending_topup_summary(&dir);
             let cloak_evm_wallets = list_base_x402_wallets_readonly(&dir, ro_dir.as_deref());
             build_and_write_antseed_runtime_health(
                 &dir,
@@ -1009,11 +1007,7 @@ mod enabled {
                 return None;
             }
             let dir = self.data_dir();
-            let pending = read_pending_x402_topup_readonly(&dir)
-                .ok()
-                .flatten()
-                .as_ref()
-                .map(AntseedPendingTopupSummary::from);
+            let pending = pending_topup_summary(&dir);
             let h = self.runtime_bridge().handle();
             if let Some(active) = set_active_mode
                 && (!active || net_ok)
@@ -1068,68 +1062,47 @@ mod enabled {
             let gw_key = load_antseed_gateway_key_readonly(&dir, ro_dir.as_deref())
                 .ok()
                 .flatten();
-            let pending_x402_topup = read_pending_x402_topup_readonly(&dir)
-                .ok()
-                .flatten()
-                .as_ref()
-                .map(AntseedPendingTopupSummary::from);
+            let pending_x402_topup = pending_topup_summary(&dir);
             let gateway = h.block_on(probe_antseed_gateway(
                 gw_key.as_deref(),
                 Duration::from_secs(3),
             ));
             let cli_data = read_antseed_wallet_cli_status(&home_dir_fallback(&dir));
-            if cli_data.error.is_some() {
-                let fallback_addr = gateway.buyer_address.clone();
-                let deposit_qr_uri = fallback_addr
-                    .as_deref()
-                    .and_then(|a| build_antseed_deposit_qr_uri(a, None).ok());
-                let deposit_watch = Some(parse_buyer_deposit_watch_snapshot(
-                    None,
-                    pending_x402_topup.as_ref(),
-                ));
-                return AntseedDesktopWalletSnapshot {
-                    wallet_address: fallback_addr,
-                    deposit_qr_uri,
-                    gateway: Some(gateway),
-                    cloak_evm_wallets,
-                    pending_x402_topup,
-                    deposit_watch,
-                    error: cli_data.error,
-                    ..Default::default()
-                };
-            }
-            let dep_raw = h.block_on(fetch_buyer_deposit_status(Duration::from_secs(3)));
-            let deposit_summary = dep_raw.as_ref().map(format_buyer_deposit_summary);
-            let deposit_watch = Some(parse_buyer_deposit_watch_snapshot(
-                dep_raw.as_ref(),
-                pending_x402_topup.as_ref(),
-            ));
-            let wallet_address = cli_data
-                .wallet_address
-                .or_else(|| gateway.buyer_address.clone());
-            let deposit_qr_uri = wallet_address
-                .as_deref()
-                .and_then(|a| build_antseed_deposit_qr_uri(a, None).ok());
-            let usdc_balance = cli_data.usdc_balance.or_else(|| gateway.wallet_usd.clone());
-            let deposits_available = cli_data
-                .deposits_available
-                .or_else(|| gateway.available_usd.clone());
-            AntseedDesktopWalletSnapshot {
-                cli_ready: cli_data.cli_ready,
-                wallet_address,
-                usdc_balance,
-                deposits_available,
-                deposits_reserved: cli_data.deposits_reserved,
-                eth_gas_balance: cli_data.eth_gas_balance,
-                deposit_summary,
-                deposit_qr_uri,
-                gateway: Some(gateway),
+            // The gateway can supply a QR and pending status even without the CLI.
+            let mut snapshot = AntseedDesktopWalletSnapshot {
                 cloak_evm_wallets,
                 pending_x402_topup,
-                deposit_watch,
-                ants_summary: cli_data.ants_summary,
-                error: None,
+                error: cli_data.error,
+                ..Default::default()
+            };
+            let mut deposit = None;
+            if snapshot.error.is_none() {
+                deposit = h.block_on(fetch_buyer_deposit_status(Duration::from_secs(3)));
+                snapshot.deposit_summary = deposit.as_ref().map(format_buyer_deposit_summary);
+                snapshot.cli_ready = cli_data.cli_ready;
+                snapshot.wallet_address = cli_data.wallet_address;
+                snapshot.usdc_balance =
+                    cli_data.usdc_balance.or_else(|| gateway.wallet_usd.clone());
+                snapshot.deposits_available = cli_data
+                    .deposits_available
+                    .or_else(|| gateway.available_usd.clone());
+                snapshot.deposits_reserved = cli_data.deposits_reserved;
+                snapshot.eth_gas_balance = cli_data.eth_gas_balance;
+                snapshot.ants_summary = cli_data.ants_summary;
             }
+            snapshot.deposit_watch = Some(parse_buyer_deposit_watch_snapshot(
+                deposit.as_ref(),
+                snapshot.pending_x402_topup.as_ref(),
+            ));
+            snapshot.wallet_address = snapshot
+                .wallet_address
+                .or_else(|| gateway.buyer_address.clone());
+            snapshot.deposit_qr_uri = snapshot
+                .wallet_address
+                .as_deref()
+                .and_then(|a| build_antseed_deposit_qr_uri(a, None).ok());
+            snapshot.gateway = Some(gateway);
+            snapshot
         }
 
         pub fn antseed_execute_owner_action(
@@ -1373,7 +1346,7 @@ mod enabled {
                         .ok_or_else(|| {
                             "Create a Cloak Antseed Gateway key (--allow-topup) first.".to_owned()
                         })?;
-                    let (wallet_kind, payer_addr, wallet_key) = resolve_base_x402_wallet_readonly(
+                    let (payer_id, payer_addr, wallet_key) = resolve_base_x402_wallet_readonly(
                         req.payer_wallet_kind.as_deref(),
                         &dir,
                         ro_dir.as_deref(),
@@ -1399,7 +1372,7 @@ mod enabled {
                                 &clean_amt,
                                 expected_pay_to,
                             ))?;
-                    map_x402_topup_outcome(act, res, Some(wallet_kind_id(wallet_kind)))
+                    map_x402_topup_outcome(act, res, Some(payer_id))
                 }
                 "x402_resume_pending" => {
                     let ro_dir = self.lock_inner().readonly_host_dir.clone();

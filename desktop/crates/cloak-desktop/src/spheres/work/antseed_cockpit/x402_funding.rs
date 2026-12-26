@@ -162,15 +162,6 @@ impl X402SlotSnapshot {
     }
 }
 
-fn wallet_label(k: &str) -> &'static str {
-    match k {
-        "tempo" => "Boundless",
-        "surplus" => "Surplus",
-        "venice" => "Venice",
-        _ => "Cloak EVM",
-    }
-}
-
 fn stage_states(stage: u8, l: [&'static str; 4]) -> [(&'static str, u8); 4] {
     let st = |done, act| {
         if stage >= done {
@@ -648,7 +639,10 @@ impl WorkWorkbenchView {
                 let k = w.kind.clone();
                 Btn::toggle(
                     SharedString::from(format!("antseed-x402-wallet-{}", w.kind)),
-                    format!("{} · {bal}", wallet_label(&w.kind)),
+                    format!(
+                        "{} · {bal}",
+                        AntseedDesktopWalletSnapshot::payer_label(&w.kind)
+                    ),
                     active,
                     cx.listener(move |t, _, w, cx| {
                         t.exec_ant_cmd(AntCmd::SelectX402Wallet(k.clone()), w, cx)

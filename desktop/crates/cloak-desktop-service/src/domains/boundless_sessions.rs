@@ -69,11 +69,7 @@ impl BoundlessRailKind {
     }
 
     pub const fn route_id(self) -> &'static str {
-        match self {
-            Self::Tempo => "tempo",
-            Self::BaseX402 => "boundless_x402",
-            Self::ApiKey => "boundless_key",
-        }
+        self.door_route().as_str()
     }
 
     pub const fn door_route(self) -> DoorRoute {
