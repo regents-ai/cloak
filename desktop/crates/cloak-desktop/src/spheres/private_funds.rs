@@ -2,6 +2,8 @@
 
 #[cfg(feature = "pack-private-crypto")]
 mod aztec;
+#[cfg(feature = "pack-private-crypto")]
+mod break_ui;
 mod coinbase;
 mod gnosis_vpn;
 mod modals;

@@ -159,6 +159,7 @@ pub(super) fn open_inputs_row(
     sub: impl Into<SharedString>,
     id: &'static str,
     lbl: &'static str,
+    dis: bool,
     ensure: fn(&mut Window, &mut Context<WorkspaceWindow>, &str),
     cx: &Context<WorkspaceWindow>,
 ) -> AnyElement {
@@ -166,7 +167,7 @@ pub(super) fn open_inputs_row(
         ensure(w, cx, &t.window_id);
         cx.notify();
     });
-    Row::sub(ttl, sub, Btn::ghost(id, lbl, cb), cx)
+    Row::sub(ttl, sub, Btn::of(id, lbl, Btn::Ghost, dis, cb), cx)
 }
 
 impl WorkspaceWindow {

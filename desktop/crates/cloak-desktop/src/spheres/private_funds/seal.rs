@@ -24,8 +24,8 @@ use cloak_pack_private_crypto::seal::{
     format_quote_ready, format_recipient_validation, is_incoming_payment,
 };
 use cloak_ui_kit::{
-    Btn, CopySecretButton, FormPageBuilder, Format, MetricItem, NoticeTone, Row, SectionTabs,
-    UiSurface, WindowStore,
+    BreakUiMode, Btn, CopySecretButton, FormPageBuilder, Format, MetricItem, NoticeTone, Row,
+    SectionTabs, UiSurface, WindowStore,
 };
 use gpui_kit::component::{button::Button, input::InputState};
 use gpui_kit::*;
@@ -33,6 +33,7 @@ use gpui_kit::*;
 use crate::spheres::shared_integration::{readout_row, wipe_opt_secret, wipe_secret_string};
 use crate::workspace::WorkspaceWindow;
 
+use super::break_ui::seal_preview;
 use super::models::mask_if_shielded;
 use super::rail_panels::RailPanel;
 use super::rail_panels::funds_session_open;
@@ -463,21 +464,52 @@ impl WorkspaceWindow {
     ) -> Stateful<Div> {
         use {SealAction as A, SealJob as J};
         let (st, sess) = (panel.state, panel.session);
+        let mode = self.break_ui_mode(cx);
+        let preview = mode != BreakUiMode::Normal;
+        let pv = seal_preview(mode);
         let (sl, locked, busy) = (
             &st.seal,
             sess.private_locked(),
-            st.seal.active_job.is_some(),
+            st.seal.active_job.is_some() || preview,
         );
-        let live_ok = !self.service.is_fixture_mode() && !self.is_any_break_ui_active(cx);
+        let live_ok = !self.service.is_fixture_mode() && !preview;
         let net_ok = panel.policy.network_allowed && sess.tor_available && !locked;
-        let h = st.privacy_shield_hidden || locked;
+        let h = st.privacy_shield_hidden || (locked && !preview);
         let reg =
             registry_snapshot_with_reserved(host_ram_bytes(), self.service.prover_reserved_bytes());
         let positions = &reg.pins.positions;
         let pos = &positions[sl.selected_pos_idx.min(positions.len().saturating_sub(1))];
+        let disk = pv.as_ref().map_or(&sl.disk, |p| &p.disk);
+        let backup_gate = pv
+            .as_ref()
+            .map_or(&st.preview.seal_backup_gate, |p| &p.backup_gate);
+        let resolved_bin = pv
+            .as_ref()
+            .map_or(sl.resolved_binary.as_ref(), |p| p.resolved_binary.as_ref());
+        let binary_note = pv
+            .as_ref()
+            .map_or(sl.binary_note.as_ref(), |p| p.binary_note.as_ref());
+        let signer = pv
+            .as_ref()
+            .map_or(sl.signer.as_ref(), |p| p.signer.as_ref());
+        let balances = pv
+            .as_ref()
+            .map_or(sl.balances.as_ref(), |p| p.balances.as_ref());
+        let own_addr = pv.as_ref().map_or(sl.own_seal_address.as_deref(), |p| {
+            p.own_seal_address.as_deref()
+        });
+        let dry_run = pv.as_ref().map_or(sl.last_dry_run_summary.as_ref(), |p| {
+            p.last_dry_run_summary.as_ref()
+        });
+        let payment_file = pv.as_ref().map_or(sl.last_payment_file.as_ref(), |p| {
+            p.last_payment_file.as_ref()
+        });
+        let rfq_pre = pv.as_ref().map_or(sl.last_rfq_precommitment.as_ref(), |p| {
+            p.last_rfq_precommitment.as_ref()
+        });
         let (has_bin, has_signer, suf) = (
-            sl.resolved_binary.is_some(),
-            sl.signer.as_ref().is_some_and(|s| s.configured),
+            resolved_bin.is_some(),
+            signer.is_some_and(|s| s.configured),
             reg.prover_memory.sufficient,
         );
         let ready_net = net_ok && live_ok && has_bin && has_signer && !busy;
@@ -491,7 +523,7 @@ impl WorkspaceWindow {
         let pack_row = (sl.tab == SealTab::Overview)
             .then(|| self.render_inline_runtime_pack_row(SEAL_PACK_ID, "seal-pack", sess, cx));
         let own_qr_row = (sl.tab == SealTab::Overview)
-            .then_some(sl.own_seal_address.as_deref())
+            .then_some(own_addr)
             .flatten()
             .map(|own| {
                 self.render_receive_qr_row(
@@ -540,7 +572,7 @@ impl WorkspaceWindow {
         let (wid, need_sync, need_load, ws_weak) = (
             self.window_id.clone(),
             sl.pending_sync_inputs,
-            !sl.disk_load_started && !locked && !busy,
+            !sl.disk_load_started && !locked && !busy && live_ok,
             cx.weak_entity(),
         );
         let mount = WindowStore::mount_hook(move |window, cx| {
@@ -574,10 +606,13 @@ impl WorkspaceWindow {
                 .map(|u| u.to_dec_string())
         };
         let fresh_q = |k, pid: &str, dst, amt: &Option<String>, r: Option<&str>| {
+            if let Some(pq) = pv.as_ref().and_then(|p| p.quote.as_ref()) {
+                return (pq.kind == k && pq.position_id.eq_ignore_ascii_case(pid)).then_some(pq);
+            }
             amt.as_deref()
                 .and_then(|a| sl.quote.as_ref().filter(|q| q.is_fresh(k, pid, dst, a, r)))
         };
-        let bkp_m = match &st.preview.seal_backup_gate {
+        let bkp_m = match backup_gate {
             SealBackupGate::VerifiedByBinary { .. } => "Verified (0600)",
             SealBackupGate::ExportedUnverified { .. } => "Export Fresh Backup",
             SealBackupGate::NotExported => "Not Exported",
@@ -615,7 +650,7 @@ impl WorkspaceWindow {
         match sl.tab {
             SealTab::Overview => {
                 let setup_incomplete = !has_bin || !has_signer;
-                let synced = sl.balances.is_some();
+                let synced = balances.is_some();
                 let seal_steps = [
                     ("1. Verified Binary", if has_bin { 2u8 } else { 1 }),
                     (
@@ -648,14 +683,14 @@ impl WorkspaceWindow {
                     .into_any_element(),
                 );
                 rows.extend(pack_row);
-                let bin_sub = match &sl.resolved_binary {
+                let bin_sub = match resolved_bin {
                     Some((v, src)) => format!(
                         "{} · sha256:{} · {}",
                         src.label(),
                         cloak_ui_kit::Format::end_truncate(&v.sha256_hex, 13),
                         mid(&v.executable_path, 48)
                     ),
-                    None => sl.binary_note.clone().unwrap_or_else(|| {
+                    None => binary_note.cloned().unwrap_or_else(|| {
                         "Install the anon_funds_seal pack above (recommended), or compute a \
                          local binary digest (`shasum -a 256 /path/to/seal`), paste the 64-hex \
                          SHA-256 below, and pick the binary."
@@ -699,7 +734,7 @@ impl WorkspaceWindow {
                     "Loopback RPC",
                     cx,
                 ));
-                let sg_sub = match &sl.signer {
+                let sg_sub = match signer {
                     Some(sg) if sg.configured => format!(
                         "{} · {} (fund with Sepolia ETH for gas/deposits)",
                         mask_if_shielded(sg.address.as_deref().unwrap_or("—"), h),
@@ -708,12 +743,8 @@ impl WorkspaceWindow {
                     _ => "Dedicated Sepolia secp256k1 signer sealed in Cloak SecretStore.".into(),
                 };
                 let sg_btn = if has_signer {
-                    let a = sl
-                        .signer
-                        .as_ref()
-                        .and_then(|s| s.address.clone())
-                        .unwrap_or_default();
-                    self.seal_copy("seal-copy-signer", "Copy Signer", a, locked, cx)
+                    let a = signer.and_then(|s| s.address.clone()).unwrap_or_default();
+                    self.seal_copy("seal-copy-signer", "Copy Signer", a, locked || preview, cx)
                 } else {
                     pri(
                         "seal-provision-signer",
@@ -750,7 +781,7 @@ impl WorkspaceWindow {
                     "Zero ASPs",
                     cx,
                 ));
-                let sync_sub = sl.balances.as_ref().map_or_else(
+                let sync_sub = balances.map_or_else(
                     || "Sync Sepolia balances, notes, and pending payments over Tor.".into(),
                     |b| {
                         let blk = b
@@ -778,7 +809,7 @@ impl WorkspaceWindow {
                     cx,
                 ));
                 rows.extend(own_qr_row);
-                if let Some(ref snap) = sl.balances {
+                if let Some(snap) = balances {
                     for (label, list) in [
                         ("Private Cash", &snap.idle_balances),
                         ("Private Aave Earn", &snap.aave_earn_balances),
@@ -808,7 +839,11 @@ impl WorkspaceWindow {
                     for (ix, pm) in snap.payments.iter().take(8).enumerate() {
                         let is_in = is_incoming_payment(&pm.direction);
                         rows.push(Row::sub(
-                            format!("Pending Payment · {} ({})", pm.direction, pm.status),
+                            format!(
+                                "Pending Payment · {} ({})",
+                                Format::humanize_enum(&pm.direction),
+                                Format::humanize_enum(&pm.status)
+                            ),
                             format!(
                                 "{} · shares {}",
                                 mid(&pm.commitment, 22),
@@ -991,7 +1026,7 @@ impl WorkspaceWindow {
                     },
                     cx,
                 ));
-                let cons_sub = sl.last_dry_run_summary.clone().unwrap_or_else(|| {
+                let cons_sub = dry_run.cloned().unwrap_or_else(|| {
                     "Merges up to 8 smaller notes into one spendable note.".into()
                 });
                 let cons = |ex| {
@@ -1039,7 +1074,7 @@ impl WorkspaceWindow {
                     s_amt.unwrap_or_default(),
                     sl.drafts[S_RECIP].trim().to_owned(),
                 );
-                let send_sub = sl.last_dry_run_summary.clone().unwrap_or_else(|| {
+                let send_sub = dry_run.cloned().unwrap_or_else(|| {
                     "Dry-run checks notes without broadcasting; Execute requires owner confirmation.".into()
                 });
                 let send_j = |ex| {
@@ -1064,7 +1099,7 @@ impl WorkspaceWindow {
                     ),
                     cx,
                 ));
-                if let Some(ref pf) = sl.last_payment_file {
+                if let Some(pf) = payment_file {
                     rows.push(readout_row(
                         "seal-last-payment-file",
                         "Last Exported Payment File",
@@ -1086,7 +1121,7 @@ impl WorkspaceWindow {
                     ),
                     cx,
                 ));
-                let rfq_sub = sl.last_rfq_precommitment.clone().unwrap_or_else(|| {
+                let rfq_sub = rfq_pre.cloned().unwrap_or_else(|| {
                     "Generates a real receiving precommitment for hosted RFQ makers. Live hosted \
                      quote discovery is not exposed in seal-cli yet; makers see requested \
                      positions, amounts, and accepted taker legs."
@@ -1100,20 +1135,26 @@ impl WorkspaceWindow {
                         position: pos.id.clone(),
                     }),
                 ));
-                if let Some(pre) = sl.last_rfq_precommitment.clone() {
-                    r_bar = r_bar.child(self.seal_copy("seal-copy-rfq", "Copy", pre, locked, cx));
+                if let Some(pre) = rfq_pre.cloned() {
+                    r_bar = r_bar.child(self.seal_copy(
+                        "seal-copy-rfq",
+                        "Copy",
+                        pre,
+                        locked || preview,
+                        cx,
+                    ));
                 }
                 rows.push(Row::selectable(
                     "seal-rfq-row",
                     "Private Swap / RFQ Receiving Precommitment",
                     rfq_sub,
-                    sl.last_rfq_precommitment.is_some(),
+                    rfq_pre.is_some(),
                     r_bar,
                     cx,
                 ));
             }
             SealTab::Backup => {
-                let bkp = sl.disk.backups_by_deployment.get(&reg.pins.deployment_id);
+                let bkp = disk.backups_by_deployment.get(&reg.pins.deployment_id);
                 let b_sub = match bkp {
                     Some(b) if b.stale_reason.is_some() => format!(
                         "{} (last: {})",

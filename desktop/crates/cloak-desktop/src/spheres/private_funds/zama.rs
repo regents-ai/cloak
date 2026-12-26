@@ -19,8 +19,8 @@ use cloak_pack_private_crypto::zama::{
     format_observer_access_summary, format_revoke_prompt, format_wrapper_status_subtitle,
 };
 use cloak_ui_kit::{
-    ActionBar, Btn, EmptyState, FormPageBuilder, Format, NoticeTone, PostureBanner, Row,
-    SectionTabs, StatusPill, UiSurface,
+    ActionBar, BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, NoticeTone, PostureBanner,
+    Row, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -29,9 +29,10 @@ use gpui_kit::*;
 use crate::spheres::shared_integration::{readout_row, tx_explorer_btn, wipe_secret_string};
 use crate::workspace::WorkspaceWindow;
 
-use super::models::mask_if_shielded;
+use super::break_ui::zama_preview;
+use super::models::{mask_if_shielded, sanitize_untrusted};
 use super::rail_panels::RailPanel;
-use super::shell::defer_pf;
+use super::shell::{defer_pf, open_inputs_row};
 use super::state::with_window_state;
 use super::state::{
     InputBinder, PrivateFundsUiState, apply_indexed_draft, ensure_rail_inputs, sync_indexed_inputs,
@@ -348,6 +349,9 @@ impl WorkspaceWindow {
     }
 
     fn run_zama(&self, cmd: ZamaCmd, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
         use ZamaCmd as C;
         let Ok(live) = self.service.snapshot() else {
             return;
@@ -529,10 +533,13 @@ impl WorkspaceWindow {
         use ZamaCmd as C;
         let (st, sess) = (panel.state, panel.session);
         let z = &st.zama;
+        let mode = self.break_ui_mode(cx);
+        let preview = mode != BreakUiMode::Normal;
+        let pv = zama_preview(mode, z.network);
         let policy_ok = !sess.private_locked()
             && !sess.offline_session_enforced
             && sess.security_profile == SecurityProfile::PrivateCloud;
-        if policy_ok && !z.snapshot_loaded && z.busy_gen.is_none() {
+        if policy_ok && !preview && !z.snapshot_loaded && z.busy_gen.is_none() {
             defer_pf(cx, |t, cx| {
                 let need = with_window_state(cx, &t.window_id, |s| {
                     !s.zama.snapshot_loaded && s.zama.busy_gen.is_none()
@@ -552,9 +559,9 @@ impl WorkspaceWindow {
         let pack_notice = crate::runtime_packs::RuntimePacksGlobal::notice(&self.window_id, cx)
             .map(|msg| self.render_runtime_pack_notice_banner("zama-pack-notice-dismiss", msg, cx));
         let cx: &Context<Self> = cx;
-        let snap = z.snapshot.as_ref();
-        let (busy, hidden) = (z.busy_gen.is_some(), st.privacy_shield_hidden);
-        let allowed = policy_ok && snap.is_some_and(|s| s.egress.allowed);
+        let snap = pv.as_ref().or(z.snapshot.as_ref());
+        let (busy, hidden) = (z.busy_gen.is_some() || preview, st.privacy_shield_hidden);
+        let allowed = !preview && policy_ok && snap.is_some_and(|s| s.egress.allowed);
         let wallet_addr = snap.and_then(|s| s.wallet_address.clone());
         let watch_only = snap.is_some_and(|s| s.is_watch_only);
         let can_sign = allowed && wallet_addr.is_some() && !watch_only && !busy;
@@ -570,9 +577,9 @@ impl WorkspaceWindow {
             .unwrap_or_default();
         let holder = wallet_addr.clone().unwrap_or_default();
         let (mid, pick) = (Format::middle_truncate, Format::pick);
-        let (dis, wdis) = (!can_sign || !wrap_ok, busy || !policy_ok);
+        let (dis, wdis) = (!can_sign || !wrap_ok, busy || !policy_ok || preview);
         let z_in = |id: &'static str, w: f32, inp: &Entity<InputState>| {
-            UiSurface::flex_input(id, w, inp, !policy_ok).into_any_element()
+            UiSurface::flex_input(id, w, inp, !policy_ok || preview).into_any_element()
         };
         let z_strip = |ins: &[Entity<InputState>; 8], items: &[(&'static str, f32, usize)]| {
             Row::field_strip(items.iter().map(|&(id, w, ix)| z_in(id, w, &ins[ix])))
@@ -593,11 +600,15 @@ impl WorkspaceWindow {
                 .into_any_element()
         };
         let open_row = |ttl, sub: String, id, l| {
-            let cb = cx.listener(|t, _, w, cx| {
-                ensure_zama_inputs(w, cx, &t.window_id);
-                cx.notify();
-            });
-            Row::sub(ttl, sub, Btn::of(id, l, Btn::Ghost, !policy_ok, cb), cx)
+            open_inputs_row(
+                ttl,
+                sub,
+                id,
+                l,
+                !policy_ok || preview,
+                ensure_zama_inputs,
+                cx,
+            )
         };
 
         let wrap_sub = format_wrapper_status_subtitle(verified);
@@ -735,12 +746,13 @@ impl WorkspaceWindow {
                         .journal
                         .proposals
                         .iter()
-                        .filter(|p| p.status == ZamaProposalStatus::PendingOwnerApproval);
+                        .filter(|p| p.status == ZamaProposalStatus::PendingOwnerApproval)
+                        .take(8);
                     for p in pend {
                         let tag = p
                             .batch_label
                             .as_deref()
-                            .map(|b| format!(" [{b}]"))
+                            .map(|b| format!(" [{}]", sanitize_untrusted(b)))
                             .unwrap_or_default();
                         let short = mid(&p.recipient, 18);
                         let flds = Box::new([
@@ -759,7 +771,11 @@ impl WorkspaceWindow {
                             "Agent Proposal{tag} · {} atomic {} -> {short}",
                             p.amount_atomic, p.asset_symbol
                         );
-                        let sub = format!("By {} · {}", p.proposed_by, p.rationale);
+                        let sub = format!(
+                            "By {} · {}",
+                            sanitize_untrusted(&p.proposed_by),
+                            sanitize_untrusted(&p.rationale)
+                        );
                         r.push(Row::sub(ttl, sub, Btn::pair(ok, no), cx));
                     }
                 }
@@ -817,7 +833,7 @@ impl WorkspaceWindow {
                     ));
                 }
                 if let Some(s) = snap {
-                    for g in &s.journal.decryption_grants {
+                    for g in s.journal.decryption_grants.iter().take(8) {
                         let cmd = C::Revoke(
                             Op::RevokeDecryption,
                             wrap.clone(),
@@ -827,11 +843,12 @@ impl WorkspaceWindow {
                         let b = act(&id, "Revoke Onchain", dis, cmd);
                         let st_lbl =
                             cloak_ui_kit::Format::humanize_enum(&format!("{:?}", g.status));
-                        let ttl = format!("1. Viewer · {} ({st_lbl})", g.label);
+                        let ttl =
+                            format!("1. Viewer · {} ({st_lbl})", sanitize_untrusted(&g.label));
                         let sub = format!("Delegate {}", mid(&g.delegate_address, 22));
                         r.push(Row::sub(ttl, sub, b, cx));
                     }
-                    for g in &s.journal.operator_grants {
+                    for g in s.journal.operator_grants.iter().take(8) {
                         let cmd = C::Revoke(
                             Op::RevokeOperator,
                             g.wrapper_address.clone(),
@@ -841,7 +858,8 @@ impl WorkspaceWindow {
                         let b = act(&id, "Revoke Onchain", !can_sign, cmd);
                         let st_lbl =
                             cloak_ui_kit::Format::humanize_enum(&format!("{:?}", g.status));
-                        let ttl = format!("2. Spender · {} ({st_lbl})", g.label);
+                        let ttl =
+                            format!("2. Spender · {} ({st_lbl})", sanitize_untrusted(&g.label));
                         let sub = format!(
                             "Operator {} · {}",
                             mid(&g.operator_address, 20),
@@ -849,7 +867,7 @@ impl WorkspaceWindow {
                         );
                         r.push(Row::sub(ttl, sub, b, cx));
                     }
-                    for g in &s.journal.agent_balance_grants {
+                    for g in s.journal.agent_balance_grants.iter().take(8) {
                         let active = g.is_active_at(Utc::now());
                         let id = format!("zama-rev-ag-{}", g.grant_id);
                         let b = act(
@@ -859,7 +877,10 @@ impl WorkspaceWindow {
                             C::RevokeAgent(g.grant_id.clone()),
                         );
                         let st_l = pick(active, "Active", "Revoked/Expired");
-                        let ttl = format!("Agent Disclosure · {} ({st_l})", g.caller_label);
+                        let ttl = format!(
+                            "Agent Disclosure · {} ({st_l})",
+                            sanitize_untrusted(&g.caller_label)
+                        );
                         r.push(Row::sub(ttl, format!("Expires {}", g.expires_at), b, cx));
                     }
                 }
@@ -878,13 +899,15 @@ impl WorkspaceWindow {
                             cx,
                         ));
                     } else {
-                        for op in &s.journal.operations {
+                        for op in s.journal.operations.iter().take(8) {
                             let tx = op
                                 .tx_hash
                                 .as_deref()
                                 .map(|h| format!(" · tx {}", mid(h, 16)))
                                 .unwrap_or_default();
-                            let note = op.note.as_deref().unwrap_or(op.phase.display_label());
+                            let note = sanitize_untrusted(
+                                op.note.as_deref().unwrap_or(op.phase.display_label()),
+                            );
                             let pill = StatusPill::label(
                                 op.phase.display_label(),
                                 NoticeTone::InfoBlue,

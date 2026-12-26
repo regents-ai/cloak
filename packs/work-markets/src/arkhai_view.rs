@@ -18,7 +18,7 @@ use cloak_core::arkhai::{
     ScmAgreementStage as Stage, ScmDomainKind as Dom, ScmOfferingMode as Off,
     ScmSellerListingStatus as LSt, ScmSettlementMechanism as Mech, *,
 };
-use cloak_pack_sdk::path_safety::{end_truncate, pick, plural};
+use cloak_pack_sdk::path_safety::{end_truncate, format_thousands, pick, plural};
 use cloak_pack_sdk::view_model::{
     ViewAction, ViewBlock, ViewBtn, ViewMetric, ViewPage, ViewRows, ViewTone,
 };
@@ -146,7 +146,7 @@ pub fn build_arkhai_blocks(i: &ArkhaiViewInput<'_>) -> Vec<ViewBlock<ArkhaiCmd>>
         "Arkhai SCM",
         Some(i.posture_subtitle.clone()),
         vec![
-            ghost_control("arkhai-load-snapshot", "Refresh", false, Refresh),
+            ghost_control("arkhai-load-snapshot", "Refresh", dis, Refresh),
             ghost_control("arkhai-batch-reconcile", "Reconcile", dis, ReconcileTab),
         ],
     );
@@ -174,21 +174,30 @@ pub fn build_arkhai_blocks(i: &ArkhaiViewInput<'_>) -> Vec<ViewBlock<ArkhaiCmd>>
         ArkhaiTab::Sell => page.rows("arkhai-sell-group", |r| build_sell(r, i)),
         ArkhaiTab::Agents => page.rows("arkhai-agents-group", |r| build_agents(r, i)),
     };
-    let tr = format!("{} tracked", snap.deals.len());
-    let fl = format!(
-        "{} pending transactions",
-        snap.action_graph.in_flight_tx_count
+    let tr = format!("{} tracked", format_thousands(snap.deals.len() as u64));
+    let fl = plural(
+        snap.action_graph.in_flight_tx_count,
+        "pending transaction",
+        "pending transactions",
     );
     page.metrics(
         None,
         None,
         None,
         vec![
-            ViewMetric::new("Active Escrows", snap.active_deal_count.to_string(), tr),
-            ViewMetric::new("Reclaimable", snap.reclaimable_deal_count.to_string(), fl),
+            ViewMetric::new(
+                "Active Escrows",
+                format_thousands(snap.active_deal_count as u64),
+                tr,
+            ),
+            ViewMetric::new(
+                "Reclaimable",
+                format_thousands(snap.reclaimable_deal_count as u64),
+                fl,
+            ),
             ViewMetric::new(
                 "Agent Proposals",
-                snap.pending_proposal_count.to_string(),
+                format_thousands(snap.pending_proposal_count as u64),
                 "Awaiting review",
             ),
         ],
@@ -429,7 +438,7 @@ fn build_market(r: &mut ViewRows<ArkhaiCmd>, i: &ArkhaiViewInput<'_>) {
             false,
             ToggleDedicatedVm,
         ),
-        primary_control("arkhai-run-router", "Route Intent", false, Route),
+        primary_control("arkhai-run-router", "Route Intent", busy, Route),
     ]);
     let r_sub = format!(
         "{} GB VRAM · {} h · Private weights: {} · Dedicated VM: {}",
@@ -454,13 +463,13 @@ fn build_market(r: &mut ViewRows<ArkhaiCmd>, i: &ArkhaiViewInput<'_>) {
     r.act(
         "Compare quotes locally",
         q_sub,
-        ViewAction::ghost("arkhai-extract-quotes", "Scrub & Extract", false, Extract),
+        ViewAction::ghost("arkhai-extract-quotes", "Scrub & Extract", busy, Extract),
     );
     if let Some(rec) = i.route {
         r.kv(
             format!("Recommended: {}", rec.headline),
             &rec.rationale,
-            format!("{} rails", rec.rails.len()),
+            plural(rec.rails.len(), "rail", "rails"),
         );
         for c in &rec.rails {
             let d = c
@@ -603,7 +612,7 @@ fn build_deals(r: &mut ViewRows<ArkhaiCmd>, i: &ArkhaiViewInput<'_>) {
         acts.push(ViewAction::ghost(
             format!("arkhai-deal-plan-{ix}"),
             "Node / Funding Plan",
-            false,
+            lb,
             InspectPlan(deal.clone()),
         ));
         let out = match deal.settlement_outcome {
@@ -753,16 +762,42 @@ fn push_agreement_row(
         ops.push(("save", "Save Key to Cloak Door"));
     }
     let ag_steps = match ag.stage {
-        Stage::Negotiating => [("Negotiating", 1u8), ("Accepted", 0), ("Settling", 0), ("Active", 0)],
-        Stage::Accepted => [("Negotiating", 2), ("Accepted", 1), ("Settling", 0), ("Active", 0)],
-        Stage::Settling => [("Negotiating", 2), ("Accepted", 2), ("Settling", 1), ("Active", 0)],
-        Stage::Active | Stage::IntroductionReady => {
-            [("Negotiating", 2), ("Accepted", 2), ("Settling", 2), ("Active", 1)]
-        }
-        Stage::Completed | Stage::Stopped => {
-            [("Negotiating", 2), ("Accepted", 2), ("Settling", 2), ("Active", 2)]
-        }
-        Stage::Failed => [("Negotiating", 2), ("Accepted", 2), ("Settling", 3), ("Active", 0)],
+        Stage::Negotiating => [
+            ("Negotiating", 1u8),
+            ("Accepted", 0),
+            ("Settling", 0),
+            ("Active", 0),
+        ],
+        Stage::Accepted => [
+            ("Negotiating", 2),
+            ("Accepted", 1),
+            ("Settling", 0),
+            ("Active", 0),
+        ],
+        Stage::Settling => [
+            ("Negotiating", 2),
+            ("Accepted", 2),
+            ("Settling", 1),
+            ("Active", 0),
+        ],
+        Stage::Active | Stage::IntroductionReady => [
+            ("Negotiating", 2),
+            ("Accepted", 2),
+            ("Settling", 2),
+            ("Active", 1),
+        ],
+        Stage::Completed | Stage::Stopped => [
+            ("Negotiating", 2),
+            ("Accepted", 2),
+            ("Settling", 2),
+            ("Active", 2),
+        ],
+        Stage::Failed => [
+            ("Negotiating", 2),
+            ("Accepted", 2),
+            ("Settling", 3),
+            ("Active", 0),
+        ],
     };
     r.steps(format!("arkhai-ag-steps-{ix}"), ag_steps);
     let acts = ops

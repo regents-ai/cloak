@@ -1,3 +1,4 @@
+use super::break_ui::tacit_preview;
 use super::rail_panels::RailPanel;
 use super::rail_panels::{funds_session_open, map_pack_tone};
 use super::*;
@@ -125,6 +126,9 @@ fn tacit_btn(
 
 impl WorkspaceWindow {
     fn run_tacit(&self, job: Job, cx: &mut Context<Self>) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
         let (net, slot): (bool, fn(&mut TacitUiState) -> &mut Request) = match job {
             Job::Live => (true, |t| &mut t.live_req),
             Job::Pq => (true, |t| &mut t.pq_req),
@@ -289,9 +293,12 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (st, sess) = (panel.state, panel.session);
+        let mode = self.break_ui_mode(cx);
+        let preview = mode != BreakUiMode::Normal;
+        let pv = tacit_preview(mode, st.recipient_draft.trim());
         let (t, locked) = (&st.tacit, sess.private_locked());
-        let blocked = !panel.policy.network_allowed || !sess.tor_available;
-        if !locked && !t.journal_requested && !self.is_any_break_ui_active(cx) {
+        let blocked = !panel.policy.network_allowed || !sess.tor_available || preview;
+        if !locked && !t.journal_requested && !preview {
             super::shell::defer_pf(cx, |w, cx| {
                 let load = with_window_state(cx, &w.window_id, |s| {
                     s.active_rail == PrivateFundsRailId::Tacit
@@ -304,11 +311,28 @@ impl WorkspaceWindow {
                 }
             });
         }
-        let view = t.journal_view.as_deref();
+        let view = pv
+            .as_ref()
+            .map_or(t.journal_view.as_deref(), |p| p.journal_view.as_deref());
+        let archive_summary = pv
+            .as_ref()
+            .map_or(t.archive_summary.as_str(), |p| p.archive_summary.as_str());
+        let pq_report = pv
+            .as_ref()
+            .map_or(t.pq_report.as_ref(), |p| p.pq_report.as_ref());
+        let vanity_best = pv
+            .as_ref()
+            .map_or(t.vanity_best.as_ref(), |p| p.vanity_best.as_ref());
+        let vanity_iters = pv
+            .as_ref()
+            .map_or(t.vanity_iterations, |p| p.vanity_iterations);
+        let prover_verified = pv
+            .as_ref()
+            .map_or(t.prover_binary_verified, |p| p.prover_binary_verified);
         let snap = view.and_then(|v| v.journal.last_live_snapshot.as_ref());
         let notes = view
             .into_iter()
-            .flat_map(|v| v.journal.notes.iter().map(move |note| (note, v)));
+            .flat_map(|v| v.journal.notes.iter().take(8).map(move |note| (note, v)));
         let ops: &[StarfishOpRecord] = view.map_or(&[], |v| v.journal.operations.as_slice());
         let mut rows = Vec::new();
         let mut metrics = Vec::new();
@@ -321,18 +345,23 @@ impl WorkspaceWindow {
         if let Some(s) = snap {
             let active = active_verifiers_label(s.ziren_active, s.sp1_active);
             metrics = vec![
-                MetricItem::new("Block Height", s.height.to_string())
+                MetricItem::new("Block Height", Format::thousands(s.height))
                     .subtitle("STARFISH")
                     .primary(),
-                MetricItem::new("Pending Queue", s.pending_queue.to_string()).subtitle("Moves"),
+                MetricItem::new("Pending Queue", Format::thousands(s.pending_queue))
+                    .subtitle("Moves"),
                 MetricItem::new("Verifiers", active).subtitle("Active"),
                 MetricItem::new("Producer", Format::middle_truncate(&s.current_leader, 12))
                     .subtitle("Current turn"),
             ];
-            pools = format!(
-                "Last checked {}",
-                chrono::DateTime::from_timestamp(s.fetched_at_unix as i64, 0).unwrap_or_default()
-            );
+            let checked = if s.fetched_at_unix == 0 {
+                "Not checked".to_owned()
+            } else {
+                chrono::DateTime::from_timestamp(s.fetched_at_unix as i64, 0)
+                    .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+                    .unwrap_or_else(|| "Unknown".into())
+            };
+            pools = format!("Last checked {checked}");
             for p in &s.pools {
                 pools += &format!(
                     "\n{} {}/{} · share {} · yield {}",
@@ -345,7 +374,7 @@ impl WorkspaceWindow {
             }
         }
         let fetch = Format::pick(t.live_req.is_some(), "Cancel", "Check via Tor");
-        let busy = locked || t.vault_req.is_some() || t.live_req.is_some();
+        let busy = locked || preview || t.vault_req.is_some() || t.live_req.is_some();
         rows.push(Row::sub(
             "Starfish Beta · Ethereum",
             pools,
@@ -360,7 +389,7 @@ impl WorkspaceWindow {
             cx,
         ));
         let count = if view.is_some() {
-            t.archive_summary.as_str()
+            archive_summary
         } else if t.vault_req.is_some() {
             "Reading bookmarks…"
         } else {
@@ -452,20 +481,18 @@ impl WorkspaceWindow {
             } else if let Some(ref err) = op.error_message {
                 sub += &format!(" · {err}");
             }
-            rows.push(Row::kv_sub(
-                format!("{} · {ph}", op.kind.op_key()),
-                sub,
-                ph,
-                cx,
-            ));
+            let kind_lbl = Format::humanize_enum(
+                op.kind
+                    .op_key()
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(op.kind.op_key()),
+            );
+            rows.push(Row::kv_sub(format!("{kind_lbl} · {ph}"), sub, ph, cx));
         }
         let addr = st.recipient_draft.trim();
         let mut pq = "Check an Ethereum address on four chains via Tor.".to_owned();
-        if let Some(r) = t
-            .pq_report
-            .as_ref()
-            .filter(|r| r.account.eq_ignore_ascii_case(addr))
-        {
+        if let Some(r) = pq_report.filter(|r| preview || r.account.eq_ignore_ascii_case(addr)) {
             pq = format_pq_coverage_summary(r);
         }
         let pq_lbl = Format::pick(t.pq_req.is_some(), "Cancel", "Check via Tor");
@@ -484,15 +511,15 @@ impl WorkspaceWindow {
             cx,
         ));
         rows.push(Row::field_strip([match &st.inputs {
-            Some(inp) => UiSurface::flex_input("tacit-address", 260., &inp.recipient, false)
+            Some(inp) => UiSurface::flex_input("tacit-address", 260., &inp.recipient, preview)
                 .into_any_element(),
             None => self.edit_inputs("tacit-edit", "Enter Address…", cx),
         }]));
         let mut best = format!(
             "Factory {CREATEX_FACTORY} · {}",
-            Format::plural(t.vanity_iterations as usize, "salt", "salts")
+            Format::plural(vanity_iters as usize, "salt", "salts")
         );
-        if let Some(r) = &t.vanity_best {
+        if let Some(r) = vanity_best {
             best += &format!(
                 "\n{} · {} · ~{} gas saved\nSalt {}",
                 r.predicted_address,
@@ -501,7 +528,13 @@ impl WorkspaceWindow {
                 r.salt
             );
         }
-        let mine_btn = self.state_button("tacit-vanity-step", "Mine 512 Salts", locked, mine, cx);
+        let mine_btn = self.state_button(
+            "tacit-vanity-step",
+            "Mine 512 Salts",
+            locked || preview,
+            mine,
+            cx,
+        );
         rows.push(Row::selectable(
             "tacit-vanity-best-readout",
             "CreateX Vanity Salt Miner",
@@ -514,7 +547,7 @@ impl WorkspaceWindow {
         let verify = self.verify_button(
             "tacit-verify-prover",
             ("Binary Verified", "Verify Local Binary"),
-            (t.prover_binary_verified, Btn::Ghost, locked),
+            (prover_verified, Btn::Ghost, locked || preview),
             |w| w.verify_sidecar("CLOAK_TACIT_PROVER_BIN", "tacit-prover", DIRS),
             |s, ok| s.tacit.prover_binary_verified = ok,
             cx,

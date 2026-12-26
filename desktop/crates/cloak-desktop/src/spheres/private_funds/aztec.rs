@@ -26,7 +26,7 @@ use cloak_pack_private_crypto::aztec::{
     validate_send_draft,
 };
 use cloak_ui_kit::{
-    ActionBar, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, NoticeTone,
+    ActionBar, BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, NoticeTone,
     PostureBanner, QrCard, QrMatrix, Row, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::component::input::InputState;
@@ -36,7 +36,8 @@ use gpui_kit::*;
 use crate::spheres::shared_integration::{qr_detail_row, readout_row, wipe_secret_string};
 use crate::workspace::WorkspaceWindow;
 
-use super::models::mask_if_shielded;
+use super::break_ui::aztec_preview;
+use super::models::{mask_if_shielded, sanitize_untrusted};
 use super::rail_panels::RailPanel;
 use super::rail_panels::map_pack_tone;
 use super::shell::{defer_pf, flex_in, open_inputs_row};
@@ -521,6 +522,9 @@ impl WorkspaceWindow {
     }
 
     fn run_aztec(&self, cmd: AztecCmd, cx: &mut Context<Self>) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
         use AztecCmd as C;
         match cmd {
             C::CreateAcct => {
@@ -699,10 +703,13 @@ impl WorkspaceWindow {
         use AztecCmd as C;
         let (st, sess) = (panel.state, panel.session);
         let a = &st.aztec;
+        let mode = self.break_ui_mode(cx);
+        let preview = mode != BreakUiMode::Normal;
+        let pv = aztec_preview(mode, a.network);
         let online_unlocked = !sess.private_locked()
             && !sess.offline_session_enforced
             && sess.security_profile != SecurityProfile::LocalOnly;
-        if online_unlocked && !a.snapshot_loaded && a.busy_gen.is_none() {
+        if online_unlocked && !preview && !a.snapshot_loaded && a.busy_gen.is_none() {
             defer_pf(cx, |t, cx| {
                 let need = with_window_state(cx, &t.window_id, |s| {
                     !s.aztec.snapshot_loaded && s.aztec.busy_gen.is_none()
@@ -759,19 +766,36 @@ impl WorkspaceWindow {
                     .into_any_element()
             });
         let cx: &Context<Self> = cx;
-        let snap = a.snapshot.as_ref();
-        let (busy, hidden) = (a.busy_gen.is_some(), st.privacy_shield_hidden);
-        let restricted = !online_unlocked;
-        let tor_ok = online_unlocked && sess.tor_available;
+        let snap = pv.as_ref().map(|p| &p.snapshot).or(a.snapshot.as_ref());
+        let handle_lookup = pv
+            .as_ref()
+            .map_or(a.handle_lookup.as_ref(), |p| p.handle_lookup.as_ref());
+        let funding_quote = pv
+            .as_ref()
+            .map_or(a.funding_quote.as_ref(), |p| p.funding_quote.as_ref());
+        let inspected_link = pv
+            .as_ref()
+            .map_or(a.inspected_link.as_ref(), |p| p.inspected_link.as_ref());
+        let generated_link = pv.as_ref().map_or(a.generated_request_link.as_ref(), |p| {
+            p.generated_request_link.as_ref()
+        });
+        let active_handoff_qr = pv.as_ref().map_or(a.active_handoff_qr.as_ref(), |p| {
+            p.active_handoff_qr.as_ref()
+        });
+        let (busy, hidden) = (a.busy_gen.is_some() || preview, st.privacy_shield_hidden);
+        let restricted = !online_unlocked || preview;
+        let tor_ok = online_unlocked && !preview && sess.tor_available;
         let can_net = match a.network {
-            Net::Sandbox => online_unlocked,
+            Net::Sandbox => online_unlocked && !preview,
             Net::Testnet => tor_ok,
             Net::Mainnet => false,
         };
-        let helper_ok = pack_ready
-            || st
-                .rail_runtime_status(PrivateFundsRailId::Aztec)
-                .is_some_and(|r| r.connection != RailConnectionState::NotConnected);
+        let helper_ok = (preview && snap.is_some_and(|s| s.helper_staged))
+            || (!preview
+                && (pack_ready
+                    || st
+                        .rail_runtime_status(PrivateFundsRailId::Aztec)
+                        .is_some_and(|r| r.connection != RailConnectionState::NotConnected)));
         let acct_open = snap.is_some_and(|s| s.account_open);
         let has_w = snap.is_some_and(|s| s.has_wallet);
         let needs_rec = snap.is_some_and(|s| s.needs_reconcile);
@@ -782,21 +806,17 @@ impl WorkspaceWindow {
         };
         let pri = |id: &str, l, d, c| mk(id.into(), l, Btn::Primary, d, c);
         let act = |id: &str, l, d, c| mk(id.into(), l, Btn::Ghost, d, c);
-        let open_row = |ttl, sub, id, l| open_inputs_row(ttl, sub, id, l, ensure_aztec_inputs, cx);
         let open_gated_row = |ttl, sub, id, l, dis: bool| {
-            let cb = cx.listener(|t, _, w, cx| {
-                ensure_aztec_inputs(w, cx, &t.window_id);
-                cx.notify();
-            });
-            Row::sub(ttl, sub, Btn::of(id, l, Btn::Ghost, dis, cb), cx)
+            open_inputs_row(ttl, sub, id, l, dis, ensure_aztec_inputs, cx)
         };
+        let open_row = |ttl, sub, id, l| open_gated_row(ttl, sub, id, l, preview);
         let gated_in = |id: &'static str, w: f32, inp: &Entity<InputState>, dis: bool| {
             UiSurface::flex_input(id, w, inp, dis).into_any_element()
         };
         let copy = |id: &'static str, l: &'static str, txt: String, m: &'static str| {
             let on =
                 move |t: &mut Self, cx: &mut Context<Self>| t.pf_update(cx, |s| s.set_status(m));
-            CopySecretButton::view_plain(id, l, txt, false, on, cx)
+            CopySecretButton::view_plain(id, l, txt, preview, on, cx)
         };
 
         let mut top = vec![runtime_row];
@@ -943,14 +963,10 @@ impl WorkspaceWindow {
                         flex_in("aztec-handle-q", 220., &ins[A_HANDLE]),
                         rb.into_any_element(),
                     ]));
-                    if let Some(ref lk) = a.handle_lookup {
-                        let (t, d) = format_handle_lookup(lk);
-                        r.push(readout_row("aztec-handle-res", t, d, "L1 Tor", cx));
-                    }
                     let qb = act(
                         "aztec-quote-fund",
                         "Quote Private DAI Funding",
-                        false,
+                        preview,
                         C::QuoteFund,
                     );
                     r.push(Row::field_strip([
@@ -958,61 +974,22 @@ impl WorkspaceWindow {
                         flex_in("aztec-fund-amt", 130., &ins[A_FUND_AMT]),
                         qb.into_any_element(),
                     ]));
-                    if let Some(ref q) = a.funding_quote {
-                        let ttl = format!(
-                            "{} → Private OXDAI ({} atomic)",
-                            q.asset.symbol(),
-                            q.amount_atomic
-                        );
-                        let cap = pick(
-                            q.within_early_launch_cap,
-                            "Within $2,500 Cap",
-                            "Over $2,500 Cap",
-                        );
-                        r.push(readout_row(
-                            "aztec-fund-quote-res",
-                            ttl,
-                            q.disclosure.clone(),
-                            cap,
-                            cx,
-                        ));
-                    }
                     let ib = act(
                         "aztec-inspect-link",
                         "Inspect Link Offline",
-                        false,
+                        preview,
                         C::InspectLink,
                     );
                     r.push(Row::field_strip([
                         flex_in("aztec-link-url", 260., &ins[A_LINK_URL]),
                         ib.into_any_element(),
                     ]));
-                    if let Some(ref link) = a.inspected_link {
-                        let sum = format_inspected_link(link);
-                        r.push(readout_row(
-                            "aztec-inspected-link",
-                            "Decoded zk.money Link",
-                            sum,
-                            "Offline CBOR",
-                            cx,
-                        ));
-                    }
-                    let gb = act("aztec-gen-req", "Generate Request Link", false, C::GenReq);
+                    let gb = act("aztec-gen-req", "Generate Request Link", preview, C::GenReq);
                     r.push(Row::field_strip([
                         flex_in("aztec-req-tag", 150., &ins[A_REQ_TAG]),
                         flex_in("aztec-req-amt", 110., &ins[A_REQ_AMT]),
                         gb.into_any_element(),
                     ]));
-                    if let Some(ref url) = a.generated_request_link {
-                        let m = "Copied zk.money request link.";
-                        let cb = copy("aztec-copy-req-link", "Copy Link", url.clone(), m);
-                        r.push(Row::sub(
-                            "Generated zk.money v3 Request Link",
-                            mid(url, 56),
-                            cb,
-                            cx,
-                        ));
-                    }
                 } else {
                     let s = "Open inputs to look up name.zk.money handles, quote private DAI, or inspect paylinks.";
                     let ttl = "zk.money Handles, Funding Quotes & Links";
@@ -1021,6 +998,49 @@ impl WorkspaceWindow {
                         s,
                         "aztec-init-zkmoney",
                         "Open zk.money Tools",
+                    ));
+                }
+                if let Some(lk) = handle_lookup {
+                    let (t, d) = format_handle_lookup(lk);
+                    r.push(readout_row("aztec-handle-res", t, d, "L1 Tor", cx));
+                }
+                if let Some(q) = funding_quote {
+                    let ttl = format!(
+                        "{} → Private OXDAI ({} atomic)",
+                        q.asset.symbol(),
+                        q.amount_atomic
+                    );
+                    let cap = pick(
+                        q.within_early_launch_cap,
+                        "Within $2,500 Cap",
+                        "Over $2,500 Cap",
+                    );
+                    r.push(readout_row(
+                        "aztec-fund-quote-res",
+                        ttl,
+                        q.disclosure.clone(),
+                        cap,
+                        cx,
+                    ));
+                }
+                if let Some(link) = inspected_link {
+                    let sum = format_inspected_link(link);
+                    r.push(readout_row(
+                        "aztec-inspected-link",
+                        "Decoded zk.money Link",
+                        sum,
+                        "Offline CBOR",
+                        cx,
+                    ));
+                }
+                if let Some(url) = generated_link {
+                    let m = "Copied zk.money request link.";
+                    let cb = copy("aztec-copy-req-link", "Copy Link", url.clone(), m);
+                    r.push(Row::sub(
+                        "Generated zk.money v3 Request Link",
+                        mid(url, 56),
+                        cb,
+                        cx,
                     ));
                 }
                 ("aztec-zkmoney-group", r)
@@ -1061,7 +1081,7 @@ impl WorkspaceWindow {
                     ));
                 }
                 if let Some(s) = snap {
-                    for cl in &s.pending_claims {
+                    for cl in s.pending_claims.iter().take(8) {
                         let check_only = matches!(
                             cl.status.as_str(),
                             "claiming" | "claimed" | "outcome_unknown"
@@ -1074,10 +1094,11 @@ impl WorkspaceWindow {
                         let lbl = pick(check_only, "Check status", "Claim on L2");
                         let cb = pri(&id, lbl, busy || !can_net || !acct_open, C::Claim(cid));
                         let ttl = format!("Pending Bridge Claim · {}", cl.symbol);
-                        let sub = format!("{} atomic · Status: {}", cl.amount_atomic, cl.status);
+                        let st_lbl = Format::humanize_enum(&cl.status);
+                        let sub = format!("{} atomic · Status: {st_lbl}", cl.amount_atomic);
                         r.push(Row::sub(ttl, sub, cb, cx));
                     }
-                    for aw in &s.authwits {
+                    for aw in s.authwits.iter().take(8) {
                         let id = format!("aztec-aw-rev-{}", aw.id);
                         let rb = act(
                             &id,
@@ -1085,8 +1106,9 @@ impl WorkspaceWindow {
                             busy || !acct_open,
                             C::RevokeAw(aw.id.clone()),
                         );
-                        let ttl = format!("AuthWit · {}", aw.action_label);
-                        let sub = format!("Caller {} · {}", mid(&aw.caller_address, 22), aw.status);
+                        let ttl = format!("AuthWit · {}", sanitize_untrusted(&aw.action_label));
+                        let st_lbl = Format::humanize_enum(&aw.status);
+                        let sub = format!("Caller {} · {st_lbl}", mid(&aw.caller_address, 22));
                         r.push(Row::sub(ttl, sub, rb, cx));
                     }
                 }
@@ -1134,7 +1156,7 @@ impl WorkspaceWindow {
                         !tor_ok,
                     ));
                 }
-                if let Some((ref sid, ref url, ref qr)) = a.active_handoff_qr {
+                if let Some((sid, url, qr)) = active_handoff_qr {
                     let m = "Copied Revolut → zkTLS handoff link.";
                     let cb = copy("aztec-rev-copy-qr", "Copy Handoff Link", url.clone(), m);
                     let ttl = format!("Active Handoff QR · {}", mid(sid, 16));
@@ -1146,7 +1168,7 @@ impl WorkspaceWindow {
                 }
                 let now_ts = Utc::now().timestamp();
                 if let Some(s) = snap {
-                    for h in &s.handoffs {
+                    for h in s.handoffs.iter().take(8) {
                         let row = classify_handoff_row(h, a.network, acct_open, now_ts);
                         let dis = busy || !row.on_network || !can_net || !acct_open;
                         let pill = StatusPill::label(

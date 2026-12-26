@@ -44,6 +44,7 @@ pub mod cloud_usage;
 pub mod coinbase_cli;
 pub mod colony_crypto;
 pub mod colony_e2e;
+pub mod colony_runtime;
 pub mod colony_transport;
 pub mod control;
 pub mod credentials;

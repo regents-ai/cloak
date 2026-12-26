@@ -7,6 +7,8 @@
 
 mod antseed_cockpit;
 mod arkhai;
+#[cfg(feature = "pack-work-markets")]
+mod arkhai_break_ui;
 mod bio_panel;
 pub(crate) mod bio_viewer;
 mod darkbloom;
