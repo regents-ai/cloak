@@ -3,6 +3,15 @@ name: Windows CI
 on:
   push:
     branches: [main, beta, "windows/**", "feat/windows-*"]
+    paths:
+      - "core/**"
+      - "handoff/**"
+      - "wallet/**"
+      - "windows/**"
+      - "guest/near/**"
+      - "guest/sender/**"
+      - "reference/**"
+      - ".github/workflows/windows-phase1.yml"
   pull_request:
     paths:
       - "core/**"
@@ -16,13 +25,20 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  windows-phase1:
-    name: Windows Rust Core, Engines & Tauri Shell
+  windows-core:
+    name: Windows Rust Core Workspace
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -35,18 +51,36 @@ jobs:
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: |
-            core -> core/target
-            guest/near -> guest/near/target
-            guest/sender -> guest/sender/target
-            wallet -> wallet/target
-            windows/src-tauri -> windows/src-tauri/target
+          key: windows-core
+          workspaces: core -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
 
       - name: Test shared Rust core workspace
         run: cargo test --manifest-path core/Cargo.toml --all-targets
 
       - name: Clippy check shared Rust core workspace
         run: cargo clippy --manifest-path core/Cargo.toml --all-targets -- -D warnings
+
+  windows-engines-wallet:
+    name: Windows Engines & Wallet (near, sender, wallet)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: windows-engines-wallet
+          workspaces: |
+            guest/near -> target
+            guest/sender -> target
+            wallet -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
 
       - name: Test guest/near on Windows
         working-directory: guest/near
@@ -62,6 +96,26 @@ jobs:
       - name: Unit-test cloak-wallet on Windows
         working-directory: wallet
         run: cargo test --locked -p cloak-wallet --lib
+
+  windows-tauri-shell:
+    name: Windows Tauri Frontend & Rust Shell
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: windows-tauri-shell
+          workspaces: windows/src-tauri -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -93,6 +147,7 @@ jobs:
   handoff-go-tests:
     name: Windows cloak-handoff Companion Tests
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -101,7 +156,8 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: handoff/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: handoff/go.sum
 
       - name: Test cloak-handoff companion server on Windows
         working-directory: handoff
