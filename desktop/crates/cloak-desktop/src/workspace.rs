@@ -2053,19 +2053,7 @@ impl WorkspaceWindow {
             .disabled(self.session.read(cx).locked)
             .rounded(px(999.))
             .accessibility_id("topbar-network-traffic-sigil")
-            .tooltip("Network activity")
             .accessibility_label(format!("Network posture: {label}, {port_text}"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.session.read(cx).locked {
-                    return;
-                }
-                if let Presentation::Open { main, .. } = this.settings_presentation {
-                    let _ = cx.update_window(main, |_, w, _| w.activate_window());
-                }
-                this.traffic_inspector_open = !this.traffic_inspector_open;
-                this.agents_popover_open = false;
-                cx.notify();
-            }))
             .child(
                 h_flex()
                     .gap_1p5()
@@ -2531,7 +2519,17 @@ impl WorkspaceWindow {
             show_tips,
             cx,
         );
-        let sigil = self.render_network_traffic_sigil(&sess, door, compact, cx);
+        let sigil = self
+            .render_network_traffic_sigil(&sess, door, compact, cx)
+            .tooltip("Network activity")
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.session.read(cx).locked {
+                    return;
+                }
+                this.traffic_inspector_open = !this.traffic_inspector_open;
+                this.agents_popover_open = false;
+                cx.notify();
+            }));
         let right = h_flex()
             .min_w_0()
             .gap_1p5()

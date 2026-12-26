@@ -418,6 +418,7 @@ impl WorkspaceWindow {
         p: &mut Page<PriAct>,
         eff: SP,
         prof_name: &str,
+        paranoid: bool,
         auto_check: bool,
         dis: bool,
     ) {
@@ -429,14 +430,38 @@ impl WorkspaceWindow {
         );
         let id = current_bundle_identity(p.cx);
         let snap = updater_snapshot(p.cx);
-        let blocked =
-            !gate.check_allowed || dis || self.service.is_fixture_mode() || is_headless_cli_probe();
+        let preview = self.service.is_fixture_mode() || is_headless_cli_probe();
+        let blocked = !gate.check_allowed || dis || preview;
         let (ch, manual) = (
             snap.channel,
             self.service
                 .platform_capabilities()
                 .updater_requires_manual_install_current(),
         );
+        let paused = if manual || preview || gate.check_allowed {
+            None
+        } else if sess.offline_session_enforced {
+            Some((
+                "Offline Session",
+                "End the session to use Normal Web.",
+                "Offline Session…",
+                Some(A::OfflineSession),
+            ))
+        } else if paranoid {
+            Some((
+                "Paranoid Mode",
+                "Turn off Paranoid Mode to use Normal Web.",
+                "Paranoid Mode…",
+                Some(A::ParanoidMode),
+            ))
+        } else {
+            Some((
+                prof_name,
+                "Normal Web allows direct connections across Cloak.",
+                "Use Normal Web",
+                None,
+            ))
+        };
         type BtnSpec = (&'static str, &'static str, BStyle, bool, PriAct);
         let check_spec: BtnSpec = (
             "updater-check-now",
@@ -461,21 +486,13 @@ impl WorkspaceWindow {
                 Vec::new(),
             ),
             UpdaterState::Idle => {
-                let (t, d) = if sess.offline_session_enforced {
-                    (
-                        "Updates paused under Offline session".into(),
-                        "End Strict Offline Session to check over HTTPS.",
-                    )
-                } else if !gate.check_allowed {
-                    (
-                        format!("Updates paused under {prof_name}"),
-                        "Switch Connections to Normal Web to check for updates.",
-                    )
-                } else if self.service.is_fixture_mode() || is_headless_cli_probe() {
+                let (t, d) = if preview {
                     (
                         "Cloak Updates".into(),
                         "Update checks are disabled in this preview.",
                     )
+                } else if let Some((mode, reason, ..)) = paused {
+                    (format!("Updates paused · {mode}"), reason)
                 } else {
                     ("Cloak Updates".into(), "")
                 };
@@ -588,26 +605,57 @@ impl WorkspaceWindow {
         };
         let ctrls: Vec<AnyElement> = specs
             .into_iter()
-            .map(|(id, l, st, d, a)| p.b(id, l, st, d, a).into_any_element())
+            .map(|(id, label, style, disabled, action)| {
+                p.b(id, label, style, disabled, action)
+                    .small()
+                    .into_any_element()
+            })
             .collect();
+        let connection_action =
+            paused
+                .filter(|_| !dis && !snap.state.is_busy())
+                .map(|(_, _, label, target)| {
+                    let shown = crate::state::SessionPosture::from_session(&sess);
+                    self.s_btn(
+                        "updater-connection",
+                        label,
+                        false,
+                        move |t, _, cx| {
+                            if let Some(anchor) = target {
+                                t.update_settings_ui(cx, |ui| ui.reveal(anchor));
+                            } else {
+                                let _ = t.set_security_profile_from_ui_checked(
+                                    SP::PrivateCloud,
+                                    shown,
+                                    cx,
+                                );
+                            }
+                        },
+                        p.cx,
+                    )
+                    .small()
+                });
         let sub = if line.is_empty() {
             format!("Installed: {}", id.display_version())
         } else {
             format!("Installed: {}\n{line}", id.display_version())
         };
-        let hero = PageHeader::new(title)
-            .compact()
-            .mark(BrandMark::squircle(
+        let mut header = PageHeader::new(title).compact().subtitle(sub);
+        if !p.narrow {
+            header = header.mark(BrandMark::squircle(
                 LucideIcon::Download,
                 0x8295a9,
                 0x415169,
                 38.,
-            ))
-            .subtitle(sub)
+            ));
+        }
+        let hero = header
             .maybe_right((!manual).then(|| {
-                UiSurface::row_wrap()
-                    .gap_1()
-                    .children(ctrls)
+                v_flex()
+                    .items_end()
+                    .gap_1p5()
+                    .child(UiSurface::row_wrap().gap_1().children(ctrls))
+                    .children(connection_action)
                     .into_any_element()
             }))
             .render(p.cx)
@@ -854,7 +902,14 @@ impl WorkspaceWindow {
         if embedded {
             self.add_desktop_controls_sec(&mut p, dis);
         }
-        self.add_updater_sec(&mut p, eff, prof_name, prefs.auto_check_updates, dis);
+        self.add_updater_sec(
+            &mut p,
+            eff,
+            prof_name,
+            door.paranoid.enabled,
+            prefs.auto_check_updates,
+            dis,
+        );
         let packs_col = self.render_runtime_packs_col(narrow, break_mode, p.cx);
         p.free_at(A::RuntimePacks, packs_col);
 
