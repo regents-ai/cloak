@@ -130,21 +130,25 @@ pub(crate) struct LocalModelEntry {
 }
 
 impl LocalModelEntry {
-    fn needs_disk_space(&self, free: u64) -> bool {
-        if self.installed || free == 0 || (self.has_partials && self.partial_bytes == 0) {
-            return false;
+    fn disk_shortfall(&self, free: u64) -> u64 {
+        if self.installed || free == 0 {
+            return 0;
         }
         let total = if self.pinned_files.is_empty() {
             (self.download_gb * 1e9).ceil() as u64
         } else {
             self.pinned_files.iter().map(|f| f.size).sum()
         };
-        total.saturating_sub(self.partial_bytes) > free
+        total
+            .saturating_sub(self.partial_bytes)
+            .saturating_sub(free)
     }
 
     pub(crate) fn fit_label(&self, ram_gib: u32, free: u64) -> String {
-        if self.needs_disk_space(free) {
-            format!("{:.1} GB free · Needs more space", free as f64 / 1e9)
+        let missing = self.disk_shortfall(free);
+        if missing > 0 {
+            let tenths = missing.div_ceil(100_000_000);
+            format!("Free {:.1} GB more", tenths as f64 / 10.0)
         } else if ram_gib < self.min_ram_gib {
             "Needs more RAM".into()
         } else {
@@ -522,7 +526,7 @@ pub(crate) fn build_local_model_catalog_with_space(
     }
 
     let priority = catalog_recommendation_priority(hw.ram_gib, hw.is_apple_silicon());
-    // Keep the hardware order within each group. Prefer a download over a manual import.
+    // Keep hardware order among downloads that fit. Otherwise minimize the space to free.
     let pick = priority
         .iter()
         .filter_map(|&id| {
@@ -532,10 +536,9 @@ pub(crate) fn build_local_model_catalog_with_space(
         })
         .min_by_key(|&ix| {
             let m = &entries[ix];
-            (
-                !m.has_partials && m.needs_disk_space(free),
-                !m.installed && m.pinned_catalog_id.is_none(),
-            )
+            let missing = m.disk_shortfall(free);
+            let manual = !m.installed && m.pinned_catalog_id.is_none();
+            (missing > 0, manual, missing)
         });
     if let Some(ix) = pick {
         entries[ix].recommended_for_host = true;

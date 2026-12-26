@@ -149,9 +149,10 @@ impl ActiveRunCancel {
     }
 }
 
-/// Real cross-OS free disk space probe (zero hardcoded constants).
-pub(crate) fn probe_available_disk_bytes(path: &Path) -> u64 {
-    let dir = path
+/// The models folder can live on a different volume from the profile.
+pub(crate) fn probe_available_disk_bytes(data_dir: &Path) -> u64 {
+    let models_dir = default_models_dir(data_dir);
+    let dir = models_dir
         .ancestors()
         .find(|p| p.exists())
         .unwrap_or(Path::new("."));

@@ -249,7 +249,7 @@ pub fn classify_download_outcome(
                 }
                 Some("429" | "503") => "The download host is busy. Try again shortly.",
                 _ if status.has_partials || status.installed_bytes > 0 => {
-                    "The download stopped. Choose Resume to continue."
+                    "The download stopped. Resume it in Local Models."
                 }
                 _ => "The download stopped. Try again.",
             }

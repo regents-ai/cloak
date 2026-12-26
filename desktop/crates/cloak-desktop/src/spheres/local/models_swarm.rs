@@ -3707,7 +3707,6 @@ fn render_recommended_model_card(
 ) -> Stateful<Div> {
     let rec_active =
         active_dl.filter(|a| a.matches_model(&rec.id, rec.pinned_catalog_id.as_deref()));
-    let online_ok = direct_downloads_allowed(policy.0, policy.1);
     UiSurface::titled_card(
         "local-models-recommended-card",
         format!("Hardware-Matched Pick · {}", rec.display_name),
@@ -3733,7 +3732,7 @@ fn render_recommended_model_card(
             )
             .child(model_download_button(rec, rec_active, true, policy, cx)),
     )
-    .children(model_download_details(rec, rec_active, online_ok, cx))
+    .children(model_download_details(rec, rec_active, cx))
     .child(render_model_source_row(
         "recommended-model-url",
         rec,
@@ -3944,7 +3943,6 @@ fn model_download_button(
 pub(crate) fn model_download_details(
     model: &LocalModelEntry,
     active: Option<&ActiveDownloadView>,
-    online_ok: bool,
     cx: &App,
 ) -> Option<Div> {
     if let Some(download) = active {
@@ -3953,18 +3951,13 @@ pub(crate) fn model_download_details(
     if model.installed || !model.has_partials || model.partial_bytes == 0 {
         return None;
     }
-    let hint = if model.pinned_catalog_id.is_none() {
-        "import or verify local files in Model Studio"
-    } else if !online_ok {
-        "paused by privacy mode — switch to Private cloud above to resume"
+    let status = if model.pinned_catalog_id.is_none() {
+        "Check files in Model Studio"
     } else {
-        "click Resume to continue SHA-256 verification"
+        "Download paused"
     };
     Some(UiSurface::quiet(
-        format!(
-            "Partial download on disk: {} saved ({hint}).",
-            Format::bytes(model.partial_bytes)
-        ),
+        format!("{status} · {} saved", Format::bytes(model.partial_bytes)),
         cx,
     ))
 }
@@ -3985,7 +3978,7 @@ fn render_model_row_card(
     models_dir: &Path,
     cx: &mut Context<WorkspaceWindow>,
 ) -> Stateful<Div> {
-    let (online_ok, locked) = (direct_downloads_allowed(policy.0, policy.1), policy.2);
+    let locked = policy.2;
     let can_delete_curated = m
         .pinned_catalog_id
         .as_deref()
@@ -4122,7 +4115,7 @@ fn render_model_row_card(
                 )
                 .child(actions),
         )
-        .children(model_download_details(m, row_active, online_ok, cx))
+        .children(model_download_details(m, row_active, cx))
         .child(UiSurface::quiet(Format::end_truncate(&m.summary, 180), cx))
         .when(
             m.category == ModelCategoryTab::UncensoredAbliterated

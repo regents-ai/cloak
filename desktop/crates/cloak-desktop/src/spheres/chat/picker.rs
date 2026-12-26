@@ -910,7 +910,8 @@ impl RenderOnce for MissingModelCard {
                 Format::pick(self.show_details, "Hide details", "Details"),
                 Btn::Ghost,
                 |u| u.s.show_model_source = !u.s.show_model_source,
-            );
+            )
+            .accessibility_label(Format::pick(self.show_details, "Hide model details", "Show model details"));
             let (summary, label, url) = if let Some(r) = rec.as_ref() {
                 let label = Format::pick(r.pinned_catalog_id.is_some(), "Download source", "Model repo (manual import)");
                 let summary = format!(
@@ -929,7 +930,7 @@ impl RenderOnce for MissingModelCard {
                 .child(UiSurface::quiet(summary, cx).min_w_0().max_w_full())
                 .child(details_btn));
             if let Some(r) = rec.as_ref() {
-                card = card.children(model_download_details(r, rec_active, online_ok, cx));
+                card = card.children(model_download_details(r, rec_active, cx));
             }
             if self.show_details {
                 card = card.child(render_wrapped_url_row("chat-missing-model-url", label, url, cx));
