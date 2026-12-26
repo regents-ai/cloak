@@ -7,9 +7,7 @@ use super::super::break_ui::{
     preview_provider_cooldown,
 };
 use super::super::schema::{CloudProviderKey, CloudProviderSchema};
-use super::super::state::{
-    BoundlessMethod, CloudPostureStamp, CloudUiState, OpenGradientTab, OrbioModeTab,
-};
+use super::super::state::{CloudPostureStamp, CloudUiState, OpenGradientTab, OrbioModeTab};
 use crate::spheres::shared_integration::{ensure, redacted_error};
 use crate::workspace::WorkspaceWindow;
 use chrono::Utc;
@@ -45,7 +43,7 @@ fn provider_has_live_config(key: CloudProviderKey, ui: &CloudUiState) -> bool {
             OpenGradientTab::PrivateOhttp => has_key || vault.opengradient_auth_present,
             OpenGradientTab::VerifiedX402 => wallet(WalletKind::OpenGradient),
         },
-        CloudProviderKey::Boundless if ui.boundless_method != BoundlessMethod::ApiKey => {
+        CloudProviderKey::Boundless if ui.boundless_method.requires_wallet_payment() => {
             wallet(WalletKind::Tempo)
         }
         CloudProviderKey::Venice if !ui.venice_pays_with_key => wallet(WalletKind::Venice),

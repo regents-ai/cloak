@@ -1131,7 +1131,7 @@ impl WorkspaceWindow {
         narrow_320: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let policy = PackPolicy::from_session(self.session.read(cx));
+        let policy = self.session.read(cx).pack_policy();
         let snap = RuntimePacksGlobal::sync_and_snapshot(
             &self.window_id,
             &self.service.data_dir(),
@@ -1484,7 +1484,7 @@ impl WorkspaceWindow {
         if !ui_ent.read(cx).local_models_dir_scanned {
             self.refresh_local_models_disk_status(cx);
         }
-        let policy = PackPolicy::from_session(self.session.read(cx));
+        let policy = self.session.read(cx).pack_policy();
         let p_snap = RuntimePacksGlobal::sync_and_snapshot(
             &self.window_id,
             &self.service.data_dir(),

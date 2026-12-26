@@ -9,7 +9,7 @@ use super::schema::{
 };
 use super::tabs_primary::door_gateway_short_status;
 use crate::runtime_packs::{
-    PackPolicy, RuntimePackGroup, RuntimePackStatus, RuntimePacksGlobal, pack_action_view,
+    RuntimePackGroup, RuntimePackStatus, RuntimePacksGlobal, pack_action_view,
 };
 use crate::shared_shell::from_core_profile;
 use crate::state::{GuardToken, spawn_guarded};
@@ -784,7 +784,7 @@ impl WorkspaceWindow {
         tor_connected: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let policy = PackPolicy::from_session(self.session.read(cx));
+        let policy = self.session.read(cx).pack_policy();
         let ui = self.settings_entry(cx).0;
         let (expanded, fallback) = (ui.expanded_packs, ui.pack_notice.clone());
         let notice = RuntimePacksGlobal::notice(&self.window_id, cx).or(fallback);
@@ -1081,7 +1081,7 @@ impl WorkspaceWindow {
         let in_break = break_mode != BM::Normal;
         let door = self.service.door_gateway_snapshot();
         let active_port = door.bound_port.unwrap_or(door.configured_port);
-        let policy = PackPolicy::from_session(&sess);
+        let policy = sess.pack_policy();
         let readonly = in_break || sess.locked || self.service.has_external_readonly_host();
         let mut p = Page::with_act(
             self,

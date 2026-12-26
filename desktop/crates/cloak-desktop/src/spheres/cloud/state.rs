@@ -19,7 +19,7 @@ use cloak_core::provider_registry::{CloudPrivacyTag, RuntimePrivacyContext};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::read_bounded_regular_file_if_present;
 use cloak_core::vault::WalletKind;
-use cloak_desktop_service::{ServiceSnapshot, TurnNearProof};
+use cloak_desktop_service::{BoundlessRailKind, ServiceSnapshot, TurnNearProof};
 use cloak_platform::chrome::CloudSubRoute;
 use cloak_ui_kit::WindowStore;
 use gpui_kit::component::input::InputState;
@@ -40,24 +40,6 @@ pub enum OpenGradientTab {
     #[default]
     PrivateOhttp,
     VerifiedX402,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BoundlessMethod {
-    #[default]
-    Base,
-    Tempo,
-    ApiKey,
-}
-
-impl BoundlessMethod {
-    pub const fn route_id(self) -> &'static str {
-        match self {
-            Self::Base => "boundless_x402",
-            Self::Tempo => "tempo",
-            Self::ApiKey => "boundless_key",
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -233,7 +215,7 @@ default_struct! {
     pub struct CloudUiState {
         pub active_tab: CloudTab = CloudTab::Overview,
     pub providers_menu_open: bool,
-    pub boundless_method: BoundlessMethod,
+    pub boundless_method: BoundlessRailKind = BoundlessRailKind::BaseX402,
     pub selected_tags: BTreeSet<CloudPrivacyTag>,
     pub selected_model_styles: BTreeSet<cloak_core::ModelStyleTag>,
     pub analytics_range: ActivityRangeFilter = ActivityRangeFilter::ThirtyDays,
@@ -375,7 +357,7 @@ impl CloudUiState {
         }
     }
 
-    pub fn select_boundless_method(&mut self, method: BoundlessMethod) {
+    pub fn select_boundless_method(&mut self, method: BoundlessRailKind) {
         if self.boundless_method != method {
             self.boundless_method = method;
             self.clear_idle_wallet_setup();
@@ -392,13 +374,13 @@ impl CloudUiState {
         let route = sub.map(|slug| slug.trim().to_ascii_lowercase());
         match route.as_deref() {
             Some("boundless_x402" | "boundless-x402") => {
-                self.select_boundless_method(BoundlessMethod::Base);
+                self.select_boundless_method(BoundlessRailKind::BaseX402);
             }
             Some("tempo" | "mpp") => {
-                self.select_boundless_method(BoundlessMethod::Tempo);
+                self.select_boundless_method(BoundlessRailKind::Tempo);
             }
             Some("boundless_key" | "boundless-key") => {
-                self.select_boundless_method(BoundlessMethod::ApiKey);
+                self.select_boundless_method(BoundlessRailKind::ApiKey);
             }
             Some("orbio_incognito") => self.orbio_mode = OrbioModeTab::Incognito,
             Some("orbio_gateway") => self.orbio_mode = OrbioModeTab::Gateway,
