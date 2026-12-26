@@ -752,6 +752,19 @@ fn chain_ref_display_name(chain_ref: &str) -> String {
     }
 }
 
+impl CloudRailBalancesSnapshot {
+    /// A menu-bar total uses the same quotes as Cloud without reading the ledger
+    /// again. Omit partial totals and never count shielded or role-isolated funds.
+    pub fn public_wallet_total(positions: &[wallet_clear_sign_core::Position]) -> Option<u64> {
+        let mut amounts = positions
+            .iter()
+            .filter(|p| p.privacy_context == wallet_clear_sign_core::PrivacyContext::Public)
+            .map(position_micro_usd);
+        let first = amounts.next()??;
+        amounts.try_fold(first, |sum, value| sum.checked_add(value?))
+    }
+}
+
 fn position_micro_usd(pos: &wallet_clear_sign_core::Position) -> Option<u64> {
     if pos.freshness != FreshnessStatus::Fresh {
         return None;

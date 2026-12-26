@@ -1549,10 +1549,9 @@ mod macos_native_shell {
     };
     use super::{objc_msgSend, objc_release};
     use crate::{
-        NativeTrayConfig, PlatformError, TrayAction, TrayBackend, TrayEventCallback, TrayMenuState,
-        TrayStatus, build_native_tray_menu, draw_regents_crown, format_tray_door_status,
+        NativeTrayConfig, PlatformError, TrayBackend, TrayEventCallback, TrayMenuState, TrayStatus,
+        draw_regents_crown, format_tray_door_status,
     };
-    use std::collections::BTreeMap;
     use std::ffi::{CStr, c_char, c_int, c_ulong, c_void};
     use std::process::{Command, Stdio};
     use std::ptr;
@@ -1577,20 +1576,6 @@ mod macos_native_shell {
 
     #[link(name = "objc", kind = "dylib")]
     unsafe extern "C" {
-        fn objc_lookUpClass(name: *const c_char) -> *mut c_void;
-        fn objc_allocateClassPair(
-            superclass: *mut c_void,
-            name: *const c_char,
-            extra_bytes: usize,
-        ) -> *mut c_void;
-        fn objc_registerClassPair(cls: *mut c_void);
-        fn objc_disposeClassPair(cls: *mut c_void);
-        fn class_addMethod(
-            cls: *mut c_void,
-            name: *mut c_void,
-            imp: *const c_void,
-            types: *const c_char,
-        ) -> i8;
         fn objc_retain(obj: *mut c_void) -> *mut c_void;
     }
 
@@ -1606,7 +1591,6 @@ mod macos_native_shell {
     }
 
     objc_method!(fn msg_void_isize(val: isize));
-    objc_method!(fn msg_ptr_isize(val: isize) -> *mut c_void);
     objc_method!(fn msg_ptr_f64(val: f64) -> *mut c_void);
     objc_method!(fn msg_ptr_2(a: *const c_void, b: *const c_void) -> *mut c_void);
     objc_method!(fn msg_ptr_3(a: *const c_void, b: *const c_void, c: *const c_void) -> *mut c_void);
@@ -1697,80 +1681,23 @@ mod macos_native_shell {
         !c.is_null() && unsafe { is_main(c, sel(c"isMainThread")) != 0 }
     }
 
-    fn tray_dispatch_map() -> &'static Mutex<BTreeMap<usize, TrayEventCallback>> {
-        static MAP: OnceLock<Mutex<BTreeMap<usize, TrayEventCallback>>> = OnceLock::new();
-        MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
-    }
-
-    unsafe extern "C" fn on_tray_menu_item(
-        this: *mut c_void,
-        _cmd: *mut c_void,
-        sender: *mut c_void,
-    ) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _pool = PoolGuard::push();
-            if this.is_null() || sender.is_null() {
-                return;
-            }
-            let Some(action) = TrayAction::from_tag(unsafe { send_isize(sender, c"tag") }) else {
-                return;
-            };
-            if let Some(cb) = tray_dispatch_map()
-                .lock()
-                .ok()
-                .and_then(|m| m.get(&(this as usize)).cloned())
-            {
-                cb(action);
-            }
-        }));
-    }
-
-    fn ensure_tray_target_class() -> *mut c_void {
-        static CLS: OnceLock<usize> = OnceLock::new();
-        *CLS.get_or_init(|| {
-            let name = c"CloakNativeTrayTarget";
-            let existing = unsafe { objc_lookUpClass(name.as_ptr()) };
-            if !existing.is_null() {
-                return existing as usize;
-            }
-            let ns_object = cls(c"NSObject");
-            if ns_object.is_null() {
-                return 0;
-            }
-            let c = unsafe { objc_allocateClassPair(ns_object, name.as_ptr(), 0) };
-            if c.is_null() {
-                return 0;
-            }
-            let imp = on_tray_menu_item as *const () as *const c_void;
-            if unsafe { class_addMethod(c, sel(c"cloakTrayAction:"), imp, c"v@:@".as_ptr()) } == 0 {
-                unsafe { objc_disposeClassPair(c) };
-                return 0;
-            }
-            unsafe { objc_registerClassPair(c) };
-            c as usize
-        }) as *mut c_void
-    }
-
     mod menu;
 
     struct MacOsTrayInner {
         status_item: *mut c_void,
-        menu: *mut c_void,
-        target: *mut c_void,
+        panel: objc2::rc::Retained<menu::CloakTrayPanel>,
         display_name: String,
         dev_badge: Option<String>,
         is_dev: bool,
-        last_state: Option<TrayMenuState>,
     }
 
     unsafe impl Send for MacOsTrayInner {}
 
     impl MacOsTrayInner {
         unsafe fn apply_state(&mut self, state: &TrayMenuState) {
-            if self.last_state.as_ref() == Some(state) {
+            if !self.panel.update(state) {
                 return;
             }
-            unsafe { menu::refresh(self.menu, self.target, state) };
             let button = unsafe { send_ptr(self.status_item, c"button") };
             if button.is_null() {
                 return;
@@ -1830,7 +1757,6 @@ mod macos_native_shell {
                 msg_void_isize(button, sel(c"setImagePosition:"), img_pos);
                 set_cf_str(button, c"setToolTip:", &tooltip);
             }
-            self.last_state = Some(state.clone());
         }
     }
 
@@ -1851,14 +1777,7 @@ mod macos_native_shell {
             if unsafe { NSApp }.is_null() {
                 return Err("NSApplication is not initialized.");
             }
-            let (bar_cls, menu_cls, target_cls) = (
-                cls(c"NSStatusBar"),
-                cls(c"NSMenu"),
-                ensure_tray_target_class(),
-            );
-            if bar_cls.is_null() || menu_cls.is_null() || target_cls.is_null() {
-                return Err("AppKit status bar classes are unavailable.");
-            }
+            let bar_cls = cls(c"NSStatusBar");
             let bar = unsafe { send_ptr(bar_cls, c"systemStatusBar") };
             if bar.is_null() {
                 return Err("NSStatusBar.systemStatusBar returned null.");
@@ -1874,19 +1793,20 @@ mod macos_native_shell {
                 return Err("macOS refused to allocate NSStatusItem.");
             }
             unsafe { objc_retain(item) };
-            let (menu, target) = unsafe { (alloc_init(menu_cls), alloc_init(target_cls)) };
-            if menu.is_null() || target.is_null() {
+            // NSStatusItem owns its NSStatusBarButton for the lifetime of the tray.
+            let button = unsafe {
+                send_ptr(item, c"button")
+                    .cast::<objc2_app_kit::NSButton>()
+                    .as_ref()
+            };
+            let Some(button) = button else {
                 unsafe {
-                    for p in [menu, target] {
-                        if !p.is_null() {
-                            objc_release(p);
-                        }
-                    }
                     send_void_ptr(bar, c"removeStatusItem:", item);
                     objc_release(item);
                 }
-                return Err("Failed to allocate NSMenu or tray target.");
-            }
+                return Err("macOS did not provide a menu bar button.");
+            };
+            let panel = menu::CloakTrayPanel::attach(button, callback);
             let bundle_id = if config.bundle_id.trim().is_empty() {
                 super::MACOS_BUNDLE_ID_PROD
             } else {
@@ -1899,23 +1819,16 @@ mod macos_native_shell {
                 .map(|c| format!("DEV {c}"));
             unsafe {
                 set_cf_str(item, c"setAutosaveName:", &autosave);
-                send_void_bool(menu, c"setAutoenablesItems:", false);
-            }
-            if let Ok(mut map) = tray_dispatch_map().lock() {
-                map.insert(target as usize, callback);
             }
             let mut inner = MacOsTrayInner {
                 status_item: item,
-                menu,
-                target,
+                panel,
                 display_name: config.display_name,
                 dev_badge,
                 is_dev: config.is_dev || config.dev_letter.is_some(),
-                last_state: None,
             };
             unsafe {
                 inner.apply_state(&config.initial_state);
-                send_void_ptr(inner.status_item, c"setMenu:", inner.menu);
                 send_void_bool(inner.status_item, c"setVisible:", true);
             }
             Ok((inner, format!("macOS NSStatusItem ({autosave})")))
@@ -1951,6 +1864,9 @@ mod macos_native_shell {
             if let Ok(guard) = self.inner.lock()
                 && let Some(inner) = guard.as_ref()
             {
+                if !visible {
+                    inner.panel.close();
+                }
                 unsafe { send_void_bool(inner.status_item, c"setVisible:", visible) };
             }
         }
@@ -1971,7 +1887,7 @@ mod macos_native_shell {
     fn release_tray_inner(inner: MacOsTrayInner) {
         let _pool = PoolGuard::push();
         unsafe {
-            send_void_ptr(inner.status_item, c"setMenu:", ptr::null());
+            inner.panel.close();
             let bar_cls = cls(c"NSStatusBar");
             if !bar_cls.is_null() {
                 let bar = send_ptr(bar_cls, c"systemStatusBar");
@@ -1979,8 +1895,6 @@ mod macos_native_shell {
                     send_void_ptr(bar, c"removeStatusItem:", inner.status_item);
                 }
             }
-            objc_release(inner.menu);
-            objc_release(inner.target);
             objc_release(inner.status_item);
         }
     }
@@ -1998,9 +1912,6 @@ mod macos_native_shell {
             let Some(inner) = self.inner.lock().ok().and_then(|mut g| g.take()) else {
                 return;
             };
-            if let Ok(mut map) = tray_dispatch_map().lock() {
-                map.remove(&(inner.target as usize));
-            }
             if is_main_thread() {
                 release_tray_inner(inner);
             } else {

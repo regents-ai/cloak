@@ -5,7 +5,72 @@ use cloak_ui_kit::{BrandMark, SearchInput, ThemeTokens};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{Sizable as _, button::ButtonVariants as _};
 
+fn method_label(route: DoorRoute) -> &'static str {
+    match route {
+        DoorRoute::Tempo => "Tempo",
+        DoorRoute::BoundlessX402 => "Base x402",
+        DoorRoute::BoundlessKey => "API key",
+        DoorRoute::OrbioIncognito => "Incognito",
+        DoorRoute::OrbioGateway => "Gateway",
+        DoorRoute::OpenGradientPrivate => "Private",
+        DoorRoute::OpenGradientVerified => "Verified",
+        _ => cloud_route_short_label(route),
+    }
+}
+
 impl WorkspaceWindow {
+    pub(crate) fn tray_panel_state(
+        cloud: &CloudAgentRoutingSnapshot,
+        incognito: bool,
+        positions: &[wallet_clear_sign_core::Position],
+    ) -> cloak_platform::TrayPanelState {
+        use crate::spheres::cloud::cloud_provider_logo;
+        use cloak_desktop_service::domains::types::CloudRailBalancesSnapshot;
+        use cloak_platform::{TrayPanelState, TrayRoute};
+        use cloak_ui_kit::CloakAssets;
+
+        let current = CloudProviderKey::ALL
+            .iter()
+            .copied()
+            .find(|key| key.door_routes().contains(&cloud.selected_route))
+            .filter(|_| cloud.security_profile.allows_route(cloud.selected_route));
+        let provider_logo = current.and_then(cloud_provider_logo).and_then(|logo| {
+            let std::borrow::Cow::Borrowed(bytes) =
+                CloakAssets.load(logo.asset_path(true)).ok()??
+            else {
+                return None;
+            };
+            Some((bytes, logo.is_template()))
+        });
+        let methods = current.map_or(&[][..], |key| key.door_routes());
+        let routes = ALL_CLOUD_ROUTES
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, route)| cloud.security_profile.allows_route(*route))
+            .map(|(id, route)| TrayRoute {
+                id,
+                title: cloud_route_short_label(route),
+                selected: route == cloud.selected_route,
+                method: (methods.len() > 1 && methods.contains(&route))
+                    .then(|| method_label(route)),
+            })
+            .collect();
+        TrayPanelState {
+            incognito,
+            routed_apps: cloud.routed_agent_count,
+            routes,
+            provider_logo,
+            daily_presets: CAP_PRESETS,
+            cloud_balance: if cloud.offline || cloud.security_profile == SecurityProfile::LocalOnly
+            {
+                None
+            } else {
+                CloudRailBalancesSnapshot::public_wallet_total(positions).map(Format::usd_micros)
+            },
+        }
+    }
+
     fn choose_app_route(&mut self, route: DoorRoute, cx: &mut Context<Self>) {
         let result = self
             .service
@@ -171,16 +236,7 @@ impl WorkspaceWindow {
                         r.child(UiSurface::quiet(cloud_provider_display_label(key), cx))
                     })
                     .children(key.door_routes().iter().copied().map(|r| {
-                        let label = match r {
-                            DoorRoute::Tempo => "Tempo",
-                            DoorRoute::BoundlessX402 => "Base",
-                            DoorRoute::BoundlessKey => "API key",
-                            DoorRoute::OrbioIncognito => "Incognito",
-                            DoorRoute::OrbioGateway => "Gateway",
-                            DoorRoute::OpenGradientPrivate => "Private",
-                            DoorRoute::OpenGradientVerified => "Verified",
-                            _ => cloud_route_short_label(r),
-                        };
+                        let label = method_label(r);
                         Btn::choice(
                             format!("qc-provider-{}", r.as_str()),
                             label,

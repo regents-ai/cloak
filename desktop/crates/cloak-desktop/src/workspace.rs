@@ -494,7 +494,13 @@ impl WorkspaceWindow {
             .insert(my_win_id, (my_handle, my_weak));
         init_native_hotkeys(&service, &window_id, cx);
         let init_sess = session.read(cx).clone();
-        init_native_tray(&service, &init_sess, &init_profile_label, cx);
+        init_native_tray(
+            &service,
+            &init_sess,
+            &snap.positions,
+            &init_profile_label,
+            cx,
+        );
         init_door_bootstrap(&service, &window_id, cx);
         let close_sub = bind_workspace_close_sub(my_win_id, &window_id, &service, cx);
         let shortcuts = Self::listen_for_shortcuts(my_win_id, window_id.clone(), cx);
@@ -635,6 +641,7 @@ impl WorkspaceWindow {
         let next = build_tray_menu_state(
             &door,
             Some(&cloud),
+            &self.funds.read(cx).positions,
             (s.locked, s.offline_session_enforced, s.security_profile),
             profile_label,
             avail,
@@ -734,22 +741,59 @@ impl WorkspaceWindow {
                     self.toggle_connected_apps(cx);
                 }
             }
-            TrayAction::ToggleCloudRouting => self.run_cloud_tray_op(
-                true,
-                |svc| {
-                    let en = !svc.cloud_routing_snapshot().enabled;
-                    svc.cloud_routing_set_enabled(en, None)
-                },
-                window,
-                cx,
-            ),
+            TrayAction::SetAppRequests(on) => self.set_app_requests(on, cx),
+            TrayAction::SetIncognito(on) => self.trigger_firewall_patch((None, Some(on), None), cx),
+            TrayAction::SelectCloudRoute(id) => {
+                if let Some(&route) = cloak_desktop_service::ALL_CLOUD_ROUTES.get(id) {
+                    self.run_cloud_tray_op(
+                        true,
+                        |svc| {
+                            let cloud = svc.cloud_routing_snapshot();
+                            if cloud.selected_route == route {
+                                Ok(cloud)
+                            } else {
+                                svc.cloud_routing_select_route(route)
+                            }
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            TrayAction::OpenProviderSettings => {
+                activate(window, cx);
+                let route = self.service.cloud_routing_snapshot().selected_route;
+                let sub = cloak_platform::chrome::CloudSubRoute::from_alias(route.as_str())
+                    .unwrap_or(cloak_platform::chrome::CloudSubRoute::Overview);
+                self.navigate_destination(CloakDestination::Cloud { sub }, window, cx);
+            }
+            TrayAction::ReviewDailyCap(amount) => {
+                activate(window, cx);
+                self.review_daily_cap(amount, window, cx);
+            }
+            TrayAction::ToggleCloudRouting | TrayAction::SetCloudRouting(_) => self
+                .run_cloud_tray_op(
+                    true,
+                    |svc| {
+                        let en = match action {
+                            TrayAction::SetCloudRouting(on) => on,
+                            _ => !svc.cloud_routing_snapshot().enabled,
+                        };
+                        svc.cloud_routing_set_enabled(en, None)
+                    },
+                    window,
+                    cx,
+                ),
             TrayAction::CycleCloudProvider => {
                 self.run_cloud_tray_op(true, DesktopService::cloud_routing_cycle_route, window, cx)
             }
-            TrayAction::ToggleCloudTor => self.run_cloud_tray_op(
+            TrayAction::ToggleCloudTor | TrayAction::SetCloudTor(_) => self.run_cloud_tray_op(
                 false,
                 |svc| {
-                    let tor = !svc.cloud_routing_snapshot().token_tor;
+                    let tor = match action {
+                        TrayAction::SetCloudTor(on) => on,
+                        _ => !svc.cloud_routing_snapshot().token_tor,
+                    };
                     svc.cloud_routing_set_tor(tor)
                 },
                 window,
@@ -2929,6 +2973,7 @@ fn init_native_hotkeys(
 fn init_native_tray(
     service: &DesktopService,
     sess: &AppSession,
+    positions: &[wallet_clear_sign_core::Position],
     profile_label: &str,
     cx: &mut Context<WorkspaceWindow>,
 ) {
@@ -2954,6 +2999,7 @@ fn init_native_tray(
     let init_state = build_tray_menu_state(
         &door,
         Some(&cloud),
+        positions,
         posture,
         profile_label.to_owned(),
         avail,
@@ -3234,6 +3280,7 @@ pub fn sync_native_tray_after_lock(
         build_tray_menu_state(
             door,
             None,
+            &[],
             (locked, offline_session, security_profile),
             profile_label,
             avail,
@@ -3245,6 +3292,7 @@ pub fn sync_native_tray_after_lock(
 fn build_tray_menu_state(
     door: &DoorGatewaySnapshot,
     cloud: Option<&cloak_desktop_service::CloudAgentRoutingSnapshot>,
+    positions: &[wallet_clear_sign_core::Position],
     (locked, offline_session, security_profile): (bool, bool, SecurityProfile),
     profile_label: String,
     available_version: Option<String>,
@@ -3256,6 +3304,11 @@ fn build_tray_menu_state(
     };
     let gate = evaluate_signed_updater_gate(wire, offline_session, false);
     TrayMenuState {
+        panel: cloud
+            .filter(|_| !locked)
+            .map_or_else(Default::default, |snap| {
+                WorkspaceWindow::tray_panel_state(snap, door.active_policy.mask_entities, positions)
+            }),
         door_port: door.bound_port.unwrap_or(door.configured_port),
         door_running: door.running,
         door_paused: door.paused,

@@ -406,10 +406,17 @@ pub enum TrayAction {
     PickTempo,
     PickZkapi,
     StopCloudSession,
+    SetAppRequests(bool),
+    SetIncognito(bool),
+    SetCloudRouting(bool),
+    SetCloudTor(bool),
+    SelectCloudRoute(usize),
+    OpenProviderSettings,
+    ReviewDailyCap(Option<u32>),
 }
 
 impl TrayAction {
-    const ALL: [Self; 23] = {
+    const ALL: [Self; 24] = {
         use TrayAction::*;
         [
             OpenCloak,
@@ -435,11 +442,17 @@ impl TrayAction {
             PickTempo,
             PickZkapi,
             StopCloudSession,
+            OpenProviderSettings,
         ]
     };
 
-    pub const fn tag(self) -> i32 {
-        (self as i32) + 1
+    /// Only the fixed items in the Windows and Linux menus have numeric IDs.
+    /// Interactive controls pass the full action directly to the callback.
+    pub fn tag(self) -> i32 {
+        Self::ALL
+            .iter()
+            .position(|item| *item == self)
+            .map_or(0, |i| i as i32 + 1)
     }
 
     pub const fn from_tag(tag: isize) -> Option<Self> {
@@ -471,10 +484,32 @@ impl TrayMenuEntry {
     };
 }
 
+/// Extra controls in a native panel. Route IDs index the fixed catalog, never a
+/// filtered or ranked list, so a ranking change cannot redirect an open picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayRoute {
+    pub id: usize,
+    pub title: &'static str,
+    pub method: Option<&'static str>,
+    pub selected: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TrayPanelState {
+    pub incognito: bool,
+    pub routed_apps: usize,
+    pub routes: Vec<TrayRoute>,
+    pub provider_logo: Option<(&'static [u8], bool)>,
+    pub cloud_balance: Option<String>,
+    pub daily_presets: &'static [u32],
+}
+
 /// Live state snapshot reflected in the native OS menu bar / system tray.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayMenuState {
+    #[serde(skip)]
+    pub panel: TrayPanelState,
     pub door_port: u16,
     pub door_running: bool,
     pub door_paused: bool,
@@ -509,6 +544,7 @@ pub struct TrayMenuState {
 impl Default for TrayMenuState {
     fn default() -> Self {
         Self {
+            panel: TrayPanelState::default(),
             door_port: 8742,
             door_running: false,
             door_paused: false,
