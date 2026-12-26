@@ -282,6 +282,19 @@ const BAD_DATA: &str = "The service returned an unexpected result. Try again or 
 const UNAVAILABLE: &str = "Couldn’t reach the service. Check your connection and try again.";
 
 async fn fetch(op: Operation, input: &str, via_tor: bool, tor_socks_proxy: Option<&str>) -> Result<Vec<Item>, String> {
+    let data = fetch_payload(op, input, via_tor, tor_socks_proxy).await?;
+    project(op, input, &data)
+}
+
+/// Only the public listing. No query or agent identity goes to Chainagent.
+pub async fn public_prediction_chains(profile: SecurityProfile, offline: bool) -> Result<Value, String> {
+    if profile != SecurityProfile::PrivateCloud || offline {
+        return Err("Switch to Normal Web and go online to read Chainagent.".into());
+    }
+    fetch_payload(Operation::Chains, "", false, None).await
+}
+
+async fn fetch_payload(op: Operation, input: &str, via_tor: bool, tor_socks_proxy: Option<&str>) -> Result<Value, String> {
     use Operation::*;
     let mut query = vec![];
     let path = match op {
@@ -320,8 +333,7 @@ async fn fetch(op: Operation, input: &str, via_tor: bool, tor_socks_proxy: Optio
         BoundedReadError::Oversized => BAD_DATA,
         BoundedReadError::Transport => UNAVAILABLE,
     })?;
-    let data = serde_json::from_slice(&bytes).map_err(|_| BAD_DATA)?;
-    project(op, input, &data)
+    serde_json::from_slice(&bytes).map_err(|_| BAD_DATA.to_owned())
 }
 
 // Display selected scalar fields as text only. Never pass markup, suggested

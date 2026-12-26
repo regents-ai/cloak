@@ -1612,7 +1612,7 @@ fn collect_guidance_items(
     if vc.ws.missing_local_model && t.is_none_or(|t| t.selected_route_id == "local") {
         items.push(render_missing_model_card(vc, cx).into_any_element());
     }
-    if f.welcome {
+    if f.welcome && t.is_none_or(|tr| !tr.exclude_personal_context || tr.draft.is_empty()) {
         items.push(render_empty_welcome_state(vc, t, f, cx).into_any_element());
     }
     items

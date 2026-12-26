@@ -108,6 +108,7 @@ pub mod paranoid;
 pub mod pearl;
 pub mod permissions;
 pub mod pin_updates;
+pub mod predict;
 pub mod prime;
 pub mod privacy_guardrails;
 pub mod privacy_shield;

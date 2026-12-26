@@ -3346,7 +3346,7 @@ impl WorkspaceWindow {
                 .render_private_funds_sphere(window, cx)
                 .into_any_element(),
             CloakSphere::Work => self.render_work_sphere(cx).into_any_element(),
-            CloakSphere::Regents => self.render_regents_sphere(cx).into_any_element(),
+            CloakSphere::Regents => self.render_regents_sphere(window, cx).into_any_element(),
             CloakSphere::Settings => self.render_settings_sphere(cx).into_any_element(),
         }
     }

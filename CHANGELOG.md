@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Start in **Regents → All Apps → Predictions** with one topic. Explore Coinbase, follow a question with Chainagent or compare both. Ask a local model, a cloud model or a desktop assistant to refine a draft. You review every suggestion. Positions stay on paper.
 - Quill’s new feather icon uses the 13 squares of the Regents crown. Look for it in the sidebar and in Customize Sidebar.
 - In dark mode, blue buttons such as **+ New** and **Download** now use solid blue with white text. Selected sidebar icons, links, focus rings, sliders and progress bars use a deeper blue. Custom teal and orange tints stay the same.
 - Upgrading from Cloak 0.11.12 on Mac keeps Inbox notes, AI Profile items, Voice Notes, spending totals and connection preferences. Review encrypted history and saved connections in **Local → Backup & Restore**. Restored apps start paused.

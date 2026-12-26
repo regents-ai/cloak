@@ -372,6 +372,7 @@ sub_route_enum! {
         Autolaunch => "autolaunch",
         Techtree => "techtree",
         Chainagent => "chainagent",
+        Predict => "predict",
         Defend => "defend",
         Protocol => "protocol",
         Companion => "mobile" | ["companion", "pairing", "phone"],
