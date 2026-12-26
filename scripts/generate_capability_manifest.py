@@ -463,7 +463,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         "service.starfish_wallet(" in "".join(_read(f"{sf_panel}/wallet/native.rs").split()),
         "Action::UseEvm(" in _read(f"{sf_panel}/wallet/native.rs"),
         "shared_wallet::tacit_signature(" in _read(sf_service),
-        "spend::prove(" in _read(sf_service),
+        "spend::prove_while_active(" in _read(sf_service),
         "self.verify_wallet_owner(" in _read(sf_service),
     ))
 
@@ -885,7 +885,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
                 "betaUpdateFeed": mac_release.get("beta_update_feed"),
                 "stableUpdateFeed": mac_release.get("update_feed"),
             },
-            "macosBeta": {"version": "0.12.0-beta.3", "channel": "beta", "tag": "0.12.0-beta.3-2643"},
+            "macosBeta": {"version": "0.12.0-beta.4", "channel": "beta", "tag": "0.12.0-beta.4-2670"},
             "windows": {"version": "0.11.5", "channel": "beta", "tag": "windows-0.11.5"},
             "linux": {"version": "0.11.5", "channel": "beta", "tag": "linux-0.11.5"},
         },
