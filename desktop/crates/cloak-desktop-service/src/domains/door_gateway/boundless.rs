@@ -43,6 +43,17 @@ impl DoorGatewayRuntime {
         !st.offline && !st.suspended_by_lock && st.security_profile == SecurityProfile::PrivateCloud
     }
 
+    fn has_pending_boundless(&self) -> bool {
+        self.can_use_boundless()
+            && self.door_state.all_spend_receipts().iter().any(|r| {
+                r.boundless.as_ref().is_some_and(|p| {
+                    (r.status == SpendReceiptStatus::Ambiguous
+                        && !(p.needs_manual_tx && p.debit.is_none()))
+                        || p.refund_pending()
+                })
+            })
+    }
+
     /// A single service owns recovery across every open window. With no pending payments
     /// the worker sleeps on Door events. It can only request read-only transaction evidence.
     fn resume_boundless_payments(self: &Arc<Self>) {
@@ -54,19 +65,16 @@ impl DoorGatewayRuntime {
                 if rt.closed.load(Ordering::Acquire) {
                     break;
                 }
-                let pending = rt.can_use_boundless()
-                    && rt.door_state.all_spend_receipts().iter().any(|r| {
-                        r.boundless.as_ref().is_some_and(|p| {
-                            (r.status == SpendReceiptStatus::Ambiguous
-                                && !(p.needs_manual_tx && p.debit.is_none()))
-                                || p.refund_pending()
-                        })
-                    });
+                let _ = changes.borrow_and_update();
+                let pending = rt.has_pending_boundless();
                 if pending {
                     let _ = rt.door_state.reconcile_boundless().await;
+                    // Consume our own receipt writes before checking if any work remains.
+                    let _ = changes.borrow_and_update();
                 }
+                let still_pending = pending && rt.has_pending_boundless();
                 drop(rt);
-                if pending {
+                if still_pending {
                     tokio::time::sleep(Duration::from_secs(25)).await;
                 } else if changes.changed().await.is_err() {
                     break;

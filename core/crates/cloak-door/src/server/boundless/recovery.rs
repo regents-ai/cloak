@@ -1,8 +1,13 @@
 use super::*;
+use cloak_core::spend_guard::OperationLifecycleStage;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Observation { transfer: Option<VerifiedTransfer>, #[serde(default)] used_not_in_window: bool }
+struct Observation {
+    transfer: Option<VerifiedTransfer>,
+    #[serde(default, alias = "authorizationUsed")]
+    used_not_in_window: bool,
+}
 
 fn debit_query(payer: &str, payee: &str, nonce: &str, amount: u64, from_block: u64, tx: Option<&str>) -> Value {
     json!({"kind": "debit", "payer": payer, "payee": payee, "nonce": nonce, "amount": amount, "fromBlock": from_block, "transaction": tx})
@@ -40,10 +45,23 @@ impl DoorState {
             let Some(p) = &receipt.boundless else { continue };
             if (receipt.status != SpendReceiptStatus::Ambiguous && !p.refund_pending())
                 || (p.needs_manual_tx && p.debit.is_none())
-                || (p.reported_debit.is_none() && !p.answered && p.debit.is_none() && Utc::now().timestamp() <= p.valid_before as i64)
+                || (p.reported_debit.is_none()
+                    && !p.answered
+                    && p.debit.is_none()
+                    && p.lifecycle_stage != Some(OperationLifecycleStage::NeedsReconciliation)
+                    && Utc::now().timestamp() <= p.valid_before as i64)
             { continue; }
-            let sender = self.recovery_sender(p.via_tor).await?;
-            match self.check_payment(&sender, &receipt).await { Ok(()) => checked += 1, Err(e) => failure = Some(e) }
+            let sender = match self.recovery_sender(p.via_tor).await {
+                Ok(sender) => sender,
+                Err(err) => {
+                    failure = Some(err);
+                    continue;
+                }
+            };
+            match self.check_payment(&sender, &receipt).await {
+                Ok(()) => checked += 1,
+                Err(err) => failure = Some(err),
+            }
         }
         failure.map_or(Ok(checked), Err)
     }
