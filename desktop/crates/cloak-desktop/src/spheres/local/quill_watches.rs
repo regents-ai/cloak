@@ -1,22 +1,22 @@
 //! Owner-only controls for Coinbase reads and Chainagent paper watches.
-use super::state::local_ui_entity;
+use super::{quill_assist::Page, state::local_ui_entity};
 use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::domains::quill::{
-    QuillAction::Markets,
+    QuillAction::{self, Markets},
     chains::{H100_ID, H100_QUESTION, Watch, h100_cutoff},
     daily::{
         Board, Change,
         desk::{Action, Desk, Mode, Prepare, Review},
     },
 };
-use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute};
-use cloak_ui_kit::{Btn, InputCap, UiSurface};
+
+use cloak_ui_kit::{BrandMark, Btn, InputCap, UiSurface};
 use gpui_kit::component::{
     Sizable as _,
     button::Button,
     input::{Input, InputEvent},
 };
-use gpui_kit::*;
+use gpui_kit::{base::StyledExt as _, *};
 
 impl WorkspaceWindow {
     pub(super) fn prediction_read(
@@ -26,18 +26,26 @@ impl WorkspaceWindow {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> Button {
+        let style = if matches!(action, Action::Confirm(_)) {
+            Btn::Primary
+        } else {
+            Btn::Secondary
+        };
         Btn::view(
             id,
             text,
-            if matches!(action, Action::Catalogue | Action::Confirm(_)) {
-                Btn::Primary
-            } else {
-                Btn::Secondary
-            },
+            style,
             disabled,
             move |this: &mut Self, cx| {
                 if this.start_prediction_read(action.clone(), cx) {
-                    this.update_local_ui(cx, |ui| ui.quill_notice = None);
+                    this.update_local_ui(cx, |ui| {
+                        ui.quill_notice = None;
+                        if matches!(action, Action::Confirm(_) | Action::Search(_))
+                            && let Some(mode) = ui.quill_mode
+                        {
+                            ui.predict_page[mode as usize] = Page::Home;
+                        }
+                    });
                 }
             },
             cx,
@@ -59,86 +67,158 @@ impl WorkspaceWindow {
         )
     }
 
-    pub(super) fn prediction_desk(
+    pub(super) fn predict_page(
         &self,
-        b: &Board,
         mode: Mode,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let desk = &b.desk;
-        let blocked = b.blocked.is_some();
-        let disabled = b.busy || blocked;
-        let mut panel = UiSurface::col();
-        for message in [&b.blocked, &desk.notice, &b.error].into_iter().flatten() {
-            let detail = message.trim_start_matches("operation cannot execute: ");
-            panel = panel.child(UiSurface::quiet_wrap(detail.to_owned(), cx));
-        }
-        if let Some(review) = &desk.review {
-            return panel.child(Self::watch_review(review, disabled, b.busy, cx));
-        }
-        let mut bar = UiSurface::row_wrap();
-        if mode.markets() {
-            bar = bar
-                .child(UiSurface::heading_sm("Coinbase Prediction Markets"))
-                .child(Self::prediction_read(
-                    "load-markets",
-                    if b.loaded.is_some() && !b.samples {
-                        "Refresh markets"
-                    } else {
-                        "Load markets"
-                    },
-                    Action::Catalogue,
-                    disabled,
-                    cx,
-                ))
-                .child(Btn::ghost(
-                    "quill-coinbase",
-                    "Coinbase account",
-                    cx.listener(|this, _, w, cx| {
-                        if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
-                            this.navigate_with_return(
-                                "Predict",
-                                this.current_destination(cx),
-                                CloakDestination::PrivateFunds {
-                                    sub: PrivateFundsSubRoute::Coinbase,
-                                },
-                                w,
-                                cx,
-                            );
-                        }
-                    }),
-                ));
-        } else {
-            bar = bar.child(UiSurface::heading_sm("Watch a public question"));
-        }
-        if mode.watches() {
-            bar = bar.child(Self::prediction_read(
-                "predict-sync",
-                "Sync my watches",
-                Action::Sync,
-                disabled,
+    ) -> AnyElement {
+        let Some(v) = self.quill_display(mode, cx) else {
+            return UiSurface::quiet("Unavailable while locked or in Paranoid Mode.", cx)
+                .into_any_element();
+        };
+        let state = local_ui_entity(&self.window_id, cx);
+        let page = state.read(cx).predict_page[mode as usize].clone();
+        let b = &v.board;
+        let d = &b.desk;
+        let disabled = b.busy || b.blocked.is_some();
+        let first = !b.busy
+            && b.loaded.is_none()
+            && !d.browsing()
+            && d.watches.is_none()
+            && d.review.is_none()
+            && matches!(page, Page::Home);
+        let mut body = UiSurface::col()
+            .w_full()
+            .max_w(rems(42.))
+            .gap_4()
+            .flex_shrink_0()
+            .pt(if first {
+                window.viewport_size().height * 0.17
+            } else {
+                px(28.)
+            });
+        let notice = state.read(cx).quill_notice.clone();
+        for message in [&notice, &b.blocked, &d.notice, &b.error]
+            .into_iter()
+            .flatten()
+        {
+            body = body.child(UiSurface::quiet_wrap(
+                message
+                    .trim_start_matches("operation cannot execute: ")
+                    .to_owned(),
                 cx,
             ));
         }
-        panel = panel.child(bar);
-        if let Some(account) = &desk.account {
-            panel = panel.child(UiSurface::quiet_wrap(account.clone(), cx));
+        let subhead = |title: &'static str, cx: &mut Context<Self>| {
+            let back = Page::Home.button("predict-done", "Done", mode, cx);
+            UiSurface::bar()
+                .justify_between()
+                .child(UiSurface::heading_sm(title))
+                .child(back)
+        };
+        if let Some(review) = &d.review {
+            body = body.child(Self::watch_review(review, disabled, b.busy, cx));
+        } else if mode.markets() && v.paused {
+            body = body
+                .child(UiSurface::heading_sm("Local discovery is paused"))
+                .child(UiSurface::quiet_wrap(
+                    "Your Chainagent watches keep running.",
+                    cx,
+                ))
+                .child(UiSurface::row_wrap().child(Self::quill_control(
+                    "quill-pause",
+                    "Resume discovery",
+                    Btn::Primary,
+                    QuillAction::Pause(false),
+                    cx,
+                )));
+        } else {
+            match page {
+                Page::Assist(brief, reply) => {
+                    body = body.child(self.predict_assist(brief, reply, cx))
+                }
+                Page::Options => {
+                    body = body
+                        .child(subhead("Prediction options", cx))
+                        .child(self.prediction_options(&v, cx))
+                }
+                Page::Example => {
+                    body = body
+                        .child(subhead("H100 rental prices", cx))
+                        .child(self.h100_example(d, mode, disabled, cx))
+                }
+                Page::Home => {
+                    if first {
+                        let (heading, hint, color) = match mode {
+                            Mode::Predict => (
+                                "Find a market",
+                                "Search Coinbase. Try a position on paper.",
+                                0x0A84FF,
+                            ),
+                            Mode::Chainagent => (
+                                "What should I watch?",
+                                "Your agent follows public sources, even while Cloak is closed.",
+                                0x16B28A,
+                            ),
+                            Mode::Combined => (
+                                "What are you watching?",
+                                "Compare Coinbase markets with Chainagent evidence. Paper only.",
+                                0x7775EE,
+                            ),
+                        };
+                        body = body.child(
+                            UiSurface::col()
+                                .items_center()
+                                .gap_2()
+                                .child(BrandMark::crown(48., rgb(color).into()))
+                                .child(div().text_2xl().font_semibold().child(heading))
+                                .child(UiSurface::quiet_wrap(hint, cx).text_center()),
+                        );
+                    }
+                    let started = b.refresh_due
+                        && !disabled
+                        && self.start_prediction_read(Action::Catalogue, cx);
+                    body =
+                        body.child(self.prediction_input(b, mode, disabled || started, window, cx));
+                    if b.busy || started {
+                        body = body.child(UiSurface::quiet("Checking for updates…", cx));
+                    } else if let Some(account) = &d.account {
+                        body = body.child(UiSurface::quiet_wrap(account.clone(), cx));
+                    }
+                    body = body.child(self.prediction_results(d, mode, disabled, cx));
+                    if mode.markets() && b.loaded.is_some() && !d.browsing() {
+                        body = body.child(self.quill_markets(v.board, cx));
+                    }
+                }
+            }
         }
-        if b.busy {
-            panel = panel.child(UiSurface::quiet("Checking the latest data…", cx));
-        }
+        UiSurface::v_scroll(("quill-predict", mode as usize))
+            .items_center()
+            .p_5()
+            .child(body)
+            .into_any_element()
+    }
+
+    fn prediction_input(
+        &self,
+        b: &Board,
+        mode: Mode,
+        disabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let state = local_ui_entity(&self.window_id, cx);
         let prompt = match mode {
-            Mode::Predict => "Search Coinbase prediction markets",
-            Mode::Chainagent => "What should your agent track?",
-            Mode::Combined => "Search Coinbase or ask a public question",
+            Mode::Predict => "Search Coinbase markets",
+            Mode::Chainagent => "Enter a public question",
+            Mode::Combined => "Ask AI about a public topic",
         };
         let (query, date) = state.read(cx).quill_question[mode as usize]
             .clone()
             .unwrap_or_else(|| {
                 let query = cx.new(|cx| InputCap::capped_input(window, cx, prompt, 300));
-                let date = cx.new(|cx| InputCap::capped_input(window, cx, "YYYY-MM-DD", 10));
+                let date = cx.new(|cx| InputCap::capped_input(window, cx, "30 days", 10));
                 for field in [&query, &date] {
                     cx.subscribe(field, |_, _, ev: &InputEvent, cx| {
                         if matches!(ev, InputEvent::Change) {
@@ -154,162 +234,176 @@ impl WorkspaceWindow {
             });
         let text = query.read(cx).value().trim().to_owned();
         let through = date.read(cx).value().trim().to_owned();
-        panel = panel.child(
+        let mut panel = UiSurface::col().gap_3().child(
             Input::new(&query)
                 .id("predict-topic")
                 .aria_label(prompt)
                 .cleanable(true)
+                .large()
                 .w_full(),
         );
+        let mut main = UiSurface::row_wrap();
+        if !text.is_empty() {
+            let ask = Self::ask_predict(
+                "predict-ask",
+                "Ask AI",
+                mode,
+                text.clone(),
+                through.clone(),
+                cx,
+            );
+            main = main.child(ask);
+        }
         if mode.markets() {
-            panel = panel.child(
-                UiSurface::row_wrap()
-                    .child(Self::prediction_read(
-                        "predict-search",
-                        "Search Coinbase",
-                        Action::Search(text.clone()),
-                        disabled || text.is_empty() || text.chars().count() > 240,
-                        cx,
-                    ))
-                    .child(UiSurface::quiet_wrap(if mode.watches() {
-                        "Search sends this field to Coinbase. Add a date to watch a question on Chainagent."
-                    } else {
-                        "Search sends these terms to Coinbase."
-                    }, cx)),
-            );
+            let (id, label, action) = if text.is_empty() {
+                let label = if b.loaded.is_some() && !b.samples {
+                    "Refresh markets"
+                } else {
+                    "Browse Coinbase"
+                };
+                ("load-markets", label, Action::Catalogue)
+            } else {
+                (
+                    "predict-search",
+                    "Search Coinbase",
+                    Action::Search(text.clone()),
+                )
+            };
+            let unavailable = disabled || text.chars().count() > 240;
+            main = main.child(Self::prediction_read(id, label, action, unavailable, cx));
         }
-        if mode.watches() && (!mode.markets() || !text.is_empty()) {
-            panel = panel.child(
-                UiSurface::row_wrap()
-                    .child(UiSurface::heading_xs("Watch through · UTC"))
-                    .child(
-                        div().w(rems(10.)).child(
-                            Input::new(&date)
-                                .id("predict-date")
-                                .aria_label("Last day to watch in UTC")
-                                .small(),
-                        ),
-                    )
-                    .child(Btn::view(
-                        "predict-plan",
-                        "Review question",
-                        Btn::Secondary,
-                        disabled || text.is_empty() || through.is_empty(),
-                        move |this: &mut Self, cx| {
-                            let change = Prepare::Question(text.clone(), through.clone());
-                            if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
-                                let result =
-                                    this.service.quill_action(Markets(Change::Prepare(change)));
-                                this.update_local_ui(cx, |ui| ui.quill_notice = result.err());
-                            }
-                        },
-                        cx,
-                    )),
-            );
+        let mut more = UiSurface::row_wrap();
+        if mode.watches() {
+            let sync =
+                Self::prediction_read("predict-sync", "My watches", Action::Sync, disabled, cx);
+            more = more.child(sync);
+            if b.desk.can_try_h100() && b.loaded.is_none() && !b.desk.browsing() && text.is_empty()
+            {
+                let example = Page::Example.button("predict-example", "Try H100", mode, cx);
+                more = more.child(example);
+            }
         }
-        if let Some(items) = &desk.results {
-            if items.is_empty() {
-                panel = panel.child(UiSurface::quiet_wrap(
-                    "No Coinbase prediction events found.",
+        if mode.markets() {
+            more = more.child(Page::Options.button("predict-options", "Options", mode, cx));
+        }
+        if mode.watches() && !text.is_empty() {
+            let field = Input::new(&date)
+                .id("predict-date")
+                .aria_label("Last day to watch in UTC, YYYY-MM-DD")
+                .small();
+            let mut watch = UiSurface::row_wrap()
+                .child(UiSurface::quiet("Watch through", cx))
+                .child(div().w(rems(9.)).child(field));
+            if !disabled {
+                let plan = Markets(Change::Prepare(Prepare::Question(text, through)));
+                watch = watch.child(Self::quill_control(
+                    "predict-plan",
+                    "Review question",
+                    Btn::Secondary,
+                    plan,
                     cx,
                 ));
-            } else {
-                for item in items
-                    .iter()
-                    .filter(|item| desk.listing.as_ref().is_none_or(|l| l.event.id != item.id))
-                {
-                    panel = panel.child(
-                        UiSurface::row_wrap()
-                            .child(Self::prediction_read(
-                                format!("found-{}", item.id),
-                                "Contracts",
-                                Action::Open(item.id.clone()),
-                                disabled,
-                                cx,
-                            ))
-                            .child(UiSurface::quiet_wrap(item.name.clone(), cx)),
-                    );
-                }
             }
+            panel = panel.child(watch);
         }
-        if let Some(list) = &desk.listing {
-            panel = panel.child(UiSurface::divider(cx));
-            if desk
-                .quote
-                .as_ref()
-                .is_none_or(|q| q.name != list.event.name)
-            {
+        panel.child(
+            UiSurface::row_wrap()
+                .justify_between()
+                .child(main)
+                .child(more),
+        )
+    }
+
+    fn prediction_results(
+        &self,
+        desk: &Desk,
+        mode: Mode,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut panel = UiSurface::col();
+        if desk.browsing() && !disabled {
+            panel = panel.child(UiSurface::row_wrap().child(Self::quill_control(
+                "predict-back",
+                "← Back",
+                Btn::Ghost,
+                Markets(Change::Back),
+                cx,
+            )));
+        }
+        if let Some(quote) = &desk.quote {
+            panel = panel.child(self.contract_detail(desk, quote, mode, disabled, cx));
+        } else if desk.browsing() {
+            let listing = desk.listing.as_ref();
+            let items = if let Some(list) = listing {
                 panel = panel.child(UiSurface::heading_sm(list.event.name.clone()));
+                &list.contracts[..]
+            } else {
+                desk.results.as_deref().unwrap_or_default()
+            };
+            if items.is_empty() {
+                let empty = if listing.is_some() {
+                    "No listed contracts."
+                } else {
+                    "No Coinbase prediction events found."
+                };
+                panel = panel.child(UiSurface::quiet(empty, cx));
             }
-            if list.contracts.is_empty() {
-                panel = panel.child(UiSurface::quiet("No listed contracts.", cx));
-            }
-            if let Some(quote) = &desk.quote {
-                panel = panel.child(self.contract_detail(desk, quote, mode, disabled, cx));
-            }
-            for item in list
-                .contracts
-                .iter()
-                .filter(|item| desk.quote.as_ref().is_none_or(|q| q.symbol != item.id))
-            {
+            for item in items {
+                let id = item.id.clone();
+                let (name, button) = if listing.is_some() {
+                    let key = format!("price-{id}");
+                    let title = format!("{} · {id}", item.name);
+                    let price = Self::prediction_read(
+                        key,
+                        "Rules & price",
+                        Action::Price(id),
+                        disabled,
+                        cx,
+                    );
+                    (title, price)
+                } else {
+                    let key = format!("found-{id}");
+                    let open =
+                        Self::prediction_read(key, "Contracts", Action::Open(id), disabled, cx);
+                    (item.name.clone(), open)
+                };
                 panel = panel.child(
                     UiSurface::row_wrap()
-                        .child(Self::prediction_read(
-                            format!("price-{}", item.id),
-                            "Rules & price",
-                            Action::Price(item.id.clone()),
-                            disabled,
-                            cx,
-                        ))
-                        .child(UiSurface::quiet_wrap(
-                            format!("{} · {}", item.name, item.id),
-                            cx,
-                        )),
+                        .justify_between()
+                        .child(UiSurface::quiet_wrap(name, cx))
+                        .child(button),
                 );
             }
-            if list.more {
-                panel = panel.child(UiSurface::quiet("Showing the first 100 contracts.", cx))
+            if listing.is_some_and(|l| l.more) {
+                panel = panel.child(UiSurface::quiet("Showing the first 100 contracts.", cx));
             }
         }
-        if !mode.watches() {
-            return panel;
-        }
-        let selected = desk.selected_watch().map(|w| w.id);
         if let Some(watches) = &desk.watches {
-            let others = watches.iter().filter(|w| Some(w.id) != selected);
-            if selected.is_none() || watches.len() > 1 {
+            if watches.is_empty() && !desk.browsing() {
+                panel = panel.child(UiSurface::quiet("You have no active watches.", cx));
+            }
+            let selected = desk.selected_watch().map(|w| w.id);
+            for w in watches.iter().filter(|w| Some(w.id) != selected) {
                 panel = panel
                     .child(UiSurface::divider(cx))
-                    .child(UiSurface::heading_sm("My Chainagent watches"));
-            }
-            if watches.is_empty() {
-                panel = panel.child(UiSurface::quiet("No watches in your latest chains.", cx));
-            }
-            for w in others {
-                panel = panel
-                    .child(UiSurface::heading_sm(w.claim.clone()))
+                    .child(div().text_lg().font_semibold().child(w.claim.clone()))
                     .child(Self::watch_details(w, cx))
                     .child(self.watch_actions(w, mode, false, disabled, cx));
             }
         }
-        let own = desk
-            .watches
-            .iter()
-            .flatten()
-            .any(|w| w.claim == H100_QUESTION && w.contract.is_none());
-        if own {
-            return panel;
-        }
+        panel
+    }
 
-        let mut actions = UiSurface::row_wrap()
-            .child(UiSurface::heading_sm("H100 · Paper example"))
-            .child(Self::prediction_read(
-                "predict-h100",
-                "Check evidence",
-                Action::H100,
-                disabled,
-                cx,
-            ));
+    fn h100_example(&self, desk: &Desk, mode: Mode, disabled: bool, cx: &mut Context<Self>) -> Div {
+        let mut panel = UiSurface::col();
+        let mut actions = UiSurface::row_wrap().child(Self::prediction_read(
+            "predict-h100",
+            "Check evidence",
+            Action::H100,
+            disabled,
+            cx,
+        ));
         if !disabled && chrono::Utc::now() < h100_cutoff() {
             actions = actions.child(Self::quill_control(
                 "track-h100",
@@ -323,7 +417,6 @@ impl WorkspaceWindow {
             actions = actions.child(Self::search_h100(H100_ID, disabled, cx));
         }
         panel = panel
-            .child(UiSurface::divider(cx))
             .child(actions.child(self.open_chain(H100_ID.into(), disabled)))
             .child(UiSurface::quiet_wrap(H100_QUESTION, cx))
             .child(UiSurface::quiet_wrap(
@@ -374,7 +467,16 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        actions = actions.child(self.open_chain(w.id.to_string(), disabled));
+        actions = actions
+            .child(Self::ask_predict(
+                format!("refine-{}", w.id),
+                "Refine with AI",
+                mode,
+                w.claim.clone(),
+                w.until.to_string(),
+                cx,
+            ))
+            .child(self.open_chain(w.id.to_string(), disabled));
         if !disabled {
             actions = actions.child(Self::quill_control(
                 format!("prepare-stop-{}", w.id),
@@ -388,27 +490,7 @@ impl WorkspaceWindow {
     }
 
     fn watch_review(review: &Review, disabled: bool, busy: bool, cx: &mut Context<Self>) -> Div {
-        let (name, text, detail, action) = match review {
-            Review::Start(plan) if plan.question == H100_QUESTION && plan.contract.is_none() => (
-                "Watch H100 on paper", plan.question.clone(),
-                concat!("Chainagent checks Ornn’s final daily prices through April 7, 2027 in New York. ",
-                    "The research model and web search see this question. ",
-                    "Your private watch runs while Cloak is closed.").into(),
-                "Start paper watch",
-            ),
-            Review::Start(plan) => (
-                "Review paper watch",
-                plan.question.clone(),
-                format!(concat!("Chainagent will check public sources through {} UTC, even with Cloak closed. ",
-                    "The model receives the question and terms below. Web search uses the question. ",
-                    "Only the public question and any contract terms are shared."), plan.until),
-                "Start paper watch",
-            ),
-            Review::Stop(w) => (
-                "Stop monitoring?", w.claim.clone(),
-                "This clears the agent’s readings and ends scheduled checks. Your chain stays in Chainagent.".into(), "Stop and clear",
-            ),
-        };
+        let (name, text, detail, action) = review.summary();
         let mut buttons = UiSurface::row_wrap().child(Self::prediction_read(
             "predict-confirm",
             action,
@@ -425,28 +507,16 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        let mut panel = UiSurface::col()
-            .child(UiSurface::heading_sm(name))
-            .child(UiSurface::selectable_text("predict-disclosure", text, cx))
-            .child(UiSurface::quiet_wrap(detail, cx));
-        if let Review::Start(plan) = review
-            && let Some(c) = &plan.contract
-        {
-            panel = panel
-                .child(UiSurface::heading_xs(format!(
-                    "Coinbase · {} · {} · {}",
-                    c.event, c.symbol, c.outcome
-                )))
-                .child(UiSurface::quiet_wrap(
-                    format!(
-                        "Expires {} UTC · {}",
-                        c.expires_at.format("%Y-%m-%d %H:%M"),
-                        c.rules
-                    ),
-                    cx,
-                ));
-        }
-        panel.child(buttons)
+        UiSurface::col()
+            .gap_3()
+            .child(div().text_xl().font_semibold().child(name))
+            .child(UiSurface::selectable_text(
+                "predict-disclosure",
+                text.to_owned(),
+                cx,
+            ))
+            .child(UiSurface::quiet_wrap(detail, cx))
+            .child(buttons)
     }
 
     fn contract_detail(
@@ -457,25 +527,15 @@ impl WorkspaceWindow {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let stamp = q.price_label();
+        let rules = q
+            .rules
+            .as_deref()
+            .unwrap_or("No settlement rules returned.");
         let mut card = UiSurface::col()
-            .child(UiSurface::heading_sm(q.name.clone()))
-            .child(UiSurface::quiet_wrap(
-                format!(
-                    "{} · {} · Expires {} UTC",
-                    q.symbol,
-                    q.outcome.as_deref().unwrap_or("Event contract"),
-                    q.expires.format("%b %-d, %Y %H:%M")
-                ),
-                cx,
-            ))
-            .child(UiSurface::heading_xs(stamp))
-            .child(UiSurface::quiet_wrap(
-                q.rules
-                    .clone()
-                    .unwrap_or_else(|| "No settlement rules returned.".into()),
-                cx,
-            ));
+            .child(div().text_lg().font_semibold().child(d.public_question(q)))
+            .child(UiSurface::quiet_wrap(q.description(), cx))
+            .child(UiSurface::heading_sm(q.price_label()))
+            .child(UiSurface::quiet_wrap(rules.to_owned(), cx));
         if let Some(w) = d.selected_watch() {
             return card
                 .child(Self::watch_details(w, cx))
@@ -499,26 +559,34 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        card.child(UiSurface::row_wrap().child(Self::prediction_read(
-            "refresh-contract",
-            "Refresh quote",
-            Action::Price(q.symbol.clone()),
-            disabled,
+        let ask = Self::ask_predict(
+            "predict-refine-market",
+            "Refine with AI",
+            mode,
+            d.public_question(q),
+            String::new(),
             cx,
-        )))
+        );
+        card.child(
+            UiSurface::row_wrap()
+                .child(ask)
+                .child(Self::prediction_read(
+                    "refresh-contract",
+                    "Refresh quote",
+                    Action::Price(q.symbol.clone()),
+                    disabled,
+                    cx,
+                )),
+        )
     }
 
     fn watch_details(w: &Watch, cx: &App) -> Div {
-        let mut card = UiSurface::col().child(UiSurface::heading_xs(w.status_label()));
-        for line in [&w.index, &w.note, &w.observation].into_iter().flatten() {
-            card = card.child(UiSurface::quiet_wrap(line.clone(), cx));
-        }
-        if let Some(focus) = &w.looking_for {
-            card = card.child(UiSurface::quiet_wrap(format!("Looking for · {focus}"), cx));
-        }
-        if !w.feeds.is_empty() {
-            card = card.child(UiSurface::quiet_wrap(w.feeds.clone(), cx));
-        }
-        card.child(UiSurface::quiet_wrap(w.schedule_label(), cx))
+        UiSurface::col()
+            .child(UiSurface::heading_sm(w.status_label()))
+            .children(
+                w.details()
+                    .into_iter()
+                    .map(|line| UiSurface::quiet_wrap(line, cx)),
+            )
     }
 }

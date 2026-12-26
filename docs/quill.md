@@ -11,21 +11,35 @@ In the 0.12.0 beta, **Quill** opens straight into **Chat**. Press Command+Option
 | Predict | Compare Coinbase contracts with Chainagent evidence, watch a public question or size paper matches from selected chats. |
 | Research | Browse Yukon challenges, Patchbay discussions and Techtree options. Use Back to return to Research. |
 
-## Choose a prediction view
+## Start with a question
 
-Open **Regents → All Apps → Predictions**. You can also find these choices on the Chainagent page in Regents.
+Open **Regents → All Apps → Predictions**. Choose a view and enter a public topic, such as “H100 rental prices in March 2027”.
 
 | View | What you can do |
 | --- | --- |
-| **Cloak {Predict} only** | Compare your selected chat messages with Coinbase contracts, check prices and size paper positions. Try samples offline. No Chainagent pairing is needed. |
-| **Chainagent only** | Check the H100 example or ask a question with a deadline. Use your paired agent to start, sync or stop watches without connecting Coinbase or enabling chat discovery. |
-| **Combined** | Select a Coinbase contract, review the public terms, then ask Chainagent to watch it. Compare the latest price with the evidence and the agent’s estimate. |
+| **Cloak {Predict}** | Search Coinbase, check contract rules and compare prices without pairing Chainagent. |
+| **Chainagent** | Ask your paired agent to follow public evidence. You can use it without a Coinbase account. |
+| **Together** | Compare an exact Coinbase contract with the evidence for the same question. |
 
-Each view keeps its own draft. Switching views never submits a question, starts a watch or places an order. To compare a contract you opened in **Cloak {Predict} only**, choose **Combined**. To see just the evidence for a linked watch, choose **Chainagent only**. **Quill → Predict** still opens the combined view.
+Each view keeps its own draft. Switching views never starts a watch or places an order. You can reopen a contract in **Together** or see just the evidence in **Chainagent**. **Quill → Predict** opens the combined view.
+
+## Ask an AI for help
+
+Choose **Ask AI** after typing a topic, or **Refine with AI** on a contract or watch. Pick one of these paths.
+
+- **On device** opens a new local chat. Cloak uses your active on-device model or the default installed model. Review the draft and send it. The first short reply uses direct generation on the built-in engine. You can change the reasoning effort before sending. Other chats keep their usual settings.
+- **Cloud** opens a new chat using an allowed cloud route. Check the provider and model before sending. This option requires an online session.
+- **Copy for ChatGPT or Claude** puts the request on your clipboard. Paste it into your desktop assistant. Copy its complete reply and choose **Paste reply** in Cloak. For questions, a local agent already connected to Cloak’s Regents tools can also leave a draft. Choose **Check connected agent** to retrieve it.
+
+Cloak includes the topic and any chosen deadline. It leaves out earlier conversations, your personal profile, account details and balances. You decide what to share with a provider. Anything you paste into another app follows that app’s privacy settings.
+
+From Chat, choose **Return to Predict**. Check the suggested wording, source and deadline. Choose **Use search** to fill in the market search or **Use question** to fill in a watch. You can edit either before continuing. **Discard** keeps your original draft. A new suggestion leaves existing watches and their evidence intact.
+
+If a reply is incomplete, reopen the chat and ask the model to use the labels from the original draft. For a desktop reply, use the most recently copied request. A reply from another request won’t apply.
 
 ## Choose what Quill can read
 
-In **Quill → Predict**, check the chat name. Turn on either or both sources for that chat. The chat status shows which sources are on.
+In **Quill → Predict → Options**, check the chat name. Turn on either or both sources for that chat. The chat status shows which sources are on.
 
 - **Conviction** looks for forecasts in your sent messages, including voice transcripts you send as text. It can mistake pasted text for your opinion. Check the quote.
 - **External Research** looks at completed model replies. The source shows the model selected for the turn. A reply can echo your words, make a mistake or repeat someone else’s forecast. It never enters your personal journal.
@@ -34,9 +48,9 @@ Only new turns in selected chats qualify. A queued draft stays out of Quill unti
 
 ## Try the daily list offline
 
-1. Enable both sources, then select **Try sample markets**. This loads three fictional events and replaces any Coinbase list.
+1. In **Options**, enable both sources, then select **Try sample markets**. This loads three fictional events and replaces any Coinbase list.
 2. Return to chat. Send “I think Atlas 4 will be public by January 31, 2030.” Wait for the reply. Reopen **Predict**. The Atlas 4 row should say **Conviction**, **Yes** and **Match 100**. Use **Open chat** to check the sentence.
-3. In **Paper sizing**, open Conviction. Choose a $1,000 paper bankroll, the 98 column and the 0.50% row. The direct match now assigns $5 on paper. Leave External Research on **Watch** or choose its own threshold and size.
+3. In **Options → Paper sizing**, open Conviction. Choose a $1,000 paper bankroll, the 98 column and the 0.50% row. The direct match now assigns $5 on paper. Leave External Research on **Watch** or choose its own threshold and size.
 4. Send “Atlas 4 will not be public by January 31, 2030.” Both sides appear and the amount drops to zero. The same rule applies if one message contains both forecasts. **Ignore message** removes the whole message from daily matches and keeps the original chat.
 
 Sample markets stay available overnight. Matches start fresh each day. A turn that crosses midnight stays out of both days’ paper amounts. If a Coinbase refresh fails while you’re using samples, choose **Resume sample markets** to keep exploring offline.
@@ -55,27 +69,27 @@ These are paper amounts that update with the settings and evidence. No price, fi
 
 ## Follow a question in Cloak {Predict}
 
-In **Chainagent only** or **Combined**, choose **Watch H100** to review the March 2027 example. **Check evidence** reads the public chain without starting a watch. Only finalized March prices count. The rounded average must exceed $2.60 per GPU hour. The [H100 example](https://chainagent.ai/chains/8b611c48-c5f8-46ff-bef5-6107cd166610) follows Polymarket rules. In **Combined**, **Find H100 on Coinbase** runs a separate search and can return no matches.
+In **Chainagent** or **Together**, choose **Try H100 → Watch H100** to review the March 2027 example. **Check evidence** reads the public chain without starting a watch. Only finalized March prices count. The rounded average must exceed $2.60 per GPU hour. The [H100 example](https://chainagent.ai/chains/8b611c48-c5f8-46ff-bef5-6107cd166610) follows Polymarket rules. In **Together**, **Find H100 on Coinbase** runs a separate search and can return no matches.
 
-To follow any other question, type it in the question field and set an end date in UTC within a year. Choose **Review question**. A listing is optional. Include a measurable outcome, deadline and deciding source if you know it. For example, “Will the port authority reopen the east terminal by January 31?”
+To follow another question, type it and choose a date within a year using YYYY-MM-DD in UTC. A blank date gives a manual watch 30 days. An AI can propose a date if you leave it blank. Choose **Review question**. A listing is optional. Include a measurable outcome, deadline and deciding source if you know it. For example, “Will the port authority reopen the east terminal by January 31?”
 
 **Start paper watch** creates a private prediction chain using the Regents CLI and your existing Chainagent pairing. Use public questions only. Chainagent sends the question to web search. The research model receives that question, any reviewed public contract terms and the evidence it finds. It can check feeds, monitor dated publisher pages and look for counterevidence. Checks run on the server while Cloak is closed and use the existing research allowance. A watch can stay open without a reliable source or estimate.
 
-**Sync my watches** shows recent watches, what changed and when the agent will check again. **Open chain** shows dated evidence and links after browser confirmation. **Stop watch** and then **Stop and clear** ends monitoring and clears collected readings. Your original chain remains. You can also start or stop a watch in the Chainagent prediction editor.
+**My watches** shows recent watches, what changed and when the agent will check again. **Open chain** shows dated evidence and links after browser confirmation. **Stop watch** and then **Stop and clear** ends monitoring and clears collected readings. Your original chain remains. You can also start or stop a watch in the Chainagent prediction editor.
 
 ## Load Coinbase events
 
-**Load markets** requests the first page of up to 100 open events using the Coinbase CLI and its selected environment. It requires Normal Web, an online session and market access. The request contains no chat text or topic filters. Once loaded, the list refreshes on the next day you visit Predict during that session. You can refresh manually. Only open events with a usable closing time are shown. A failed refresh suspends paper sizing until a successful refresh or an explicit switch to samples.
+**Browse Coinbase** requests the first page of up to 100 open events using the Coinbase CLI and its selected environment. It requires Normal Web, an online session and market access. The request contains no chat text or topic filters. Once loaded, the list refreshes on the next day you visit Predict during that session. You can refresh manually. Only open events with a usable closing time are shown. A failed refresh suspends paper sizing until a successful refresh or an explicit switch to samples.
 
-**Coinbase account** opens the existing connection panel. **Search Coinbase** sends your typed query to Coinbase. Choose **Contracts** and then **Rules & price**. Check the outcome, settlement terms, expiry and last trade. A last trade is a historical observation. Cloak labels quotes more than 15 minutes old as stale.
+**Options → Coinbase account** opens the existing connection panel. **Search Coinbase** sends your typed query to Coinbase. Choose **Contracts** and then **Rules & price**. Check the outcome, settlement terms, expiry and last trade. A last trade is a historical observation. Cloak labels quotes more than 15 minutes old as stale.
 
 **Review paper watch** shows the event, symbol, outcome, expiry and rules. Starting the watch sends the public terms to Chainagent. Your credentials, prices, chats and paper sizes stay here. **Check Coinbase** and **Refresh price & evidence** read the latest watch and reopen the exact contract with the selected account. If the event or rules change, review it again. The paper estimate refers to Yes on the question. The price belongs to the labeled outcome. Predict sends no orders or payments.
 
 Pausing, clearing, locking or closing Cloak leaves hosted watches running. Use **Stop watch** to stop collection on Chainagent.
 
-**Clear list and matches** stops daily refresh and removes today’s chat matches. Chainagent watches stay available. Replies already in progress can’t put it back. The source switches still apply to new turns.
+**Options → Clear list and matches** stops daily refresh and removes today’s chat matches. Chainagent watches stay available. Replies already in progress can’t put it back. The source switches still apply to new turns.
 
-**Pause local discovery** clears pending suggestions and evidence across chats. Messages sent while paused stay excluded. You can turn off a source while paused. Resume discovery to enable one. You can still check and manage watches in **Chainagent only** while chat discovery is paused. Locking or quitting Cloak clears permissions, daily data and sizing choices. Paranoid Mode and emergency stop also clear Quill state.
+**Pause discovery** clears pending suggestions and evidence across chats. Messages sent while paused stay excluded. You can turn off a source while paused. Resume discovery to enable one. You can still check and manage watches in **Chainagent** while chat discovery is paused. Locking or quitting Cloak clears permissions, daily data and sizing choices. Paranoid Mode and emergency stop also clear Quill state.
 
 ## Keep a personal forecast
 

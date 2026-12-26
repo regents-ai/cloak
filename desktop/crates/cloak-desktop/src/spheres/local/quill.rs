@@ -60,11 +60,14 @@ impl WorkspaceWindow {
                     if result.is_ok() {
                         match &action {
                             QuillAction::Open | QuillAction::Close => ui.close_quill_journal(),
-                            QuillAction::Markets(Change::Clear) => {
-                                ui.quill_sizing = None;
-                                ui.quill_show_all = false;
+                            QuillAction::Markets(change @ (Change::Clear | Change::Samples)) => {
                                 if let Some(mode) = ui.quill_mode {
-                                    ui.quill_question[mode as usize] = None;
+                                    ui.predict_page[mode as usize] = Default::default();
+                                    if matches!(change, Change::Clear) {
+                                        ui.quill_question[mode as usize] = None;
+                                        ui.quill_sizing = None;
+                                        ui.quill_show_all = false;
+                                    }
                                 }
                             }
                             _ => {}
@@ -83,30 +86,6 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (id, title, detail) = match mode {
-            None => (
-                "quill-memory-page",
-                "Memory",
-                "Review, correct or forget forecasts you saved on this device.",
-            ),
-            Some(Mode::Predict) => (
-                "predict-markets-page",
-                "Cloak {Predict}",
-                "Match your chats to Coinbase markets on this device. Paper only.",
-            ),
-            Some(Mode::Chainagent) => (
-                "predict-watches-page",
-                "Chainagent",
-                "Follow a public question. Your agent finds sources and checks for changes while Cloak is closed.",
-            ),
-            Some(Mode::Combined) => (
-                "quill-predict-page",
-                "Cloak {Predict} + Chainagent",
-                "Compare Coinbase prices with evidence from Chainagent. Paper only. No money moves.",
-            ),
-        };
-        let mut page = FormPageBuilder::new(id)
-            .standalone(PageHeader::new(title).subtitle(detail).render(cx), cx);
         let state = super::state::bind_local_window(&self.window_id, window, cx);
         if state.read(cx).quill_mode != mode {
             state.update(cx, |ui, _| {
@@ -114,62 +93,58 @@ impl WorkspaceWindow {
                 ui.quill_notice = None;
             });
         }
-        if let Some(message) = state.read(cx).quill_notice.clone() {
-            page = page.banner(NoticeTone::Neutral, title, Some(message.into()), cx);
+        if let Some(mode) = mode {
+            return self.predict_page(mode, window, cx);
         }
-        page = page.standalone(self.quill_panel(mode, window, cx), cx);
-        if mode.is_none() {
-            page = page.section("quill-context", "Personal context", cx);
-            for (target, name, detail) in [
-                (
-                    LocalSubRoute::MemoryProjects,
-                    "Project memory",
-                    "Inspect the files and context available to your projects.",
-                ),
-                (
-                    LocalSubRoute::AiProfile,
-                    "AI profile",
-                    "Review what your agent knows about you and your preferences.",
-                ),
-            ] {
-                let open = Self::quill_link(
-                    format!("quill-{}", target.canonical_slug()),
-                    if target == LocalSubRoute::AiProfile {
-                        "Open AI profile"
-                    } else {
-                        "Open project memory"
-                    },
-                    Btn::Ghost,
-                    QuillSubRoute::Memory,
-                    CloakDestination::Local { sub: target },
-                    cx,
-                );
-                page = page.sub(name, detail, open, cx);
-            }
+        let mut page = FormPageBuilder::new("quill-memory-page").standalone(
+            PageHeader::new("Memory")
+                .subtitle("Review, correct or forget forecasts you saved on this device.")
+                .render(cx),
+            cx,
+        );
+        if let Some(message) = state.read(cx).quill_notice.clone() {
+            page = page.banner(NoticeTone::Neutral, "Memory", Some(message.into()), cx);
+        }
+        page = page.standalone(self.quill_panel(window, cx), cx).section(
+            "quill-context",
+            "Personal context",
+            cx,
+        );
+        for (target, name, detail) in [
+            (
+                LocalSubRoute::MemoryProjects,
+                "Project memory",
+                "Inspect the files and context available to your projects.",
+            ),
+            (
+                LocalSubRoute::AiProfile,
+                "AI profile",
+                "Review what your agent knows about you and your preferences.",
+            ),
+        ] {
+            let open = Self::quill_link(
+                format!("quill-{}", target.canonical_slug()),
+                if target == LocalSubRoute::AiProfile {
+                    "Open AI profile"
+                } else {
+                    "Open project memory"
+                },
+                Btn::Ghost,
+                QuillSubRoute::Memory,
+                CloakDestination::Local { sub: target },
+                cx,
+            );
+            page = page.sub(name, detail, open, cx);
         }
         page.finish_scroll(cx).into_any_element()
     }
 
-    fn quill_panel(
-        &self,
-        mode: Option<Mode>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let memory = mode.is_none();
-        let card = UiSurface::card(
-            if memory {
-                "quill-journal"
-            } else {
-                "quill-predict"
-            },
-            cx,
-        );
-        let view = self.quill_display(mode.unwrap_or_default(), cx);
-        if memory
-            && !view
-                .as_ref()
-                .is_some_and(|v| v.open && (!v.records.is_empty() || v.hidden_records > 0))
+    fn quill_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let card = UiSurface::card("quill-journal", cx);
+        let view = self.quill_display(Mode::default(), cx);
+        if !view
+            .as_ref()
+            .is_some_and(|v| v.open && (!v.records.is_empty() || v.hidden_records > 0))
         {
             // Another window can close the journal or remove its last entry.
             let state = local_ui_entity(&self.window_id, cx);
@@ -190,92 +165,6 @@ impl WorkspaceWindow {
                 "Some forecasts need cleanup. Reopen the journal to retry.",
                 cx,
             ));
-        }
-        if let Some(mode) = mode {
-            if !mode.markets() || !view.paused {
-                card = card.child(self.prediction_desk(&view.board, mode, window, cx));
-                if !mode.markets() || view.board.desk.review.is_some() {
-                    return card;
-                }
-                card = card.child(UiSurface::divider(cx));
-            }
-            let mut bar = UiSurface::row_wrap();
-            if view.eligible {
-                let status = if view.paused {
-                    "Paused"
-                } else if view.discover || view.research {
-                    "Discovery on"
-                } else {
-                    "Off"
-                };
-                let detail = concat!(
-                    "Conviction uses your sent text and voice transcripts. External Research uses completed model replies. ",
-                    "Choose either or both for new turns in this chat until lock or quit."
-                );
-                card = card
-                    .child(UiSurface::heading_sm(format!("{}  ·  {status}", view.chat)))
-                    .child(UiSurface::quiet(detail, cx));
-            } else {
-                card = card.child(UiSurface::heading_sm("Conversation sources"))
-                    .child(UiSurface::quiet("Choose a saved personal chat to match your own predictions or research from a model.",cx));
-                bar = bar.child(Self::quill_link(
-                    "quill-select-chat",
-                    "Open Chat",
-                    Btn::Secondary,
-                    QuillSubRoute::Predict,
-                    CloakDestination::Chat { item_id: None },
-                    cx,
-                ));
-            }
-            let can_enable = view.eligible && !view.paused;
-            if can_enable || view.discover {
-                bar = bar.child(Self::quill_control(
-                    "quill-opt-in",
-                    match (can_enable, view.discover) {
-                        (false, _) => "Turn off Conviction",
-                        (_, true) => "Conviction · on",
-                        _ => "Enable Conviction",
-                    },
-                    Btn::active_kind(can_enable && view.discover),
-                    QuillAction::Discover(view.thread.clone(), !view.discover),
-                    cx,
-                ));
-            }
-            if can_enable || view.research {
-                bar = bar.child(Self::quill_control(
-                    "quill-research",
-                    match (can_enable, view.research) {
-                        (false, _) => "Turn off External Research",
-                        (_, true) => "External Research · on",
-                        _ => "Enable External Research",
-                    },
-                    Btn::active_kind(can_enable && view.research),
-                    QuillAction::Research(view.thread, !view.research),
-                    cx,
-                ));
-            }
-            if view.paused
-                || view.enabled_chats > 0
-                || view.board.loaded.is_some()
-                || view.board.busy
-            {
-                bar = bar.child(Self::quill_control(
-                    "quill-pause",
-                    if view.paused {
-                        "Resume discovery"
-                    } else {
-                        "Pause local discovery"
-                    },
-                    Btn::Secondary,
-                    QuillAction::Pause(!view.paused),
-                    cx,
-                ));
-            }
-            return card
-                .child(bar)
-                .child(self.quill_markets(view.board, view.paused, mode, cx))
-                .child(UiSurface::divider(cx))
-                .child(self.replay_controls(cx));
         }
         let (label, kind, action) = if view.open {
             ("Close journal", Btn::Secondary, QuillAction::Close)

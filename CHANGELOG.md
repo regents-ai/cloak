@@ -4,7 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- Open **Regents → All Apps → Predictions** to use Cloak {Predict} alone, follow a question with Chainagent alone, or compare both. You can check evidence without a Coinbase account. All comparisons stay on paper.
+- Start in **Regents → All Apps → Predictions** with one topic. Explore Coinbase, follow a question with Chainagent or compare both. Ask a local model, a cloud model or a desktop assistant to refine a draft. You review every suggestion. Positions stay on paper.
 - Give a connected agent local tasks or rotate new cloud tasks through models you choose. Restrict OpenRouter to a named host. Review calls stay on the chosen route.
 - See each subagent’s progress in Chat. Open a result, review a pending request or stop a single worker. Late replies stay with their original task.
 

@@ -49,7 +49,7 @@ impl Render for RegentsWorkbenchView {
             self.st.active_slug,
             RegentsSlug::Gallery | RegentsSlug::Chainagent
         ) {
-            wb = wb.toolbar(self.prediction_tabs(cx));
+            wb = wb.toolbar(self.prediction_tabs(window, cx));
         }
         if let Some(card) = product_card(self.st.active_slug) {
             wb = wb.child(UiSurface::bar().child(card.guide(cx)));
@@ -167,7 +167,7 @@ impl RegentsWorkbenchView {
         )
     }
 
-    pub(super) fn prediction_tabs(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn prediction_tabs(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut bar = UiSurface::bar();
         if self.st.prediction.is_some() {
             bar = bar.child(Btn::ghost(
@@ -178,25 +178,31 @@ impl RegentsWorkbenchView {
         } else {
             bar = bar.child(UiSurface::heading_xs("Predictions"));
         }
-        for (mode, id, label) in [
-            (Mode::Predict, "only", "Cloak {Predict} only"),
-            (Mode::Chainagent, "chainagent", "Chainagent only"),
-            (Mode::Combined, "combined", "Combined"),
-        ] {
-            let open = cx.listener(move |t, _, _, cx| {
+        let tabs = [
+            ("only", "regents-predict-only", "Cloak {Predict}"),
+            ("chainagent", "regents-predict-chainagent", "Chainagent"),
+            ("combined", "regents-predict-combined", "Together"),
+        ];
+        let selected = self.st.prediction.map(|m| match m {
+            Mode::Predict => "only",
+            Mode::Chainagent => "chainagent",
+            Mode::Combined => "combined",
+        });
+        let width = window.viewport_size().width - px(if selected.is_some() { 226. } else { 445. });
+        bar.child(SectionTabs::segmented(
+            tabs.map(|(slug, id, label)| (slug, id, label.into(), None)),
+            selected,
+            width,
+            window,
+            cx,
+            cx.listener(|t, id: &&str, _, cx| {
                 let prev = t.current_nav_destination();
                 t.apply_sub_route(Some("predict"), Some(id));
                 t.shell
                     .record_sub_navigation(prev, t.current_nav_destination(), cx);
                 cx.notify();
-            });
-            let key = format!("regents-predict-{id}");
-            bar = bar.child(match self.st.prediction {
-                Some(current) => Btn::choice(key, label, current == mode, open),
-                None => Btn::act(key, label, Btn::Secondary, open),
-            });
-        }
-        bar
+            }),
+        ))
     }
 
     pub(super) fn render_product_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {

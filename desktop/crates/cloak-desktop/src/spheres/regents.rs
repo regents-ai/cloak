@@ -169,7 +169,6 @@ mod enabled {
             window: &mut Window,
             cx: &mut Context<Self>,
         ) -> impl IntoElement {
-            use crate::shared_shell::LayoutTier;
             use gpui_kit::component::{h_flex, v_flex};
             let _ = self.sync_regents_from_router(cx);
             let view = self.regents_view(cx);
@@ -181,16 +180,8 @@ mod enabled {
             let Some(mode) = view.read(cx).st.prediction else {
                 return row.child(view);
             };
-            let compact =
-                LayoutTier::from_viewport(window.viewport_size().width, window.rem_size())
-                    .is_narrow();
-            let (rail, tabs) = view.update(cx, |v, cx| {
-                (
-                    (!compact).then(|| v.render_product_rail(cx).into_any_element()),
-                    v.prediction_tabs(cx),
-                )
-            });
-            row.children(rail).child(
+            let tabs = view.update(cx, |v, cx| v.prediction_tabs(window, cx));
+            row.child(
                 v_flex()
                     .flex_1()
                     .min_w_0()

@@ -82,10 +82,12 @@ impl Desk {
                 None,
             )?),
             Prepare::Question(text, through) => {
-                let until = through
-                    .trim()
-                    .parse::<NaiveDate>()
-                    .map_err(|_| "Enter the last day to check as YYYY-MM-DD.")?;
+                let until = match through.trim() {
+                    "" => Utc::now().date_naive() + chrono::Duration::days(30),
+                    date => date
+                        .parse::<NaiveDate>()
+                        .map_err(|_| "Enter the last day to check as YYYY-MM-DD.")?,
+                };
                 Review::Start(Plan::new(text, until, None)?)
             }
             Prepare::Contract(symbol) => {
@@ -135,6 +137,43 @@ impl Desk {
 }
 
 impl Review {
+    /// The same public inputs that the owner is about to send or stop.
+    pub fn summary(&self) -> (&'static str, &str, String, &'static str) {
+        match self {
+            Self::Start(p) if p.question == chains::H100_QUESTION && p.contract.is_none() => (
+                "Watch H100 on paper",
+                &p.question,
+                "Chainagent checks Ornn’s final prices through April 7, 2027 in New York, \
+                 even while Cloak is closed. Web search and the research model see this question.".into(),
+                "Start paper watch",
+            ),
+            Self::Start(p) => {
+                let mut details = format!(
+                    "Chainagent checks public sources through {} UTC, even with Cloak closed. \
+                     Web search sees your question. The research model sees the question and any contract terms.",
+                    p.until
+                );
+                if let Some(c) = &p.contract {
+                    details.push_str(&format!(
+                        "\n\nCoinbase · {} · {} · {}\nExpires {} UTC · {}",
+                        c.event,
+                        c.symbol,
+                        c.outcome,
+                        c.expires_at.format("%Y-%m-%d %H:%M"),
+                        c.rules
+                    ));
+                }
+                ("Review paper watch", &p.question, details, "Start paper watch")
+            }
+            Self::Stop(w) => (
+                "Stop monitoring?",
+                &w.claim,
+                "This clears the agent’s readings and ends scheduled checks. Your chain stays in Chainagent.".into(),
+                "Stop and clear",
+            ),
+        }
+    }
+
     pub fn token(&self) -> Uuid {
         match self {
             Self::Start(p) => p.operation,
@@ -156,6 +195,25 @@ enum Update {
 }
 
 impl Desk {
+    pub fn browsing(&self) -> bool {
+        self.results.is_some() || self.listing.is_some() || self.quote.is_some()
+    }
+
+    pub fn public_question(&self, quote: &Quote) -> String {
+        match &self.listing {
+            Some(listing) => quote.question(&listing.event.name),
+            None => quote.name.clone(),
+        }
+    }
+
+    pub fn can_try_h100(&self) -> bool {
+        !self
+            .watches
+            .iter()
+            .flatten()
+            .any(|w| w.claim == chains::H100_QUESTION && w.contract.is_none())
+    }
+
     pub fn snapshot(&self, mode: Mode) -> Self {
         let mut result = self.clone();
         if !mode.markets() {

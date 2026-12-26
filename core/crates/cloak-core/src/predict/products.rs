@@ -207,6 +207,15 @@ impl Quote {
             && watch.until == self.expires.date_naive()
     }
 
+    pub fn description(&self) -> String {
+        format!(
+            "{} · {} · Expires {} UTC",
+            self.symbol,
+            self.outcome.as_deref().unwrap_or("Event contract"),
+            self.expires.format("%b %-d, %Y %H:%M")
+        )
+    }
+
     pub fn price_label(&self) -> String {
         match (self.price, self.at) {
             (Some(n), Some(at)) => format!(

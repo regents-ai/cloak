@@ -1,6 +1,8 @@
 //! Paper predictions. The caller supplies local, consented evidence and the
 //! current network policy. No chat text is sent to the two external services.
+pub mod assist;
 pub mod chains;
+pub mod daily;
 pub mod desk;
 pub mod forecast;
 pub mod matching;
@@ -58,6 +60,64 @@ pub struct Evidence {
     pub quote: String,
     pub grade: u8,
     pub yes: bool,
+}
+
+impl Limit {
+    pub fn share(bps: u32) -> String {
+        if bps == 0 {
+            "Watch".into()
+        } else {
+            format!("{}.{:02}%", bps / 100, bps % 100)
+        }
+    }
+
+    pub fn label(self, lane: Lane) -> String {
+        format!(
+            "{}  ·  ≥ {}  ·  {}",
+            lane.name(),
+            self.grade,
+            Self::share(self.bps)
+        )
+    }
+}
+
+impl Evidence {
+    fn side(&self) -> &'static str {
+        if self.yes { "Yes" } else { "No" }
+    }
+
+    pub fn label(&self) -> String {
+        format!(
+            "{}  ·  {}  ·  Match {}",
+            self.lane.name(),
+            self.side(),
+            self.grade
+        )
+    }
+}
+
+impl Row {
+    pub fn allocation(&self) -> String {
+        match (self.evidence.first(), self.reason) {
+            (None, _) if self.binary => "No matching forecast".into(),
+            (None, _) => "Browse only · no clear Yes or No question".into(),
+            (_, Some(reason)) => format!("{reason} · No allocation"),
+            (Some(e), None) => format!(
+                "Paper {}  ·  ${}.{:02}",
+                e.side(),
+                self.cents / 100,
+                self.cents % 100
+            ),
+        }
+    }
+
+    pub fn deadline(&self) -> String {
+        format!(
+            "{}  ·  Closes {}",
+            self.id,
+            self.closes.format("%b %-d, %Y %H:%M\u{a0}%Z")
+        )
+    }
 }
 
 pub struct Market {
@@ -210,6 +270,29 @@ pub struct Board {
     pub refresh_due: bool,
     pub blocked: Option<String>,
     pub error: Option<String>,
+}
+
+impl Board {
+    pub fn overview(&self) -> Option<String> {
+        let when = self.loaded?.format("%b %-d, %H:%M");
+        let list = if self.samples {
+            "Fictional samples"
+        } else {
+            "Coinbase"
+        };
+        if self.rows.is_empty() {
+            return Some(format!("{list} · {when} · No open events"));
+        }
+        let matched = self.rows.iter().filter(|r| !r.evidence.is_empty()).count();
+        Some(format!(
+            "{list}  ·  {when}  ·  {matched} of {} matched",
+            self.rows.len()
+        ))
+    }
+
+    pub fn assigned_cents(&self) -> u32 {
+        self.rows.iter().map(|r| r.cents).sum()
+    }
 }
 
 impl Market {

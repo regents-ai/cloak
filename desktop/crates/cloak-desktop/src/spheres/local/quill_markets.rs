@@ -1,11 +1,13 @@
 //! Today's read-only event list and paper budgets.
 use super::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
-use cloak_desktop_service::domains::quill::daily::desk::{Action, Mode};
+use cloak_desktop_service::domains::quill::daily::desk::Action;
 use cloak_desktop_service::domains::quill::{
-    QuillAction::Markets,
+    QuillAction::{self, Markets},
+    QuillView,
     daily::{BANKROLLS, Board, Change, GRADES, Lane, Limit, Row, SIZES},
 };
+use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute, QuillSubRoute};
 use cloak_ui_kit::{Btn, Format, UiSurface};
 use gpui_kit::*;
 
@@ -16,14 +18,6 @@ fn money(cents: u32) -> String {
         cents % 100
     )
 }
-fn size(bps: u32) -> String {
-    if bps == 0 {
-        "Watch".into()
-    } else {
-        format!("{}.{:02}%", bps / 100, bps % 100)
-    }
-}
-
 impl WorkspaceWindow {
     pub(super) fn start_prediction_read(&self, action: Action, cx: &mut Context<Self>) -> bool {
         if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
@@ -68,7 +62,7 @@ impl WorkspaceWindow {
             ));
         for bps in SIZES {
             let mut line = UiSurface::row_wrap().child(
-                UiSurface::heading_xs(size(bps))
+                UiSurface::heading_xs(Limit::share(bps))
                     .w(rems(3.5))
                     .flex_shrink_0()
                     .whitespace_nowrap(),
@@ -93,6 +87,8 @@ impl WorkspaceWindow {
     }
 
     fn market_row(row: Row, online: bool, cx: &mut Context<Self>) -> Div {
+        let status = row.allocation();
+        let deadline = row.deadline();
         let mut card = UiSurface::col()
             .child(UiSurface::divider(cx))
             .child(UiSurface::selectable_text(
@@ -100,14 +96,7 @@ impl WorkspaceWindow {
                 row.title,
                 cx,
             ))
-            .child(UiSurface::quiet(
-                format!(
-                    "{}  ·  Closes {}",
-                    row.id,
-                    row.closes.format("%b %-d, %Y %H:%M\u{a0}%Z")
-                ),
-                cx,
-            ));
+            .child(UiSurface::quiet(deadline, cx));
         if online {
             card = card.child(UiSurface::row_wrap().child(Self::prediction_read(
                 format!("open-market-{}", row.id),
@@ -118,24 +107,8 @@ impl WorkspaceWindow {
             )));
         }
         if row.evidence.is_empty() {
-            return card.child(UiSurface::quiet(
-                if row.binary {
-                    "No matching forecast"
-                } else {
-                    "Browse only · no clear Yes or No question"
-                },
-                cx,
-            ));
+            return card.child(UiSurface::quiet(status, cx));
         }
-        let status = if let Some(reason) = row.reason {
-            format!("{reason} · No allocation")
-        } else {
-            format!(
-                "Paper {}  ·  {}",
-                if row.evidence[0].yes { "Yes" } else { "No" },
-                money(row.cents)
-            )
-        };
         card = card.child(UiSurface::heading_sm(status.clone()));
         if row.cents > 0 {
             let summary = format!("{} · {status} · Simulation only", row.id);
@@ -157,12 +130,7 @@ impl WorkspaceWindow {
             let id = format!("evidence-{}-{i}", row.id);
             let ignore = Markets(Change::Ignore(e.thread.clone(), e.message));
             card = card
-                .child(UiSurface::heading_xs(format!(
-                    "{}  ·  {}  ·  Match {}",
-                    e.lane.name(),
-                    if e.yes { "Yes" } else { "No" },
-                    e.grade
-                )))
+                .child(UiSurface::heading_xs(e.label()))
                 .child(UiSurface::quiet(e.attribution, cx).w_full())
                 .child(UiSurface::selectable_text(
                     id.clone(),
@@ -189,72 +157,107 @@ impl WorkspaceWindow {
         card
     }
 
-    pub(super) fn quill_markets(
-        &self,
-        b: Board,
-        paused: bool,
-        mode: Mode,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let state = local_ui_entity(&self.window_id, cx);
-        let selected = state.read(cx).quill_sizing;
-        let all = state.read(cx).quill_show_all;
-        let mut panel = UiSurface::col().child(UiSurface::divider(cx));
-        if paused {
-            return panel.child(UiSurface::quiet(
-                if mode.watches() {
-                    "Local discovery is paused. Existing Chainagent watches continue until stopped."
-                } else {
-                    "Local discovery is paused."
-                },
-                cx,
-            ));
+    pub(super) fn prediction_options(&self, v: &QuillView, cx: &mut Context<Self>) -> Div {
+        let b = &v.board;
+        let selected = local_ui_entity(&self.window_id, cx).read(cx).quill_sizing;
+        let mut controls = UiSurface::row_wrap().child(Btn::ghost(
+            "quill-coinbase",
+            "Coinbase account",
+            cx.listener(|this, _, w, cx| {
+                if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
+                    this.navigate_with_return(
+                        "Predict",
+                        this.current_destination(cx),
+                        CloakDestination::PrivateFunds {
+                            sub: PrivateFundsSubRoute::Coinbase,
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            }),
+        ));
+        let option = |id: &'static str, label: &'static str, change, cx: &mut Context<Self>| {
+            Self::quill_control(id, label, Btn::Ghost, Markets(change), cx)
+        };
+        if !b.busy && (!b.samples || b.error.is_some()) {
+            let label = if b.samples {
+                "Resume sample markets"
+            } else {
+                "Try sample markets"
+            };
+            controls = controls.child(option("sample-list", label, Change::Samples, cx));
         }
-        let blocked = b.blocked.as_deref();
-        let started =
-            b.refresh_due && blocked.is_none() && self.start_prediction_read(Action::Catalogue, cx);
-        let mut controls = UiSurface::row_wrap();
-        if !b.busy && !started && (!b.samples || b.error.is_some()) {
-            controls = controls.child(Self::quill_control(
-                "sample-list",
-                if b.samples {
-                    "Resume sample markets"
-                } else {
-                    "Try sample markets"
-                },
-                Btn::Ghost,
-                Markets(Change::Samples),
-                cx,
-            ));
+        if b.loaded.is_some() || b.busy || b.error.is_some() || b.desk.account.is_some() {
+            let clear = option("stop-list", "Clear list and matches", Change::Clear, cx);
+            controls = controls.child(clear);
         }
-        if b.loaded.is_some() || b.busy || started || b.error.is_some() || b.desk.account.is_some()
-        {
-            controls = controls.child(Self::quill_control(
-                "stop-list",
-                "Clear list and matches",
-                Btn::Ghost,
-                Markets(Change::Clear),
-                cx,
-            ));
-        }
-        panel = panel.child(controls);
-        if blocked.is_none() {
+        let mut panel = UiSurface::col()
+            .child(controls)
+            .child(UiSurface::divider(cx))
+            .child(UiSurface::heading_sm("Match a chat to markets"));
+        let mut sources = UiSurface::row_wrap();
+        if v.eligible {
+            let hint = format!(
+                "{} · New messages stay here for matching until you lock or quit. Voice counts as your words.",
+                v.chat
+            );
+            panel = panel.child(UiSurface::quiet_wrap(hint, cx));
+        } else {
             panel = panel.child(UiSurface::quiet_wrap(
-                "Your chats stay on this device. Loaded markets refresh when you visit on a new day.",cx));
+                "Choose a saved personal chat to match your forecasts or a model’s research.",
+                cx,
+            ));
+            sources = sources.child(Self::quill_link(
+                "quill-select-chat",
+                "Open Chat",
+                Btn::Secondary,
+                QuillSubRoute::Predict,
+                CloakDestination::Chat { item_id: None },
+                cx,
+            ));
         }
+        for (id, label, on, action) in [
+            (
+                "quill-opt-in",
+                "My words",
+                v.discover,
+                QuillAction::Discover(v.thread.clone(), !v.discover),
+            ),
+            (
+                "quill-research",
+                "Model replies",
+                v.research,
+                QuillAction::Research(v.thread.clone(), !v.research),
+            ),
+        ] {
+            if v.eligible || on {
+                sources = sources.child(Self::quill_control(
+                    id,
+                    format!("{label} · {}", if on { "On" } else { "Off" }),
+                    Btn::active_kind(on),
+                    action,
+                    cx,
+                ));
+            }
+        }
+        if v.enabled_chats > 0 || b.loaded.is_some() || b.busy {
+            sources = sources.child(Self::quill_control(
+                "quill-pause",
+                "Pause discovery",
+                Btn::Ghost,
+                QuillAction::Pause(true),
+                cx,
+            ));
+        }
+        panel = panel.child(sources).child(UiSurface::divider(cx));
         let mut options = UiSurface::row_wrap();
         for lane in [Lane::Conviction, Lane::Research] {
             let limit = b.limits[lane as usize];
             let active = selected == Some(lane);
             options = options.child(Btn::view(
                 format!("size-{}", lane.name()),
-                format!(
-                    "{}  ·  ≥ {}  ·  {}  {}",
-                    lane.name(),
-                    limit.grade,
-                    size(limit.bps),
-                    if active { "−" } else { "+" }
-                ),
+                format!("{}  {}", limit.label(lane), if active { "−" } else { "+" }),
                 Btn::Secondary,
                 false,
                 move |this: &mut Self, cx| {
@@ -269,9 +272,17 @@ impl WorkspaceWindow {
             ))
             .child(options);
         if let Some(lane) = selected {
-            panel = panel.child(Self::sizing_chart(&b, lane, cx));
+            panel = panel.child(Self::sizing_chart(b, lane, cx));
         }
-        let Some(loaded) = b.loaded else {
+        panel
+            .child(UiSurface::divider(cx))
+            .child(self.replay_controls(cx))
+    }
+
+    pub(super) fn quill_markets(&self, b: Board, cx: &mut Context<Self>) -> Div {
+        let all = local_ui_entity(&self.window_id, cx).read(cx).quill_show_all;
+        let mut panel = UiSurface::col();
+        let Some(overview) = b.overview() else {
             return panel;
         };
         if b.stale {
@@ -280,29 +291,15 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        let list = if b.samples {
-            "Fictional samples"
-        } else {
-            "Coinbase"
-        };
-        let when = loaded.format("%b %-d, %H:%M");
         if b.rows.is_empty() {
-            return panel.child(UiSurface::quiet(
-                format!("{list} · {when} · No open events"),
-                cx,
-            ));
+            return panel.child(UiSurface::quiet(overview, cx));
         }
-        let matched = b.rows.iter().filter(|r| !r.evidence.is_empty()).count();
-        let total = b.rows.iter().map(|r| r.cents).sum::<u32>();
         panel = panel
-            .child(UiSurface::heading_sm(format!(
-                "{list}  ·  {when}  ·  {matched} of {} matched",
-                b.rows.len()
-            )))
+            .child(UiSurface::heading_sm(overview))
             .child(UiSurface::quiet(
                 format!(
                     "{} of ${} assigned on paper · No price or fill assumed.",
-                    money(total),
+                    money(b.assigned_cents()),
                     Format::thousands(b.bankroll.into())
                 ),
                 cx,
@@ -312,7 +309,7 @@ impl WorkspaceWindow {
         for row in b.rows.into_iter().take(visible) {
             panel = panel.child(Self::market_row(
                 row,
-                !b.samples && !b.busy && blocked.is_none(),
+                !b.samples && !b.busy && b.blocked.is_none(),
                 cx,
             ));
         }

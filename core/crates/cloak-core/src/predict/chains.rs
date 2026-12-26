@@ -133,6 +133,26 @@ fn index(m: &Value) -> Option<String> {
 }
 
 impl Watch {
+    pub fn details(&self) -> Vec<String> {
+        let mut lines: Vec<_> = [
+            self.index.as_ref(),
+            self.note.as_ref(),
+            self.observation.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+        if let Some(focus) = &self.looking_for {
+            lines.push(format!("Looking for · {focus}"));
+        }
+        if !self.feeds.is_empty() {
+            lines.push(self.feeds.clone());
+        }
+        lines.push(self.schedule_label());
+        lines
+    }
+
     pub fn status_label(&self) -> String {
         let estimate = self
             .estimate

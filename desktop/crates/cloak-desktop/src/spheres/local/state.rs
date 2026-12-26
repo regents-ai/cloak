@@ -456,6 +456,7 @@ local_ui_state! {
     // Quill
     pub quill_sizing: Option<cloak_desktop_service::domains::quill::daily::Lane>,
     pub quill_mode: Option<cloak_core::predict::desk::Mode>,
+    pub(super) predict_page: [super::quill_assist::Page; 3],
     pub quill_question: [Option<(Entity<InputState>, Entity<InputState>)>; 3],
     pub quill_show_all: bool,
     pub quill_filter: Option<Entity<InputState>>,
@@ -666,6 +667,7 @@ impl LocalUiState {
         self.quill_sizing = None;
         self.quill_show_all = false;
         self.quill_mode = None;
+        self.predict_page = Default::default();
         self.quill_question = Default::default();
         self.quill_replay = None;
         self.close_quill_journal();
