@@ -1464,26 +1464,27 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let ent = local_ui_entity(&self.window_id, cx);
-        let captured_scan_gen = ent.read(cx).model_disk_scan_gen;
+        // A rescan may supersede this read before the new partial is visible.
+        let captured_scan_gen = ent.update(cx, |s, _| {
+            s.pending_model_inspections
+                .insert(spec.id.clone(), spec.clone());
+            s.model_disk_scan_gen
+        });
         let weak_ent = ent.downgrade();
         cx.spawn(async move |weak_self, cx| {
-            let Some(status) = cx
+            let status = cx
                 .background_executor()
-                .spawn(async move {
-                    models_dir
-                        .is_dir()
-                        .then(|| inspect_model_on_disk(&models_dir, spec))
-                })
-                .await
-            else {
-                return;
-            };
+                .spawn(async move { inspect_model_on_disk(&models_dir, spec) })
+                .await;
             let matched = weak_ent
                 .update(cx, |s, cx| {
-                    if s.model_disk_scan_gen != captured_scan_gen
-                        || s.active_download
-                            .as_ref()
-                            .is_some_and(|dl| dl.spec.id == status.spec.id)
+                    if s.model_disk_scan_gen != captured_scan_gen {
+                        return false;
+                    }
+                    s.pending_model_inspections.remove(&status.spec.id);
+                    if s.active_download
+                        .as_ref()
+                        .is_some_and(|dl| dl.spec.id == status.spec.id)
                     {
                         return false;
                     }
@@ -1507,21 +1508,18 @@ impl WorkspaceWindow {
     pub(crate) fn refresh_local_models_disk_status(&self, cx: &mut Context<Self>) {
         let models_dir = self.local_models_dir();
         let ent = local_ui_entity(&self.window_id, cx);
-        let (captured_gen, captured_kv_gen, import_gen, tracked_specs) = ent.update(cx, |s, _| {
-            s.model_disk_scan_gen = s.model_disk_scan_gen.saturating_add(1);
-            s.local_models_dir_scanned = true;
-            let specs: Vec<_> = s
-                .observed_model_statuses
-                .values()
-                .map(|st| st.spec.clone())
-                .collect();
-            (
-                s.model_disk_scan_gen,
-                s.kv_cache_gen,
-                (!s.studio_importing).then_some(s.studio_import_gen),
-                specs,
-            )
-        });
+        let (captured_gen, captured_kv_gen, import_gen, previous, pending) =
+            ent.update(cx, |s, _| {
+                s.model_disk_scan_gen = s.model_disk_scan_gen.saturating_add(1);
+                s.local_models_dir_scanned = true;
+                (
+                    s.model_disk_scan_gen,
+                    s.kv_cache_gen,
+                    (!s.studio_importing).then_some(s.studio_import_gen),
+                    s.observed_model_statuses.clone(),
+                    s.pending_model_inspections.clone(),
+                )
+            });
         let svc_bg = self.service.clone();
         Self::run_model_job(
             &ent,
@@ -1529,9 +1527,9 @@ impl WorkspaceWindow {
             move || {
                 let mut found = scan_local_models_dir_readonly(&models_dir);
                 if models_dir.is_dir() {
-                    for spec in tracked_specs {
+                    for spec in pending.values().chain(previous.values().map(|st| &st.spec)) {
                         if !found.contains_key(&spec.id) {
-                            let st = inspect_model_on_disk(&models_dir, spec);
+                            let st = inspect_model_on_disk(&models_dir, spec.clone());
                             if st.installed || st.has_partials || st.installed_bytes > 0 {
                                 found.insert(st.spec.id.clone(), st);
                             }
@@ -1546,14 +1544,24 @@ impl WorkspaceWindow {
                 }
                 let _ = svc_bg.model_share_sync_pinned_adopted_models();
                 (
-                    found,
+                    (found, previous, pending),
                     kv_snap,
                     svc_bg.local_inference_policy(),
                     svc_bg.studio_list_imported_models(),
                     svc_bg.studio_list_pinned_artifacts(),
                 )
             },
-            move |s, (scanned, kv_snap, inf_policy, imported_models, pinned_store)| {
+            move |s, (models, kv_snap, inf_policy, imported_models, pinned_store)| {
+                let (mut scanned, previous, pending) = models;
+                for id in pending.keys() {
+                    s.pending_model_inspections.remove(id);
+                }
+                // Keep results received after the scan began. Unchanged rows still follow disk deletions.
+                for (id, live) in &s.observed_model_statuses {
+                    if previous.get(id) != Some(live) {
+                        scanned.insert(id.clone(), live.clone());
+                    }
+                }
                 let changed = s.observed_model_statuses.len() != scanned.len()
                     || s.observed_model_statuses.iter().any(|(k, prev)| {
                         scanned

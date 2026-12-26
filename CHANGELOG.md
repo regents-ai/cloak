@@ -11,6 +11,7 @@ All notable changes to Cloak are documented in this file.
 - Keep drafts while switching providers. Choose a Venice API key or Base USDC in Cloud. Chat, Nanocode and connected apps now apply the same Tempo spending limits.
 - Compare a local answer with a cloud answer to the same question. The cloud draft leaves out your local attachments and earlier messages.
 - Check a deposit’s expiry, fees and automatic withdrawal setting in Anonymous Inference. Review the destination before confirming a withdrawal.
+- Switch between model downloads without losing sight of the first model’s saved progress when the list refreshes.
 - Restore Mac text Services and the widget extension for supported Macs. Opening Cloak from a disk image offers to move it to Applications.
 - On Mac, choose **Check for Updates → Download → Install and Restart** in Settings. Cloak replaces the app in place. Open **Checksum Verified** to compare the download with GitHub.
 - Cloak remembers your update channel and checks on launch or return when **Check automatically** is on.

@@ -322,6 +322,7 @@ local_ui_state! {
     pub active_download: Option<ActiveModelDownload>,
     pub local_models_dir_scanned: bool,
     pub observed_model_statuses: BTreeMap<String, InstalledModelStatus>,
+    pub pending_model_inspections: BTreeMap<String, CatalogModelSpec>,
     pub kv_cache_sealed: bool,
     pub kv_cache_entries: usize,
     pub kv_cache_bytes: u64,
@@ -651,6 +652,7 @@ impl LocalUiState {
         self.pqc_audit_gen = self.pqc_audit_gen.saturating_add(1);
         self.pqc_audit_running = false;
         self.model_disk_scan_gen = self.model_disk_scan_gen.saturating_add(1);
+        self.pending_model_inspections.clear();
         self.inference_policy_gen = self.inference_policy_gen.saturating_add(1);
         self.website_load_gen = self.website_load_gen.saturating_add(1);
         self.website_save_gen = self.website_save_gen.saturating_add(1);
