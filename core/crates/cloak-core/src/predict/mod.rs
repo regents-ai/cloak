@@ -183,3 +183,129 @@ impl Market {
         }
     }
 }
+
+// The daily list belongs to Predict. It can refresh or be discarded without
+// resetting the agent's watches. No conversation text is stored here.
+#[derive(Default)]
+pub struct EventList {
+    pub limits: [Limit; 2],
+    pub bankroll: Option<u32>,
+    pub markets: Vec<Market>,
+    pub attempt: Option<NaiveDate>,
+    pub error: Option<String>,
+    loaded: Option<DateTime<Local>>,
+    samples: bool,
+}
+
+#[derive(Default)]
+pub struct Board {
+    pub desk: desk::Desk,
+    pub limits: [Limit; 2],
+    pub bankroll: u32,
+    pub rows: Vec<Row>,
+    pub loaded: Option<DateTime<Local>>,
+    pub stale: bool,
+    pub samples: bool,
+    pub busy: bool,
+    pub refresh_due: bool,
+    pub blocked: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Market {
+    pub fn samples() -> Vec<Self> {
+        let closes = DateTime::parse_from_rfc3339("2030-02-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Local);
+        [
+            ("atlas4", "Will Atlas 4 be public by January 31, 2030?"),
+            ("atlas5", "Will Atlas 5 be public by January 31, 2030?"),
+            ("nova", "Will Nova ship 10,000 units by January 31, 2030?"),
+        ]
+        .map(|(id, name)| Market::new(id, name, closes))
+        .into()
+    }
+}
+
+impl EventList {
+    pub fn install(&mut self, markets: Vec<Market>, samples: bool) {
+        self.loaded = Some(Local::now());
+        self.samples = samples;
+        self.error = None;
+        self.markets = markets;
+    }
+
+    pub fn clear(&mut self) {
+        self.markets.clear();
+        self.loaded = None;
+        self.attempt = None;
+        self.error = None;
+        self.samples = false;
+    }
+
+    pub fn contains_open(&self, id: &str) -> bool {
+        !self.samples
+            && self
+                .markets
+                .iter()
+                .any(|m| m.id == id && m.closes > Local::now())
+    }
+
+    /// Only ask the owner for eligible evidence when markets are in scope.
+    pub fn board(
+        &self,
+        desk: &desk::Desk,
+        mode: desk::Mode,
+        busy: bool,
+        paused: bool,
+        blocked: Option<String>,
+        evidence: impl Fn(usize, NaiveDate) -> Vec<Evidence>,
+    ) -> Board {
+        let mut view = Board {
+            desk: desk.snapshot(mode),
+            busy,
+            blocked,
+            ..Board::default()
+        };
+        if !mode.markets() {
+            view.blocked = view
+                .blocked
+                .map(|_| "Use Normal Web with Offline Session off to check Chainagent.".to_owned());
+            return view;
+        }
+
+        let now = Local::now();
+        let today = now.date_naive();
+        view.error = self.error.clone();
+        view.limits = self.limits;
+        view.bankroll = self.bankroll.unwrap_or(1000);
+        view.loaded = self.loaded;
+        view.samples = self.samples;
+        view.stale = !self.samples && self.loaded.is_some_and(|t| t.date_naive() != today);
+        if view.stale {
+            view.refresh_due =
+                !paused && !busy && desk.review.is_none() && self.attempt != Some(today);
+            return view;
+        }
+
+        let mut remaining = view.bankroll * 100;
+        for (i, market) in self
+            .markets
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.closes > now)
+        {
+            let row = market.paper_row(
+                evidence(i, today),
+                &self.limits,
+                view.bankroll,
+                remaining,
+                self.error.is_some(),
+            );
+            remaining -= row.cents;
+            view.rows.push(row);
+        }
+        view.rows.sort_by_key(|r| r.evidence.is_empty());
+        view
+    }
+}

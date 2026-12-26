@@ -159,6 +159,7 @@ pub struct Prediction {
     pub unread: bool,
 }
 
+#[derive(Default)]
 pub struct QuillView {
     pub board: daily::Board,
     pub research: bool,
@@ -436,11 +437,23 @@ impl DesktopService {
     }
 
     pub fn quill_view(&self) -> Option<QuillView> {
+        self.quill_view_for(daily::desk::Mode::Combined)
+    }
+
+    pub fn quill_view_for(&self, mode: daily::desk::Mode) -> Option<QuillView> {
         let g = self.lock_inner();
         if !available(&g) {
             return None;
         }
         let q = &g.skycloak.quill;
+        let board = q.daily.view(&g, mode);
+        if !mode.markets() {
+            return Some(QuillView {
+                board,
+                paused: q.paused,
+                ..Default::default()
+            });
+        }
         let id = &g.workspace_agent.active_thread_id;
         let t = g.workspace_agent.thread_by_id(id);
         let journal = q.journal.as_deref().unwrap_or_default();
@@ -451,7 +464,7 @@ impl DesktopService {
             eligible: t.is_some_and(eligible),
             discover: q.discover.contains(id),
             research: q.daily.research.contains(id),
-            board: q.daily.view(&g),
+            board,
             enabled_chats: q.discover.union(&q.daily.research).count(),
             paused: q.paused,
             open: q.journal.is_some(),

@@ -133,6 +133,33 @@ fn index(m: &Value) -> Option<String> {
 }
 
 impl Watch {
+    pub fn status_label(&self) -> String {
+        let estimate = self
+            .estimate
+            .map(|n| match self.prior {
+                Some(old) => format!(" · Paper Yes {old}% → {n}%"),
+                None => format!(" · Paper Yes {n}%"),
+            })
+            .unwrap_or_default();
+        format!("{}{estimate}", self.status)
+    }
+
+    pub fn schedule_label(&self) -> String {
+        let mut times = Vec::new();
+        if let Some(t) = self.checked {
+            times.push(format!("Checked {} UTC", t.format("%b %-d, %H:%M")));
+        }
+        if let Some(t) = self.next {
+            times.push(format!("Next {} UTC", t.format("%b %-d, %H:%M")));
+        }
+        if let Some(end) = self.cutoff {
+            times.push(format!("Ends {} UTC", end.format("%b %-d, %Y %H:%M")));
+        } else {
+            times.push(format!("Through {}", self.until));
+        }
+        times.join(" · ")
+    }
+
     // Even an unchanged, open desktop window must stop presenting old
     // evidence as current when a check or the market deadline passes.
     pub(super) fn age(&mut self, now: DateTime<Utc>) {

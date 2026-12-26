@@ -178,7 +178,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
             }
             format!("Work · {name}")
         }
-        CloakDestination::Regents { sub, .. } => {
+        CloakDestination::Regents { sub, item_id } => {
             let name = match sub {
                 RegentsSubRoute::Gallery | RegentsSubRoute::Today => "All Apps",
                 RegentsSubRoute::Keyfleet => "Keyfleet",
@@ -187,6 +187,11 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 RegentsSubRoute::Autolaunch => "Autolaunch",
                 RegentsSubRoute::Techtree => "Techtree",
                 RegentsSubRoute::Chainagent => "Chainagent",
+                RegentsSubRoute::Predict => match item_id.as_deref() {
+                    Some("chainagent") => "Chainagent watches",
+                    Some("combined") => "Predict + Chainagent",
+                    _ => "Cloak {Predict}",
+                },
                 RegentsSubRoute::Defend => "Defend",
                 RegentsSubRoute::Protocol => "Protocol",
                 RegentsSubRoute::Companion => "Phone Companion",

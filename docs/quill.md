@@ -11,6 +11,18 @@ In the 0.12.0 beta, **Quill** opens straight into **Chat**. Press Command+Option
 | Predict | Compare Coinbase contracts with Chainagent evidence, watch a public question or size paper matches from selected chats. |
 | Research | Browse Yukon challenges, Patchbay discussions and Techtree options. Use Back to return to Research. |
 
+## Choose a prediction view
+
+Open **Regents → All Apps → Predictions**. You can also find these choices on the Chainagent page in Regents.
+
+| View | What you can do |
+| --- | --- |
+| **Cloak {Predict} only** | Compare your selected chat messages with Coinbase contracts, check prices and size paper positions. Try samples offline. No Chainagent pairing is needed. |
+| **Chainagent only** | Check the H100 example or ask a question with a deadline. Use your paired agent to start, sync or stop watches without connecting Coinbase or enabling chat discovery. |
+| **Combined** | Select a Coinbase contract, review the public terms, then ask Chainagent to watch it. Compare the latest price with the evidence and the agent’s estimate. |
+
+Each view keeps its own draft. Switching views never submits a question, starts a watch or places an order. To compare a contract you opened in **Cloak {Predict} only**, choose **Combined**. To see just the evidence for a linked watch, choose **Chainagent only**. **Quill → Predict** still opens the combined view.
+
 ## Choose what Quill can read
 
 In **Quill → Predict**, check the chat name. Turn on either or both sources for that chat. The chat status shows which sources are on.
@@ -43,9 +55,9 @@ These are paper amounts that update with the settings and evidence. No price, fi
 
 ## Follow a question in Cloak {Predict}
 
-In **Quill → Predict**, choose **Watch H100** to review the March 2027 example. **Check evidence** reads the public chain without starting a watch. Only finalized March prices count. The rounded average must exceed $2.60 per GPU hour. The [H100 example](https://chainagent.ai/chains/8b611c48-c5f8-46ff-bef5-6107cd166610) follows Polymarket rules. **Find H100 on Coinbase** is an independent search and can return no matches.
+In **Chainagent only** or **Combined**, choose **Watch H100** to review the March 2027 example. **Check evidence** reads the public chain without starting a watch. Only finalized March prices count. The rounded average must exceed $2.60 per GPU hour. The [H100 example](https://chainagent.ai/chains/8b611c48-c5f8-46ff-bef5-6107cd166610) follows Polymarket rules. In **Combined**, **Find H100 on Coinbase** runs a separate search and can return no matches.
 
-To follow any other question, type it in the search field and set an end date in UTC within a year. Choose **Review question**. A listing is optional. Include a measurable outcome, deadline and deciding source if you know it. For example, “Will the port authority reopen the east terminal by January 31?”
+To follow any other question, type it in the question field and set an end date in UTC within a year. Choose **Review question**. A listing is optional. Include a measurable outcome, deadline and deciding source if you know it. For example, “Will the port authority reopen the east terminal by January 31?”
 
 **Start paper watch** creates a private prediction chain using the Regents CLI and your existing Chainagent pairing. Use public questions only. Chainagent sends the question to web search. The research model receives that question, any reviewed public contract terms and the evidence it finds. It can check feeds, monitor dated publisher pages and look for counterevidence. Checks run on the server while Cloak is closed and use the existing research allowance. A watch can stay open without a reliable source or estimate.
 
@@ -61,9 +73,9 @@ To follow any other question, type it in the search field and set an end date in
 
 Pausing, clearing, locking or closing Cloak leaves hosted watches running. Use **Stop watch** to stop collection on Chainagent.
 
-**Clear list and matches** stops daily refresh and removes today’s evidence. Replies already in progress can’t put it back. The source switches still apply to new turns.
+**Clear list and matches** stops daily refresh and removes today’s chat matches. Chainagent watches stay available. Replies already in progress can’t put it back. The source switches still apply to new turns.
 
-**Pause local discovery** clears pending suggestions and evidence across chats. Messages sent while paused stay excluded. You can turn off a source while paused. Resume discovery to enable one. Locking or quitting Cloak clears permissions, daily data and sizing choices. Paranoid Mode and emergency stop also clear Quill state.
+**Pause local discovery** clears pending suggestions and evidence across chats. Messages sent while paused stay excluded. You can turn off a source while paused. Resume discovery to enable one. You can still check and manage watches in **Chainagent only** while chat discovery is paused. Locking or quitting Cloak clears permissions, daily data and sizing choices. Paranoid Mode and emergency stop also clear Quill state.
 
 ## Keep a personal forecast
 

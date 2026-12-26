@@ -1,6 +1,7 @@
 //! Personal memory and prediction controls for the Quill workspace.
 use super::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
+use cloak_core::predict::desk::Mode;
 use cloak_desktop_service::domains::quill::{Edit, Prediction, QuillAction, daily::Change};
 use cloak_platform::chrome::{CloakDestination, LocalSubRoute, QuillSubRoute};
 use cloak_ui_kit::{Btn, FormPageBuilder, Format, NoticeTone, PageHeader, UiSurface};
@@ -62,7 +63,9 @@ impl WorkspaceWindow {
                             QuillAction::Markets(Change::Clear) => {
                                 ui.quill_sizing = None;
                                 ui.quill_show_all = false;
-                                ui.quill_question = None;
+                                if let Some(mode) = ui.quill_mode {
+                                    ui.quill_question[mode as usize] = None;
+                                }
                             }
                             _ => {}
                         }
@@ -76,34 +79,46 @@ impl WorkspaceWindow {
 
     pub(crate) fn render_quill_journal(
         &self,
-        memory: bool,
+        mode: Option<Mode>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (id, title, detail) = if memory {
-            (
+        let (id, title, detail) = match mode {
+            None => (
                 "quill-memory-page",
                 "Memory",
                 "Review, correct or forget forecasts you saved on this device.",
-            )
-        } else {
-            (
-                "quill-predict-page",
+            ),
+            Some(Mode::Predict) => (
+                "predict-markets-page",
                 "Cloak {Predict}",
+                "Match your chats to Coinbase markets on this device. Paper only.",
+            ),
+            Some(Mode::Chainagent) => (
+                "predict-watches-page",
+                "Chainagent",
+                "Follow a public question. Your agent finds sources and checks for changes while Cloak is closed.",
+            ),
+            Some(Mode::Combined) => (
+                "quill-predict-page",
+                "Cloak {Predict} + Chainagent",
                 "Compare Coinbase prices with evidence from Chainagent. Paper only. No money moves.",
-            )
+            ),
         };
         let mut page = FormPageBuilder::new(id)
             .standalone(PageHeader::new(title).subtitle(detail).render(cx), cx);
-        if let Some(message) = super::state::bind_local_window(&self.window_id, window, cx)
-            .read(cx)
-            .quill_notice
-            .clone()
-        {
-            page = page.banner(NoticeTone::Neutral, "Quill", Some(message.into()), cx);
+        let state = super::state::bind_local_window(&self.window_id, window, cx);
+        if state.read(cx).quill_mode != mode {
+            state.update(cx, |ui, _| {
+                ui.quill_mode = mode;
+                ui.quill_notice = None;
+            });
         }
-        page = page.standalone(self.quill_panel(memory, window, cx), cx);
-        if memory {
+        if let Some(message) = state.read(cx).quill_notice.clone() {
+            page = page.banner(NoticeTone::Neutral, title, Some(message.into()), cx);
+        }
+        page = page.standalone(self.quill_panel(mode, window, cx), cx);
+        if mode.is_none() {
             page = page.section("quill-context", "Personal context", cx);
             for (target, name, detail) in [
                 (
@@ -137,10 +152,11 @@ impl WorkspaceWindow {
 
     fn quill_panel(
         &self,
-        memory: bool,
+        mode: Option<Mode>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let memory = mode.is_none();
         let card = UiSurface::card(
             if memory {
                 "quill-journal"
@@ -149,7 +165,7 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        let view = self.quill_display(cx);
+        let view = self.quill_display(mode.unwrap_or_default(), cx);
         if memory
             && !view
                 .as_ref()
@@ -175,10 +191,10 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        if !memory {
-            if !view.paused {
-                card = card.child(self.prediction_desk(&view.board, window, cx));
-                if view.board.desk.review.is_some() {
+        if let Some(mode) = mode {
+            if !mode.markets() || !view.paused {
+                card = card.child(self.prediction_desk(&view.board, mode, window, cx));
+                if !mode.markets() || view.board.desk.review.is_some() {
                     return card;
                 }
                 card = card.child(UiSurface::divider(cx));
@@ -257,7 +273,7 @@ impl WorkspaceWindow {
             }
             return card
                 .child(bar)
-                .child(self.quill_markets(view.board, view.paused, cx))
+                .child(self.quill_markets(view.board, view.paused, mode, cx))
                 .child(UiSurface::divider(cx))
                 .child(self.replay_controls(cx));
         }

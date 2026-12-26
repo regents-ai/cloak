@@ -1,7 +1,7 @@
 //! Today's read-only event list and paper budgets.
 use super::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
-use cloak_desktop_service::domains::quill::daily::desk::Action;
+use cloak_desktop_service::domains::quill::daily::desk::{Action, Mode};
 use cloak_desktop_service::domains::quill::{
     QuillAction::Markets,
     daily::{BANKROLLS, Board, Change, GRADES, Lane, Limit, Row, SIZES},
@@ -25,12 +25,12 @@ fn size(bps: u32) -> String {
 }
 
 impl WorkspaceWindow {
-    fn refresh_quill(&self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn start_prediction_read(&self, action: Action, cx: &mut Context<Self>) -> bool {
         if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
             return false;
         }
         let service = self.service.clone();
-        let Some(req) = service.quill_begin_refresh() else {
+        let Some(req) = service.quill_begin_read(action) else {
             return false;
         };
         cx.background_executor()
@@ -189,19 +189,30 @@ impl WorkspaceWindow {
         card
     }
 
-    pub(super) fn quill_markets(&self, b: Board, paused: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn quill_markets(
+        &self,
+        b: Board,
+        paused: bool,
+        mode: Mode,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let state = local_ui_entity(&self.window_id, cx);
         let selected = state.read(cx).quill_sizing;
         let all = state.read(cx).quill_show_all;
         let mut panel = UiSurface::col().child(UiSurface::divider(cx));
         if paused {
             return panel.child(UiSurface::quiet(
-                "Local discovery is paused. Existing Chainagent watches continue until stopped.",
+                if mode.watches() {
+                    "Local discovery is paused. Existing Chainagent watches continue until stopped."
+                } else {
+                    "Local discovery is paused."
+                },
                 cx,
             ));
         }
         let blocked = b.blocked.as_deref();
-        let started = b.refresh_due && blocked.is_none() && self.refresh_quill(cx);
+        let started =
+            b.refresh_due && blocked.is_none() && self.start_prediction_read(Action::Catalogue, cx);
         let mut controls = UiSurface::row_wrap();
         if !b.busy && !started && (!b.samples || b.error.is_some()) {
             controls = controls.child(Self::quill_control(
@@ -216,13 +227,7 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        if b.loaded.is_some()
-            || b.busy
-            || started
-            || b.error.is_some()
-            || b.desk.account.is_some()
-            || b.desk.watches.is_some()
-            || b.desk.h100.is_some()
+        if b.loaded.is_some() || b.busy || started || b.error.is_some() || b.desk.account.is_some()
         {
             controls = controls.child(Self::quill_control(
                 "stop-list",

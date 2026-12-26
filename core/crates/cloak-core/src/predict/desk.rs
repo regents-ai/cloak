@@ -13,6 +13,25 @@ use chrono::{NaiveDate, Utc};
 use std::path::Path;
 use uuid::Uuid;
 
+/// Three views of one paper workspace. Changing views never starts a read.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    Predict,
+    Chainagent,
+    #[default]
+    Combined,
+}
+
+impl Mode {
+    pub fn markets(self) -> bool {
+        self != Self::Chainagent
+    }
+
+    pub fn watches(self) -> bool {
+        self != Self::Predict
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Desk {
     pub account: Option<String>,
@@ -23,6 +42,7 @@ pub struct Desk {
     pub watches: Option<Vec<Watch>>,
     pub review: Option<Review>,
     pub notice: Option<String>,
+    notice_for: Mode,
     connection: Option<Connection>,
 }
 
@@ -136,8 +156,20 @@ enum Update {
 }
 
 impl Desk {
-    pub fn snapshot(&self) -> Self {
+    pub fn snapshot(&self, mode: Mode) -> Self {
         let mut result = self.clone();
+        if !mode.markets() {
+            // Includes any review that would recheck a Coinbase contract.
+            result.disconnect();
+        }
+        if !mode.watches() {
+            result.h100 = None;
+            result.watches = None;
+            result.review = None;
+        }
+        if mode != Mode::Combined && mode != self.notice_for {
+            result.notice = None;
+        }
         let now = Utc::now();
         for watch in result
             .h100
@@ -160,6 +192,24 @@ impl Desk {
 
     pub fn connection_changed(&self, next: &Self) -> bool {
         self.connection.is_some() && self.connection != next.connection
+    }
+
+    pub fn source(&self, action: &Action) -> Mode {
+        match action {
+            Action::Confirm(_) if matches!(&self.review, Some(Review::Start(plan)) if plan.contract.is_some()) => {
+                Mode::Combined
+            }
+            Action::H100 | Action::Sync | Action::Confirm(_) => Mode::Chainagent,
+            Action::Reprice(_) => Mode::Combined,
+            _ => Mode::Predict,
+        }
+    }
+
+    pub fn clear_markets(&mut self) {
+        if self.notice_for != Mode::Chainagent {
+            self.notice = None;
+        }
+        self.disconnect();
     }
 
     fn disconnect(&mut self) {
@@ -189,6 +239,7 @@ impl Desk {
         in_catalogue: bool,
         check: impl Fn() -> Result<CoinbasePosture, String>,
     ) -> Result<Option<Vec<Market>>, String> {
+        self.notice_for = self.source(action);
         let result = self.request(dir, action, in_catalogue, check);
         match result {
             Ok(Update::Events(list)) => {

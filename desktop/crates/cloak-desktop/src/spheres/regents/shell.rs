@@ -1,6 +1,7 @@
 //! Main Regents sphere UI shell powered by `cloak-ui-kit` (`LedgerWorkbench`, `CatalogWorkbench`,
 //! `VirtualList::uniform_or_empty`, `ConfirmSheet::external_url`, `ActionBar`, `SidebarShell`).
 
+use cloak_core::predict::desk::Mode;
 use cloak_ui_kit::{
     ActionBar, BrandMark, BreakUiHarness, BreakUiMode, Btn, CatalogWorkbench, ConfirmSheet,
     EmptyState, Format, LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PageHeader, PostureBanner,
@@ -44,6 +45,12 @@ impl Render for RegentsWorkbenchView {
             .compact_bar(self.render_compact_slug_bar(window, cx))
             .header(self.render_product_header(&sess, online, cx))
             .notices(notices);
+        if matches!(
+            self.st.active_slug,
+            RegentsSlug::Gallery | RegentsSlug::Chainagent
+        ) {
+            wb = wb.toolbar(self.prediction_tabs(cx));
+        }
         if let Some(card) = product_card(self.st.active_slug) {
             wb = wb.child(UiSurface::bar().child(card.guide(cx)));
         }
@@ -160,7 +167,39 @@ impl RegentsWorkbenchView {
         )
     }
 
-    fn render_product_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn prediction_tabs(&self, cx: &mut Context<Self>) -> Div {
+        let mut bar = UiSurface::bar();
+        if self.st.prediction.is_some() {
+            bar = bar.child(Btn::ghost(
+                "regents-predict-all-apps",
+                "← All Apps",
+                cx.listener(|t, _, w, cx| t.select_slug(RegentsSlug::Gallery, w, cx)),
+            ));
+        } else {
+            bar = bar.child(UiSurface::heading_xs("Predictions"));
+        }
+        for (mode, id, label) in [
+            (Mode::Predict, "only", "Cloak {Predict} only"),
+            (Mode::Chainagent, "chainagent", "Chainagent only"),
+            (Mode::Combined, "combined", "Combined"),
+        ] {
+            let open = cx.listener(move |t, _, _, cx| {
+                let prev = t.current_nav_destination();
+                t.apply_sub_route(Some("predict"), Some(id));
+                t.shell
+                    .record_sub_navigation(prev, t.current_nav_destination(), cx);
+                cx.notify();
+            });
+            let key = format!("regents-predict-{id}");
+            bar = bar.child(match self.st.prediction {
+                Some(current) => Btn::choice(key, label, current == mode, open),
+                None => Btn::act(key, label, Btn::Secondary, open),
+            });
+        }
+        bar
+    }
+
+    pub(super) fn render_product_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut shell = SidebarShell::new("regents-product-rail")
             .width(204.0)
             .header_with_mark(BrandMark::crown_tile(0x0A84FF, 22.0), "Regents");
@@ -179,7 +218,7 @@ impl RegentsWorkbenchView {
                 cx.listener(move |t, _, w, cx| t.select_slug(target, w, cx)),
             )
             .icon(Self::product_mark(sp, 16.))
-            .selected(self.st.active_slug == target)
+            .selected(self.st.prediction.is_none() && self.st.active_slug == target)
             .render(cx);
             bucket.push(row.into_any_element());
         }
