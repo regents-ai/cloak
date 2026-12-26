@@ -2028,15 +2028,18 @@ impl DesktopService {
             Some(id) => TurnSource::Waiting(id),
             None => TurnSource::Draft(prompt),
         };
-        self.submit_saved_turn(
+        match self.submit_saved_turn(
             &turn.scope,
             turn.expected_rev,
             &turn.req_id,
             source,
             |id, text, current| self.execute_turn_internal(id, text, Some(review), Some(current)),
-        )
-        .map_err(|err| ServiceError::ExecutionBlocked(err.to_string()))?;
-        Ok(self.workspace_agent_snapshot())
+        ) {
+            Ok(_) | Err(StartTurnError::AwaitingDisclosure(_)) => {
+                Ok(self.workspace_agent_snapshot())
+            }
+            Err(err) => Err(ServiceError::ExecutionBlocked(err.to_string())),
+        }
     }
 
     fn submit_saved_turn(

@@ -1705,10 +1705,15 @@ fn build_local_openai_messages(
         .any(|m| matches!(m.kind, LocalMediaKind::Image { .. }));
     let has_any_media = !input.local_media.is_empty();
     let prompt_with_personal = compose_private_local_prompt(input, endpoint);
+    let local_prefs = if endpoint.is_private_managed_local() {
+        input.included_prefs
+    } else {
+        &[]
+    };
     if !has_any_media {
         return Ok((
             build_openai_messages(
-                input.included_prefs,
+                local_prefs,
                 input.compacted_summary,
                 input.history,
                 &prompt_with_personal,
@@ -1788,13 +1793,8 @@ fn build_local_openai_messages(
     let user_text = format_user_prompt_with_attachments(&prompt_with_personal, input.attachments);
     content_parts.push(json!({ "type": "text", "text": user_text }));
 
-    let mut msgs = build_openai_messages(
-        input.included_prefs,
-        input.compacted_summary,
-        input.history,
-        "",
-        &[],
-    );
+    let mut msgs =
+        build_openai_messages(local_prefs, input.compacted_summary, input.history, "", &[]);
     if let Some(last) = msgs.last_mut() {
         *last = json!({ "role": "user", "content": content_parts });
     }
@@ -1979,6 +1979,7 @@ pub(crate) enum PreparedAskDispatch {
         helper_path: PathBuf,
         instructions: String,
         prompt: String,
+        profile_count: usize,
     },
     Cloud {
         cloud: Box<PendingCloudPayload>,
@@ -1988,6 +1989,24 @@ pub(crate) enum PreparedAskDispatch {
 }
 
 impl PreparedAskDispatch {
+    pub(crate) fn reconcile_profile_audit(&self, audit: &mut super::TurnPreferenceAudit) {
+        let (included, reason) = match self {
+            Self::AppleFoundation { profile_count, .. } => (
+                *profile_count,
+                "AI Profile trimmed to fit the on-device model",
+            ),
+            Self::LocalLoopback { endpoint, .. } if !endpoint.is_private_managed_local() => {
+                (0, "AI Profile stays in Cloak when using an external server")
+            }
+            _ => return,
+        };
+        if included < audit.included_items.len() {
+            audit.included_items.truncate(included);
+            audit.truncated |= self.is_apple_foundation();
+            audit.excluded_items.push(reason.to_owned());
+        }
+    }
+
     pub(crate) const fn is_apple_foundation(&self) -> bool {
         matches!(self, Self::AppleFoundation { .. })
     }
@@ -2381,9 +2400,14 @@ pub(crate) fn prepare_ask_dispatch(
         let prefers_apple_fm = input.local_media.is_empty()
             && input.apple_foundation_helper.is_some()
             && (input.selected_model_id == Some("apple-foundation")
-                || (input.selected_model_id.is_none() && plan_res.is_err()));
+                || (input.selected_model_id.is_none()
+                    && matches!(
+                        &plan_res,
+                        Err(_) | Ok(LocalEndpointPlan::ApprovedExternal(_))
+                    )));
         if prefers_apple_fm && let Some(helper_path) = input.apple_foundation_helper {
-            let user_part = format_user_prompt_with_attachments(input.prompt, input.attachments);
+            let mut user_part =
+                format_user_prompt_with_attachments(input.prompt, input.attachments);
             let personal = input
                 .local_personal_context
                 .map(str::trim)
@@ -2393,6 +2417,30 @@ pub(crate) fn prepare_ask_dispatch(
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let cap = cloak_platform::APPLE_FOUNDATION_MAX_PROMPT_CHARS;
+            // Keep whole preferences only, with the original Mac profile limit.
+            // The message and explicit attachments always take priority.
+            let start = "[Portable AI Profile (Local Only)]\n";
+            let end = "[/Portable AI Profile]\n\n";
+            let mut remaining = cap
+                .saturating_sub(user_part.chars().count())
+                .saturating_sub(start.len() + end.len())
+                .min(1_800);
+            let mut profile = String::new();
+            let mut profile_count = 0;
+            for text in input.included_prefs {
+                let size = text.chars().count() + 3;
+                if size > remaining {
+                    break;
+                }
+                profile.push_str("- ");
+                profile.push_str(text);
+                profile.push('\n');
+                remaining -= size;
+                profile_count += 1;
+            }
+            if profile_count > 0 {
+                user_part = format!("{start}{profile}{end}{user_part}");
+            }
             let bounded = match (personal, folder) {
                 (None, f) => cloak_platform::bound_apple_foundation_prompt(&user_part, f, cap),
                 (Some(p_ctx), Some(f_ctx)) => {
@@ -2425,6 +2473,7 @@ pub(crate) fn prepare_ask_dispatch(
                 helper_path: helper_path.to_path_buf(),
                 instructions,
                 prompt: bounded,
+                profile_count,
             });
         }
         let plan = plan_res?;
@@ -3967,6 +4016,7 @@ async fn execute_ask_async(
             helper_path,
             instructions,
             prompt,
+            ..
         } => {
             activity(format!(
                 "Answering on this Mac with {}...",
@@ -4667,6 +4717,7 @@ async fn execute_ask_async(
                     &cloud.model_id,
                     &transport,
                     Some(&payer_address),
+                    false,
                 )
                 .map_err(AskFailure::preserved)?;
             let route_note = if via_tor { " via Tor" } else { "" };
@@ -5446,6 +5497,7 @@ impl UpstreamAdapter for ObservingLocalUpstream {
 
 #[derive(Clone)]
 pub(crate) struct CloudAgentPlan {
+    pub(crate) per_request_cap: u64,
     pub(crate) route: DoorRoute,
     pub(crate) model_id: String,
     pub(crate) tor_proxy: Option<String>,
@@ -5634,8 +5686,8 @@ async fn run_boundless_tempo_turn(
         DoorFailure::unavailable("spend_unavailable", "Spending history is unavailable.")
     })?;
     let via_tor = tor_proxy.is_some();
-    let mut body =
-        force_non_stream_json(turn.masked_body, Some(turn.model)).map_err(DoorFailure::invalid)?;
+    let mut body = force_non_stream_json(turn.masked_body, turn.model, turn.agent_pass.is_some())
+        .map_err(DoorFailure::invalid)?;
     let tempo_gate = service.door_tempo_gate();
     let _tempo_lock = cancel
         .until_stopped_before_send(tempo_gate.lock())
@@ -5684,12 +5736,16 @@ async fn run_boundless_tempo_turn(
             return Err("The request or its Cloud route changed. Review it before sending.".into());
         }
         let (session, cap) = match turn.agent_pass {
-            Some(pass) => (turn.session, service.revalidate_cloud_agent_pass(pass)?),
+            Some(pass) => (
+                turn.session,
+                service.revalidate_cloud_agent_pass(pass, true)?,
+            ),
             None => service.check_boundless_ask_session(
                 BoundlessRailKind::Tempo,
                 turn.model,
                 turn.transport,
                 Some(turn.payer),
+                true,
             )?,
         };
         if session != turn.session || amount > cap {
@@ -5765,12 +5821,23 @@ fn load_tempo_deposit_file(path: &Path) -> Result<Option<Value>, String> {
     }
 }
 
-fn force_non_stream_json(raw: &[u8], model: Option<&str>) -> Result<Vec<u8>, String> {
+fn force_non_stream_json(
+    raw: &[u8],
+    model: &str,
+    fit_output_to_budget: bool,
+) -> Result<Vec<u8>, String> {
     let mut val: Value =
         serde_json::from_slice(raw).map_err(|e| format!("Invalid request JSON: {e}"))?;
     if let Some(obj) = val.as_object_mut() {
-        if let Some(id) = model {
-            obj.insert("model".into(), json!(id));
+        obj.insert("model".into(), json!(model));
+        if fit_output_to_budget {
+            // Let the rail fit Nanocode's default to the budget. Preserve smaller
+            // limits supplied by the worker.
+            for key in ["max_tokens", "max_completion_tokens"] {
+                if obj.get(key).and_then(Value::as_u64) == Some(32_000) {
+                    obj.remove(key);
+                }
+            }
         }
         obj.insert("stream".into(), Value::Bool(false));
         obj.remove("stream_options");
@@ -5906,8 +5973,9 @@ impl UpstreamAdapter for CloudAgentUpstream {
             let live_cap = self
                 .service
                 .get()
-                .revalidate_cloud_agent_pass(self.pass_id)
-                .map_err(|msg| DoorFailure::payment_required("cloud_pass_revoked", msg))?;
+                .revalidate_cloud_agent_pass(self.pass_id, false)
+                .map_err(|msg| DoorFailure::payment_required("cloud_pass_revoked", msg))?
+                .min(self.plan.per_request_cap);
 
             let via_tor = self.plan.tor_proxy.is_some();
             let tor_tag = if via_tor { " · Tor" } else { "" };
@@ -5923,7 +5991,7 @@ impl UpstreamAdapter for CloudAgentUpstream {
                     })?;
                     let (_tor_guard, transport) =
                         build_compat_transport(self.plan.tor_proxy.clone())?;
-                    let body = force_non_stream_json(&protected.data, Some(&self.plan.model_id))
+                    let body = force_non_stream_json(&protected.data, &self.plan.model_id, false)
                         .map_err(DoorFailure::invalid)?;
                     let bytes = tokio::select! {
                         biased;
@@ -5944,7 +6012,7 @@ impl UpstreamAdapter for CloudAgentUpstream {
                     }
                     self.service
                         .get()
-                        .revalidate_cloud_agent_pass(self.pass_id)
+                        .revalidate_cloud_agent_pass(self.pass_id, false)
                         .map_err(|msg| DoorFailure::payment_required("cloud_pass_revoked", msg))?;
                     (
                         bytes,
@@ -5984,7 +6052,8 @@ impl UpstreamAdapter for CloudAgentUpstream {
                         ));
                     }
                     let req = BoundlessAgentRequest {
-                        raw_body: protected.data.clone(),
+                        raw_body: force_non_stream_json(&protected.data, &self.plan.model_id, true)
+                            .map_err(DoorFailure::invalid)?,
                         model: self.plan.model_id.clone(),
                         attempt_id: Uuid::new_v4().to_string(),
                         task_id: self.task_id.clone(),
@@ -6246,12 +6315,13 @@ impl NanocodeBoundlessHooks {
         &self,
         binding: &ApprovalBindingV3,
         amount_micro_usd: u64,
+        reserved: bool,
     ) -> Result<(), String> {
         if self.cancel.is_cancelled() {
             return Err("Nanocode run was stopped.".into());
         }
         let svc = self.service.get();
-        let live_cap = svc.revalidate_cloud_agent_pass(self.pass_id)?;
+        let live_cap = svc.revalidate_cloud_agent_pass(self.pass_id, reserved)?;
         if amount_micro_usd > live_cap {
             return Err(format!(
                 "Quote ({}) exceeds remaining live Boundless limit ({}).",
@@ -6288,7 +6358,7 @@ impl BoundlessAgentHooks for NanocodeBoundlessHooks {
         }
         self.service
             .get()
-            .revalidate_cloud_agent_pass(self.pass_id)
+            .revalidate_cloud_agent_pass(self.pass_id, false)
             .map(|_| ())
     }
 
@@ -6297,7 +6367,7 @@ impl BoundlessAgentHooks for NanocodeBoundlessHooks {
         binding: &ApprovalBindingV3,
         amount_micro_usd: u64,
     ) -> Result<(), String> {
-        self.revalidate_live(binding, amount_micro_usd)
+        self.revalidate_live(binding, amount_micro_usd, false)
     }
 
     fn on_reserved(
@@ -6350,7 +6420,7 @@ impl BoundlessAgentHooks for NanocodeBoundlessHooks {
         binding: &ApprovalBindingV3,
         amount_micro_usd: u64,
     ) -> Result<(), String> {
-        self.revalidate_live(binding, amount_micro_usd)
+        self.revalidate_live(binding, amount_micro_usd, true)
     }
 
     fn on_possibly_sent(&self, reservation_id: Uuid) -> Result<(), String> {
@@ -6651,7 +6721,7 @@ pub(crate) fn prepare_agent_dispatch(
         _ => return Err(preserved("This route does not support Nanocode.")),
     };
     let payer_ref = wallet.as_ref().map(|(addr, _)| addr.as_str());
-    input
+    let per_request_cap = input
         .service
         .precheck_cloud_agent_session(route, &model_id, &transport, payer_ref)
         .map_err(preserved)?;
@@ -6661,6 +6731,7 @@ pub(crate) fn prepare_agent_dispatch(
         model_label,
         is_local_builtin: false,
         upstream: PreparedAgentUpstream::Cloud(Box::new(CloudAgentPlan {
+            per_request_cap,
             route,
             model_id,
             tor_proxy,

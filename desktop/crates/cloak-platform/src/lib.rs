@@ -1297,7 +1297,6 @@ impl SecretVault for InMemorySecretVault {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn wait_child_bounded(
     child: &mut std::process::Child,
     timeout: std::time::Duration,

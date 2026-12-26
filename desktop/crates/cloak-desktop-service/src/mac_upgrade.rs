@@ -141,35 +141,36 @@ pub(crate) fn bring_over_profile(
     if !preferences.imported_mac_items.is_empty() {
         return false;
     }
-    let path = dir.join("profile/profile.json");
-    let Ok(Some(bytes)) = read_bounded_regular_file_if_present(&path, 16 << 20, "AI Profile")
-    else {
-        return false;
-    };
-    // The CLI's native entries file is still managed by its own editor.
-    let Ok(mut raw) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    if !raw["items"].is_array() || !raw["entries"].is_null() {
-        return false;
-    }
-    let Ok(profile) = serde_json::from_value::<AiProfileData>(raw.take()) else {
-        return false;
-    };
-    if profile.entries.is_empty() {
-        return false;
-    }
     let fresh = preferences.items.is_empty() && preferences.revision_counter == 1;
-    let enabled = settings.is_some_and(|old| old.config.local_use_ai_profile);
-    if fresh {
-        preferences.chat_personalization_enabled = enabled;
-        preferences.enabled_categories = profile.enabled_categories;
+    // The Mac saved the sharing switch even when no profile items existed.
+    let profile = read_bounded_regular_file_if_present(
+        &dir.join("profile/profile.json"),
+        16 << 20,
+        "AI Profile",
+    )
+    .ok()
+    .flatten()
+    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    // The CLI's native entries file is still managed by its own editor.
+    .filter(|raw| raw["items"].is_array() && raw["entries"].is_null())
+    .and_then(|raw| serde_json::from_value::<AiProfileData>(raw).ok());
+    if fresh && (settings.is_some() || profile.is_some()) {
+        preferences.chat_personalization_enabled =
+            settings.is_some_and(|old| old.config.local_use_ai_profile);
+        if let Some(profile) = &profile {
+            preferences
+                .enabled_categories
+                .clone_from(&profile.enabled_categories);
+        }
         if let Some(categories) = settings.and_then(|old| old.shared_categories.as_ref()) {
             preferences
                 .enabled_categories
                 .retain(|category| categories.iter().any(|name| name == category.as_str()));
         }
     }
+    let Some(profile) = profile.filter(|p| !p.entries.is_empty()) else {
+        return fresh && settings.is_some();
+    };
     for entry in profile.entries {
         if !preferences.imported_mac_items.insert(entry.id)
             || preferences.items.iter().any(|item| item.id == entry.id)
@@ -185,7 +186,9 @@ pub(crate) fn bring_over_profile(
             category: entry.category,
             text: entry.text,
             status,
-            enabled: enabled && !profile.disabled_entry_ids.contains(&entry.id),
+            // Sharing the profile and pausing one item were separate switches on Mac.
+            // In an existing GPUI profile, leave newly recovered items off for review.
+            enabled: fresh && settings.is_some() && !profile.disabled_entry_ids.contains(&entry.id),
             scopes: [PreferenceScope::LocalChat].into(),
             approved_share_targets: Default::default(),
             source: PreferenceSource::SuggestedFromChat {

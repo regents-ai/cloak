@@ -1044,11 +1044,10 @@ pub struct CloudRequestPreview {
     pub provider_name: String,
     pub destination_host: String,
     pub model_name: String,
+    pub transport_label: &'static str,
     pub eligible_categories: Vec<String>,
     pub excluded_categories: Vec<String>,
-    pub masked_secret_count: usize,
-    pub spend_cap_micros: u64,
-    pub estimated_cost_micros: u64,
+    pub spend_cap_micros: Option<u64>,
     pub approval_binding: Option<ApprovalBindingV3>,
 }
 

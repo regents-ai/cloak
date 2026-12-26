@@ -6,6 +6,7 @@ All notable changes to Cloak are documented in this file.
 
 - Upgrading from Cloak 0.11.12 on Mac keeps Inbox notes, AI Profile items, Voice Notes, spending totals and connection preferences. Review encrypted history and saved connections in **Local → Backup & Restore**. Restored apps start paused.
 - Restore selected parts of an encrypted library backup, or return to a saved version of your memory and projects.
+- In Local Access, choose when on-device answers can use Calendar, Reminders and Contacts. On supported Macs, Quick Bar can also use Apple Intelligence.
 - Drop a receipt, a scanned PDF or a document into Quill. Review text extracted on your Mac before sending it.
 - Keep drafts while switching providers. Choose a Venice API key or Base USDC in Cloud. Chat, Nanocode and connected apps now apply the same Tempo spending limits.
 - Compare a local answer with a cloud answer to the same question. The cloud draft leaves out your local attachments and earlier messages.

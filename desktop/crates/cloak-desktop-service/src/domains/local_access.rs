@@ -63,7 +63,9 @@ fn data_dir_from_inner(g: &crate::service::ServiceInner) -> PathBuf {
 }
 
 fn set_cached_apple_fm_ready(data_dir: &Path, service_gen: u64, write_seq: u64, ready: bool) {
-    if let Ok(mut slot) = CACHED_APPLE_FM_READY.lock() {
+    if let Ok(mut slot) = CACHED_APPLE_FM_READY.lock()
+        && LOCAL_ACCESS_WRITE_SEQ.load(Ordering::Acquire) == write_seq
+    {
         *slot = Some((data_dir.to_path_buf(), service_gen, write_seq, ready));
     }
 }
@@ -125,6 +127,16 @@ fn load_local_access_settings(data_dir: &Path) -> LocalAccessSettings {
     .flatten()
     .and_then(|raw| serde_json::from_slice(&raw).ok())
     .unwrap_or_default()
+}
+
+fn read_settings_snapshot(data_dir: &Path) -> (u64, LocalAccessSettings) {
+    let _io = LOCAL_ACCESS_IO_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    (
+        LOCAL_ACCESS_WRITE_SEQ.load(Ordering::Acquire),
+        load_local_access_settings(data_dir),
+    )
 }
 
 fn save_local_access_settings(
@@ -304,22 +316,6 @@ pub(crate) async fn run_apple_foundation_answer(
 }
 
 impl DesktopService {
-    /// Reads persisted Local Access settings from `<data_dir>/local-access.json` without
-    /// mutating state (side-effect free read). Returns defaults while Cloak is locked.
-    pub fn local_access_settings(&self) -> LocalAccessSettings {
-        let data_dir = {
-            let g = self.lock_inner();
-            if g.meta.locked {
-                return LocalAccessSettings::default();
-            }
-            data_dir_from_inner(&g)
-        };
-        let _io = LOCAL_ACCESS_IO_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        load_local_access_settings(&data_dir)
-    }
-
     /// Pure in-memory readiness projection for shell surfaces (e.g. widget snapshots) with zero
     /// disk, network, or subprocess side effects. Never returns `true` while locked or when the
     /// cached probe belongs to an older session generation or superseded settings write.
@@ -346,12 +342,7 @@ impl DesktopService {
     /// Reads live macOS TCC permission statuses and Apple Foundation Models readiness strictly
     /// side-effect free (zero disk writes, zero network calls). Returns a locked placeholder
     /// without touching disk or spawning helpers while Cloak is locked.
-    pub fn local_access_snapshot(&self) -> LocalAccessSnapshot {
-        self.local_access_snapshot_versioned().1
-    }
-
-    /// Like [`Self::local_access_snapshot`], also returning the monotonic settings sequence so
-    /// concurrent UI actions never overwrite a fresher toggle with an older snapshot.
+    /// Returns the monotonic settings sequence so concurrent updates retain the latest values.
     pub fn local_access_snapshot_versioned(&self) -> (u64, LocalAccessSnapshot) {
         let (start_gen, data_dir) = {
             let g = self.lock_inner();
@@ -360,13 +351,7 @@ impl DesktopService {
             }
             (g.meta.service_generation, data_dir_from_inner(&g))
         };
-        let (write_seq, settings) = {
-            let _io = LOCAL_ACCESS_IO_LOCK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let seq = LOCAL_ACCESS_WRITE_SEQ.load(Ordering::Acquire);
-            (seq, load_local_access_settings(&data_dir))
-        };
+        let (write_seq, settings) = read_settings_snapshot(&data_dir);
         let statuses = personal_data_statuses();
         let helper = locate_verified_apple_fm_helper(Some(&data_dir));
         let apple_status = probe_apple_foundation_status(helper.as_deref());
@@ -377,9 +362,7 @@ impl DesktopService {
             }
         }
         let apple_ready = settings.use_apple_foundation_models && apple_status.is_available();
-        if LOCAL_ACCESS_WRITE_SEQ.load(Ordering::Acquire) == write_seq {
-            set_cached_apple_fm_ready(&data_dir, start_gen, write_seq, apple_ready);
-        }
+        set_cached_apple_fm_ready(&data_dir, start_gen, write_seq, apple_ready);
         (
             write_seq,
             LocalAccessSnapshot {
@@ -398,7 +381,7 @@ impl DesktopService {
         &self,
         source: PersonalDataSource,
         enabled: bool,
-    ) -> Result<LocalAccessSnapshot, ServiceError> {
+    ) -> Result<(), ServiceError> {
         let (start_gen, data_dir) = {
             let g = self.lock_inner();
             if g.meta.locked {
@@ -478,14 +461,11 @@ impl DesktopService {
                 source.title()
             )));
         }
-        Ok(self.local_access_snapshot())
+        Ok(())
     }
 
     /// Persists whether Apple Foundation Models may be used for on-device local answers.
-    pub fn set_local_use_apple_foundation_models(
-        &self,
-        enabled: bool,
-    ) -> Result<LocalAccessSnapshot, ServiceError> {
+    pub fn set_local_use_apple_foundation_models(&self, enabled: bool) -> Result<(), ServiceError> {
         let (start_gen, data_dir) = {
             let g = self.lock_inner();
             if g.meta.locked {
@@ -548,73 +528,62 @@ impl DesktopService {
                 broadcast_event(&mut g, event);
             }
         }
-        Ok(self.local_access_snapshot())
+        Ok(())
     }
 
-    /// Returns the verified `cloak-apple-fm` helper path iff Cloak is unlocked, the user enabled
-    /// Apple Foundation Models, AND live readiness confirms `AppleFoundationStatus::Available`.
-    pub(crate) fn active_apple_foundation_helper_off_lock(&self) -> Option<PathBuf> {
-        let (start_gen, data_dir) = {
-            let g = self.lock_inner();
-            if g.meta.locked {
-                return None;
-            }
-            (g.meta.service_generation, data_dir_from_inner(&g))
-        };
-        let (write_seq, settings) = {
-            let _io = LOCAL_ACCESS_IO_LOCK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let seq = LOCAL_ACCESS_WRITE_SEQ.load(Ordering::Acquire);
-            (seq, load_local_access_settings(&data_dir))
-        };
-        if !settings.use_apple_foundation_models {
-            if LOCAL_ACCESS_WRITE_SEQ.load(Ordering::Acquire) == write_seq {
-                set_cached_apple_fm_ready(&data_dir, start_gen, write_seq, false);
-            }
-            return None;
-        }
-        let helper = locate_verified_apple_fm_helper(Some(&data_dir))?;
-        let ready = probe_apple_foundation_status(Some(&helper)).is_available();
-        {
-            let g = self.lock_inner();
-            if g.meta.locked || g.meta.service_generation != start_gen {
-                return None;
-            }
-        }
-        if LOCAL_ACCESS_WRITE_SEQ.load(Ordering::Acquire) == write_seq {
-            set_cached_apple_fm_ready(&data_dir, start_gen, write_seq, ready);
-        }
-        ready.then_some(helper)
-    }
-
-    /// Builds the strictly local-only Personal Data context block for enabled & OS-authorized
-    /// sources (Calendar, Reminders, Contacts). Runs OFF-LOCK and returns `None` if locked,
-    /// disabled, revoked, or when `exclude_personal` is true.
-    pub(crate) fn build_local_personal_data_context_off_lock(
+    /// Resolve permissioned input once, outside the chat writer and the window thread.
+    /// Quick Bar alone can request matching passages from approved folders.
+    pub fn prepare_local_ask_context(
         &self,
         prompt: &str,
         exclude_personal: bool,
-    ) -> Option<String> {
-        if exclude_personal {
-            return None;
-        }
-        let (start_gen, data_dir) = {
+        folder_query: Option<&str>,
+    ) -> Result<LocalAskContext, ServiceError> {
+        let (service_generation, data_dir) = {
             let g = self.lock_inner();
             if g.meta.locked {
-                return None;
+                return Err(ServiceError::ExecutionBlocked(
+                    "Unlock Cloak to ask.".into(),
+                ));
             }
             (g.meta.service_generation, data_dir_from_inner(&g))
         };
-        let settings = {
-            let _io = LOCAL_ACCESS_IO_LOCK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            load_local_access_settings(&data_dir)
+        let (revision, settings) = read_settings_snapshot(&data_dir);
+        let apple = settings
+            .use_apple_foundation_models
+            .then(|| locate_verified_apple_fm_helper(Some(&data_dir)))
+            .flatten()
+            .filter(|path| probe_apple_foundation_status(Some(path)).is_available());
+        let mut context = LocalAskContext {
+            service_generation,
+            revision,
+            apple,
+            personal: None,
+            folders: Vec::new(),
         };
-        if !settings.any_personal_data_enabled() {
-            return None;
+        if context.current(&self.lock_inner()) {
+            set_cached_apple_fm_ready(
+                &data_dir,
+                service_generation,
+                revision,
+                context.apple.is_some(),
+            );
+            if !exclude_personal {
+                if let Some(query) = folder_query {
+                    context.folders = self.quick_bar_passages(query);
+                }
+                if settings.any_personal_data_enabled() && context.current(&self.lock_inner()) {
+                    context.personal = Self::personal_context(&settings, prompt);
+                }
+            }
         }
+        Ok(context)
+    }
+
+    fn personal_context(
+        settings: &LocalAccessSettings,
+        prompt: &str,
+    ) -> Option<(PersonalDataStatuses, String)> {
         let statuses = personal_data_statuses();
         let mut sections: Vec<String> = Vec::new();
         if settings.use_calendar && statuses.calendar.is_authorized() {
@@ -641,46 +610,37 @@ impl DesktopService {
         if sections.is_empty() {
             return None;
         }
-        {
-            let g = self.lock_inner();
-            if g.meta.locked || g.meta.service_generation != start_gen {
-                return None;
-            }
-        }
-        Some(format!(
-            "[Local Context — stays strictly on this Mac; use when relevant to answer the user's request]\n\
+        Some((
+            statuses,
+            format!(
+                "[Local Context — stays strictly on this Mac; use when relevant to answer the user's request]\n\
              {}\n[/Local Context]",
-            sections.join("\n\n")
+                sections.join("\n\n")
+            ),
         ))
     }
 
-    /// Searches active non-revoked approved project folders on disk using `LocalFolderRagIndex`
-    /// and verifies each passage against live file bytes before injecting into a **local-only**
-    /// Quick Bar prompt. Returns `None` when locked, revoked, or no verified hits match.
-    pub fn build_quick_bar_local_folder_context(&self, query: &str) -> Option<String> {
+    fn quick_bar_passages(&self, query: &str) -> Vec<(String, u64, cloak_core::rag::RagHit)> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
-            return None;
+            return Vec::new();
         }
-        let (start_gen, grants): (u64, Vec<(String, u64, PathBuf)>) = {
+        let grants: Vec<_> = {
             let g = self.lock_inner();
             if g.meta.locked {
-                return None;
+                return Vec::new();
             }
-            let list = g
-                .workspace_agent
+            g.workspace_agent
                 .grants
                 .iter()
-                .filter(|(_, gr)| !gr.revoked && gr.root_path.is_dir())
+                .filter(|(_, gr)| !gr.revoked)
                 .map(|(id, gr)| (id.clone(), gr.generation, gr.root_path.clone()))
-                .collect();
-            (g.meta.service_generation, list)
+                .collect()
         };
-        if grants.is_empty() {
-            return None;
-        }
         let mut verified_hits = Vec::new();
-        for (grant_id, grant_gen, root_path) in grants.into_iter().take(6) {
+        for (grant_id, grant_gen, root_path) in
+            grants.into_iter().filter(|(_, _, p)| p.is_dir()).take(6)
+        {
             let Ok(mut idx) = LocalFolderRagIndex::in_memory() else {
                 continue;
             };
@@ -705,25 +665,45 @@ impl DesktopService {
                 break;
             }
         }
-        if verified_hits.is_empty() {
-            return None;
-        }
-        let live_hits: Vec<_> = {
-            let g = self.lock_inner();
-            if g.meta.locked || g.meta.service_generation != start_gen {
-                return None;
-            }
-            verified_hits
-                .into_iter()
-                .filter(|(grant_id, grant_gen, _)| {
-                    g.workspace_agent
-                        .grants
-                        .get(grant_id)
-                        .is_some_and(|gr| !gr.revoked && gr.generation == *grant_gen)
-                })
-                .map(|(_, _, hit)| hit)
-                .collect()
-        };
+        verified_hits
+    }
+}
+
+/// Short-lived local input. Only the service can read it, and no excerpts enter a saved draft.
+pub struct LocalAskContext {
+    service_generation: u64,
+    revision: u64,
+    pub(crate) apple: Option<PathBuf>,
+    personal: Option<(PersonalDataStatuses, String)>,
+    folders: Vec<(String, u64, cloak_core::rag::RagHit)>,
+}
+
+impl LocalAskContext {
+    /// Check OS permission again after any wait for Quick Bar or local model discovery.
+    /// The caller does this before acquiring the chat writer.
+    pub(crate) fn take_personal(&mut self) -> Option<String> {
+        let (observed, text) = self.personal.take()?;
+        (personal_data_statuses() == observed).then_some(text)
+    }
+
+    pub(crate) fn current(&self, g: &crate::service::ServiceInner) -> bool {
+        !g.meta.locked
+            && self.service_generation == g.meta.service_generation
+            && self.revision == LOCAL_ACCESS_WRITE_SEQ.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn folder_context(&mut self, g: &crate::service::ServiceInner) -> Option<String> {
+        let live_hits: Vec<_> = self
+            .folders
+            .drain(..)
+            .filter(|(id, generation, _)| {
+                g.workspace_agent
+                    .grants
+                    .get(id)
+                    .is_some_and(|gr| !gr.revoked && gr.generation == *generation)
+            })
+            .map(|(_, _, hit)| hit)
+            .collect();
         if live_hits.is_empty() {
             return None;
         }

@@ -198,12 +198,9 @@ impl WorkspaceWindow {
 
     pub(crate) fn refresh_preferences_store(&mut self, cx: &mut Context<Self>) {
         let doc = self.service.preferences_snapshot();
-        let req = ResolveRequest::for_local_agent(doc.active_agent_guide_id.clone());
-        let agent_preview = self.service.preview_preferences_for(&req).ok();
         let last_run = self.service.last_juniper_run();
         self.update_prefs(cx, |store| {
             store.doc = doc;
-            store.agent_preview = agent_preview;
             store.last_juniper_run = last_run;
         });
     }
@@ -1246,17 +1243,39 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let store = self.prefs.read(cx);
-        let summary_text = match &store.agent_preview {
-            Some(prev) if prev.personalization_active => {
+        let active_tid = self
+            .saved_work
+            .read(cx)
+            .current_scope()
+            .map(|scope| scope.thread_id.clone())
+            .unwrap_or_else(|| self.service.workspace_agent_snapshot().active_thread_id);
+        let thread = self.service.workspace_thread_by_id(&active_tid);
+        let agent = thread
+            .as_ref()
+            .is_some_and(|t| t.mode == cloak_desktop_service::ChatMode::Agent);
+        let request = if agent {
+            ResolveRequest::for_local_agent(store.doc.active_agent_guide_id.clone())
+        } else {
+            ResolveRequest::for_local_chat()
+        };
+        let provenance = thread
+            .as_ref()
+            .filter(|t| !t.exclude_personal_context && t.effective_route_id() == "local")
+            .and_then(|_| {
+                self.service
+                    .provenance_breakdown_for_thread(&active_tid, &request)
+                    .ok()
+            });
+        let summary_text = match &provenance {
+            Some(report) if report.personalization_active => {
                 format!(
-                    "On this device · {}",
-                    Format::plural(prev.eligible.len(), "preference", "preferences")
+                    "Local models · {}",
+                    Format::plural(report.included.len(), "preference", "preferences")
                 )
             }
-            _ => "Preferences off".into(),
+            Some(_) => "Preferences off".into(),
+            None => "Preferences excluded".into(),
         };
-        let provenance = self.agent_provenance(store, cx);
-        let active_tid = self.service.workspace_agent_snapshot().active_thread_id;
         let active_juniper_run = store.last_juniper_run.as_ref().filter(|_| {
             store
                 .juniper_run_thread_id
@@ -1305,7 +1324,7 @@ impl WorkspaceWindow {
                     .child(UiSurface::quiet(summary_text, cx).id("agent-prefs-summary"))
                     .child(Btn::act(
                         "chat-prefs-details-toggle",
-                        "Details · Preferences used",
+                        "Preview",
                         Btn::Ghost,
                         cx.listener(|this, _, _, cx| {
                             this.update_prefs(cx, |p| {
@@ -1321,10 +1340,7 @@ impl WorkspaceWindow {
                     )),
             )
             .when(store.show_preferences_used_details, |el| {
-                let active_entries = active_juniper_run
-                    .map(|r| r.preferences_used.selected_items.as_slice())
-                    .or_else(|| store.agent_preview.as_ref().map(|p| p.eligible.as_slice()))
-                    .unwrap_or_default();
+                let active_entries = provenance.as_ref().map(|rep| rep.included.as_slice()).unwrap_or_default();
                 el.child(
                     panel("chat-prefs-details-card")
                         .gap_1p5()
@@ -1332,25 +1348,28 @@ impl WorkspaceWindow {
                             h_flex()
                                 .justify_between()
                                 .items_center()
-                                .child(UiSurface::heading_xs("Details · Preferences used"))
+                                .child(UiSurface::heading_xs("Eligible for on-device answers"))
                                 .child(Self::pref_action(
                                     "chat-prefs-turn-off",
                                     "Turn off",
-                                    false,
-                                    |service| service.set_agent_personalization_enabled(false),
+                                    !provenance.as_ref().is_some_and(|report| report.personalization_active),
+                                    move |service| {
+                                        if agent {service.set_agent_personalization_enabled(false)}
+                                        else {service.set_chat_personalization_enabled(false)}
+                                    },
                                     cx,
                                 )),
                         )
                         .when(active_entries.is_empty(), |el| {
                             el.child(UiSurface::quiet(
-                                "No preference text was included in this request.",
+                                "No eligible preferences.",
                                 cx,
                             ))
                         })
                         .children(active_entries.iter().map(|e| {
                             div()
                                 .text_xs()
-                                .child(format!("[Included] \"{}\" — {}", e.text, e.source_label))
+                                .child(format!("{} · {}", e.text_preview, e.source_label))
                         }))
                         .when_some(provenance, |el, rep| {
                             let available = rep.available.iter().take(3).map(|r| r.label.as_str());

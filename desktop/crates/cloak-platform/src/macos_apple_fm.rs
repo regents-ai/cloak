@@ -145,8 +145,18 @@ pub fn probe_apple_foundation_status(verified_helper: Option<&Path>) -> AppleFou
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
-    {
+        .spawn()
+        .and_then(|mut child| {
+            crate::wait_child_bounded(
+                &mut child,
+                std::time::Duration::from_secs(5),
+                20,
+                || crate::PlatformError::Unavailable("Apple Intelligence did not respond.".into()),
+                |err| crate::PlatformError::Unavailable(err.to_string()),
+            )
+            .map_err(std::io::Error::other)?;
+            child.wait_with_output()
+        }) {
         Ok(out) => out,
         Err(err) => {
             return AppleFoundationStatus::Unavailable {

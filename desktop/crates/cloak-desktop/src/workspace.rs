@@ -29,7 +29,7 @@ use cloak_platform::{
     NativeNotificationSink, NativeTrayConfig, NativeTrayHandle, PlatformError, TrayAction,
     TrayMenuState, evaluate_signed_updater_gate,
 };
-use cloak_preferences::{PreferenceStatus, ResolveRequest};
+use cloak_preferences::PreferenceStatus;
 use cloak_ui_kit::{
     AgentDetailsSpec, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, Format, InputCap,
     LucideIcon, NoticeTone, SHOW_BREAK_UI, ThemeTokens, UiSurface,
@@ -415,11 +415,6 @@ impl WorkspaceWindow {
         let funds = cx.new(|_| FundsStore::from_snapshot(&snap));
         let chat = cx.new(|_| ChatStore::new(service.chat_state()));
         let pref_doc = service.preferences_snapshot();
-        let pref_preview = service
-            .preview_preferences_for(&ResolveRequest::for_local_agent(
-                pref_doc.active_agent_guide_id.clone(),
-            ))
-            .ok();
         let initial_cand = pref_doc
             .items
             .iter()
@@ -427,7 +422,7 @@ impl WorkspaceWindow {
             .map(|i| (i.id, i.text.clone()));
         let active_candidate_id = initial_cand.as_ref().map(|(id, _)| *id);
         let init_cand_text = initial_cand.map(|(_, t)| t).unwrap_or_default();
-        let prefs = cx.new(|_| PreferencesStore::new(pref_doc, pref_preview));
+        let prefs = cx.new(|_| PreferencesStore::new(pref_doc));
         let host_snap = service.readonly_host_snapshot();
         let tray_snap = service
             .tray_status_projection()

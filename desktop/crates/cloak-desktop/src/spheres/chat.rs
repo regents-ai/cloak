@@ -3,6 +3,7 @@
 mod break_ui;
 #[cfg(feature = "pack-peer-bridge")]
 mod children;
+mod cloud_review;
 mod compare_answers;
 mod details;
 mod legacy_restore;
@@ -1377,78 +1378,6 @@ struct GuidanceFlags {
     tight: bool,
 }
 
-fn cloud_disclosure_card(t: &ConversationThread, ctx: &ChatCtx, cx: &App) -> Option<AnyElement> {
-    let prev = t.cloud_inspector.as_ref()?;
-    let (pending, rg) = (t.pending_cloud_prompt.clone(), t.active_run_generation);
-    let (id1, id2, id3) = (t.id.clone(), t.id.clone(), t.id.clone());
-    let approve = ctx.svc_act(
-        "chat-cloud-approve-send",
-        "Approve & Send",
-        Btn::Primary,
-        move |s| s.workspace_resolve_cloud_disclosure_for(&id1, rg, true, false),
-    );
-    let exclude = ctx.svc_act(
-        "chat-cloud-exclude-folder",
-        "Exclude folder",
-        Btn::Ghost,
-        move |s| s.workspace_resolve_cloud_disclosure_for(&id2, rg, false, true),
-    );
-    let local = ctx.act(
-        "chat-cloud-continue-local",
-        "Continue locally in new chat",
-        Btn::Ghost,
-        move |c, w, cx| {
-            c.saved_work.update(cx, |e, cx| e.sync(w, cx));
-            if c.service
-                .workspace_resolve_cloud_disclosure_for(&id3, rg, false, false)
-                .is_err()
-            {
-                c.notify(cx);
-                return;
-            }
-            let next =
-                c.service
-                    .workspace_start_new_chat_for_route("local", "", pending.as_deref());
-            c.switch_thread(next.active_thread_id, w, cx);
-        },
-    );
-    let body = format!(
-        "Eligible: {} · Excluded: {} · Cap: {} · Est: {}",
-        prev.eligible_categories.join("; "),
-        prev.excluded_categories.join("; "),
-        Format::usd_micros(prev.spend_cap_micros),
-        Format::usd_micros(prev.estimated_cost_micros)
-    );
-    let acts = UiSurface::row_wrap()
-        .child(approve)
-        .child(exclude)
-        .child(local)
-        .into_any_element();
-    let title = format!(
-        "Send folder excerpts to {} ({})?",
-        prev.provider_name, prev.destination_host
-    );
-    Some(
-        UiSurface::col()
-            .id("chat-cloud-disclosure-card")
-            .gap_1p5()
-            .when_some(t.pending_cloud_prompt.as_deref(), |c, p| {
-                c.child(div().text_sm().child(format!(
-                    "Message to send · “{}”",
-                    Format::end_truncate(p, 160).replace(['\r', '\n'], " ")
-                )))
-            })
-            .child(banner(
-                NoticeTone::SecurityOrange,
-                title,
-                Some(body),
-                Some(acts),
-                cx,
-            ))
-            .into_any_element(),
-    )
-}
-
 fn collect_guidance_items(
     t: Option<&ConversationThread>,
     f: GuidanceFlags,
@@ -1623,7 +1552,7 @@ fn collect_guidance_items(
             Some(btn),
         );
     }
-    if let Some(el) = t.and_then(|tr| cloud_disclosure_card(tr, &ctx, cx)) {
+    if let Some(el) = t.and_then(|tr| cloud_review::cloud_disclosure_card(tr, &ctx, cx)) {
         items.push(el);
     }
     if let Some(tr) = t.filter(|t| t.run_state.is_active()) {
@@ -2478,14 +2407,7 @@ fn render_boundless_composer_bar(
     let mode_lbl = Format::pick(mode == ChatMode::Agent, "Nanocode", "Chat");
     if rail == BoundlessRailKind::ApiKey {
         let msg = if bs.api_key_ready {
-            if bs.spend_guard_enabled {
-                format!(
-                    "API key · {mode_lbl} · {} per request",
-                    format_micro_usd(bs.per_call_cap_micro_usd)
-                )
-            } else {
-                format!("API key · {mode_lbl} · Spend Guard off")
-            }
+            format!("API key · {mode_lbl} · Billed by Boundless")
         } else {
             "Add a Boundless API key.".into()
         };
@@ -2541,6 +2463,11 @@ fn render_boundless_composer_bar(
         );
     }
     let cap_inp = vc.ui.read(cx).boundless_cap_input.clone();
+    let available = bs
+        .per_call_cap_micro_usd
+        .min(bs.max_session_budget_micro_usd.unwrap_or(u64::MAX));
+    let minimum = rail.minimum_request_micro_usd();
+    let locked = locked || available < minimum;
     let raw = cap_inp.read(cx).value().to_string();
     let valid = (!raw.trim().is_empty()).then(|| {
         parse_usd_micros_checked(&raw).and_then(|m| {
@@ -2630,13 +2557,20 @@ fn render_boundless_composer_bar(
             "Create/fund your Boundless {} wallet in Cloud → Boundless first.",
             rail.short_label()
         )
+    } else if available < minimum {
+        format!(
+            "{} needs {} available · {} left per request",
+            rail.short_label(),
+            format_micro_usd(minimum),
+            format_micro_usd(available)
+        )
     } else if let Some(Err(e)) = &valid {
         e.clone()
     } else if bs.spend_guard_enabled {
         format!(
             "{} · {mode_lbl} · 1 hour · {} per request",
             rail.short_label(),
-            format_micro_usd(bs.per_call_cap_micro_usd)
+            format_micro_usd(available)
         )
     } else {
         format!(

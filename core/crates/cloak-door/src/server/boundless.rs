@@ -455,7 +455,12 @@ impl DoorState {
             .map_err(|msg| DoorFailure::payment_required("boundless_pass_revoked", msg))?;
 
         let cap = req.cap_micro_usd.min(MAX_UPFRONT);
-        let body_json = normalize_boundless_x402_body(&req.raw_body, &req.model, false, 4096, true)?;
+        // Fit an unspecified worker output length before requesting a quote. The
+        // exact upfront quote is still checked against the approved ceiling.
+        let pricing = self.cached_models(DoorRoute::BoundlessX402)
+            .and_then(|list| Pricing::for_request(&list, &req.model, None));
+        let (body, _) = hold::plan(req.raw_body, pricing, Some(cap));
+        let body_json = normalize_boundless_x402_body(&body, &req.model, false, 4096, true)?;
         let env = Envelope {
             attempt_id: req.attempt_id,
             caller: "nanocode".into(),

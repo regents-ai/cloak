@@ -7,8 +7,7 @@ use cloak_desktop_service::{
     ServiceSnapshot, TrayStatusProjection,
 };
 use cloak_preferences::{
-    PreferencesDocument, PreferencesPreview, RemovePlanPreview, ShareApplyResult, ShareCheckReport,
-    SharePlanPreview,
+    PreferencesDocument, RemovePlanPreview, ShareApplyResult, ShareCheckReport, SharePlanPreview,
 };
 use cloak_ui_kit::BreakUiMode;
 use gpui_kit::{App, Context};
@@ -460,7 +459,6 @@ impl ChatStore {
 #[derive(Debug, Clone)]
 pub struct PreferencesStore {
     pub doc: PreferencesDocument,
-    pub agent_preview: Option<PreferencesPreview>,
     pub last_juniper_run: Option<JuniperAgentRun>,
     pub juniper_run_thread_id: Option<String>,
     pub show_preferences_used_details: bool,
@@ -473,10 +471,9 @@ pub struct PreferencesStore {
 }
 
 impl PreferencesStore {
-    pub fn new(doc: PreferencesDocument, agent_preview: Option<PreferencesPreview>) -> Self {
+    pub fn new(doc: PreferencesDocument) -> Self {
         Self {
             doc,
-            agent_preview,
             last_juniper_run: None,
             juniper_run_thread_id: None,
             show_preferences_used_details: false,

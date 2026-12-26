@@ -10,7 +10,7 @@ const FALLBACK_OUTPUT_PER_MILLION_USD: f64 = 15.0;
 const DEFAULT_UNBOUNDED_OUTPUT_TOKENS: u64 = 4_096;
 const MIN_ALLOWED_OUTPUT_TOKENS: u64 = 64;
 const MAX_CAPPED_OUTPUT_TOKENS: u64 = 16_384;
-const MIN_HOLD_MICRO_USD: u64 = 50_000;
+pub const MIN_HOLD_MICRO_USD: u64 = 50_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Pricing {

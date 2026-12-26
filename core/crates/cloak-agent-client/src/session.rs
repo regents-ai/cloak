@@ -1497,9 +1497,14 @@ impl AgentService {
                                 buffered_sse = true;
                             }
                             if !(200..300).contains(&reply.status) {
+                                let detail = serde_json::from_str::<Value>(&reply.body).ok();
+                                let message = detail.as_ref()
+                                    .and_then(|v| v.pointer("/error/message").or_else(|| v.get("message")))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_else(|| if detail.is_none() { &reply.body } else { "No details available." });
                                 let err = AgentClientError::ModelTransport {
                                     code: format!("http_{}", reply.status),
-                                    message: reply.body.chars().take(400).collect(),
+                                    message: message.chars().take(400).collect(),
                                 };
                                 let _ = worker
                                     .send_model_result(

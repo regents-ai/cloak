@@ -9,6 +9,7 @@ use cloak_core::PermissionDuration;
 use cloak_core::private_inbox::{PrivateInboxSource, PrivateInboxStore};
 use cloak_core::scrub_engine::ScrubEngine;
 use cloak_core::security_profile::SecurityProfile;
+use cloak_desktop_service::domains::local_access::LocalAskContext;
 use cloak_desktop_service::{
     AgentRunState, ChatMode, DeleteThreadPolicy, TurnSubmissionOutcome, build_redacted_notification,
 };
@@ -136,6 +137,7 @@ struct ShellOverlayWindowState {
     hud_notice: Option<String>,
     has_explicit_visibility: bool,
     quick_bar_poll_task: Option<Task<()>>,
+    quick_bar_prepare: Option<Task<()>>,
     pending_quick_bar_input_clear: bool,
     wheel_canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _subs: Vec<Subscription>,
@@ -143,6 +145,7 @@ struct ShellOverlayWindowState {
 
 impl ShellOverlayWindowState {
     fn detach_quick_bar_run(&mut self) {
+        self.quick_bar_prepare = None;
         self.quick_bar.active_run = None;
         self.quick_bar.active_run_service_gen = None;
         self.quick_bar_poll_task = None;
@@ -684,6 +687,7 @@ impl WorkspaceWindow {
                 st.return_focus = previous;
             }
             st.quick_bar.last_status = None;
+            st.quick_bar_prepare = None;
             st.quick_bar.attached_selection = Some(trimmed_sel.to_owned());
             st.quick_bar.model.draft = draft;
             st.quick_bar.model.selected_route = "local".to_owned();
@@ -979,7 +983,10 @@ impl WorkspaceWindow {
             return false;
         }
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
-            st.quick_bar.model.selected_route = route_id.to_owned();
+            if st.quick_bar.model.selected_route != route_id {
+                st.quick_bar_prepare = None;
+                st.quick_bar.model.selected_route = route_id.to_owned();
+            }
         });
         cx.notify();
         true
@@ -1187,6 +1194,7 @@ impl WorkspaceWindow {
                 if let Some(inp) = clear_input {
                     inp.update(cx, |s, cx| s.set_value("", window, cx));
                     ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+                        st.quick_bar_prepare = None;
                         st.quick_bar.model.draft.clear();
                     });
                 }
@@ -1274,6 +1282,21 @@ impl WorkspaceWindow {
     }
 
     pub fn submit_quick_bar_send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self
+            .shell_overlay_state(cx)
+            .is_some_and(|st| st.quick_bar_prepare.is_some())
+        {
+            return false;
+        }
+        self.send_quick_bar_message(None, window, cx)
+    }
+
+    fn send_quick_bar_message(
+        &mut self,
+        local: Option<LocalAskContext>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.quick_bar_actions_allowed(cx) {
             return false;
         }
@@ -1299,17 +1322,55 @@ impl WorkspaceWindow {
             (false, Some(sel)) => format!("{live_prompt}\n\n```\n{sel}\n```"),
             (_, None) => live_prompt.clone(),
         };
-        let local_folder_context = if route_id == "local" {
-            let query_seed = if live_prompt.is_empty() {
-                attached_selection.as_deref().unwrap_or("")
-            } else {
-                live_prompt.as_str()
+        if route_id == "local" && local.is_none() {
+            // Read approved folders and macOS sources away from the window thread.
+            // Editing, switching routes or closing the overlay drops this task.
+            let service = self.service.clone();
+            let Some(state) = self.shell_overlay_state(cx) else {
+                return false;
             };
-            self.service
-                .build_quick_bar_local_folder_context(query_seed)
-        } else {
-            None
-        };
+            let generation = state.quick_bar.model.visibility_generation;
+            let query = if live_prompt.is_empty() {
+                base_prompt.clone()
+            } else {
+                live_prompt.clone()
+            };
+            let task = cx.spawn_in(window, async move |weak, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        service.prepare_local_ask_context(&base_prompt, false, Some(&query))
+                    })
+                    .await;
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    let unchanged = ShellOverlayGlobal::mutate(&this.window_id, cx, |st| {
+                        if st.quick_bar.model.visibility_generation != generation {
+                            return false;
+                        }
+                        st.quick_bar_prepare = None;
+                        st.quick_bar.model.visible
+                            && st.quick_bar.attached_selection == attached_selection
+                    });
+                    cx.notify();
+                    if !unchanged {
+                        return;
+                    }
+                    let (draft, route, _, _) = this.resolve_quick_bar_submission(cx);
+                    if draft != live_prompt || route != "local" {
+                        return;
+                    }
+                    match result {
+                        Ok(context) => {
+                            this.send_quick_bar_message(Some(context), window, cx);
+                        }
+                        Err(error) => this.set_quick_bar_status(&error.to_string(), cx),
+                    }
+                });
+            });
+            ShellOverlayGlobal::mutate(&self.window_id, cx, |st| st.quick_bar_prepare = Some(task));
+            cx.notify();
+            return true;
+        }
         let _ = self.stop_quick_bar_run_if_active(cx);
         let prev_id = self.save_active_chat_draft(window, cx);
         let title = format!("Quick Bar · {}", quick_bar_route_label(route_id));
@@ -1318,13 +1379,11 @@ impl WorkspaceWindow {
             self.set_quick_bar_status("Route paused by active privacy profile.", cx);
             return false;
         };
-        let outcome = match self
-            .service
-            .workspace_submit_turn_for_thread_with_local_folder_context_checked(
-                &new_id,
-                &base_prompt,
-                local_folder_context.as_deref(),
-            ) {
+        let outcome = match self.service.workspace_submit_turn_with_local_context(
+            &new_id,
+            &base_prompt,
+            local,
+        ) {
             Ok(TurnSubmissionOutcome::Dispatched { run_gen, .. }) => Ok(Some(run_gen)),
             Ok(TurnSubmissionOutcome::Queued { .. }) => Ok(None),
             Ok(TurnSubmissionOutcome::AwaitingDisclosure { .. }) => {
@@ -1470,7 +1529,10 @@ impl WorkspaceWindow {
                 InputEvent::Change => {
                     let val = state.read(cx).value().to_string();
                     ShellOverlayGlobal::mutate(&this.window_id, cx, |st| {
-                        st.quick_bar.model.draft = val;
+                        if st.quick_bar.model.draft != val {
+                            st.quick_bar_prepare = None;
+                            st.quick_bar.model.draft = val;
+                        }
                     });
                     cx.notify();
                 }
@@ -2218,6 +2280,9 @@ fn render_quick_bar_overlay(
             .into_any_element(),
         None => UiSurface::quiet("Quick Bar initializing…", cx).into_any_element(),
     };
+    let preparing = win
+        .shell_overlay_state(cx)
+        .is_some_and(|st| st.quick_bar_prepare.is_some());
     let run = win.inspect_quick_bar_run(qb.active_run.as_ref(), qb.active_run_service_gen, cx);
     let has_panel = run.activity_label.is_some()
         || run.answer_text.is_some()
@@ -2243,6 +2308,7 @@ fn render_quick_bar_overlay(
                 "Remove",
                 cx.listener(|this, _, _, cx| {
                     ShellOverlayGlobal::mutate(&this.window_id, cx, |st| {
+                        st.quick_bar_prepare = None;
                         st.quick_bar.attached_selection = None;
                     });
                     cx.notify();
@@ -2317,9 +2383,9 @@ fn render_quick_bar_overlay(
                         ))
                         .child(qb_action_btn(
                             "quick-bar-send",
-                            "Send",
+                            if preparing { "Preparing…" } else { "Send" },
                             Btn::Primary,
-                            false,
+                            preparing,
                             WorkspaceWindow::submit_quick_bar_send,
                             cx,
                         )),

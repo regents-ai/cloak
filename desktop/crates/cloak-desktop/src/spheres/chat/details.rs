@@ -379,15 +379,13 @@ fn tools_cloud_tab(t: &ConversationThread, cx: &App) -> Stateful<Div> {
         )
         .empty_fallback("No pending cloud folder transmission. Local turns send zero bytes.");
     if let Some(p) = &t.cloud_inspector {
-        let cap = format!(
-            "Cap: {} · Est: {} · Masked secrets: {}",
-            Format::usd_micros(p.spend_cap_micros),
-            Format::usd_micros(p.estimated_cost_micros),
-            p.masked_secret_count
-        );
+        let cap = super::cloud_review::cloud_review_cost(p.spend_cap_micros);
         b = b
             .kv(
-                format!("{} ({})", p.provider_name, p.destination_host),
+                format!(
+                    "{} · {} ({})",
+                    p.provider_name, p.transport_label, p.destination_host
+                ),
                 cap,
                 "",
                 cx,
