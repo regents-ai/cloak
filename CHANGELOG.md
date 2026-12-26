@@ -4,27 +4,22 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-### Quill and Local
-
-- On macOS 26, start local voice once. Pause for an answer, interrupt it or ask a follow-up.
-  One check means sent and two mean answered. Say “Stop listening” or press Escape to end the call.
-- Hold Control+Shift+Space to dictate a draft. On supported Macs with a speech language installed,
-  dictation works with Siri off.
-- Try the spoken example in Local → Voice & Translate. Compare the reply with the original clause,
-  edit it and save it to Private Inbox.
-- Quieter status labels and compact buttons leave more space for your work.
-- Voice Notes waits for final corrections. If recording ends early, the text stays editable.
-- Voice Notes keeps tasks separate from summaries in the transcript’s language. If a summary fails, keep the original note.
-- Offline Translate offers all 30 directions between six languages. Read Aloud uses the reply language when supported.
-- Find Chinese and Japanese terms inside sentences in approved folders. Cloak refreshes existing search indexes on first use.
-- Compare Mac beta, Mac stable, Windows and Linux downloads, including microphone support, in the [installation table](README.md).
-
 ## v0.12.0-beta.4 (macOS Beta) — 2026-12-26
 
-On beta 3, choose **Cloak → Check for Updates → Download → Install and Restart**.
+On beta 3 or beta 4 build 2670, choose **Cloak → Check for Updates → Download → Install and Restart**.
 On beta 1 or 2, open the verified installer, quit Cloak and replace the app in Applications.
 
-### Quill and Local
+### Build 2678 · Voice and search
+
+- On macOS 26, start a local model and click the microphone in an empty Local Quick Bar. Ask a follow-up or interrupt the reply. Say “Stop listening” or press Escape to finish.
+- Hold Control+Shift+Space to dictate a draft. Review it before sending. Cloud requests always need Send.
+- Try the recorded example in Local → Voice & Media → Voice & Translate with the microphone off. Compare the answer with the original clause and save it to Private Inbox.
+- Voice Notes waits for final corrections. If recording stops early, you can still edit the transcript. Keep the original when a summary fails.
+- Review tasks separately from summaries in the transcript’s language. Translate offline between English, French, German, Italian, Portuguese and Spanish. Read Aloud follows the reply language where supported.
+- Find Chinese and Japanese terms inside sentences in approved folders. Cloak refreshes the search index on first use.
+- Compact controls and shorter labels leave more room for your work. The [download table](README.md) lists microphone support for each desktop version.
+
+### Quill and Local · since build 2670
 
 - Quill’s feather uses the same 13 squares as the Regents crown. Look for it in the sidebar and Customize Sidebar.
 - In dark mode, blue buttons have white labels. Selected icons, links and focus rings use a deeper blue. Custom teal and orange tints stay the same.

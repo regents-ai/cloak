@@ -11,7 +11,9 @@ Select the pixel feather in the sidebar to open **Quill → Chat**. If an attach
 | Predict | Compare Coinbase contracts with Chainagent evidence, watch a public question or size paper matches from selected chats. |
 | Research | Browse Yukon challenges, Patchbay discussions and Techtree options. Use Back to return to Research. |
 
-## Try a local conversation in a development build
+## Try a local conversation
+
+Mac beta 4 adds local conversations in build 2678. On build 2670, choose **Cloak → Check for Updates** first.
 
 1. On macOS 26, start a local model. Open **Local → Voice & Media → Voice & Translate → Try voice**.
 2. Choose **Speak** and ask “How many days of written notice are required?” Pause. One check means sent.

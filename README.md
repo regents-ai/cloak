@@ -11,7 +11,7 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 
 [Download Cloak](https://regents.sh/cloak/download) · [Getting started](https://regents.sh/docs/cloak) · [Connect Claude Code](https://regents.sh/docs/cloak/claude-code) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
-> **Mac Beta · 0.12.0-beta.4** On beta 3, choose **Cloak → Check for Updates → Download → Install and Restart**.
+> **Mac Beta · 0.12.0-beta.4 (2678)** On beta 3 or beta 4 build 2670, choose **Cloak → Check for Updates → Download → Install and Restart**.
 > On beta 1 or 2, choose **Settings → Updates → Beta → Check Now → Download & Verify**.
 > Open the verified installer, quit Cloak, replace Cloak in Applications and reopen it.
 > On 0.11.x, choose **Check for Updates**. Keep a backup of your data until you review the upgrade.
@@ -21,21 +21,19 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 
 | Download | System | Microphone |
 | --- | --- | --- |
-| [Mac beta][mac-beta] · 0.12.0 | Apple silicon, macOS 15+ · GPUI | On-device dictation where supported |
+| [Mac beta][mac-beta] · 0.12.0 | Apple silicon, macOS 15+ · GPUI | Local voice on macOS 26, dictation where supported |
 | [Mac stable][mac-stable] · 0.11.12 (1772) | Apple silicon, macOS 26+ · SwiftUI | Chat, Quick Prompt and Voice Notes with Apple Speech |
 | [Windows][win-setup] · 0.11.5 | Windows 11 x64 · Tauri | Requires a local Windows Speech recognizer |
 | [AppImage][linux-appimage], [DEB][linux-deb], [RPM][linux-rpm] · 0.11.5 beta | Linux x86-64 · Tauri | Type or paste |
 | [DEB][arm-deb], [RPM][arm-rpm] · 0.11.5 beta | Linux ARM64 · Tauri | Type or paste |
 
-Dictation needs microphone permission and an on-device language pack. On beta 3 and 4, dictate in Chat or type in Quick Bar.
+**Local voice starts with Mac beta 4 build 2678.** On macOS 26, start a local model, open an empty Quick Bar
+and choose **Local**. Click the microphone to talk. Pause for a spoken answer, interrupt it or ask a follow-up.
+Say “Stop listening” or press Escape to finish. Voice needs an installed speech language and microphone permission.
 
-**Local voice in development builds.** On macOS 26 with an installed speech language, start a local model and click the
-microphone. Pause for a spoken answer. Keep talking to ask a follow-up or interrupt. Say “Stop listening”
-or press Escape to end the call. Hold Control+Shift+Space to dictate a draft for review instead.
-
-In **Local → Voice & Media → Voice & Translate → Try voice**, choose **Speak** or **Play example**. The example uses a
-synthetic Supertonic 3 clip without opening the microphone. Apple SpeechAnalyzer runs on device with Siri off.
-Earlier Macs use Apple dictation for drafts and may need Dictation enabled.
+To try it with the microphone off, open **Local → Voice & Media → Voice & Translate → Try voice → Play example**.
+To dictate a draft for review, hold **Control+Shift+Space**. Cloud requests always require **Send**.
+Earlier Macs can use on-device dictation where available. You may need to enable Dictation in System Settings.
 
 [Upgrade to the Mac beta][upgrade-mac] · [Desktop guide](desktop/README.md) · [Quill](docs/quill.md)
 
