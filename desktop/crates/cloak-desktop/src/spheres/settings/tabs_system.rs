@@ -677,7 +677,12 @@ impl WorkspaceWindow {
                 ));
             }
         }
-        let packs_col = self.render_runtime_packs_col(narrow, break_mode, p.cx);
+        let packs_col = self.render_runtime_packs_col(
+            narrow,
+            break_mode,
+            door.cover_traffic.tor_available,
+            p.cx,
+        );
         p.free(packs_col);
         p.sec(
             "settings-group-verification",
@@ -776,6 +781,7 @@ impl WorkspaceWindow {
         &self,
         narrow: bool,
         break_mode: BM,
+        tor_connected: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let policy = PackPolicy::from_session(self.session.read(cx));
@@ -788,6 +794,11 @@ impl WorkspaceWindow {
             policy,
             cx,
         );
+        // A session may allow Tor while its proxy is still offline.
+        let display_policy = PackPolicy {
+            tor_available: policy.tor_available && tor_connected,
+            ..policy
+        };
         let mut rows = Vec::new();
         if break_mode == BM::Empty {
             rows.push(
@@ -817,7 +828,7 @@ impl WorkspaceWindow {
                         .statuses
                         .get(pack.id)
                         .unwrap_or(&RuntimePackStatus::NotInstalled);
-                    let view = pack_action_view(pack, st, policy);
+                    let view = pack_action_view(pack, st, display_policy);
                     if view.is_busy || matches!(st, RuntimePackStatus::Error(_)) {
                         status = Some(view.status_label.clone());
                     }

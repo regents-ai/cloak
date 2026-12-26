@@ -4,6 +4,7 @@
 
 pub(crate) mod offline_data;
 
+use crate::spheres::settings::SettingsAnchor;
 use crate::state::{AppSession, MissingPack, Readiness, ReadinessChecks, readiness};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
@@ -234,6 +235,7 @@ pub(crate) struct RuntimePacksSnapshot {
 
 pub(crate) struct RuntimePackActionView {
     unpublished: bool,
+    settings: Option<SettingsAnchor>,
     pub needs_reinstall: bool,
     pub is_busy: bool,
     can_cancel: bool,
@@ -283,26 +285,40 @@ pub(crate) fn pack_action_view_for_availability(
     let checking =
         matches!(st, RuntimePackStatus::Refreshing(BreakUiMode::Normal)) && !policy.locked;
     let needs_download = !on_disk && !st.is_busy() && !checking;
-    let state = readiness(ReadinessChecks {
-        locked: policy.locked,
-        mode,
-        offline_forbidden: needs_download && policy.offline,
-        local_only_forbidden: needs_download && policy.profile == SecurityProfile::LocalOnly,
-        missing_pack: needs_download.then_some(if unpublished {
-            MissingPack::Unpublished
-        } else {
-            MissingPack::Installable
-        }),
-        ..Default::default()
-    });
     let idle = !policy.locked && mode == BreakUiMode::Normal && !checking && !st.is_busy();
     let can_remove = idle && has_disk_files;
+    let supported = !unpublished && blocked_avail.is_none();
     let can_act = idle
         && (on_disk
-            || (!unpublished
-                && blocked_avail.is_none()
+            || (supported
                 && policy.downloads_allowed()
                 && (!needs_tor_now || policy.tor_available)));
+    let (settings, state) = if idle && supported && !can_act {
+        let (anchor, reason, link) = if policy.offline {
+            (
+                SettingsAnchor::OfflineSession,
+                "Downloads paused",
+                "Offline Session…",
+            )
+        } else if !policy.downloads_allowed() {
+            (SettingsAnchor::Connections, "Local only", "Connections…")
+        } else {
+            (SettingsAnchor::Tor, "Requires Tor", "Tor Settings…")
+        };
+        (Some(anchor), Readiness::Blocked(reason, Some(link)))
+    } else {
+        let state = readiness(ReadinessChecks {
+            locked: policy.locked,
+            mode,
+            missing_pack: needs_download.then_some(if unpublished {
+                MissingPack::Unpublished
+            } else {
+                MissingPack::Installable
+            }),
+            ..Default::default()
+        });
+        (None, state)
+    };
     let blocked_tag = blocked_avail.map(|avail| match avail {
         HostIsolatedCheckAvailability::PackNotPublishedYet(_) => "Unavailable for this build",
         HostIsolatedCheckAvailability::SupportedNeedsHostPrereq(_) => "Prerequisite needed",
@@ -343,15 +359,13 @@ pub(crate) fn pack_action_view_for_availability(
         "Checking…"
     } else if !can_act
         && let Readiness::Blocked(_, Some(action)) = state
-        && (!idle || !policy.downloads_allowed())
+        && (!idle || settings.is_some())
     {
         action
     } else if on_disk {
         "Verify Disk"
     } else if let Some(tag) = blocked_tag {
         tag
-    } else if needs_tor_now && !policy.tor_available {
-        "Requires Tor"
     } else if needs_reinstall {
         "Reinstall"
     } else if needs_tor_now {
@@ -361,6 +375,7 @@ pub(crate) fn pack_action_view_for_availability(
     };
     RuntimePackActionView {
         unpublished,
+        settings,
         needs_reinstall,
         is_busy: st.is_busy(),
         can_cancel: matches!(
@@ -796,7 +811,16 @@ impl WorkspaceWindow {
             .into_any_element();
         }
         let mut buttons = h_flex().gap_1().items_center();
-        if !view.unpublished {
+        if let Some(anchor) = view.settings {
+            buttons = buttons.child(Btn::act(
+                format!("{idle_id_prefix}-settings-{id}"),
+                view.button_label,
+                Btn::Ghost,
+                cx.listener(move |this, _, window, cx| {
+                    this.open_settings_at(anchor, window, cx);
+                }),
+            ));
+        } else if !view.unpublished {
             let request = PackRequest::CheckOrInstall {
                 force_reinstall: view.needs_reinstall,
             };

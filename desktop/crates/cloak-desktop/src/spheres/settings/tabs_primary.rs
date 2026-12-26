@@ -910,7 +910,12 @@ impl WorkspaceWindow {
             prefs.auto_check_updates,
             dis,
         );
-        let packs_col = self.render_runtime_packs_col(narrow, break_mode, p.cx);
+        let packs_col = self.render_runtime_packs_col(
+            narrow,
+            break_mode,
+            door.cover_traffic.tor_available,
+            p.cx,
+        );
         p.free_at(A::RuntimePacks, packs_col);
 
         let tok = ThemeTokens::of(p.cx);
