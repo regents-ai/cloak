@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "cloak-macos-native"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "cloak-check-host"
+path = "../macos-check-host/check-host.rs"
+
+[[bin]]
+name = "cloak-dictate"
+path = "../macos-dictate/cloak-dictate.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+libc = "0.2"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "AVCaptureDevice", "AVMediaFormat",
+] }
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "objc2-core-audio-types", "AVAudioBuffer", "AVAudioEngine",
+    "AVAudioFormat", "AVAudioIONode", "AVAudioNode", "AVAudioTime", "AVAudioTypes",
+] }
+objc2-speech = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "objc2-avf-audio", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult",
+    "SFSpeechRecognitionTask", "SFSpeechRecognizer", "SFTranscription",
+] }
+objc2-virtualization = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "dispatch2", "VZBootLoader", "VZEntropyDeviceConfiguration",
+    "VZFileHandleSerialPortAttachment", "VZLinuxBootLoader", "VZSerialPortAttachment",
+    "VZSerialPortConfiguration", "VZSocketDevice", "VZSocketDeviceConfiguration",
+    "VZVirtioConsoleDeviceSerialPortConfiguration", "VZVirtioEntropyDeviceConfiguration",
+    "VZVirtioSocketConnection", "VZVirtioSocketDevice", "VZVirtioSocketDeviceConfiguration",
+    "VZVirtualMachine", "VZVirtualMachineConfiguration",
+] }
+
+[profile.release]
+strip = "symbols"
+opt-level = "s"

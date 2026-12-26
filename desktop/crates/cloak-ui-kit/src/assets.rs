@@ -21,7 +21,7 @@ const TEMPLATE: u8 = 4;
 macro_rules! define_brand_logos {
     (@asset $file:literal) => {
         (concat!("logos/", $file),
-         include_bytes!(concat!("../../../../app/Sources/RegentsCloak/Resources/Logos/", $file))
+         include_bytes!(concat!("../../../packaging/assets/logos/", $file))
              .as_slice())
     };
     (single: [ $($s_var:ident => $s_file:literal, $s_flags:ident);* $(;)? ],

@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import time
 
 here = Path(__file__).resolve().parent
@@ -44,8 +43,7 @@ if sys.argv[1] == 'fetch':
 
 pack = Path(sys.argv[3]).resolve()
 binary = pack / 'node_modules/bare-runtime-darwin-arm64/bin/bare'
-host = here.parents[1] / 'app/Sources/CloakChat/LocalMediaSearch.swift'
-profile = textwrap.dedent(host.read_text().split('public static let sandbox = """')[1].split('"""')[0]).strip()
+profile = (here / 'public-corpus.sb').read_text()
 report = {'questions': [], 'sources': [], 'rows': [], 'errors': []}
 vectors = {}
 for kind, name, request in ([('questions', group, {'query': query}) for group, query in questions] +

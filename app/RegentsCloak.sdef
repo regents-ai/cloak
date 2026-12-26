@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
-<!-- Regents Cloak's AppleScript commands (app/Sources/RegentsCloak/Scripting.swift).
+<!-- Regents Cloak's AppleScript commands (desktop/crates/cloak-platform/src/macos/scripting.rs).
      None takes text or changes a setting; none sends, spends or touches the wallet. -->
 <dictionary title="Cloak Terminology">
     <suite name="Cloak Suite" code="RCLK" description="Start or pause Cloak, and show its windows.">

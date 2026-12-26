@@ -13,9 +13,9 @@
         "scripts/bench_memory.py",
         "scripts/test_bench_memory.py"
       ],
-      "verifiedFilesSha256": "sha256:cde432eb8a8c70fc867a227dd3411d6a6a3d339a74726c6b500b1d1aac1b22bb",
-      "candidateCommitSha": "575b760ee",
-      "recordedAt": "2026-12-21T16:45:00Z"
+      "verifiedFilesSha256": "sha256:d99f61dec15a6a8b0294221ae172928b0d5494c6b4cdcb484706b40e7afcb729",
+      "candidateCommitSha": "88aefd112",
+      "recordedAt": "2026-12-26T22:08:51Z"
     }
   ]
 }

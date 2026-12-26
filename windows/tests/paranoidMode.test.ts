@@ -44,8 +44,10 @@ test("Paranoid Mode public docs and UI contain zero banned internal jargon", () 
     "docs/paranoid-mode.md",
     "windows/src/views/GeneralView.tsx",
     "windows/src/components/ChatTurnDetails.tsx",
-    "app/Sources/RegentsCloak/Settings/GeneralPane.swift",
-    "app/Sources/RegentsCloak/CloudRequestInspectorSheet.swift",
+    "desktop/crates/cloak-desktop/src/spheres/settings/tabs_primary.rs",
+    "desktop/crates/cloak-desktop/src/spheres/settings/tabs_system.rs",
+    "desktop/crates/cloak-desktop/src/spheres/chat/cloud_review.rs",
+    "desktop/crates/cloak-desktop/src/spheres/chat/details.rs",
   ]) {
     const content = readRepo(rel);
     assert.equal(banned.test(content), false, `Found banned jargon in ${rel}`);

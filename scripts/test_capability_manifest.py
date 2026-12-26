@@ -91,8 +91,9 @@ class CapabilityManifestTests(unittest.TestCase):
     def test_missing_failed_stale_or_wrong_platform_evidence_cannot_promote(self) -> None:
         tracked = [
             "core/crates/cloak-core/src/agent_home.rs",
-            "app/Sources/CloakControl/PersonalAgentHome.swift",
-            "app/Sources/RegentsCloak/ConnectedApps/AgentHomeView.swift",
+            "desktop/crates/cloak-desktop-service/src/service.rs",
+            "desktop/crates/cloak-desktop-service/src/domains/agent_home.rs",
+            "desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs",
         ]
         live_sha = gcm.compute_files_sha256(tracked)
 
@@ -147,7 +148,7 @@ class CapabilityManifestTests(unittest.TestCase):
                 "status": "passed",
                 "verifiedFiles": tracked,
                 "verifiedFilesSha256": live_sha,
-                "command": "cargo test / swift test",
+                "command": "cargo test",
                 "suite": "authoritative_policy_hash",
             }
             for p in ("rust_core", "macos")

@@ -49,7 +49,7 @@ Use the checksums for this build. In **Settings → Status & Proofs**, compare *
 
 - **DMG (\`Regents-Cloak-$tag.dmg\` / \`Regents-Cloak.dmg\`) SHA-256:**
   \`$dmg_sha256\`
-- **Installed App Binary (\`Cloak.app/Contents/MacOS/RegentsCloak\`) SHA-256:**
+- **Installed App Binary (\`Cloak.app/Contents/MacOS/cloak-desktop\`) SHA-256:**
   \`$app_bin_sha256\`
 - **Apple Code Signature \`CDHash\`:** \`$cdhash\` (Team \`$team_id\`)
 
@@ -63,7 +63,7 @@ codesign -dvv ~/Downloads/Regents-Cloak-$tag.dmg
 spctl --assess --type open --context context:primary-signature -vv ~/Downloads/Regents-Cloak-$tag.dmg
 
 # 2. Verify installed app binary after dragging to Applications
-shasum -a 256 "/Applications/Cloak.app/Contents/MacOS/RegentsCloak"
+shasum -a 256 "/Applications/Cloak.app/Contents/MacOS/cloak-desktop"
 
 # 3. Verify Apple Developer ID signature & CDHash (Team $team_id)
 codesign --verify --deep --strict --verbose=2 "/Applications/Cloak.app"
@@ -95,7 +95,7 @@ if [ -n "$pq_key" ]; then
 			echo "Missing required ML-DSA-65 sidecar: $pq_sig (pq_release_public_key is set in app/release.json)." >&2
 			exit 1
 		fi
-		swift app/pq-release-sign.swift verify "$pq_base" "$pq_sig" "$pq_key"
+		app/scripts/pq-release-sign.sh verify "$pq_base" "$pq_sig" "$pq_key"
 		set -- "$@" "$pq_sig"
 	done
 elif [ "${CLOAK_ALLOW_UNSIGNED_PQ:-0}" != "1" ]; then

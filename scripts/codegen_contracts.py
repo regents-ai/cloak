@@ -175,13 +175,15 @@ def verify_mcp_authz_matrix() -> list[str]:
         if pfx not in prefixes:
             errors.append(f"unreviewed MCP tool prefix {pfx!r} in app_platform.rs missing from reference/mcp-authz-matrix.v1.json")
 
-    local_ctx_swift_path = ROOT / "app/Sources/CloakDoor/LocalContextAPI.swift"
-    if local_ctx_swift_path.is_file():
-        local_ctx_swift = local_ctx_swift_path.read_text(encoding="utf-8")
-        discovered_swift_prefixes = set(re.findall(r'hasPrefix\("(cloak_[a-z0-9_]+_)"\)', local_ctx_swift))
-        for pfx in sorted(discovered_swift_prefixes):
+    local_ctx_rs_path = ROOT / "core/crates/cloak-door/src/context_api.rs"
+    if not local_ctx_rs_path.is_file():
+        errors.append("missing Rust local context API source: core/crates/cloak-door/src/context_api.rs")
+    else:
+        local_ctx_rs = local_ctx_rs_path.read_text(encoding="utf-8")
+        discovered_ctx_prefixes = set(re.findall(r'"(cloak_[a-z0-9_]+_)"', local_ctx_rs))
+        for pfx in sorted(discovered_ctx_prefixes):
             if pfx not in prefixes:
-                errors.append(f"unreviewed Swift MCP prefix {pfx!r} in LocalContextAPI.swift missing from reference/mcp-authz-matrix.v1.json")
+                errors.append(f"unreviewed MCP tool prefix {pfx!r} in context_api.rs missing from reference/mcp-authz-matrix.v1.json")
 
     return errors
 
@@ -193,6 +195,7 @@ def verify_contract_metadata() -> list[str]:
         "core/crates/cloak-core/src/jcs.rs",
         "core/crates/cloak-core/src/approval_contract.rs",
         "core/crates/cloak-core/src/observation_receipt.rs",
+        "core/crates/cloak-core/src/trust_bundle.rs",
         "core/crates/cloak-core/src/route_eligibility.rs",
         "core/crates/cloak-ffi/src/handles.rs",
         "handoff/jcs.go",
@@ -201,12 +204,9 @@ def verify_contract_metadata() -> list[str]:
     if (ROOT / "desktop/crates").is_dir():
         required_sources.extend([
             "desktop/crates/cloak-desktop-service/src/lib.rs",
+            "desktop/crates/cloak-desktop-service/src/domains/agent_home.rs",
             "desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs",
-        ])
-    if (ROOT / "app/Sources").is_dir():
-        required_sources.extend([
-            "app/Sources/CloakControl/PersonalAgentHome.swift",
-            "app/Sources/CloakChat/CloudReceiptBundle.swift",
+            "desktop/crates/cloak-desktop/src/spheres/chat/receipt_evidence.rs",
         ])
     if (ROOT / "windows/src").is_dir():
         required_sources.append("windows/src/lib/jcs.ts")
@@ -326,7 +326,6 @@ def build_contracts_manifest() -> dict[str, object]:
                 "desktopGpui": "consumes_rust_core_directly (desktop/crates/cloak-desktop-service/src/lib.rs)",
                 "typescript": "windows/src/lib/jcs.ts",
                 "go": "handoff/jcs.go",
-                "swift": "consumes_rust_ffi_authoritative_hash (app/Sources/CloakControl/PersonalAgentHome.swift)",
             },
             "conformanceSuites": {
                 "rust": {
@@ -345,10 +344,6 @@ def build_contracts_manifest() -> dict[str, object]:
                     "testFile": "scripts/test_codegen_contracts.py",
                     "command": "python3 scripts/codegen_contracts.py --check",
                 },
-                "swift": {
-                    "mode": "consumes_rust_ffi_authoritative_hash",
-                    "note": "Swift never forges authoritative PolicySnapshot hashes; it consumes Rust FFI PolicyDimensions::canonical_hash.",
-                },
                 "mobileSiblingRepos": {
                     "ios": "Packages/RegentsKit/Sources/RegentsCore/CloakCompanionModels.swift",
                     "android": "core/src/main/kotlin/com/regentslabs/mobile/core/model/CloakCompanionModels.kt",
@@ -362,7 +357,6 @@ def build_contracts_manifest() -> dict[str, object]:
                 "rustSource": "core/crates/cloak-core/src/approval_contract.rs",
                 "desktopGpuiSource": "desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs",
                 "typescriptSource": "windows/src/lib/jcs.ts",
-                "swiftSource": "app/Sources/CloakControl/PersonalAgentHome.swift",
                 "goSource": "handoff/companion.go",
                 "iosSource": "Packages/RegentsKit/Sources/RegentsCore/CloakCompanionModels.swift",
                 "androidSource": "core/src/main/kotlin/com/regentslabs/mobile/core/model/CloakCompanionModels.kt",
@@ -387,7 +381,8 @@ def build_contracts_manifest() -> dict[str, object]:
             "ObservationReceiptV2": {
                 "schemaVersion": 2,
                 "rustSource": "core/crates/cloak-core/src/observation_receipt.rs",
-                "swiftSource": "app/Sources/CloakChat/CloudReceiptBundle.swift",
+                "trustBundleSource": "core/crates/cloak-core/src/trust_bundle.rs",
+                "desktopGpuiSource": "desktop/crates/cloak-desktop/src/spheres/chat/receipt_evidence.rs",
                 "requiredBoundedFields": [
                     "requestedModel",
                     "providerReportedModel",

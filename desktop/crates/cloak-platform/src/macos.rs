@@ -1,6 +1,6 @@
 //! macOS platform adapters: Keychain (Data Protection + non-destructive login fallback),
 //! Touch ID presence, `NSStatusItem`, Seatbelt + Virtualization.framework confinement,
-//! Carbon global hotkeys, and exact 14 App Intents + 7 AppleScript (`Cloak Suite` / `RCLK`) bridges.
+//! Carbon global hotkeys, Rust automation actions and the AppleScript bridge.
 
 use crate::{
     ConfinementAdapter, ConfinementPlan, ConfinementStatus, GlobalHotkeySpec, OwnerPresenceAuth,
@@ -860,55 +860,6 @@ impl ConfinementAdapter for MacOsConfinementAdapter {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MacOsAppIntentSpec {
-    pub struct_name: &'static str,
-    pub title: &'static str,
-    pub category: &'static str,
-    pub foreground: bool,
-    pub accepts_prompt_text: bool,
-}
-
-macro_rules! app_intent {
-    ($stem:expr, $title:expr, $cat:expr, $fg:expr) => {
-        MacOsAppIntentSpec {
-            struct_name: concat!($stem, "Intent"),
-            title: $title,
-            category: $cat,
-            foreground: $fg,
-            accepts_prompt_text: false,
-        }
-    };
-}
-
-const PRIV: &str = "Privacy Controls";
-const NAV: &str = "Navigation";
-const CHAT: &str = "Chat";
-
-/// Exact 14 control-only App Intents matching `app/Sources/RegentsCloak/CloakIntents.swift`.
-pub const MACOS_APP_INTENTS: &[MacOsAppIntentSpec] = &[
-    app_intent!("StartCloak", "Start Cloak", PRIV, false),
-    app_intent!("PauseCloak", "Pause Cloak", PRIV, false),
-    app_intent!("ToggleCoverTraffic", "Toggle Cover Traffic", PRIV, false),
-    app_intent!("NewPrivateChat", "New Chat", CHAT, true),
-    app_intent!("OpenCloakFunds", "Open Cloak Funds", NAV, true),
-    app_intent!("TakeCloakTour", "Open Cloak Welcome", NAV, true),
-    app_intent!("OpenCloakSettings", "Open Cloak Settings", NAV, true),
-    app_intent!("GetCloakStatus", "Get Cloak Status", PRIV, false),
-    app_intent!("IsCloakRunning", "Is Cloak Running", PRIV, false),
-    app_intent!(
-        "SwitchSecurityProfile",
-        "Switch Cloak Security Profile",
-        PRIV,
-        false
-    ),
-    app_intent!("ScrubSecrets", "Scrub Secrets with Cloak", PRIV, false),
-    app_intent!("OpenQuickBar", "Open Cloak Quick Bar", CHAT, true),
-    app_intent!("UnloadLocalModels", "Unload Local Models", PRIV, false),
-    app_intent!("OpenVoiceNotes", "Open Cloak Voice Notes", NAV, true),
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct MacOsAppleScriptSpec {
     pub command_name: &'static str,
     pub four_char_code: &'static str,
@@ -939,6 +890,7 @@ pub const MACOS_APPLESCRIPT_COMMANDS: &[MacOsAppleScriptSpec] = &[
 pub struct MacOsAutomationBridge;
 
 impl MacOsAutomationBridge {
+    /// Retain the action names for Rust callers. This does not register system Shortcuts.
     pub fn map_intent(
         struct_name: &str,
         arg: Option<&str>,
@@ -1007,11 +959,15 @@ impl MacOsAutomationBridge {
 }
 
 #[cfg(target_os = "macos")]
+mod scripting;
+
+#[cfg(target_os = "macos")]
 pub mod automation {
+    use super::scripting::ScriptReply;
     use super::{MACOS_APPLESCRIPT_COMMANDS, MacOsAutomationBridge, PlatformAutomationAction};
     use std::collections::VecDeque;
     use std::ffi::{CStr, CString, c_char, c_void};
-    use std::sync::{LazyLock, Mutex};
+    use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
     use std::task::{Poll, Waker};
     use std::time::{Duration, Instant};
 
@@ -1024,26 +980,39 @@ pub mod automation {
 
     type ReplyFn = extern "C" fn(*mut c_void, u64, i32, *const c_char);
 
-    struct Callback {
-        send: ReplyFn,
-        context: usize,
-        id: u64,
+    enum Callback {
+        Foreign {
+            send: ReplyFn,
+            context: usize,
+            id: u64,
+        },
+        Script(ScriptReply),
     }
 
     impl Callback {
         fn reply(self, result: Reply) {
-            let (status, payload) = match result {
-                Reply::Done => (0, String::new()),
-                Reply::Bool(value) => (1, value.to_string()),
-                Reply::Text(text) => (2, text),
-                Reply::Refused(reason) => (3, reason.to_owned()),
-            };
-            let ctx = self.context as *mut c_void;
-            match CString::new(payload) {
-                Ok(text) => (self.send)(ctx, self.id, status, text.as_ptr()),
-                Err(_) => (self.send)(ctx, self.id, 3, c"Invalid reply text.".as_ptr()),
+            match self {
+                Self::Foreign { send, context, id } => {
+                    let (status, payload) = match result {
+                        Reply::Done => (0, String::new()),
+                        Reply::Bool(value) => (1, value.to_string()),
+                        Reply::Text(text) => (2, text),
+                        Reply::Refused(reason) => (3, reason.to_owned()),
+                    };
+                    let ctx = context as *mut c_void;
+                    match CString::new(payload) {
+                        Ok(text) => send(ctx, id, status, text.as_ptr()),
+                        Err(_) => send(ctx, id, 3, c"Invalid reply text.".as_ptr()),
+                    }
+                }
+                Self::Script(reply) => reply.complete(result),
             }
         }
+    }
+
+    enum EnqueueError {
+        Closed(&'static str),
+        Rejected(&'static str),
     }
 
     struct Request {
@@ -1065,18 +1034,30 @@ pub mod automation {
     static QUEUE: LazyLock<Mutex<Queue>> = LazyLock::new(Mutex::default);
     const TIMEOUT: &str = "Cloak took too long to respond. Try again.";
 
+    fn lock_queue() -> MutexGuard<'static, Queue> {
+        QUEUE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn expire_requests() {
         loop {
-            let mut queue = QUEUE.lock().unwrap();
+            let mut queue = lock_queue();
             let Some(first) = queue.pending.front() else {
                 queue.timing = false;
                 return;
             };
             let remaining = first.expires.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                let request = queue.pending.pop_front().unwrap();
+                let Some(request) = queue.pending.pop_front() else {
+                    continue;
+                };
+                let consumer = (!queue.pending.is_empty())
+                    .then(|| queue.consumer.take())
+                    .flatten();
                 drop(queue);
                 request.callback.reply(Reply::Refused(TIMEOUT));
+                if let Some(waker) = consumer {
+                    waker.wake();
+                }
             } else {
                 drop(queue);
                 std::thread::sleep(remaining);
@@ -1084,8 +1065,81 @@ pub mod automation {
         }
     }
 
+    fn try_enqueue(
+        action: PlatformAutomationAction,
+        callback: Callback,
+    ) -> Result<(), (Callback, EnqueueError)> {
+        let mut queue = lock_queue();
+        if queue.closed {
+            drop(queue);
+            return Err((
+                callback,
+                EnqueueError::Closed("Cloak is unavailable. Try again."),
+            ));
+        }
+        if queue.pending.len() >= 32 {
+            drop(queue);
+            return Err((
+                callback,
+                EnqueueError::Rejected("Cloak is unavailable. Try again."),
+            ));
+        }
+        if !queue.timing {
+            if std::thread::Builder::new().spawn(expire_requests).is_err() {
+                drop(queue);
+                return Err((
+                    callback,
+                    EnqueueError::Rejected("Cloak could not start this action."),
+                ));
+            }
+            queue.timing = true;
+        }
+        queue.next_ticket += 1;
+        let ticket = queue.next_ticket;
+        queue.pending.push_back(Request {
+            ticket,
+            expires: Instant::now() + Duration::from_secs(10),
+            action: Some(action),
+            callback,
+        });
+        let consumer = queue.consumer.take();
+        drop(queue);
+        if let Some(waker) = consumer {
+            waker.wake();
+        }
+        Ok(())
+    }
+
+    /// Registers the 7 `NSScriptCommand` subclasses declared in `app/RegentsCloak.sdef`
+    /// on the main thread. Call on the main thread before `NSApplication` processes its
+    /// first Apple event.
+    pub fn register_applescript_commands() -> bool {
+        super::scripting::register_applescript_commands()
+    }
+
+    pub(super) fn can_accept_request() -> bool {
+        let queue = lock_queue();
+        !queue.closed && queue.pending.len() < 32
+    }
+
+    pub(super) fn enqueue_applescript(action: PlatformAutomationAction, reply: ScriptReply) {
+        if let Err((callback, err)) = try_enqueue(action, Callback::Script(reply)) {
+            match (callback, err) {
+                (Callback::Script(reply), EnqueueError::Closed(reason)) => {
+                    reply.complete(Reply::Refused(reason));
+                }
+                (Callback::Script(reply), EnqueueError::Rejected(reason)) => {
+                    reply.complete_async_on_main(Reply::Refused(reason));
+                }
+                (callback, EnqueueError::Closed(reason) | EnqueueError::Rejected(reason)) => {
+                    callback.reply(Reply::Refused(reason));
+                }
+            }
+        }
+    }
+
     /// # Safety
-    /// Swift lends NUL-terminated UTF-8 for this call and transfers one retained reply
+    /// Caller lends NUL-terminated UTF-8 for this call and transfers one retained reply
     /// context. The callback must copy its payload before returning, on any thread.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn cloak_automation_dispatch(
@@ -1096,7 +1150,7 @@ pub mod automation {
         reply_fn: ReplyFn,
         reply_ctx: *mut c_void,
     ) {
-        let callback = Callback {
+        let callback = Callback::Foreign {
             send: reply_fn,
             context: reply_ctx as usize,
             id: req_id,
@@ -1120,41 +1174,23 @@ pub mod automation {
         let Ok(action) = action else {
             return callback.reply(Reply::Refused("Check the action and its input."));
         };
-        let mut queue = QUEUE.lock().unwrap();
-        if queue.closed || queue.pending.len() >= 32 {
-            drop(queue);
-            return callback.reply(Reply::Refused("Cloak is unavailable. Try again."));
-        }
-        if !queue.timing {
-            if std::thread::Builder::new().spawn(expire_requests).is_err() {
-                drop(queue);
-                return callback.reply(Reply::Refused("Cloak could not start this action."));
-            }
-            queue.timing = true;
-        }
-        queue.next_ticket += 1;
-        let ticket = queue.next_ticket;
-        queue.pending.push_back(Request {
-            ticket,
-            expires: Instant::now() + Duration::from_secs(10),
-            action: Some(action),
-            callback,
-        });
-        let consumer = queue.consumer.take();
-        drop(queue);
-        if let Some(waker) = consumer {
-            waker.wake();
+        if let Err((callback, EnqueueError::Closed(reason) | EnqueueError::Rejected(reason))) =
+            try_enqueue(action, callback)
+        {
+            callback.reply(Reply::Refused(reason));
         }
     }
 
     pub async fn next() -> Option<(u64, PlatformAutomationAction)> {
         std::future::poll_fn(|cx| {
-            let mut queue = QUEUE.lock().unwrap();
+            let mut queue = lock_queue();
             if queue.closed {
                 return Poll::Ready(None);
             }
-            if let Some(first) = queue.pending.front_mut() {
-                return Poll::Ready(first.action.take().map(|a| (first.ticket, a)));
+            if let Some(first) = queue.pending.front_mut()
+                && let Some(action) = first.action.take()
+            {
+                return Poll::Ready(Some((first.ticket, action)));
             }
             queue.consumer = Some(cx.waker().clone());
             Poll::Pending
@@ -1163,20 +1199,19 @@ pub mod automation {
     }
 
     pub fn pending(ticket: u64) -> bool {
-        QUEUE
-            .lock()
-            .unwrap()
+        lock_queue()
             .pending
             .front()
             .is_some_and(|r| r.ticket == ticket && r.expires > Instant::now())
     }
 
     pub fn finish(ticket: u64, result: Reply) {
-        let request = QUEUE
-            .lock()
-            .unwrap()
-            .pending
-            .pop_front_if(|r| r.ticket == ticket);
+        let mut queue = lock_queue();
+        let request = queue.pending.pop_front_if(|r| r.ticket == ticket);
+        let consumer = (request.is_some() && !queue.pending.is_empty())
+            .then(|| queue.consumer.take())
+            .flatten();
+        drop(queue);
         if let Some(request) = request {
             let reply = if request.expires <= Instant::now() {
                 Reply::Refused(TIMEOUT)
@@ -1185,10 +1220,13 @@ pub mod automation {
             };
             request.callback.reply(reply);
         }
+        if let Some(waker) = consumer {
+            waker.wake();
+        }
     }
 
     pub fn shutdown() {
-        let mut queue = QUEUE.lock().unwrap();
+        let mut queue = lock_queue();
         queue.closed = true;
         let pending = std::mem::take(&mut queue.pending);
         let consumer = queue.consumer.take();

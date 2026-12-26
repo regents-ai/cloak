@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Mac builds now use Rust for the desktop, dictation, hardware checks and AppleScript. Use the menu bar or AppleScript for quick actions. Desktop widgets and native Shortcuts actions are retired.
+
 ## v0.12.0-beta.4 (macOS Beta) — 2026-12-26
 
 On beta 3, choose **Cloak → Check for Updates → Download → Install and Restart**.

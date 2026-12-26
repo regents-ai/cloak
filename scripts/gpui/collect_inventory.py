@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collects the live Cloak desktop parity inventory directly from the repository checkout.
 
-Recomputes all 28 source categories from actual Swift, TypeScript, Rust, XML, and JSON
+Recomputes the live desktop inventory from TypeScript, Rust, XML, and JSON
 registries rather than trusting static counts. Compares the live checkout against
 `reference/gpui/source-inventory.v1.json` (0.11.4 seed) and `reference/gpui/parity-matrix.v1.json`.
 """
@@ -77,46 +77,6 @@ def extract_ts_const_values(text: str, const_name: str) -> tuple[int, list[str]]
     if not values:
         values = re.findall(r'id:\s*"([^"]+)"', m.group(1))
     return (line, values)
-
-
-def extract_swift_enum_cases(text: str, enum_name: str) -> list[tuple[str, int, str | None]]:
-    pattern = re.compile(rf"\benum\s+{re.escape(enum_name)}\b[^{{]*\{{")
-    m = pattern.search(text)
-    if not m:
-        return []
-    start = m.end()
-    depth = 1
-    idx = start
-    while idx < len(text) and depth > 0:
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-        idx += 1
-    body = text[start : idx - 1]
-    base_line = text[:start].count("\n") + 1
-    results: list[tuple[str, int, str | None]] = []
-    for offset, raw_line in enumerate(body.splitlines()):
-        stripped = raw_line.strip()
-        if not stripped.startswith("case ") or ":" in stripped.split("=")[0]:
-            continue
-        rest = stripped[len("case ") :]
-        for part in rest.split(","):
-            entry = part.strip()
-            if not entry:
-                continue
-            if "=" in entry:
-                ident, rhs = entry.split("=", 1)
-                ident = ident.strip()
-                lbl_m = re.search(r'"([^"]*)"', rhs)
-                label = lbl_m.group(1) if lbl_m else None
-            else:
-                ident = entry.split()[0].strip()
-                label = None
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", ident):
-                results.append((ident, base_line + offset, label))
-    return results
 
 
 def extract_tauri_commands(text: str) -> list[tuple[str, int]]:
@@ -269,49 +229,56 @@ def collect_live_rows(root: Path = ROOT) -> list[dict[str, Any]]:
         for s in sectors:
             add(f"wheel.{s}", "wheel", ln)
 
-    # 4. macOS spheres, local, work, apps, wallet, settings, cloud
-    mac_sphere = root / "app/Sources/CloakControl/WindowNavigation.swift"
-    if mac_sphere.exists():
-        for name, ln, _ in extract_swift_enum_cases(read_text(mac_sphere), "CloakSphere"):
-            add(f"mac.sphere.{name}", "macSphere", ln)
+    # Match historical Mac page IDs to actual GPUI navigation and route aliases.
+    # Retired window implementation details remain in the frozen seed only.
+    desktop = root / "desktop/crates"
+    state = desktop / "cloak-desktop/src/state.rs"
+    chrome = desktop / "cloak-platform/src/chrome.rs"
+    routes: dict[tuple[str, str], int] = {}
 
-    mac_local = root / "app/Sources/RegentsCloak/LocalWorkspaceView.swift"
-    if mac_local.exists():
-        for name, ln, lbl in extract_swift_enum_cases(read_text(mac_local), "Page"):
-            extra = {"label": lbl} if lbl else {}
-            add(f"mac.local.{name}", "macLocal", ln, **extra)
+    def token(value: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "", value.replace("&", "and").lower())
 
-    mac_ws = root / "app/Sources/RegentsCloak/App/MainWorkspaceView.swift"
-    if mac_ws.exists():
-        ws_txt = read_text(mac_ws)
-        for name, ln, lbl in extract_swift_enum_cases(ws_txt, "LocalWorkTab"):
-            extra = {"label": lbl} if lbl else {}
-            add(f"mac.work.{name}", "macWorkspace", ln, **extra)
-        for name, ln, lbl in extract_swift_enum_cases(ws_txt, "ConnectedAppsTab"):
-            extra = {"label": lbl} if lbl else {}
-            add(f"mac.apps.{name}", "macWorkspace", ln, **extra)
+    if state.exists():
+        in_spheres = False
+        for ln, line in enumerate(read_text(state).splitlines(), 1):
+            if line.startswith(("pub enum CloakSphere {", "impl CloakSphere {")):
+                in_spheres = True
+            elif line.startswith("}"):
+                in_spheres = False
+            elif not in_spheres:
+                continue
+            elif m := re.fullmatch(r"    (\w+),", line):
+                routes["sphere", token(m[1])] = ln
+            elif m := re.match(r'\s*Self::\w+ => "([^"]+)",', line):
+                routes.setdefault(("sphere", token(m[1])), ln)
 
-    mac_wallet = root / "app/Sources/RegentsCloak/PrivateFundsLifecycle.swift"
-    if mac_wallet.exists():
-        for name, ln, lbl in extract_swift_enum_cases(read_text(mac_wallet), "PrivateFundsRail"):
-            extra = {"label": lbl} if lbl else {}
-            add(f"mac.wallet.{name}", "macWallet", ln, **extra)
+    if chrome.exists():
+        section = ""
+        for ln, line in enumerate(read_text(chrome).splitlines(), 1):
+            if m := re.match(r"\s*pub enum (\w+)SubRoute \{", line):
+                section = "wallet" if m[1] == "PrivateFunds" else m[1].lower()
+            elif line.strip() == "}":
+                section = ""
+            elif section and re.match(r'\s*\w+ => "', line):
+                for name in re.findall(r'"([^"]+)"', line.split("//", 1)[0]):
+                    routes[section, token(name)] = ln
+            elif 'if slug == "pearl" => Ok(Self::Cloud' in line:
+                routes["work", "pearl"] = ln
 
-    mac_settings = root / "app/Sources/RegentsCloak/Settings/SettingsView.swift"
-    if mac_settings.exists():
-        st_txt = read_text(mac_settings)
-        for name, ln, _ in extract_swift_enum_cases(st_txt, "GeneralSubTab"):
-            add(f"mac.settings.{name}", "macSettings", ln)
-        for name, ln, _ in extract_swift_enum_cases(st_txt, "CloudProviderTab"):
-            add(f"mac.cloud.{name}", "macSettings", ln)
+    seed = json.loads(read_text(SEED_PATH))
+    for row in seed["rows"]:
+        match = re.fullmatch(r"mac\.(\w+)\.(\w+)", row["id"])
+        if match and (ln := routes.get((match[1], token(match[2])))):
+            add(row["id"], "gpuiState" if match[1] == "sphere" else "gpuiChrome", ln)
 
-    # 5. macOS App Intents, AppleScript commands, Window actions
-    mac_intents = root / "app/Sources/RegentsCloak/CloakIntents.swift"
-    if mac_intents.exists():
-        itxt = read_text(mac_intents)
-        for m in re.finditer(r"\bstruct\s+([A-Za-z0-9_]+Intent)\s*:", itxt):
-            ln = itxt[: m.start()].count("\n") + 1
-            add(f"mac.intent.{m.group(1)}", "macIntents", ln)
+    # 5. Rust actions and the AppleScript dictionary. Mapping an intent name
+    # does not mean a native Shortcuts extension is installed.
+    mac = desktop / "cloak-platform/src/macos.rs"
+    if mac.exists():
+        for ln, line in enumerate(read_text(mac).splitlines(), 1):
+            if m := re.match(r'\s*"(\w+Intent)"\s*=>', line):
+                add(f"mac.intent.{m[1]}", "gpuiMacos", ln)
 
     mac_sdef = root / "app/RegentsCloak.sdef"
     if mac_sdef.exists():
@@ -323,18 +290,6 @@ def collect_live_rows(root: Path = ROOT) -> list[dict[str, Any]]:
                 m = re.search(rf'name="{re.escape(cname)}"', sdef_txt)
                 ln = sdef_txt[: m.start()].count("\n") + 1 if m else 1
                 add(f"mac.script.{cname}", "macAutomation", ln)
-
-    mac_win = root / "app/Sources/RegentsCloak/App/AppDelegate+Windows.swift"
-    if mac_win.exists():
-        wtxt = read_text(mac_win)
-        seen_funcs: dict[str, list[int]] = {}
-        for m in re.finditer(r"^\s*(?:public\s+|internal\s+)?func\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", wtxt, re.MULTILINE):
-            fname = m.group(1)
-            ln = wtxt[: m.start()].count("\n") + 1
-            seen_funcs.setdefault(fname, []).append(ln)
-        for fname, lines in seen_funcs.items():
-            extra = {"overloads": lines} if len(lines) > 1 else {}
-            add(f"mac.window.{fname}", "macWindows", lines[0], **extra)
 
     # 6. Tauri commands (`windows/src-tauri/src/lib.rs`)
     cmd_path = root / "windows/src-tauri/src/lib.rs"
@@ -402,8 +357,7 @@ def collect_live_rows(root: Path = ROOT) -> list[dict[str, Any]]:
             key = p.get("key")
             if key:
                 add(f"docs.{key}", "docs", 1, path=p.get("path", ""))
-    elif SEED_PATH.exists():
-        seed = json.loads(read_text(SEED_PATH))
+    else:
         for r in seed.get("rows", []):
             if r["id"].startswith("docs."):
                 rows.append(r)

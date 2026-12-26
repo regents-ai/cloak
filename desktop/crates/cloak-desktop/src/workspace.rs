@@ -360,7 +360,6 @@ pub struct WorkspaceWindow {
     has_unread_answer: bool,
     last_seen_reply_seq: u64,
     last_notified_reply_seq: u64,
-    last_widget_chat: Option<(String, bool)>,
     last_window_active: bool,
     entered_chat_on_first_click: bool,
     traffic_inspector_open: bool,
@@ -613,7 +612,6 @@ impl WorkspaceWindow {
             has_unread_answer: false,
             last_seen_reply_seq: initial_reply_seq,
             last_notified_reply_seq: initial_reply_seq,
-            last_widget_chat: None,
             last_window_active: true,
             entered_chat_on_first_click: false,
             traffic_inspector_open: false,
@@ -631,10 +629,6 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn sync_native_tray_state(&self, cx: &mut Context<Self>) {
-        let is_dev = cx
-            .try_global::<crate::updater::AppBundleIdentity>()
-            .is_none_or(|id| id.is_dev);
-        crate::macos_shell_bridge::publish_snapshot_for_window(&self.service, is_dev, Some(cx));
         if !tray::has_native_tray(cx) {
             return;
         }
@@ -1345,7 +1339,6 @@ impl WorkspaceWindow {
         let live_gen = event.service_generation;
         match event.kind {
             ServiceEventKind::SnapshotResync { snapshot } => {
-                self.last_widget_chat = None;
                 self.apply_snapshot_to_stores(&snapshot, cx);
                 self.reconcile_active_review_on_resync(&snapshot, cx);
                 self.apply_lock_teardown_if_needed(snapshot.locked, cx);
@@ -1400,7 +1393,6 @@ impl WorkspaceWindow {
                         cx.notify();
                     });
                 }
-                self.last_widget_chat = None;
                 self.clamp_overlays_for_posture(cx);
                 self.sync_updater_posture(cx);
                 self.sync_native_tray_state(cx);
@@ -1411,18 +1403,6 @@ impl WorkspaceWindow {
             ServiceEventKind::WorkspaceUpdated { thread_id, .. } => {
                 self.sync_chat_unread_state(thread_id.as_deref(), cx);
                 self.maybe_notify_background_reply(thread_id.as_deref(), cx);
-                // A streaming answer fires this event many times. Only a change of route
-                // or local availability warrants refreshing the Mac widget.
-                if cloak_platform::HostOs::current() == cloak_platform::HostOs::MacOs
-                    && let Some(id) = cx.try_global::<crate::updater::AppBundleIdentity>()
-                    && !id.is_dev && !self.session.read(cx).locked
-                {
-                    let chat = self.service.workspace_chat_route_status();
-                    if self.last_widget_chat.as_ref() != Some(&chat) {
-                        self.last_widget_chat = Some(chat);
-                        crate::macos_shell_bridge::publish_snapshot_for_window(&self.service, id.is_dev, Some(cx));
-                    }
-                }
                 cx.notify();
             }
             ServiceEventKind::SaveAck { .. } => cx.notify(),
@@ -3282,15 +3262,6 @@ pub fn sync_native_tray_after_lock(
     security_profile: SecurityProfile,
     cx: &mut App,
 ) {
-    let is_dev = cx
-        .try_global::<crate::updater::AppBundleIdentity>()
-        .is_none_or(|id| id.is_dev);
-    crate::macos_shell_bridge::publish_widget_snapshot_after_lock(
-        door,
-        locked,
-        offline_session,
-        is_dev,
-    );
     if !tray::has_native_tray(cx) {
         return;
     }

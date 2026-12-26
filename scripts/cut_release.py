@@ -2,7 +2,7 @@
 """Fast, repeatable 3-OS release orchestrator for Regents Cloak.
 
 Maintains a single persistent warm macOS release worktree (retaining warm
-Rust target/ and SwiftPM .build/ release caches plus pre-staged runtime pack
+Rust target/ release caches plus pre-staged runtime pack
 inputs and Sparkle delta history DMGs) so cutting a macOS Stable release takes
 ~4-6 minutes instead of a cold 45-minute build, without relaxing any signing,
 notarization, PROD exclusion, or release-readiness checks.
