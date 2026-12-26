@@ -11,11 +11,11 @@ stage 1 "Check macOS Keychain & app/release.json"
 existing_pub=$(plutil -extract pq_release_public_key raw app/release.json 2>/dev/null || true)
 if security find-generic-password -s sh.regents.cloak.pq-release-key -a cloak-mldsa65 >/dev/null 2>&1; then
   echo "  ✓ Keychain already contains sh.regents.cloak.pq-release-key (cloak-mldsa65)."
-  pub_b64=$(swift app/pq-release-sign.swift public-key)
+  pub_b64=$(app/scripts/pq-release-sign.sh public-key)
 else
   [[ -n "$existing_pub" ]] && echo "  ⚠ app/release.json has pq_release_public_key but Keychain item is missing!"
   confirm "Generate a new FIPS 204 ML-DSA-65 signing key in login Keychain?" || exit 1
-  pub_b64=$(swift app/pq-release-sign.swift keygen | awk 'NF{line=$0} END{print line}')
+  pub_b64=$(app/scripts/pq-release-sign.sh keygen | awk 'NF{line=$0} END{print line}')
 fi
 pub_fp=$(printf '%s' "$pub_b64" | base64 -d | shasum -a 256 | awk '{print $1}')
 echo "  ✓ Public key SHA-256 fingerprint: $pub_fp"
@@ -36,6 +36,6 @@ fi
 stage 4 "Round-trip sign & verify smoke check"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 printf '{"probe":"regents-cloak-mldsa65"}\n' > "$tmp/p.json"
-swift app/pq-release-sign.swift sign "$tmp/p.json" "$tmp/p.sig" >/dev/null
-swift app/pq-release-sign.swift verify "$tmp/p.json" "$tmp/p.sig" "$pub_b64"
+app/scripts/pq-release-sign.sh sign "$tmp/p.json" "$tmp/p.sig" >/dev/null
+app/scripts/pq-release-sign.sh verify "$tmp/p.json" "$tmp/p.sig" "$pub_b64"
 echo "  ✓ Ready. Next: git diff app/release.json -> commit -> cut release with app/release.sh"

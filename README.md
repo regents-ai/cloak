@@ -43,7 +43,7 @@ Ask **“How much notice is required? Quote the passage and tell me what’s mis
 
 ## Install
 
-Use the [download page](https://regents.sh/cloak/download) to find your platform’s installer. The Mac app uses SwiftUI. The Windows and Linux beta installers use Tauri. Features vary by build.
+Use the [download page](https://regents.sh/cloak/download) to find your platform’s installer. Cloak 0.12 uses Rust and GPUI on Mac, Windows and Linux. Platform availability varies by release.
 
 ### macOS (Apple Silicon, macOS 26+; macOS 27+ for optional Darkbloom Earn)
 
@@ -300,25 +300,22 @@ These notes cover Mac 0.10.10 and upcoming Windows and Linux updates. For the ve
 
 ## Build from source
 
-**macOS** (Apple Silicon, macOS 26+, Xcode / Swift 6.2+, Rust, Go, `uv`, Docker for Linux guest, optional standalone arm64 `node` for Pack 3):
+**Mac desktop** (Apple Silicon, macOS 26+, Xcode, Rust, Go and `uv`)
+
+Build a signed development copy without replacing your installed app. Replace `K` with a free development letter.
 
 ```sh
-uv run scripts/fetch_sources.py
-llama-worker/install.sh
-vmlx-worker/install.sh
-guest/build.sh
-host/build.sh
-./scripts/build_cloak_ffi.sh release
-app/build.sh
-swift test --package-path app
+./desktop/scripts/build_macos_dev.sh --debug --no-install --out-bundle "/tmp/Cloak Dev K.app" K
 ```
 
-**Shared Rust Core, Gates & Windows/Linux Tauri v2:**
+For an isolated check of the Mac app, run `bash scripts/e2e_macos.sh --only app`. It uses temporary data and skips bundled helpers.
+
+**Shared Rust desktop**
 
 ```sh
-cargo test --manifest-path core/Cargo.toml --workspace --all-targets
+cargo check --locked --manifest-path desktop/Cargo.toml -p cloak-desktop --lib --bins
 python3 scripts/check_budgets.py
-python3 scripts/bench_memory.py --smoke
+python3 scripts/bench_memory.py --static-checks
 ./formal/check.sh --require-prover
 ```
 

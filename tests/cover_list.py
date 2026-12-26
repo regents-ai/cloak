@@ -2,7 +2,7 @@
 built root (guest/build/initrd.gz), then one more archive holding only
 etc/cloak/cover.json, which the guest kernel unpacks over the root's own
 copy of reference/cover.json, as it unpacks the host's per-boot files
-(host/Sources/CloakHost/BootFiles.swift).
+(desktop/crates/cloak-desktop-service/src/domains/door_gateway/sealed_guest/boot_files.rs).
 """
 
 import json

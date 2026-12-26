@@ -64,7 +64,6 @@ struct MainWindowConfig {
 
 enum PendingWindowAction {
     Url(String),
-    WidgetNav(cloak_platform::WidgetCommandKind),
     TextService(cloak_platform::OsTextServiceRequest),
 }
 
@@ -88,11 +87,6 @@ fn apply_pending_window_action(
     match action {
         PendingWindowAction::Url(url) => {
             let _ = view.apply_deep_link(&url, window, cx);
-        }
-        PendingWindowAction::WidgetNav(cmd) => {
-            let _ = cloak_desktop::macos_shell_bridge::route_widget_navigation_command(
-                cmd, service, view, window, cx,
-            );
         }
         PendingWindowAction::TextService(request) => {
             cloak_desktop::macos_shell_bridge::handle_text_service_request(
@@ -1382,6 +1376,11 @@ fn main() {
         }
     };
 
+    #[cfg(target_os = "macos")]
+    if !fixture_pilot && !cloak_platform::macos::automation::register_applescript_commands() {
+        eprintln!("Cloak could not register AppleScript commands.");
+    }
+
     let first_frame_ms = Arc::new(Mutex::new(None::<f64>));
     let window_title = bundle.window_title(fixture_pilot);
     let (open_url_tx, open_url_rx) = smol::channel::unbounded::<String>();
@@ -1443,9 +1442,7 @@ fn main() {
             let cleanup_dir = ephemeral_db_dir.clone();
             let quit_service = service.clone();
             move |cx| {
-                #[cfg(target_os = "macos")]
-                cloak_platform::macos::automation::shutdown();
-                cloak_desktop::macos_shell_bridge::shutdown_os_bridges();
+                cloak_platform::shutdown_os_services();
                 if cx.has_global::<MainWindowRegistry>() {
                     cx.update_global::<MainWindowRegistry, _>(|g, _| {
                         g.quitting = true;
@@ -1527,16 +1524,8 @@ fn main() {
         set_closed_window_tray_handler(Some(Arc::new(handle_tray_action_if_closed)), cx);
         let probe = (process_start, Arc::clone(&first_frame_ms));
         // AppKit may dispatch a Services request as soon as launch returns.
-        if allow_reopen
-            && let Some(dispatched) =
-                cloak_desktop::macos_shell_bridge::init_os_bridges_and_drain_startup_widget(
-                    &service,
-                    launch_is_dev,
-                )
-        {
-            cx.global_mut::<MainWindowRegistry>()
-                .pending_actions
-                .push(PendingWindowAction::WidgetNav(dispatched.command));
+        if allow_reopen {
+            cloak_desktop::macos_shell_bridge::register_services(&service);
         }
         let open_task = open_main_window(win_cfg, Some(probe), cx);
         cx.spawn(async move |cx| {
@@ -1549,72 +1538,6 @@ fn main() {
             #[cfg(target_os = "macos")]
             cx.update(|cx| macos_automation::register(service.clone(), cx));
             if allow_reopen {
-                let svc_for_widgets = service.clone();
-                cx.spawn(async move |cx| {
-                    while cloak_platform::next_widget_command_wakeup().await {
-                        let Some(dispatched) =
-                            cloak_platform::take_pending_widget_command(launch_is_dev, 30.0)
-                        else {
-                            continue;
-                        };
-                        if !cloak_platform::claim_widget_command_id(dispatched.id.as_deref()) {
-                            continue;
-                        }
-                        if dispatched.command.requires_url_confirmation() {
-                            let svc = svc_for_widgets.clone();
-                            let cmd = dispatched.command;
-                            let (door, snap) = cx
-                                .background_executor()
-                                .spawn(async move {
-                                    cloak_desktop::macos_shell_bridge::apply_widget_control_command(&svc, cmd);
-                                    (svc.door_gateway_snapshot(), svc.snapshot().ok())
-                                })
-                                .await;
-                            let svc_for_pub = svc_for_widgets.clone();
-                            cx.update(|cx| {
-                                if let Some(s) = snap {
-                                    if s.locked {
-                                        cx.global_mut::<MainWindowRegistry>()
-                                            .pending_actions
-                                            .retain(|a| {
-                                                !matches!(a, PendingWindowAction::TextService(_))
-                                            });
-                                    }
-                                    sync_native_tray_after_lock(
-                                        &door,
-                                        s.locked,
-                                        s.offline_session_enforced,
-                                        s.security_profile,
-                                        cx,
-                                    );
-                                }
-                                if let Some((handle, view)) =
-                                    cx.global::<MainWindowRegistry>().active.clone()
-                                {
-                                    let _ = cx.update_window(handle, |_, _, cx| {
-                                        let _ = view.update(cx, |view, cx| {
-                                            cloak_desktop::macos_shell_bridge::sync_after_widget_control(
-                                                view,
-                                                cx,
-                                            );
-                                        });
-                                    });
-                                } else {
-                                    cloak_desktop::macos_shell_bridge::publish_widget_snapshot(
-                                        &svc_for_pub,
-                                        launch_is_dev,
-                                    );
-                                }
-                            });
-                        } else {
-                            let cmd = dispatched.command;
-                            cx.update(|cx| {
-                                reopen_main_window(Some(PendingWindowAction::WidgetNav(cmd)), cx);
-                            });
-                        }
-                    }
-                })
-                .detach();
                 cx.spawn(async move |cx| {
                     while let Some(request) = cloak_platform::next_os_text_service_request().await {
                         cx.update(|cx| {
@@ -1636,12 +1559,6 @@ fn main() {
                 cx.spawn(async move |cx| {
                     while rx.recv().await.is_ok() {
                         let _ = service.drain_subscriber(&sub);
-                        if !launch_is_dev && cx.update(|cx| {
-                            let registry = cx.global::<MainWindowRegistry>();
-                            !registry.quitting && !registry.opening && registry.active.is_none()
-                        }) {
-                            cloak_desktop::macos_shell_bridge::publish_widget_snapshot(&service, launch_is_dev);
-                        }
                         if instance_lock.has_pending_activation_signals() {
                             cx.update(|cx| {
                                 if !has_live_main_window(cx) {

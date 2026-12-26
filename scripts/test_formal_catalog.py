@@ -48,7 +48,7 @@ class FormalCatalogTests(unittest.TestCase):
         self.assertIn("not executed inside the installed app at runtime", cat["scopeDisclaimer"])
 
         by_id = {m["id"]: m for m in cat["stateMachines"]}
-        self.assertEqual(by_id["ModeIsolation"]["platforms"], ["macOS"])
+        self.assertEqual(by_id["KeychainKeySafety"]["platforms"], ["macOS"])
         self.assertEqual(by_id["MultiWindowHudAndHibernation"]["platforms"], ["Windows", "Linux"])
         self.assertEqual(by_id["SpendLedger"]["platforms"], ["macOS", "Windows", "Linux"])
         self.assertTrue(by_id["PqFramesAccountLifecycle"]["devOnly"])
@@ -62,9 +62,12 @@ class FormalCatalogTests(unittest.TestCase):
         self.assertNotIn("const FORMAL_CHECKS", tsx)
         self.assertIn("formalCatalog", tsx)
 
-        swift = (ROOT / "app/Sources/CloakChat/CloudReceiptBundle.swift").read_text(encoding="utf-8")
-        self.assertNotIn("?? 205", swift)
-        self.assertIn('trust_bundle.formal_catalog', swift)
+        tabs_rs = (ROOT / "desktop/crates/cloak-desktop/src/spheres/settings/tabs_system.rs").read_text(encoding="utf-8")
+        schema_rs = (ROOT / "desktop/crates/cloak-desktop/src/spheres/settings/schema.rs").read_text(encoding="utf-8")
+        for src in (tabs_rs, schema_rs):
+            self.assertNotIn("44 safety models", src)
+            self.assertNotIn("205 configurations", src)
+            self.assertIn("formal_verification_catalog", src)
 
 
 if __name__ == "__main__":

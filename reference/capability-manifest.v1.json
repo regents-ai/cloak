@@ -85,7 +85,7 @@
       "featureGate": "none",
       "runtimePackDependency": null,
       "defaultState": "enabled_when_offline_session_active",
-      "enforcementSite": "app/Sources/RegentsCloak/Updates.swift:profileAllowsClearnetUpdates",
+      "enforcementSite": "desktop/crates/cloak-platform/src/lib.rs:evaluate_signed_updater_gate",
       "sourceImplementation": "present",
       "callerWiring": {
         "macos": "wired"
@@ -96,13 +96,14 @@
           "macos"
         ],
         "trackedFiles": [
-          "app/Sources/RegentsCloak/Updates.swift"
+          "desktop/crates/cloak-desktop/src/updater.rs",
+          "desktop/crates/cloak-platform/src/lib.rs"
         ],
-        "liveFilesSha256": "sha256:e0ae9d0e3d3ca886e4ba76d85e9bb49edd721e673214fbcec8dab69f301885d7",
+        "liveFilesSha256": "sha256:df61d882a35049cf4dc96b53a70dbb327c99ee0cd3f801e87357f17064a0f56f",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e0ae9d0e3d3ca886e4ba76d85e9bb49edd721e673214fbcec8dab69f301885d7",
+            "expectedFilesSha256": "sha256:df61d882a35049cf4dc96b53a70dbb327c99ee0cd3f801e87357f17064a0f56f",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -120,7 +121,7 @@
         "scripts/test_capability_manifest.py"
       ],
       "statusTier": "implemented",
-      "releaseDeltaNote": "0.10.x Stable README documented Strict Offline Session as separate from Sparkle updates; 0.11.0-beta source pauses clearnet update checks while Strict Offline Session is enforced (awaits compiled macOS behavioral record to graduate beyond implemented)."
+      "releaseDeltaNote": "0.10.x Stable README documented Strict Offline Session as separate from Sparkle updates; GPUI desktop source pauses clearnet update checks while Strict Offline Session is enforced (awaits compiled macOS behavioral record to graduate beyond implemented)."
     },
     {
       "id": "memory_benchmark_live_gate",
@@ -144,17 +145,17 @@
           "scripts/bench_memory.py",
           "scripts/test_bench_memory.py"
         ],
-        "liveFilesSha256": "sha256:cde432eb8a8c70fc867a227dd3411d6a6a3d339a74726c6b500b1d1aac1b22bb",
+        "liveFilesSha256": "sha256:d99f61dec15a6a8b0294221ae172928b0d5494c6b4cdcb484706b40e7afcb729",
         "platforms": {
           "cross_platform": {
             "status": "passed",
-            "verifiedFilesSha256": "sha256:cde432eb8a8c70fc867a227dd3411d6a6a3d339a74726c6b500b1d1aac1b22bb",
-            "expectedFilesSha256": "sha256:cde432eb8a8c70fc867a227dd3411d6a6a3d339a74726c6b500b1d1aac1b22bb",
+            "verifiedFilesSha256": "sha256:d99f61dec15a6a8b0294221ae172928b0d5494c6b4cdcb484706b40e7afcb729",
+            "expectedFilesSha256": "sha256:d99f61dec15a6a8b0294221ae172928b0d5494c6b4cdcb484706b40e7afcb729",
             "command": "python3 -m unittest scripts/test_bench_memory.py -v",
             "suite": "scripts/test_bench_memory.py",
             "configuration": "python3-unittest",
-            "candidateCommitSha": "575b760ee",
-            "recordedAt": "2026-12-21T16:45:00Z"
+            "candidateCommitSha": "88aefd112",
+            "recordedAt": "2026-12-26T22:08:51Z"
           }
         }
       },
@@ -194,15 +195,16 @@
           "macos"
         ],
         "trackedFiles": [
-          "app/Sources/CloakControl/PersonalAgentHome.swift",
-          "app/Sources/RegentsCloak/ConnectedApps/AgentHomeView.swift",
-          "core/crates/cloak-core/src/agent_home.rs"
+          "core/crates/cloak-core/src/agent_home.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/agent_home.rs",
+          "desktop/crates/cloak-desktop-service/src/service.rs",
+          "desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs"
         ],
-        "liveFilesSha256": "sha256:a4d8b59860715b27663c9eaa6cf3ea71426fc3287b3bf96748daacea26b36c65",
+        "liveFilesSha256": "sha256:475093c544d7afcc3cce8dccd01c2306f4cf04e2dd9eb6c9e4dd6596605da402",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:a4d8b59860715b27663c9eaa6cf3ea71426fc3287b3bf96748daacea26b36c65",
+            "expectedFilesSha256": "sha256:475093c544d7afcc3cce8dccd01c2306f4cf04e2dd9eb6c9e4dd6596605da402",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -210,7 +212,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:a4d8b59860715b27663c9eaa6cf3ea71426fc3287b3bf96748daacea26b36c65",
+            "expectedFilesSha256": "sha256:475093c544d7afcc3cce8dccd01c2306f4cf04e2dd9eb6c9e4dd6596605da402",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -226,10 +228,11 @@
       "verificationEvidence": [
         "core/crates/cloak-core/src/jcs.rs",
         "reference/fixtures/jcs-policy-vectors.v1.json",
-        "app/Sources/RegentsCloak/ConnectedApps/AgentHomeView.swift"
+        "desktop/crates/cloak-desktop-service/src/domains/agent_home.rs",
+        "desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs"
       ],
       "statusTier": "implemented",
-      "releaseDeltaNote": "Rust RFC 8785 JCS produces authoritative posture hashes and macOS AgentHomeView wires requireAuthoritativeHash(); Windows/Linux/mobile callers remain pending, and enforced promotion requires passing rust_core + macos compiled verification bound to the live source hash."
+      "releaseDeltaNote": "Rust RFC 8785 JCS produces authoritative posture hashes and GPUI desktop Agent Home wires PolicyDimensions::canonical_hash and compute_posture_hash(); legacy Windows/Linux Tauri and mobile callers remain pending, and enforced promotion requires passing rust_core + macos compiled verification bound to the live source hash."
     },
     {
       "id": "exact_effect_approval_binding_v3",
@@ -256,16 +259,16 @@
           "macos"
         ],
         "trackedFiles": [
-          "app/Sources/CloakControl/PersonalAgentHome.swift",
-          "app/Sources/RegentsCloak/ConnectedApps/AgentHomeView.swift",
           "core/crates/cloak-core/src/agent_home.rs",
-          "core/crates/cloak-core/src/approval_contract.rs"
+          "core/crates/cloak-core/src/approval_contract.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/agent_home.rs",
+          "desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs"
         ],
-        "liveFilesSha256": "sha256:22a492c6a67645c0250d510b5b09af2baa3824ec69d7b9b24207f634d7332dcb",
+        "liveFilesSha256": "sha256:d5641db43548b16a4ee512f3e0cb43289401ec566a5ca73b5eb5ee556857e27b",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:22a492c6a67645c0250d510b5b09af2baa3824ec69d7b9b24207f634d7332dcb",
+            "expectedFilesSha256": "sha256:d5641db43548b16a4ee512f3e0cb43289401ec566a5ca73b5eb5ee556857e27b",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -273,7 +276,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:22a492c6a67645c0250d510b5b09af2baa3824ec69d7b9b24207f634d7332dcb",
+            "expectedFilesSha256": "sha256:d5641db43548b16a4ee512f3e0cb43289401ec566a5ca73b5eb5ee556857e27b",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -293,7 +296,7 @@
         "reference/fixtures/jcs-policy-vectors.v1.json"
       ],
       "statusTier": "implemented",
-      "releaseDeltaNote": "Explicit V3 requirement enforced in Rust + macOS preflight for cloak_pack_save_handoff (legacy pre-V3 drafts preserved for re-rehearsal; recoverable durable handoff commits via JobJournal). Non-handoff domains (Taskmarket/Arkhai/Science/Mobile dispatch) remain separate follow-ups, and enforced promotion requires compiled rust_core + macos behavioral evidence."
+      "releaseDeltaNote": "Explicit V3 requirement enforced in Rust + GPUI desktop preflight for cloak_pack_save_handoff (legacy pre-V3 drafts preserved for re-rehearsal; recoverable durable handoff commits via JobJournal). Non-handoff domains (Taskmarket/Arkhai/Science/Mobile dispatch) remain separate follow-ups, and enforced promotion requires compiled rust_core + macos behavioral evidence."
     },
     {
       "id": "universal_memory_governor",
@@ -302,8 +305,8 @@
       "release": "source",
       "featureGate": "none",
       "runtimePackDependency": null,
-      "defaultState": "acknowledged_preemption_and_fail_closed_readiness_wired_macos",
-      "enforcementSite": "core/crates/cloak-ffi/src/handles.rs:MemoryGovernor",
+      "defaultState": "in_process_governor_with_prover_antseed_voice_leases_wired",
+      "enforcementSite": "core/crates/cloak-core/src/memory_governor.rs:MemoryGovernor",
       "sourceImplementation": "present",
       "callerWiring": {
         "rustCore": "wired",
@@ -318,20 +321,18 @@
           "macos"
         ],
         "trackedFiles": [
-          "app/Sources/CloakAntseed/ColonyWorker.swift",
-          "app/Sources/CloakDarkbloom/DarkbloomMode.swift",
-          "app/Sources/CloakSupervisor/MlxServeManagedRuntime.swift",
-          "app/Sources/CloakSupervisor/Supervisor.swift",
-          "app/Sources/RegentsCloak/App/AppDelegate.swift",
-          "app/Sources/RegentsCloak/LocalWork/MalibuStore.swift",
           "core/crates/cloak-core/src/memory_governor.rs",
-          "core/crates/cloak-ffi/src/handles.rs"
+          "core/crates/cloak-ffi/src/handles.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/antseed.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/lifecycle.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/voice.rs",
+          "desktop/crates/cloak-desktop-service/src/service.rs"
         ],
-        "liveFilesSha256": "sha256:52a4fdfbfe0724d5e252a21f5e98a2afd609f47e4ebdcb3a398617e22280024d",
+        "liveFilesSha256": "sha256:9d52db2aadf74580e937994c27f092aea5e0d933eb56fd57adb05e3bb6ab8372",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:52a4fdfbfe0724d5e252a21f5e98a2afd609f47e4ebdcb3a398617e22280024d",
+            "expectedFilesSha256": "sha256:9d52db2aadf74580e937994c27f092aea5e0d933eb56fd57adb05e3bb6ab8372",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -339,7 +340,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:52a4fdfbfe0724d5e252a21f5e98a2afd609f47e4ebdcb3a398617e22280024d",
+            "expectedFilesSha256": "sha256:9d52db2aadf74580e937994c27f092aea5e0d933eb56fd57adb05e3bb6ab8372",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -355,10 +356,10 @@
       "verificationEvidence": [
         "core/crates/cloak-core/src/memory_governor.rs#tests",
         "core/crates/cloak-ffi/src/handles.rs#work_lease_tests",
-        "app/Sources/CloakSupervisor/Supervisor.swift"
+        "desktop/crates/cloak-desktop-service/src/service.rs"
       ],
       "statusTier": "implemented",
-      "releaseDeltaNote": "MemoryGovernor retains preempted Work reservations until confirmed stop with monotonic lease tokens, fails closed when governor init/config/RPC is unavailable, auto-preempts Darkbloom and Antseed Colony on macOS, and tracks Malibu honestly as nonPreemptible. Windows/Linux Work leases and unmanaged auxiliaries (AgentBox VM/Voice/LoRA/Notebooks/Provers) remain pending, and enforced promotion requires compiled rust_core + macos verification."
+      "releaseDeltaNote": "MemoryGovernor retains preempted Work reservations until confirmed stop with monotonic lease tokens. GPUI desktop owns MemoryGovernor in-process across Prover, Antseed Colony (confirmed stop), and Voice auxiliary leases; Darkbloom/Malibu work leases, legacy Windows/Linux Tauri leases, and other unmanaged auxiliaries remain pending, and enforced promotion requires compiled rust_core + macos verification."
     },
     {
       "id": "property_matched_route_failover",
@@ -407,7 +408,7 @@
       "featureGate": "none",
       "runtimePackDependency": null,
       "defaultState": "cross_platform_bounds_implemented",
-      "enforcementSite": "app/Sources/CloakChat/CloudReceiptBundle.swift",
+      "enforcementSite": "core/crates/cloak-core/src/trust_bundle.rs:ObservationBoundsSummary",
       "sourceImplementation": "present",
       "callerWiring": {
         "rustCore": "pending",
@@ -423,9 +424,10 @@
         ],
         "trackedFiles": [
           "core/crates/cloak-core/src/observation_receipt.rs",
-          "app/Sources/CloakChat/CloudReceiptBundle.swift"
+          "core/crates/cloak-core/src/trust_bundle.rs",
+          "desktop/crates/cloak-desktop/src/spheres/chat/receipt_evidence.rs"
         ],
-        "liveFilesSha256": "sha256:5db6c8d0d0a5a2d40bdce2ba0cf19acc7e41ca41f4aadccc3ce8f68d8d4ca43b",
+        "liveFilesSha256": "sha256:aea85d54b28f1e1fee1a8976a49d497db5b9e0d613eef1b9e4ac4434acd0cd91",
         "platforms": {}
       },
       "releasedArtifactAvailability": {
@@ -435,10 +437,11 @@
       },
       "verificationEvidence": [
         "core/crates/cloak-core/src/trust_bundle.rs",
-        "core/crates/cloak-core/src/observation_receipt.rs"
+        "core/crates/cloak-core/src/observation_receipt.rs",
+        "desktop/crates/cloak-desktop/src/spheres/chat/receipt_evidence.rs"
       ],
       "statusTier": "implemented",
-      "releaseDeltaNote": "Added bounded ObservationBounds across Swift CloudReceiptBundle and Rust trust_bundle.rs plus standalone ObservationReceiptV2 / hardware-probe / sanitized-media schemas; awaiting caller wiring and compiled verification."
+      "releaseDeltaNote": "Added bounded ObservationBoundsSummary in Rust trust_bundle.rs plus standalone ObservationReceiptV2 / hardware-probe / sanitized-media schemas and GPUI receipt evidence views; awaiting full caller wiring and compiled verification."
     },
     {
       "id": "tuf_signed_attestation_pin_updates",
@@ -486,7 +489,7 @@
       "featureGate": "none",
       "runtimePackDependency": null,
       "defaultState": "read_only_discovery",
-      "enforcementSite": "app/Sources/CloakChat/LocalServerDiscovery.swift",
+      "enforcementSite": "desktop/crates/cloak-desktop-service/src/domains/local_runtime/engines.rs:discover_local_servers_blocking",
       "sourceImplementation": "present",
       "callerWiring": {
         "macos": "wired"
@@ -497,10 +500,11 @@
           "macos"
         ],
         "trackedFiles": [
-          "app/Sources/CloakChat/LocalServerDiscovery.swift",
-          "app/Sources/CloakChat/SecurityProfile.swift"
+          "core/crates/cloak-door/src/local_server.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/local_runtime/engines.rs",
+          "desktop/crates/cloak-desktop/src/spheres/local/engines.rs"
         ],
-        "liveFilesSha256": "sha256:62cb74cdb2be4e1bd995130d6a6b68684d97a629385282a83facbdba3c8f8b65",
+        "liveFilesSha256": "sha256:676ce688c89be4c3a21ce38390feba459b574530e1da62edda7b71ffc905827f",
         "platforms": {}
       },
       "releasedArtifactAvailability": {
@@ -509,7 +513,8 @@
         "note": "Not yet bound to a signed shipped release artifact; source-tree version strings do not establish release availability."
       },
       "verificationEvidence": [
-        "app/Sources/CloakChat/SecurityProfile.swift"
+        "core/crates/cloak-door/src/local_server.rs",
+        "desktop/crates/cloak-desktop-service/src/domains/local_runtime/engines.rs"
       ],
       "statusTier": "implemented",
       "releaseDeltaNote": "Probes 127.0.0.1 read-only by default; loopback binding does not prove an external local server keeps traffic on-device."
@@ -576,16 +581,17 @@
           "linux"
         ],
         "trackedFiles": [
-          "app/Sources/RegentsCloak/Chat/ChatComposer.swift",
           "core/crates/cloak-core/src/paranoid.rs",
           "core/crates/cloak-door/src/server.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/door_gateway.rs",
+          "desktop/crates/cloak-desktop/src/workspace.rs",
           "windows/src/views/ChatView.tsx"
         ],
-        "liveFilesSha256": "sha256:8384590e7667bdb4c09ef865649a8c64798c6f21cbd1c89d3adbf3070bda5026",
+        "liveFilesSha256": "sha256:b49f34477693e07cce477934b5a20d83c79e7c8f5417dcdff9994323179df12d",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:8384590e7667bdb4c09ef865649a8c64798c6f21cbd1c89d3adbf3070bda5026",
+            "expectedFilesSha256": "sha256:b49f34477693e07cce477934b5a20d83c79e7c8f5417dcdff9994323179df12d",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -593,7 +599,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:8384590e7667bdb4c09ef865649a8c64798c6f21cbd1c89d3adbf3070bda5026",
+            "expectedFilesSha256": "sha256:b49f34477693e07cce477934b5a20d83c79e7c8f5417dcdff9994323179df12d",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -601,7 +607,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:8384590e7667bdb4c09ef865649a8c64798c6f21cbd1c89d3adbf3070bda5026",
+            "expectedFilesSha256": "sha256:b49f34477693e07cce477934b5a20d83c79e7c8f5417dcdff9994323179df12d",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -609,7 +615,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:8384590e7667bdb4c09ef865649a8c64798c6f21cbd1c89d3adbf3070bda5026",
+            "expectedFilesSha256": "sha256:b49f34477693e07cce477934b5a20d83c79e7c8f5417dcdff9994323179df12d",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -625,7 +631,6 @@
       "verificationEvidence": [
         "core/crates/cloak-core/src/paranoid.rs#tests",
         "core/crates/cloak-door/tests/paranoid_mode_e2e.rs",
-        "app/Tests/CloakTests/ParanoidModeTests.swift",
         "scripts/bench_paranoid_comparison.py"
       ],
       "statusTier": "implemented",
@@ -643,7 +648,7 @@
       "sourceImplementation": "present",
       "callerWiring": {
         "rustCore": "wired",
-        "macos": "pending",
+        "macos": "wired",
         "windows": "pending",
         "linux": "pending",
         "ios": "pending",
@@ -658,22 +663,22 @@
           "linux"
         ],
         "trackedFiles": [
-          "app/Sources/RegentsCloak/LocalWork/VisaTab.swift",
-          "app/Sources/RegentsCloak/LocalWork/VisaWorkspace.swift",
           "core/crates/cloak-core/src/visa/files.rs",
           "core/crates/cloak-core/src/visa/mcp.rs",
           "core/crates/cloak-core/src/visa/mod.rs",
           "core/crates/cloak-core/src/visa/runtime.rs",
           "core/crates/cloak-core/src/visa/tasks.rs",
           "core/crates/cloak-ffi/src/dispatch/visa.rs",
+          "desktop/crates/cloak-desktop/src/spheres/work/schema.rs",
+          "desktop/crates/cloak-desktop/src/spheres/work/visa.rs",
           "windows/src-tauri/src/visa.rs",
           "windows/src/views/VisaView.tsx"
         ],
-        "liveFilesSha256": "sha256:2ba8c4908bcd0d86d67389dc9165e432879128299e09f8e864158ec5446c8d69",
+        "liveFilesSha256": "sha256:9e68e739d892f04798df5afa3641ba8d8d087a5c3abbfafe22a136ad6e28b8d7",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:2ba8c4908bcd0d86d67389dc9165e432879128299e09f8e864158ec5446c8d69",
+            "expectedFilesSha256": "sha256:9e68e739d892f04798df5afa3641ba8d8d087a5c3abbfafe22a136ad6e28b8d7",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -681,7 +686,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:2ba8c4908bcd0d86d67389dc9165e432879128299e09f8e864158ec5446c8d69",
+            "expectedFilesSha256": "sha256:9e68e739d892f04798df5afa3641ba8d8d087a5c3abbfafe22a136ad6e28b8d7",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -689,7 +694,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:2ba8c4908bcd0d86d67389dc9165e432879128299e09f8e864158ec5446c8d69",
+            "expectedFilesSha256": "sha256:9e68e739d892f04798df5afa3641ba8d8d087a5c3abbfafe22a136ad6e28b8d7",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -697,7 +702,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:2ba8c4908bcd0d86d67389dc9165e432879128299e09f8e864158ec5446c8d69",
+            "expectedFilesSha256": "sha256:9e68e739d892f04798df5afa3641ba8d8d087a5c3abbfafe22a136ad6e28b8d7",
             "command": null,
             "suite": null,
             "configuration": null,

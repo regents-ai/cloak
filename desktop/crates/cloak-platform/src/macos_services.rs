@@ -38,10 +38,13 @@ pub fn clear_pending_os_text_service_requests() {
     macos_impl::clear_pending();
 }
 
-/// Unregisters the OS text Services provider and closes any pending async receiver.
-pub fn shutdown_os_text_services() {
+/// Close pending automation requests and unregister the OS text Services provider.
+pub fn shutdown_os_services() {
     #[cfg(target_os = "macos")]
-    macos_impl::shutdown();
+    {
+        crate::macos::automation::shutdown();
+        macos_impl::shutdown();
+    }
 }
 
 /// Awaits the next text-selection service request (`Ask Cloak Privately` or

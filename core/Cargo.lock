@@ -845,6 +845,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloak-release-sign"
+version = "0.9.0"
+dependencies = [
+ "base64 0.22.1",
+ "cloak-core",
+ "core-foundation",
+ "fips204",
+ "ring",
+ "roxmltree",
+ "security-framework",
+ "security-framework-sys",
+ "zeroize",
+]
+
+[[package]]
 name = "cloak-win-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -3597,6 +3612,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f35ee2729c56bb610f6dba436bf78135f728b7373bdffae2ec815b2d3eb98cc3"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

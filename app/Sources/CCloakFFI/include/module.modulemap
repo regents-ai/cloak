@@ -1,4 +1,0 @@
-module CCloakFFI {
-    header "cloak_ffi.h"
-    export *
-}

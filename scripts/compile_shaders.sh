@@ -1,13 +1,13 @@
 #!/bin/sh
 # Compiles Cloak's single-source WGSL shaders (`shaders/*.wgsl`) into
-# `app/Sources/RegentsCloak/Resources/CloakShaders.metallib` via Rust `naga` + `xcrun metal`.
+# `desktop/packaging/assets/CloakShaders.metallib` via Rust `naga` + `xcrun metal`.
 set -eu
 cd "$(dirname "$0")/.."
 
 OUT_DIR="${TMPDIR:-/tmp}/cloak-shaders-build"
 METAL_DIR="$OUT_DIR/metal"
 AIR_DIR="$OUT_DIR/air"
-DEST="app/Sources/RegentsCloak/Resources/CloakShaders.metallib"
+DEST="desktop/packaging/assets/CloakShaders.metallib"
 
 rm -rf "$OUT_DIR"
 mkdir -p "$METAL_DIR" "$AIR_DIR" "$(dirname "$DEST")"

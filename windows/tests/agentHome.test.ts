@@ -133,11 +133,23 @@ test("AgentHomeView wires agent_home_action and Tauri backend enforces OS owner 
   assert.match(tauriLib, /matches!\(action\.as_str\(\),\s*"proposal_approve_handoff"\s*\|\s*"handoff_recover"\s*\|\s*"siwa_grant_approve"\)/);
   assert.match(tauriLib, /confirm_owner_for\(&app,\s*prompt\)/);
 
-  const macView = fs.readFileSync(path.resolve(ROOT, "../app/Sources/RegentsCloak/ConnectedApps/AgentHomeView.swift"), "utf8");
-  assert.match(macView, /OwnerAuth\.authenticateForSigning/);
-  assert.match(macView, /approveSiwaGrantProposal/);
-  assert.match(macView, /upgradeLegacyHandoffProposal/);
-  assert.match(macView, /recoverHandoff/);
+  const gpuiView = fs.readFileSync(
+    path.resolve(ROOT, "../desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs"),
+    "utf8",
+  );
+  assert.match(gpuiView, /start_owner_presence_task/);
+  assert.match(gpuiView, /VerifiedAgentHomeOp::ApproveSiwaGrant/);
+  assert.match(gpuiView, /AgentHomeOp::UpgradeLegacyHandoff/);
+  assert.match(gpuiView, /VerifiedAgentHomeOp::RecoverHandoff/);
+
+  const gpuiSvc = fs.readFileSync(
+    path.resolve(ROOT, "../desktop/crates/cloak-desktop-service/src/domains/agent_home.rs"),
+    "utf8",
+  );
+  assert.match(gpuiSvc, /is_presence_authorized\(self\.owner_principal_id, &self\.device_id, presence, true\)/);
+  assert.match(gpuiSvc, /approve_grant_proposal\(/);
+  assert.match(gpuiSvc, /upgrade_legacy_handoff_proposal\(/);
+  assert.match(gpuiSvc, /recover_handoff_commit_authorized\(/);
 
   const rustSiwa = fs.readFileSync(path.resolve(ROOT, "../core/crates/cloak-core/src/siwa_identity.rs"), "utf8");
   assert.match(rustSiwa, /recomputed != snapshot\.proposal_hash \|\| recomputed != expected_proposal_hash/);

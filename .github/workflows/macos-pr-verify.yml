@@ -1,9 +1,11 @@
-name: macOS Swift PR Verify
+name: macOS native helpers
 
 on:
   pull_request:
     paths:
       - "app/**"
+      - "desktop/helpers/**"
+      - "core/tools/release-sign/**"
       - "core/crates/cloak-ffi/**"
       - "core/crates/cloak-core/**"
       - "core/crates/cloak-door/**"
@@ -19,8 +21,8 @@ permissions:
   contents: read
 
 jobs:
-  macos-swift:
-    name: macOS Apple Silicon (cloak-ffi + swift test + RegentsCloak build)
+  macos-native:
+    name: macOS Apple Silicon (Rust helpers and release tools)
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -33,11 +35,11 @@ jobs:
           key: macos-arm64-ffi
           workspaces: core -> core/target
 
-      - name: Build static libcloak_ffi for SwiftPM
+      - name: Build static libcloak_ffi
         run: ./scripts/build_cloak_ffi.sh release
 
-      - name: Run Swift tests and compile RegentsCloak app target
-        working-directory: app
+      - name: Build native tools
         run: |
-          swift test
-          swift build --product RegentsCloak
+          cargo build --locked --manifest-path core/Cargo.toml -p cloak-release-sign
+          desktop/helpers/macos-check-host/build.sh "$RUNNER_TEMP"
+          desktop/helpers/macos-dictate/build.sh "$RUNNER_TEMP/cloak-dictate"

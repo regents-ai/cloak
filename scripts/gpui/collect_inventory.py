@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Collects the live Cloak desktop parity inventory directly from the repository checkout.
 
-Recomputes all 28 source categories from actual Swift, TypeScript, Rust, XML, and JSON
-registries rather than trusting static counts. Compares the live checkout against
-`reference/gpui/source-inventory.v1.json` (0.11.4 seed) and `reference/gpui/parity-matrix.v1.json`.
+Reads live sources from the active Rust GPUI app (`desktop/crates/`), shared Rust core,
+reference manifests, offline guide manifest, and remaining Tauri sources while present.
+Treats `reference/gpui/source-inventory.v1.json` (0.11.4 seed) as a frozen historical
+migration baseline without scraping retired Swift sources, and verifies the live checkout
+and current Rust GPUI implementation against the baseline and `parity-matrix.v1.json`.
 """
 
 from __future__ import annotations
@@ -13,7 +15,6 @@ import json
 import re
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,26 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 SEED_PATH = ROOT / "reference/gpui/source-inventory.v1.json"
 MATRIX_PATH = ROOT / "reference/gpui/parity-matrix.v1.json"
+
+GPUI_CHROME_REL = "desktop/crates/cloak-platform/src/chrome.rs"
+GPUI_MACOS_REL = "desktop/crates/cloak-platform/src/macos.rs"
+GPUI_STATE_REL = "desktop/crates/cloak-desktop/src/state.rs"
+
+GPUI_SUB_ROUTE_ENUMS: tuple[tuple[str, str], ...] = (
+    ("quill", "QuillSubRoute"),
+    ("local", "LocalSubRoute"),
+    ("cloud", "CloudSubRoute"),
+    ("apps", "AppsSubRoute"),
+    ("private_funds", "PrivateFundsSubRoute"),
+    ("work", "WorkSubRoute"),
+    ("regents", "RegentsSubRoute"),
+    ("settings", "SettingsSubRoute"),
+)
+
+_RUST_CHAR_LIT_RE = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\])'")
+_RUST_TOKEN_RE = re.compile(
+    r'r(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^\'\\])\'|//[^\n]*|/\*[\s\S]*?\*/'
+)
 
 
 def git_head(root: Path = ROOT) -> str:
@@ -39,6 +60,51 @@ def git_head(root: Path = ROOT) -> str:
 
 def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
+
+
+def _norm_token(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.replace("&", "and").lower())
+
+
+def _strip_rust_comments(text: str) -> str:
+    """Replace Rust comments with spaces while keeping literals and line numbers."""
+    return _RUST_TOKEN_RE.sub(
+        lambda m: re.sub(r"[^\n]", " ", m.group(0)) if m.group(0).startswith("/") else m.group(0),
+        text,
+    )
+
+
+def _extract_delimited_body(cleaned: str, open_idx: int, open_ch: str, close_ch: str) -> str:
+    """Return balanced substring inside `open_ch...close_ch` from comment-stripped Rust text."""
+    depth = 1
+    i = open_idx + 1
+    n = len(cleaned)
+    while i < n and depth > 0:
+        ch = cleaned[i]
+        if ch == "'":
+            m_ch = _RUST_CHAR_LIT_RE.match(cleaned, i)
+            if m_ch:
+                i = m_ch.end()
+                continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if cleaned[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if cleaned[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return cleaned[open_idx + 1 : i]
+        i += 1
+    return cleaned[open_idx + 1 :]
 
 
 def extract_ts_union(text: str, type_name: str) -> tuple[int, list[str]]:
@@ -79,44 +145,212 @@ def extract_ts_const_values(text: str, const_name: str) -> tuple[int, list[str]]
     return (line, values)
 
 
-def extract_swift_enum_cases(text: str, enum_name: str) -> list[tuple[str, int, str | None]]:
-    pattern = re.compile(rf"\benum\s+{re.escape(enum_name)}\b[^{{]*\{{")
-    m = pattern.search(text)
+def extract_rust_enum_variants(cleaned: str, enum_name: str) -> list[tuple[str, int]]:
+    m = re.search(rf"\bpub(?:\([^)]*\))?\s+enum\s+{re.escape(enum_name)}\b[^{{]*\{{", cleaned)
     if not m:
         return []
-    start = m.end()
-    depth = 1
-    idx = start
-    while idx < len(text) and depth > 0:
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-        idx += 1
-    body = text[start : idx - 1]
-    base_line = text[:start].count("\n") + 1
-    results: list[tuple[str, int, str | None]] = []
-    for offset, raw_line in enumerate(body.splitlines()):
-        stripped = raw_line.strip()
-        if not stripped.startswith("case ") or ":" in stripped.split("=")[0]:
-            continue
-        rest = stripped[len("case ") :]
-        for part in rest.split(","):
-            entry = part.strip()
-            if not entry:
+    open_idx = m.end() - 1
+    body = _extract_delimited_body(cleaned, open_idx, "{", "}")
+    base_line = cleaned[: open_idx + 1].count("\n") + 1
+    variants: list[tuple[str, int]] = []
+    depth = 0
+    expect_variant = True
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if ch == "'":
+            m_ch = _RUST_CHAR_LIT_RE.match(body, i)
+            if m_ch:
+                i = m_ch.end()
                 continue
-            if "=" in entry:
-                ident, rhs = entry.split("=", 1)
-                ident = ident.strip()
-                lbl_m = re.search(r'"([^"]*)"', rhs)
-                label = lbl_m.group(1) if lbl_m else None
-            else:
-                ident = entry.split()[0].strip()
-                label = None
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", ident):
-                results.append((ident, base_line + offset, label))
-    return results
+        if ch == '"':
+            i += 1
+            while i < n:
+                if body[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if body[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch in "{([":
+            depth += 1
+        elif ch in "})]":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            if ch == ",":
+                expect_variant = True
+            elif expect_variant and ch.isupper():
+                j = i + 1
+                while j < n and (body[j].isalnum() or body[j] == "_"):
+                    j += 1
+                variants.append((body[i:j], base_line + body[:i].count("\n")))
+                expect_variant = False
+                i = j
+                continue
+        i += 1
+    return variants
+
+
+def extract_rust_sub_route_enum(
+    cleaned: str, enum_name: str
+) -> list[tuple[str, int, str, list[str]]]:
+    m = re.search(rf"\bpub(?:\([^)]*\))?\s+enum\s+{re.escape(enum_name)}\b[^{{]*\{{", cleaned)
+    if not m:
+        return []
+    open_idx = m.end() - 1
+    body = _extract_delimited_body(cleaned, open_idx, "{", "}")
+    base_line = cleaned[: open_idx + 1].count("\n") + 1
+    entries: list[tuple[str, int, str, list[str]]] = []
+    for match in re.finditer(
+        r'\b([A-Z][A-Za-z0-9_]*)\s*=>\s*"([^"]+)"(?:\s*\|\s*\[([^\]]*)\])?',
+        body,
+        re.DOTALL,
+    ):
+        entries.append(
+            (
+                match.group(1),
+                base_line + body[: match.start(1)].count("\n"),
+                match.group(2),
+                re.findall(r'"([^"]+)"', match.group(3) or ""),
+            )
+        )
+    return entries
+
+
+def extract_rust_wheel_sectors(cleaned: str) -> list[tuple[str, int]]:
+    m_impl = re.search(r"\bimpl\s+WheelSector\b[^{]*\{", cleaned)
+    if not m_impl:
+        return []
+    impl_open = m_impl.end() - 1
+    impl_body = _extract_delimited_body(cleaned, impl_open, "{", "}")
+    m_meta = re.search(r"\bfn\s+meta\b[^{]*\{", impl_body)
+    if not m_meta:
+        return []
+    meta_open = impl_open + 1 + m_meta.end() - 1
+    meta_body = _extract_delimited_body(cleaned, meta_open, "{", "}")
+    base_line = cleaned[: meta_open + 1].count("\n") + 1
+    sectors: list[tuple[str, int]] = []
+    seen: set[str] = set()
+    for match in re.finditer(
+        r'Self::[A-Z][A-Za-z0-9_]*\s*=>\s*\(\s*"([a-z][a-z0-9_-]*)"',
+        meta_body,
+    ):
+        slug = match.group(1)
+        if slug not in seen:
+            seen.add(slug)
+            sectors.append((slug, base_line + meta_body[: match.start(1)].count("\n")))
+    return sectors
+
+
+def extract_rust_sphere_tokens(cleaned: str) -> tuple[list[tuple[str, int]], set[str]]:
+    variants = extract_rust_enum_variants(cleaned, "CloakSphere")
+    tokens = {_norm_token(name) for name, _ in variants}
+    m_impl = re.search(r"\bimpl\s+CloakSphere\b[^{]*\{", cleaned)
+    if m_impl:
+        impl_body = _extract_delimited_body(cleaned, m_impl.end() - 1, "{", "}")
+        m_title = re.search(r"\bfn\s+full_title\b[^{]*\{", impl_body)
+        if m_title:
+            title_body = _extract_delimited_body(impl_body, m_title.end() - 1, "{", "}")
+            for label in re.findall(r'"([^"]+)"', title_body):
+                tokens.add(_norm_token(label))
+    return variants, tokens
+
+
+def extract_macos_rust_automation(
+    cleaned: str,
+) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
+    intents: list[tuple[str, int]] = []
+    scripts: list[tuple[str, int]] = []
+
+    # Preserve the migration inventory by reading the Rust action mapping.
+    # These names do not imply that a macOS Shortcuts extension is installed.
+    function = re.search(r"\bpub\s+fn\s+map_intent\([^{}]*\)\s*->[^{]+\{", cleaned)
+    if function:
+        body = _extract_delimited_body(cleaned, function.end() - 1, "{", "}")
+        base_line = cleaned[: function.end()].count("\n") + 1
+        for match in re.finditer(r'"([A-Za-z0-9_]+Intent)"\s*=>', body):
+            intents.append((match.group(1), base_line + body[: match.start()].count("\n")))
+
+    m_scripts = re.search(r"\bpub\s+const\s+MACOS_APPLESCRIPT_COMMANDS\b[^=]*=\s*&\[", cleaned)
+    if m_scripts:
+        open_idx = m_scripts.end() - 1
+        body = _extract_delimited_body(cleaned, open_idx, "[", "]")
+        base_line = cleaned[: open_idx + 1].count("\n") + 1
+        seen_s: set[str] = set()
+        for match in re.finditer(
+            r'as_cmd!\(\s*"([^"]+)"|command_name\s*:\s*"([^"]+)"',
+            body,
+            re.DOTALL,
+        ):
+            cmd = match.group(1) or match.group(2)
+            if cmd and cmd not in seen_s:
+                seen_s.add(cmd)
+                scripts.append((cmd, base_line + body[: match.start()].count("\n")))
+
+    return intents, scripts
+
+
+def collect_gpui_surface(root: Path = ROOT) -> dict[str, Any]:
+    chrome_path = root / GPUI_CHROME_REL
+    macos_path = root / GPUI_MACOS_REL
+    state_path = root / GPUI_STATE_REL
+
+    spheres: list[tuple[str, int]] = []
+    sphere_tokens: set[str] = set()
+    if state_path.exists():
+        spheres, sphere_tokens = extract_rust_sphere_tokens(_strip_rust_comments(read_text(state_path)))
+
+    wheel_variants: list[tuple[str, int]] = []
+    wheel_sectors: list[tuple[str, int]] = []
+    shell_commands: list[tuple[str, int]] = []
+    transient_surfaces: list[tuple[str, int]] = []
+    sub_routes: dict[str, list[tuple[str, int, str, list[str]]]] = {}
+    route_tokens: dict[str, set[str]] = {}
+    work_pearl_redirect = False
+    if chrome_path.exists():
+        cleaned = _strip_rust_comments(read_text(chrome_path))
+        wheel_variants = extract_rust_enum_variants(cleaned, "WheelSector")
+        wheel_sectors = extract_rust_wheel_sectors(cleaned)
+        shell_commands = extract_rust_enum_variants(cleaned, "ShellCommand")
+        transient_surfaces = extract_rust_enum_variants(cleaned, "TransientSurfaceKind")
+        for key, enum_name in GPUI_SUB_ROUTE_ENUMS:
+            entries = extract_rust_sub_route_enum(cleaned, enum_name)
+            sub_routes[key] = entries
+            route_tokens[key] = {
+                _norm_token(tok)
+                for _, _, canonical, aliases in entries
+                for tok in (canonical, *aliases)
+            }
+        work_pearl_redirect = bool(
+            re.search(r'slug\s*==\s*"pearl"[\s\S]{0,120}CloudSubRoute::Pearl', cleaned)
+        )
+
+    mac_intents: list[tuple[str, int]] = []
+    mac_scripts: list[tuple[str, int]] = []
+    if macos_path.exists():
+        mac_intents, mac_scripts = extract_macos_rust_automation(
+            _strip_rust_comments(read_text(macos_path))
+        )
+
+    return {
+        "chrome_exists": chrome_path.exists(),
+        "macos_exists": macos_path.exists(),
+        "state_exists": state_path.exists(),
+        "spheres": spheres,
+        "sphere_tokens": sphere_tokens,
+        "wheel_variants": wheel_variants,
+        "wheel_sectors": wheel_sectors,
+        "shell_commands": shell_commands,
+        "transient_surfaces": transient_surfaces,
+        "sub_routes": sub_routes,
+        "route_tokens": route_tokens,
+        "work_pearl_redirect": work_pearl_redirect,
+        "mac_intents": mac_intents,
+        "mac_scripts": mac_scripts,
+    }
 
 
 def extract_tauri_commands(text: str) -> list[tuple[str, int]]:
@@ -129,13 +363,10 @@ def extract_tauri_commands(text: str) -> list[tuple[str, int]]:
     seen: set[str] = set()
     for match in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)", block):
         name = match.group(1)
-        if name in {"cfg", "target_os", "not", "all", "any"}:
-            continue
-        if name in seen:
+        if name in {"cfg", "target_os", "not", "all", "any"} or name in seen:
             continue
         seen.add(name)
-        line = text[: base_offset + match.start()].count("\n") + 1
-        cmds.append((name, line))
+        cmds.append((name, text[: base_offset + match.start()].count("\n") + 1))
     return cmds
 
 
@@ -145,7 +376,6 @@ def extract_ffi_inventory(text: str) -> tuple[list[tuple[str, int]], list[tuple[
     seen_ns: set[str] = set()
     seen_lit: set[str] = set()
 
-    # 1. Top-level router `pub fn dispatch(op: &str, ...)` namespaces and inline guarded ops
     m_dispatch = re.search(r"pub\s+fn\s+dispatch\s*\(", text)
     if m_dispatch:
         start = m_dispatch.start()
@@ -166,9 +396,7 @@ def extract_ffi_inventory(text: str) -> tuple[list[tuple[str, int]], list[tuple[
                     seen_lit.add(lit)
                     literals.append((lit, base_line + offset))
 
-    # 2. All dotted `"namespace.op"` match arms across `dispatch.rs`
     _scan_ffi_literals(text, 1, seen_lit, literals)
-
     return namespaces, literals
 
 
@@ -207,19 +435,19 @@ def _scan_pub_fn_literals(
         text[start + 10 :],
     )
     body = text[start : start + 10 + m_next.start()] if m_next else text[start:]
-    base_line = text[:start].count("\n") + 1
-    _scan_ffi_literals(body, base_line, seen_lit, literals)
+    _scan_ffi_literals(body, text[:start].count("\n") + 1, seen_lit, literals)
 
 
-def collect_live_rows(root: Path = ROOT) -> list[dict[str, Any]]:
+def collect_live_rows(root: Path = ROOT, gpui: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    gpui_surface = gpui if gpui is not None else collect_gpui_surface(root)
 
     def add(row_id: str, source: str, line: int, **extra: Any) -> None:
         item: dict[str, Any] = {"id": row_id, "source": source, "line": line}
         item.update(extra)
         rows.append(item)
 
-    # 1. Tauri navigation (`windows/src/lib/navigation.ts`)
+    # 1. Tauri navigation (`windows/src/lib/navigation.ts`, while present)
     nav_path = root / "windows/src/lib/navigation.ts"
     if nav_path.exists():
         nav = read_text(nav_path)
@@ -242,13 +470,17 @@ def collect_live_rows(root: Path = ROOT) -> list[dict[str, Any]]:
             for ms in re.finditer(r'"([a-z0-9_-]+)"', m_reg.group(1)):
                 if ms.group(1) not in seen_regents:
                     seen_regents.add(ms.group(1))
-                    add(f"tauri.regents.{ms.group(1)}", "nav", nav[: m_reg.start(1) + ms.start()].count("\n") + 1)
+                    add(
+                        f"tauri.regents.{ms.group(1)}",
+                        "nav",
+                        nav[: m_reg.start(1) + ms.start()].count("\n") + 1,
+                    )
         for m in re.finditer(r'slug:\s*"([a-z0-9_-]+)"', nav):
             if m.group(1) not in seen_regents:
                 seen_regents.add(m.group(1))
                 add(f"tauri.regents.{m.group(1)}", "nav", nav[: m.start()].count("\n") + 1)
 
-    # 2. Tauri wallet tabs & rails (`windows/src/views/ShieldedWalletView.tsx`)
+    # 2. Tauri wallet tabs & rails (`windows/src/views/ShieldedWalletView.tsx`, while present)
     wallet_path = root / "windows/src/views/ShieldedWalletView.tsx"
     if wallet_path.exists():
         wtxt = read_text(wallet_path)
@@ -259,90 +491,21 @@ def collect_live_rows(root: Path = ROOT) -> list[dict[str, Any]]:
         for r in rails:
             add(f"tauri.rail.{r}", "wallet", ln_r)
 
-    # 3. Command wheel (`windows/src/lib/commandWheel.ts`)
-    wheel_path = root / "windows/src/lib/commandWheel.ts"
-    if wheel_path.exists():
-        wh = read_text(wheel_path)
-        ln, sectors = extract_ts_union(wh, "CommandWheelSector")
-        if not sectors:
-            ln, sectors = extract_ts_union(wh, "CommandWheelSectorId")
-        for s in sectors:
-            add(f"wheel.{s}", "wheel", ln)
+    # 3. Rust GPUI Command Wheel & macOS automation (`desktop/crates/cloak-platform/`)
+    for slug, ln in gpui_surface["wheel_sectors"]:
+        add(f"wheel.{slug}", "gpuiChrome", ln)
+    for intent_name, ln in gpui_surface["mac_intents"]:
+        add(f"mac.intent.{intent_name}", "gpuiMacos", ln)
+    for script_cmd, ln in gpui_surface["mac_scripts"]:
+        add(f"mac.script.{script_cmd}", "gpuiMacos", ln)
 
-    # 4. macOS spheres, local, work, apps, wallet, settings, cloud
-    mac_sphere = root / "app/Sources/CloakControl/WindowNavigation.swift"
-    if mac_sphere.exists():
-        for name, ln, _ in extract_swift_enum_cases(read_text(mac_sphere), "CloakSphere"):
-            add(f"mac.sphere.{name}", "macSphere", ln)
-
-    mac_local = root / "app/Sources/RegentsCloak/LocalWorkspaceView.swift"
-    if mac_local.exists():
-        for name, ln, lbl in extract_swift_enum_cases(read_text(mac_local), "Page"):
-            extra = {"label": lbl} if lbl else {}
-            add(f"mac.local.{name}", "macLocal", ln, **extra)
-
-    mac_ws = root / "app/Sources/RegentsCloak/App/MainWorkspaceView.swift"
-    if mac_ws.exists():
-        ws_txt = read_text(mac_ws)
-        for name, ln, lbl in extract_swift_enum_cases(ws_txt, "LocalWorkTab"):
-            extra = {"label": lbl} if lbl else {}
-            add(f"mac.work.{name}", "macWorkspace", ln, **extra)
-        for name, ln, lbl in extract_swift_enum_cases(ws_txt, "ConnectedAppsTab"):
-            extra = {"label": lbl} if lbl else {}
-            add(f"mac.apps.{name}", "macWorkspace", ln, **extra)
-
-    mac_wallet = root / "app/Sources/RegentsCloak/PrivateFundsLifecycle.swift"
-    if mac_wallet.exists():
-        for name, ln, lbl in extract_swift_enum_cases(read_text(mac_wallet), "PrivateFundsRail"):
-            extra = {"label": lbl} if lbl else {}
-            add(f"mac.wallet.{name}", "macWallet", ln, **extra)
-
-    mac_settings = root / "app/Sources/RegentsCloak/Settings/SettingsView.swift"
-    if mac_settings.exists():
-        st_txt = read_text(mac_settings)
-        for name, ln, _ in extract_swift_enum_cases(st_txt, "GeneralSubTab"):
-            add(f"mac.settings.{name}", "macSettings", ln)
-        for name, ln, _ in extract_swift_enum_cases(st_txt, "CloudProviderTab"):
-            add(f"mac.cloud.{name}", "macSettings", ln)
-
-    # 5. macOS App Intents, AppleScript commands, Window actions
-    mac_intents = root / "app/Sources/RegentsCloak/CloakIntents.swift"
-    if mac_intents.exists():
-        itxt = read_text(mac_intents)
-        for m in re.finditer(r"\bstruct\s+([A-Za-z0-9_]+Intent)\s*:", itxt):
-            ln = itxt[: m.start()].count("\n") + 1
-            add(f"mac.intent.{m.group(1)}", "macIntents", ln)
-
-    mac_sdef = root / "app/RegentsCloak.sdef"
-    if mac_sdef.exists():
-        sdef_txt = read_text(mac_sdef)
-        tree = ET.fromstring(sdef_txt)
-        for cmd in tree.findall(".//command"):
-            cname = cmd.attrib.get("name", "")
-            if cname:
-                m = re.search(rf'name="{re.escape(cname)}"', sdef_txt)
-                ln = sdef_txt[: m.start()].count("\n") + 1 if m else 1
-                add(f"mac.script.{cname}", "macAutomation", ln)
-
-    mac_win = root / "app/Sources/RegentsCloak/App/AppDelegate+Windows.swift"
-    if mac_win.exists():
-        wtxt = read_text(mac_win)
-        seen_funcs: dict[str, list[int]] = {}
-        for m in re.finditer(r"^\s*(?:public\s+|internal\s+)?func\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", wtxt, re.MULTILINE):
-            fname = m.group(1)
-            ln = wtxt[: m.start()].count("\n") + 1
-            seen_funcs.setdefault(fname, []).append(ln)
-        for fname, lines in seen_funcs.items():
-            extra = {"overloads": lines} if len(lines) > 1 else {}
-            add(f"mac.window.{fname}", "macWindows", lines[0], **extra)
-
-    # 6. Tauri commands (`windows/src-tauri/src/lib.rs`)
+    # 4. Tauri commands (`windows/src-tauri/src/lib.rs`, while present)
     cmd_path = root / "windows/src-tauri/src/lib.rs"
     if cmd_path.exists():
         for cname, ln in extract_tauri_commands(read_text(cmd_path)):
             add(f"tauri.command.{cname}", "cmd", ln)
 
-    # 7. FFI namespaces & candidate literals (`core/crates/cloak-ffi/src/dispatch.rs`)
+    # 5. FFI namespaces & candidate literals (`core/crates/cloak-ffi/src/dispatch.rs`)
     ffi_path = root / "core/crates/cloak-ffi/src/dispatch.rs"
     if ffi_path.exists():
         nss, lits = extract_ffi_inventory(read_text(ffi_path))
@@ -357,23 +520,20 @@ def collect_live_rows(root: Path = ROOT) -> list[dict[str, Any]]:
         for lit, ln in lits:
             add(f"ffi.literal.{lit}", "ffi", ln)
 
-    # 8. Capability manifest, MCP matrix, Contracts ABI
+    # 6. Capability manifest, MCP matrix, Contracts ABI, Offline guide manifest
     cap_path = root / "reference/capability-manifest.v1.json"
     if cap_path.exists():
         cap_json = json.loads(read_text(cap_path))
         for c in cap_json.get("capabilities", []):
-            cid = c.get("id")
-            if cid:
-                add(f"capability.{cid}", "manifest", 1, platform=c.get("platform", ""))
+            if c.get("id"):
+                add(f"capability.{c['id']}", "manifest", 1, platform=c.get("platform", ""))
         for r in cap_json.get("routes", []):
-            rid = r.get("id")
-            if rid:
-                add(f"route.{rid}", "manifest", 1, label=r.get("label", ""))
+            if r.get("id"):
+                add(f"route.{r['id']}", "manifest", 1, label=r.get("label", ""))
 
     mcp_path = root / "reference/mcp-authz-matrix.v1.json"
     if mcp_path.exists():
-        mcp_json = json.loads(read_text(mcp_path))
-        domains = mcp_json.get("domains", [])
+        domains = json.loads(read_text(mcp_path)).get("domains", [])
         if isinstance(domains, list):
             for dom in domains:
                 did = dom.get("domainId") or dom.get("id") or dom.get("domain")
@@ -386,29 +546,133 @@ def collect_live_rows(root: Path = ROOT) -> list[dict[str, Any]]:
     abi_path = root / "reference/contracts-manifest.v1.json"
     if abi_path.exists():
         abi_json = json.loads(read_text(abi_path))
-        abi_syms = abi_json.get("abi", {}).get("entrypoints", [])
-        if not abi_syms:
-            abi_syms = abi_json.get("cAbiSymbols", abi_json.get("symbols", []))
+        abi_syms = abi_json.get("abi", {}).get("entrypoints", []) or abi_json.get(
+            "cAbiSymbols", abi_json.get("symbols", [])
+        )
         for sym in abi_syms:
             name = sym.get("name") if isinstance(sym, dict) else sym
             if name:
                 add(f"abi.{name}", "abi", 1)
 
-    # 9. Preserve docs rows from offline manifest or frozen seed
     offline_manifest = root / "docs/offline/manifest.json"
     if offline_manifest.exists():
-        om = json.loads(read_text(offline_manifest))
-        for p in om.get("pages", []):
-            key = p.get("key")
-            if key:
-                add(f"docs.{key}", "docs", 1, path=p.get("path", ""))
-    elif SEED_PATH.exists():
-        seed = json.loads(read_text(SEED_PATH))
-        for r in seed.get("rows", []):
-            if r["id"].startswith("docs."):
-                rows.append(r)
+        for p in json.loads(read_text(offline_manifest)).get("pages", []):
+            if p.get("key"):
+                add(f"docs.{p['key']}", "docs", 1, path=p.get("path", ""))
 
     return rows
+
+
+def validate_gpui_implementation(
+    root: Path,
+    seed: dict[str, Any],
+    live_rows: list[dict[str, Any]],
+    matrix: dict[str, Any],
+    gpui: dict[str, Any],
+) -> list[str]:
+    errors: list[str] = []
+
+    for label, exists, items in [
+        (f"{GPUI_STATE_REL} (CloakSphere)", gpui["state_exists"], gpui["spheres"]),
+        (f"{GPUI_CHROME_REL} (WheelSector)", gpui["chrome_exists"], gpui["wheel_sectors"]),
+        (f"{GPUI_CHROME_REL} (ShellCommand)", gpui["chrome_exists"], gpui["shell_commands"]),
+        (f"{GPUI_CHROME_REL} (TransientSurfaceKind)", gpui["chrome_exists"], gpui["transient_surfaces"]),
+        (f"{GPUI_MACOS_REL} (MacOsAutomationBridge::map_intent)", gpui["macos_exists"], gpui["mac_intents"]),
+        (f"{GPUI_MACOS_REL} (MACOS_APPLESCRIPT_COMMANDS)", gpui["macos_exists"], gpui["mac_scripts"]),
+    ]:
+        if not exists:
+            errors.append(f"Missing active Rust GPUI source: {label}")
+        elif not items:
+            errors.append(f"Active Rust GPUI source parsed zero items: {label}")
+
+    for key, enum_name in GPUI_SUB_ROUTE_ENUMS:
+        if gpui["chrome_exists"] and not gpui["sub_routes"].get(key):
+            errors.append(f"Active Rust GPUI enum {enum_name} parsed zero routes in {GPUI_CHROME_REL}")
+
+    wheel_variant_slugs = {v.lower() for v, _ in gpui["wheel_variants"]}
+    wheel_meta_slugs = {s for s, _ in gpui["wheel_sectors"]}
+    if wheel_variant_slugs and wheel_meta_slugs and wheel_variant_slugs != wheel_meta_slugs:
+        errors.append(
+            f"WheelSector enum/meta mismatch in {GPUI_CHROME_REL}: "
+            f"enum={sorted(wheel_variant_slugs)} meta={sorted(wheel_meta_slugs)}"
+        )
+
+    wheel_ts = root / "windows/src/lib/commandWheel.ts"
+    if wheel_ts.exists():
+        _, ts_sectors = extract_ts_union(read_text(wheel_ts), "CommandWheelSector")
+        if not ts_sectors:
+            _, ts_sectors = extract_ts_union(read_text(wheel_ts), "CommandWheelSectorId")
+        if set(ts_sectors) != wheel_meta_slugs:
+            errors.append(
+                f"Cross-platform CommandWheelSector drift: rust={sorted(wheel_meta_slugs)} "
+                f"tauri={sorted(set(ts_sectors))}"
+            )
+
+    live_cats = {category_of(r["id"]) for r in live_rows}
+    for req_cat, rel in [
+        ("capability", "reference/capability-manifest.v1.json"),
+        ("route", "reference/capability-manifest.v1.json"),
+        ("mcp", "reference/mcp-authz-matrix.v1.json"),
+        ("docs", "docs/offline/manifest.json"),
+    ]:
+        if req_cat not in live_cats:
+            errors.append(f"Live registry yielded zero '{req_cat}' rows ({rel})")
+
+    combined_ids = {r["id"] for r in seed.get("rows", [])} | {r["id"] for r in live_rows}
+
+    def suffixes(prefix: str) -> list[str]:
+        return sorted(rid[len(prefix) :] for rid in combined_ids if rid.startswith(prefix))
+
+    route_tokens = gpui["route_tokens"]
+    work_tokens = set(route_tokens.get("work", set()))
+    if gpui["work_pearl_redirect"] and "pearl" in route_tokens.get("cloud", set()):
+        work_tokens.add("pearl")
+
+    checks: list[tuple[str, list[str], set[str], bool]] = [
+        ("mac.sphere -> CloakSphere", suffixes("mac.sphere."), gpui["sphere_tokens"], True),
+        ("tauri.sphere -> CloakSphere", suffixes("tauri.sphere."), gpui["sphere_tokens"], True),
+        ("wheel -> WheelSector", suffixes("wheel."), wheel_meta_slugs, False),
+        ("mac.local -> LocalSubRoute", suffixes("mac.local."), route_tokens.get("local", set()), True),
+        ("tauri.local -> LocalSubRoute", suffixes("tauri.local."), route_tokens.get("local", set()), True),
+        ("mac.cloud -> CloudSubRoute", suffixes("mac.cloud."), route_tokens.get("cloud", set()), True),
+        ("tauri.cloud -> CloudSubRoute", suffixes("tauri.cloud."), route_tokens.get("cloud", set()), True),
+        ("mac.apps -> AppsSubRoute", suffixes("mac.apps."), route_tokens.get("apps", set()), True),
+        ("tauri.apps -> AppsSubRoute", suffixes("tauri.apps."), route_tokens.get("apps", set()), True),
+        ("mac.wallet -> PrivateFundsSubRoute", suffixes("mac.wallet."), route_tokens.get("private_funds", set()), True),
+        ("mac.work -> WorkSubRoute", suffixes("mac.work."), work_tokens, True),
+        ("tauri.work -> WorkSubRoute", suffixes("tauri.work."), work_tokens, True),
+        ("tauri.regents -> RegentsSubRoute", suffixes("tauri.regents."), route_tokens.get("regents", set()), True),
+        ("mac.settings -> SettingsSubRoute", suffixes("mac.settings."), route_tokens.get("settings", set()), True),
+        ("tauri.settings -> SettingsSubRoute", suffixes("tauri.settings."), route_tokens.get("settings", set()), True),
+        ("mac.intent -> MacOsAutomationBridge::map_intent", suffixes("mac.intent."), {n for n, _ in gpui["mac_intents"]}, False),
+        ("mac.script -> MACOS_APPLESCRIPT_COMMANDS", suffixes("mac.script."), {c for c, _ in gpui["mac_scripts"]}, False),
+    ]
+    for label, expected, actual, normalize in checks:
+        missing = [item for item in expected if (_norm_token(item) if normalize else item) not in actual]
+        if missing:
+            errors.append(f"Rust GPUI parity gap ({label}): {len(missing)} missing (first 5: {missing[:5]})")
+
+    missing_routes = [
+        r for r in suffixes("route.") if r != "local" and _norm_token(r) not in route_tokens.get("cloud", set())
+    ]
+    if missing_routes:
+        errors.append(f"Rust GPUI CloudSubRoute missing capability-manifest routes: {missing_routes[:5]}")
+    if "route.local" in combined_ids and "models" not in route_tokens.get("local", set()):
+        errors.append("Rust GPUI LocalSubRoute missing 'models' for route.local")
+
+    checked_owners: set[str] = set()
+    for outcome in matrix.get("outcomes", []):
+        owner = str(outcome.get("destinationOwner") or "").strip()
+        if not owner:
+            continue
+        owner_path = owner.split()[0]
+        if owner_path in checked_owners:
+            continue
+        checked_owners.add(owner_path)
+        if not owner_path.startswith("desktop/crates/") or not (root / owner_path).exists():
+            errors.append(f"Parity matrix destinationOwner path missing in checkout: {owner_path}")
+
+    return errors
 
 
 def category_of(row_id: str) -> str:
@@ -463,11 +727,6 @@ def sync_parity_matrix(seed: dict[str, Any], live_rows: list[dict[str, Any]], he
         if rid in existing:
             outcomes.append(existing[rid])
             continue
-        notes = []
-        if rid == "mac.wallet.aztec":
-            notes.append(
-                "Public preview at 0.11.4 f09384b4e (ShieldedWalletView.swift:94,204); shared GPUI port pending WP-2G."
-            )
         outcomes.append(
             {
                 "id": rid,
@@ -481,7 +740,7 @@ def sync_parity_matrix(seed: dict[str, Any], live_rows: list[dict[str, Any]], he
                     "windows": {"status": "unverified", "evidence": None},
                     "linux": {"status": "unverified", "evidence": None},
                 },
-                "notes": notes,
+                "notes": [],
             }
         )
 
@@ -496,13 +755,22 @@ def sync_parity_matrix(seed: dict[str, Any], live_rows: list[dict[str, Any]], he
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Collect live Cloak GPUI parity inventory.")
-    parser.add_argument("--check", action="store_true", help="Verify no duplicate IDs and all live items exist in parity-matrix.v1.json")
-    parser.add_argument("--sync-matrix", action="store_true", help="Initialize/sync reference/gpui/parity-matrix.v1.json with unverified cells")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify frozen baseline, live checkout IDs, and current Rust GPUI parity",
+    )
+    parser.add_argument(
+        "--sync-matrix",
+        action="store_true",
+        help="Initialize/sync reference/gpui/parity-matrix.v1.json with unverified cells",
+    )
     parser.add_argument("--write-live", type=Path, help="Write recomputed live inventory JSON to path")
     args = parser.parse_args()
 
     seed = json.loads(read_text(SEED_PATH))
-    live_rows = collect_live_rows(ROOT)
+    gpui = collect_gpui_surface(ROOT)
+    live_rows = collect_live_rows(ROOT, gpui=gpui)
     head_sha = git_head(ROOT)
 
     live_ids = [r["id"] for r in live_rows]
@@ -517,6 +785,18 @@ def main() -> int:
             "commit": head_sha,
             "seedCommit": seed["revisions"]["c"]["rev"],
             "counts": dict(sorted(counts.items())),
+            "gpui": {
+                "spheres": [name for name, _ in gpui["spheres"]],
+                "wheelSectors": [slug for slug, _ in gpui["wheel_sectors"]],
+                "shellCommands": [name for name, _ in gpui["shell_commands"]],
+                "transientSurfaces": [name for name, _ in gpui["transient_surfaces"]],
+                "subRoutes": {
+                    key: [canonical for _, _, canonical, _ in entries]
+                    for key, entries in sorted(gpui["sub_routes"].items())
+                },
+                "macIntents": [name for name, _ in gpui["mac_intents"]],
+                "macScripts": [cmd for cmd, _ in gpui["mac_scripts"]],
+            },
             "rows": live_rows,
         }
         args.write_live.parent.mkdir(parents=True, exist_ok=True)
@@ -544,12 +824,22 @@ def main() -> int:
             missing_seed = sorted(seed_ids - matrix_ids)
             missing_live = sorted(live_id_set - matrix_ids)
             if missing_seed:
-                errors.append(f"{len(missing_seed)} seed IDs missing from parity matrix (first 5: {missing_seed[:5]})")
+                errors.append(
+                    f"{len(missing_seed)} seed IDs missing from parity matrix (first 5: {missing_seed[:5]})"
+                )
             if missing_live:
-                errors.append(f"{len(missing_live)} live checkout IDs missing from parity matrix (first 5: {missing_live[:5]})")
+                errors.append(
+                    f"{len(missing_live)} live checkout IDs missing from parity matrix (first 5: {missing_live[:5]})"
+                )
+            errors.extend(validate_gpui_implementation(ROOT, seed, live_rows, matrix, gpui))
+
+        gpui_subroute_count = sum(len(v) for v in gpui["sub_routes"].values())
         print(
             f"INVENTORY_CHECK: head={head_sha[:9]} seed_ids={len(seed_ids)} live_ids={len(live_id_set)} "
-            f"live_only={len(live_id_set - seed_ids)} seed_only={len(seed_ids - live_id_set)}"
+            f"live_only={len(live_id_set - seed_ids)} seed_only={len(seed_ids - live_id_set)} "
+            f"gpui_spheres={len(gpui['spheres'])} gpui_subroutes={gpui_subroute_count} "
+            f"gpui_wheel={len(gpui['wheel_sectors'])} "
+            f"gpui_macos_auto={len(gpui['mac_intents']) + len(gpui['mac_scripts'])}"
         )
         if errors:
             for e in errors:

@@ -133,10 +133,15 @@ test("Cloak Agent built-in local model selection ignores uninstalled and non-run
 test("AgentView and ChatView expose stable test IDs, Chat default, and zero fail-closed copy", () => {
   const agentSrc = readFileSync(path.resolve(WINDOWS_ROOT, "src/views/AgentView.tsx"), "utf8");
   const chatSrc = readFileSync(path.resolve(WINDOWS_ROOT, "src/views/ChatView.tsx"), "utf8");
-  const swiftAgentSrc = readFileSync(
-    path.resolve(WINDOWS_ROOT, "../app/Sources/RegentsCloak/Chat/AgentView.swift"),
-    "utf8",
-  );
+  const readGpui = (rel: string) => readFileSync(path.resolve(WINDOWS_ROOT, "..", rel), "utf8");
+  const gpuiFiles = {
+    chat: readGpui("desktop/crates/cloak-desktop/src/spheres/chat.rs"),
+    savedWork: readGpui("desktop/crates/cloak-desktop/src/spheres/chat/saved_work.rs"),
+    review: readGpui("desktop/crates/cloak-desktop/src/spheres/chat/review.rs"),
+    sidebar: readGpui("desktop/crates/cloak-desktop/src/spheres/chat/sidebar.rs"),
+    projects: readGpui("desktop/crates/cloak-desktop/src/spheres/local/profile_security.rs"),
+    types: readGpui("desktop/crates/cloak-desktop-service/src/domains/workspace_agent/types.rs"),
+  };
 
   for (const id of [
     "agent.project.sample",
@@ -151,13 +156,33 @@ test("AgentView and ChatView expose stable test IDs, Chat default, and zero fail
     "agent.session.clear",
   ]) {
     assert.ok(agentSrc.includes(id), `AgentView.tsx missing identifier ${id}`);
-    assert.ok(swiftAgentSrc.includes(id), `AgentView.swift missing identifier ${id}`);
+  }
+
+  for (const [src, label, id] of [
+    [gpuiFiles.projects, "profile_security.rs", "local-projects-try-sample"],
+    [gpuiFiles.chat, "chat.rs", "chat-folder-browse-btn"],
+    [gpuiFiles.chat, "chat.rs", "chat-folder-grant-submit"],
+    [gpuiFiles.chat, "chat.rs", "chat-mode-ask"],
+    [gpuiFiles.chat, "chat.rs", "chat-mode-agent"],
+    [gpuiFiles.savedWork, "saved_work.rs", "chat-send-btn"],
+    [gpuiFiles.savedWork, "saved_work.rs", "chat-stop-run-"],
+    [gpuiFiles.review, "review.rs", "chat-review-toggle-exact-diff"],
+    [gpuiFiles.review, "review.rs", "chat-review-discard"],
+    [gpuiFiles.review, "review.rs", "chat-review-apply"],
+    [gpuiFiles.review, "review.rs", "chat-review-again"],
+    [gpuiFiles.sidebar, "sidebar.rs", "chat-sidebar-new"],
+  ] as const) {
+    assert.ok(src.includes(id), `GPUI ${label} missing identifier ${id}`);
   }
 
   assert.ok(chatSrc.includes('useState<"chat" | "agent">("chat")'), "ChatView must default to chat");
   assert.ok(chatSrc.includes("chat.tab.chat") && chatSrc.includes("chat.tab.agent"));
+  assert.match(gpuiFiles.types, /#\[default\]\s*Ask,/, "GPUI ChatMode must default to Ask");
 
   const forbidden = /fail[- ]closed|failing closed/i;
   assert.equal(forbidden.test(agentSrc), false, "AgentView.tsx must not use fail-closed jargon");
-  assert.equal(forbidden.test(swiftAgentSrc), false, "AgentView.swift must not use fail-closed jargon");
+  for (const [name, src] of Object.entries(gpuiFiles)) {
+    if (name === "types") continue;
+    assert.equal(forbidden.test(src), false, `GPUI ${name} must not use fail-closed jargon`);
+  }
 });

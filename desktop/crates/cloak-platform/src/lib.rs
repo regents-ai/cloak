@@ -23,7 +23,6 @@ pub mod macos_personal_data;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod macos_sealed_guest;
 pub mod macos_services;
-pub mod macos_widget_bridge;
 pub mod migration;
 pub mod passkey;
 pub mod windows;
@@ -44,14 +43,7 @@ pub use macos_personal_data::{
 };
 pub use macos_services::{
     OsTextServiceRequest, ScrubTextFn, next_os_text_service_request, register_os_text_services,
-    shutdown_os_text_services,
-};
-pub use macos_widget_bridge::{
-    DispatchedWidgetCommand, MACOS_WIDGET_APP_GROUP, MACOS_WIDGET_DARWIN_NOTIFICATION,
-    WidgetCommandKind, WidgetSnapshotPayload, claim_widget_command_id, encode_widget_snapshot_json,
-    ensure_widget_url_token, next_widget_command_wakeup, parse_authenticated_widget_action_url,
-    register_widget_command_observer, reload_os_widgets_and_controls,
-    shutdown_widget_command_observer, take_pending_widget_command, write_widget_snapshot,
+    shutdown_os_services,
 };
 
 use serde::{Deserialize, Serialize};

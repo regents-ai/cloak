@@ -128,7 +128,7 @@ TAG="${RELEASE}-${BUILD}"
 echo "==> Running isolated --smoke-window-json verification on Cloak.app"
 SMOKE_DATA="$WORK/smoke-data"
 mkdir -p "$SMOKE_DATA"
-# Keep the disposable profile out of the signed app's live WidgetKit group.
+# Keep the smoke run separate from existing profiles.
 SMOKE_JSON="$(CLOAK_DEV=1 CLOAK_DATA_DIR="$SMOKE_DATA" "$APP/Contents/MacOS/cloak-desktop" --smoke-window-json -)"
 printf '%s\n' "$SMOKE_JSON"
 python3 - "$SMOKE_JSON" <<'PY'
@@ -249,23 +249,8 @@ open(path, "w", encoding="utf-8").write(fixed)
 PY
   cp "$WORK/appcast/appcast.xml" "$OUT/appcast.xml"
   PUBKEY="$(plutil -extract SUPublicEDKey raw "$APP/Contents/Info.plist")"
-  swift - "$OUT/appcast.xml" "$DMG" "$DOWNLOADS/$TAG/$(basename "$DMG")" "$CHANNEL" "$PUBKEY" <<'SWIFT'
-import Foundation
-import CryptoKit
-let args = CommandLine.arguments
-let feed = try XMLDocument(contentsOf: URL(fileURLWithPath: args[1]), options: .nodeLoadExternalEntitiesNever)
-let items = try feed.nodes(forXPath: "/rss/channel/item[enclosure/@url='\(args[3])']")
-guard items.count == 1, let item = items.first as? XMLElement,
-      item.elements(forName: "sparkle:channel").first?.stringValue == (args[4] == "beta" ? "beta" : nil),
-      let enclosure = item.elements(forName: "enclosure").first,
-      let signature = enclosure.attribute(forName: "sparkle:edSignature")?.stringValue,
-      let bytes = Data(base64Encoded: signature), let key = Data(base64Encoded: args[5]),
-      try Curve25519.Signing.PublicKey(rawRepresentation: key).isValidSignature(
-          bytes, for: Data(contentsOf: URL(fileURLWithPath: args[2]), options: .mappedIfSafe)) else {
-    fputs("Sparkle channel, enclosure URL or DMG signature does not match this build.\n", stderr)
-    exit(1)
-}
-SWIFT
+  "$ROOT/app/scripts/pq-release-sign.sh" verify-appcast "$OUT/appcast.xml" "$DMG" \
+    "$DOWNLOADS/$TAG/$(basename "$DMG")" "$CHANNEL" "$PUBKEY"
 fi
 
 DMG_SHA256="$(shasum -a 256 "$DMG" | awk '{print $1}')"
@@ -305,15 +290,15 @@ cat > "$OUT/checksums.json" <<EOF
 EOF
 
 if [ "$DRY_RUN" -eq 0 ] && [ -n "$PQ_KEY" ]; then
-  KEYCHAIN_PQ="$(swift "$ROOT/app/pq-release-sign.swift" public-key | tr -d '[:space:]')"
+  KEYCHAIN_PQ="$("$ROOT/app/scripts/pq-release-sign.sh" public-key | tr -d '[:space:]')"
   if [ "$KEYCHAIN_PQ" != "$PQ_KEY" ]; then
     echo "error: Keychain ML-DSA-65 public key does not match pq_release_public_key in app/release.json." >&2
     exit 1
   fi
-  swift "$ROOT/app/pq-release-sign.swift" sign "$OUT/checksums.json" "$OUT/checksums.json.mldsa65.sig"
-  swift "$ROOT/app/pq-release-sign.swift" verify "$OUT/checksums.json" "$OUT/checksums.json.mldsa65.sig" "$PQ_KEY"
-  swift "$ROOT/app/pq-release-sign.swift" sign "$OUT/SHA256SUMS.txt" "$OUT/SHA256SUMS.txt.mldsa65.sig"
-  swift "$ROOT/app/pq-release-sign.swift" verify "$OUT/SHA256SUMS.txt" "$OUT/SHA256SUMS.txt.mldsa65.sig" "$PQ_KEY"
+  "$ROOT/app/scripts/pq-release-sign.sh" sign "$OUT/checksums.json" "$OUT/checksums.json.mldsa65.sig"
+  "$ROOT/app/scripts/pq-release-sign.sh" verify "$OUT/checksums.json" "$OUT/checksums.json.mldsa65.sig" "$PQ_KEY"
+  "$ROOT/app/scripts/pq-release-sign.sh" sign "$OUT/SHA256SUMS.txt" "$OUT/SHA256SUMS.txt.mldsa65.sig"
+  "$ROOT/app/scripts/pq-release-sign.sh" verify "$OUT/SHA256SUMS.txt" "$OUT/SHA256SUMS.txt.mldsa65.sig" "$PQ_KEY"
 elif [ "$DRY_RUN" -eq 0 ] && [ "${CLOAK_ALLOW_UNSIGNED_PQ:-0}" != "1" ]; then
   echo "error: pq_release_public_key is not set in app/release.json (set CLOAK_ALLOW_UNSIGNED_PQ=1 or use --dry-run)." >&2
   exit 1

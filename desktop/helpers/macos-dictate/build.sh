@@ -2,7 +2,6 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC="${SCRIPT_DIR}/cloak-dictate.swift"
 PLIST="${SCRIPT_DIR}/Info.plist"
 OUT="${1:-${SCRIPT_DIR}/cloak-dictate}"
 ARCH="${CLOAK_DICTATE_ARCH:-$(uname -m)}"
@@ -13,15 +12,9 @@ mkdir -p "$(dirname "${OUT}")"
 compile_arch() {
     local target_arch="$1"
     local dest="$2"
-    xcrun swiftc \
-        -O \
-        -target "${target_arch}-apple-macos${MIN_MACOS}" \
-        -framework Foundation \
-        -framework AVFoundation \
-        -framework Speech \
-        -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "${PLIST}" \
-        "${SRC}" \
-        -o "${dest}"
+    bash "${SCRIPT_DIR}/../macos-native/build.sh" cloak-dictate "${target_arch}" "${MIN_MACOS}" "${dest}" \
+        -C link-arg=-sectcreate -C link-arg=__TEXT -C link-arg=__info_plist -C "link-arg=${PLIST}"
+
 }
 
 if [[ "${ARCH}" == "universal" ]]; then

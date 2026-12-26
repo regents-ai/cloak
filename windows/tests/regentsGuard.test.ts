@@ -75,10 +75,30 @@ test("Regents workspace uses All Apps (never Today) and distinct colored Crown l
     assert.match(winView, new RegExp(`\\b${kind}:\\s*"text-`));
   }
 
-  const macView = fs.readFileSync(path.resolve(ROOT, "../app/Sources/RegentsCloak/Regents/RegentsWorkspaceView.swift"), "utf8");
-  assert.doesNotMatch(macView, /"Today"/);
-  assert.match(macView, /"All Apps"/);
-  assert.doesNotMatch(macView, /if kind == "cloak"/);
-  assert.doesNotMatch(macView, /if (?:product\.)?kind == "techtree"/);
-  assert.match(macView, /private struct RegentsLogoBadge: View \{\s*let color: Color; var size: CGFloat = 30\s*var body: some View \{\s*RegentsMarkGlyph/);
+  const gpuiDir = fs.readFileSync(path.resolve(ROOT, "../packs/regents-network/src/directory.rs"), "utf8");
+  assert.doesNotMatch(gpuiDir, /"Today"/);
+  assert.match(gpuiDir, /\("gallery",\s*"tauri\.regents\.gallery",\s*"All Apps"\)/);
+  const gpuiAccents = new Set<string>();
+  for (const slug of [
+    "gallery", "techtree", "keyfleet", "patchbay", "autolaunch",
+    "chainagent", "siwa", "protocol", "defend", "mobile",
+  ]) {
+    const m = gpuiDir.match(
+      new RegExp(`\\("${slug}",\\s*"tauri\\.regents\\.${slug}",\\s*"[^"]+"\\),\\s*\\([^,]+,\\s*(0x[0-9A-Fa-f]{6}),`),
+    );
+    assert.ok(m, `GPUI REGENTS_PRODUCTS missing slug ${slug} with accent_hex`);
+    gpuiAccents.add(m[1].toUpperCase());
+  }
+  assert.equal(gpuiAccents.size, 10, "Every GPUI Regents product must have a distinct accent_hex color");
+
+  const gpuiShell = fs.readFileSync(
+    path.resolve(ROOT, "../desktop/crates/cloak-desktop/src/spheres/regents/shell.rs"),
+    "utf8",
+  );
+  assert.doesNotMatch(gpuiShell, /"Today"/);
+  assert.doesNotMatch(gpuiShell, /BrandMark::logo/);
+  assert.match(gpuiShell, /fn product_mark\(spec: &RegentsProductSpec, size: f32\) -> Div \{/);
+  assert.match(gpuiShell, /let color = rgb\(spec\.accent_hex\)\.into\(\);/);
+  assert.match(gpuiShell, /BrandMark::crown\(size, color\)/);
+  assert.match(gpuiShell, /BrandMark::product_mark\(cells, size, color\)/);
 });

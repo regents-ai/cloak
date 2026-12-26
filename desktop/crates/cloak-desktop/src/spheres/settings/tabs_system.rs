@@ -29,9 +29,7 @@ use cloak_platform::chrome::{
     TripwirePrompt, WheelPlatform, WheelSector,
 };
 use cloak_platform::linux::{LinuxConfinementAdapter, LinuxKsniTrayModel};
-use cloak_platform::macos::{
-    MACOS_APP_INTENTS, MACOS_APPLESCRIPT_COMMANDS, MacOsConfinementAdapter,
-};
+use cloak_platform::macos::{MACOS_APPLESCRIPT_COMMANDS, MacOsConfinementAdapter};
 use cloak_platform::migration::LegacySourcePlatform;
 use cloak_platform::windows::WindowsConfinementAdapter;
 use cloak_platform::{ConfinementAdapter, PlatformCapabilities};
@@ -1962,8 +1960,7 @@ impl WorkspaceWindow {
 
         self.add_dev_migration_sec(&mut p, mig_plat, (mig_dev, mig_locked, mig_sim), mig_rep);
         let chrome_sub = format!(
-            "macOS bridges: {} App Intents + {} AppleScript verbs · Linux ksni zero-GTK3={}",
-            MACOS_APP_INTENTS.len(),
+            "Mac · {} AppleScript commands · Linux ksni zero-GTK3={}",
             MACOS_APPLESCRIPT_COMMANDS.len(),
             ksni.requires_zero_gtk3
         );

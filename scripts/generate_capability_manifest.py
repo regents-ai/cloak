@@ -174,53 +174,57 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
     tla_models = len(list((ROOT / "formal/models").glob("*.tla")))
     tla_cfgs = len(list((ROOT / "formal/models").glob("*.cfg")))
 
-    updates_swift = _read("app/Sources/RegentsCloak/Updates.swift")
-    strict_offline_pauses_updates_beta = "!AppSettings.offlineSessionEnforced(in: .standard)" in updates_swift
+    platform_lib_rs = _read("desktop/crates/cloak-platform/src/lib.rs")
+    updater_rs = _read("desktop/crates/cloak-desktop/src/updater.rs")
+    strict_offline_pauses_updates = (
+        "pub fn evaluate_signed_updater_gate(" in platform_lib_rs
+        and "if offline_session_enforced {" in platform_lib_rs
+        and "evaluate_signed_updater_gate(" in updater_rs
+        and "sess.offline_session_enforced" in updater_rs
+    )
 
     bench_py = _read("scripts/bench_memory.py")
     live_mem_fail_closed = "measurement_failed" in bench_py and "valid_samples" in bench_py
 
     mem_gov_rs = _read("core/crates/cloak-core/src/memory_governor.rs")
     handles_rs = _read("core/crates/cloak-ffi/src/handles.rs")
-    supervisor_swift = _read("app/Sources/CloakSupervisor/Supervisor.swift")
-    mlx_serve_swift = _read("app/Sources/CloakSupervisor/MlxServeManagedRuntime.swift")
-    darkbloom_swift = _read("app/Sources/CloakDarkbloom/DarkbloomMode.swift")
-    colony_swift = _read("app/Sources/CloakAntseed/ColonyWorker.swift")
-    malibu_store_swift = _read("app/Sources/RegentsCloak/LocalWork/MalibuStore.swift")
-    app_delegate_swift = _read("app/Sources/RegentsCloak/App/AppDelegate.swift")
+    desktop_service_rs = _read("desktop/crates/cloak-desktop-service/src/service.rs")
+    desktop_lifecycle_rs = _read("desktop/crates/cloak-desktop-service/src/domains/lifecycle.rs")
+    desktop_antseed_rs = _read("desktop/crates/cloak-desktop-service/src/domains/antseed.rs")
+    desktop_voice_rs = _read("desktop/crates/cloak-desktop-service/src/domains/voice.rs")
     gov_unified_admission = (
         "try_acquire_auxiliary" in mem_gov_rs
         and "try_acquire_work_lease" in mem_gov_rs
         and "release_work_lease_with_token" in mem_gov_rs
         and "abort_work_lease_preemption" in mem_gov_rs
     )
-    gov_macos_wired = (
+    gov_desktop_wired = (
         gov_unified_admission
         and '"try_acquire_work_lease"' in handles_rs
         and '"abort_work_lease_preemption"' in handles_rs
         and "try_acquire_auxiliary" in handles_rs
-        and "MemoryGovernorReadiness" in supervisor_swift
-        and "preemptWorkLeasesAndAwaitConfirmation" in supervisor_swift
-        and "memoryGovernorUnavailable" in mlx_serve_swift
-        and "stopAndConfirm" in darkbloom_swift
-        and "stopAndConfirm" in colony_swift
-        and "acquireWorkLease" in malibu_store_swift
-        and "registerWorkLeasePreemptionHandler" in app_delegate_swift
+        and "init_memory_governor" in desktop_service_rs
+        and "set_memory_budget(" in desktop_service_rs
+        and "try_acquire_work_lease(" in desktop_lifecycle_rs
+        and "release_work_lease_with_token(WorkLeaseKind::Prover" in desktop_lifecycle_rs
+        and "try_acquire_work_lease(" in desktop_antseed_rs
+        and "release_work_lease_with_token(WorkLeaseKind::Antseed" in desktop_antseed_rs
+        and "stop_and_confirm(" in desktop_antseed_rs
+        and "try_acquire_auxiliary(" in desktop_voice_rs
     )
 
     agent_home_rs = _read("core/crates/cloak-core/src/agent_home.rs")
     approval_contract_rs = _read("core/crates/cloak-core/src/approval_contract.rs")
     has_jcs_policy_hash = "sha256_prefixed_jcs" in agent_home_rs
 
-    personal_home_swift = _read("app/Sources/CloakControl/PersonalAgentHome.swift")
-    agent_home_view_swift = _read("app/Sources/RegentsCloak/ConnectedApps/AgentHomeView.swift")
-    swift_consumes_authoritative = "AuthoritativePolicyHash" in personal_home_swift
-    authoritative_hash_wired = (
-        has_jcs_policy_hash
-        and swift_consumes_authoritative
-        and "requireAuthoritativeHash" in personal_home_swift
-        and "requireAuthoritativeHash()" in agent_home_view_swift
+    desktop_agent_home_svc_rs = _read("desktop/crates/cloak-desktop-service/src/domains/agent_home.rs")
+    desktop_agent_home_ui_rs = _read("desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs")
+    gpui_consumes_authoritative = (
+        "sha256_prefixed_jcs(&dims)" in desktop_service_rs
+        and "canonical_hash()" in desktop_agent_home_svc_rs
+        and "compute_posture_hash(" in desktop_agent_home_ui_rs
     )
+    authoritative_hash_wired = has_jcs_policy_hash and gpui_consumes_authoritative
 
     route_elig_exists = (ROOT / "core/crates/cloak-core/src/route_eligibility.rs").is_file()
     approval_v3_exists = (ROOT / "core/crates/cloak-core/src/approval_contract.rs").is_file()
@@ -230,27 +234,44 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         and "verify_approval_binding_for_execution" in agent_home_rs
         and "recover_handoff_commit" in agent_home_rs
         and "upgrade_legacy_handoff_proposal" in agent_home_rs
-        and "isLegacyPreV3Proposal" in personal_home_swift
-        and "validateBindingV3ForApproval" in agent_home_view_swift
+        and "approve_staged_handoff_proposal(" in desktop_agent_home_svc_rs
+        and "recover_handoff_commit_authorized(" in desktop_agent_home_svc_rs
+        and "upgrade_legacy_handoff_proposal(" in desktop_agent_home_svc_rs
+        and "requires_approval_binding_v3(&p.op_id)" in desktop_agent_home_ui_rs
     )
     obs_receipt_exists = (ROOT / "core/crates/cloak-core/src/observation_receipt.rs").is_file()
     pin_updates_exists = (ROOT / "core/crates/cloak-core/src/pin_updates.rs").is_file()
+    local_server_door_rs = _read("core/crates/cloak-door/src/local_server.rs")
+    local_engines_svc_rs = _read("desktop/crates/cloak-desktop-service/src/domains/local_runtime/engines.rs")
+    local_engines_ui_rs = _read("desktop/crates/cloak-desktop/src/spheres/local/engines.rs")
+    local_discovery_present = (
+        "pub fn discover_local_servers_blocking(" in local_engines_svc_rs
+        and "pub fn is_numeric_loopback_url(" in local_server_door_rs
+    )
+    local_discovery_wired = (
+        local_discovery_present and "discover_local_servers_blocking(" in local_engines_ui_rs
+    )
     paranoid_rs = _read("core/crates/cloak-core/src/paranoid.rs")
     paranoid_door_rs = _read("core/crates/cloak-door/src/server.rs")
-    paranoid_mac_swift = _read("app/Sources/RegentsCloak/Chat/ChatComposer.swift")
+    door_gateway_rs = _read("desktop/crates/cloak-desktop-service/src/domains/door_gateway.rs")
+    workspace_rs = _read("desktop/crates/cloak-desktop/src/workspace.rs")
     paranoid_win_tsx = _read("windows/src/views/ChatView.tsx")
     paranoid_impl = (
         "evaluate_paranoid_status" in paranoid_rs
         and "verify_final_outbound_payload" in paranoid_rs
         and "/v1/cloak/paranoid/status" in paranoid_door_rs
     )
-    paranoid_wired = paranoid_impl and "paranoidStatusPill" in paranoid_mac_swift and "paranoidAction" in paranoid_win_tsx
+    paranoid_gpui_wired = (
+        "evaluate_paranoid_status(" in door_gateway_rs
+        and "door.paranoid.status.pill_label" in workspace_rs
+    )
+    paranoid_wired = paranoid_impl and paranoid_gpui_wired and "paranoidAction" in paranoid_win_tsx
 
     visa_core_rs = _read("core/crates/cloak-core/src/visa/mod.rs")
     visa_tasks_rs = _read("core/crates/cloak-core/src/visa/tasks.rs")
     visa_mcp_rs = _read("core/crates/cloak-core/src/visa/mcp.rs")
     visa_ffi_rs = _read("core/crates/cloak-ffi/src/dispatch/visa.rs")
-    visa_mac_swift = _read("app/Sources/RegentsCloak/LocalWork/VisaTab.swift")
+    visa_gpui_rs = _read("desktop/crates/cloak-desktop/src/spheres/work/visa.rs")
     visa_win_rs = _read("windows/src-tauri/src/visa.rs")
     visa_win_tsx = _read("windows/src/views/VisaView.tsx")
     visa_impl = (
@@ -259,9 +280,13 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         and "cloak_visa_propose_submission" in visa_mcp_rs
         and "pub(super) fn dispatch(" in visa_ffi_rs
     )
-    visa_mac_wired = "VisaWorkspace" in visa_mac_swift and "isVisible" in visa_mac_swift
+    visa_gpui_wired = (
+        "work_subview_visible" in visa_gpui_rs
+        and "VirtualList" in visa_gpui_rs
+        and "visa_local_action" in visa_gpui_rs
+    )
     visa_win_wired = "visa_action" in visa_win_rs and "VirtualList" in visa_win_tsx and "isVisible" in visa_win_tsx
-    visa_wired = visa_impl and visa_mac_wired and visa_win_wired
+    visa_wired = visa_impl and visa_gpui_wired and visa_win_wired
 
     notable_routes = []
     for p in providers:
@@ -306,8 +331,9 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         ["rust_core", "macos"],
         [
             "core/crates/cloak-core/src/agent_home.rs",
-            "app/Sources/CloakControl/PersonalAgentHome.swift",
-            "app/Sources/RegentsCloak/ConnectedApps/AgentHomeView.swift",
+            "desktop/crates/cloak-desktop-service/src/service.rs",
+            "desktop/crates/cloak-desktop-service/src/domains/agent_home.rs",
+            "desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs",
         ],
         records,
     )
@@ -317,8 +343,8 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         [
             "core/crates/cloak-core/src/approval_contract.rs",
             "core/crates/cloak-core/src/agent_home.rs",
-            "app/Sources/CloakControl/PersonalAgentHome.swift",
-            "app/Sources/RegentsCloak/ConnectedApps/AgentHomeView.swift",
+            "desktop/crates/cloak-desktop-service/src/domains/agent_home.rs",
+            "desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs",
         ],
         records,
     )
@@ -328,19 +354,20 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         [
             "core/crates/cloak-core/src/memory_governor.rs",
             "core/crates/cloak-ffi/src/handles.rs",
-            "app/Sources/CloakSupervisor/Supervisor.swift",
-            "app/Sources/CloakSupervisor/MlxServeManagedRuntime.swift",
-            "app/Sources/CloakDarkbloom/DarkbloomMode.swift",
-            "app/Sources/CloakAntseed/ColonyWorker.swift",
-            "app/Sources/RegentsCloak/LocalWork/MalibuStore.swift",
-            "app/Sources/RegentsCloak/App/AppDelegate.swift",
+            "desktop/crates/cloak-desktop-service/src/service.rs",
+            "desktop/crates/cloak-desktop-service/src/domains/lifecycle.rs",
+            "desktop/crates/cloak-desktop-service/src/domains/antseed.rs",
+            "desktop/crates/cloak-desktop-service/src/domains/voice.rs",
         ],
         records,
     )
     offline_ok, offline_behav = evaluate_behavioral_verification(
         "strict_offline_pauses_updates",
         ["macos"],
-        ["app/Sources/RegentsCloak/Updates.swift"],
+        [
+            "desktop/crates/cloak-platform/src/lib.rs",
+            "desktop/crates/cloak-desktop/src/updater.rs",
+        ],
         records,
     )
     paranoid_ok, paranoid_behav = evaluate_behavioral_verification(
@@ -349,7 +376,8 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         [
             "core/crates/cloak-core/src/paranoid.rs",
             "core/crates/cloak-door/src/server.rs",
-            "app/Sources/RegentsCloak/Chat/ChatComposer.swift",
+            "desktop/crates/cloak-desktop-service/src/domains/door_gateway.rs",
+            "desktop/crates/cloak-desktop/src/workspace.rs",
             "windows/src/views/ChatView.tsx",
         ],
         records,
@@ -364,8 +392,8 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "core/crates/cloak-core/src/visa/tasks.rs",
             "core/crates/cloak-core/src/visa/mcp.rs",
             "core/crates/cloak-ffi/src/dispatch/visa.rs",
-            "app/Sources/RegentsCloak/LocalWork/VisaTab.swift",
-            "app/Sources/RegentsCloak/LocalWork/VisaWorkspace.swift",
+            "desktop/crates/cloak-desktop/src/spheres/work/visa.rs",
+            "desktop/crates/cloak-desktop/src/spheres/work/schema.rs",
             "windows/src-tauri/src/visa.rs",
             "windows/src/views/VisaView.tsx",
         ],
@@ -381,14 +409,14 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "featureGate": "none",
             "runtimePackDependency": None,
             "defaultState": "enabled_when_offline_session_active",
-            "enforcementSite": "app/Sources/RegentsCloak/Updates.swift:profileAllowsClearnetUpdates",
-            "sourceImplementation": "present" if strict_offline_pauses_updates_beta else "absent",
-            "callerWiring": {"macos": "wired" if strict_offline_pauses_updates_beta else "absent"},
+            "enforcementSite": "desktop/crates/cloak-platform/src/lib.rs:evaluate_signed_updater_gate",
+            "sourceImplementation": "present" if strict_offline_pauses_updates else "absent",
+            "callerWiring": {"macos": "wired" if strict_offline_pauses_updates else "absent"},
             "behavioralVerification": offline_behav,
             "releasedArtifactAvailability": _unreleased_artifact_note(),
             "verificationEvidence": ["source_inspection", "scripts/test_capability_manifest.py"],
-            "statusTier": status_tier(strict_offline_pauses_updates_beta, strict_offline_pauses_updates_beta, offline_ok),
-            "releaseDeltaNote": "0.10.x Stable README documented Strict Offline Session as separate from Sparkle updates; 0.11.0-beta source pauses clearnet update checks while Strict Offline Session is enforced (awaits compiled macOS behavioral record to graduate beyond implemented).",
+            "statusTier": status_tier(strict_offline_pauses_updates, strict_offline_pauses_updates, offline_ok),
+            "releaseDeltaNote": "0.10.x Stable README documented Strict Offline Session as separate from Sparkle updates; GPUI desktop source pauses clearnet update checks while Strict Offline Session is enforced (awaits compiled macOS behavioral record to graduate beyond implemented).",
         },
         {
             "id": "memory_benchmark_live_gate",
@@ -416,7 +444,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "runtimePackDependency": None,
             "defaultState": "rust_jcs_authoritative_wired_awaiting_compiled_verification",
             "enforcementSite": "core/crates/cloak-core/src/agent_home.rs:PolicyDimensions::canonical_hash",
-            "sourceImplementation": "present" if (has_jcs_policy_hash and swift_consumes_authoritative) else "absent",
+            "sourceImplementation": "present" if (has_jcs_policy_hash and gpui_consumes_authoritative) else "absent",
             "callerWiring": {
                 "rustCore": "wired" if has_jcs_policy_hash else "absent",
                 "macos": "wired" if authoritative_hash_wired else "pending",
@@ -430,10 +458,11 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "verificationEvidence": [
                 "core/crates/cloak-core/src/jcs.rs",
                 "reference/fixtures/jcs-policy-vectors.v1.json",
-                "app/Sources/RegentsCloak/ConnectedApps/AgentHomeView.swift",
+                "desktop/crates/cloak-desktop-service/src/domains/agent_home.rs",
+                "desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs",
             ],
-            "statusTier": status_tier(has_jcs_policy_hash and swift_consumes_authoritative, authoritative_hash_wired, auth_hash_ok),
-            "releaseDeltaNote": "Rust RFC 8785 JCS produces authoritative posture hashes and macOS AgentHomeView wires requireAuthoritativeHash(); Windows/Linux/mobile callers remain pending, and enforced promotion requires passing rust_core + macos compiled verification bound to the live source hash.",
+            "statusTier": status_tier(has_jcs_policy_hash and gpui_consumes_authoritative, authoritative_hash_wired, auth_hash_ok),
+            "releaseDeltaNote": "Rust RFC 8785 JCS produces authoritative posture hashes and GPUI desktop Agent Home wires PolicyDimensions::canonical_hash and compute_posture_hash(); legacy Windows/Linux Tauri and mobile callers remain pending, and enforced promotion requires passing rust_core + macos compiled verification bound to the live source hash.",
         },
         {
             "id": "exact_effect_approval_binding_v3",
@@ -462,7 +491,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
                 "reference/fixtures/jcs-policy-vectors.v1.json",
             ],
             "statusTier": status_tier(approval_v3_exists, approval_v3_wired, v3_ok),
-            "releaseDeltaNote": "Explicit V3 requirement enforced in Rust + macOS preflight for cloak_pack_save_handoff (legacy pre-V3 drafts preserved for re-rehearsal; recoverable durable handoff commits via JobJournal). Non-handoff domains (Taskmarket/Arkhai/Science/Mobile dispatch) remain separate follow-ups, and enforced promotion requires compiled rust_core + macos behavioral evidence.",
+            "releaseDeltaNote": "Explicit V3 requirement enforced in Rust + GPUI desktop preflight for cloak_pack_save_handoff (legacy pre-V3 drafts preserved for re-rehearsal; recoverable durable handoff commits via JobJournal). Non-handoff domains (Taskmarket/Arkhai/Science/Mobile dispatch) remain separate follow-ups, and enforced promotion requires compiled rust_core + macos behavioral evidence.",
         },
         {
             "id": "universal_memory_governor",
@@ -471,12 +500,12 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "release": "source",
             "featureGate": "none",
             "runtimePackDependency": None,
-            "defaultState": "acknowledged_preemption_and_fail_closed_readiness_wired_macos",
-            "enforcementSite": "core/crates/cloak-ffi/src/handles.rs:MemoryGovernor",
+            "defaultState": "in_process_governor_with_prover_antseed_voice_leases_wired",
+            "enforcementSite": "core/crates/cloak-core/src/memory_governor.rs:MemoryGovernor",
             "sourceImplementation": "present" if gov_unified_admission else "absent",
             "callerWiring": {
                 "rustCore": "wired" if gov_unified_admission else "pending",
-                "macos": "wired" if gov_macos_wired else "pending",
+                "macos": "wired" if gov_desktop_wired else "pending",
                 "windows": "pending",
                 "linux": "pending",
             },
@@ -485,10 +514,10 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "verificationEvidence": [
                 "core/crates/cloak-core/src/memory_governor.rs#tests",
                 "core/crates/cloak-ffi/src/handles.rs#work_lease_tests",
-                "app/Sources/CloakSupervisor/Supervisor.swift",
+                "desktop/crates/cloak-desktop-service/src/service.rs",
             ],
-            "statusTier": status_tier(gov_unified_admission, gov_macos_wired, gov_ok),
-            "releaseDeltaNote": "MemoryGovernor retains preempted Work reservations until confirmed stop with monotonic lease tokens, fails closed when governor init/config/RPC is unavailable, auto-preempts Darkbloom and Antseed Colony on macOS, and tracks Malibu honestly as nonPreemptible. Windows/Linux Work leases and unmanaged auxiliaries (AgentBox VM/Voice/LoRA/Notebooks/Provers) remain pending, and enforced promotion requires compiled rust_core + macos verification.",
+            "statusTier": status_tier(gov_unified_admission, gov_desktop_wired, gov_ok),
+            "releaseDeltaNote": "MemoryGovernor retains preempted Work reservations until confirmed stop with monotonic lease tokens. GPUI desktop owns MemoryGovernor in-process across Prover, Antseed Colony (confirmed stop), and Voice auxiliary leases; Darkbloom/Malibu work leases, legacy Windows/Linux Tauri leases, and other unmanaged auxiliaries remain pending, and enforced promotion requires compiled rust_core + macos verification.",
         },
         {
             "id": "property_matched_route_failover",
@@ -521,20 +550,32 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "featureGate": "none",
             "runtimePackDependency": None,
             "defaultState": "cross_platform_bounds_implemented",
-            "enforcementSite": "app/Sources/CloakChat/CloudReceiptBundle.swift",
+            "enforcementSite": "core/crates/cloak-core/src/trust_bundle.rs:ObservationBoundsSummary",
             "sourceImplementation": "present" if obs_receipt_exists else "absent",
             "callerWiring": {"rustCore": "pending", "macos": "pending", "windows": "pending", "linux": "pending"},
             "behavioralVerification": {
                 "overallStatus": "awaiting_caller_wiring",
                 "requiredPlatforms": ["rust_core", "macos"],
-                "trackedFiles": ["core/crates/cloak-core/src/observation_receipt.rs", "app/Sources/CloakChat/CloudReceiptBundle.swift"],
-                "liveFilesSha256": compute_files_sha256(["core/crates/cloak-core/src/observation_receipt.rs", "app/Sources/CloakChat/CloudReceiptBundle.swift"]),
+                "trackedFiles": [
+                    "core/crates/cloak-core/src/observation_receipt.rs",
+                    "core/crates/cloak-core/src/trust_bundle.rs",
+                    "desktop/crates/cloak-desktop/src/spheres/chat/receipt_evidence.rs",
+                ],
+                "liveFilesSha256": compute_files_sha256([
+                    "core/crates/cloak-core/src/observation_receipt.rs",
+                    "core/crates/cloak-core/src/trust_bundle.rs",
+                    "desktop/crates/cloak-desktop/src/spheres/chat/receipt_evidence.rs",
+                ]),
                 "platforms": {},
             },
             "releasedArtifactAvailability": _unreleased_artifact_note(),
-            "verificationEvidence": ["core/crates/cloak-core/src/trust_bundle.rs", "core/crates/cloak-core/src/observation_receipt.rs"],
+            "verificationEvidence": [
+                "core/crates/cloak-core/src/trust_bundle.rs",
+                "core/crates/cloak-core/src/observation_receipt.rs",
+                "desktop/crates/cloak-desktop/src/spheres/chat/receipt_evidence.rs",
+            ],
             "statusTier": "implemented" if obs_receipt_exists else "documented",
-            "releaseDeltaNote": "Added bounded ObservationBounds across Swift CloudReceiptBundle and Rust trust_bundle.rs plus standalone ObservationReceiptV2 / hardware-probe / sanitized-media schemas; awaiting caller wiring and compiled verification.",
+            "releaseDeltaNote": "Added bounded ObservationBoundsSummary in Rust trust_bundle.rs plus standalone ObservationReceiptV2 / hardware-probe / sanitized-media schemas and GPUI receipt evidence views; awaiting full caller wiring and compiled verification.",
         },
         {
             "id": "tuf_signed_attestation_pin_updates",
@@ -567,19 +608,30 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "featureGate": "none",
             "runtimePackDependency": None,
             "defaultState": "read_only_discovery",
-            "enforcementSite": "app/Sources/CloakChat/LocalServerDiscovery.swift",
-            "sourceImplementation": "present",
-            "callerWiring": {"macos": "wired"},
+            "enforcementSite": "desktop/crates/cloak-desktop-service/src/domains/local_runtime/engines.rs:discover_local_servers_blocking",
+            "sourceImplementation": "present" if local_discovery_present else "absent",
+            "callerWiring": {"macos": "wired" if local_discovery_wired else "absent"},
             "behavioralVerification": {
                 "overallStatus": "awaiting_behavioral_verification",
                 "requiredPlatforms": ["macos"],
-                "trackedFiles": ["app/Sources/CloakChat/LocalServerDiscovery.swift", "app/Sources/CloakChat/SecurityProfile.swift"],
-                "liveFilesSha256": compute_files_sha256(["app/Sources/CloakChat/LocalServerDiscovery.swift", "app/Sources/CloakChat/SecurityProfile.swift"]),
+                "trackedFiles": [
+                    "core/crates/cloak-door/src/local_server.rs",
+                    "desktop/crates/cloak-desktop-service/src/domains/local_runtime/engines.rs",
+                    "desktop/crates/cloak-desktop/src/spheres/local/engines.rs",
+                ],
+                "liveFilesSha256": compute_files_sha256([
+                    "core/crates/cloak-door/src/local_server.rs",
+                    "desktop/crates/cloak-desktop-service/src/domains/local_runtime/engines.rs",
+                    "desktop/crates/cloak-desktop/src/spheres/local/engines.rs",
+                ]),
                 "platforms": {},
             },
             "releasedArtifactAvailability": _unreleased_artifact_note(),
-            "verificationEvidence": ["app/Sources/CloakChat/SecurityProfile.swift"],
-            "statusTier": "implemented",
+            "verificationEvidence": [
+                "core/crates/cloak-door/src/local_server.rs",
+                "desktop/crates/cloak-desktop-service/src/domains/local_runtime/engines.rs",
+            ],
+            "statusTier": "implemented" if local_discovery_present else "documented",
             "releaseDeltaNote": "Probes 127.0.0.1 read-only by default; loopback binding does not prove an external local server keeps traffic on-device.",
         },
         {
@@ -617,7 +669,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "sourceImplementation": "present" if paranoid_impl else "absent",
             "callerWiring": {
                 "rustCore": "wired" if paranoid_impl else "absent",
-                "macos": "wired" if "paranoidStatusPill" in paranoid_mac_swift else "pending",
+                "macos": "wired" if paranoid_gpui_wired else "pending",
                 "windows": "wired" if "paranoidAction" in paranoid_win_tsx else "pending",
                 "linux": "wired" if "paranoidAction" in paranoid_win_tsx else "pending",
                 "ios": "pending",
@@ -628,7 +680,6 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "verificationEvidence": [
                 "core/crates/cloak-core/src/paranoid.rs#tests",
                 "core/crates/cloak-door/tests/paranoid_mode_e2e.rs",
-                "app/Tests/CloakTests/ParanoidModeTests.swift",
                 "scripts/bench_paranoid_comparison.py",
             ],
             "statusTier": status_tier(paranoid_impl, paranoid_wired, paranoid_ok),
@@ -646,7 +697,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "sourceImplementation": "present" if visa_impl else "absent",
             "callerWiring": {
                 "rustCore": "wired" if visa_impl else "absent",
-                "macos": "wired" if visa_mac_wired else "pending",
+                "macos": "wired" if visa_gpui_wired else "pending",
                 "windows": "wired" if visa_win_wired else "pending",
                 "linux": "wired" if visa_win_wired else "pending",
                 "ios": "pending",

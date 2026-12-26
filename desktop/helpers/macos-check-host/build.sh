@@ -14,19 +14,10 @@ mkdir -p "${OUT_DIR}"
 
 built_any=0
 
-if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
+if [ "$(uname -s)" = "Darwin" ] && command -v cargo >/dev/null 2>&1; then
     HOST_OUT="${OUT_DIR}/cloak-check-host"
     ARCH="$(uname -m)"
-    xcrun swiftc \
-        -O \
-        -parse-as-library \
-        -swift-version 6 \
-        -target "${ARCH}-apple-macos${MIN_MACOS}" \
-        -framework Foundation \
-        -framework Virtualization \
-        "${SCRIPT_DIR}/CheckHost.swift" \
-        -o "${HOST_OUT}"
-    chmod 0755 "${HOST_OUT}"
+    bash "${SCRIPT_DIR}/../macos-native/build.sh" cloak-check-host "${ARCH}" "${MIN_MACOS}" "${HOST_OUT}"
     if [ "${CLOAK_CHECK_HOST_ADHOC_SIGN:-0}" = "1" ]; then
         codesign --force --sign - \
             --entitlements "${SCRIPT_DIR}/CheckHost.entitlements" \
@@ -35,7 +26,7 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
     echo "Built ${HOST_OUT} (${ARCH}, macOS ${MIN_MACOS}+, Virtualization.framework)"
     built_any=1
 else
-    echo "Skipping cloak-check-host (requires macOS with swiftc)." >&2
+    echo "Skipping cloak-check-host (requires macOS with cargo)." >&2
 fi
 
 if command -v go >/dev/null 2>&1; then
@@ -53,5 +44,5 @@ else
 fi
 
 if [ "${built_any}" -eq 0 ]; then
-    echo "No check-host artifacts were built (neither swiftc nor go available)." >&2
+    echo "No check-host artifacts were built (neither cargo nor go available)." >&2
 fi

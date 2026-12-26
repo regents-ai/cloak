@@ -29,7 +29,7 @@ fi
 if [[ "$(uname -s)" == "Darwin" ]]; then
   export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-26.0}"
   # macOS 27 ld64 misaligns LINKEDIT string pools in proc-macro dylibs when Cargo
-  # strips debuginfo in release builds; SwiftPM strips the final linked binary.
+  # strips debuginfo in release builds; the final binary is stripped by the host builder.
   export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-none}"
 fi
 cargo "${CARGO_ARGS[@]}"
