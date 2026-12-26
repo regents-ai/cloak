@@ -131,14 +131,14 @@ def run_static_checks() -> list[CheckResult]:
             "flash-attn + q8_0 KV + parallel=1 + sleep-idle enabled" if rt_ok else "missing llama-server memory flags",
         )
     )
-    if (ROOT / "host/Sources/CloakHost/Guest.swift").is_file():
-        guest_swift = read_text("host/Sources/CloakHost/Guest.swift")
+    if (ROOT / "desktop/crates/cloak-platform/src/macos_sealed_guest.m").is_file():
+        guest_adapter = read_text("desktop/crates/cloak-platform/src/macos_sealed_guest.m")
         mac_vm_ok = all(
-            t in guest_swift
+            t in guest_adapter
             for t in (
                 "VZVirtioTraditionalMemoryBalloonDeviceConfiguration",
-                "defaultMemorySize: UInt64 = 2048 << 20",
-                "idleBalloonTargetBytes: UInt64 = 512 << 20",
+                "cfg.memorySize = 2ULL << 30",
+                "setTargetVirtualMachineMemorySize:512ULL << 20",
             )
         )
         checks.append(
