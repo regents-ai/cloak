@@ -13,7 +13,7 @@ use crate::spheres::chat::state::{banner, h_between, inset_box};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::workspace_agent::catalog::route_by_id;
 use cloak_ui_kit::{Btn, ConfirmSheet, Format, NoticeTone, StatusPill, UiSurface};
-use gpui_kit::base::{SelectableText, StyledExt as _};
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -87,23 +87,10 @@ pub(super) fn open_ask_stronger_dialog(
         let rows = st.options.iter().enumerate().map(|(ix, opt)| {
             let is_sel = ix == st.selected_ix;
             let dlg_c = dlg.clone();
-            let (rate_summary, est_for_prompt) = rate_for_option(opt, cur_chars);
-            let price_txt = est_for_prompt
-                .as_deref()
-                .map_or_else(|| rate_summary.clone(), |e| format!("{e} · {rate_summary}"));
-            let left = v_flex()
-                .flex_1()
-                .min_w_0()
-                .items_start()
-                .child(div().text_xs().font_medium().child(opt.model_name))
-                .child(UiSurface::quiet(
-                    format!("{} · {} · {price_txt}", opt.route_name, opt.privacy_label),
-                    cx,
-                ));
             let b = Button::new(format!("chat-stronger-opt-{ix}"))
-                .xsmall()
+                .small()
                 .w_full()
-                .child(left)
+                .label(opt.model_name)
                 .on_click(move |_, _, cx| {
                     dlg_c.update(cx, |s, cx| {
                         s.selected_ix = ix;
@@ -144,9 +131,7 @@ pub(super) fn open_ask_stronger_dialog(
                 v_flex()
                     .w_full()
                     .gap_1()
-                    .child(UiSurface::heading_xs(
-                        "Choose an allowed cloud model & review price",
-                    ))
+                    .child(UiSurface::heading_xs("Cloud model"))
                     .child(
                         v_flex()
                             .id("chat-ask-stronger-models")
@@ -162,11 +147,10 @@ pub(super) fn open_ask_stronger_dialog(
             let (rate_summary, est_for_prompt) = rate_for_option(opt, cur_chars);
             let mut details = vec![
                 format!(
-                    "Destination: {} ({})",
-                    opt.destination_host, opt.transport_note
+                    "{} · {} · {}",
+                    opt.destination_host, opt.transport_note, opt.privacy_label
                 ),
-                format!("Privacy: {}", opt.privacy_label),
-                format!("Published rate: {rate_summary}"),
+                rate_summary,
             ];
             if let Some(est) = est_for_prompt {
                 details.push(format!("Estimate for current question: {est}"));
@@ -174,10 +158,7 @@ pub(super) fn open_ask_stronger_dialog(
             body = body.child(
                 inset_box(cx)
                     .p_2()
-                    .child(UiSurface::heading_xs(format!(
-                        "Selected · {}",
-                        opt.model_name
-                    )))
+                    .child(UiSurface::heading_xs(opt.route_name))
                     .children(details.into_iter().map(|l| UiSurface::quiet(l, cx))),
             );
         }

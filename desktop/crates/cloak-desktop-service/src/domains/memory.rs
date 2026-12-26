@@ -75,7 +75,7 @@ pub fn read_memory_note(file: &Path, limit: usize, sync: bool) -> io::Result<Str
 
 pub(super) struct HermesChange {
     path: PathBuf,
-    before: Option<String>,
+    before: Option<(String, std::time::SystemTime)>,
     written: String,
 }
 
@@ -84,12 +84,22 @@ impl HermesChange {
         if read_text(&self.path)? != self.written {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        if let Some(previous) = &self.before {
-            write_private_file_at_user_path(&self.path, previous.as_bytes())
+        if let Some((previous, modified)) = &self.before {
+            write_private_file_at_user_path(&self.path, previous.as_bytes())?;
+            restore_note_time(&self.path, *modified)
         } else {
             std::fs::remove_file(&self.path)
         }
     }
+}
+
+/// Note selection compares modification times. Failed restores must preserve that order.
+pub(super) fn restore_note_time(path: &Path, stamp: std::time::SystemTime) -> io::Result<()> {
+    reject_symlink_path(path)?;
+    std::fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_modified(stamp)
 }
 
 /// An empty draft removes our section without touching Hermes' own text.
@@ -98,7 +108,7 @@ pub(super) fn update_hermes(file: &Path, draft: &str) -> io::Result<Option<Herme
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let path = hermes_note(file)?;
-    let existed = path.try_exists()?;
+    let modified = file_stamp(&path).map(|s| s.0);
     let original = read_text(&path)?;
     let (before, _, after) = parts(&original)?;
     let base = format!("{before}{after}");
@@ -133,13 +143,13 @@ pub(super) fn update_hermes(file: &Path, draft: &str) -> io::Result<Option<Herme
     {
         make_owner_only_dir(dir)?;
     }
-    if path.try_exists()? != existed || read_text(&path)? != original {
+    if file_stamp(&path).map(|s| s.0) != modified || read_text(&path)? != original {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     write_private_file_at_user_path(&path, merged.as_bytes())?;
     Ok(Some(HermesChange {
         path,
-        before: existed.then_some(original),
+        before: modified.map(|stamp| (original, stamp)),
         written: merged,
     }))
 }
@@ -230,8 +240,18 @@ impl DesktopService {
             // Finish locally so Hermes' own unmarked notes don't replace a just-cleared draft.
             self.require_writable_same_gen(generation)
                 .map_err(io::Error::other)?;
-            write_owner_only_atomically(&file, draft.as_bytes())?;
-            Ok(!sync || update_hermes(&file, draft).is_ok())
+            let linked = if sync {
+                update_hermes(&file, draft)
+            } else {
+                Ok(None)
+            };
+            if let Err(e) = write_owner_only_atomically(&file, draft.as_bytes()) {
+                if let Ok(Some(change)) = linked {
+                    change.undo()?;
+                }
+                return Err(e);
+            }
+            Ok(linked.is_ok())
         })
         .map_err(|e| match e.kind() {
             io::ErrorKind::WouldBlock => "Memory changed. Copy your draft and reopen to compare.",

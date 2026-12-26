@@ -1078,7 +1078,7 @@ impl SavedTurn {
             .thread_by_id(id)
             .ok_or(StartTurnError::NotFound)?;
         let item_id = pending.as_ref().map(|p| p.item.id.clone());
-        if thread.preparing_files && item_id.is_none() {
+        if thread.pending_route_switch.is_some() || (thread.preparing_files && item_id.is_none()) {
             return Err(StartTurnError::Busy);
         }
         let queued = item_id
@@ -1120,6 +1120,7 @@ impl SavedTurn {
         };
         !g.meta.locked
             && scope_for_thread(g, t) == self.scope
+            && t.pending_route_switch.is_none()
             && t.save.in_flight_turn.as_ref() == Some(self)
             && self.agent_model.as_deref().is_none_or(|model| {
                 t.mode == ChatMode::Agent
@@ -1874,7 +1875,7 @@ impl DesktopService {
             .save
             .check_draft(expected_draft_rev, &thread.draft)
             .map_err(StartTurnError::DraftConflict)?;
-        if thread.preparing_files
+        if thread.draft_submission_busy()
             || thread.save.in_flight_turn.as_ref().is_some_and(|turn| {
                 turn.item_id.is_none() && turn.expected_rev == expected_draft_rev
             })

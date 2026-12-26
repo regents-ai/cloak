@@ -896,6 +896,7 @@ fn bundle_helper_dirs(
         ),
         ("cloak-share-worker", MAC_HELPERS),
         ("cloak-dictate", MAC_HELPERS),
+        ("cloak-apple-fm", MAC_HELPERS),
         ("cloak-near", MAC_HELPERS),
         ("cloak-sender", MAC_HELPERS),
         ("cloak-handoff", &[".", "../Helpers", "Helpers", "binaries"]),
@@ -1639,6 +1640,12 @@ fn main() {
                 cx.spawn(async move |cx| {
                     while rx.recv().await.is_ok() {
                         let _ = service.drain_subscriber(&sub);
+                        if !launch_is_dev && cx.update(|cx| {
+                            let registry = cx.global::<MainWindowRegistry>();
+                            !registry.quitting && !registry.opening && registry.active.is_none()
+                        }) {
+                            cloak_desktop::macos_shell_bridge::publish_widget_snapshot(&service, launch_is_dev);
+                        }
                         if instance_lock.has_pending_activation_signals() {
                             cx.update(|cx| {
                                 if !has_live_main_window(cx) {

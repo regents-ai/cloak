@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use cloak_core::storage::{
-    make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path,
-    write_owner_only_atomically,
+    file_stamp, make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path,
+    with_file_lock, write_owner_only_atomically,
 };
 use sha2::{Digest, Sha256};
 
@@ -18,6 +18,7 @@ pub(in crate::domains) struct RawMemoryPair {
     user: Option<Vec<u8>>,
     notes: Option<Vec<u8>>,
     hermes: Vec<crate::domains::memory::HermesChange>,
+    modified: [Option<std::time::SystemTime>; 2],
 }
 
 pub(in crate::domains) fn sha256_hex(bytes: &[u8]) -> String {
@@ -112,6 +113,7 @@ pub(in crate::domains) fn read_memory_raw_pair(data_dir: &Path) -> Result<RawMem
         user,
         notes,
         hermes: Vec::new(),
+        modified: ["USER.md", "MEMORY.md"].map(|f| file_stamp(&dir.join(f)).map(|s| s.0)),
     })
 }
 
@@ -128,20 +130,60 @@ pub(in crate::domains) fn rollback_memory_raw_pair(
     data_dir: &Path,
     prev: &RawMemoryPair,
 ) -> Vec<String> {
-    let dir = data_dir.join("memories");
-    let mut errs = undo_hermes(prev);
-    for (file, bytes) in [
-        ("USER.md", prev.user.as_deref()),
-        ("MEMORY.md", prev.notes.as_deref()),
-    ] {
-        if let Err(e) = restore_raw_file_or_remove(&dir.join(file), bytes, file) {
-            errs.push(e);
-        }
+    with_file_lock(
+        &data_dir.join("config.json"),
+        || -> std::io::Result<Vec<String>> {
+            let mut errors = if prev.hermes.is_empty() || hermes_linked(data_dir) {
+                undo_hermes(prev)
+            } else {
+                vec!["Hermes was disconnected during restore. Review the linked notes.".to_owned()]
+            };
+            let dir = data_dir.join("memories");
+            for i in 0..2 {
+                if let Err(e) = restore_local_note(&dir, prev, i) {
+                    errors.push(e);
+                }
+            }
+            Ok(errors)
+        },
+    )
+    .unwrap_or_else(|e| vec![format!("Couldn’t restore Memory ({e}).")])
+}
+
+fn restore_local_note(dir: &Path, prev: &RawMemoryPair, i: usize) -> Result<(), String> {
+    let (file, bytes) = [("USER.md", &prev.user), ("MEMORY.md", &prev.notes)][i];
+    let path = dir.join(file);
+    restore_raw_file_or_remove(&path, bytes.as_deref(), file)?;
+    if bytes.is_some()
+        && let Some(stamp) = prev.modified[i]
+    {
+        crate::domains::memory::restore_note_time(&path, stamp).map_err(|e| e.to_string())?;
     }
-    errs
+    Ok(())
+}
+
+fn hermes_linked(data_dir: &Path) -> bool {
+    crate::domains::door_gateway::load_readonly_cloak_config(data_dir, None)
+        .local_sync_hermes_memory
 }
 
 pub(in crate::domains) fn write_memory_pair_atomic(
+    data_dir: &Path,
+    user: &str,
+    notes: &str,
+    sync_hermes: bool,
+    prev: &mut RawMemoryPair,
+) -> Result<(), String> {
+    with_file_lock(&data_dir.join("config.json"), || -> std::io::Result<_> {
+        // A note may have changed since archive preflight. Undo must restore the last saved copy.
+        *prev = read_memory_raw_pair(data_dir).map_err(std::io::Error::other)?;
+        let linked = sync_hermes && hermes_linked(data_dir);
+        Ok(write_pair(data_dir, user, notes, linked, prev))
+    })
+    .map_err(|e| e.to_string())?
+}
+
+fn write_pair(
     data_dir: &Path,
     user: &str,
     notes: &str,
@@ -180,7 +222,7 @@ pub(in crate::domains) fn write_memory_pair_atomic(
     if let Err(err) = write_owner_only_atomically(&notes_path, notes_text.as_bytes()) {
         let mut failures = vec![format!("Could not save MEMORY.md: {err}")];
         failures.extend(undo_hermes(prev));
-        if let Err(e) = restore_raw_file_or_remove(&user_path, prev.user.as_deref(), "USER.md") {
+        if let Err(e) = restore_local_note(&dir, prev, 0) {
             failures.push(e);
         }
         return Err(failures.join(" "));

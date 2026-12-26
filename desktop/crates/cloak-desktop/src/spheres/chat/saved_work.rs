@@ -1616,7 +1616,7 @@ fn question_row(
             "waiting-send",
             "Send now",
             false,
-            cur.thread.run_state.is_active(),
+            cur.thread.run_state.is_active() || cur.thread.draft_submission_busy(),
             WaitCmd::Send,
         ))
         .child(mk("waiting-edit", "Edit", true, false, WaitCmd::Edit))
@@ -1639,9 +1639,7 @@ fn start_error(e: StartTurnError) -> Option<String> {
         StartTurnError::WaitingConflict(_) => {
             "This question changed or was removed. Nothing was sent.".into()
         }
-        StartTurnError::Busy => {
-            "An answer is already in progress. You can queue this question.".into()
-        }
+        StartTurnError::Busy => "Finish the current step before sending.".into(),
         StartTurnError::NotFound => "This conversation is no longer available.".into(),
         StartTurnError::EmptyPrompt => "Type a message first.".into(),
         StartTurnError::Storage(_) => {
@@ -1782,9 +1780,14 @@ impl Render for SavedWork {
                 };
                 b.child(self.bar_btn("waiting-open", lbl, sc.clone(), BarCmd::Waiting, cx))
             })
-            .when_some(self.message.as_deref(), |b, msg| {
-                b.child(UiSurface::quiet(Format::end_truncate(msg, 240), cx).min_w_0())
-            });
+            .when_some(
+                v.thread
+                    .pending_route_switch
+                    .as_ref()
+                    .map(|_| "Choose Stay here or New chat.")
+                    .or(self.message.as_deref()),
+                |b, msg| b.child(UiSurface::quiet(Format::end_truncate(msg, 240), cx).min_w_0()),
+            );
 
         let sc_send = sc.clone();
         let reading = v.thread.preparing_files;
@@ -1814,13 +1817,15 @@ impl Render for SavedWork {
                 t.send(w, cx);
             }),
         )
-        .tooltip(if reading {
+        .tooltip(if v.thread.pending_route_switch.is_some() {
+            "Choose Stay here or New chat"
+        } else if reading {
             "Reading attachments"
         } else {
             "Enter to submit · Shift+Enter for a new line"
         })
         .disabled(
-            reading
+            v.thread.draft_submission_busy()
                 || quitting
                 || self.displayed.trim().is_empty()
                 || self.submits.contains_key(&tid),

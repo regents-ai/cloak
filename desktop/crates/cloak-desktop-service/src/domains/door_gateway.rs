@@ -633,6 +633,8 @@ pub struct ModelPreferences {
     pub free_memory: FreeMemory,
     pub proof_freshness: ProofFreshness,
     pub venice_all_tiers: bool,
+    // Older settings leave billing to the imported Mac configuration.
+    pub venice_pays: Option<cloak_core::VenicePays>,
 }
 
 impl ModelPreferences {
@@ -640,6 +642,9 @@ impl ModelPreferences {
         config.free_memory = self.free_memory;
         config.proof_freshness = self.proof_freshness;
         config.venice_all_tiers = self.venice_all_tiers;
+        if let Some(pays) = self.venice_pays {
+            config.venice_pays = pays;
+        }
     }
 }
 
@@ -2506,6 +2511,7 @@ impl DesktopService {
             free_memory: cfg.free_memory,
             proof_freshness: cfg.proof_freshness,
             venice_all_tiers: cfg.venice_all_tiers,
+            venice_pays: Some(cfg.venice_pays),
         }
     }
 

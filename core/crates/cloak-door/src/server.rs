@@ -751,8 +751,13 @@ impl DoorState {
         let mut g = self.lock_inner();
         match route { Some(r) => { g.models_cache.remove(&r); } None => g.models_cache.clear() }
     }
+    fn cached_models(&self, route: DoorRoute) -> Option<Vec<u8>> {
+        self.lock_inner().models_cache.get(&route)
+            .filter(|(at, _)| at.elapsed() < MODELS_CACHE_TTL)
+            .map(|(_, l)| l.clone())
+    }
     async fn models(&self, route: DoorRoute) -> Result<Vec<u8>, DoorFailure> {
-        if let Some(list) = self.try_lock_inner()?.models_cache.get(&route).filter(|(at, _)| at.elapsed() < MODELS_CACHE_TTL).map(|(_, l)| l.clone()) {
+        if let Some(list) = self.cached_models(route) {
             return Ok(list);
         }
         let fresh = self.upstream.list_models(route).await?;
@@ -2856,7 +2861,8 @@ async fn authorize_spend_ctx(
         };
         let quote = SpendQuote {
             idempotency_key: Uuid::new_v4().to_string(), app_id: ctx.admitted.app_id(),
-            service: format!("Connected App · {}", ctx.admitted.name), provider: provider.into(), recipient: None,
+            service: if ctx.admitted.agent { ctx.admitted.name.clone() } else { format!("Connected App · {}", ctx.admitted.name) },
+            provider: provider.into(), recipient: None,
             network, expected_chain_id: network.map(|n| n.chain_id()), funding_kind, asset: asset.into(),
             max_micro_usd: hold, leaves_this_device: leaves_label.into(),
         };
@@ -3049,7 +3055,31 @@ impl<'a> PearlOutcome<'a> {
     }
 }
 
-struct RequestHolds {
+impl DoorState {
+    /// Native Chat and the built-in agent use the same live spending policy and ledger
+    /// as Connected Apps. No app pass, request body or wallet key is stored in the hold.
+    pub async fn reserve_native_inference(
+        &self, route: DoorRoute, origin: &'static str, model: &str, body: &mut Vec<u8>, cap: Option<u64>,
+    ) -> Result<(RequestHolds, u64), DoorFailure> {
+        // No network lookup before admission. Use the same fallback as a missing catalog rate.
+        let pricing = self.cached_models(route).and_then(|list| Pricing::for_request(&list, model, None));
+        let mut caller = AdmittedApp::agent(Uuid::nil(), origin, route);
+        caller.app_per_call_limit = cap;
+        let cfg = self.config();
+        let mut trace = ReqTrace::new(self, &caller, "/v1/chat/completions", Instant::now());
+        trace.model = Some(model.into());
+        let mut holds = RequestHolds::new(self, &caller, None, None, None);
+        holds.native_pricing = pricing;
+        let (amount, _) = authorize_spend_ctx(SpendAuthCtx {
+            state: self, headers: &HeaderMap::new(), cfg: &cfg, admitted: &caller, trace: &trace, route, model,
+            pricing, boundless_base: false, reworded: 0, mask_entities: cfg.firewall_snapshot.mask_entities,
+        }, &mut holds, body).await?;
+        Ok((holds, amount))
+    }
+}
+
+pub struct RequestHolds {
+    native_pricing: Option<Pricing>,
     state: DoorState, app_id: Option<Uuid>, app_name: String, header_task_id: Option<String>,
     tm_data_dir: Option<PathBuf>, reservation_id: Option<Uuid>, perm_hold: Option<(Arc<dyn ContextBackend>, Uuid)>,
     margin_hold: Option<(PathBuf, String, u64)>, pearl_dir: Option<PathBuf>,
@@ -3057,11 +3087,27 @@ struct RequestHolds {
 }
 
 impl RequestHolds {
+    pub fn release_before_dispatch(mut self) {
+        self.finalize_unsettled(true, false, false);
+    }
+
+    pub fn finish_native_error(mut self, error: &DoorFailure) -> bool {
+        // A provider response or a cancelled read alone cannot rule out a signed payment.
+        let released = matches!(error.code, "sender_no_turn" | "sender_spawn_failed" | "sender_boot_failed");
+        self.finalize_unsettled(released, true, !released);
+        released
+    }
+
+    pub fn finish_native_reply(mut self, route: DoorRoute, body: &[u8]) -> Option<u64> {
+        self.settle_charge(hold::charge_detailed(body, self.native_pricing, route), false)
+    }
+
     fn new(
         state: &DoorState, admitted: &AdmittedApp, header_task_id: Option<String>,
         tm_data_dir: Option<PathBuf>, pearl_dir: Option<PathBuf>,
     ) -> Self {
         Self {
+            native_pricing: None,
             state: state.clone(), app_id: admitted.app_id(), app_name: admitted.name.clone(),
             header_task_id, tm_data_dir, reservation_id: None, perm_hold: None, margin_hold: None, pearl_dir, pearl_guard: None,
         }

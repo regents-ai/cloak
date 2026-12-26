@@ -787,6 +787,20 @@ impl DesktopService {
     ) -> Result<BoundlessSessionSnapshot, ServiceError> {
         let (policy, spend_snap) = self.live_spend_policy_and_snapshot();
         let spend_fp = spend_policy_fingerprint(&policy);
+        if policy.enabled && rail.requires_wallet_payment() {
+            use cloak_core::spend_guard::PaymentNetworkId;
+            let network = if rail == BoundlessRailKind::Tempo {
+                PaymentNetworkId::Tempo
+            } else {
+                PaymentNetworkId::Base
+            };
+            if !policy.allowed_networks.contains(&network) {
+                return Err(ServiceError::ExecutionBlocked(format!(
+                    "{} is disabled in spending settings.",
+                    rail.label()
+                )));
+            }
+        }
         let max_allowed = max_boundless_session_budget_micro_usd(&policy, spend_snap.as_ref());
         let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
 
@@ -985,8 +999,14 @@ impl DesktopService {
                         .into(),
                 );
             }
-        } else if g.meta.locked || g.meta.offline_session_enforced || g.meta.apps_paused {
-            return Err("Boundless is unavailable in the current posture.".into());
+        } else if g.meta.locked {
+            return Err("Unlock Cloak before sending to Boundless.".into());
+        } else if g.meta.offline_session_enforced {
+            return Err("End the offline session before sending to Boundless.".into());
+        } else if g.meta.apps_paused {
+            return Err(
+                "Connected Apps is paused. Review app access before resuming in Apps.".into(),
+            );
         }
         // A provider key never draws from another provider's wallet session.
         if matches!(route, DoorRoute::Fluence | DoorRoute::OffRouter) {
@@ -1244,6 +1264,21 @@ impl DesktopService {
         }
         broadcast_workspace_update(&mut g, None);
         Ok(())
+    }
+
+    // Return a proven unused reservation to the same session. Never recreate a revoked session.
+    pub(crate) fn release_unused_tempo_reservation(&self, id: Option<Uuid>, reserved: u64) {
+        let Some(id) = id else { return };
+        let mut g = self.lock_inner();
+        if let Some(s) = g
+            .boundless
+            .active_session
+            .as_mut()
+            .filter(|s| s.session_id == id)
+        {
+            s.used_micro_usd = s.used_micro_usd.saturating_sub(reserved);
+            broadcast_workspace_update(&mut g, None);
+        }
     }
 
     pub(crate) fn revoke_cloud_agent_pass(&self, pass_id: Uuid) {

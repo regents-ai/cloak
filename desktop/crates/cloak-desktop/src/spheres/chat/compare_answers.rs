@@ -428,7 +428,11 @@ pub(crate) fn render_comparison_banner(
         ));
     } else if is_unstarted_draft {
         let locked_or_break = in_break || vc.sess.locked;
-        let send_disabled = locked_or_break || live_chars == 0 || !route_allowed;
+        let send_disabled = locked_or_break
+            || live_chars == 0
+            || !route_allowed
+            || t.draft_submission_busy()
+            || !t.attachments.is_empty();
         acts = acts.child(ctx.btn(
             "chat-compare-banner-send",
             "Send to cloud",

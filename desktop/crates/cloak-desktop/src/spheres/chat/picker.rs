@@ -607,6 +607,7 @@ pub(crate) fn render_route_lock_banner(
                     Some(&ex),
                 );
                 if next.active_thread_id != prev {
+                    e_inp.update(cx, |s, cx| s.set_value("", w, cx));
                     c.switch_thread(next.active_thread_id, w, cx);
                 } else {
                     c.notify(cx);

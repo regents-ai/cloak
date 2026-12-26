@@ -288,7 +288,7 @@ default_struct! {
     pub near_selected_trace_idx: usize,
     pub near_exports: Option<super::traces::TraceList>,
     pub near_traces_slot: AsyncSlot,
-    pub venice_pays_with_key: bool = true,
+    pub venice_pays_with_key: bool,
     pub venice_all_tiers: bool,
     pub venice_topup_open: bool,
     pub venice_rate_tier_filter: &'static str = "All",
@@ -568,6 +568,7 @@ impl CloudUiState {
         self.prime_tor = rs.prime_tor;
         self.near_require_signature = rs.near_require_signature;
         self.venice_all_tiers = rs.venice_all_tiers;
+        self.venice_pays_with_key = rs.venice_pays == cloak_core::VenicePays::Key;
         self.surplus_require_zdr = rs.surplus_require_zdr;
         self.openrouter_require_zdr = rs.openrouter_require_zdr;
         self.engy_require_zdr = rs.engy_require_zdr;

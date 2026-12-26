@@ -466,7 +466,7 @@ build_and_stage_widgets() {
   local sdk swiftc toolchain widget_min_macos widget_triple xcode_build
   local bridge_src="$ROOT/app/Sources/CloakWidgetBridge/WidgetBridge.swift"
   local widget_src="$ROOT/app/Sources/CloakWidgets/CloakWidgetBundle.swift"
-  local widget_cache="${CARGO_TARGET_DIR}/macos-widgets"
+  local widget_cache="${STAGE_ROOT}/macos-widgets"
   local bridge_obj="$widget_cache/CloakWidgetBridge.o"
   local bridge_mod="$widget_cache/CloakWidgetBridge.swiftmodule"
   local widget_bin="$widget_cache/CloakWidgets"
@@ -494,28 +494,17 @@ build_and_stage_widgets() {
   printf '%s\n' '["AppIntent","AppEnum","AppShortcutsProvider","SetValueIntent","WidgetConfigurationIntent","ControlConfigurationIntent"]' \
     > "$widget_cache/protocols.json"
 
-  local widget_sig="${widget_triple}|${xcode_build}|${widget_min_macos}"
-  local rebuild_widgets=0
-  if [ ! -f "$widget_bin" ] || [ ! -f "$widget_values" ] ||
-     [ "$(cat "$widget_cache/widget.sig" 2>/dev/null || true)" != "$widget_sig" ] ||
-     [ "$bridge_src" -nt "$widget_bin" ] || [ "$widget_src" -nt "$widget_bin" ]; then
-    rebuild_widgets=1
-  fi
-
-  if [ "$rebuild_widgets" -eq 1 ]; then
-    echo "==> Building existing 0.11.12 CloakWidgets.appex (${widget_triple})"
-    "$swiftc" -swift-version 6 -O -module-name CloakWidgetBridge -sdk "$sdk" -target "$widget_triple" \
-      -parse-as-library -whole-module-optimization -emit-module -emit-object \
-      -emit-module-path "$bridge_mod" "$bridge_src" -o "$bridge_obj"
-    "$swiftc" -swift-version 6 -O -module-name CloakWidgets -sdk "$sdk" -target "$widget_triple" \
-      -parse-as-library -whole-module-optimization -I "$widget_cache" \
-      -Xfrontend -const-gather-protocols-file -Xfrontend "$widget_cache/protocols.json" \
-      -Xfrontend -emit-const-values-path -Xfrontend "$widget_values" \
-      "$widget_src" "$bridge_obj" \
-      -framework WidgetKit -framework SwiftUI -framework AppIntents -framework AppKit \
-      -Xlinker -rpath -Xlinker /usr/lib/swift -o "$widget_bin"
-    printf '%s\n' "$widget_sig" > "$widget_cache/widget.sig"
-  fi
+  echo "==> Building existing 0.11.12 CloakWidgets.appex (${widget_triple})"
+  "$swiftc" -swift-version 6 -O -module-name CloakWidgetBridge -sdk "$sdk" -target "$widget_triple" \
+    -parse-as-library -whole-module-optimization -emit-module -emit-object \
+    -emit-module-path "$bridge_mod" "$bridge_src" -o "$bridge_obj"
+  "$swiftc" -swift-version 6 -O -module-name CloakWidgets -sdk "$sdk" -target "$widget_triple" \
+    -parse-as-library -whole-module-optimization -I "$widget_cache" \
+    -Xfrontend -const-gather-protocols-file -Xfrontend "$widget_cache/protocols.json" \
+    -Xfrontend -emit-const-values-path -Xfrontend "$widget_values" \
+    "$widget_src" "$bridge_obj" \
+    -framework WidgetKit -framework SwiftUI -framework AppIntents -framework AppKit \
+    -Xlinker -rpath -Xlinker /usr/lib/swift -o "$widget_bin"
 
   mkdir -p "$appex/Contents/MacOS" "$appex/Contents/Resources"
   install -m 0755 "$widget_bin" "$appex/Contents/MacOS/CloakWidgets"

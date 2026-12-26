@@ -119,7 +119,7 @@ if [ -n "$RUNTIME_PACKS_MANIFEST" ] && [ -f "$RUNTIME_PACKS_MANIFEST" ]; then
 fi
 
 echo "==> Building signed macOS GPUI Cloak.app (${VERSION}, channel=${CHANNEL})"
-bash "$SCRIPT_DIR/build_macos_dev.sh" "${BUILD_ARGS[@]}"
+CLOAK_SIGN_IDENTITY="$IDENTITY" bash "$SCRIPT_DIR/build_macos_dev.sh" "${BUILD_ARGS[@]}"
 
 RELEASE="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
 BUILD="$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")"
@@ -128,7 +128,8 @@ TAG="${RELEASE}-${BUILD}"
 echo "==> Running isolated --smoke-window-json verification on Cloak.app"
 SMOKE_DATA="$WORK/smoke-data"
 mkdir -p "$SMOKE_DATA"
-SMOKE_JSON="$(CLOAK_DATA_DIR="$SMOKE_DATA" "$APP/Contents/MacOS/cloak-desktop" --smoke-window-json -)"
+# Keep the disposable profile out of the signed app's live WidgetKit group.
+SMOKE_JSON="$(CLOAK_DEV=1 CLOAK_DATA_DIR="$SMOKE_DATA" "$APP/Contents/MacOS/cloak-desktop" --smoke-window-json -)"
 printf '%s\n' "$SMOKE_JSON"
 python3 - "$SMOKE_JSON" <<'PY'
 import json, sys

@@ -99,7 +99,15 @@ pub fn publish_widget_snapshot(service: &DesktopService, is_dev: bool) {
         let ready = !ws.missing_local_model || service.cached_apple_foundation_ready();
         (mode, ready)
     };
-    let payload = build_widget_snapshot_from_door(&door, locked, offline, active_mode, local_ready);
+    let mut payload =
+        build_widget_snapshot_from_door(&door, locked, offline, active_mode, local_ready);
+    if !locked {
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        payload.anon_v_expiry_days = service
+            .zkapi_deposit_snapshot()
+            .deposit_expires
+            .map(|expiry| (expiry.saturating_sub(now) / 86_400) as i64);
+    }
     write_widget_snapshot(is_dev, &payload);
     reload_os_widgets_and_controls(is_dev);
 }

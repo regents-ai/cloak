@@ -2284,7 +2284,7 @@ impl WorkspaceWindow {
                 parts.extend(saved_mask.map(|m| format!("Gateway key {m}")));
             } else if accepts_key {
                 parts.push(match saved_mask {
-                    Some(m) => format!("API key saved · {m} · Used by Chat and Agent"),
+                    Some(m) => format!("API key saved · {m}"),
                     None if key == CloudProviderKey::Blackthorn => {
                         "API key optional with a signed-in bridge".into()
                     }
@@ -3501,6 +3501,26 @@ impl WorkspaceWindow {
         )
     }
 
+    fn save_venice_choice(
+        &mut self,
+        choice: impl FnOnce(&mut cloak_desktop_service::domains::door_gateway::ModelPreferences),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = self.live_cloud_stamp(cx) else {
+            return;
+        };
+        let mut prefs = self.service.model_preferences();
+        choice(&mut prefs);
+        if self.save_model_preferences(prefs, cx) {
+            self.update_cloud_ui(cx, |st| st.status_notice = None);
+            self.refresh_all_stores(cx);
+        } else {
+            self.update_cloud_ui(cx, |st| {
+                st.set_notice("Couldn’t save Venice settings.", live)
+            });
+        }
+    }
+
     fn render_venice_panel(&self, panel: ProviderPanel<'_>, cx: &mut Context<Self>) -> Div {
         let (ui, stamp) = (panel.ui, panel.stamp);
         let preview = self.preview_provider_metrics(cx);
@@ -3533,23 +3553,36 @@ impl WorkspaceWindow {
         }
         let tiers = ["All", "Private ZDR", "TEE Declared"].map(|t| (t, t));
         let mut rows = vec![
-            self.cloud_ch(
+            Row::sub(
                 "Pay with",
-                "Choose whether new Venice chats spend DIEM/USD key credits or Base USDC x402.",
-                (
+                "Applies to new Venice requests.",
+                SectionTabs::view_choices(
                     "venice-pay",
-                    &[(true, "Venice Account (DIEM)"), (false, "Base USDC (x402)")],
+                    &[(true, "Account · API key"), (false, "Base · USDC")],
                     ui.venice_pays_with_key,
+                    |this: &mut Self, key, cx| {
+                        let pays = if key {
+                            cloak_core::VenicePays::Key
+                        } else {
+                            cloak_core::VenicePays::Wallet
+                        };
+                        this.save_venice_choice(|prefs| prefs.venice_pays = Some(pays), cx);
+                    },
+                    cx,
                 ),
-                |st, v| st.venice_pays_with_key = v,
                 cx,
             ),
-            self.cloud_sw(
-                "venice-all-tiers-switch",
-                "Show Anonymized (All Tiers) models",
-                "Off by default. Non-private tiers allow upstream model companies to retain prompts.",
-                ui.venice_all_tiers,
-                |st, v| st.venice_all_tiers = v,
+            Row::view_switch(
+                "Include anonymized models",
+                "Upstream providers may retain prompts.",
+                (
+                    "venice-all-tiers-switch",
+                    ui.venice_all_tiers,
+                    stamp.offline || !stamp.effective_profile.allows_any_cloud(),
+                ),
+                |this: &mut Self, v, cx| {
+                    this.save_venice_choice(|prefs| prefs.venice_all_tiers = v, cx)
+                },
                 cx,
             ),
             self.token_tor_switch_row("venice-token-tor-switch", panel, cx),
@@ -3558,10 +3591,17 @@ impl WorkspaceWindow {
                 if filtered.is_empty() && !preview {
                     "Save a Venice API key and run Check Health & Balance to load live RPM/TPM limits.".into()
                 } else {
-                    format!("{} shown · filter by tier", Format::plural(filtered.len(), "model", "models"))
+                    format!(
+                        "{} shown · filter by tier",
+                        Format::plural(filtered.len(), "model", "models")
+                    )
                 },
                 Btn::pair(
-                    self.cloud_choices(("venice-tier", &tiers, ui.venice_rate_tier_filter), |st, t| st.venice_rate_tier_filter = t, cx),
+                    self.cloud_choices(
+                        ("venice-tier", &tiers, ui.venice_rate_tier_filter),
+                        |st, t| st.venice_rate_tier_filter = t,
+                        cx,
+                    ),
                     Btn::v_ghost(
                         "venice-topup-toggle",
                         Format::pick(ui.venice_topup_open, "Hide Top-Up", "Top Up…"),

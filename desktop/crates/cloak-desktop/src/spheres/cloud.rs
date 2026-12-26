@@ -320,11 +320,18 @@ impl WorkspaceWindow {
             session.security_profile
         };
         let pending_sub = self.take_cloud_route(cx);
-        let live_token_tor = (!locked).then(|| self.service.door_route_settings().token_tor);
+        let live = (!locked).then(|| self.service.door_route_settings());
+        let route_changed = |ui: &state::CloudUiState| {
+            live.as_ref().is_some_and(|rs| {
+                ui.token_tor != rs.token_tor
+                    || ui.venice_pays_with_key != (rs.venice_pays == cloak_core::VenicePays::Key)
+                    || ui.venice_all_tiers != rs.venice_all_tiers
+            })
+        };
         let (ui, stamp) = if pending_sub.is_none()
             && let Some(ui) = self.cloud_ui(cx)
             && (locked || ui.hydrated_from_config)
-            && live_token_tor.is_none_or(|t| ui.token_tor == t)
+            && !route_changed(ui)
             && !ui.needs_reconcile(epoch, generation, profile, offline, tor)
         {
             (
@@ -338,8 +345,10 @@ impl WorkspaceWindow {
             if let Some(sub) = pending_sub {
                 ui.apply_sub_route(Some(sub), None);
             }
-            if !ui.hydrated_from_config && !locked {
-                ui.hydrate_from_route_settings(&self.service.door_route_settings());
+            if !ui.hydrated_from_config
+                && let Some(rs) = live.as_ref()
+            {
+                ui.hydrate_from_route_settings(rs);
                 ui.hydrate_pearl_from_disk(&self.service.data_dir());
             } else if pending_sub.is_some()
                 && !locked
@@ -347,11 +356,13 @@ impl WorkspaceWindow {
             {
                 ui.hydrate_pearl_from_disk(&self.service.data_dir());
             }
-            if let Some(t) = live_token_tor
-                && ui.token_tor != t
+            if let Some(rs) = live.as_ref()
+                && route_changed(ui)
             {
                 detail::reset_cloud_transport(ui);
-                ui.token_tor = t;
+                ui.token_tor = rs.token_tor;
+                ui.venice_pays_with_key = rs.venice_pays == cloak_core::VenicePays::Key;
+                ui.venice_all_tiers = rs.venice_all_tiers;
             }
             let stamp = ui.reconcile_posture_persistent(epoch, generation, profile, offline, tor);
             (ui.clone(), stamp)

@@ -935,10 +935,16 @@ impl WorkspaceWindow {
             .child(footer)
     }
 
-    fn save_model_preferences(&self, next: ModelPreferences, cx: &mut Context<Self>) {
-        if self.update_settings_prefs(cx, |p| p.model_preferences = Some(next)) {
-            self.service.apply_model_preferences(next);
+    pub(in crate::spheres) fn save_model_preferences(
+        &self,
+        next: ModelPreferences,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.update_settings_prefs(cx, |p| p.model_preferences = Some(next)) {
+            return false;
         }
+        self.service.apply_model_preferences(next);
+        true
     }
 
     fn cover_log(&self, p: &mut Page<SysAct>, dis: bool) -> AnyElement {

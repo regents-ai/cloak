@@ -2380,9 +2380,8 @@ pub(crate) fn prepare_ask_dispatch(
         );
         let prefers_apple_fm = input.local_media.is_empty()
             && input.apple_foundation_helper.is_some()
-            && (plan_res.is_err()
-                || input.selected_model_id.is_none()
-                || input.selected_model_id == Some("apple-foundation"));
+            && (input.selected_model_id == Some("apple-foundation")
+                || (input.selected_model_id.is_none() && plan_res.is_err()));
         if prefers_apple_fm && let Some(helper_path) = input.apple_foundation_helper {
             let user_part = format_user_prompt_with_attachments(input.prompt, input.attachments);
             let personal = input
@@ -2508,6 +2507,7 @@ pub(crate) fn prepare_ask_dispatch(
     if door_route == DoorRoute::Venice
         && let Some(obj) = payload_val.as_object_mut()
     {
+        obj.insert("stream_options".into(), json!({ "include_usage": true }));
         obj.insert(
             "venice_parameters".into(),
             json!({ "include_venice_system_prompt": false, "enable_web_search": "off" }),
@@ -4261,7 +4261,14 @@ async fn execute_ask_async(
                         on_chunk,
                     ))
                     .await?
-                    .map_err(|e| stream_error(e.message))?,
+                    .map_err(|e| match e.code {
+                        "venice_unavailable"
+                        | "venice_api_key_missing"
+                        | "venice_unauthorized"
+                        | "insufficient_funds"
+                        | "model_not_found" => AskFailure::preserved(e.message),
+                        _ => stream_error(e.message),
+                    })?,
                 VeniceAskAuth::Wallet { address, key } => {
                     let chat_url = client.chat_url();
                     let sign_in = cancel
@@ -4654,7 +4661,7 @@ async fn execute_ask_async(
             sender_bin,
             transport,
         } => {
-            let (_session_id, _cap) = service
+            let (session, cap) = service
                 .check_boundless_ask_session(
                     BoundlessRailKind::Tempo,
                     &cloud.model_id,
@@ -4664,36 +4671,36 @@ async fn execute_ask_async(
                 .map_err(AskFailure::preserved)?;
             let route_note = if via_tor { " via Tor" } else { "" };
             activity(format!(
-                "Paying Boundless Tempo MPP ({}{route_note})...",
+                "Checking Boundless Tempo ({}{route_note})…",
                 cloud.model_id
             ));
-            let raw_bytes = run_boundless_tempo_turn(
+            let (raw_bytes, cost) = run_boundless_tempo_turn(
                 service,
                 data_dir,
-                &wallet_key,
                 sender_bin,
                 tor_proxy,
-                &cloud.masked_body,
+                TempoTurn {
+                    model: &cloud.model_id,
+                    masked_body: &cloud.masked_body,
+                    payer: &payer_address,
+                    wallet_key: &wallet_key,
+                    transport: &transport,
+                    session,
+                    cap,
+                    agent_pass: None,
+                },
                 cancel,
             )
             .await
-            .map_err(|e| AskFailure::preserved(e.message))?;
-            let req_model = cloud.model_id.clone();
-            let completion = cloud.chat_json_reply(
+            .map_err(|e| AskFailure::request(e.message, e.code == "tempo_outcome_pending"))?;
+            let mut completion = cloud.chat_json_reply(
                 "Boundless (Tempo)",
                 "api.inference.boundless.network",
                 &raw_bytes,
                 format!("Tempo MPP channel (USDC.e){tor_tag}"),
-                true,
+                false,
             )?;
-            record_boundless_turn(
-                service,
-                BoundlessRailKind::Tempo,
-                "Chat",
-                completion.observed_model.clone().unwrap_or(req_model),
-                "Tempo channel settled",
-                None,
-            );
+            completion.observed_cost_micros = cost;
             Ok(completion)
         }
         CloudAskProvider::Zkapi => {
@@ -5604,20 +5611,55 @@ fn record_boundless_turn(
     });
 }
 
+struct TempoTurn<'a> {
+    model: &'a str,
+    masked_body: &'a [u8],
+    payer: &'a str,
+    wallet_key: &'a WalletSigningKey,
+    transport: &'a str,
+    session: Option<Uuid>,
+    cap: u64,
+    agent_pass: Option<Uuid>,
+}
+
 async fn run_boundless_tempo_turn(
     service: &DesktopService,
     data_dir: &Path,
-    wallet_key: &WalletSigningKey,
     sender_bin: Option<PathBuf>,
     tor_proxy: Option<String>,
-    masked_body: &[u8],
+    turn: TempoTurn<'_>,
     cancel: &ActiveRunCancel,
-) -> Result<Vec<u8>, DoorFailure> {
+) -> Result<(Vec<u8>, Option<u64>), DoorFailure> {
+    let door = service.door_spend_sink().ok_or_else(|| {
+        DoorFailure::unavailable("spend_unavailable", "Spending history is unavailable.")
+    })?;
+    let via_tor = tor_proxy.is_some();
+    let mut body =
+        force_non_stream_json(turn.masked_body, Some(turn.model)).map_err(DoorFailure::invalid)?;
     let tempo_gate = service.door_tempo_gate();
-    let _tempo_lock = tempo_gate.lock().await;
+    let _tempo_lock = cancel
+        .until_stopped_before_send(tempo_gate.lock())
+        .await
+        .map_err(|_| DoorFailure::cancelled("Stopped before sending."))?;
     let deposit_path = data_dir.join("tempo-deposit.json");
     let deposit = load_tempo_deposit_file(&deposit_path).map_err(DoorFailure::invalid)?;
-    let (_tor_guard, sender) = acquire_sender_cancellable(
+    let origin = if turn.agent_pass.is_some() {
+        "Nanocode"
+    } else {
+        "Chat"
+    };
+    let (hold, amount) = cancel
+        .until_stopped_before_send(door.reserve_native_inference(
+            DoorRoute::Tempo,
+            origin,
+            turn.model,
+            &mut body,
+            Some(turn.cap),
+        ))
+        .await
+        .map_err(|_| DoorFailure::cancelled("Stopped before sending."))??;
+
+    let (_tor_guard, sender) = match acquire_sender_cancellable(
         service,
         sender_bin,
         data_dir.to_path_buf(),
@@ -5625,22 +5667,92 @@ async fn run_boundless_tempo_turn(
         cancel,
     )
     .await
-    .map_err(|e| DoorFailure::invalid(e.into_message()))?;
-    let body = force_non_stream_json(masked_body, None).map_err(DoorFailure::invalid)?;
-    let dep_write = deposit_path.clone();
-    cancel
+    {
+        Ok(sender) => sender,
+        Err(error) => {
+            hold.release_before_dispatch();
+            return Err(DoorFailure::invalid(error.into_message()));
+        }
+    };
+    // Queueing and starting the helper can outlive the original session.
+    let authorize = || -> Result<(), String> {
+        let cfg = door.config();
+        if cancel.is_cancelled()
+            || cfg.firewall_snapshot.token_tor != via_tor
+            || !cfg.effective_security_profile().allows_token_inference()
+        {
+            return Err("The request or its Cloud route changed. Review it before sending.".into());
+        }
+        let (session, cap) = match turn.agent_pass {
+            Some(pass) => (turn.session, service.revalidate_cloud_agent_pass(pass)?),
+            None => service.check_boundless_ask_session(
+                BoundlessRailKind::Tempo,
+                turn.model,
+                turn.transport,
+                Some(turn.payer),
+            )?,
+        };
+        if session != turn.session || amount > cap {
+            return Err("The Tempo request exceeds the current session or spending limit.".into());
+        }
+        service.consume_boundless_session_budget(session, amount)
+    };
+    if let Err(reason) = authorize() {
+        hold.release_before_dispatch();
+        return Err(DoorFailure::payment_required(
+            "tempo_session_changed",
+            reason,
+        ));
+    }
+    let result = cancel
         .until_stopped(sender.boundless_chat_completion(
-            wallet_key,
+            turn.wallet_key,
             deposit,
             &body,
             &fresh_64_hex_identity(),
             false,
             move |new_state| {
-                write_owner_only_atomically(&dep_write, new_state).map_err(|e| e.to_string())
+                write_owner_only_atomically(&deposit_path, new_state).map_err(|e| e.to_string())
             },
         ))
         .await
-        .map_err(|_| DoorFailure::cancelled("Stopped."))?
+        .map_err(|_| DoorFailure::cancelled("Stopped."))
+        .and_then(|r| r);
+    let bytes = match result {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            if hold.finish_native_error(&err) {
+                service.release_unused_tempo_reservation(turn.session, amount);
+                return Err(err);
+            }
+            record_boundless_turn(
+                service,
+                BoundlessRailKind::Tempo,
+                origin,
+                turn.model.to_owned(),
+                "Tempo payment unconfirmed",
+                None,
+            );
+            return Err(DoorFailure::unavailable(
+                "tempo_outcome_pending",
+                "Tempo payment unconfirmed. Check Cloud activity before retrying.",
+            ));
+        }
+    };
+    let cost = hold.finish_native_reply(DoorRoute::Tempo, &bytes);
+    record_boundless_turn(
+        service,
+        BoundlessRailKind::Tempo,
+        origin,
+        turn.model.to_owned(),
+        if cost.is_some() {
+            "Tempo usage estimate"
+        } else {
+            "Tempo cost pending"
+        },
+        cost.map(|value| (value, 0, None, None)),
+    );
+    Ok((bytes, cost))
 }
 
 fn load_tempo_deposit_file(path: &Path) -> Result<Option<Value>, String> {
@@ -5918,33 +6030,33 @@ impl UpstreamAdapter for CloudAgentUpstream {
                     )
                 }
                 DoorRoute::Tempo => {
-                    let (_, wallet_key) = self.plan.wallet.as_ref().ok_or_else(|| {
+                    let (payer, wallet_key) = self.plan.wallet.as_ref().ok_or_else(|| {
                         DoorFailure::payment_required(
                             "tempo_wallet_missing",
                             "Boundless Tempo wallet is missing.",
                         )
                     })?;
-                    let bytes = run_boundless_tempo_turn(
+                    let (bytes, cost) = run_boundless_tempo_turn(
                         self.service.get(),
                         &self.plan.data_dir,
-                        wallet_key,
                         self.plan.sender_bin.clone(),
                         self.plan.tor_proxy.clone(),
-                        &protected.data,
+                        TempoTurn {
+                            model: &self.plan.model_id,
+                            masked_body: &protected.data,
+                            payer,
+                            wallet_key,
+                            transport: &self.plan.transport,
+                            session: self.session_id,
+                            cap: live_cap,
+                            agent_pass: Some(self.pass_id),
+                        },
                         &self.cancel,
                     )
                     .await?;
-                    record_boundless_turn(
-                        self.service.get(),
-                        BoundlessRailKind::Tempo,
-                        "Nanocode",
-                        self.plan.model_id.clone(),
-                        "Tempo channel settled",
-                        None,
-                    );
                     (
                         bytes,
-                        None,
+                        cost,
                         format!("Boundless Tempo MPP (Nanocode · 1h session){tor_tag}"),
                     )
                 }

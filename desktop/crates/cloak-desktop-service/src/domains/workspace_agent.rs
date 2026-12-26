@@ -387,6 +387,10 @@ impl ConversationThread {
             })
     }
 
+    pub fn draft_submission_busy(&self) -> bool {
+        self.preparing_files || self.pending_route_switch.is_some()
+    }
+
     pub(crate) fn clear_route_switch_prompt(&mut self) {
         self.route_change_prompt = None;
         self.pending_route_switch = None;
@@ -3790,6 +3794,9 @@ impl DesktopService {
                     && (t.selected_route_id != route_id
                         || t.selected_model_id != chosen.model_id
                         || t.selected_model != chosen.display_name);
+                if !def.is_cloud && t.messages.is_empty() {
+                    t.answer_comparison = None;
+                }
                 if empty_local {
                     t.apply_local_model(chosen.model_id.clone(), chosen.display_name.clone());
                 } else {
@@ -4704,6 +4711,7 @@ impl DesktopService {
         }
         let current = g.workspace_agent.require_thread(thread_id)?;
         if current.thread_generation != thread_gen
+            || current.pending_route_switch.is_some()
             || current.save.in_flight_turn.as_ref() != saved_turn
             || approved_review.is_some_and(|identity| {
                 identity != (current.thread_generation, current.active_run_generation)
