@@ -452,6 +452,17 @@ pub fn prove(
     reserved: &mut Reservations,
     persist: impl FnOnce(&Reservations) -> Result<()>,
 ) -> Result<Value> {
+    prove_while_active(state, request, approved, reserved, persist, || Ok(()))
+}
+
+pub fn prove_while_active(
+    state: &WalletState,
+    request: &SpendRequest,
+    approved: &SpendReview,
+    reserved: &mut Reservations,
+    persist: impl FnOnce(&Reservations) -> Result<()>,
+    active: impl Fn() -> Result<()>,
+) -> Result<Value> {
     let plan = prepare(state, request, reserved)?;
     ensure!(plan.review == *approved, "Spend changed. Review it again.");
     fresh(plan.review.timestamp)?;
@@ -460,6 +471,7 @@ pub fn prove(
     // Only proof blinding changes between attempts. A fresh deposit nonce
     // would change the approved body and must go back through review.
     for _ in 0..3 {
+        active()?;
         let built = draft.prove().map_err(anyhow::Error::msg)?;
         let payload = Zeroizing::new(built.payload);
         let proof = Zeroizing::new(built.spend.proof);

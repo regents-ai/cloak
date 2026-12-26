@@ -116,6 +116,7 @@ impl TacitUiState {
     }
 
     pub(super) fn cancel_network_only(&mut self) {
+        self.wallet.cancel_scan();
         for (_, id) in [
             self.live_req.take(),
             self.pq_req.take(),

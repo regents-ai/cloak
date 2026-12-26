@@ -43,18 +43,30 @@ pub(super) struct Local {
 }
 
 impl Local {
-    pub(super) fn reset(&mut self) {
-        if let Some(job) = self.run.take() {
+    fn stop(&self) {
+        if let Some(job) = &self.run {
             job.stopped.store(true, Ordering::Release);
             if job.network {
                 cancel_live_request(&job.id);
             }
         }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.stop();
         *self = Self::default();
     }
 
     pub(super) fn busy(&self) -> bool {
         self.run.is_some()
+    }
+}
+
+impl WalletPanel {
+    pub(in super::super) fn cancel_scan(&mut self) {
+        if self.local.run.as_ref().is_some_and(|job| job.network) {
+            self.reset();
+        }
     }
 }
 
@@ -70,11 +82,27 @@ enum JobKind {
 }
 
 impl WorkspaceWindow {
+    fn starfish_unavailable(&self, cx: &Context<Self>) -> Option<&'static str> {
+        let session = self.session.read(cx);
+        if session.offline_session_enforced
+            || session.security_profile == SecurityProfile::LocalOnly
+        {
+            Some("Starfish wallet is unavailable in Offline or Local Only mode.")
+        } else if session.apps_paused {
+            Some("Resume Apps to use this wallet.")
+        } else {
+            None
+        }
+    }
+
     fn native_job(&self, kind: JobKind, cx: &mut Context<Self>) {
-        if !self.wallet_visible(cx) || self.session.read(cx).apps_paused {
+        let scan = matches!(kind, JobKind::Scan);
+        if self.starfish_unavailable(cx).is_some()
+            || !self.wallet_visible(cx)
+            || (scan && !self.session.read(cx).tor_available)
+        {
             return;
         }
-        let scan = matches!(kind, JobKind::Scan);
         let label = match &kind {
             JobKind::Check => "Checking this profile…",
             JobKind::ListEvm => "Checking your Ethereum accounts…",
@@ -194,15 +222,23 @@ impl WorkspaceWindow {
         cx.spawn(async move |weak, cx| {
             let result = cx.background_executor().spawn(work).await;
             let _ = weak.update(cx, |w, cx| {
-                let stale = w.pf_posture_stale(generation, epoch);
+                let stale = !w.service.snapshot().is_ok_and(|s| {
+                    ApprovalArea::Private.matches(&s, generation, epoch, scan) && !s.apps_paused
+                });
                 w.pf_update(cx, |s| {
                     let p = &mut s.tacit.wallet;
-                    if p.local.run.take_if(|r| ticket.ptr_eq(&Arc::downgrade(r))).is_none() {
+                    let Some(job) = p.local.run.take_if(|r| ticket.ptr_eq(&Arc::downgrade(r))) else {
                         return;
-                    }
+                    };
                     if stale || s.ui_generation != ui || s.privacy_shield_hidden
                         || s.active_rail != PrivateFundsRailId::Tacit {
                         *p = WalletPanel::default();
+                        return;
+                    }
+                    if job.stopped.load(Ordering::Acquire) && !matches!(result, Ok(Some(Outcome::Saved))) {
+                        *p = WalletPanel::default();
+                        p.local.attempted = true;
+                        s.set_status("Stopped. Check saved files and reserved notes before retrying.");
                         return;
                     }
                     match result {
@@ -279,31 +315,21 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let local = &panel.local;
-        if self.session.read(cx).apps_paused {
-            rows.push(Row::sub(
-                "Starfish wallet",
-                "Resume Apps to use this wallet.",
-                UiSurface::bar(),
-                cx,
-            ));
+        if let Some(reason) = self.starfish_unavailable(cx) {
+            rows.push(Row::sub("Starfish wallet", reason, UiSurface::bar(), cx));
             return true;
         }
         let disabled = busy;
         if let Some(job) = &local.run {
+            let stopping = job.stopped.load(Ordering::Acquire);
             rows.push(Row::sub(
                 "Starfish wallet",
-                job.label,
+                if stopping { "Stopping…" } else { job.label },
                 self.state_button(
                     "native-stop",
                     "Cancel",
-                    false,
-                    |s| {
-                        s.tacit.wallet.local.reset();
-                        s.tacit.wallet = WalletPanel::default();
-                        s.set_status(
-                            "Stopped. Check any saved backup or reserved notes before retrying.",
-                        );
-                    },
+                    stopping,
+                    |s| s.tacit.wallet.local.stop(),
                     cx,
                 ),
                 cx,

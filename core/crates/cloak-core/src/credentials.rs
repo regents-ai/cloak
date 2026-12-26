@@ -600,7 +600,7 @@ impl EncryptedCredentialStore {
             partial: !missing.is_empty(),
             entry_count: count,
             sha256_prefix: hex::encode(&Sha256::digest(&sealed)[..8]),
-            summary,
+            summary: format!("{summary} Back up each shared wallet separately in Wallets → Recovery (.cloakseed)."),
         })
     }
 

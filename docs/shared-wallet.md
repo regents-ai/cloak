@@ -2,6 +2,10 @@
 
 Open **Cloud → Wallets** to see **Wallets & Recovery**. You can use an existing EVM account immediately. Cloak leaves each app on its current account until you approve a change. Using the same public address across apps can link their activity.
 
+Boundless uses the selected account for both Base and Tempo. Changing it ends the previous spending session.
+A queued request that loses its payer needs a fresh review. If you already signed a payment, check its receipt before retrying.
+Using one address across services can link activity. Each network keeps its own balance.
+
 ## Choose what to share
 
 - **Connect an app** to a specific address. Approve the app and account in the owner prompt. Disconnecting it leaves that payment slot empty. A change does not move funds, clear debts or revoke existing on-chain permissions.

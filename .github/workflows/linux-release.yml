@@ -155,9 +155,11 @@ jobs:
             ./scripts/linux/verify-installed-linux.sh "${EXTRA_ARGS[@]}" --report "linux-release-${{ matrix.arch }}-report.json"
             cat "linux-release-${{ matrix.arch }}-report.json"
             cargo test --manifest-path core/Cargo.toml -p cloak-model-share --test worker_confinement -- --nocapture
-          ) || DEB_STATUS=$?
+          ) &
+          DEB_PID=$!
 
           RPM_STATUS=0
+          wait "$DEB_PID" || DEB_STATUS=$?
           wait "$RPM_PID" || RPM_STATUS=$?
           echo "::group::Fedora 41 .rpm verification (exit $RPM_STATUS)"
           cat "$RUNNER_TEMP/rpm-verify.log"

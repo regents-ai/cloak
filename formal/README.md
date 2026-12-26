@@ -1,6 +1,6 @@
 # Regents Cloak Formal State-Machine & Policy Checks (`Everystate` + `OpenShell Z3`)
 
-For `0.12.0-beta.3`, these models describe the expected state changes. An installed run still needs to show
+For `0.12.0-beta.4`, these models describe the expected state changes. An installed run still needs to show
 that stopping a task keeps its draft and that restarting during a payment does not repeat the request.
 The [Quill guide](../docs/quill.md) covers the separate offline forecast walkthrough.
 The [desktop runbook](../docs/dev-runbook.md) covers the Mac update, download cancellation and relaunch checks.

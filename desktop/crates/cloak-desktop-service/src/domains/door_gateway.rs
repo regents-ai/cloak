@@ -3273,6 +3273,10 @@ impl DesktopService {
     pub fn door_gateway_reload_credentials(&self) {
         self.lock_inner().boundless_verified = None;
         self.door_rt().door_state.cancel_boundless_review();
+        self.door_gateway_refresh_store();
+    }
+
+    pub(super) fn door_gateway_refresh_store(&self) {
         let rt = {
             let g = self.lock_inner();
             if g.meta.locked {

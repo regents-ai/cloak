@@ -1,5 +1,5 @@
-Cloak 0.12.0-beta.3 for Mac
+Cloak 0.12.0-beta.4 for Mac
 
-- From beta 2, open the verified installer and replace Cloak in Applications. Future updates use Install and Restart.
-- Drop a scanned PDF into Quill and review the text on your Mac. Switch providers without losing your draft.
-- Moving from 0.11.12? Review restored notes, spending limits and paused connections in Local and Apps.
+- Look for Quill’s new pixel feather and deeper blue controls. Your draft stays put if an attachment needs attention.
+- Choose a wallet for each app in Cloud → Wallets. Back up each shared wallet separately.
+- In Money → Tacit, scan over Tor and prepare a private transfer for review. Cloak won’t broadcast it.

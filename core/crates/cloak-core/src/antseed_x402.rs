@@ -691,7 +691,7 @@ pub async fn execute_antseed_x402_topup(
     data_dir: &Path,
     gateway_api_key: &str,
     payer_address: &str,
-    wallet_key: &WalletSigningKey,
+    current_signer: impl FnOnce() -> Result<WalletSigningKey, String>,
     amount_raw: &str,
     expected_pay_to: Option<&str>,
 ) -> Result<AntseedX402TopupOutcome, String> {
@@ -763,7 +763,7 @@ pub async fn execute_antseed_x402_topup(
         clock_skew_secs: 30,
     };
     let terms = validate_exact_base_usdc_challenge(&headers, &body, &policy)?;
-    let signed = sign_exact_base_usdc_payment(wallet_key, payer_address, terms, &policy)?;
+    let signed = sign_exact_base_usdc_payment(&current_signer()?, payer_address, terms, &policy)?;
 
     let mut record = AntseedPendingTopupRecord {
         schema_version: 1,

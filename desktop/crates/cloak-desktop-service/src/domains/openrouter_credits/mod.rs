@@ -326,9 +326,7 @@ impl DesktopService {
                     .map(|s| s.summary)
                     .map_err(|e| std::io::Error::other(e.to_string()));
             };
-            if store.wallet_address_for_kind(kind).is_some()
-                || store.address_for_app("openrouter.credits").is_some()
-            {
+            if store.wallet_address_for_kind(kind).is_some() {
                 return Err(std::io::Error::other(
                     "A wallet already exists. Back it up from Cloud.",
                 ));

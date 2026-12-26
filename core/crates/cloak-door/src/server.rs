@@ -1364,7 +1364,7 @@ impl AdmittedApp {
         Ok(g.app_revisions.get(&self.id).map(watch::Sender::subscribe))
     }
     async fn dispatch<T>(&self, state: &DoorState, route: DoorRoute, request: impl Future<Output = T>) -> T {
-        if self.revision.is_some() && matches!(route, DoorRoute::Tempo | DoorRoute::Surplus) {
+        if self.revision.is_some() && matches!(route, DoorRoute::Tempo | DoorRoute::Surplus | DoorRoute::Venice) {
             CONTEXT_CALL.scope((state.clone(), self.id, self.revision), request).await
         } else {
             request.await

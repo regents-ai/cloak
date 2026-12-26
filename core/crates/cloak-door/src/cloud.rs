@@ -22,7 +22,8 @@ const SEALED_VM_WORDS: &str = "zkAPI Anon Inference needs the Sealed VM. Start i
 const SIGNATURE_INVALID_STOP: &str = "the reply was refused: response signature failed verification:";
 const SIGNATURE_REQUIRED_STOP: &str = "the reply was refused: required response signature unavailable:";
 const MAX_BUFFERED_STREAM_BYTES: usize = 16 * 1024 * 1024;
-type SurplusCredentials = (Option<String>, Option<(String, WalletSigningKey)>);
+type SurplusCredentials = (Option<String>, Option<String>);
+type SurplusSigner = Arc<dyn Fn() -> Option<(String, WalletSigningKey)> + Send + Sync>;
 fn locate_sidecar(env_var: &str, stem: &str, guest_subdir: &str, extra_dev_rel: Option<&str>) -> Option<PathBuf> {
     let bin = if cfg!(windows) { format!("{stem}.exe") } else { stem.to_string() };
     let (guest_rel, guest_dbg) = (format!("guest/{guest_subdir}/target/release"), format!("guest/{guest_subdir}/target/debug"));
@@ -602,10 +603,27 @@ fn spawn_sender_sse_stream<S: FnOnce(bool) + Send + 'static>(
 }
 #[derive(Debug, Clone)] pub struct SurplusCompletionResult { pub body: Vec<u8>, pub receipt: SurplusTurnReceipt, pub payment_scheme: Option<SurplusPaymentScheme>, }
 pub struct SurplusStreamHandle { pub receipt: SurplusTurnReceipt, pub rx: tokio::sync::mpsc::Receiver<crate::provider_stream::StreamEvent>, pub payment_scheme: Option<SurplusPaymentScheme>, }
-#[derive(Clone)] pub struct SurplusClient { sender: Arc<SenderSidecarClient>, identity: String, via_tor: bool, boundless: bool }
+#[derive(Clone)]
+pub struct SurplusClient {
+    sender: Arc<SenderSidecarClient>,
+    identity: String,
+    via_tor: bool,
+    boundless: bool,
+    connected: Option<(String, SurplusSigner)>,
+}
 impl SurplusClient {
     pub fn new(sender: Arc<SenderSidecarClient>, identity: impl Into<String>, via_tor: bool) -> Self { Self { sender,
-        identity: identity.into(), via_tor, boundless: false } }
+        identity: identity.into(), via_tor, boundless: false, connected: None } }
+
+    /// Keep only the selected address while queued. Resolve its signer after the quote and allowance reads.
+    pub fn with_connected_wallet(
+        mut self,
+        address: String,
+        signer: impl Fn() -> Option<(String, WalletSigningKey)> + Send + Sync + 'static,
+    ) -> Self {
+        self.connected = Some((address, Arc::new(signer)));
+        self
+    }
     pub fn for_route(mut self, route: DoorRoute) -> Self { self.boundless = route == DoorRoute::BoundlessX402; self }
     pub fn wallet_required(route: DoorRoute) -> DoorFailure {
         if route == DoorRoute::BoundlessX402 { return DoorFailure::boundless_unavailable(); }
@@ -686,8 +704,9 @@ impl SurplusClient {
             return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "surplus_account_payment_required",
                 "Check your Surplus account balance. No wallet payment was signed."));
         }
-        let Some((addr, key)) = wallet else {
-            return Err(Self::wallet_required(DoorRoute::Surplus)); };
+        let addr = self.connected.as_ref().map(|(address, _)| address.as_str())
+            .or_else(|| wallet.map(|(address, _)| address))
+            .ok_or_else(|| Self::wallet_required(DoorRoute::Surplus))?;
         crate::server::check_queued_app_request()?;
         let p2 = self.sender.surplus_permit2_status(addr).await.ok();
         let prefer_upto = prefer_permit2_upto && p2.as_ref().is_some_and(|s| s.upto_ready && s.allowance_micro_usd > 0);
@@ -703,6 +722,16 @@ impl SurplusClient {
         terms.enforce_budget(max_turn_micro_usd, spend_policy)
             .map_err(|e| DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "surplus_cap_exceeded", e.to_string()))?;
         crate::server::check_queued_app_request()?;
+        let current;
+        let key = if let Some((_, resolve)) = &self.connected {
+            let Some((_, signer)) = resolve().filter(|(a, _)| a.eq_ignore_ascii_case(addr)) else {
+                return Err(DoorFailure::invalid("Surplus wallet changed. Review the request again."));
+            };
+            current = signer;
+            &current
+        } else {
+            wallet.ok_or_else(|| Self::wallet_required(DoorRoute::Surplus))?.1
+        };
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         let mut nonce = [0u8; 32]; OsRng.fill_bytes(&mut nonce);
         let (pay_hdr, scheme, signed_nonce) = match terms.scheme {
@@ -1073,7 +1102,7 @@ impl CloudRouteSettings {
             gray_pin_ref: cfg.gray_pin_ref.clone(),
             fireworks_residency: cfg.fireworks_residency,
             spend_policy: cfg.spend_policy.clone(), security_profile: cfg.security_profile(), } } }
-enum VenicePayer { Key(String), Wallet { address: String, key: WalletSigningKey } }
+enum VenicePayer { Key(String), Wallet(String) }
 /// The helper for `service` (NEAR or Phala), so a missing helper is named for the service asked.
 pub type NearClientSource = Arc<dyn Fn(DoorRoute) -> BoxFuture<'static, Result<NearSidecarClient, DoorFailure>> + Send + Sync>;
 pub type SenderClientSource = Arc<dyn Fn() -> BoxFuture<'static, Result<Arc<SenderSidecarClient>, DoorFailure>> + Send + Sync>;
@@ -1122,25 +1151,33 @@ impl CompositeUpstreamAdapter {
     async fn open_venice_answer(&self, openai_body: &[u8], identity: &str, stream: bool) -> Result<(VeniceAnswer, bool), DoorFailure> {
         let s = self.current_settings();
         let body = venice_door_body(openai_body, stream)?;
-        let (payer, sender) = if s.token_tor {
-            let sender = self.provider_sender(true).await?;
-            let payer = self.venice_payer(s.venice_pays)?;
-            (payer, sender)
-        } else {
-            let payer = self.venice_payer(s.venice_pays)?;
-            let sender = self.provider_sender(false).await?;
-            (payer, sender)
-        };
+        let payer = self.venice_payer(s.venice_pays)?;
+        let sender = self.provider_sender(s.token_tor).await?;
         let client = VeniceClient::new(Arc::clone(&sender), identity, s.token_tor);
+        crate::server::check_queued_app_request()?;
         let ans = match payer {
             VenicePayer::Key(key) => client.open_chat_answer(Some(&key), None, &body, stream).await?,
-            VenicePayer::Wallet { address, key } => {
+            VenicePayer::Wallet(address) => {
+                let key = self.current_signer(WalletKind::Venice, &address)?;
                 let sign_in = sender.venice_sign_in(&key, &address, &client.chat_url()).await
                     .map_err(|st| venice_wallet_failure(st, s.token_tor))?;
+                if self.wallet_address(WalletKind::Venice).as_deref() != Some(address.as_str()) {
+                    return Err(DoorFailure::invalid("Venice wallet changed. Review the request again."));
+                }
+                crate::server::check_queued_app_request()?;
                 client.open_chat_answer(None, Some(&sign_in), &body, stream).await?
             }
         };
         Ok((ans, s.token_tor))
+    }
+    fn wallet_address(&self, kind: WalletKind) -> Option<String> {
+        self.credentials.lock().ok()?.connected_address(kind)
+    }
+    fn current_signer(&self, kind: WalletKind, expected: &str) -> Result<WalletSigningKey, DoorFailure> {
+        self.wallet_pair(kind)
+            .filter(|(address, _)| address.eq_ignore_ascii_case(expected))
+            .map(|(_, key)| key)
+            .ok_or_else(|| DoorFailure::invalid("Wallet changed. Review the request again."))
     }
     fn wallet_pair(&self, kind: WalletKind) -> Option<(String, WalletSigningKey)> {
         self.credentials.lock().ok().and_then(|c| {
@@ -1157,15 +1194,15 @@ impl CompositeUpstreamAdapter {
             VenicePays::Key => self.credentials.lock().ok().and_then(|c| c.venice_api_key().map(str::to_string))
                 .map(VenicePayer::Key)
                 .ok_or_else(|| DoorFailure::new(StatusCode::UNAUTHORIZED, "venice_api_key_missing", VENICE_KEY_WORDS)),
-            VenicePays::Wallet => self.wallet_pair(WalletKind::Venice)
-                .map(|(address, key)| VenicePayer::Wallet { address, key })
+            VenicePays::Wallet => self.wallet_address(WalletKind::Venice)
+                .map(VenicePayer::Wallet)
                 .ok_or_else(|| DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "venice_wallet_required", VENICE_WALLET_WORDS)),
         }
     }
     fn surplus_credentials(&self) -> Result<SurplusCredentials, DoorFailure> {
         self.check_credentials_unlocked()?;
         let api_key = self.credentials.lock().ok().and_then(|c| c.surplus_api_key().map(str::to_string));
-        let wallet = self.wallet_pair(WalletKind::Surplus);
+        let wallet = if api_key.is_none() { self.wallet_address(WalletKind::Surplus) } else { None };
         if api_key.is_none() && wallet.is_none() { return Err(SurplusClient::wallet_required(DoorRoute::Surplus)); }
         Ok((api_key, wallet))
     }
@@ -1215,7 +1252,7 @@ impl CompositeUpstreamAdapter {
         }).await.map_err(|_| unavailable())?
     }
     pub(crate) fn boundless_payer(&self) -> Result<String, DoorFailure> {
-        self.credentials.lock().ok().and_then(|c| c.connected_address(WalletKind::Tempo))
+        self.wallet_address(WalletKind::Tempo)
             .ok_or_else(|| DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "boundless_wallet_required",
                 "Set up a Boundless wallet in Cloud."))
     }
@@ -1343,19 +1380,18 @@ impl CompositeUpstreamAdapter {
     }
     async fn prepare_surplus(
         &self, openai_body: &[u8], identity: &str,
-    ) -> Result<(CloudRouteSettings, SurplusCredentials, Option<String>, SurplusClient), DoorFailure> {
+    ) -> Result<(CloudRouteSettings, Option<String>, Option<String>, SurplusClient), DoorFailure> {
         let s = self.current_settings();
-        let (creds, sender) = if s.token_tor {
-            let sender = self.provider_sender(true).await?;
-            let creds = self.surplus_credentials()?;
-            (creds, sender)
-        } else {
-            let creds = self.surplus_credentials()?;
-            let sender = self.provider_sender(false).await?;
-            (creds, sender)
-        };
-        let client = SurplusClient::new(sender, identity, s.token_tor);
-        Ok((s, creds, json_model_field(openai_body), client))
+        let (api_key, address) = self.surplus_credentials()?;
+        let sender = self.provider_sender(s.token_tor).await?;
+        let mut client = SurplusClient::new(sender, identity, s.token_tor);
+        if let Some(address) = address {
+            let credentials = self.credentials.clone();
+            client = client.with_connected_wallet(address, move || {
+                credentials.lock().ok()?.connected_signer(WalletKind::Surplus)
+            });
+        }
+        Ok((s, api_key, json_model_field(openai_body), client))
     }
 }
 fn json_model_field(body: &[u8]) -> Option<String> {
@@ -1442,7 +1478,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 }
                 DoorRoute::Tempo => {
                     self.check_credentials_unlocked()?;
-                    let key = self.credentials.lock().ok().and_then(|c| c.connected_signer(WalletKind::Tempo).map(|(_, key)| key))
+                    let payer = self.wallet_address(WalletKind::Tempo)
                         .ok_or_else(|| DoorFailure::new(
                             StatusCode::PAYMENT_REQUIRED, "tempo_wallet_required",
                             "Boundless needs a Tempo wallet with USDC.e. Set one up in Private Cloud, then try again.",
@@ -1453,6 +1489,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     let sender = self.provider_sender(s.token_tor).await?;
                     let (deposit, deposit_path) = (self.load_tempo_deposit()?, self.tempo_deposit_path.clone());
                     crate::server::check_queued_app_request()?;
+                    let key = self.current_signer(WalletKind::Tempo, &payer)?;
                     sender.boundless_chat_completion(&key, deposit, &body, identity, false, move |new_state| {
                         if let Some(p) = &deposit_path {
                             write_owner_only_atomically(p, new_state).map_err(|e| e.to_string())
@@ -1463,14 +1500,14 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 }
                 DoorRoute::BoundlessX402 => Err(DoorFailure::boundless_unavailable()),
                 DoorRoute::Surplus => {
-                    let (s, (api_key, wallet), model, client) = self.prepare_surplus(&openai_body, identity).await?;
+                    let (s, api_key, model, client) = self.prepare_surplus(&openai_body, identity).await?;
                     let _lock = self.surplus_gate.lock().await;
                     let writer = self.surplus_recovery(api_key.is_none())?;
                     let mut signed = false;
                     let res = client.chat_completions(
                         &openai_body, model.as_deref(), s.surplus_require_zdr, s.surplus_privacy_level,
                         s.surplus_route_objective, s.surplus_min_discount_pct, s.surplus_provider_pin.as_deref(),
-                        api_key.as_deref(), wallet.as_ref().map(|(a, k)| (a.as_str(), k)),
+                        api_key.as_deref(), None,
                         s.surplus_max_turn_micro_usd.min(reserved_micro_usd),
                         s.surplus_prefer_permit2_upto, Some(&s.spend_policy),
                         |guard| { signed = true; if let Some(w) = &writer { w(Some(guard))?; } Ok(()) },
@@ -1565,7 +1602,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 }
                 DoorRoute::BoundlessX402 => Err(DoorFailure::boundless_unavailable()),
                 DoorRoute::Surplus => {
-                    let (s, (api_key, wallet), model, client) = self.prepare_surplus(&openai_body, identity).await?;
+                    let (s, api_key, model, client) = self.prepare_surplus(&openai_body, identity).await?;
                     let gate_slot = Arc::new(Mutex::new(Some(self.surplus_gate.clone().lock_owned().await)));
                     let writer = self.surplus_recovery(api_key.is_none())?;
                     let (w_settle, signed) = (writer.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
@@ -1573,7 +1610,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     let handle = client.chat_completions_stream(
                         &openai_body, model.as_deref(), s.surplus_require_zdr, s.surplus_privacy_level,
                         s.surplus_route_objective, s.surplus_min_discount_pct, s.surplus_provider_pin.as_deref(),
-                        api_key.as_deref(), wallet.as_ref().map(|(a, k)| (a.as_str(), k)),
+                        api_key.as_deref(), None,
                         s.surplus_max_turn_micro_usd.min(reserved_micro_usd),
                         s.surplus_prefer_permit2_upto, Some(&s.spend_policy), redaction_map,
                         |guard| {

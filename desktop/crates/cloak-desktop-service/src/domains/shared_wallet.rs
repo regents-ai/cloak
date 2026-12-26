@@ -256,10 +256,14 @@ impl DesktopService {
                 Change::Archive(id) => boundless_payer == Some(*id),
                 _ => false,
             };
+            let connecting = matches!(&op, Change::Connect(..));
             shared_wallet::apply(&dir, version, op, check)?;
             if changed {
                 self.revoke_boundless_session("Boundless payer changed");
                 self.door_gateway_reload_credentials();
+            } else if connecting {
+                // The first connection can create the credential store after Door started.
+                self.door_gateway_refresh_store();
             }
             Ok::<_, String>(())
         };

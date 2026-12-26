@@ -988,7 +988,6 @@ impl PrivateFundsUiState {
         wipe_opt_secret(&mut self.preview.railgun_viewing_key_revealed);
         #[cfg(feature = "pack-private-crypto")]
         {
-            self.tacit.clear_wallet();
             self.seal.clear_secrets();
             self.monerium.clear_secrets();
             self.aztec.clear_secrets();
@@ -1215,6 +1214,9 @@ impl PrivateFundsUiState {
         if !preserve_recovery {
             self.cs.live_receipt = None;
         }
+        // A render copy also wipes its secrets on drop. Only the owner cancels the job.
+        #[cfg(feature = "pack-private-crypto")]
+        self.tacit.clear_wallet();
         self.clear_revealed_secrets();
         self.pending_clipboard_scrub |= self.owned_clipboard_digest.is_some();
     }

@@ -1,19 +1,19 @@
 # Release plan & historical release log
 
-## GPUI desktop · 0.12.0-beta.3 on Mac
+## GPUI desktop · 0.12.0-beta.4 on Mac
 
 This release goes to Mac users who choose Beta. Stable remains on 0.11.12 (1772).
 The Windows and Linux rows below describe packaging, independent of the Mac release.
 
-Run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.3`. Check the [desktop notes](../desktop/release-notes.md)
+Run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.4`. Check the [desktop notes](../desktop/release-notes.md)
 against the installed build. Keep the existing feeds unchanged during rehearsal.
-For the Mac desktop, use `desktop/scripts/release_macos_gpui.sh --beta --version 0.12.0-beta.3`. Verify the signed disk image,
+For the Mac desktop, use `desktop/scripts/release_macos_gpui.sh --beta --version 0.12.0-beta.4`. Verify the signed disk image,
 the app inside it and both notarization tickets. Publish the prerelease before updating only
-`app/beta-appcast.xml` on main. Check the public offer from beta 2 (2623) and keep the prior feed for rollback.
+`app/beta-appcast.xml` on main. Check the public offer from beta 3 (2643) and keep the prior feed for rollback.
 
 | Desktop | Beta feed on main | Stable asset | What the updater opens |
 |---|---|---|---|
-| Mac | `app/beta-appcast.xml` | `appcast.xml` | Beta 1 and 2 open a verified disk image. Beta 3 installs in place on restart. |
+| Mac | `app/beta-appcast.xml` | `appcast.xml` | Beta 1 and 2 open a verified disk image. Beta 3 and later install in place on restart. |
 | Windows | `windows/beta-update.json` | `latest.json` | The verified installer |
 | Linux AppImage | `windows/beta-update.json` | `latest.json` | A separate AppImage |
 

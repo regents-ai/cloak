@@ -423,6 +423,8 @@ pub(crate) fn domain_required_scopes(name: &str, args: &Value, is_remote: bool) 
             .is_some_and(|t| matches!(t, "cloud" | "waterfall")) => &[S::DelegateCloud],
         "cloak_delegate" | "cloak_assign" => &[S::DelegateLocal],
         starfish::TOOL => &[S::DraftStarfishTx],
+        tacit_pay::CHECK => &[S::CheckTacitPay],
+        tacit_pay::DRAFT => &[S::DraftTacitPay],
         "cloak_write_draft" | "cloak_wallet_propose_tx" | "cloak_tacit_review" | "cloak_seal_draft_review"
         | "cloak_imd_draft_request" | "cloak_imd_propose_request" | "cloak_swarm_propose_download"
         | "cloak_swarm_export_hf_cache" | "cloak_peer_send" | "cloak_peer_spawn" | "cloak_peer_stop"

@@ -197,7 +197,8 @@ pub fn describe(tool: &Value, scopes: &[Scope], availability: &str) -> Value {
     let domain = find_domain_for_tool(name);
     let proposal = domain.is_some_and(|d| d.propose_tools.contains(&name))
         || scopes.contains(&Scope::WriteDrafts)
-        || scopes.contains(&Scope::DraftStarfishTx);
+        || scopes.contains(&Scope::DraftStarfishTx)
+        || scopes.contains(&Scope::DraftTacitPay);
     let output = tool.get("outputSchema").cloned().unwrap_or_else(|| {
         if proposal {
             json!("Check the returned draft or operation status")
