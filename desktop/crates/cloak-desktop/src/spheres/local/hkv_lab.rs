@@ -21,6 +21,7 @@ pub(super) struct Viewer {
 }
 
 struct Import {
+    reading: bool,
     cancel: Arc<AtomicBool>,
     _task: Task<()>,
 }
@@ -148,6 +149,15 @@ impl WorkspaceWindow {
         let task = cx.spawn(async move |weak, cx| {
             let report = match picker.await {
                 Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                    let _ = weak.update(cx, |window, cx| {
+                        window.update_local_ui(cx, |local| {
+                            if local.hkv_lab.generation == id
+                                && let Some(import) = local.hkv_lab.active.as_mut()
+                            {
+                                import.reading = true;
+                            }
+                        });
+                    });
                     Some(read_report(paths.into_iter().next().unwrap(), stop).await)
                 }
                 Ok(Ok(_)) => None,
@@ -172,6 +182,7 @@ impl WorkspaceWindow {
         });
         self.update_local_ui(cx, |state| {
             state.hkv_lab.active = Some(Import {
+                reading: false,
                 cancel,
                 _task: task,
             })
@@ -185,10 +196,10 @@ impl WorkspaceWindow {
         } else if data.matched_pairs == 0 || data.counts["ok"] < data.accepted_rows {
             "Incomplete"
         } else {
-            "Local measurements"
+            "Local measurements · Unverified"
         };
         let mut heading = format!(
-            "{label} · {} trials · {} matched",
+            "{label} · Trials {} · Matched pairs {}",
             data.accepted_rows, data.matched_pairs
         );
         for name in ["failed", "skipped", "cancelled", "truncated"] {
@@ -206,13 +217,29 @@ impl WorkspaceWindow {
         let model = short(primary.model_sha256.as_deref());
         let task = workload(&primary.workload);
         let size = primary.target_total_tokens;
-        heading.push_str(&format!("\n{task} · {size} tokens · Model  {model}"));
+        heading.push_str(&format!("\n{task} · {size} tokens · Model ID  {model}"));
         if let Some(pair) = pair {
             let memory = pair.worker_tree_peak_reduction_pct.as_ref();
             let rate = pair.decode_regression_pct.as_ref();
             let mem = difference(memory, "Memory", "lower", "higher");
             let speed = difference(rate, "Speed", "slower", "faster");
-            heading.push_str(&format!("\n{mem} · {speed}"));
+            heading.push_str(&format!(
+                "\nHorizonKV vs {} · Pairs {}\n{mem} · {speed}",
+                arm_name(primary),
+                pair.matched
+            ));
+            if details {
+                for (name, delta) in [("Memory saving", memory), ("Speed loss", rate)] {
+                    if let Some(values) = delta {
+                        heading.push_str(&format!(
+                            "\n{name} · {}% to {}% (n = {})",
+                            number(values.min),
+                            number(values.max),
+                            values.n
+                        ));
+                    }
+                }
+            }
             if pair.lost + pair.gained + pair.continuation_mismatches > 0 {
                 heading.push_str(&format!(
                     "\nTasks  {} lost · {} gained · {} continuation mismatches",
@@ -270,6 +297,7 @@ impl WorkspaceWindow {
         let state = local_ui_entity(&self.window_id, cx);
         let view = &state.read(cx).hkv_lab;
         let active = view.active.is_some();
+        let reading = view.active.as_ref().is_some_and(|i| i.reading);
         let report = view.report.clone();
         let page = view.page;
         let rejected = matches!(report.as_deref(), Some(Err(_)));
@@ -277,7 +305,8 @@ impl WorkspaceWindow {
         let content = UiSurface::col().min_w_0().text_sm();
         let mut controls = UiSurface::bar();
         let card = match report.as_deref() {
-            None if active => content.child("Checking report…"),
+            None if reading => content.child("Checking report…"),
+            None if active => content.child("Choose a report…"),
             None => content.child("Compare local reports without sharing them."),
             Some(Err(issue)) => content.child("Report rejected").child(issue_text(issue)),
             Some(Ok(report)) => {
