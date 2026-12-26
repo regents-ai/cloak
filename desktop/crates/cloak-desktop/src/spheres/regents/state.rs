@@ -257,7 +257,7 @@ impl RegentsWorkbenchView {
 
     pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>) {
         let previous = self.st.active_slug;
-        self.st.prediction = (sub == Some("predict")).then(|| match item_id {
+        self.st.prediction = (sub == Some("predict")).then_some(match item_id {
             Some("chainagent") => Mode::Chainagent,
             Some("combined") => Mode::Combined,
             _ => Mode::Predict,
