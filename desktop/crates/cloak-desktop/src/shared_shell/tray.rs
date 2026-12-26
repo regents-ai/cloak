@@ -58,6 +58,16 @@ pub(crate) fn install_native_tray(
     });
 }
 
+pub(crate) fn voice_indicator(cx: &App) -> Option<Arc<NativeTrayHandle>> {
+    let tray = cx.try_global::<NativeTrayGlobal>()?.handle.as_ref()?;
+    if tray.voice_level(Some(0)) {
+        Some(tray.clone())
+    } else {
+        tray.voice_level(None);
+        None
+    }
+}
+
 pub(crate) fn native_tray_status(cx: &App) -> Option<TrayStatus> {
     cx.try_global::<NativeTrayGlobal>()
         .map(|g| g.status.clone())

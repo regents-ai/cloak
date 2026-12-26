@@ -10,6 +10,7 @@ pub(super) fn render_quick_bar_strip(
 ) -> (Option<Button>, AnyElement) {
     win.sync_quick_dictation(window, cx);
     let state = win.shell_overlay_state(cx).expect("quick bar state");
+    let landing = !state.quick_bar.model.visible;
     let live = state.call.is_some();
     let capture = state
         .call
@@ -19,6 +20,7 @@ pub(super) fn render_quick_bar_strip(
     let owned_gen = capture.map(DictationSession::generation);
     let listening = owned_gen.is_some();
     let level = capture.and_then(DictationSession::input_level);
+    let pitch = capture.map_or(0., DictationSession::input_pitch);
     let voice = win.service.voice_snapshot();
     let stopping = matches!(
         voice.dictation_state,
@@ -30,11 +32,15 @@ pub(super) fn render_quick_bar_strip(
     let label = |en, spanish| Format::pick(es, spanish, en);
     let (profile, offline) = win.live_posture_core(cx);
     let shell_profile = from_core_profile(profile);
-    let effective_route = qb.effective_route(profile, offline);
+    let effective_route = if landing {
+        "local"
+    } else {
+        qb.effective_route(profile, offline)
+    };
     let in_review = qb.review.is_some();
     let allowed = QuickBarModel::allowed_routes(shell_profile, offline);
     let demo = qb.sample_attached();
-    let routes = (allowed.len() > 1 && !demo && !in_review && !listening).then(|| {
+    let routes = (!landing && allowed.len() > 1 && !demo && !in_review && !listening).then(|| {
         let owner = cx.entity();
         let route_label = move |route: &str| match (es, route) {
             (true, "near") => "Nube",
@@ -69,11 +75,25 @@ pub(super) fn render_quick_bar_strip(
             .id("voice-transcript")
             .w_full()
             .min_w_0()
-            .child(UiSurface::selectable_text(
-                "voice-words",
-                qb.model.draft.clone(),
-                cx,
-            ))
+            .rounded_lg()
+            .px_3()
+            .py_1()
+            .min_h(px(34.))
+            .max_h(px(96.))
+            .overflow_y_scroll()
+            .border_1()
+            .border_color(cx.theme().border)
+            .when_else(
+                qb.model.draft.is_empty(),
+                |v| v.child(UiSurface::quiet(label("Speak…", "Habla…"), cx)),
+                |v| {
+                    v.child(UiSurface::selectable_text(
+                        "voice-words",
+                        qb.model.draft.clone(),
+                        cx,
+                    ))
+                },
+            )
             .test_support()
             .into_any_element(),
         Some(ref inp) => Textarea::new(inp)
@@ -84,7 +104,7 @@ pub(super) fn render_quick_bar_strip(
         None => UiSurface::quiet("Quick Bar initializing…", cx).into_any_element(),
     };
     let preparing = state.quick_bar_prepare.is_some();
-    let run = win.inspect_quick_bar_run(qb.active_run.as_ref(), qb.active_run_service_gen, cx);
+    let mut run = win.inspect_quick_bar_run(qb.active_run.as_ref(), qb.active_run_service_gen, cx);
     let has_panel = run.activity_label.is_some()
         || run.answer_text.is_some()
         || run.error_text.is_some()
@@ -148,52 +168,6 @@ pub(super) fn render_quick_bar_strip(
                         })
                 })
         });
-    let can_call = !has_draft
-        && effective_route == "local"
-        && run.activity_label.is_none()
-        && win.service.local_conversation_available();
-    let mic_label = if live {
-        label("End voice", "Terminar voz")
-    } else if listening {
-        label("Stop dictation", "Detener dictado")
-    } else if busy {
-        label("Mic in use", "Micrófono en uso")
-    } else if can_call {
-        label("Start local voice", "Iniciar voz local")
-    } else {
-        label("Dictate", "Dictar")
-    };
-    let mic = (voice.live_mic_available || listening).then(|| {
-        Btn::symbol(
-            "quick-bar-mic",
-            mic_label,
-            if live {
-                LucideIcon::AudioLines
-            } else if listening {
-                LucideIcon::Square
-            } else {
-                LucideIcon::Mic
-            },
-            cx.listener(|this, _, window, cx| this.toggle_quick_dictation(window, cx)),
-        )
-        .tooltip(if listening || busy || can_call {
-            mic_label
-        } else {
-            label(
-                "Dictate · Hold Ctrl ⇧ Space",
-                "Dictar · Mantén Ctrl ⇧ Espacio",
-            )
-        })
-        .disabled(
-            stopping
-                || busy
-                || in_review
-                || preparing && !live
-                || (!listening
-                    && (win.active_review.is_some() || win.is_settings_recording_shortcut(cx))),
-        )
-        .when(listening, |b| b.primary())
-    });
     let sample = (!has_draft
         && !listening
         && !preparing
@@ -201,47 +175,26 @@ pub(super) fn render_quick_bar_strip(
         && effective_route == "local"
         && (qb.attached_selection.is_none() || demo))
         .then(|| {
-            if !demo {
-                return Btn::symbol(
-                    "quick-bar-example",
-                    label("Try voice", "Probar voz"),
-                    LucideIcon::TextQuote,
-                    cx.listener(|this, _, w, cx| this.try_voice_example(w, cx)),
-                );
-            }
-            if voice.local_wav_import_available {
-                return Btn::interactive(
-                    "quick-bar-example",
-                    cx.listener(|this, _, w, cx| this.play_voice_example(w, cx)),
+            let (icon, title) = if voice.local_wav_import_available {
+                (
+                    LucideIcon::Play,
+                    label("Play example", "Reproducir ejemplo"),
                 )
-                .small()
-                .outline()
-                .icon(LucideIcon::Play)
-                .label(label("Play example", "Reproducir ejemplo"))
-                .tooltip(label(
-                    "Transcribe a sample and ask locally",
-                    "Transcribir y preguntar en local",
-                ))
-                .disabled(busy || voice.playback_state.active_turn().is_some());
-            }
-            Btn::symbol(
+            } else {
+                (
+                    LucideIcon::TextQuote,
+                    label("Use sample question", "Usar pregunta de ejemplo"),
+                )
+            };
+            Btn::interactive(
                 "quick-bar-example",
-                label("Use sample question", "Usar pregunta de ejemplo"),
-                LucideIcon::TextQuote,
-                cx.listener(move |this, _, w, cx| {
-                    if !this.quick_bar_actions_allowed(cx) {
-                        return;
-                    }
-                    let prompt = Format::pick(
-                        es,
-                        "¿Con cuánta antelación debo avisar?",
-                        "How many days of written notice are required?",
-                    );
-                    let input = this.ensure_quick_bar_input(w, cx);
-                    input.update(cx, |i, cx| i.set_value(prompt, w, cx));
-                    w.focus(&input.read(cx).focus_handle(cx), cx);
-                }),
+                cx.listener(|this, _, w, cx| this.play_voice_example(w, cx)),
             )
+            .small()
+            .outline()
+            .icon(icon)
+            .label(title)
+            .disabled(busy || voice.playback_state.active_turn().is_some())
         });
     let missing = effective_route == "local"
         && has_draft
@@ -310,6 +263,56 @@ pub(super) fn render_quick_bar_strip(
             voice.playback_state,
             cloak_desktop_service::domains::voice::PlaybackState::Playing { .. }
         );
+    let local = effective_route == "local";
+    let title = if live {
+        label("Stop voice", "Detener voz")
+    } else if listening {
+        label("Stop dictation", "Detener dictado")
+    } else if busy {
+        label("Mic in use", "Micrófono en uso")
+    } else if local && win.service.local_conversation_available() {
+        label("Start local voice", "Iniciar voz local")
+    } else {
+        label("Dictate", "Dictar")
+    };
+    let mut mic = (voice.live_mic_available || listening).then(|| {
+        Btn::interactive(
+            "quick-bar-mic",
+            cx.listener(|this, _, w, cx| this.start_voice_bar(false, w, cx)),
+        )
+        .accessibility_label(title)
+        .tooltip(title)
+        .disabled(
+            !listening
+                && (busy
+                    || preparing
+                    || in_review
+                    || local && run.activity_label.is_some()
+                    || win.active_review.is_some()
+                    || win.is_settings_recording_shortcut(cx)),
+        )
+    });
+    let crown = if local && !in_review {
+        mic.take().map(|button| {
+            voice_crown::control(
+                button,
+                listening,
+                level.unwrap_or_default(),
+                pitch,
+                speaking,
+                cx,
+            )
+        })
+    } else {
+        mic = mic.map(|b| {
+            b.small().ghost().icon(if listening {
+                LucideIcon::Square
+            } else {
+                LucideIcon::Mic
+            })
+        });
+        None
+    };
     let answered = run.answer_text.is_some()
         && run.activity_label.is_none()
         && run.error_text.is_none()
@@ -319,11 +322,7 @@ pub(super) fn render_quick_bar_strip(
         .as_ref()
         .filter(|_| has_panel && !in_review)
         .map(|prompt| {
-            let question = qb
-                .source
-                .as_deref()
-                .and_then(|source| prompt.strip_suffix(&format!("\n\n```\n{source}\n```")))
-                .unwrap_or(prompt);
+            let question = qb.question(prompt);
             let (id, hint) = if answered {
                 ("voice-answered", label("Answered", "Respondido"))
             } else {
@@ -351,6 +350,7 @@ pub(super) fn render_quick_bar_strip(
                         .test_support(),
                 )
         });
+    let earlier = std::mem::take(&mut run.earlier);
     let inline_panel = (has_panel && !in_review).then(|| {
         render_quick_bar_inline_panel(
             run,
@@ -365,7 +365,7 @@ pub(super) fn render_quick_bar_strip(
     let close = Btn::symbol(
         "quick-bar-close",
         if live {
-            label("End voice", "Terminar voz")
+            title
         } else if listening || in_review {
             label("Cancel", "Cancelar")
         } else {
@@ -416,40 +416,21 @@ pub(super) fn render_quick_bar_strip(
         })
         .when(!in_review, |row| {
             row.when(
-                (qb.offer_mac_mic || demo && !has_draft)
-                    && !listening
-                    && !preparing
-                    && voice.live_mic_available,
+                qb.offer_mac_mic && !listening && !preparing && voice.live_mic_available,
                 |r| {
-                    let (id, title, trigger) = if qb.offer_mac_mic {
-                        (
-                            "voice-try-mac-mic",
-                            label("Try Mac mic", "Probar micrófono del Mac"),
-                            MicTrigger::MacMic,
-                        )
-                    } else {
-                        (
-                            "voice-example-ask",
-                            if can_call {
-                                label("Speak", "Hablar")
-                            } else {
-                                label("Dictate", "Dictar")
-                            },
-                            MicTrigger::Button,
-                        )
-                    };
-                    let click = cx
-                        .listener(move |this, _, w, cx| this.start_quick_dictation(trigger, w, cx));
                     r.child(
-                        Btn::interactive(id, click)
-                            .small()
-                            .primary()
-                            .icon(LucideIcon::Mic)
-                            .label(title)
-                            .disabled(busy)
-                            .when(qb.offer_mac_mic, |b| {
-                                b.tooltip(label("Use for this session", "Solo para esta sesión"))
+                        Btn::interactive(
+                            "voice-try-mac-mic",
+                            cx.listener(|this, _, w, cx| {
+                                this.start_quick_dictation(MicTrigger::MacMic, w, cx)
                             }),
+                        )
+                        .small()
+                        .outline()
+                        .icon(LucideIcon::Mic)
+                        .label(label("Try Mac mic", "Probar micrófono del Mac"))
+                        .tooltip(label("Use for this session", "Solo para esta sesión"))
+                        .disabled(busy),
                     )
                 },
             )
@@ -484,7 +465,7 @@ pub(super) fn render_quick_bar_strip(
             })
             .children(sample)
             .children(routes)
-            .when(!listening, |row| row.children(lang_menu))
+            .when(!landing && !listening, |row| row.children(lang_menu))
             .when(listening, |row| {
                 let (status_id, status) = if stopping {
                     ("voice-finishing", label("Finishing…", "Terminando…"))
@@ -502,25 +483,7 @@ pub(super) fn render_quick_bar_strip(
                 } else {
                     ("voice-listening", label("Listening…", "Escuchando…"))
                 };
-                row.when_some(
-                    level.filter(|_| {
-                        !stopping
-                            && !cx.reduce_motion()
-                            && win.service.platform_capabilities().native_dictation_helper
-                    }),
-                    |row, peak| {
-                        row.child(h_flex().gap(px(2.)).h(px(20.)).children(
-                            [2., 3., 5., 3., 2.].into_iter().map(|scale| {
-                                div()
-                                    .rounded_full()
-                                    .w(px(2.5))
-                                    .bg(cx.theme().primary)
-                                    .h(px(3. + scale * f32::from(peak) * 0.65))
-                            }),
-                        ))
-                    },
-                )
-                .child(
+                row.child(
                     div()
                         .id(status_id)
                         .child(UiSurface::quiet(status, cx))
@@ -538,7 +501,7 @@ pub(super) fn render_quick_bar_strip(
                 ))
             })
             .when(
-                !listening && !preparing && !missing && (!demo || has_draft),
+                !landing && !listening && !preparing && !missing && (!demo || has_draft),
                 |row| {
                     row.child(qb_action_btn(
                         "quick-bar-open-in-chat",
@@ -565,7 +528,7 @@ pub(super) fn render_quick_bar_strip(
             })
         })
         .children(transcript)
-        .child(close);
+        .when(!landing, |r| r.child(close));
     let editor = match qb.review.as_ref() {
         Some(editor) => Textarea::new(editor)
             .accessibility_id("quick-bar-draft")
@@ -575,11 +538,41 @@ pub(super) fn render_quick_bar_strip(
             .into_any_element(),
         None => input_el,
     };
+    let transcript = (has_panel && !in_review).then(|| {
+        v_flex()
+            .id("voice-paragraphs")
+            .w_full()
+            .min_h_0()
+            .gap_2()
+            .max_h((window.viewport_size().height * 0.32).clamp(px(108.), px(376.)))
+            .overflow_y_scroll()
+            .track_scroll(&qb.transcript_scroll)
+            .children(source)
+            .children(earlier.into_iter().enumerate().map(|(i, (user, text))| {
+                let (icon, content) = if user {
+                    (LucideIcon::Mic, qb.question(&text))
+                } else {
+                    (LucideIcon::MessageSquare, text.as_str())
+                };
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(div().flex_1().min_w_0().child(UiSurface::selectable_text(
+                        format!("voice-history-{i}"),
+                        content,
+                        cx,
+                    )))
+                    .child(BrandMark::icon(icon, 14.).text_color(cx.theme().muted_foreground))
+            }))
+            .children(sent)
+            .children(inline_panel)
+    });
     let strip = v_flex()
         .id("quick-bar-surface")
         .w_full()
         .flex_shrink_0()
-        .max_h((window.viewport_size().height * 0.46).max(px(152.)))
+        .max_h((window.viewport_size().height * 0.72).max(px(220.)))
         .overflow_y_scroll()
         .px_4()
         .py_2()
@@ -592,7 +585,7 @@ pub(super) fn render_quick_bar_strip(
                 this.escape_quick_bar(window, cx);
             }),
         )
-        .children(selection_bar)
+        .children(crown)
         .child(if narrow {
             v_flex().gap_1().child(editor).child(actions.justify_end())
         } else {
@@ -608,9 +601,8 @@ pub(super) fn render_quick_bar_strip(
                     .test_support(),
             )
         })
-        .children(source)
-        .children(sent)
-        .children(inline_panel)
+        .children(selection_bar)
+        .children(transcript)
         .test_support()
         .into_any_element();
     (mic, strip)

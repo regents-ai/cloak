@@ -4,6 +4,7 @@
 
 mod conversation;
 mod quick_bar;
+mod voice_crown;
 
 use crate::shared_shell::from_core_profile;
 use crate::spheres::settings::cloud_settings_anchor;
@@ -117,6 +118,7 @@ pub struct QuickBarOverlayState {
     review: Option<Entity<TextareaState>>,
     language: Option<&'static SpeechLanguage>,
     offer_mac_mic: bool,
+    transcript_scroll: ScrollHandle,
 }
 
 #[derive(Clone, Copy)]
@@ -141,6 +143,13 @@ impl QuickBarOverlayState {
             .map(|(id, generation)| format!("quick-bar:{id}:{generation}"))
     }
 
+    fn question<'a>(&self, prompt: &'a str) -> &'a str {
+        self.source
+            .as_deref()
+            .and_then(|s| prompt.strip_suffix(&format!("\n\n```\n{s}\n```")))
+            .unwrap_or(prompt)
+    }
+
     fn sample_attached(&self) -> bool {
         self.attached_selection.as_deref() == Some(SAMPLE_CLAUSE)
     }
@@ -162,6 +171,7 @@ struct QuickBarRunView {
     stop_run: Option<(String, u64)>,
     activity_label: Option<String>,
     answer_text: Option<String>,
+    earlier: Vec<(bool, String)>,
     error_text: Option<String>,
     footer: Option<String>,
     cancelled: bool,
@@ -380,21 +390,28 @@ impl WorkspaceWindow {
         {
             return (None, None);
         }
-        if self.is_quick_bar_open(cx) {
-            let (mic, bar) = quick_bar::render_quick_bar_strip(self, window, cx);
-            return (mic, Some(bar));
+        let open = self.is_quick_bar_open(cx);
+        if !open
+            && self.voice_available
+            && self.on_local_voice_page(cx)
+            && self.active_review.is_none()
+        {
+            self.ensure_quick_bar_input(window, cx);
+        } else if !open {
+            let mic = self.voice_available.then(|| {
+                Btn::symbol(
+                    "quick-bar-mic",
+                    "Start local voice",
+                    LucideIcon::Mic,
+                    cx.listener(|this, _, w, cx| this.start_voice_bar(false, w, cx)),
+                )
+                .tooltip("Start local voice · Hold Ctrl ⇧ Space to dictate")
+                .disabled(self.active_review.is_some() || self.is_settings_recording_shortcut(cx))
+            });
+            return (mic, None);
         }
-        let mic = self.voice_available.then(|| {
-            Btn::symbol(
-                "quick-bar-mic",
-                "Start local voice",
-                LucideIcon::Mic,
-                cx.listener(|this, _, w, cx| this.start_voice_bar(false, w, cx)),
-            )
-            .tooltip("Start local voice · Hold Ctrl ⇧ Space to dictate")
-            .disabled(self.active_review.is_some() || self.is_settings_recording_shortcut(cx))
-        });
-        (mic, None)
+        let (mic, bar) = quick_bar::render_quick_bar_strip(self, window, cx);
+        (mic, Some(bar))
     }
 
     pub fn render_shell_overlays(
@@ -805,22 +822,20 @@ impl WorkspaceWindow {
         }
     }
 
-    pub(crate) fn try_voice_example(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shell_overlay_state(cx).is_some_and(|st| {
-            st.quick_bar.model.visible
-                && (st.call.is_some()
-                    || st.quick_dictation.is_some()
-                    || st.quick_bar_prepare.is_some()
-                    || st.quick_bar.active_run.is_some()
-                    || st.quick_bar.attached_selection.is_some())
-        }) {
-            return self.set_quick_bar_status("Close this question to try the example.", cx);
-        }
-        self.open_quick_bar_with_selection(SAMPLE_CLAUSE.into(), None, window, cx);
-    }
-
     // The example uses only the bundled clip. Editing its draft cancels automatic submission.
     fn play_voice_example(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_quick_bar_open(cx)
+            || self.shell_overlay_state(cx).is_some_and(|st| {
+                st.call.is_none()
+                    && st.quick_dictation.is_none()
+                    && st.quick_bar_prepare.is_none()
+                    && st.quick_bar.active_run.is_none()
+                    && st.quick_bar.attached_selection.is_none()
+                    && st.quick_bar.model.draft.is_empty()
+            })
+        {
+            self.open_quick_bar_with_selection(SAMPLE_CLAUSE.into(), None, window, cx);
+        }
         let Some(st) = self.shell_overlay_state(cx) else {
             return;
         };
@@ -838,6 +853,15 @@ impl WorkspaceWindow {
             return;
         };
         if !input.read(cx).value().is_empty() || input.read(cx).is_composing() {
+            return;
+        }
+        if !self.service.voice_snapshot().local_wav_import_available {
+            let prompt = Format::pick(
+                st.quick_bar.spanish(),
+                "¿Con cuánta antelación debo avisar?",
+                "How many days of written notice are required?",
+            );
+            input.update(cx, |i, cx| i.set_value(prompt, window, cx));
             return;
         }
         let generation = st.quick_bar.model.visibility_generation;
@@ -917,6 +941,10 @@ impl WorkspaceWindow {
     // Focus can move to an approval before the push-to-talk key is released.
     pub(crate) fn finish_window_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end_call(window, cx);
+        self.finish_draft_dictation(cx);
+    }
+
+    pub(crate) fn finish_draft_dictation(&self, cx: &mut Context<Self>) {
         self.stop_quick_dictation(cx);
         self.saved_work.read(cx).finish_dictation();
         self.finish_voice_note_dictation(cx);
@@ -1049,8 +1077,6 @@ impl WorkspaceWindow {
         let language = state.quick_bar.language;
         let live = !matches!(trigger, MicTrigger::Hold)
             && state.quick_bar.model.selected_route == "local"
-            && state.quick_bar.model.draft.is_empty()
-            && input.read(cx).value().is_empty()
             && self.service.local_conversation_available()
             && !state
                 .quick_bar
@@ -1431,7 +1457,7 @@ impl WorkspaceWindow {
             .expect("shell overlay state")
             .quick_bar;
         let draft = qb.model.draft.trim();
-        let prompt = if draft.is_empty() {
+        let prompt = if draft.is_empty() && !self.voice_call(cx) {
             qb.input
                 .as_ref()
                 .map(|i| i.read(cx).value().trim().to_owned())
@@ -1510,7 +1536,25 @@ impl WorkspaceWindow {
                 (m, Some(p)) => format!("{m} · {p}"),
             }
         });
+        // Use the very same thread that the local model sees. The most recent
+        // question and its reply are already rendered with the live controls.
+        let earlier = t
+            .messages
+            .iter()
+            .rposition(|m| m.role == "user")
+            .map(|last| {
+                t.messages[..last]
+                    .iter()
+                    .filter(|m| {
+                        matches!(m.role.as_str(), "user" | "assistant")
+                            && !m.content.trim().is_empty()
+                    })
+                    .map(|m| (m.role == "user", m.content.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         QuickBarRunView {
+            earlier,
             stop_run: active_run.filter(|_| t.can_stop()).cloned(),
             activity_label,
             answer_text,
@@ -1534,6 +1578,15 @@ impl WorkspaceWindow {
                 .service
                 .workspace_stop_thread_run(&run.0, Some(run.1))
                 .is_ok()
+    }
+
+    fn resumable_voice_thread(&self, (id, generation): &(String, u64)) -> bool {
+        self.service.workspace_thread_by_id(id).is_some_and(|t| {
+            t.active_run_generation == *generation
+                && t.mode == ChatMode::Ask
+                && t.effective_route_id() == "local"
+                && !t.has_pending_work()
+        })
     }
 
     fn quick_bar_run_active(&self, (id, run_gen): &(String, u64)) -> bool {
@@ -1923,16 +1976,8 @@ impl WorkspaceWindow {
             .shell_overlay_state(cx)
             .filter(|_| live)
             .and_then(|st| st.quick_bar.active_run.clone());
-        let thread = if let Some((id, generation)) = &previous {
-            self.service
-                .workspace_thread_by_id(id)
-                .filter(|t| {
-                    t.active_run_generation == *generation
-                        && t.mode == ChatMode::Ask
-                        && t.effective_route_id() == "local"
-                        && !t.has_pending_work()
-                })
-                .map(|_| id.clone())
+        let thread = if let Some(run) = &previous {
+            self.resumable_voice_thread(run).then(|| run.0.clone())
         } else if attached_selection.as_deref() == Some(SAMPLE_CLAUSE) {
             self.service.workspace_open_local_draft("Voice", "")
         } else {
@@ -1991,6 +2036,7 @@ impl WorkspaceWindow {
             st.quick_bar.active_run = run_gen.map(|g| (new_id.clone(), g));
             st.quick_bar.active_run_service_gen = run_gen.map(|_| service_gen);
             st.quick_bar.last_prompt = Some(base_prompt);
+            st.quick_bar.transcript_scroll.scroll_to_bottom();
             st.quick_bar.last_status = run_gen.is_none().then(|| {
                 Format::pick(
                     st.quick_bar.spanish(),
@@ -2082,7 +2128,7 @@ impl WorkspaceWindow {
     }
 
     fn ensure_quick_bar_input(
-        &mut self,
+        &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextareaState> {
@@ -2105,10 +2151,16 @@ impl WorkspaceWindow {
             &ent,
             window,
             |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Focus
+                    if !this.is_quick_bar_open(cx) && this.on_local_voice_page(cx) =>
+                {
+                    this.toggle_quick_bar(window, cx);
+                    this.select_quick_bar_route("local", cx);
+                }
                 InputEvent::Change => {
                     let val = state.read(cx).value().to_string();
                     ShellOverlayGlobal::mutate(&this.window_id, cx, |st| {
-                        if st.quick_bar.model.draft != val {
+                        if st.call.is_none() && st.quick_bar.model.draft != val {
                             st.quick_bar_prepare = None;
                             st.quick_bar.model.draft = val;
                         }

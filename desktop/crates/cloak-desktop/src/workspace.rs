@@ -508,7 +508,11 @@ impl WorkspaceWindow {
                 ws.on_window_activated_check_private_unlock(cx);
                 ws.sync_update_preferences(cx);
             } else {
-                ws.finish_window_dictation(w, cx);
+                if ws.voice_visible_in_menu(cx) {
+                    ws.finish_draft_dictation(cx);
+                } else {
+                    ws.finish_window_dictation(w, cx);
+                }
                 if matches!(ws.settings_presentation, Presentation::Inline) {
                     ws.cancel_shortcut_recording(cx);
                 }

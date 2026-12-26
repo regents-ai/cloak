@@ -4773,9 +4773,9 @@ impl DesktopService {
 
         if spoken {
             transient_included_prefs.push(
-                "This is a live voice conversation. Answer directly in the speaker’s language. \
-                 Use one or two short, natural sentences unless asked for more. Avoid formatting. \
-                 Keep quantities exact. For unit conversions, give whole units and any remainder."
+                "Answer in the speaker’s language. Use plain spoken text, usually one or two \
+                 short sentences. Check calculations. Give exact results with any remainder, \
+                 even if the full answer needs a few extra words."
                     .to_owned(),
             );
         }

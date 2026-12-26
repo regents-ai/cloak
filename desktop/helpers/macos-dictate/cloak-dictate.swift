@@ -442,6 +442,37 @@ private func micLevel(_ buffer: AVAudioPCMBuffer) -> Int {
     return min(5, Int(log10(1 + min(peak, 1) * 20_000) * 1.35))
 }
 
+// A coarse pitch for the live crown, in Hz. Compare short delayed copies of
+// the same channel at about 4 kHz. No allocation or audio leaves this callback.
+private func micPitch(_ buffer: AVAudioPCMBuffer) -> Int {
+    guard let samples = buffer.floatChannelData?[0] else { return 0 }
+    let step = max(1, Int(buffer.format.sampleRate / 4000))
+    let rate = buffer.format.sampleRate / Double(step)
+    let count = min(192, Int(buffer.frameLength) / step)
+    let stride = step * buffer.stride
+    let shortest = max(2, Int(rate / 420))
+    let longest = min(count / 2, Int(rate / 75))
+    guard longest > shortest else { return 0 }
+    var best: Float = 0.62
+    var period = 0
+    for lag in shortest...longest {
+        var product: Float = 0
+        var power: Float = 0
+        for i in 0..<(count - longest) {
+            let a = samples[i * stride]
+            let b = samples[(i + lag) * stride]
+            product += a * b
+            power += a * a + b * b
+        }
+        let score = 2 * product / max(power, 0.000001) - 0.001 * Float(lag)
+        if score > best {
+            best = score
+            period = lag
+        }
+    }
+    return period == 0 ? 0 : Int((rate / Double(period)).rounded())
+}
+
 @available(macOS 26, *)
 private func transcriber(for requested: Locale) async -> SpeechTranscriber {
     guard SpeechTranscriber.isAvailable,
@@ -524,13 +555,15 @@ private func microphone(
     try await analyzer.prepareToAnalyze(in: format)
     guard inputOpen() else { return nil }
 
-    let (stream, feed) = AsyncThrowingStream<(AnalyzerInput, Int), Error>.makeStream(
+    let (stream, feed) = AsyncThrowingStream<(AnalyzerInput, Int, Int), Error>.makeStream(
         bufferingPolicy: .bufferingOldest(80)
     )
     node.installTap(onBus: 0, bufferSize: 2048, format: native) { buffer, _ in
         do {
-            if let next = try convertedInput(buffer, using: converter),
-               case .dropped = feed.yield((next, micLevel(buffer))) {
+            guard let next = try convertedInput(buffer, using: converter) else { return }
+            let level = micLevel(buffer)
+            let pitch = live && level >= 2 ? micPitch(buffer) : 0
+            if case .dropped = feed.yield((next, level, pitch)) {
                 feed.finish(throwing: InputFailure.overflow)
             }
         } catch {
@@ -555,8 +588,8 @@ private func microphone(
         feed.finish()
     }
     // The first level means the mic is delivering audio. Never write to a pipe on its realtime thread.
-    return try await analyzer.analyzeSequence(stream.map { input, level in
-        writeStdout("LEVEL: \(level)\n")
+    return try await analyzer.analyzeSequence(stream.map { input, level, pitch in
+        writeStdout("LEVEL: \(level) \(pitch)\n")
         return input
     })
 }

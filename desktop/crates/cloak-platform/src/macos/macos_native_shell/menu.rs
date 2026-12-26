@@ -6,6 +6,7 @@ use objc2::{
 };
 use objc2_app_kit::*;
 use objc2_foundation::{NSData, NSObject, NSPoint, NSRect, NSRectEdge, NSSize, NSString};
+use objc2_foundation::{NSDistributedNotificationCenter, NSNotification};
 use std::cell::{Cell, RefCell};
 
 mod controls;
@@ -18,6 +19,8 @@ pub(super) struct PanelData {
     snapshot: RefCell<Option<TrayMenuState>>,
     room: Cell<f64>,
     dispatch: TrayEventCallback,
+    voice: Cell<Option<u8>>,
+    stop_voice: Cell<bool>,
 }
 
 define_class!(
@@ -28,8 +31,22 @@ define_class!(
     pub(super) struct CloakTrayPanel;
 
     impl CloakTrayPanel {
+        #[unsafe(method(endVoiceForLock:))]
+        fn end_voice_for_lock(&self, _: &NSNotification) {
+            if self.ivars().voice.get().is_some() {
+                self.ivars().stop_voice.set(true);
+            }
+        }
+
         #[unsafe(method(togglePanel:))]
         fn toggle(&self, button: &NSButton) {
+            if self.ivars().voice.get().is_some() && !NSApplication::sharedApplication(self.mtm())
+                .currentEvent().is_some_and(|e| e.r#type() == NSEventType::RightMouseUp)
+            {
+                self.ivars().stop_voice.set(true);
+                self.close();
+                return;
+            }
             let panel = &self.ivars().popover;
             if panel.isShown() {
                 self.close();
@@ -129,11 +146,32 @@ impl CloakTrayPanel {
             popover,
             snapshot: RefCell::default(),
             room: Cell::new(620.),
+            voice: Cell::new(None),
+            stop_voice: Cell::new(false),
             dispatch,
         });
         let target: Retained<Self> = unsafe { msg_send![super(this), init] };
         button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
         target.bind(button, sel!(togglePanel:));
+        // App switches leave a call running. Screen lock, session switches
+        // and sleep must stop it even if the user returns before the next tick.
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        let selector = sel!(endVoiceForLock:);
+        // Each center sends one NSNotification to the retained main-thread panel.
+        unsafe {
+            NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &target,
+                selector,
+                Some(&NSString::from_str("com.apple.screenIsLocked")),
+                None,
+            );
+            for event in [
+                NSWorkspaceSessionDidResignActiveNotification,
+                NSWorkspaceWillSleepNotification,
+            ] {
+                center.addObserver_selector_name_object(&target, selector, Some(event), None);
+            }
+        }
         target
     }
 
@@ -164,6 +202,25 @@ impl CloakTrayPanel {
             self.close();
         }
         (self.ivars().dispatch)(action);
+    }
+
+    pub(super) fn voice(&self) -> Option<u8> {
+        self.ivars().voice.get()
+    }
+
+    pub(super) fn stop_requested(&self) -> bool {
+        self.ivars().stop_voice.get()
+    }
+
+    pub(super) fn change_voice(&self, level: Option<u8>) -> Option<TrayMenuState> {
+        let data = self.ivars();
+        if data.voice.replace(level) == level {
+            return None;
+        }
+        if level.is_none() {
+            data.stop_voice.set(false);
+        }
+        data.snapshot.borrow().clone()
     }
 
     pub(super) fn update(&self, state: &TrayMenuState) -> bool {
