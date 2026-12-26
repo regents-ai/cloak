@@ -1072,7 +1072,7 @@ pub fn dispatch_domain_mcp_tool_sync(
                 .map_err(|msg| (400, "local_ai_mcp_error", msg))
         }
         "regents" => match name {
-            "cloak_regents_describe" | "cloak_regents_prepare" => {
+            "cloak_regents_describe" | "cloak_regents_prepare" | "cloak_regents_skill_check" => {
                 crate::regents_work::preview(name, args).map_err(|msg| (400, "regents_mcp_error", msg))
             }
             _ => Err((

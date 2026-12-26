@@ -412,7 +412,7 @@ pub(crate) fn domain_required_scopes(name: &str, args: &Value, is_remote: bool) 
     use ContextPermissionScope as S;
     let action = args.get("action").and_then(Value::as_str);
     match name {
-        "cloak_regents_describe" | "cloak_regents_prepare" | "cloak_find_integrations" => &[],
+        "cloak_regents_describe" | "cloak_regents_prepare" | "cloak_regents_skill_check" | "cloak_find_integrations" => &[],
         // Account grants are separate from the generic permission scopes.
         shared_wallet::LIST | shared_wallet::PROPOSE => &[],
         "cloak_get_profile" => &[S::ReadAiProfile],

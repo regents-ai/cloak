@@ -40,6 +40,7 @@ use crate::taskmarket::scan_for_disclosure;
 pub const REGENTS_MCP_READ_TOOLS: &[&str] = &[
     "cloak_regents_describe",
     "cloak_regents_prepare",
+    "cloak_regents_skill_check",
     "cloak_regents_patchbay_search",
     "cloak_regents_techtree_list",
     "cloak_regents_keyfleet_status",
@@ -914,7 +915,7 @@ pub async fn dispatch_regents_mcp_tool(
     }
     let a = McpArgs(args);
     match name {
-        "cloak_regents_describe" | "cloak_regents_prepare" => {
+        "cloak_regents_describe" | "cloak_regents_prepare" | "cloak_regents_skill_check" => {
             regents_work::preview(name, args).map_err(bad_req)
         }
         "cloak_regents_patchbay_search" => handle_patchbay_search(a, ctx).await,

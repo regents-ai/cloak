@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Preview a skill edit locally with `cloak_regents_skill_check`. Check for sensitive text and compare changes before requesting a paid evaluation.
 - Qwen4 35B BaseQuant V1 is available on machines with at least 48 GB of RAM.
 - In Private → Tacit, check a Pay address and ETH amount offline. Compare the code with a local agent’s Private Inbox draft. Neither action can send funds.
 - **Cloud filters.** Find Boundless under ZDR for eligible models on Base, Tempo or an API key. The Unlinkable filter is retired.

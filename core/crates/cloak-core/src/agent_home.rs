@@ -1703,6 +1703,13 @@ pub fn local_ai_operation_descriptors() -> Vec<OperationDescriptor> {
         ("cloak_routines_manage", "Manage scheduled private local routines", CapabilityScope::WriteDrafts, ReversibilityClass::Compensatable, RiskTier::Tier1LocalWrite),
         ("cloak_regents_describe", "Describe Regents local work capability", CapabilityScope::ReadProjects, ReversibilityClass::ReadOnly, RiskTier::Tier0Read),
         ("cloak_regents_prepare", "Prepare Regents local work preview", CapabilityScope::WriteDrafts, ReversibilityClass::LocallyReversible, RiskTier::Tier1LocalWrite),
+        (
+            "cloak_regents_skill_check",
+            "Check a Skill edit before shipping",
+            CapabilityScope::ReadProjects,
+            ReversibilityClass::ReadOnly,
+            RiskTier::Tier0Read,
+        ),
     ]
     .into_iter()
     .map(|(op_id, title, scope, reversibility, risk_tier)| OperationDescriptor {
