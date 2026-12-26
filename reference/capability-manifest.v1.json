@@ -268,10 +268,10 @@
       "enforcementSite": "desktop/crates/cloak-desktop-service/src/domains/wallet_review/starfish_wallet.rs:starfish_wallet",
       "sourceImplementation": "present",
       "callerWiring": {
-        "rustCore": "pending",
-        "macos": "pending",
-        "windows": "pending",
-        "linux": "pending"
+        "rustCore": "wired",
+        "macos": "wired",
+        "windows": "wired",
+        "linux": "wired"
       },
       "behavioralVerification": {
         "overallStatus": "awaiting_behavioral_verification",
