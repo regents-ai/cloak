@@ -13,13 +13,13 @@ use chrono::{NaiveDate, Utc};
 use std::path::Path;
 use uuid::Uuid;
 
-/// Three views of one paper workspace. Changing views never starts a read.
+/// The two prediction tabs and Chainagent's separate watch manager.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
-    Predict,
+    Coinbase,
     Chainagent,
     #[default]
-    Combined,
+    Predict,
 }
 
 impl Mode {
@@ -28,7 +28,7 @@ impl Mode {
     }
 
     pub fn watches(self) -> bool {
-        self != Self::Predict
+        self != Self::Coinbase
     }
 }
 
@@ -56,6 +56,7 @@ pub enum Review {
 #[derive(Clone)]
 pub enum Action {
     Catalogue,
+    PublicEvent(String),
     Search(String),
     Open(String),
     Price(String),
@@ -219,15 +220,18 @@ impl Desk {
     pub fn snapshot(&self, mode: Mode) -> Self {
         let mut result = self.clone();
         if !mode.markets() {
-            // Includes any review that would recheck a Coinbase contract.
+            // Only the explicit review can carry terms into the watch manager.
             result.disconnect();
+            result.review.clone_from(&self.review);
+        }
+        if mode != Mode::Chainagent {
+            result.review = None;
         }
         if !mode.watches() {
             result.h100 = None;
             result.watches = None;
-            result.review = None;
         }
-        if mode != Mode::Combined && mode != self.notice_for {
+        if mode != Mode::Predict && mode != self.notice_for && result.review.is_none() {
             result.notice = None;
         }
         let now = Utc::now();
@@ -257,11 +261,11 @@ impl Desk {
     pub fn source(&self, action: &Action) -> Mode {
         match action {
             Action::Confirm(_) if matches!(&self.review, Some(Review::Start(plan)) if plan.contract.is_some()) => {
-                Mode::Combined
+                Mode::Predict
             }
             Action::H100 | Action::Sync | Action::Confirm(_) => Mode::Chainagent,
-            Action::Reprice(_) => Mode::Combined,
-            _ => Mode::Predict,
+            Action::Reprice(_) | Action::PublicEvent(_) => Mode::Predict,
+            _ => Mode::Coinbase,
         }
     }
 
@@ -301,6 +305,14 @@ impl Desk {
         check: impl Fn() -> Result<CoinbasePosture, String>,
     ) -> Result<Option<Vec<Market>>, String> {
         self.notice_for = self.source(action);
+        if let Action::PublicEvent(link) = action {
+            self.disconnect();
+            if !check()?.network_allowed() {
+                return Err("Go online in Normal Web to check a public event.".into());
+            }
+            let market = super::issuer::read(link)?;
+            return Ok(Some(vec![market]));
+        }
         if matches!(action, Action::PaperH100) {
             self.paper = None;
             self.paper = Some(super::h100::Run::check(dir, check)?);
@@ -353,7 +365,7 @@ impl Desk {
             }
             Err(message) => {
                 match action {
-                    Action::Catalogue => self.disconnect(),
+                    Action::Catalogue | Action::PublicEvent(_) => self.disconnect(),
                     Action::Search(_) => {
                         self.results = None;
                         self.listing = None;

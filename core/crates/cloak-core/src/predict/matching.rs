@@ -14,8 +14,18 @@ pub struct Hit {
 fn words(text: &str) -> Vec<String> {
     text.split_whitespace()
         .map(|s| {
-            s.trim_matches(['?', '.', ',', ':', '!', '(', ')'])
-                .to_lowercase()
+            let word = s
+                .trim_matches(['?', '.', ',', ':', '!', '(', ')'])
+                .to_lowercase();
+            // Dictation can render a count as a numeral. Keep the original quote
+            // and require the same count and deadline on both sides.
+            const DIGITS: [&str; 10] = [
+                "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+            ];
+            DIGITS
+                .iter()
+                .position(|n| *n == word)
+                .map_or(word, |n| n.to_string())
         })
         .filter(|s| !s.is_empty())
         .collect()

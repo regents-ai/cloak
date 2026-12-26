@@ -1,11 +1,12 @@
 //! Paper predictions. The caller supplies local, consented evidence and the
-//! current network policy. No chat text is sent to the two external services.
+//! current network policy. All matching against saved chat text happens locally.
 pub mod assist;
 pub mod chains;
 pub mod daily;
 pub mod desk;
 pub mod forecast;
 pub mod h100;
+pub mod issuer;
 pub mod matching;
 pub mod products;
 pub mod replay;
@@ -89,7 +90,7 @@ impl Evidence {
 
     pub fn label(&self) -> String {
         format!(
-            "{}  ·  {}  ·  Match {}",
+            "{}  ·  {}  ·  Wording match {}",
             self.lane.name(),
             self.side(),
             self.grade
@@ -125,6 +126,7 @@ pub struct Market {
     pub id: String,
     pub title: String,
     pub closes: DateTime<Local>,
+    issuer: Option<issuer::Snapshot>,
     key: Option<Vec<String>>,
     release: Option<(String, NaiveDate)>,
 }
@@ -147,6 +149,7 @@ impl Market {
             title: title.into(),
             closes,
             key: matching::key(title),
+            issuer: None,
             release,
         }
     }
@@ -261,6 +264,7 @@ pub struct EventList {
 #[derive(Default)]
 pub struct Board {
     pub desk: desk::Desk,
+    pub issuer: Option<issuer::Snapshot>,
     pub limits: [Limit; 2],
     pub bankroll: u32,
     pub rows: Vec<Row>,
@@ -276,7 +280,9 @@ pub struct Board {
 impl Board {
     pub fn overview(&self) -> Option<String> {
         let when = self.loaded?.format("%b %-d, %H:%M");
-        let list = if self.samples {
+        let list = if self.issuer.is_some() {
+            "Kalshi · Public snapshot"
+        } else if self.samples {
             "Fictional samples"
         } else {
             "Coinbase"
@@ -332,7 +338,7 @@ impl EventList {
             && self
                 .markets
                 .iter()
-                .any(|m| m.id == id && m.closes > Local::now())
+                .any(|m| m.issuer.is_none() && m.id == id && m.closes > Local::now())
     }
 
     /// Only ask the owner for eligible evidence when markets are in scope.
@@ -363,12 +369,23 @@ impl EventList {
         view.error = self.error.clone();
         view.limits = self.limits;
         view.bankroll = self.bankroll.unwrap_or(1000);
+        // Public event links are opt-in, single-event snapshots. A public
+        // snapshot never becomes a Coinbase list or triggers an account read.
+        if let Some(snapshot) = self.markets.first().and_then(|m| m.issuer.as_ref()) {
+            if mode == desk::Mode::Coinbase {
+                return view;
+            }
+            view.issuer = Some(snapshot.clone());
+        }
         view.loaded = self.loaded;
         view.samples = self.samples;
         view.stale = !self.samples && self.loaded.is_some_and(|t| t.date_naive() != today);
         if view.stale {
-            view.refresh_due =
-                !paused && !busy && desk.review.is_none() && self.attempt != Some(today);
+            view.refresh_due = view.issuer.is_none()
+                && !paused
+                && !busy
+                && desk.review.is_none()
+                && self.attempt != Some(today);
             return view;
         }
 

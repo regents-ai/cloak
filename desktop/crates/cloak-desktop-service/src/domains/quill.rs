@@ -438,7 +438,7 @@ impl DesktopService {
     }
 
     pub fn quill_view(&self) -> Option<QuillView> {
-        self.quill_view_for(daily::desk::Mode::Combined)
+        self.quill_view_for(daily::desk::Mode::Predict)
     }
 
     pub fn quill_view_for(&self, mode: daily::desk::Mode) -> Option<QuillView> {

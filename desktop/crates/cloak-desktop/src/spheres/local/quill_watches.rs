@@ -1,6 +1,7 @@
 //! Owner-only controls for Coinbase reads and Chainagent paper watches.
 use super::{quill_assist::Page, state::local_ui_entity};
 use crate::workspace::WorkspaceWindow;
+use cloak_core::predict::issuer;
 use cloak_desktop_service::domains::quill::{
     QuillAction::{self, Markets},
     chains::{H100_ID, H100_QUESTION, Watch, h100_cutoff},
@@ -110,6 +111,12 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
+        if mode == Mode::Coinbase && b.error.is_some() && b.blocked.is_none() {
+            body = body.child(UiSurface::quiet_wrap(
+                "You can also paste a Coinbase event link in Cloak {Predict} to check the public contract on Kalshi.",
+                cx,
+            ));
+        }
         let subhead = |title: &'static str, cx: &mut Context<Self>| {
             let back = Page::Home.button("predict-done", "Done", mode, cx);
             UiSurface::bar()
@@ -151,7 +158,7 @@ impl WorkspaceWindow {
                 Page::Home => {
                     if first {
                         let (heading, hint, color) = match mode {
-                            Mode::Predict => (
+                            Mode::Coinbase => (
                                 "Find a market",
                                 "Search Coinbase. Try a position on paper.",
                                 0x0A84FF,
@@ -161,9 +168,9 @@ impl WorkspaceWindow {
                                 "Your agent follows public sources, even while Cloak is closed.",
                                 0x16B28A,
                             ),
-                            Mode::Combined => (
+                            Mode::Predict => (
                                 "What are you watching?",
-                                "Compare Coinbase markets with Chainagent evidence. Paper only.",
+                                "Match Quill Voice to markets on paper. Chainagent evidence is optional.",
                                 0x7775EE,
                             ),
                         };
@@ -210,9 +217,9 @@ impl WorkspaceWindow {
     ) -> Div {
         let state = local_ui_entity(&self.window_id, cx);
         let prompt = match mode {
-            Mode::Predict => "Search Coinbase markets",
+            Mode::Coinbase => "Search Coinbase markets",
             Mode::Chainagent => "Enter a public question",
-            Mode::Combined => "Ask AI about a public topic",
+            Mode::Predict => "Ask a question or paste a Coinbase event link",
         };
         let (query, date) = state.read(cx).quill_question[mode as usize]
             .clone()
@@ -242,6 +249,36 @@ impl WorkspaceWindow {
                 .large()
                 .w_full(),
         );
+        if mode == Mode::Predict && text.starts_with("https://") {
+            let Some(id) = issuer::event_id(&text) else {
+                return panel.child(UiSurface::quiet_wrap(
+                    "Paste a Coinbase event link with a public Kalshi event ID, or clear the field to search.",
+                    cx,
+                ));
+            };
+            let refresh = b.issuer.is_some() && b.rows.iter().any(|row| row.id == id);
+            let label = if refresh {
+                "Refresh public event"
+            } else {
+                "Match public event"
+            };
+            let hint = if refresh {
+                "Only the event ID goes to Kalshi. Chat matching stays on this device."
+            } else {
+                "Send only the event ID to Kalshi. This replaces today’s list with one public contract."
+            };
+            return panel.child(UiSurface::quiet_wrap(hint, cx)).child(
+                UiSurface::row_wrap()
+                    .child(Self::prediction_read(
+                        "predict-public",
+                        label,
+                        Action::PublicEvent(text),
+                        disabled,
+                        cx,
+                    ))
+                    .child(Page::Options.button("predict-options", "Options", mode, cx)),
+            );
+        }
         let mut main = UiSurface::row_wrap();
         if !text.is_empty() {
             let ask = Self::ask_predict(
@@ -256,7 +293,7 @@ impl WorkspaceWindow {
         }
         if mode.markets() {
             let (id, label, action) = if text.is_empty() {
-                let label = if b.loaded.is_some() && !b.samples {
+                let label = if b.loaded.is_some() && !b.samples && b.issuer.is_none() {
                     "Refresh markets"
                 } else {
                     "Browse Coinbase"
@@ -274,8 +311,12 @@ impl WorkspaceWindow {
         }
         let mut more = UiSurface::row_wrap();
         if mode.watches() {
-            let sync =
-                Self::prediction_read("predict-sync", "My watches", Action::Sync, disabled, cx);
+            let label = if mode == Mode::Predict {
+                "Load Chainagent evidence"
+            } else {
+                "My watches"
+            };
+            let sync = Self::prediction_read("predict-sync", label, Action::Sync, disabled, cx);
             more = more.child(sync);
         }
         if (mode.markets() || b.desk.can_try_h100())
@@ -300,7 +341,11 @@ impl WorkspaceWindow {
                 let plan = Markets(Change::Prepare(Prepare::Question(text, through)));
                 watch = watch.child(Self::quill_control(
                     "predict-plan",
-                    "Review question",
+                    if mode == Mode::Predict {
+                        "Review in Chainagent"
+                    } else {
+                        "Review question"
+                    },
                     Btn::Secondary,
                     plan,
                     cx,
@@ -422,7 +467,11 @@ impl WorkspaceWindow {
             if desk.can_try_h100() && !disabled && chrono::Utc::now() < h100_cutoff() {
                 actions = actions.child(Self::quill_control(
                     "track-h100",
-                    "Watch H100",
+                    if mode == Mode::Predict {
+                        "Review in Chainagent"
+                    } else {
+                        "Watch H100"
+                    },
                     Btn::Secondary,
                     Markets(Change::Prepare(Prepare::H100)),
                     cx,
@@ -484,7 +533,7 @@ impl WorkspaceWindow {
                 cx,
             ))
             .child(self.open_chain(w.id.to_string(), disabled));
-        if !disabled {
+        if !disabled && mode == Mode::Chainagent {
             actions = actions.child(Self::quill_control(
                 format!("prepare-stop-{}", w.id),
                 "Stop watch",
@@ -555,7 +604,7 @@ impl WorkspaceWindow {
         {
             card = card.child(UiSurface::row_wrap().child(Self::quill_control(
                 "predict-review-contract",
-                "Review paper watch",
+                "Review in Chainagent",
                 Btn::Secondary,
                 Markets(Change::Prepare(Prepare::Contract(q.symbol.clone()))),
                 cx,

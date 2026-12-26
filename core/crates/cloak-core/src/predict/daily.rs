@@ -270,6 +270,10 @@ impl Daily {
         match result {
             Ok(Some(list)) => self.install(list, false, lookup),
             Ok(None) => {}
+            Err(message) if matches!(action, Action::PublicEvent(_)) => {
+                self.list.clear();
+                self.desk.notice = Some(message);
+            }
             Err(message) if matches!(action, Action::Catalogue) => self.list.error = Some(message),
             Err(message) => self.desk.notice = Some(message),
         }

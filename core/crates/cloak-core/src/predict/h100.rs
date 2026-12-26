@@ -4,6 +4,7 @@ mod market;
 mod ornn;
 
 use super::chains::{H100_QUESTION, h100_cutoff};
+use super::issuer::get;
 use crate::{coinbase_cli::CoinbasePosture, integration_kit::IntegrationHttp};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
@@ -197,12 +198,4 @@ impl Run {
             issue,
         })
     }
-}
-
-async fn get(client: &reqwest::Client, url: &str, accept: &str) -> Option<Vec<u8>> {
-    let mut r = client.get(url).header("Accept", accept).send().await.ok()?;
-    if r.status() != 200 {
-        return None;
-    }
-    IntegrationHttp::read_bounded(&mut r, 1_048_576).await.ok()
 }

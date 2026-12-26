@@ -45,11 +45,14 @@ impl Render for RegentsWorkbenchView {
             .compact_bar(self.render_compact_slug_bar(window, cx))
             .header(self.render_product_header(&sess, online, cx))
             .notices(notices);
-        if matches!(
-            self.st.active_slug,
-            RegentsSlug::Gallery | RegentsSlug::Chainagent
-        ) {
+        if self.st.active_slug == RegentsSlug::Gallery {
             wb = wb.toolbar(self.prediction_tabs(window, cx));
+        } else if self.st.active_slug == RegentsSlug::Chainagent {
+            wb = wb.toolbar(UiSurface::bar().child(Btn::ghost(
+                "chainagent-watches",
+                "Manage watches",
+                cx.listener(|t, _, _, cx| t.open_desk("chainagent", "watches", cx)),
+            )));
         }
         if let Some(card) = product_card(self.st.active_slug) {
             wb = wb.child(UiSurface::bar().child(card.guide(cx)));
@@ -167,8 +170,25 @@ impl RegentsWorkbenchView {
         )
     }
 
+    fn open_desk(&mut self, product: &str, item: &str, cx: &mut Context<Self>) {
+        let prev = self.current_nav_destination();
+        self.apply_sub_route(Some(product), Some(item));
+        self.shell
+            .record_sub_navigation(prev, self.current_nav_destination(), cx);
+        cx.notify();
+    }
+
     pub(super) fn prediction_tabs(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut bar = UiSurface::bar();
+        if self.st.prediction == Some(Mode::Chainagent) {
+            return bar
+                .child(Btn::ghost(
+                    "chainagent-back",
+                    "← Chainagent",
+                    cx.listener(|t, _, w, cx| t.select_slug(RegentsSlug::Chainagent, w, cx)),
+                ))
+                .child(UiSurface::heading_xs("Watches"));
+        }
         if self.st.prediction.is_some() {
             bar = bar.child(Btn::ghost(
                 "regents-predict-all-apps",
@@ -179,14 +199,15 @@ impl RegentsWorkbenchView {
             bar = bar.child(UiSurface::heading_xs("Predictions"));
         }
         let tabs = [
-            ("only", "regents-predict-only", "Cloak {Predict}"),
-            ("chainagent", "regents-predict-chainagent", "Chainagent"),
-            ("combined", "regents-predict-combined", "Together"),
+            ("coinbase", "regents-predict-coinbase", "Coinbase Markets"),
+            ("cloak", "regents-predict-cloak", "Cloak {Predict}"),
         ];
-        let selected = self.st.prediction.map(|m| match m {
-            Mode::Predict => "only",
-            Mode::Chainagent => "chainagent",
-            Mode::Combined => "combined",
+        let selected = self.st.prediction.map(|m| {
+            if m == Mode::Coinbase {
+                "coinbase"
+            } else {
+                "cloak"
+            }
         });
         let width = window.viewport_size().width - px(if selected.is_some() { 226. } else { 445. });
         bar.child(SectionTabs::segmented(
@@ -195,13 +216,7 @@ impl RegentsWorkbenchView {
             width,
             window,
             cx,
-            cx.listener(|t, id: &&str, _, cx| {
-                let prev = t.current_nav_destination();
-                t.apply_sub_route(Some("predict"), Some(id));
-                t.shell
-                    .record_sub_navigation(prev, t.current_nav_destination(), cx);
-                cx.notify();
-            }),
+            cx.listener(|t, id: &&str, _, cx| t.open_desk("predict", id, cx)),
         ))
     }
 

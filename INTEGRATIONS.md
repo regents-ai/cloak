@@ -420,6 +420,10 @@ These candidates serve the shielded balance in the Mac dev app. The [research pl
 
 ## Regents products
 
+### Public events in Cloak {Predict}
+
+**Coinbase Markets** uses the existing Coinbase CLI connection. **Cloak {Predict}** can separately check one [public Kalshi event](https://docs.kalshi.com/api-reference/events/get-event) when the user pastes a Coinbase prediction event link and requests the check. Normal Web sends the event ID to Kalshi. Chat matching runs locally. Kalshi quotes supply context only. A public snapshot cannot establish Coinbase account access or trigger an order. **Chainagent** supplies optional evidence and handles watch changes in its own review.
+
 ### H100 rental prices in Cloak {Predict}
 
 - **Local paper example.** The desktop reads [Ornn’s advertised H100 history](https://data.ornn.com/markets/h100-sxm) on demand, excludes the pending day and asks a managed local model to choose a trailing average or wait. Only a separate hosted watch checks while Cloak is closed.

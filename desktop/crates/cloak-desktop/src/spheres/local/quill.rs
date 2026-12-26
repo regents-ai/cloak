@@ -1,9 +1,9 @@
 //! Personal memory and prediction controls for the Quill workspace.
 use super::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
-use cloak_core::predict::desk::Mode;
+use cloak_core::predict::desk::{Mode, Prepare};
 use cloak_desktop_service::domains::quill::{Edit, Prediction, QuillAction, daily::Change};
-use cloak_platform::chrome::{CloakDestination, LocalSubRoute, QuillSubRoute};
+use cloak_platform::chrome::{CloakDestination, LocalSubRoute, QuillSubRoute, RegentsSubRoute};
 use cloak_ui_kit::{Btn, FormPageBuilder, Format, NoticeTone, PageHeader, UiSurface};
 use gpui_kit::component::{
     Sizable as _,
@@ -45,16 +45,32 @@ impl WorkspaceWindow {
         action: QuillAction,
         cx: &mut Context<Self>,
     ) -> Button {
-        Btn::view(
+        Btn::of(
             id,
             label,
             kind,
             false,
-            move |this, cx| {
+            cx.listener(move |this, _, w, cx| {
                 if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
                     return;
                 }
                 let result = this.service.quill_action(action.clone());
+                if result.is_ok()
+                    && matches!(
+                        &action,
+                        QuillAction::Markets(Change::Prepare(
+                            Prepare::Question(..) | Prepare::Contract(_) | Prepare::H100
+                        ))
+                    )
+                    && local_ui_entity(&this.window_id, cx).read(cx).quill_mode
+                        == Some(Mode::Predict)
+                {
+                    this.navigate_destination(
+                        CloakDestination::regents_item(RegentsSubRoute::Chainagent, "watches"),
+                        w,
+                        cx,
+                    );
+                }
                 this.update_local_ui(cx, |ui| {
                     ui.quill_forget = None;
                     if result.is_ok() {
@@ -75,8 +91,7 @@ impl WorkspaceWindow {
                     }
                     ui.quill_notice = result.err();
                 });
-            },
-            cx,
+            }),
         )
     }
 
