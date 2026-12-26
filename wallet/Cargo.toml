@@ -22,5 +22,19 @@ tokio = "1.53.1"
 [patch.crates-io]
 ark-circom = { git = "https://github.com/Robert-MacWha/circom-compat", branch = "release/0.6.0" }
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 strip = true
+
+[profile.verify]
+inherits = "release"
+opt-level = 0
+debug-assertions = false
+debug = 0
+lto = "off"
+codegen-units = 16

@@ -188,7 +188,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "8c2d77c6829819c5013b67ebd734724e688492d1bbfca4aae2cd484364bf5d83",
+      "sha256": "872381d2896a1cf252e499ef90745fe719cc082d901b1fae4810f896a35660d7",
       "aliases": [
         "/docs/cloak/quick-controls",
         "cloak/quick-controls",
@@ -2020,7 +2020,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "b3884dbdd475a9e9b8dff4a9c32f7bc15b2a27703b327ef59e4b77b999a3d009",
+      "sha256": "f2185087fe7911e41a1b0356cf42bc528864da4939252e82011f4502e660a3dc",
       "aliases": [
         "/docs/cloak/private",
         "cloak/private",
@@ -3220,7 +3220,7 @@
       "language": "en",
       "applicableVersion": "GPUI",
       "supplement": true,
-      "sha256": "c4159305f059efc96d506a10c20ddbb9b5ff591eb9399613da81875297a6fc7c",
+      "sha256": "87d3d188e7cbae69bdc2c4f3f7a24e33e6943991a9e8ecdce4573970dfa790e7",
       "aliases": [
         "/docs/cloak/desktop-workflow",
         "cloak/desktop-workflow",
@@ -3269,6 +3269,10 @@
         {
           "anchor": "wallet-recovery",
           "title": "Keep a wallet backup"
+        },
+        {
+          "anchor": "tacit-pay",
+          "title": "Compare a Tacit Pay draft"
         },
         {
           "anchor": "saved-chats",

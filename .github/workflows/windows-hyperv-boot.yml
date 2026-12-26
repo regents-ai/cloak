@@ -20,6 +20,10 @@ on:
   push:
     branches: [windows/hyperv-boot]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
 permissions:
   contents: read
   actions: read
@@ -50,7 +54,8 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: guest/adapter/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: guest/adapter/go.sum
       - if: ${{ !inputs.installer_run_id && !inputs.guest_run_id && steps.guest_cache.outputs.cache-hit != 'true' }}
         uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - name: Fetch pinned sources and build the x86-64 guest
@@ -115,13 +120,19 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: handoff/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: handoff/go.sum
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          key: windows-hyperv-package
           workspaces: |
             windows/src-tauri -> target
-            wallet -> windows/src-tauri/target/wallet-build
+            agent-worker -> ../windows/src-tauri/target/agent-worker-build
+            guest/near -> ../../windows/src-tauri/target/near-build
+            guest/sender -> ../../windows/src-tauri/target/sender-build
+            wallet -> ../windows/src-tauri/target/wallet-build
+            core -> ../windows/src-tauri/target/cli-build
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: v2.9.7
@@ -154,6 +165,10 @@ jobs:
       - name: Build isolated signed-update test fixture
         working-directory: windows
         shell: pwsh
+        # QA-only 0.0.1 bootstrap exe skips single-threaded fat LTO; shipped installers above keep full release LTO.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: ./scripts/build-updater-fixture.ps1 -OutputDirectory "$env:RUNNER_TEMP/updates-qa"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

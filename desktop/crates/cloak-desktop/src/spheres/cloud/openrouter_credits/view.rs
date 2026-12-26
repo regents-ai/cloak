@@ -237,8 +237,10 @@ impl WorkspaceWindow {
             setup_rows.push(editor.into_any_element());
         }
 
-        // 3. Tempo Wallet row (shared with Boundless)
-        let tempo_bal = live_bal.and_then(|b| b.tempo.as_ref());
+        // A previous request may have completed before a switch in another window.
+        let tempo_bal = live_bal
+            .and_then(|b| b.tempo.as_ref())
+            .filter(|balance| snap.tempo_wallet_address.as_ref() == Some(&balance.address));
         let wallet_sub = match (&snap.tempo_wallet_address, tempo_bal) {
             (Some(addr), Some(tb)) => format!(
                 "{} · OUSD {} · USDC.e {} (Tempo Chain 4217)",
@@ -247,12 +249,11 @@ impl WorkspaceWindow {
                 format_micro_usd(tb.usdce_micro_usd).trim_start_matches('$'),
             ),
             (Some(addr), None) => format!(
-                "{} · Shared Cloak Tempo wallet (OUSD / USDC.e on Chain 4217)",
+                "{} · OpenRouter account (OUSD / USDC.e on Tempo, chain 4217)",
                 Format::middle_truncate(addr, 20),
             ),
             (None, _) => {
-                "Create Cloak's shared Tempo wallet to pay OpenRouter MPP challenges in OUSD or USDC.e."
-                    .into()
+                "Select an account for OpenRouter payments in OUSD or USDC.e on Tempo.".into()
             }
         };
         if let Some(addr) = snap.tempo_wallet_address.clone() {
@@ -298,6 +299,7 @@ impl WorkspaceWindow {
                 setup_rows.push(custody);
             }
         } else {
+            setup_rows.push(UiSurface::quiet(wallet_sub, cx).into_any_element());
             setup_rows.push(self.tempo_wallet_setup(cx));
         }
 
@@ -453,17 +455,22 @@ impl WorkspaceWindow {
                         Format::middle_truncate(&offer.recipient, 20)
                     )
                 };
+                let payer = snap.tempo_wallet_address.clone();
                 let quote_actions = UiSurface::row_wrap()
                     .gap_1()
                     .child(Btn::v_win(
                         "or-review-pay-btn",
                         Format::pick(ui.pay_busy, "Verifying…", "Review & Pay…"),
                         Btn::Primary,
-                        net_disabled || expired || ui.pay_busy,
+                        net_disabled || expired || ui.pay_busy || payer.is_none(),
                         move |this, w, cx| {
+                            let Some(payer) = payer.clone() else {
+                                return;
+                            };
                             this.open_openrouter_pay_confirm_dialog(
                                 quote_for_dlg.clone(),
                                 offer_for_dlg.clone(),
+                                payer,
                                 stamp,
                                 w,
                                 cx,

@@ -48,6 +48,7 @@ pub mod colony_crypto;
 pub mod colony_e2e;
 pub mod colony_runtime;
 pub mod colony_transport;
+pub mod confined_worker;
 pub mod control;
 pub mod conversation_export;
 pub mod credentials;
@@ -110,9 +111,13 @@ pub mod paranoid;
 pub mod pearl;
 pub mod permissions;
 pub mod pin_updates;
+pub mod predict;
 pub mod prime;
 pub mod privacy_guardrails;
 pub mod privacy_shield;
+// Keep optional private rail metadata out of the production Swift archive.
+#[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
+pub mod private_funds_policy;
 pub mod private_inbox;
 pub mod projects;
 pub mod poidh;
@@ -133,15 +138,19 @@ pub mod seal_exec;
 pub mod secrets_broker;
 pub mod security_profile;
 pub mod sidecar_integrity;
+pub mod shared_wallet;
 pub mod siwa_identity;
 pub mod skycloak;
 pub mod spend_guard;
 pub mod starfish;
 pub mod starfish_journal;
 pub mod starfish_live;
+pub mod starfish_proposal;
+pub mod starfish_view;
 pub mod state;
 pub mod storage;
 pub mod surplus;
+pub mod tacit_pay;
 pub mod task_grant;
 pub mod net_transport;
 pub mod taskmarket;
@@ -158,11 +167,13 @@ pub mod trust_bundle;
 pub mod ui_settings_spec;
 pub mod vault;
 pub mod visa;
+pub mod wallet_access;
 pub mod wallet_mcp;
 pub(crate) mod work_http;
 pub use work_http::{build_https_download_client, build_strict_loopback_client};
 pub mod yukon;
 pub mod yukon_ops;
+#[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
 pub mod aztec;
 pub mod zama;
 
@@ -514,7 +525,8 @@ pub use models::{
     MUSE_GLIMMER_15_UNCENSORED_IQ4_XS, MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
     ModelDownloadProgress, ModelError, ModelEvictionOwnershipRegistry, ModelFileSpec,
     ModelOwnerKind, ModelRole, ModelUpdateInfo, NEMOCHONK_MIN_RAM_GIB,
-    PARALLEL_DOWNLOAD_STREAMS, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingModelSpec,
+    PARALLEL_DOWNLOAD_STREAMS, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, QWEN4_35B_BASEQUANT_V1,
+    QWEN4_BASEQUANT_MIN_RAM_GIB, RewordingModelSpec,
     RewordingModelStatus, RewordingTier, UserModelOverride, UserModelOverridesReport,
     UserOverrideDiagnostic, VerifiedFileRecord, VerifiedInstallReceipt, check_model_updates,
     default_cpu_backend, default_models_dir, default_user_overrides_path, delete_model_files,

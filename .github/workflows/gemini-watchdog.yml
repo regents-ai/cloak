@@ -33,7 +33,7 @@ jobs:
           python3 scripts/check_budgets.py --json > /tmp/budget.json || true
           BASE_REF="${{ github.base_ref || 'main' }}"
           git diff --stat "origin/${BASE_REF}...HEAD" > /tmp/diffstat.txt
-          git diff --unified=3 "origin/${BASE_REF}...HEAD" \
+          git diff --unified=3 "origin/${BASE_REF}...HEAD" -- \
             ':!Cargo.lock' ':!**/pnpm-lock.yaml' ':!app/Package.resolved' > /tmp/pr.diff
 
       - name: Run Gemini Watchdog structured audit

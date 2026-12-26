@@ -12,11 +12,12 @@ use std::path::Path;
 use chrono::Utc;
 use serde_json::{Value, json};
 
-use crate::app_platform::{DomainMcpCallContext, mcp_tool_def};
+use crate::app_platform::DomainMcpCallContext;
 use crate::coinbase_cli::{
     CoinbaseActionKind, CoinbasePosture, inspect_coinbase_workspace, preview_coinbase_order,
     stage_coinbase_proposal, validate_spot_order, validate_x402_pay,
 };
+use crate::integration_kit::{McpProp as P, McpToolSpec as S, build_mcp_tools};
 use crate::security_profile::SecurityProfile;
 
 pub const COINBASE_MCP_READ_TOOLS: &[&str] = &[
@@ -28,143 +29,116 @@ pub const COINBASE_MCP_READ_TOOLS: &[&str] = &[
 pub const COINBASE_MCP_PROPOSE_TOOLS: &[&str] = &["cloak_coinbase_propose_action"];
 
 pub fn coinbase_mcp_tool_definitions() -> Vec<Value> {
-    vec![
-        mcp_tool_def(
+    const ENV: P = P::str(
+        "env",
+        "Optional Coinbase CLI environment (`live` or `live-<label>`).",
+    );
+    const SIDES: &[&str] = &["BUY", "SELL"];
+    const ORDER_TYPES: &[&str] = &["market", "limit"];
+    const ACTIONS: &[&str] = &["spot_order", "x402_pay"];
+    build_mcp_tools(&[
+        S::strict(
             "cloak_coinbase_status",
             concat!(
                 "Inspect installed Coinbase CLI (`@coinbase/coinbase-cli`), Device Login or ",
                 "API-key session status, Coinbase agent-controls spend limits, and pending ",
                 "owner-approval proposals (read-only)."
             ),
-            json!({
-                "env": {
-                    "type": "string",
-                    "description": "Optional Coinbase CLI environment (`live` or `live-<label>`)."
-                },
-                "includeControls": {
-                    "type": "boolean",
-                    "description": "When true in Normal Web online, also inspect Coinbase agent-controls limits."
-                }
-            }),
+            &[
+                ENV,
+                P::bool(
+                    "includeControls",
+                    "When true in Normal Web online, also inspect Coinbase agent-controls limits.",
+                ),
+            ],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_coinbase_balances",
             concat!(
                 "Read live Coinbase Spot portfolio balances via the signed-in Coinbase CLI ",
                 "session (requires Normal Web + online; read-only, never moves funds)."
             ),
-            json!({
-                "env": {
-                    "type": "string",
-                    "description": "Optional Coinbase CLI environment (`live` or `live-<label>`)."
-                }
-            }),
+            &[ENV],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_coinbase_preview_order",
             concat!(
                 "Run a non-executing Coinbase Spot order preview (`coinbase orders preview`) ",
                 "to inspect estimated price, fees, slippage, and spend-limit checks."
             ),
-            json!({
-                "productId": {
-                    "type": "string",
-                    "description": "Spot pair, e.g. BTC-USDC or ETH-USD."
-                },
-                "side": {
-                    "type": "string",
-                    "enum": ["BUY", "SELL"],
-                    "description": "Order side."
-                },
-                "orderType": {
-                    "type": "string",
-                    "enum": ["market", "limit"],
-                    "description": "Order type (default `market`)."
-                },
-                "quoteSize": {
-                    "type": "string",
-                    "description": "Quote currency size (e.g. `25.00`)."
-                },
-                "baseSize": {
-                    "type": "string",
-                    "description": "Base currency size (e.g. `0.01`)."
-                },
-                "limitPrice": {
-                    "type": "string",
-                    "description": "Limit price (required when orderType is `limit`)."
-                },
-                "env": {
-                    "type": "string",
-                    "description": "Optional Coinbase CLI environment (`live` or `live-<label>`)."
-                }
-            }),
+            &[
+                P::str("productId", "Spot pair, e.g. BTC-USDC or ETH-USD."),
+                P::enum_str("side", SIDES, Some("Order side.")),
+                P::enum_str(
+                    "orderType",
+                    ORDER_TYPES,
+                    Some("Order type (default `market`)."),
+                ),
+                P::str("quoteSize", "Quote currency size (e.g. `25.00`)."),
+                P::str("baseSize", "Base currency size (e.g. `0.01`)."),
+                P::str(
+                    "limitPrice",
+                    "Limit price (required when orderType is `limit`).",
+                ),
+                ENV,
+            ],
             &["productId", "side"],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_coinbase_propose_action",
             concat!(
                 "Stage a Coinbase Spot order or x402 USDC payment proposal for owner review ",
                 "and OS-presence confirmation in Cloak Private Funds / Agent Home (never executes silently)."
             ),
-            json!({
-                "action": {
-                    "type": "string",
-                    "enum": ["spot_order", "x402_pay"],
-                    "description": "Action kind: `spot_order` or `x402_pay`."
-                },
-                "rationale": {
-                    "type": "string",
-                    "description": "Short plain-English explanation shown to the owner during review."
-                },
-                "productId": {
-                    "type": "string",
-                    "description": "Spot pair (required for `spot_order`, e.g. BTC-USDC)."
-                },
-                "side": {
-                    "type": "string",
-                    "enum": ["BUY", "SELL"],
-                    "description": "Order side (required for `spot_order`)."
-                },
-                "orderType": {
-                    "type": "string",
-                    "enum": ["market", "limit"],
-                    "description": "Order type for `spot_order` (default `market`)."
-                },
-                "quoteSize": { "type": "string" },
-                "baseSize": { "type": "string" },
-                "limitPrice": { "type": "string" },
-                "resourceUrl": {
-                    "type": "string",
-                    "description": "HTTPS x402 resource URL (required for `x402_pay`)."
-                },
-                "amountUsdc": {
-                    "type": "string",
-                    "description": "Optional USDC amount for `x402_pay`."
-                },
-                "portfolioId": {
-                    "type": "string",
-                    "description": "Optional Spot portfolio UUID for `x402_pay`."
-                },
-                "env": {
-                    "type": "string",
-                    "description": "Optional Coinbase CLI environment (`live` or `live-<label>`)."
-                },
-                "ttlSeconds": {
-                    "type": "integer",
-                    "minimum": 60,
-                    "maximum": 3600,
-                    "description": "Proposal expiry window in seconds (default 600)."
-                }
-            }),
+            &[
+                P::enum_str(
+                    "action",
+                    ACTIONS,
+                    Some("Action kind: `spot_order` or `x402_pay`."),
+                ),
+                P::str(
+                    "rationale",
+                    "Short plain-English explanation shown to the owner during review.",
+                ),
+                P::str(
+                    "productId",
+                    "Spot pair (required for `spot_order`, e.g. BTC-USDC).",
+                ),
+                P::enum_str(
+                    "side",
+                    SIDES,
+                    Some("Order side (required for `spot_order`)."),
+                ),
+                P::enum_str(
+                    "orderType",
+                    ORDER_TYPES,
+                    Some("Order type for `spot_order` (default `market`)."),
+                ),
+                P::str_plain("quoteSize"),
+                P::str_plain("baseSize"),
+                P::str_plain("limitPrice"),
+                P::str(
+                    "resourceUrl",
+                    "HTTPS x402 resource URL (required for `x402_pay`).",
+                ),
+                P::str("amountUsdc", "Optional USDC amount for `x402_pay`."),
+                P::str(
+                    "portfolioId",
+                    "Optional Spot portfolio UUID for `x402_pay`.",
+                ),
+                ENV,
+                P::int_range(
+                    "ttlSeconds",
+                    60,
+                    3600,
+                    Some("Proposal expiry window in seconds (default 600)."),
+                ),
+            ],
             &["action", "rationale"],
-            true,
         ),
-    ]
+    ])
 }
 
 fn str_arg<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {

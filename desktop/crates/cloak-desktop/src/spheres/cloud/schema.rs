@@ -1,6 +1,6 @@
 //! Cloud & Credits route schemas resolved strictly by stable ID from the bundled registry.
 
-use super::state::{BoundlessMethod, CloudUiState, OpenGradientTab, OrbioModeTab};
+use super::state::{CloudUiState, OpenGradientTab, OrbioModeTab};
 pub use cloak_core::blackthorn::BLACKTHORN_PINNED_MPC_PARTIES;
 use cloak_core::hyperv_guest::zkapi_supported_on_platform;
 use cloak_core::provider_catalog::{CatalogModelEntry, SignedCatalog};
@@ -10,223 +10,121 @@ use cloak_core::provider_registry::{
     ProviderRegistry, RuntimePrivacyContext, TorSupportPolicy, VerificationStatus,
 };
 use cloak_core::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
+use cloak_desktop_service::BoundlessRailKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CloudTab {
     Overview,
+    Wallets,
     Provider(CloudProviderKey),
     Activity,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CloudProviderKey {
-    Zkapi,
-    Near,
-    Phala,
-    Orbio,
-    OpenGradient,
-    Venice,
-    Surplus,
-    Pearl,
-    Boundless,
-    PrimeInference,
-    OpenRouter,
-    Engy,
-    DeepInfra,
-    AkashMl,
-    Malibu,
-    Antseed,
-    Chutes,
-    Blackthorn,
-    Gray,
-    Dolphin,
-    Fireworks,
-    Lutheos,
-    Morph,
-    Fluence,
-    OffRouter,
+// Keep gallery order, labels and selectable routes together. A provider's position
+// never determines its identity or which wallet is used.
+macro_rules! cloud_providers {
+    ($($key:ident => [$($route:ident),+], $label:literal, $subtitle:expr;)+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum CloudProviderKey {
+            $($key,)+
+        }
+
+        impl CloudProviderKey {
+            pub const ALL: &'static [Self] = &[$(Self::$key,)+];
+
+            pub const fn short_label(self) -> &'static str {
+                match self { $(Self::$key => $label,)+ }
+            }
+
+            pub const fn subtitle(self) -> &'static str {
+                match self { $(Self::$key => $subtitle,)+ }
+            }
+
+            pub const fn door_routes(self) -> &'static [DoorRoute] {
+                match self { $(Self::$key => &[$(DoorRoute::$route),+],)+ }
+            }
+
+            pub const fn catalog_ids(self) -> &'static [&'static str] {
+                // Catalogs retain the original Tempo-first order. The picker shows Base first.
+                if matches!(self, Self::Boundless) {
+                    return const { &[
+                        DoorRoute::Tempo.as_str(),
+                        DoorRoute::BoundlessX402.as_str(),
+                        DoorRoute::BoundlessKey.as_str(),
+                    ] };
+                }
+                match self {
+                    $(Self::$key => const { &[$(DoorRoute::$route.as_str()),+] },)+
+                }
+            }
+        }
+    };
 }
 
-const PROVIDER_META: &[(&str, &str, &str)] = &[
-    (
-        "zkapi",
-        "zkAPI",
-        "Unlinkable one-time ETH tickets over Tor via macOS Sealed VM.",
-    ),
-    (
-        "near",
-        "NEAR AI",
-        "Whole-body E2EE v4 with hardware TDX/GPU attestation & Ed25519 receipts.",
-    ),
-    (
-        "phala",
-        "Phala",
-        "Hardware-attested ACI gateway with signed per-reply receipts & ZDR.",
-    ),
-    (
-        "orbio",
-        "Orbio",
-        "Rotating OAuth PKCE serving Attested Incognito TEE & 737-Model Gateway.",
-    ),
-    (
-        "opengradient",
-        "OpenGradient",
-        "Oblivious HTTP relay (OHTTP) & Base $OPG Permit2 x402 with RSA-PSS.",
-    ),
-    (
-        "venice",
-        "Venice",
-        "Venice Account DIEM/USD credits or Base USDC x402 with contract ZDR.",
-    ),
-    (
-        "surplus",
-        "Surplus",
-        "Base USDC Permit2 x402 & strict :zdr multi-provider inference router.",
-    ),
-    ("pearl", "Pearl", crate::state::PEARL_DESCRIPTION),
-    (
-        "tempo",
-        "Boundless",
-        "Base USDC per request, Tempo USDC.e channel, or Boundless API key.",
-    ),
-    (
-        "prime_inference",
-        "Prime",
-        "Direct Prime Hosted models and optional Prime Gateway routing.",
-    ),
-    (
-        "openrouter",
-        "OpenRouter",
-        "Multi-model router with OAuth PKCE, pinned ZDR, & Tempo MPP credits.",
-    ),
-    (
-        "engy",
-        "Engy (SN53)",
-        "Bittensor SN53 direct API with Certified ZDR (HTTP 503) & region pinning.",
-    ),
-    (
-        "deepinfra",
-        "DeepInfra",
-        "Direct open-model API with transparent third-party retention notice.",
-    ),
-    (
-        "akashml",
-        "AkashML",
-        "Managed AkashML credits with honest 30-day error-log notice.",
-    ),
-    (
-        "malibu",
-        "Malibu",
-        "Apple Silicon MLX inference pool with coding-agent routing.",
-    ),
-    ("antseed", "Antseed", crate::state::ANTSEED_DESCRIPTION),
-    (
-        "chutes",
-        "Chutes (SN64)",
-        "Bittensor SN64 Standard HTTPS; ML-KEM-768 E2EE stops cleanly until wired.",
-    ),
-    (
-        "blackthorn",
-        "Blackthorn",
-        "Direct CVM (Intel TDX + Blackwell B300) or local GPU-CC sealing bridge. Arcium bills your account.",
-    ),
-    (
-        "gray",
-        "Gray.ai",
-        "Model hosts can read prompts and set their own retention terms. Receipt IDs are unverified.",
-    ),
-    (
-        "dolphin",
-        "Dolphin",
-        "Decentralized Lighthouse GPU pool with server-side logprobs checks and OpenRouter ZDR fallback.",
-    ),
-    (
-        "fireworks",
-        "Fireworks",
-        "Serverless open-weight inference with Trail of Bits ZDR assessment; third-party Nexus models blocked.",
-    ),
-    (
-        "lutheos",
-        "Lutheos",
-        "Abliterated and standard open-weight models (DeepSeek, Qwen, GLM, Kimi) with contract ZDR.",
-    ),
-    (
-        "morph",
-        "Morph",
-        "Fast open-weight coding models and organization-approved uncensored/abliterated models.",
-    ),
-    (
-        "fluence",
-        "Fluence",
-        "Chat and coding with zero retention required.",
-    ),
-    (
-        "offrouter",
-        "OffRouter",
-        "Prepaid chat. OffRouter can read your messages.",
-    ),
-];
+cloud_providers! {
+    Zkapi => [Zkapi], "zkAPI",
+        "One-time ETH tickets over Tor via macOS Sealed VM.";
+    Near => [Near], "NEAR AI",
+        "Whole-body E2EE v4 with hardware TDX/GPU attestation & Ed25519 receipts.";
+    Phala => [Phala], "Phala",
+        "Hardware-attested ACI gateway with signed per-reply receipts & ZDR.";
+    Orbio => [OrbioIncognito, OrbioGateway], "Orbio",
+        "Rotating OAuth PKCE serving Attested Incognito TEE & 737-Model Gateway.";
+    OpenGradient => [OpenGradientPrivate, OpenGradientVerified], "OpenGradient",
+        "Oblivious HTTP relay (OHTTP) & Base $OPG Permit2 x402 with RSA-PSS.";
+    Venice => [Venice], "Venice",
+        "Venice Account DIEM/USD credits or Base USDC x402 with contract ZDR.";
+    Surplus => [Surplus], "Surplus",
+        "Base USDC Permit2 x402 & strict :zdr multi-provider inference router.";
+    Pearl => [Pearl], "Pearl",
+        crate::state::PEARL_DESCRIPTION;
+    Boundless => [BoundlessX402, Tempo, BoundlessKey], "Boundless",
+        "Base USDC, Tempo USDC.e or API key. Check the model for zero data retention.";
+    PrimeInference => [PrimeInference], "Prime",
+        "Direct Prime Hosted models and optional Prime Gateway routing.";
+    OpenRouter => [OpenRouter], "OpenRouter",
+        "Multi-model router with OAuth PKCE, pinned ZDR, & Tempo MPP credits.";
+    Engy => [Engy], "Engy (SN53)",
+        "Bittensor SN53 direct API with Certified ZDR (HTTP 503) & region pinning.";
+    DeepInfra => [DeepInfra], "DeepInfra",
+        "Direct open-model API with transparent third-party retention notice.";
+    AkashMl => [AkashMl], "AkashML",
+        "Managed AkashML credits with honest 30-day error-log notice.";
+    Malibu => [Malibu], "Malibu",
+        "Apple Silicon MLX inference pool with coding-agent routing.";
+    Antseed => [Antseed], "Antseed",
+        crate::state::ANTSEED_DESCRIPTION;
+    Chutes => [Chutes], "Chutes (SN64)",
+        "Bittensor SN64 Standard HTTPS; ML-KEM-768 E2EE stops cleanly until wired.";
+    Blackthorn => [Blackthorn], "Blackthorn",
+        "Direct CVM (Intel TDX + Blackwell B300) or local GPU-CC sealing bridge. Arcium bills your account.";
+    Gray => [Gray], "Gray.ai",
+        "Model hosts can read prompts and set their own retention terms. Receipt IDs are unverified.";
+    Dolphin => [Dolphin], "Dolphin",
+        "Decentralized Lighthouse GPU pool with server-side logprobs checks and OpenRouter ZDR fallback.";
+    Fireworks => [Fireworks], "Fireworks",
+        "Serverless open-weight inference with Trail of Bits ZDR assessment; third-party Nexus models blocked.";
+    Lutheos => [Lutheos], "Lutheos",
+        "Abliterated and standard open-weight models (DeepSeek, Qwen, GLM, Kimi) with contract ZDR.";
+    Morph => [Morph], "Morph",
+        "Fast open-weight coding models and organization-approved uncensored/abliterated models.";
+    Fluence => [Fluence], "Fluence",
+        "Chat and coding with zero retention required.";
+    OffRouter => [OffRouter], "OffRouter",
+        "Prepaid chat. OffRouter can read your messages.";
+}
 
 impl CloudProviderKey {
-    pub const ALL: &'static [Self] = &[
-        Self::Zkapi,
-        Self::Near,
-        Self::Phala,
-        Self::Orbio,
-        Self::OpenGradient,
-        Self::Venice,
-        Self::Surplus,
-        Self::Pearl,
-        Self::Boundless,
-        Self::PrimeInference,
-        Self::OpenRouter,
-        Self::Engy,
-        Self::DeepInfra,
-        Self::AkashMl,
-        Self::Malibu,
-        Self::Antseed,
-        Self::Chutes,
-        Self::Blackthorn,
-        Self::Gray,
-        Self::Dolphin,
-        Self::Fireworks,
-        Self::Lutheos,
-        Self::Morph,
-        Self::Fluence,
-        Self::OffRouter,
-    ];
-
     pub const fn id(self) -> &'static str {
-        PROVIDER_META[self as usize].0
-    }
-    pub const fn short_label(self) -> &'static str {
-        PROVIDER_META[self as usize].1
-    }
-    pub const fn subtitle(self) -> &'static str {
-        PROVIDER_META[self as usize].2
-    }
-    pub const fn catalog_ids(self) -> &'static [&'static str] {
         match self {
-            Self::Orbio => &["orbio_incognito", "orbio_gateway"],
-            Self::OpenGradient => &["opengradient_private", "opengradient_verified"],
-            Self::Boundless => &["tempo", "boundless_x402", "boundless_key"],
-            _ => std::slice::from_ref(&PROVIDER_META[self as usize].0),
-        }
-    }
-    /// Stable active catalog `route_id` for this provider group (never positional indexing).
-    pub const fn active_route_id(self, ui: &CloudUiState) -> &'static str {
-        match self {
-            Self::Boundless => ui.boundless_method.route_id(),
-            Self::Orbio => match ui.orbio_mode {
-                OrbioModeTab::Incognito => "orbio_incognito",
-                OrbioModeTab::Gateway => "orbio_gateway",
-            },
-            Self::OpenGradient => match ui.og_mode {
-                OpenGradientTab::PrivateOhttp => "opengradient_private",
-                OpenGradientTab::VerifiedX402 => "opengradient_verified",
-            },
+            Self::Orbio => "orbio",
+            Self::OpenGradient => "opengradient",
             _ => self.catalog_ids()[0],
         }
+    }
+
+    pub const fn active_route_id(self, ui: &CloudUiState) -> &'static str {
+        self.active_door_route(ui).as_str()
     }
 
     pub(super) fn value_card(self, ui: &CloudUiState) -> Option<cloak_ui_kit::IntegrationCard> {
@@ -237,50 +135,9 @@ impl CloudProviderKey {
         cloak_ui_kit::IntegrationCard::find(id)
     }
 
-    pub const fn door_routes(self) -> &'static [DoorRoute] {
-        match self {
-            Self::Zkapi => &[DoorRoute::Zkapi],
-            Self::Near => &[DoorRoute::Near],
-            Self::Phala => &[DoorRoute::Phala],
-            Self::Orbio => &[DoorRoute::OrbioIncognito, DoorRoute::OrbioGateway],
-            Self::OpenGradient => &[
-                DoorRoute::OpenGradientPrivate,
-                DoorRoute::OpenGradientVerified,
-            ],
-            Self::Venice => &[DoorRoute::Venice],
-            Self::Surplus => &[DoorRoute::Surplus],
-            Self::Pearl => &[DoorRoute::Pearl],
-            Self::Boundless => &[
-                DoorRoute::BoundlessX402,
-                DoorRoute::Tempo,
-                DoorRoute::BoundlessKey,
-            ],
-            Self::PrimeInference => &[DoorRoute::PrimeInference],
-            Self::OpenRouter => &[DoorRoute::OpenRouter],
-            Self::Engy => &[DoorRoute::Engy],
-            Self::DeepInfra => &[DoorRoute::DeepInfra],
-            Self::AkashMl => &[DoorRoute::AkashMl],
-            Self::Malibu => &[DoorRoute::Malibu],
-            Self::Antseed => &[DoorRoute::Antseed],
-            Self::Chutes => &[DoorRoute::Chutes],
-            Self::Blackthorn => &[DoorRoute::Blackthorn],
-            Self::Gray => &[DoorRoute::Gray],
-            Self::Dolphin => &[DoorRoute::Dolphin],
-            Self::Fireworks => &[DoorRoute::Fireworks],
-            Self::Lutheos => &[DoorRoute::Lutheos],
-            Self::Morph => &[DoorRoute::Morph],
-            Self::Fluence => &[DoorRoute::Fluence],
-            Self::OffRouter => &[DoorRoute::OffRouter],
-        }
-    }
-
     pub const fn active_door_route(self, ui: &CloudUiState) -> DoorRoute {
         match self {
-            Self::Boundless => match ui.boundless_method {
-                BoundlessMethod::Base => DoorRoute::BoundlessX402,
-                BoundlessMethod::Tempo => DoorRoute::Tempo,
-                BoundlessMethod::ApiKey => DoorRoute::BoundlessKey,
-            },
+            Self::Boundless => ui.boundless_method.door_route(),
             Self::Orbio => match ui.orbio_mode {
                 OrbioModeTab::Incognito => DoorRoute::OrbioIncognito,
                 OrbioModeTab::Gateway => DoorRoute::OrbioGateway,
@@ -316,10 +173,10 @@ impl CloudProviderSchema {
 
 pub fn is_cloud_tab_allowed(tab: CloudTab, profile: SecurityProfile, offline: bool) -> bool {
     if offline || profile == SecurityProfile::LocalOnly {
-        return false;
+        return tab == CloudTab::Wallets;
     }
     match tab {
-        CloudTab::Overview | CloudTab::Activity => true,
+        CloudTab::Overview | CloudTab::Activity | CloudTab::Wallets => true,
         CloudTab::Provider(key) => {
             profile == SecurityProfile::PrivateCloud
                 || (profile == SecurityProfile::AnonCloud && key == CloudProviderKey::Zkapi)
@@ -339,6 +196,7 @@ pub fn visible_cloud_tabs(profile: SecurityProfile, offline: bool) -> Vec<CloudT
             .filter(|&k| is_cloud_tab_allowed(CloudTab::Provider(k), profile, offline))
             .map(CloudTab::Provider),
     );
+    tabs.push(CloudTab::Wallets);
     tabs.push(CloudTab::Activity);
     tabs
 }
@@ -387,11 +245,11 @@ pub fn build_provider_schemas(
             if modes.is_empty() && !route_defs.is_empty() {
                 modes = reg.evaluated_modes_for(key.id(), ctx);
             }
-            if boundless_detail {
+            if key == CloudProviderKey::Boundless {
                 let mode = match ui.boundless_method {
-                    BoundlessMethod::Base => "x402",
-                    BoundlessMethod::Tempo => "mpp",
-                    BoundlessMethod::ApiKey => "key",
+                    BoundlessRailKind::BaseX402 => "x402",
+                    BoundlessRailKind::Tempo => "mpp",
+                    BoundlessRailKind::ApiKey => "key",
                 };
                 modes.retain(|m| m.id == mode);
             }

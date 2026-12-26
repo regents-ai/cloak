@@ -371,7 +371,7 @@ fn quit_dialog(
                     ),
                     (
                         items.conversations.values().any(save_failed),
-                        "Cloak couldn’t finish updating storage. Check free space and folder permissions, then retry.",
+                        "Cancel quit to keep editing your unsaved work.",
                     ),
                     (locked, "Unlock Cloak to review your work or save a copy."),
                 ] {

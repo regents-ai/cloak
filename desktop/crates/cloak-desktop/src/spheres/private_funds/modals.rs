@@ -1699,9 +1699,8 @@ impl WorkspaceWindow {
             true,
             |s| &mut s.allow.scan_gen,
             |s| {
-                s.allow.scan_status = Some(
-                    "Unlock Private Funds and connect to the Tor proxy to scan approvals.".into(),
-                )
+                s.allow.scan_status =
+                    Some("Unlock Money and connect to the Tor proxy to scan approvals.".into())
             },
             move |s| s.scan_token_allowances_with_targets(owner_req.as_deref(), &targets),
             move |_, s, res, ok| {
@@ -2118,7 +2117,7 @@ impl WorkspaceWindow {
         let blocked = off || !tor || st.privacy_shield_hidden;
         let views = &st.wallet_views;
         let detail = if blocked {
-            "Unlock Private Funds, show balances and connect through Tor."
+            "Unlock Money, show balances and connect through Tor."
         } else if fixture {
             "Fixture preview. Settle a Fund AI sample to add a test vault."
         } else if preview {

@@ -102,14 +102,9 @@ fn load_credits_reader_key_readonly(data_dir: &Path) -> Result<Option<WalletSign
 fn load_tempo_wallet_readonly(data_dir: &Path) -> Result<(String, WalletSigningKey), String> {
     let store = read_existing_credentials_readonly(data_dir)?
         .ok_or_else(|| "Create or unlock a Tempo wallet first.".to_owned())?;
-    let addr = store
-        .wallet_address_for_kind(WalletKind::Tempo)
-        .map(str::to_owned)
-        .ok_or_else(|| "Create a Tempo wallet before paying with Tempo MPP.".to_owned())?;
-    let key = store
-        .wallet_signing_key_for_kind(WalletKind::Tempo)
-        .ok_or_else(|| "Tempo wallet private key is unavailable.".to_owned())?;
-    Ok((addr, key))
+    store
+        .signer_for_app("openrouter.credits")
+        .ok_or_else(|| "Connect a wallet to OpenRouter in Cloud → Wallets first.".to_owned())
 }
 
 impl DesktopService {
@@ -181,9 +176,7 @@ impl DesktopService {
                 snap.management_key_hint = Some(mask_key_hint(raw));
             }
             snap.has_api_key = store.provider_api_key("openrouter").is_some();
-            snap.tempo_wallet_address = store
-                .wallet_address_for_kind(WalletKind::Tempo)
-                .map(str::to_owned);
+            snap.tempo_wallet_address = store.address_for_app("openrouter.credits");
         }
         match OpenRouterCreditJournal::list_readonly(&data_dir) {
             Ok(records) => snap.purchases = records,
@@ -333,7 +326,9 @@ impl DesktopService {
                     .map(|s| s.summary)
                     .map_err(|e| std::io::Error::other(e.to_string()));
             };
-            if store.wallet_address_for_kind(kind).is_some() {
+            if store.wallet_address_for_kind(kind).is_some()
+                || store.address_for_app("openrouter.credits").is_some()
+            {
                 return Err(std::io::Error::other(
                     "A wallet already exists. Back it up from Cloud.",
                 ));
@@ -375,10 +370,7 @@ impl DesktopService {
             let addr = read_existing_credentials_readonly(&data_dir)
                 .ok()
                 .flatten()
-                .and_then(|s| {
-                    s.wallet_address_for_kind(WalletKind::Tempo)
-                        .map(str::to_owned)
-                });
+                .and_then(|s| s.address_for_app("openrouter.credits"));
             let key = load_credits_reader_key_readonly(&data_dir).ok().flatten();
             (addr, key)
         })

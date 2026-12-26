@@ -113,7 +113,12 @@ pub(super) fn subagent_delegation_panel<V: 'static>(
         (status.claude_configured, status.claude_backup_exists, cfg)
     };
     let default_model = Format::pick(codex, "cloak-local-only", "cloak-local");
-    if !cfgd {
+    let missing = if codex {
+        status.codex_missing_profile
+    } else {
+        None
+    };
+    if !cfgd && missing.is_none() {
         seed.default_subagent_model = Some(default_model.into());
     }
     let model_id = seed.default_subagent_model.as_deref();
@@ -163,8 +168,14 @@ pub(super) fn subagent_delegation_panel<V: 'static>(
         on_ap,
         cx,
     );
-    let pill = if cfgd {
-        Format::pick(codex, "Split profiles", "Configured")
+    let pill = if let Some(profile) = missing {
+        Format::pick(
+            profile == "cloak_local",
+            "Local profile missing",
+            "Cloud profile missing",
+        )
+    } else if cfgd {
+        "Configured"
     } else {
         "Not set"
     };
@@ -201,12 +212,11 @@ pub(super) fn subagent_delegation_panel<V: 'static>(
             }),
             cx,
         );
-        let hint = Format::pick(
-            cfgd,
-            "Run `codex exec -p cloak_local` ($0 local) or `codex exec -p cloak_cloud` (cloud).",
-            "Writes ~/.codex/cloak_local.config.toml & cloak_cloud.config.toml \
-             (`codex exec -p cloak_local` / `-p cloak_cloud`).",
-        );
+        let hint = match (cfg.enabled, cfgd) {
+            (false, _) => "Apply to turn off Cloak’s Codex profiles.",
+            (true, false) => "Apply to save both the local and cloud profiles for Codex.",
+            (true, true) => "Run `codex exec -p cloak_local` or `codex exec -p cloak_cloud`.",
+        };
         panel = panel
             .child(er)
             .child(UiSurface::quiet(hint, cx))

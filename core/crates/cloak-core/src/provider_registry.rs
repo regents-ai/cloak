@@ -61,111 +61,72 @@ pub enum ProviderId {
     #[serde(untagged)] Custom(String),
 }
 
-impl ProviderId {
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Local => "local", Self::Near => "near", Self::Venice => "venice", Self::Tempo => "tempo",
-            Self::Surplus => "surplus",
-            Self::BoundlessX402 => "boundless_x402",
-            Self::BoundlessKey => "boundless_key",
-            Self::Zkapi => "zkapi",
-            Self::PrimeInference => "prime_inference",
-            Self::OpenRouter => "openrouter", Self::Engy => "engy", Self::DeepInfra => "deepinfra",
-            Self::AkashMl => "akashml", Self::Malibu => "malibu", Self::Antseed => "antseed", Self::Chutes => "chutes",
-            Self::OrbioIncognito => "orbio_incognito", Self::OrbioGateway => "orbio_gateway",
-            Self::OpenGradientPrivate => "opengradient_private",
-            Self::OpenGradientVerified => "opengradient_verified", Self::Phala => "phala", Self::Pearl => "pearl",
-            Self::Blackthorn => "blackthorn",
-            Self::Gray => "gray",
-            Self::Dolphin => "dolphin",
-            Self::Fireworks => "fireworks",
-            Self::Lutheos => "lutheos",
-            Self::Morph => "morph",
-            Self::Fluence => "fluence",
-            Self::OffRouter => "offrouter",
-            Self::Custom(s) => s.as_str(),
-        }
-    }
-    pub fn from_route(route: DoorRoute) -> Self {
-        match route {
-            DoorRoute::Local => Self::Local, DoorRoute::Near => Self::Near, DoorRoute::Venice => Self::Venice,
-            DoorRoute::Tempo => Self::Tempo, DoorRoute::Surplus => Self::Surplus,
-            DoorRoute::BoundlessX402 => Self::BoundlessX402,
-            DoorRoute::BoundlessKey => Self::BoundlessKey,
-            DoorRoute::Zkapi => Self::Zkapi,
-            DoorRoute::PrimeInference => Self::PrimeInference, DoorRoute::OpenRouter => Self::OpenRouter,
-            DoorRoute::Engy => Self::Engy, DoorRoute::DeepInfra => Self::DeepInfra,
-            DoorRoute::AkashMl => Self::AkashMl,
-            DoorRoute::Malibu => Self::Malibu,
-            DoorRoute::Antseed => Self::Antseed,
-            DoorRoute::Chutes => Self::Chutes,
-            DoorRoute::OrbioIncognito => Self::OrbioIncognito, DoorRoute::OrbioGateway => Self::OrbioGateway,
-            DoorRoute::OpenGradientPrivate => Self::OpenGradientPrivate,
-            DoorRoute::OpenGradientVerified => Self::OpenGradientVerified, DoorRoute::Phala => Self::Phala, DoorRoute::Pearl => Self::Pearl,
-            DoorRoute::Blackthorn => Self::Blackthorn,
-            DoorRoute::Gray => Self::Gray,
-            DoorRoute::Dolphin => Self::Dolphin,
-            DoorRoute::Fireworks => Self::Fireworks,
-            DoorRoute::Lutheos => Self::Lutheos,
-            DoorRoute::Morph => Self::Morph,
-            DoorRoute::Fluence => Self::Fluence,
-            DoorRoute::OffRouter => Self::OffRouter,
-        }
-    }
-    pub fn door_route(&self) -> Option<DoorRoute> {
-        Some(match self {
-            Self::Local => DoorRoute::Local, Self::Near => DoorRoute::Near, Self::Venice => DoorRoute::Venice,
-            Self::Tempo => DoorRoute::Tempo, Self::Surplus => DoorRoute::Surplus,
-            Self::BoundlessX402 => DoorRoute::BoundlessX402,
-            Self::BoundlessKey => DoorRoute::BoundlessKey,
-            Self::Zkapi => DoorRoute::Zkapi,
-            Self::PrimeInference => DoorRoute::PrimeInference, Self::OpenRouter => DoorRoute::OpenRouter,
-            Self::Engy => DoorRoute::Engy, Self::DeepInfra => DoorRoute::DeepInfra,
-            Self::AkashMl => DoorRoute::AkashMl,
-            Self::Malibu => DoorRoute::Malibu,
-            Self::Antseed => DoorRoute::Antseed,
-            Self::Chutes => DoorRoute::Chutes,
-            Self::OrbioIncognito => DoorRoute::OrbioIncognito, Self::OrbioGateway => DoorRoute::OrbioGateway,
-            Self::OpenGradientPrivate => DoorRoute::OpenGradientPrivate,
-            Self::OpenGradientVerified => DoorRoute::OpenGradientVerified, Self::Phala => DoorRoute::Phala, Self::Pearl => DoorRoute::Pearl,
-            Self::Blackthorn => DoorRoute::Blackthorn,
-            Self::Gray => DoorRoute::Gray,
-            Self::Dolphin => DoorRoute::Dolphin,
-            Self::Fireworks => DoorRoute::Fireworks,
-            Self::Lutheos => DoorRoute::Lutheos,
-            Self::Morph => DoorRoute::Morph,
-            Self::Fluence => DoorRoute::Fluence,
-            Self::OffRouter => DoorRoute::OffRouter,
-            Self::Custom(_) => return None,
-        })
-    }
-    pub fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "local" => Self::Local, "near" => Self::Near, "venice" => Self::Venice, "tempo" | "boundless" => Self::Tempo,
-            "surplus" => Self::Surplus,
-            "boundless_x402" | "boundless-x402" | "boundlessx402" => Self::BoundlessX402,
-            "boundless_key" | "boundless-key" | "boundlesskey" => Self::BoundlessKey,
-            "zkapi" => Self::Zkapi,
-            "prime" | "prime_inference" | "primeinference" => Self::PrimeInference,
-            "openrouter" => Self::OpenRouter, "engy" => Self::Engy, "deepinfra" => Self::DeepInfra,
-            "akashml" => Self::AkashMl, "malibu" => Self::Malibu, "antseed" => Self::Antseed, "chutes" => Self::Chutes,
-            "orbio_incognito" | "orbioincognito" => Self::OrbioIncognito,
-            "orbio_gateway" | "orbiogateway" | "orbio" => Self::OrbioGateway,
-            "opengradient" | "opengradient_private" | "opengradientprivate" | "og_ohttp" => Self::OpenGradientPrivate,
-            "opengradient_verified" | "opengradientverified" | "og_x402" => Self::OpenGradientVerified, "phala" => Self::Phala,
-            "pearl" | "pearl_inference" => Self::Pearl,
-            "blackthorn" | "arcium" | "arcium_blackthorn" => Self::Blackthorn,
-            "gray" | "gray_ai" | "grayai" | "megaeth_gray" => Self::Gray,
-            "dolphin" | "dphn" | "dolphin_network" | "dolphin_ai" => Self::Dolphin,
-            "fireworks" | "fireworks_ai" | "fireworks-ai" | "fireworksai" => Self::Fireworks,
-            "lutheos" | "lutheos_ai" | "lutheos-ai" | "lutheosai" => Self::Lutheos,
-            "morph" | "morphllm" | "morph-llm" | "morph_llm" | "morph_ai" => Self::Morph,
-            "fluence" | "fluence_inference" | "fluence-inference" | "fluence_ai" | "fluenceai" => {
-                Self::Fluence
+// Built-in providers match DoorRoute one for one. Keep both conversions exhaustive
+// and use the route's canonical name. Custom IDs have no built-in route.
+macro_rules! provider_routes {
+    ($($route:ident => $names:pat),+ $(,)?) => {
+        pub fn as_str(&self) -> &str {
+            match self {
+                $(Self::$route => DoorRoute::$route.as_str(),)+
+                Self::Custom(name) => name,
             }
-            "offrouter" | "off_router" | "off-router" => Self::OffRouter,
-            other => Self::Custom(other.to_string()),
         }
+
+        pub fn from_route(route: DoorRoute) -> Self {
+            match route {
+                $(DoorRoute::$route => Self::$route,)+
+            }
+        }
+
+        pub fn door_route(&self) -> Option<DoorRoute> {
+            match self {
+                $(Self::$route => Some(DoorRoute::$route),)+
+                Self::Custom(_) => None,
+            }
+        }
+
+        pub fn parse(raw: &str) -> Self {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                $($names => Self::$route,)+
+                other => Self::Custom(other.to_string()),
+            }
+        }
+    };
+}
+
+impl ProviderId {
+    // Catalog aliases differ from CLI aliases. In particular, "orbio" means Gateway here.
+    provider_routes! {
+        Local => "local",
+        Near => "near",
+        Venice => "venice",
+        Tempo => "tempo" | "boundless",
+        Surplus => "surplus",
+        BoundlessX402 => "boundless_x402" | "boundless-x402" | "boundlessx402",
+        BoundlessKey => "boundless_key" | "boundless-key" | "boundlesskey",
+        Zkapi => "zkapi",
+        PrimeInference => "prime" | "prime_inference" | "primeinference",
+        OpenRouter => "openrouter",
+        Engy => "engy",
+        DeepInfra => "deepinfra",
+        AkashMl => "akashml",
+        Malibu => "malibu",
+        Antseed => "antseed",
+        Chutes => "chutes",
+        OrbioIncognito => "orbio_incognito" | "orbioincognito",
+        OrbioGateway => "orbio_gateway" | "orbiogateway" | "orbio",
+        OpenGradientPrivate => "opengradient" | "opengradient_private" | "opengradientprivate" | "og_ohttp",
+        OpenGradientVerified => "opengradient_verified" | "opengradientverified" | "og_x402",
+        Phala => "phala",
+        Pearl => "pearl" | "pearl_inference",
+        Blackthorn => "blackthorn" | "arcium" | "arcium_blackthorn",
+        Gray => "gray" | "gray_ai" | "grayai" | "megaeth_gray",
+        Dolphin => "dolphin" | "dphn" | "dolphin_network" | "dolphin_ai",
+        Fireworks => "fireworks" | "fireworks_ai" | "fireworks-ai" | "fireworksai",
+        Lutheos => "lutheos" | "lutheos_ai" | "lutheos-ai" | "lutheosai",
+        Morph => "morph" | "morphllm" | "morph-llm" | "morph_llm" | "morph_ai",
+        Fluence => "fluence" | "fluence_inference" | "fluence-inference" | "fluence_ai" | "fluenceai",
+        OffRouter => "offrouter" | "off_router" | "off-router",
     }
 }
 
@@ -214,12 +175,15 @@ pub enum AccountLinkage { None, UnlinkableZkTicket, SingleWallet, AccountApiKey 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub enum RetentionPolicyKind {
     LocalOnly, ZeroRetentionVerified, ZeroRetentionContract,
+    /// The gallery can advertise ZDR, but a provider alone cannot satisfy a strict grant.
+    ZeroRetentionByModel,
     TransientWithErrorLogException { days: u16 }, SafetyRetentionPossible, ProviderStandard, Unknown,
 }
 impl RetentionPolicyKind {
     pub const fn strength_rank(self) -> u8 {
         match self { Self::LocalOnly => 6, Self::ZeroRetentionVerified => 5, Self::ZeroRetentionContract => 4,
-            Self::TransientWithErrorLogException { .. } => 3, Self::SafetyRetentionPossible => 2, Self::ProviderStandard => 1, Self::Unknown => 0 }
+            Self::TransientWithErrorLogException { .. } => 3, Self::SafetyRetentionPossible => 2,
+            Self::ZeroRetentionByModel | Self::ProviderStandard => 1, Self::Unknown => 0 }
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
@@ -277,7 +241,7 @@ pub struct ProviderOverlayEntry {
 pub struct SignedCatalogOverlay { pub catalog_revision: String, pub providers: Vec<ProviderOverlayEntry> }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
-pub enum CloudPrivacyTag { Unlinkable, AnonNet, E2ee, Attested, Zdr, Standard }
+pub enum CloudPrivacyTag { AnonNet, E2ee, Attested, Zdr, Standard }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct PrivacyTagMeta { pub id: CloudPrivacyTag, pub label: String, pub tooltip: String, pub light_hex: String, pub dark_hex: String }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
@@ -543,13 +507,16 @@ impl ProviderRegistry {
 
         for def in self.providers.values().filter(|d| d.id != "local") {
             let category = match def.protocol {
-                ProtocolFamily::ZkapiUnlinkable => "Anonymous & Unlinkable",
+                ProtocolFamily::ZkapiUnlinkable => "Anonymous Network",
                 ProtocolFamily::NearTeeE2ee
                 | ProtocolFamily::PhalaAciAttested
                 | ProtocolFamily::OrbioIncognitoV1
                 | ProtocolFamily::ChutesAttestedE2ee
                 | ProtocolFamily::BlackthornGpuMpcE2ee => "Encrypted & Attested",
                 ProtocolFamily::OpenGradientOhttp | ProtocolFamily::VeniceX402 | ProtocolFamily::SurplusX402 => "Zero-Retention & Oblivious",
+                _ if def.privacy_matrix.retention_policy.kind == RetentionPolicyKind::ZeroRetentionByModel => {
+                    "Zero-Retention & Oblivious"
+                }
                 _ => "Direct & Gateway",
             };
             let supports_tor = !matches!(def.tor_support, TorSupportPolicy::NotApplicable | TorSupportPolicy::BlockedByProvider);

@@ -164,14 +164,37 @@ mod enabled {
             true
         }
 
-        pub(crate) fn render_regents_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        pub(crate) fn render_regents_sphere(
+            &self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) -> impl IntoElement {
+            use gpui_kit::component::{h_flex, v_flex};
             let _ = self.sync_regents_from_router(cx);
-            div()
+            let view = self.regents_view(cx);
+            let row = h_flex()
                 .id("regents-sphere-surface")
                 .size_full()
                 .min_w_0()
-                .overflow_hidden()
-                .child(self.regents_view(cx))
+                .overflow_hidden();
+            let Some(mode) = view.read(cx).st.prediction else {
+                return row.child(view);
+            };
+            let tabs = view.update(cx, |v, cx| v.prediction_tabs(window, cx));
+            row.child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(tabs.px_4().pt_3().flex_shrink_0())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(self.render_quill_journal(Some(mode), window, cx)),
+                    ),
+            )
         }
     }
 }
@@ -239,7 +262,11 @@ mod disabled {
             .is_some()
         }
 
-        pub(crate) fn render_regents_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        pub(crate) fn render_regents_sphere(
+            &self,
+            _window: &mut Window,
+            cx: &mut Context<Self>,
+        ) -> impl IntoElement {
             let _ = self.sync_regents_from_router(cx);
             div()
                 .id("regents-sphere-surface")
