@@ -43,14 +43,16 @@ impl DoorState {
         let (mut checked, mut failure) = (0, None);
         for receipt in self.all_spend_receipts() {
             let Some(p) = &receipt.boundless else { continue };
+            // A stalled response and a dropped client both leave PossiblySent behind.
+            // Look up that authorization without waiting for the quote to expire.
+            let waiting_to_sign = p.lifecycle_stage == Some(OperationLifecycleStage::Reserved)
+                && Utc::now().timestamp() <= p.valid_before as i64;
             if (receipt.status != SpendReceiptStatus::Ambiguous && !p.refund_pending())
                 || (p.needs_manual_tx && p.debit.is_none())
-                || (p.reported_debit.is_none()
-                    && !p.answered
-                    && p.debit.is_none()
-                    && p.lifecycle_stage != Some(OperationLifecycleStage::NeedsReconciliation)
-                    && Utc::now().timestamp() <= p.valid_before as i64)
-            { continue; }
+                || waiting_to_sign
+            {
+                continue;
+            }
             let sender = match self.recovery_sender(p.via_tor).await {
                 Ok(sender) => sender,
                 Err(err) => {
@@ -101,7 +103,8 @@ impl DoorState {
                 let finalized = proof.finalized;
                 self.record(r.id, BoundlessProof::Debit(proof))?;
                 if !finalized { return Ok(()); }
-            } else if obs.used_not_in_window {
+            } else if obs.used_not_in_window && expired {
+                // While a response can still arrive, give the receipt and RPC logs time to catch up.
                 return self.record(r.id, BoundlessProof::NeedsManualTx);
             } else {
                 if expired {

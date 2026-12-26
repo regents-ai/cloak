@@ -159,7 +159,7 @@ impl PaidResponse {
             'read: loop {
                 let chunk = tokio::select! {
                     biased;
-                    _ = self.session.changed() => break,
+                    _ = self.session.changed() => { channel.take(); break; },
                     _ = async { if let Some(d) = trailer_deadline { tokio::time::sleep_until(d).await; } },
                         if trailer_deadline.is_some() => break,
                     _ = async { if let Some(tx) = &channel { tx.closed().await; } },
