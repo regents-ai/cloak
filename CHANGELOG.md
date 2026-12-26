@@ -4,12 +4,12 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- Quill keeps your draft and shows which files need attention before you send or queue a question.
-  You can see the attached files while editing a queued question.
-- Local model suggestions account for free disk space. Download errors distinguish a full drive,
-  denied access and a busy host.
 - Windows and Linux build scripts now default to 0.12.0-beta.2. Their public downloads have separate release dates.
 - Reduce stack use during CLI startup so Windows development builds can open commands reliably.
+- Quill keeps your draft when a file needs attention. Preview and remove files with matching names,
+  and see which files are attached while editing a queued question.
+- Quill and Local Models consider free disk space when recommending a download.
+  Error messages distinguish a full drive, denied access and a busy download host.
 
 ## v0.12.0-beta.3 (macOS Beta) — 2026-12-26
 
