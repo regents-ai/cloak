@@ -198,7 +198,7 @@ fn parse_helper_status_line(raw: &str) -> AppleFoundationStatus {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_major_version() -> Option<u32> {
+pub fn macos_major_version() -> Option<u32> {
     use crate::macos::objc::{PoolGuard, cls, ns_string_to_rust, send_ptr};
 
     let _pool = PoolGuard::push();

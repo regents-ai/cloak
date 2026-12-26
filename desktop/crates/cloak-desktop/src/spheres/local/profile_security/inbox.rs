@@ -2,6 +2,7 @@
 
 use super::super::library;
 use super::*;
+use gpui_kit::component::Disableable as _;
 
 impl WorkspaceWindow {
     fn apply_inbox_mutation(&mut self, id_str: &str, op: InboxMutation, cx: &mut Context<Self>) {
@@ -317,24 +318,28 @@ impl WorkspaceWindow {
         let editing = ui.inbox_edit.clone();
         let note_save = note_inp.clone();
         let actions = ActionBar::new("inbox-header-actions")
-            .secondary(Btn::v_win_act(
+            .secondary(Btn::symbol(
                 "inbox-refresh-btn",
                 "Refresh",
-                Btn::Ghost,
-                |this, _, cx| {
+                cloak_ui_kit::LucideIcon::RefreshCw,
+                cx.listener(|this, _, _, cx| {
                     this.sync_private_inbox_from_disk(true, cx);
                     cx.notify();
-                },
-                cx,
+                }),
             ))
-            .secondary(Btn::v_win(
-                "inbox-capture-file",
-                if reading { "Reading…" } else { "Add File…" },
-                Btn::Ghost,
-                ro || reading,
-                |this, _, cx| this.capture_inbox_file(None, cx),
-                cx,
-            ))
+            .secondary(
+                Btn::symbol(
+                    "inbox-capture-file",
+                    if reading { "Reading…" } else { "Add file" },
+                    if reading {
+                        cloak_ui_kit::LucideIcon::Loader
+                    } else {
+                        cloak_ui_kit::LucideIcon::Paperclip
+                    },
+                    cx.listener(|this, _, _, cx| this.capture_inbox_file(None, cx)),
+                )
+                .disabled(ro || reading),
+            )
             .primary(Btn::v_win_act(
                 "inbox-open-ai-profile",
                 "AI Profile",
@@ -371,7 +376,7 @@ impl WorkspaceWindow {
         page_form(
             "local-inbox-page",
             "Private Inbox",
-            "Drop a document or a photo to save its text on this device.",
+            "Drop a document or photo to extract text.",
             None,
             Some(actions),
             cx,
@@ -585,14 +590,17 @@ fn render_inbox_row(
         (true, "delete", "Delete", Btn::Danger, false, Delete),
     ];
     let id_open = id.clone();
-    let open = Btn::v_win_act(
+    let open = Btn::symbol(
         format!("inbox-open-{id}"),
         Fmt::pick(is_open, "Hide", "Open"),
-        Btn::Ghost,
-        move |this, _, cx| {
-            this.update_local_ui(cx, |s| toggle_opt(&mut s.inbox_selected_id, &id_open));
+        if is_open {
+            cloak_ui_kit::LucideIcon::ChevronDown
+        } else {
+            cloak_ui_kit::LucideIcon::ChevronRight
         },
-        cx,
+        cx.listener(move |this, _, _, cx| {
+            this.update_local_ui(cx, |s| toggle_opt(&mut s.inbox_selected_id, &id_open));
+        }),
     );
     let actions = Ui::row_wrap()
         .gap_1()
@@ -618,13 +626,19 @@ fn render_inbox_row(
                 )
             },
         ));
-    let full_title = format!("{} · {}", collapse_ws(&item.title), item.status);
-    let full_sub = format!(
-        "{} · {} · {}",
-        collapse_ws(&item.preview),
+    let title = collapse_ws(&item.title);
+    let full_title = format!("{title} · {}", item.status);
+    let preview = collapse_ws(&item.preview);
+    let meta = format!(
+        "{} · {}",
         collapse_ws(&item.source_label),
         collapse_ws(&item.created_at)
     );
+    let full_sub = if preview.is_empty() || preview == title {
+        meta
+    } else {
+        format!("{preview} · {meta}")
+    };
     let row_id = format!("inbox-row-{id}");
     if narrow_320 {
         return Row::new(end(&full_title, 48))

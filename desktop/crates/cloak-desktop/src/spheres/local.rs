@@ -252,15 +252,15 @@ impl WorkspaceWindow {
         let narrow_320 = LayoutTier::from_viewport(width, window.rem_size()).is_compact();
         let has_subpages = active_pillar.pages.len() > 1;
         let guide = || {
-            active_spec.value_card().map(|card| {
-                if narrow_320 {
-                    card.info_button()
-                } else {
-                    card.guide(cx)
-                }
-            })
+            (active_page != LocalPage::Voice)
+                .then(|| active_spec.value_card().map(|card| card.info_button()))
+                .flatten()
         };
-        let reserved = if narrow_320 { px(40.) } else { px(222.) };
+        let reserved = if active_page == LocalPage::Voice {
+            px(0.)
+        } else {
+            px(40.)
+        };
         let tabs = LOCAL_PILLARS.iter().map(|pillar| {
             let label = if pillar.id == LocalPillar::InboxProfile && attention > 0 {
                 format!("{} ({attention})", pillar.label).into()
@@ -487,6 +487,15 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(crate) fn on_local_voice_page(&self, cx: &App) -> bool {
+        self.active_sphere == crate::state::CloakSphere::Local
+            && !self.help_open
+            && cx
+                .try_global::<state::LocalWorkspaceGlobal>()
+                .and_then(|g| g.windows.get(&self.window_id))
+                .is_some_and(|ent| ent.read(cx).active_page == LocalPage::Voice)
+    }
+
     pub(crate) fn refresh_local_access_if_active(&self, cx: &mut Context<Self>) {
         if self.active_sphere != crate::state::CloakSphere::Local {
             return;
@@ -501,6 +510,9 @@ impl WorkspaceWindow {
     }
 
     fn refresh_local_tools(&self, page: LocalPage, cx: &mut Context<Self>) {
+        if page != LocalPage::Voice {
+            self.finish_voice_note_dictation(cx);
+        }
         match page {
             LocalPage::Engines => self.maybe_auto_refresh_local_engines(cx),
             LocalPage::Studio

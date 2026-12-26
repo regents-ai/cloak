@@ -1030,7 +1030,12 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   sign_target "$STAGE_APP/Contents/MacOS/cloak"
 fi
 for helper in ${STAGED_HELPERS[@]+"${STAGED_HELPERS[@]}"}; do
-  sign_target "$STAGE_APP/Contents/Helpers/$helper"
+  if [ "$helper" = cloak-dictate ]; then
+    sign_target --entitlements "$ROOT/desktop/helpers/macos-dictate/Dictate.entitlements" \
+      "$STAGE_APP/Contents/Helpers/$helper"
+  else
+    sign_target "$STAGE_APP/Contents/Helpers/$helper"
+  fi
 done
 if [ "$STAGED_LLAMA_SERVER" -eq 1 ]; then
   for lib in "$STAGE_APP/Contents/Helpers/"*.dylib; do

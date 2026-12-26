@@ -50,6 +50,7 @@ impl QuestionEdit {
     }
 }
 mod attachments;
+mod dictation;
 mod quill;
 mod quit;
 mod submission;
@@ -250,8 +251,10 @@ type DeferredCloseHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub(crate) struct SavedWork {
     service: DesktopService,
     secondary: bool,
+    popout_mic: bool,
     compact_input: bool,
     pub(crate) chat_visible: bool,
+    pub(super) dictation: Option<cloak_desktop_service::domains::voice::DictationSession>,
     window: AnyWindowHandle,
     input: Entity<TextareaState>,
     thread_id: String,
@@ -299,6 +302,15 @@ impl SavedWork {
     ) -> Entity<Self> {
         Windows::ensure(cx);
         let ed = cx.new(|cx: &mut Context<Self>| {
+            if secondary {
+                cx.observe_window_activation(w, |ed, w, _| {
+                    if !w.is_window_active() {
+                        ed.finish_dictation();
+                    }
+                })
+                .detach();
+            }
+            let popout_mic = secondary && service.voice_input_available();
             let events = service.subscribe_events(None);
             let locked = !is_unlocked(&service);
             let temporary_only = service.door_gateway_snapshot().paranoid.enabled;
@@ -336,8 +348,10 @@ impl SavedWork {
             let mut s = Self {
                 service,
                 secondary,
+                popout_mic,
                 compact_input: false,
                 chat_visible: secondary,
+                dictation: None,
                 window: w.window_handle(),
                 input,
                 thread_id: String::new(),
@@ -418,6 +432,7 @@ impl SavedWork {
             });
             resume = !locked && (self.locked || rotated);
             if (locked || rotated) && !self.locked {
+                self.dictation = None;
                 self.finish_composition(w, cx);
                 self.capture(w, cx);
                 self.view = None;
@@ -464,6 +479,7 @@ impl SavedWork {
         self.message = None;
         self.clear_quill_state();
         self.closing = None;
+        self.finish_previous_dictation(w, cx);
         self.thread_id = id.to_owned();
         self.view = None;
         self.refresh(w, cx);
@@ -592,16 +608,43 @@ impl SavedWork {
             && crate::spheres::settings::SettingsGlobal::read_aloud(&self.service.db_path(), cx)
             && self.service.voice_snapshot().synthesis_available
         {
-            let (svc, tid, body) = (
-                self.service.clone(),
-                format!("{}:{}", self.thread_id, rep.id),
-                rep.content.clone(),
-            );
-            cx.background_spawn(async move { _ = svc.voice_speak_text(&tid, &body) })
-                .detach();
+            let tid = format!("{}:{}", self.thread_id, rep.id);
+            let _ = self.service.voice_speak_text(&tid, &rep.content);
         }
         self.show_text(w, cx);
+        // The editor outlives the Chat view. Finish corrections in this draft even
+        // when the user leaves the tab while speech recognition is wrapping up.
+        if let Some(session) = &mut self.dictation {
+            let (draft, done) = session.sync(&self.displayed);
+            let closing = self.closing;
+            if let Some(text) = draft {
+                self.set_draft(text.clone(), w, cx);
+                self.closing = closing;
+                if self.displayed != text {
+                    self.dictation = None;
+                    self.message = Some("Dictation stopped. The draft is full.".into());
+                    cx.notify();
+                    return;
+                }
+            }
+            if let Some(result) = done {
+                if let Err(reason) = result {
+                    self.message = Some(reason);
+                }
+                self.dictation = None;
+                if closing.is_some() {
+                    self.write_next(w, cx);
+                }
+            }
+        }
         cx.notify();
+    }
+
+    pub(crate) fn set_chat_visible(&mut self, visible: bool) {
+        if !visible {
+            self.finish_dictation();
+        }
+        self.chat_visible = visible;
     }
 
     fn forget(&mut self, id: &str) {
@@ -611,6 +654,7 @@ impl SavedWork {
         self.submits.remove(id);
         self.clear_quill_for_thread(id);
         if self.thread_id == id {
+            self.dictation = None;
             self.view = None;
             self.closing = None;
             self.message = None;
@@ -1329,6 +1373,11 @@ before requesting this action again."
             self.refresh(w, cx);
             return false;
         }
+        if let Some(session) = &self.dictation {
+            self.closing = Some(intent);
+            session.stop();
+            return false;
+        }
         if self.writing.is_some() || !self.edits.is_empty() || !self.submits.is_empty() {
             self.closing = Some(intent);
             self.write_next(w, cx);
@@ -1832,7 +1881,9 @@ impl Render for SavedWork {
                 t.send(w, cx);
             }),
         )
-        .tooltip(if v.thread.pending_route_switch.is_some() {
+        .tooltip(if self.dictation.is_some() {
+            "Finish dictating before sending"
+        } else if v.thread.pending_route_switch.is_some() {
             "Choose Stay here or New chat"
         } else if reading {
             "Reading attachments"
@@ -1841,6 +1892,7 @@ impl Render for SavedWork {
         })
         .disabled(
             v.thread.draft_submission_busy()
+                || self.dictation.is_some()
                 || quitting
                 || self.displayed.trim().is_empty()
                 || file_issue.is_some()
@@ -1864,6 +1916,18 @@ impl Render for SavedWork {
             ));
         }
         // Keep Send on the trailing edge so a finishing reply never puts Send under Stop.
+        if self.popout_mic {
+            let editor = cx.entity();
+            let voice = self.service.voice_snapshot();
+            let toggle = editor.clone();
+            acts = acts.children(self.dictation_controls(
+                editor,
+                &voice,
+                false,
+                move |_, cx| toggle.update(cx, |ed, cx| ed.toggle_dictation(cx)),
+                cx,
+            ));
+        }
         let acts = acts.child(send_btn);
         let mut root = v_flex().w_full().min_w_0().gap_1();
         if let Some(call) = self.service.quill_suggestion(&self.thread_id) {

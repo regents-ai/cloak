@@ -4562,7 +4562,8 @@ impl DesktopService {
         };
         let grant_opt = wa.project_grant(thread).cloned();
         let exclude_personal = thread.exclude_personal_context;
-        let direct_reply = thread.direct_first_reply && thread.messages.is_empty();
+        let spoken = local.as_ref().is_some_and(|ctx| ctx.spoken);
+        let direct_reply = spoken || (thread.direct_first_reply && thread.messages.is_empty());
 
         // If an untouched initial local thread started in the unselected state before any model
         // was installed, resolve a newly installed/running local default now (NEVER substituting
@@ -4762,13 +4763,22 @@ impl DesktopService {
             g.workspace_agent.worker_contract = launch_contract;
         }
 
-        let (pref_audit, transient_included_prefs) = resolve_turn_preferences_for_thread(
+        let (pref_audit, mut transient_included_prefs) = resolve_turn_preferences_for_thread(
             &g,
             thread_id,
             mode,
             route_def.is_cloud,
             exclude_personal,
         );
+
+        if spoken {
+            transient_included_prefs.push(
+                "Answer in the speaker’s language. Use plain spoken text, usually one or two \
+                 short sentences. Check calculations. Give exact results with any remainder, \
+                 even if the full answer needs a few extra words."
+                    .to_owned(),
+            );
+        }
 
         let dispatch = |guard, label: &str, pref_audit, upgrade_prompt| {
             dispatch_async_turn(

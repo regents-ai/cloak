@@ -344,7 +344,7 @@ fn handle_tray_action_if_closed(action: TrayAction, cx: &mut App) {
                 .background_executor()
                 .spawn(async move {
                     let _ = service.handle_lifecycle_event(LifecycleEvent::SessionLock);
-                    let _ = service.voice_stop_dictation();
+                    service.voice_cancel_dictation();
                     let door = service.door_gateway_snapshot();
                     let snap = service.snapshot().ok();
                     (door, snap)
