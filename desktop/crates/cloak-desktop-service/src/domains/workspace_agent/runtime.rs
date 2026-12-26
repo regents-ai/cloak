@@ -1072,6 +1072,27 @@ pub(crate) fn load_app_wallet_readonly(
     )
 }
 
+// Resolve the connected payer after queueing, never while holding the session lock.
+fn live_cloud_wallet(
+    service: &DesktopService,
+    data_dir: &Path,
+    kind: WalletKind,
+) -> Option<(String, WalletSigningKey)> {
+    let ro = {
+        let g = service.lock_inner();
+        if g.meta.locked
+            || g.meta.offline_session_enforced
+            || !wire_to_profile(&g.meta.security_profile).allows_token_inference()
+        {
+            return None;
+        }
+        g.readonly_host_dir.clone()
+    };
+    load_provider_wallet_readonly(kind, data_dir, ro.as_deref())
+        .ok()
+        .flatten()
+}
+
 fn blocked_by_posture(name: &str) -> String {
     preserved(format!(
         "{name} is blocked under the current privacy posture."
@@ -1955,10 +1976,7 @@ pub(crate) enum CloudCompatAuth {
 
 pub(crate) enum VeniceAskAuth {
     Key(String),
-    Wallet {
-        address: String,
-        key: WalletSigningKey,
-    },
+    Wallet(String),
 }
 
 pub(crate) enum OpenGradientAskAuth {
@@ -1988,7 +2006,7 @@ pub(crate) enum CloudAskProvider {
     Boundless,
     Surplus {
         api_key: Option<String>,
-        wallet: Option<(String, WalletSigningKey)>,
+        wallet: Option<String>,
         sender_bin: Option<PathBuf>,
     },
     OrbioIncognito {
@@ -2000,7 +2018,6 @@ pub(crate) enum CloudAskProvider {
     },
     BoundlessTempo {
         payer_address: String,
-        wallet_key: WalletSigningKey,
         sender_bin: Option<PathBuf>,
         transport: String,
     },
@@ -2268,13 +2285,13 @@ fn prepare_cloud_provider(
             let auth = match cloud.settings.venice_pays {
                 VenicePays::Key => VeniceAskAuth::Key(require_key("venice", "Venice")?),
                 VenicePays::Wallet => {
-                    let (address, key) = lookup_wallet(WalletKind::Venice)?.ok_or_else(|| {
+                    let (address, _) = lookup_wallet(WalletKind::Venice)?.ok_or_else(|| {
                         preserved(
                             "Create or fund a Venice wallet in Cloud & Credits (or switch Venice \
                              billing to API key) before sending.",
                         )
                     })?;
-                    VeniceAskAuth::Wallet { address, key }
+                    VeniceAskAuth::Wallet(address)
                 }
             };
             Ok(CloudAskProvider::Venice { auth, sender_bin })
@@ -2284,7 +2301,12 @@ fn prepare_cloud_provider(
             if read_surplus_payment_guard(input.workspace_root).is_some() {
                 return Err(SURPLUS_PAYMENT_UNCERTAIN.into());
             }
-            let (api_key, wallet) = (api_key("surplus")?, lookup_wallet(WalletKind::Surplus)?);
+            let api_key = api_key("surplus")?;
+            let wallet = if api_key.is_none() {
+                lookup_wallet(WalletKind::Surplus)?.map(|(addr, _)| addr)
+            } else {
+                None
+            };
             if api_key.is_none() && wallet.is_none() {
                 return Err(preserved(
                     "Add a Surplus API key or create/fund a Surplus Base wallet in Cloud & \
@@ -2299,16 +2321,14 @@ fn prepare_cloud_provider(
         }
         DoorRoute::Tempo => {
             let sender_bin = resolve_sender_bin("Boundless (Tempo)")?;
-            let (payer_address, wallet_key) =
-                lookup_wallet(WalletKind::Tempo)?.ok_or_else(|| {
-                    preserved_dash(
-                        "Boundless (Tempo) requires a Tempo wallet with USDC.e. \
+            let (payer_address, _) = lookup_wallet(WalletKind::Tempo)?.ok_or_else(|| {
+                preserved_dash(
+                    "Boundless (Tempo) requires a Tempo wallet with USDC.e. \
                          Set one up in Cloud → Boundless before sending",
-                    )
-                })?;
+                )
+            })?;
             Ok(CloudAskProvider::BoundlessTempo {
                 payer_address,
-                wallet_key,
                 sender_bin,
                 transport: if wants_tor {
                     "tor".into()
@@ -4368,12 +4388,23 @@ async fn execute_ask_async(
                         | "model_not_found" => AskFailure::preserved(e.message),
                         _ => stream_error(e.message),
                     })?,
-                VeniceAskAuth::Wallet { address, key } => {
+                VeniceAskAuth::Wallet(address) => {
+                    let wallet = || {
+                        live_cloud_wallet(service, data_dir, WalletKind::Venice)
+                            .filter(|(addr, _)| addr.eq_ignore_ascii_case(&address))
+                            .ok_or_else(|| {
+                                AskFailure::preserved(
+                                    "Venice wallet changed. Review the request again.",
+                                )
+                            })
+                    };
+                    let (_, key) = wallet()?;
                     let chat_url = client.chat_url();
                     let sign_in = cancel
                         .until_stopped(sender.venice_sign_in(&key, &address, &chat_url))
                         .await?
                         .map_err(|st| AskFailure::preserved(st.kind.words(via_tor)))?;
+                    wallet()?;
                     cancel
                         .until_stopped(client.stream_wallet_chat_completions(
                             &sign_in,
@@ -4573,8 +4604,14 @@ async fn execute_ask_async(
                 "Streaming from Surplus ({}{route_note})...",
                 cloud.model_id
             ));
-            let surplus_client = SurplusClient::new(sender, fresh_64_hex_identity(), via_tor);
-            let wallet_ref = wallet.as_ref().map(|(a, k)| (a.as_str(), k));
+            let mut surplus_client = SurplusClient::new(sender, fresh_64_hex_identity(), via_tor);
+            if let Some(address) = wallet {
+                let svc = service.clone();
+                let dir = data_dir.to_path_buf();
+                surplus_client = surplus_client.with_connected_wallet(address, move || {
+                    live_cloud_wallet(&svc, &dir, WalletKind::Surplus)
+                });
+            }
             let signed_guard: Arc<Mutex<Option<SurplusPaymentGuard>>> = Arc::new(Mutex::new(None));
             let signed_settle = Arc::clone(&signed_guard);
             let clear_guard_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -4590,7 +4627,7 @@ async fn execute_ask_async(
                     cloud.settings.surplus_min_discount_pct,
                     cloud.settings.surplus_provider_pin.as_deref(),
                     api_key.as_deref(),
-                    wallet_ref,
+                    None,
                     cloud.settings.surplus_max_turn_micro_usd,
                     cloud.settings.surplus_prefer_permit2_upto,
                     Some(&cloud.settings.spend_policy),
@@ -4756,7 +4793,6 @@ async fn execute_ask_async(
         }
         CloudAskProvider::BoundlessTempo {
             payer_address,
-            wallet_key,
             sender_bin,
             transport,
         } => {
@@ -4783,7 +4819,6 @@ async fn execute_ask_async(
                     model: &cloud.model_id,
                     masked_body: &cloud.masked_body,
                     payer: &payer_address,
-                    wallet_key: &wallet_key,
                     transport: &transport,
                     session,
                     cap,
@@ -5716,7 +5751,6 @@ struct TempoTurn<'a> {
     model: &'a str,
     masked_body: &'a [u8],
     payer: &'a str,
-    wallet_key: &'a WalletSigningKey,
     transport: &'a str,
     session: Option<Uuid>,
     cap: u64,
@@ -5776,7 +5810,7 @@ async fn run_boundless_tempo_turn(
         }
     };
     // Queueing and starting the helper can outlive the original session.
-    let authorize = || -> Result<(), String> {
+    let authorize = || -> Result<WalletSigningKey, String> {
         let cfg = door.config();
         if cancel.is_cancelled()
             || cfg.firewall_snapshot.token_tor != via_tor
@@ -5800,18 +5834,25 @@ async fn run_boundless_tempo_turn(
         if session != turn.session || amount > cap {
             return Err("The Tempo request exceeds the current session or spending limit.".into());
         }
-        service.consume_boundless_session_budget(session, amount)
+        let (_, key) = live_cloud_wallet(service, data_dir, WalletKind::Tempo)
+            .filter(|(addr, _)| addr.eq_ignore_ascii_case(turn.payer))
+            .ok_or("Boundless wallet changed. Review the request again.")?;
+        service.consume_boundless_session_budget(session, amount)?;
+        Ok(key)
     };
-    if let Err(reason) = authorize() {
-        hold.release_before_dispatch();
-        return Err(DoorFailure::payment_required(
-            "tempo_session_changed",
-            reason,
-        ));
-    }
+    let key = match authorize() {
+        Ok(key) => key,
+        Err(reason) => {
+            hold.release_before_dispatch();
+            return Err(DoorFailure::payment_required(
+                "tempo_session_changed",
+                reason,
+            ));
+        }
+    };
     let result = cancel
         .until_stopped(sender.boundless_chat_completion(
-            turn.wallet_key,
+            &key,
             deposit,
             &body,
             &fresh_64_hex_identity(),
@@ -6148,7 +6189,7 @@ impl UpstreamAdapter for CloudAgentUpstream {
                     )
                 }
                 DoorRoute::Tempo => {
-                    let (payer, wallet_key) = self.plan.wallet.as_ref().ok_or_else(|| {
+                    let (payer, _) = self.plan.wallet.as_ref().ok_or_else(|| {
                         DoorFailure::payment_required(
                             "tempo_wallet_missing",
                             "Boundless Tempo wallet is missing.",
@@ -6163,7 +6204,6 @@ impl UpstreamAdapter for CloudAgentUpstream {
                             model: &self.plan.model_id,
                             masked_body: &protected.data,
                             payer,
-                            wallet_key,
                             transport: &self.plan.transport,
                             session: self.session_id,
                             cap: live_cap,

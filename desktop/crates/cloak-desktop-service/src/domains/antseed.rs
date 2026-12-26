@@ -1373,7 +1373,7 @@ mod enabled {
                         .ok_or_else(|| {
                             "Create a Cloak Antseed Gateway key (--allow-topup) first.".to_owned()
                         })?;
-                    let (payer_id, payer_addr, wallet_key) = resolve_base_x402_wallet_readonly(
+                    let (payer_id, payer_addr, _) = resolve_base_x402_wallet_readonly(
                         req.payer_wallet_kind.as_deref(),
                         &dir,
                         ro_dir.as_deref(),
@@ -1393,6 +1393,21 @@ mod enabled {
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
+                    // The unpaid challenge can outlive the selected wallet or this session.
+                    let current_signer = || {
+                        let (_, key) =
+                            load_provider_wallet_readonly(payer_id, &dir, ro_dir.as_deref())?
+                                .filter(|(addr, _)| addr.eq_ignore_ascii_case(&payer_addr))
+                                .ok_or(
+                                    "The Base payer changed. Refresh and approve the top-up again.",
+                                )?;
+                        self.ensure_authorized_posture_live(
+                            exp_gen,
+                            exp_meta_epoch,
+                            "signing Base USDC x402 top-up",
+                        )?;
+                        Ok(key)
+                    };
                     let res =
                         self.runtime_bridge()
                             .handle()
@@ -1400,7 +1415,7 @@ mod enabled {
                                 &dir,
                                 &gw_key,
                                 &payer_addr,
-                                &wallet_key,
+                                current_signer,
                                 &clean_amt,
                                 expected_pay_to,
                             ))?;

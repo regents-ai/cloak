@@ -512,12 +512,20 @@ impl DesktopService {
                 active()?;
                 let output = match &review.intent {
                     Intent::Payment(request, approved) => {
-                        spend::prove(&state, request, approved, &mut reservations, |next| {
-                            active().map_err(anyhow::Error::msg)?;
-                            vault
-                                .update(&root, next, &calls)
-                                .map_err(anyhow::Error::msg)
-                        })
+                        let current = || active().map_err(anyhow::Error::msg);
+                        spend::prove_while_active(
+                            &state,
+                            request,
+                            approved,
+                            &mut reservations,
+                            |next| {
+                                current()?;
+                                vault
+                                    .update(&root, next, &calls)
+                                    .map_err(anyhow::Error::msg)
+                            },
+                            current,
+                        )
                         .map_err(|e| e.to_string())?
                     }
                     Intent::Exit {

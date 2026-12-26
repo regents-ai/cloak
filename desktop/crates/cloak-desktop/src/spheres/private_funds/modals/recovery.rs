@@ -58,7 +58,7 @@ impl WorkspaceWindow {
                 let prompt = Format::pick(
                     zc,
                     "Export your encrypted Zcash backup.",
-                    "Export your encrypted wallet backup.",
+                    "Back up independent wallets. Shared wallets need a separate .cloakseed.",
                 );
                 t.run_seed_job(prompt, SeedJob::Export { zcash: zc, pass }, cx);
             },
@@ -196,7 +196,8 @@ impl WorkspaceWindow {
                 )
             } else {
                 p.sub("Wallet backup",
-                    "Back up supported Cloud and Work wallets. Save your shielded recovery words separately.",
+                    "Independent wallets only. Save a .cloakseed for each shared wallet in Wallets → Recovery. \
+                     Keep your shielded recovery words separately.",
                     Btn::pair(export, rst_evm), cx)
             };
         }

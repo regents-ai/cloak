@@ -64,7 +64,7 @@ pub struct View {
 // Shipped provider adapters only. Additional packs can declare independent slots.
 pub const PROVIDERS: &[(&str, WalletKind, &str)] = &[
     ("venice", WalletKind::Venice, "Venice"),
-    ("tempo", WalletKind::Tempo, "Boundless · Tempo"),
+    ("tempo", WalletKind::Tempo, "Boundless · Base and Tempo"),
     ("arc", WalletKind::Arc, "Arc · bridge quotes"),
     ("surplus", WalletKind::Surplus, "Surplus"),
     ("opengradient", WalletKind::OpenGradient, "OpenGradient"),

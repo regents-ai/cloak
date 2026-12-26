@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Queued payments stop if the selected payer changes before signing. Existing payment records remain available for recovery.
+- Connecting a first wallet takes effect in Connected Apps without restarting. OpenRouter no longer blocks unrelated wallet setup.
+- Wallet backup screens distinguish independent keys from shared wallets, which each need a separate .cloakseed.
+- Redrawing the Tacit panel keeps work running. Cancel shows when work is stopping. Losing Tor stops the current scan.
 - **Chat and Local.** Removed the preset project and scripted replies. Chat shows your actual preferences and project changes.
 
 - Quill’s feather now uses the Regents crown’s 13 squares in the sidebar and Customize Sidebar.
