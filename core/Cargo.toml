@@ -62,10 +62,24 @@ windows-sys = { version = "0.59", features = [
 ] }
 zeroize = { version = "1", features = ["derive"] }
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 # Keep clap's nested command builders within the Windows main-thread stack in development and CI.
 [profile.dev.package.cloak-cli]
 opt-level = 1
 
 [profile.release]
 lto = "thin"
+codegen-units = 16
+
+[profile.verify]
+inherits = "release"
+opt-level = 0
+debug-assertions = false
+debug = 0
+lto = "off"
 codegen-units = 16
