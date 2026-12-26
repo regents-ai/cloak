@@ -11,7 +11,7 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 
 [Download Cloak](https://regents.sh/cloak/download) · [Getting started](https://regents.sh/docs/cloak) · [Connect Claude Code](https://regents.sh/docs/cloak/claude-code) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
-> **Mac Beta · 0.12.0-beta.4 (2678)** On beta 3 or beta 4 build 2670, choose **Cloak → Check for Updates → Download → Install and Restart**.
+> **Mac Beta · 0.12.0-beta.4 (2682)** On beta 3 or beta 4 build 2670, choose **Cloak → Check for Updates → Download → Install and Restart**.
 > On beta 1 or 2, choose **Settings → Updates → Beta → Check Now → Download & Verify**.
 > Open the verified installer, quit Cloak, replace Cloak in Applications and reopen it.
 > On 0.11.x, choose **Check for Updates**. Keep a backup of your data until you review the upgrade.
@@ -21,24 +21,24 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 
 | Download | System | Microphone |
 | --- | --- | --- |
-| [Mac beta][mac-beta] · 0.12.0 | Apple silicon, macOS 15+ · GPUI | Local voice on macOS 26, dictation where supported |
+| [Mac beta][mac-beta] · 0.12.0 | Apple silicon, macOS 15+ · GPUI | Live voice on macOS 26 or later, dictation where supported |
 | [Mac stable][mac-stable] · 0.11.12 (1772) | Apple silicon, macOS 26+ · SwiftUI | Chat, Quick Prompt and Voice Notes with Apple Speech |
 | [Windows][win-setup] · 0.11.5 | Windows 11 x64 · Tauri | Requires a local Windows Speech recognizer |
 | [AppImage][linux-appimage], [DEB][linux-deb], [RPM][linux-rpm] · 0.11.5 beta | Linux x86-64 · Tauri | Type or paste |
 | [DEB][arm-deb], [RPM][arm-rpm] · 0.11.5 beta | Linux ARM64 · Tauri | Type or paste |
 
-**Local voice starts with Mac beta 4 build 2678.** On macOS 26, start a local model, open an empty Quick Bar
-and choose **Local**. Click the microphone to talk. Pause for a spoken answer, interrupt it or ask a follow-up.
-Say “Stop listening” or press Escape to finish. Voice needs an installed speech language and microphone permission.
+**Talk to Quill on macOS 26 or later.** Starting with Mac beta 4 build 2682, open **Local → Voice** with a local model
+running. Click the microphone once, then pause for each spoken answer. You can interrupt or ask a follow-up.
+The microphone stays on when you switch apps. Click the wave in the Mac menu bar to stop listening.
 
-To try it with the microphone off, open **Local → Voice & Media → Voice & Translate → Try voice → Play example**.
-To dictate a draft for review, hold **Control+Shift+Space**. Cloud requests always require **Send**.
-Earlier Macs can use on-device dictation where available. You may need to enable Dictation in System Settings.
+Live voice needs microphone permission and an installed speech language. To dictate a draft you can review,
+hold **Control+Shift+Space** and release it when you finish speaking. Choose **Send** when ready.
+Earlier versions of macOS support on-device dictation where available.
 
 [Upgrade to the Mac beta][upgrade-mac] · [Desktop guide](desktop/README.md) · [Quill](docs/quill.md)
 
 [upgrade-mac]: CHANGELOG.md#v0120-beta4-macos-beta--2026-12-26
-[mac-beta]: https://regents.sh/cloak/download
+[mac-beta]: https://regents.sh/docs/cloak/install#mac-beta
 [mac-stable]: https://github.com/regents-ai/cloak/releases/download/0.11.12-1772/Regents-Cloak-0.11.12-1772.dmg
 [win-setup]: https://github.com/regents-ai/cloak/releases/download/windows-0.11.5/Regents.Cloak_0.11.5_x64-setup.exe
 [linux-appimage]: https://github.com/regents-ai/cloak/releases/download/linux-0.11.5/Regents.Cloak_0.11.5_amd64.AppImage

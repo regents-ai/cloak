@@ -9,11 +9,11 @@ All notable changes to Cloak are documented in this file.
 On beta 3 or beta 4 build 2670, choose **Cloak → Check for Updates → Download → Install and Restart**.
 On beta 1 or 2, open the verified installer, quit Cloak and replace the app in Applications.
 
-### Build 2678 · Voice and search
+### Build 2682 · Voice and search
 
-- On macOS 26, start a local model and click the microphone in an empty Local Quick Bar. Ask a follow-up or interrupt the reply. Say “Stop listening” or press Escape to finish.
-- Hold Control+Shift+Space to dictate a draft. Review it before sending. Cloud requests always need Send.
-- Try the recorded example in Local → Voice & Media → Voice & Translate with the microphone off. Compare the answer with the original clause and save it to Private Inbox.
+- On macOS 26 or later, open Local → Voice with a local model running. Click the microphone to talk, interrupt a reply or ask a follow-up. Read the conversation as it grows.
+- Switching apps keeps the microphone on. Stop the call from the Mac menu bar or press Escape in Cloak.
+- Hold Control+Shift+Space to dictate a draft. Release the keys, check the text and choose Send.
 - Voice Notes waits for final corrections. If recording stops early, you can still edit the transcript. Keep the original when a summary fails.
 - Review tasks separately from summaries in the transcript’s language. Translate offline between English, French, German, Italian, Portuguese and Spanish. Read Aloud follows the reply language where supported.
 - Find Chinese and Japanese terms inside sentences in approved folders. Cloak refreshes the search index on first use.
