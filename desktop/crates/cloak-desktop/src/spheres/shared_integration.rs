@@ -638,3 +638,45 @@ pub(crate) fn open_external_url_confirm_dialog(
             )
     });
 }
+
+/// Reusable external-link button gated behind `open_external_url_confirm_dialog`.
+pub(crate) fn external_url_btn(
+    service: DesktopService,
+    window_id: String,
+    (id, label, kind, prefix): (
+        impl Into<ElementId>,
+        impl Into<SharedString>,
+        Btn,
+        &'static str,
+    ),
+    url: String,
+    disabled: bool,
+) -> gpui_kit::component::button::Button {
+    Btn::of(id, label, kind, disabled, move |_, w, cx| {
+        open_external_url_confirm_dialog(&service, window_id.clone(), prefix, url.clone(), w, cx);
+    })
+}
+
+/// Validates an EVM transaction hash for `chain_id` and builds a posture-gated explorer button.
+pub(crate) fn tx_explorer_btn(
+    service: DesktopService,
+    window_id: String,
+    id: impl Into<ElementId>,
+    chain_id: u64,
+    tx_hash: &str,
+    disabled: bool,
+) -> Option<gpui_kit::component::button::Button> {
+    let (explorer, url) = cloak_core::evm_tx_explorer_url(chain_id, tx_hash)?;
+    Some(external_url_btn(
+        service,
+        window_id,
+        (
+            id,
+            format!("View {explorer} Tx…"),
+            Btn::Ghost,
+            "evm-tx-explorer",
+        ),
+        url,
+        disabled,
+    ))
+}

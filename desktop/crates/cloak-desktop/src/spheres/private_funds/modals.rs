@@ -1816,7 +1816,7 @@ impl WorkspaceWindow {
                     .id(format!("modal-allow-badge-{idx}"));
                 let sub = format!(
                     "{} · {}",
-                    Format::middle_truncate(&item.amount_display, 26),
+                    item.amount_display,
                     Format::middle_truncate(&item.spender_address, 12)
                 );
                 VirtualList::row(

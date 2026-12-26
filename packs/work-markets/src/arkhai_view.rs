@@ -18,7 +18,7 @@ use cloak_core::arkhai::{
     ScmAgreementStage as Stage, ScmDomainKind as Dom, ScmOfferingMode as Off,
     ScmSellerListingStatus as LSt, ScmSettlementMechanism as Mech, *,
 };
-use cloak_pack_sdk::path_safety::{end_truncate, plural};
+use cloak_pack_sdk::path_safety::{end_truncate, pick, plural};
 use cloak_pack_sdk::view_model::{
     ViewAction, ViewBlock, ViewBtn, ViewMetric, ViewPage, ViewRows, ViewTone,
 };
@@ -135,10 +135,6 @@ pub struct ArkhaiViewInput<'a> {
     pub offering: Off,
     pub sell_mechanisms: &'a [Mech],
     pub sell_url_val: &'a str,
-}
-
-fn pick<T>(cond: bool, yes: T, no: T) -> T {
-    if cond { yes } else { no }
 }
 
 pub fn build_arkhai_blocks(i: &ArkhaiViewInput<'_>) -> Vec<ViewBlock<ArkhaiCmd>> {
@@ -756,6 +752,19 @@ fn push_agreement_row(
     if i.pending_api_token_ids.contains(ag.agreement_id.as_str()) {
         ops.push(("save", "Save Key to Cloak Door"));
     }
+    let ag_steps = match ag.stage {
+        Stage::Negotiating => [("Negotiating", 1u8), ("Accepted", 0), ("Settling", 0), ("Active", 0)],
+        Stage::Accepted => [("Negotiating", 2), ("Accepted", 1), ("Settling", 0), ("Active", 0)],
+        Stage::Settling => [("Negotiating", 2), ("Accepted", 2), ("Settling", 1), ("Active", 0)],
+        Stage::Active | Stage::IntroductionReady => {
+            [("Negotiating", 2), ("Accepted", 2), ("Settling", 2), ("Active", 1)]
+        }
+        Stage::Completed | Stage::Stopped => {
+            [("Negotiating", 2), ("Accepted", 2), ("Settling", 2), ("Active", 2)]
+        }
+        Stage::Failed => [("Negotiating", 2), ("Accepted", 2), ("Settling", 3), ("Active", 0)],
+    };
+    r.steps(format!("arkhai-ag-steps-{ix}"), ag_steps);
     let acts = ops
         .into_iter()
         .map(|(op, lbl)| {

@@ -26,7 +26,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::spheres::shared_integration::{readout_row, wipe_secret_string};
+use crate::spheres::shared_integration::{readout_row, tx_explorer_btn, wipe_secret_string};
 use crate::workspace::WorkspaceWindow;
 
 use super::models::mask_if_shielded;
@@ -37,6 +37,42 @@ use super::state::{
     InputBinder, PrivateFundsUiState, apply_indexed_draft, ensure_rail_inputs, sync_indexed_inputs,
     wipe_indexed_secrets,
 };
+
+fn zama_op_steps(phase: ZamaOperationPhase) -> [(&'static str, u8); 4] {
+    use ZamaOperationPhase as P;
+    match phase {
+        P::Preparing | P::AwaitingApproval => [
+            ("Prepared", 1),
+            ("Broadcast", 0),
+            ("Ready to Finish", 0),
+            ("Complete", 0),
+        ],
+        P::Submitted | P::Confirming | P::WaitingForFinalization => [
+            ("Prepared", 2),
+            ("Broadcast", 1),
+            ("Ready to Finish", 0),
+            ("Complete", 0),
+        ],
+        P::ReadyToFinish => [
+            ("Prepared", 2),
+            ("Broadcast", 2),
+            ("Ready to Finish", 1),
+            ("Complete", 0),
+        ],
+        P::Complete => [
+            ("Prepared", 2),
+            ("Broadcast", 2),
+            ("Ready to Finish", 2),
+            ("Complete", 2),
+        ],
+        P::Failed | P::Cancelled | P::Expired => [
+            ("Prepared", 2),
+            ("Broadcast", 3),
+            ("Ready to Finish", 0),
+            ("Complete", 0),
+        ],
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum ZamaWorkspaceTab {
@@ -854,7 +890,7 @@ impl WorkspaceWindow {
                                 NoticeTone::InfoBlue,
                                 cx,
                             );
-                            let right = UiSurface::bar().child(pill).when(
+                            let mut right = UiSurface::bar().child(pill).when(
                                 op.phase == ZamaOperationPhase::ReadyToFinish,
                                 |b| {
                                     let rec = op
@@ -877,11 +913,32 @@ impl WorkspaceWindow {
                                     b.child(pri(&id, "Finalize Unwrap", !can_sign, cmd))
                                 },
                             );
+                            if let Some(h) = op.tx_hash.as_deref()
+                                && let Some(btn) = tx_explorer_btn(
+                                    self.service.clone(),
+                                    self.window_id.clone(),
+                                    format!("zama-tx-{}", op.op_id),
+                                    11_155_111,
+                                    h,
+                                    busy,
+                                )
+                            {
+                                right = right.child(btn);
+                            }
                             let ttl = format!("{} · {}", op.asset_symbol, mid(&op.op_id, 14));
                             let k_lbl =
                                 cloak_ui_kit::Format::humanize_enum(&format!("{:?}", op.kind));
                             let sub = format!("{k_lbl} · {note}{tx}");
                             r.push(Row::sub(ttl, sub, right, cx));
+                            let steps = zama_op_steps(op.phase);
+                            r.push(
+                                UiSurface::padded(UiSurface::step_progress(
+                                    format!("zama-steps-{}", op.op_id),
+                                    &steps,
+                                    cx,
+                                ))
+                                .into_any_element(),
+                            );
                         }
                     }
                 }

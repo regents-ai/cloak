@@ -159,18 +159,7 @@ pub fn build_antseed_deposit_qr_uri(
 
 /// Validates a 32-byte `0x…` EVM transaction hash and constructs a canonical BaseScan URL.
 pub fn validate_basescan_tx_url(tx_hash: &str) -> Option<String> {
-    let trimmed = tx_hash.trim();
-    let hex_part = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))?;
-    if hex_part.len() == 64 && hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(format!(
-            "https://basescan.org/tx/0x{}",
-            hex_part.to_ascii_lowercase()
-        ))
-    } else {
-        None
-    }
+    crate::integration_kit::evm_tx_explorer_url(8453, tx_hash).map(|(_, url)| url)
 }
 
 /// Switches Antseed buyer's deposit watcher between `"active"` (faster Base sweep polling while

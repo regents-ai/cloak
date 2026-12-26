@@ -17,7 +17,7 @@ use cloak_core::imd::eip712::{
 use cloak_core::imd::models::{ImdPageView, ImdRoute, ImdWatchEntry};
 use cloak_core::imd::paid_flow::{ImdPreparedQuote, ImdRemotePreflightResult};
 use cloak_core::imd::wallet::ImdOnChainWalletStatus;
-use cloak_pack_sdk::path_safety::plural;
+use cloak_pack_sdk::path_safety::{pick, plural};
 use cloak_pack_sdk::view_model::{
     ViewAction, ViewBlock, ViewControl, ViewMetric, ViewPage, ViewRows, ViewTone,
 };
@@ -173,10 +173,6 @@ pub struct ImdViewInput<'a> {
     pub has_suggestions: bool,
     pub has_unknown_actions: bool,
     pub has_quarantine: bool,
-}
-
-fn pick<T>(cond: bool, yes: T, no: T) -> T {
-    if cond { yes } else { no }
 }
 
 fn watch_dis(i: &ImdViewInput<'_>, s: &ImdServiceSnapshot) -> bool {

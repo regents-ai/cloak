@@ -200,12 +200,13 @@ impl WorkWorkbenchView {
         }
         if self.tm.wb.post_title_input.is_none() && self.tm.wb.show_post_task {
             self.tm.wb.post_title_input = Some(capped_field(w, cx, "Task title", 140));
-            self.tm.wb.post_desc_input = Some(cx.new(|cx| {
-                TextareaState::new(w, cx)
-                    .soft_wrap(true)
-                    .rows(4)
-                    .placeholder("Describe deliverables, format, and acceptance checks…")
-            }));
+            self.tm.wb.post_desc_input = Some(cloak_ui_kit::InputCap::capped_textarea(
+                w,
+                cx,
+                "Describe deliverables, format, and acceptance checks…",
+                4,
+                8_000,
+            ));
             self.tm.wb.post_tags_input = Some(capped_field(
                 w,
                 cx,

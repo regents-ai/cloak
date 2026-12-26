@@ -431,6 +431,12 @@ pub mod path_safety {
         }
     }
 
+    /// Generic ternary selector shared across pack view-models (avoids per-file `fn pick`).
+    #[inline]
+    pub fn pick<T>(cond: bool, yes: T, no: T) -> T {
+        if cond { yes } else { no }
+    }
+
     /// Converts a Rust enum/identifier name (PascalCase or snake_case) into clean title-case prose
     /// so public UI never displays raw `{:?}` debug strings.
     pub fn humanize_debug_enum(raw: &str) -> String {

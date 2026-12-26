@@ -12,7 +12,7 @@ use cloak_core::yukon::{
     YukonReceipt, YukonTrack, valid_external_url,
 };
 use cloak_core::yukon_ops::{YukonOpPhase, YukonSubmissionOp, YukonTracePolicyVerdict};
-use cloak_pack_sdk::path_safety::{end_truncate, format_bytes, plural};
+use cloak_pack_sdk::path_safety::{end_truncate, format_bytes, pick, plural};
 use cloak_pack_sdk::view_model::{
     ViewAction, ViewBlock, ViewBtn, ViewControl, ViewMetric, ViewPage, ViewRow, ViewTone,
 };
@@ -101,10 +101,6 @@ pub struct YukonViewInput<'a> {
     pub acked: &'a BTreeSet<Uuid>,
     pub clear_armed: bool,
     pub has_inputs: bool,
-}
-
-fn pick<T>(cond: bool, yes: T, no: T) -> T {
-    if cond { yes } else { no }
 }
 
 fn link_ctrl(id: &str, lbl: &str, url: &str, g_none: bool) -> ViewControl<YukonCmd> {

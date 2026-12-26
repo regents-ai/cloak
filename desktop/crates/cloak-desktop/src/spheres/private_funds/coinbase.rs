@@ -16,7 +16,7 @@ use cloak_ui_kit::{
 };
 use gpui_kit::*;
 
-use crate::spheres::shared_integration::open_external_url_confirm_dialog;
+use crate::spheres::shared_integration::external_url_btn;
 use crate::workspace::WorkspaceWindow;
 
 use super::models::{PrivateListRow, mask_if_shielded, sanitize_untrusted as clean};
@@ -420,38 +420,43 @@ impl WorkspaceWindow {
             CoinbaseJob::SetEnv("live-cloak".into()),
             cx,
         );
-        let conns_btn = Btn::act(
-            "cb-open-connections",
-            "Coinbase Connections ↗",
-            Btn::Ghost,
-            cx.listener(|t, _, w, cx| {
-                open_external_url_confirm_dialog(
-                    &t.service,
-                    t.window_id.clone(),
-                    "cb-open-connections",
-                    COINBASE_CONNECTIONS_URL.to_owned(),
-                    w,
-                    cx,
-                );
-            }),
+        let conns_btn = external_url_btn(
+            self.service.clone(),
+            self.window_id.clone(),
+            (
+                "cb-open-connections",
+                "Coinbase Connections ↗",
+                Btn::Ghost,
+                "cb-open-connections",
+            ),
+            COINBASE_CONNECTIONS_URL.to_owned(),
+            false,
         );
-        let docs_btn = Btn::act(
-            "cb-open-docs",
-            "CDP Docs ↗",
-            Btn::Ghost,
-            cx.listener(|t, _, w, cx| {
-                open_external_url_confirm_dialog(
-                    &t.service,
-                    t.window_id.clone(),
-                    "cb-open-docs",
-                    COINBASE_DOCS_URL.to_owned(),
-                    w,
-                    cx,
-                );
-            }),
+        let docs_btn = external_url_btn(
+            self.service.clone(),
+            self.window_id.clone(),
+            ("cb-open-docs", "CDP Docs ↗", Btn::Ghost, "cb-open-docs"),
+            COINBASE_DOCS_URL.to_owned(),
+            false,
         );
 
+        let cb_steps = [
+            ("1. Install CLI", if cli_installed { 2u8 } else { 1 }),
+            (
+                "2. Device Login",
+                if authed {
+                    2
+                } else if cli_installed {
+                    1
+                } else {
+                    0
+                },
+            ),
+            ("3. Session Ready", if authed { 2 } else { 0 }),
+        ];
         let mut setup_rows = vec![
+            UiSurface::padded(UiSurface::step_progress("cb-setup-steps", &cb_steps, cx))
+                .into_any_element(),
             Row::kv_sub(
                 "Custodial Account Disclosure",
                 "Coinbase is a custodial KYC exchange account reached over direct HTTPS in \

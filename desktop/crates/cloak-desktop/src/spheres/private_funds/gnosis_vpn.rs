@@ -129,7 +129,10 @@ pub(super) fn gnosis_vpn_exit_rows(st: &State, hidden: bool) -> Vec<PrivateListR
                 id: d.id.clone(),
                 primary: clean(&d.display_name),
                 secondary: clean(&info.into_iter().flatten().collect::<Vec<_>>().join(" · ")),
-                trailing_value: mask_if_shielded(&format!("{} hops", d.hops), hidden),
+                trailing_value: mask_if_shielded(
+                    &Format::plural(d.hops as usize, "hop", "hops"),
+                    hidden,
+                ),
                 status_label: status.into(),
                 status_tone: tone,
                 action_label: Some("Select Exit"),
@@ -568,15 +571,42 @@ impl WorkspaceWindow {
                     run_req(Disconnect, None, None),
                     cx,
                 );
-                let mut tunnel_rows = vec![Row::sub(
-                    format!("HOPR Tunnel · {phase_lbl}"),
-                    format!(
-                        "Active: {active} · Selected: {target_lbl}. Switching exits costs wxHOPR \
-                         — pick one exit and keep it when possible."
+                let vpn_steps = [
+                    ("1. Installed", 2u8),
+                    ("2. Pinned", 2),
+                    (
+                        "3. Worker",
+                        if reach == GnosisVpnReachability::Ready {
+                            2
+                        } else if reach == GnosisVpnReachability::WorkerRestarting {
+                            1
+                        } else {
+                            0
+                        },
                     ),
-                    Btn::pair(go, stop),
-                    cx,
-                )];
+                    (
+                        "4. Connected",
+                        match d.connection.phase {
+                            GnosisVpnConnectionPhase::Connected => 2,
+                            GnosisVpnConnectionPhase::Connecting
+                            | GnosisVpnConnectionPhase::Reconnecting => 1,
+                            _ => 0,
+                        },
+                    ),
+                ];
+                let mut tunnel_rows = vec![
+                    UiSurface::padded(UiSurface::step_progress("vpn-setup-steps", &vpn_steps, cx))
+                        .into_any_element(),
+                    Row::sub(
+                        format!("HOPR Tunnel · {phase_lbl}"),
+                        format!(
+                            "Active: {active} · Selected: {target_lbl}. Switching exits costs wxHOPR \
+                             — pick one exit and keep it when possible."
+                        ),
+                        Btn::pair(go, stop),
+                        cx,
+                    ),
+                ];
                 if let Some((a, r)) = &v.pending_review {
                     let digest = Format::middle_truncate(&r.binding_sha256, 20);
                     let note = format!(

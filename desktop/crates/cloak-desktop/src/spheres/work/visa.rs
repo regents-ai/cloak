@@ -421,12 +421,7 @@ impl VisaPanelView {
                 ("OUSD received (e.g. 5.25)", 24),
             ];
             let fields = specs.map(|(ph, cap)| cx.new(|cx| InputCap::capped_input(w, cx, ph, cap)));
-            let draft = cx.new(|cx| {
-                TextareaState::new(w, cx)
-                    .rows(4)
-                    .soft_wrap(true)
-                    .placeholder("Write a local draft…")
-            });
+            let draft = InputCap::capped_textarea(w, cx, "Write a local draft…", 4, 16_384);
             for inp in &fields {
                 cx.subscribe(inp, |_, _, e: &InputEvent, cx| {
                     if matches!(e, InputEvent::Change) {

@@ -20,7 +20,7 @@ use cloak_core::diagnostics::redact_diagnostic_text;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::{reject_symlink_path, write_owner_only_atomically};
 use cloak_pack_sdk::json_util::{arr, jb, jf, js, ju, obj, text_or, vb, vs};
-use cloak_pack_sdk::path_safety::{end_truncate, format_usd_micros, plural};
+use cloak_pack_sdk::path_safety::{end_truncate, format_usd_micros, pick, plural};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -33,10 +33,6 @@ const LOOPBACK_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub type DaemonError = (u16, &'static str, String);
 pub type CanSend = Arc<dyn Fn() -> bool + Send + Sync>;
-
-fn pick<T>(cond: bool, t: T, f: T) -> T {
-    if cond { t } else { f }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

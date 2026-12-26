@@ -615,6 +615,38 @@ impl WorkspaceWindow {
         match sl.tab {
             SealTab::Overview => {
                 let setup_incomplete = !has_bin || !has_signer;
+                let synced = sl.balances.is_some();
+                let seal_steps = [
+                    ("1. Verified Binary", if has_bin { 2u8 } else { 1 }),
+                    (
+                        "2. Sepolia Signer",
+                        if has_signer {
+                            2
+                        } else if has_bin {
+                            1
+                        } else {
+                            0
+                        },
+                    ),
+                    (
+                        "3. Synced",
+                        if synced {
+                            2
+                        } else if !setup_incomplete {
+                            1
+                        } else {
+                            0
+                        },
+                    ),
+                ];
+                rows.push(
+                    UiSurface::padded(UiSurface::step_progress(
+                        "seal-setup-steps",
+                        &seal_steps,
+                        cx,
+                    ))
+                    .into_any_element(),
+                );
                 rows.extend(pack_row);
                 let bin_sub = match &sl.resolved_binary {
                     Some((v, src)) => format!(
@@ -706,9 +738,13 @@ impl WorkspaceWindow {
                 rows.push(readout_row(
                     "seal-contracts",
                     format!(
-                        "Pinned Sepolia Deployment ({} code hashes · {} positions)",
-                        reg.pinned_code_hash_count,
-                        positions.len()
+                        "Pinned Sepolia Deployment ({} · {})",
+                        cloak_ui_kit::Format::plural(
+                            reg.pinned_code_hash_count,
+                            "code hash",
+                            "code hashes"
+                        ),
+                        cloak_ui_kit::Format::plural(positions.len(), "position", "positions"),
                     ),
                     format!("Pool {SEPOLIA_POOL}\nRFQ {SEPOLIA_RFQ_ADAPTER}"),
                     "Zero ASPs",
@@ -717,12 +753,16 @@ impl WorkspaceWindow {
                 let sync_sub = sl.balances.as_ref().map_or_else(
                     || "Sync Sepolia balances, notes, and pending payments over Tor.".into(),
                     |b| {
+                        let blk = b
+                            .block
+                            .trim()
+                            .parse::<u64>()
+                            .map_or_else(|_| b.block.clone(), cloak_ui_kit::Format::thousands);
                         format!(
-                            "Block {} · {} notes ({} reserved) · {} payments",
-                            b.block,
-                            b.note_count,
-                            b.reserved_note_count,
-                            b.payments.len()
+                            "Block {blk} · {} ({} reserved) · {}",
+                            cloak_ui_kit::Format::plural(b.note_count, "note", "notes"),
+                            cloak_ui_kit::Format::thousands(b.reserved_note_count as u64),
+                            cloak_ui_kit::Format::plural(b.payments.len(), "payment", "payments"),
                         )
                     },
                 );
