@@ -4,53 +4,49 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- Queued payments stop if the selected payer changes before signing. Existing payment records remain available for recovery.
-- Connecting a first wallet takes effect in Connected Apps without restarting. OpenRouter no longer blocks unrelated wallet setup.
-- Wallet backup screens distinguish independent keys from shared wallets, which each need a separate .cloakseed.
-- Redrawing the Tacit panel keeps work running. Cancel shows when work is stopping. Losing Tor stops the current scan.
-- **Chat and Local.** Removed the preset project and scripted replies. Chat shows your actual preferences and project changes.
+## v0.12.0-beta.4 (macOS Beta) — 2026-12-26
 
-- Quill’s feather now uses the Regents crown’s 13 squares in the sidebar and Customize Sidebar.
-- In dark mode, blue buttons use white labels on solid blue. Selected icons, links and focus rings
-  use a deeper blue. Custom teal and orange tints stay the same.
-- The optional HorizonKV lab shows matched trials, memory and speed ranges in Local → Benchmarks.
-- Windows and Linux build scripts now default to 0.12.0-beta.2. Their public downloads have separate release dates.
-- Reduce stack use during CLI startup so Windows development builds can open commands reliably.
-- Quill keeps your draft when a file needs attention. Preview and remove files with matching names,
-  and see which files are attached while editing a queued question.
-- Quill and Local Models consider free disk space when recommending a download.
-  Error messages distinguish a full drive, denied access and a busy download host.
-- Pin a Yukon result offline. When you refresh, Cloak shows whether the public result changed or disappeared.
-- Changing the Boundless payer ends the previous session for that account.
-- Choose which Antseed account to check. Cloak now requests only that account’s Base USDC balance.
-- Preview bridge fees without sharing either wallet address with the quote service.
-- Find accounts, payments and privacy tools in Money. Work opens the same Coinbase for Agents account. Existing keyboard shortcuts and links still work.
-- Preview a skill edit locally with `cloak_regents_skill_check`. Check for sensitive text and compare changes before requesting a paid evaluation.
-- Qwen4 35B BaseQuant V1 is available on machines with at least 48 GB of RAM.
-- In Money → Tacit, check a Pay address and ETH amount offline. Compare the code with a local agent’s Private Inbox draft. Neither action can send funds.
-- **Cloud filters.** Find Boundless under ZDR for eligible models on Base, Tempo or an API key. The Unlinkable filter is retired.
-- Follow four illustrated steps to search a folder, run a recipe or set up LoRA training. Selected ⓘ examples also cover local chat, a NEAR AI prompt, signing review, an IMD watchlist and phone pairing. The steps stack in narrow panes, follow your text size and stay visible with reduced motion. Each replay button names its guide.
-- Pause app requests, turn on Incognito, switch cloud providers and review spending limits from the Mac menu bar.
-- Interrupted Boundless payments can reconcile sooner. Cloak asks for the transaction hash when Base needs it.
-- Choose an existing EVM payer in [Wallets & Recovery](docs/shared-wallet.md). Keep independent seeds together, add addresses and archive an account without deleting it. Existing wallets keep their keys and backups.
-- Give a registered local agent 24-hour access to an address or unsigned Base USDC drafts. Revoke access and dismiss proposals from Wallets.
-- Set up Starfish with an existing EVM account after verifying the owner and Tacit identity. Existing Starfish wallets remain separate.
-- Create or restore a Starfish wallet in Money → Tacit. Scan balances and prepare private proofs in Cloak with a separate owner check. Save an encrypted backup when creating a new wallet. Signing and submission stay locked.
-- Money → Tacit can open Starfish Beta address cards and offline note reports. Prepare deposits, private sends, withdrawals and emergency exit reviews. Local agents can propose a transaction with a separate grant. The desktop never signs or broadcasts it.
-- Check for a pinned Starfish Ziren block prover, install a verified local build and manage a single offline proving job on supported systems.
-- Codex profiles use your Connected Apps port when no Cloak address is set. Cloak flags a missing profile before showing run commands.
-- If a chat can’t be saved, the quit dialog explains how to keep your work open.
-- Development builds keep their toolbar and sidebar icons when moved to another computer.
-- Offline Packs shows when Tor needs to start and lets you remove incomplete files even if a download is unavailable.
-- Windows now checks the Tor executable it installs and keeps the default downloads when optional packs are added.
-- Quill’s Memory page now opens AI Profile on the first click, even before you visit Local.
-- Agent keeps your draft and clears the folder reminder when you grant access.
-- In Settings, the connection badge opens Connections. Choose Normal Web below Check Now when Local only or Anon only pauses updates.
-- Check Status can find completed Privacy Pools transfers after they leave the pending list.
-- When an optional download is paused, Settings links to the connection or Tor control it needs.
-- Cloud Activity shows the upfront Boundless payment until the final cost is known.
-- In Work → Yukon → Runs, search local reports across challenges, follow several agents, and inspect results without leaving the list.
-- Start in **Regents → All Apps → Predictions** with one topic. Explore Coinbase, follow a question with Chainagent or compare both. Ask a local model, a cloud model or a desktop assistant to refine a draft. You review every suggestion. Positions stay on paper.
+On beta 3, choose **Cloak → Check for Updates → Download → Install and Restart**.
+On beta 1 or 2, open the verified installer, quit Cloak and replace the app in Applications.
+
+### Quill and Local
+
+- Quill’s feather uses the same 13 squares as the Regents crown. Look for it in the sidebar and Customize Sidebar.
+- In dark mode, blue buttons have white labels. Selected icons, links and focus rings use a deeper blue. Custom teal and orange tints stay the same.
+- Quill keeps drafts when an attachment needs attention. Preview files with matching names, remove the right one and review files on a queued question.
+- Chat opens with your preferences and project changes. Memory opens AI Profile on the first click. Granting folder access keeps the draft and clears the reminder. If saving fails, you can keep the chat open.
+- Model suggestions check free disk space. Downloads distinguish a full drive, denied access and a busy host. Qwen4 35B BaseQuant V1 is an option on machines with at least 48 GB of memory.
+- In Local → Benchmarks, the optional HorizonKV lab compares memory and speed across matched trials.
+- Replay illustrated guides to folder search, recipes and LoRA training. Short examples also cover chat, NEAR AI, signing review, an IMD watchlist and phone pairing. The guides adapt to larger text, narrow panes and Reduce Motion.
+
+### Apps and Cloud
+
+- From the Mac menu bar, pause app requests, turn on Incognito, switch providers and review spending limits. Codex profiles pick up your Connected Apps port and flag missing setup before you run a command.
+- The ZDR filter includes eligible Boundless models on Base, Tempo and API key connections. The empty Unlinkable filter is gone.
+- Cloud Activity shows the upfront Boundless payment until the final cost is known. Check an interrupted payment sooner and supply the transaction hash if Base needs it.
+- Open Connections from the Settings badge or a paused download. Offline Packs explains when Tor is needed and lets you remove partial downloads. Use Normal Web to resume updates if you choose.
+
+### Money and recovery
+
+- Choose an EVM account for each app in [Wallets & Recovery](docs/shared-wallet.md). Add addresses, import separate seeds and archive accounts without deleting them. Existing keys stay in place.
+- The first connection works without restarting Connected Apps. OpenRouter no longer blocks setup of unrelated wallets. Keep a separate `.cloakseed` for each shared wallet.
+- Changing the Boundless payer ends its spending session for both Base and Tempo. Queued wallet payments recheck the payer before signing. Antseed looks up only the selected balance. Bridge fee previews omit both wallet addresses.
+- Allow a local agent to read a selected address or prepare unsigned Base USDC drafts for 24 hours. Revoke access or dismiss a proposal from Wallets.
+- In [Money → Tacit](docs/tacit.md), create or restore a Starfish wallet, or verify an existing EVM account and Tacit identity. Independent wallets require a separate encrypted backup. Existing Starfish wallets stay separate.
+- Scan over Tor, open address cards or offline reports, and review deposits, sends, withdrawals and emergency exits. Approve private proof exports locally. Cloak does not sign or broadcast the transfer. The separate Ziren block prover requires a supported build.
+- Check a Tacit Pay address and ETH amount offline. Compare codes with a local agent’s Inbox draft. Each tool requires its own permission. Redrawing the wallet keeps work running, Cancel shows when work is stopping and losing Tor stops the scan.
+- Check Status finds completed Privacy Pools transfers after they leave the pending list.
+
+### Work and Regents
+
+- Money and Work open the same Coinbase for Agents account. Existing links and shortcuts still work.
+- Pin a Yukon result offline and compare it on refresh. Search local reports across challenges and follow several agents in Runs.
+- Preview a skill edit with `cloak_regents_skill_check`. Check for sensitive text and compare changes before requesting a paid evaluation.
+- In Regents → All Apps → Predictions, compare Coinbase and Chainagent on one topic. Ask a model or desktop assistant to refine a draft. Positions stay on paper.
+
+### Other builds
+
+Development builds keep their icons when moved. Windows command startup uses less stack space, and Windows packaging checks Tor and retains default downloads alongside optional packs. Windows and Linux packaging defaults now use beta 2. Both platforms publish separately.
 
 ## v0.12.0-beta.3 (macOS Beta) — 2026-12-26
 

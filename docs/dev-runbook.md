@@ -2,12 +2,12 @@
 
 ## Mac desktop beta
 
-For `0.12.0-beta.3`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.3` at the repository root.
+For `0.12.0-beta.4`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.4` at the repository root.
 The desktop build reads [its own release notes](../desktop/release-notes.md). The older Mac build reads `app/release-notes.md`.
 
 **Mac update walkthrough**
 
-Use an isolated profile and a disposable copy of the previous signed app. Save a chat, type a draft and leave it unsent.
+Use an isolated profile and a disposable copy of signed Mac beta 3 (2643). Save a chat, type a draft and leave it unsent.
 
 1. Open **Cloak → Check for Updates**. Check the channel, installed build and offered build.
 2. Select **Download**. Check progress, cancel once and retry. The installed build must stay unchanged.

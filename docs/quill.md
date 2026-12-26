@@ -1,6 +1,6 @@
 # Quill
 
-In the 0.12.0 beta, **Quill** opens straight into **Chat**. Press Command+Option+1 on Mac or Ctrl+Alt+1 on Windows and Linux to return to your conversation. You can use Chat and supervise agents with prediction matching turned off.
+Select the pixel feather in the sidebar to open **Quill → Chat**. If an attachment needs attention, your draft stays in place. Preview files with matching names before removing one. Press Command+Option+1 on Mac or Ctrl+Alt+1 on Windows and Linux to return to your conversation. You can use Chat and supervise agents with prediction matching turned off.
 
 | Section | What you can do |
 | --- | --- |

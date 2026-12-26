@@ -1,11 +1,13 @@
 # Cloak Wallet Security, Recovery & 30-Day zkAPI Limit
 
-## Moving to 0.12.0-beta.3
+## Moving to 0.12.0-beta.4
 
-Updates from Mac beta 1 or 2 keep your profile. If you used 0.11.12, open **Local → Backup & Restore** to review
+Updates from Mac betas 1 through 3 keep your profile. If you used 0.11.12, open **Local → Backup & Restore** to review
 encrypted history and saved connections. Check spending limits and app permissions before resuming a connection.
 Cloak keeps restored apps paused. If a payment was interrupted, check its receipt before trying again.
-Where Cloak offers encrypted backup, keep the file and its password separately. Restore only the accounts you need.
+Keep each encrypted backup and its password separately. A `.cloakvault` covers independent keys.
+Save a `.cloakseed` for each shared wallet in **Cloud → Wallets → Recovery**. [Starfish](tacit.md) uses its own `.cloakstar` backup.
+See [Wallets & Recovery](shared-wallet.md) for what each file restores. Changing wallets does not move funds.
 In Quill, **Open Coinbase** takes you to the Coinbase panel in Private. Neither paper sizing nor opening the panel sends an order.
 
 The chat import covers conversations. It does not move your wallet keys. Keep the original installation and backups.

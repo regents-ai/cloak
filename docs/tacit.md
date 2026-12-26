@@ -2,11 +2,11 @@
 
 ## Native Starfish Beta wallet
 
-Private → Tacit uses [Tacit’s Rust wallet](https://github.com/z0r0z/tacit/tree/7bacc0a480fab812c097dcaa84cba5a650963b77/contracts/starfish/wallet), ledger and spend prover in the desktop process. No terminal, Node, browser, separate SDK installation or Ziren block prover is needed for a wallet proof. This is unreleased development code. Use disposable test identities only.
+Money → Tacit uses [Tacit’s Rust wallet](https://github.com/z0r0z/tacit/tree/7bacc0a480fab812c097dcaa84cba5a650963b77/contracts/starfish/wallet), ledger and spend prover in the desktop process. No terminal, Node, browser, separate SDK installation or Ziren block prover is needed for a wallet proof. In Mac beta 4, start with a disposable test identity. Cloak can prepare and export a proof. Transfer signing and broadcast remain separate.
 
 ### Setup
 
-Unlock Private and open Tacit. Each profile holds one Starfish wallet. Setup cannot overwrite it.
+Open **Money → Tacit** and unlock the wallet area. Each profile holds one Starfish wallet. Setup cannot overwrite it.
 
 - **Choose account…** lists available local Ethereum accounts. Check the full address and use **Next** to switch. For a new identity, choose **Sign and open**. To recover a previous Ethereum-based Tacit V2 identity, copy its public Starfish Beta address or `tacit2:` fingerprint and choose **Paste and compare…**. Confirm the account through the operating system. A mismatch stops setup before saving.
 - **Create** generates an independent wallet and requires an encrypted backup. Choose this for separation from your Ethereum identity.
@@ -27,6 +27,9 @@ Choose **Receive** and compare the fingerprint with an independent record. Share
 3. For deposits copy your Ethereum refund address. Choose **Check details**. Review the wallet, asset, amount, recipient, fee, rate and public payout or refund. Choose **Approve and save** and confirm through the operating system. Keep the output private on encrypted storage. Anyone with a spend proof may be able to spend the notes. No transaction is signed, sent to a leader or submitted on chain by Cloak.
 4. Scan again before another payment. After a reservation, cancellation or an interrupted export can leave the inputs blocked. Reconcile against pending activity and fresh history. A restored wallet cannot see reservations made on another machine. Never use two copies concurrently. A completed export provides no evidence of settlement.
 
+A Tor disconnect stops an active history scan. Reconnect Tor and scan again.
+If you cancel a proof, wait for it to stop. Check saved files and reserved notes before preparing another transfer.
+
 ### Frozen pools
 
 Scan a frozen pool and choose **Review exit**. Copy the original lowercase payout address and choose **Check details**. Select a JSON file with just the [recovery evidence object](../wallet/starfish-worker/RECOVERY.md) for the exact scan timestamp. Independently verify its reads at the displayed Ethereum block. The app checks commitment and binding delays, prepares batches of up to five notes and can prepare credit withdrawals. It never constructs a binding that exposes private keys. Binding and submission remain external.
@@ -41,9 +44,9 @@ Cloak adds an agent Inbox with separate permissions, a local owner check and OS-
 
 The [optional offline worker and separate block prover](../wallet/starfish-worker/README.md) remain available for compatibility. An imported report is display-only. The Alpha addresses below are historical.
 
-## Desktop 0.12.x source · offline Pay review
+## Offline Pay review
 
-In **Private → Tacit**, the shared desktop UI (`pack-private-crypto`) checks public addresses and exact ETH amounts. Enter the original recipient yourself. An agent can give you a comparison code without reading the form. Compare all five groups. A different amount, address or optional key commitment should change the code. Stop on a mismatch. Clearing the fields, locking Private or switching rails removes the preview. Saved drafts are separate.
+In **Money → Tacit**, the shared desktop UI (`pack-private-crypto`) checks public addresses and exact ETH amounts. Enter the original recipient yourself. An agent can give you a comparison code without reading the form. Compare all five groups. A different amount, address or optional key commitment should change the code. Stop on a mismatch. Clearing the fields, locking Private or switching rails removes the preview. Saved drafts are separate.
 
 The [Tacit address codec](https://github.com/src-company/tacit/blob/f8af997/dapp/tacit-address.js) defines long Bech32m addresses. Cloak checks the checksum, padding, known field layout, pool presence and compressed secp256k1 public keys. The two remaining pool keys are opaque. Cloak rejects unknown flags, other networks, names and links. A PQ commitment signals that a matching key is needed. Cloak cannot verify that key, ownership, payment proofs, fees or available funds. See the [Pay privacy boundaries](https://github.com/src-company/tacit/blob/f8af997/docs/EVM-POOL.md).
 
