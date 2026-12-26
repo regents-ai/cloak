@@ -66,7 +66,7 @@ windows-sys = { version = "0.59", features = [
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 
 [profile.dev]
 debug = "line-tables-only"
@@ -76,6 +76,8 @@ debug = 0
 
 [profile.verify]
 inherits = "release"
-opt-level = 1
+opt-level = 0
+debug-assertions = false
+debug = 0
 lto = "off"
 codegen-units = 16
