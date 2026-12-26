@@ -3,6 +3,24 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.12.0-beta.4</title>
+            <pubDate>Sat, 26 Dec 2026 14:31:34 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2670</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.4 for Mac
+
+- Look for Quill’s new pixel feather and deeper blue controls. Your draft stays put if an attachment needs attention.
+- Choose a wallet for each app in Cloud → Wallets. Back up each shared wallet separately.
+- In Money → Tacit, scan over Tor and prepare a private transfer for review. Cloak won’t broadcast it.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.4-2670/Regents-Cloak-0.12.0-beta.4-2670.dmg" length="144820285" type="application/octet-stream" sparkle:edSignature="TKDPvKD2JZkMlcBi0FmU4mhaYPc+ik2Cw0z8yWbuk8ZIG1Pj1ocAdeTJZM1ExpuNI/kSb39AdWaLN6O04EtnDg=="/>
+        </item>
+        <item>
             <title>0.12.0-beta.3</title>
             <pubDate>Sat, 26 Dec 2026 11:25:21 -0800</pubDate>
             <link>https://regents.sh/cloak</link>
