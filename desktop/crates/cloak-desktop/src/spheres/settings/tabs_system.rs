@@ -95,7 +95,7 @@ fn pack_group_meta(g: RuntimePackGroup) -> (&'static str, &'static str) {
         ),
         RuntimePackGroup::PrivateMoney => (
             "Private Money (Opt-in · Over Tor)",
-            "Downloads strictly over Tor so your opt-in is not linked to your home IP.",
+            "Optional tools for Private Funds. Downloads require Tor.",
         ),
     }
 }
@@ -677,7 +677,12 @@ impl WorkspaceWindow {
                 ));
             }
         }
-        let packs_col = self.render_runtime_packs_col(narrow, break_mode, p.cx);
+        let packs_col = self.render_runtime_packs_col(
+            narrow,
+            break_mode,
+            door.cover_traffic.tor_available,
+            p.cx,
+        );
         p.free(packs_col);
         p.sec(
             "settings-group-verification",
@@ -776,6 +781,7 @@ impl WorkspaceWindow {
         &self,
         narrow: bool,
         break_mode: BM,
+        tor_connected: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let policy = PackPolicy::from_session(self.session.read(cx));
@@ -788,6 +794,7 @@ impl WorkspaceWindow {
             policy,
             cx,
         );
+        let display_policy = policy.for_display(tor_connected);
         let mut rows = Vec::new();
         if break_mode == BM::Empty {
             rows.push(
@@ -817,7 +824,7 @@ impl WorkspaceWindow {
                         .statuses
                         .get(pack.id)
                         .unwrap_or(&RuntimePackStatus::NotInstalled);
-                    let view = pack_action_view(pack, st, policy);
+                    let view = pack_action_view(pack, st, display_policy);
                     if view.is_busy || matches!(st, RuntimePackStatus::Error(_)) {
                         status = Some(view.status_label.clone());
                     }

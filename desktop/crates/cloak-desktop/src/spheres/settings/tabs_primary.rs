@@ -420,6 +420,7 @@ impl WorkspaceWindow {
         p: &mut Page<PriAct>,
         eff: SP,
         prof_name: &str,
+        paranoid: bool,
         auto_check: bool,
         dis: bool,
     ) {
@@ -431,14 +432,38 @@ impl WorkspaceWindow {
         );
         let id = current_bundle_identity(p.cx);
         let snap = updater_snapshot(p.cx);
-        let blocked =
-            !gate.check_allowed || dis || self.service.is_fixture_mode() || is_headless_cli_probe();
+        let preview = self.service.is_fixture_mode() || is_headless_cli_probe();
+        let blocked = !gate.check_allowed || dis || preview;
         let (ch, manual) = (
             snap.channel,
             self.service
                 .platform_capabilities()
                 .updater_requires_manual_install_current(),
         );
+        let paused = if manual || preview || gate.check_allowed {
+            None
+        } else if sess.offline_session_enforced {
+            Some((
+                "Offline Session",
+                "End the session to use Normal Web.",
+                "Offline Session…",
+                Some(A::OfflineSession),
+            ))
+        } else if paranoid {
+            Some((
+                "Paranoid Mode",
+                "Turn off Paranoid Mode to use Normal Web.",
+                "Paranoid Mode…",
+                Some(A::ParanoidMode),
+            ))
+        } else {
+            Some((
+                prof_name,
+                "Normal Web allows direct connections across Cloak.",
+                "Use Normal Web",
+                None,
+            ))
+        };
         type BtnSpec = (&'static str, &'static str, BStyle, bool, PriAct);
         let check = (
             "updater-check-now",
@@ -479,21 +504,13 @@ impl WorkspaceWindow {
                 cancel("Installation cancelled."),
             ),
             UpdaterState::Idle => {
-                let (title, detail) = if sess.offline_session_enforced {
-                    (
-                        "Updates paused".into(),
-                        "End Strict Offline Session to check for updates.",
-                    )
-                } else if !gate.check_allowed {
-                    (
-                        format!("Updates paused under {prof_name}"),
-                        "Switch to Normal Web to check for updates.",
-                    )
-                } else if self.service.is_fixture_mode() || is_headless_cli_probe() {
+                let (title, detail) = if preview {
                     (
                         "Cloak Updates".into(),
                         "Update checks are disabled in this preview.",
                     )
+                } else if let Some((mode, reason, ..)) = paused {
+                    (format!("Updates paused · {mode}"), reason)
                 } else {
                     ("Cloak Updates".into(), "")
                 };
@@ -588,6 +605,31 @@ impl WorkspaceWindow {
             }
             actions = actions.child(button);
         }
+        let connection_action =
+            paused
+                .filter(|_| !dis && !snap.state.is_busy())
+                .map(|(_, _, label, target)| {
+                    let shown = crate::state::SessionPosture::from_session(&sess);
+                    self.s_btn(
+                        "updater-connection",
+                        label,
+                        false,
+                        move |t, _, cx| {
+                            if let Some(anchor) = target {
+                                t.update_settings_ui(cx, |ui| ui.reveal(anchor));
+                            } else {
+                                let _ = t.set_security_profile_from_ui_checked(
+                                    SP::PrivateCloud,
+                                    shown,
+                                    cx,
+                                );
+                            }
+                        },
+                        p.cx,
+                    )
+                    .small()
+                });
+        actions = actions.children(connection_action);
         let mut sub = format!("Installed · {}", id.display_version());
         if !line.is_empty() {
             sub.push_str(&format!("\n{line}"));
@@ -620,7 +662,10 @@ impl WorkspaceWindow {
                 .loading(percent.is_none())
                 .value(percent.unwrap_or_default())
         });
-        let mut header = PageHeader::new(title).compact().mark(mark).subtitle(sub);
+        let mut header = PageHeader::new(title).compact().subtitle(sub);
+        if !p.narrow {
+            header = header.mark(mark);
+        }
         if !snap.install_pending
             && let UpdaterState::Verified(update) = &snap.state
         {
@@ -932,8 +977,20 @@ impl WorkspaceWindow {
         if embedded {
             self.add_desktop_controls_sec(&mut p, dis);
         }
-        self.add_updater_sec(&mut p, eff, prof_name, prefs.auto_check_updates, dis);
-        let packs_col = self.render_runtime_packs_col(narrow, break_mode, p.cx);
+        self.add_updater_sec(
+            &mut p,
+            eff,
+            prof_name,
+            door.paranoid.enabled,
+            prefs.auto_check_updates,
+            dis,
+        );
+        let packs_col = self.render_runtime_packs_col(
+            narrow,
+            break_mode,
+            door.cover_traffic.tor_available,
+            p.cx,
+        );
         p.free_at(A::RuntimePacks, packs_col);
 
         let tok = ThemeTokens::of(p.cx);

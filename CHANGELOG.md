@@ -4,6 +4,17 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Codex profiles use your Connected Apps port when no Cloak address is set. Cloak flags a missing profile before showing run commands.
+- If a chat can’t be saved, the quit dialog explains how to keep your work open.
+- Development builds keep their toolbar and sidebar icons when moved to another computer.
+- Offline Packs shows when Tor needs to start and lets you remove incomplete files even if a download is unavailable.
+- Windows now checks the Tor executable it installs and keeps the default downloads when optional packs are added.
+- Quill’s Memory page now opens AI Profile on the first click, even before you visit Local.
+- Agent keeps your draft and clears the folder reminder when you grant access.
+- In Settings, the connection badge opens Connections. Choose Normal Web below Check Now when Local only or Anon only pauses updates.
+- Check Status can find completed Privacy Pools transfers after they leave the pending list.
+- When an optional download is paused, Settings links to the connection or Tor control it needs.
+- Cloud Activity shows the upfront Boundless payment until the final cost is known.
 - In Work → Yukon → Runs, search local reports across challenges, follow several agents, and inspect results without leaving the list.
 - Start in **Regents → All Apps → Predictions** with one topic. Explore Coinbase, follow a question with Chainagent or compare both. Ask a local model, a cloud model or a desktop assistant to refine a draft. You review every suggestion. Positions stay on paper.
 - Quill’s new feather icon uses the 13 squares of the Regents crown. Look for it in the sidebar and in Customize Sidebar.

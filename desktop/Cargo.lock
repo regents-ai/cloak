@@ -1766,6 +1766,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "qrcode",
+ "rust-embed",
  "smol",
  "unicode-segmentation",
  "wgpu",
