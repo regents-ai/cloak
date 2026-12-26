@@ -23,8 +23,7 @@
       "rust": "core/crates/cloak-core/src/jcs.rs",
       "desktopGpui": "consumes_rust_core_directly (desktop/crates/cloak-desktop-service/src/lib.rs)",
       "typescript": "windows/src/lib/jcs.ts",
-      "go": "handoff/jcs.go",
-      "swift": "consumes_rust_ffi_authoritative_hash (app/Sources/CloakControl/PersonalAgentHome.swift)"
+      "go": "handoff/jcs.go"
     },
     "conformanceSuites": {
       "rust": {
@@ -43,10 +42,6 @@
         "testFile": "scripts/test_codegen_contracts.py",
         "command": "python3 scripts/codegen_contracts.py --check"
       },
-      "swift": {
-        "mode": "consumes_rust_ffi_authoritative_hash",
-        "note": "Swift never forges authoritative PolicySnapshot hashes; it consumes Rust FFI PolicyDimensions::canonical_hash."
-      },
       "mobileSiblingRepos": {
         "ios": "Packages/RegentsKit/Sources/RegentsCore/CloakCompanionModels.swift",
         "android": "core/src/main/kotlin/com/regentslabs/mobile/core/model/CloakCompanionModels.kt",
@@ -60,7 +55,6 @@
       "rustSource": "core/crates/cloak-core/src/approval_contract.rs",
       "desktopGpuiSource": "desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs",
       "typescriptSource": "windows/src/lib/jcs.ts",
-      "swiftSource": "app/Sources/CloakControl/PersonalAgentHome.swift",
       "goSource": "handoff/companion.go",
       "iosSource": "Packages/RegentsKit/Sources/RegentsCore/CloakCompanionModels.swift",
       "androidSource": "core/src/main/kotlin/com/regentslabs/mobile/core/model/CloakCompanionModels.kt",
@@ -90,7 +84,8 @@
     "ObservationReceiptV2": {
       "schemaVersion": 2,
       "rustSource": "core/crates/cloak-core/src/observation_receipt.rs",
-      "swiftSource": "app/Sources/CloakChat/CloudReceiptBundle.swift",
+      "trustBundleSource": "core/crates/cloak-core/src/trust_bundle.rs",
+      "desktopGpuiSource": "desktop/crates/cloak-desktop/src/spheres/chat/receipt_evidence.rs",
       "requiredBoundedFields": [
         "requestedModel",
         "providerReportedModel",

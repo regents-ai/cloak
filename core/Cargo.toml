@@ -9,6 +9,7 @@ members = [
     "crates/cloak-ffi",
     "crates/cloak-model-share",
     "crates/cloak-win-sandbox",
+    "tools/release-sign",
 ]
 
 [workspace.package]

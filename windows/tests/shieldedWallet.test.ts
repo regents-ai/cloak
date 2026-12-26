@@ -343,19 +343,29 @@ test("Tier A-6 & Tier B-1: PROD builds hide unsweepable ERC-5564 stealth URI and
   assert.match(winView, /const stealthPromise:\s*Promise<StealthAddressInfoDto \| null>\s*=\s*import\.meta\.env\.DEV\s*\?\s*shieldedWalletIpc\.stealthAddress\(\)\s*:\s*Promise\.resolve\(null\)/);
   assert.match(winView, /import\.meta\.env\.DEV\s*&&\s*stealth\?\.stealthMetaAddressUri\s*\?\s*\["Stealth address"/);
 
-  const macShielded = readLF("app/Sources/RegentsCloak/ShieldedWalletView.swift");
-  assert.match(macShielded, /#if CLOAK_SHIELDED_WALLET_DEV \|\| CLOAK_DEV_PRIVATE_FUNDS\n\s*if let stealth = wallet\.stealthAddressInfo \{ responsiveAddressRow\("Stealth address"[\s\S]*?\n\s*#endif/);
-
-  const macSettings = readLF("app/Sources/RegentsCloak/Settings/SettingsChrome.swift");
-  assert.match(macSettings, /#if CLOAK_SHIELDED_WALLET_DEV \|\| CLOAK_DEV_PRIVATE_FUNDS\n\s*privateFunds\.append\(\n\s*\.init\(id: "priv\.stealth"[\s\S]*?\n\s*#endif/);
-
-  const macWalletModel = readLF("app/Sources/RegentsCloak/ShieldedWallet.swift");
-  assert.match(macWalletModel, /#if CLOAK_SHIELDED_WALLET_DEV \|\| CLOAK_DEV_PRIVATE_FUNDS\n\s*if opened\.canSend[\s\S]*?engine\(\)\.stealthAddress\(\)[\s\S]*?\n\s*#endif/);
-
-  const macWallet = readLF("app/Sources/RegentsCloak/WalletView.swift");
-  assert.match(macWallet, /#if CLOAK_DEV_PRIVATE_FUNDS\n\s*case allowances\n\s*#endif/);
-  assert.match(macWallet, /#if CLOAK_DEV_PRIVATE_FUNDS\n\s*case \.allowances:\n\s*WalletAllowanceView\(wallet: \.shared\)\n\s*#endif/);
-  assert.match(macWallet, /#if CLOAK_DEV_PRIVATE_FUNDS\n\s*let allowBtn = Button \{ activeSheet = \.allowances \}[\s\S]*?\n\s*#endif/);
+  const gpuiPfShell = readLF("desktop/crates/cloak-desktop/src/spheres/private_funds/shell.rs");
+  const gpuiPfPanels = readLF("desktop/crates/cloak-desktop/src/spheres/private_funds/rail_panels.rs");
+  const gpuiPfModals = readLF("desktop/crates/cloak-desktop/src/spheres/private_funds/modals.rs");
+  const gpuiSettingsSchema = readLF("desktop/crates/cloak-desktop/src/spheres/settings/schema.rs");
+  const gpuiCustodyOps = readLF(
+    "desktop/crates/cloak-desktop-service/src/domains/wallet_review/custody_bridge/operations.rs",
+  );
+  const gpuiCustodySidecar = readLF(
+    "desktop/crates/cloak-desktop-service/src/domains/wallet_review/custody_bridge/sidecar.rs",
+  );
+  const gpuiCustodyDispatch = readLF(
+    "desktop/crates/cloak-desktop-service/src/domains/wallet_review/custody_bridge/dispatch.rs",
+  );
+  assert.doesNotMatch(gpuiPfShell, /stealthAddress|stealthMetaAddressUri|Stealth address/);
+  assert.doesNotMatch(gpuiPfPanels, /stealthAddress|stealthMetaAddressUri|Stealth address/);
+  assert.doesNotMatch(gpuiPfModals, /stealthAddress|stealthMetaAddressUri|Stealth address/);
+  assert.doesNotMatch(gpuiSettingsSchema, /priv\.stealth|stealthMetaAddressUri/);
+  assert.doesNotMatch(gpuiCustodyOps, /wallet_rpc\("stealthAddress"|stealthMetaAddressUri/);
+  // GPUI replaced the legacy Swift Allowances dead-end with live Tor-routed scan + Clear-Sign revoke.
+  assert.match(gpuiPfModals, /fn render_allowance_manager_modal\(/);
+  assert.match(gpuiCustodyOps, /wallet_rpc\("allowanceScan", req, true\)/);
+  assert.match(gpuiCustodySidecar, /wallet_rpc\(\s*"allowanceRevokeBuild",/);
+  assert.match(gpuiCustodyDispatch, /"allowanceRevokeBroadcast"/);
 });
 
 test("Audit §3: post-auth policy re-checks, strict offline enforcement, and honest broadcast recovery", () => {
@@ -382,32 +392,79 @@ test("Audit §3: post-auth policy re-checks, strict offline enforcement, and hon
   const winSignerPanel = readFileSync(resolve(repoRoot, "windows/src/components/WalletSignerToolsPanel.tsx"), "utf8");
   assert.match(winSignerPanel, /useEffect\(\(\)\s*=>\s*\{[\s\S]*?setReview\(null\);[\s\S]*?setOutcome\(null\);[\s\S]*?\}, \[activeChainId, publicAddress\]\)/);
 
-  // 3. macOS post-auth re-verification & recovery parity
-  const macBridge = readFileSync(resolve(repoRoot, "app/Sources/RegentsCloak/CrossRailBridgeSheet.swift"), "utf8");
-  assert.match(macBridge, /\["submitting", "submitted_unconfirmed"/);
-  assert.match(macBridge, /authenticateForSigning[\s\S]*?validateExecutionPosture\(quote: quote, params: params\)/);
-  assert.match(macBridge, /saveRecordForPreBroadcast\(quote: quote, params: params, status: "submitting"\)/);
-  assert.match(macBridge, /successNoticeTone = isSettled \? \.ready : \.attention/);
+  // 3. GPUI Rust post-auth re-verification, strict offline enforcement, & honest broadcast recovery
+  const gpuiDispatch = readFileSync(
+    resolve(repoRoot, "desktop/crates/cloak-desktop-service/src/domains/wallet_review/custody_bridge/dispatch.rs"),
+    "utf8",
+  );
+  assert.match(
+    gpuiDispatch,
+    /verify_and_consume_presence\([\s\S]*?plan\.service_generation != live_gen \|\| plan\.policy_epoch != live_epoch/,
+  );
+  assert.match(gpuiDispatch, /if posture\.network_blocked\(\) \{/);
+  assert.match(gpuiDispatch, /stage: "submitted"\.into\(\),[\s\S]*?persist_clear_sign_dispatch_outcome\(/);
+  assert.match(gpuiDispatch, /outcome\.stage = if refused \{ "failed" \} else \{ "outcome_unknown" \}\.into\(\);/);
+  assert.match(gpuiDispatch, /fn preview_eip1559_tx\([\s\S]*?"clearSignPreview"/);
+  assert.match(gpuiDispatch, /if let Some\(updated\) = preview\.get\("tx"\)/);
 
-  const macShieldedModel = readFileSync(resolve(repoRoot, "app/Sources/RegentsCloak/ShieldedWallet.swift"), "utf8");
-  assert.match(macShieldedModel, /authenticateOwner\(reason: reason\)[\s\S]*?guard online else \{ throw ShieldedWalletProblem\.offline \}/);
-  assert.match(macShieldedModel, /refreshedEip1559Request\(req\)/);
+  const gpuiSidecar = readFileSync(
+    resolve(repoRoot, "desktop/crates/cloak-desktop-service/src/domains/wallet_review/custody_bridge/sidecar.rs"),
+    "utf8",
+  );
+  assert.match(gpuiSidecar, /is_presence_authorized\(self\.owner_principal_id, &self\.device_id, presence, true\)/);
+  assert.match(gpuiSidecar, /now\.locked \|\| now\.network_blocked\(\) \|\| now\.sgen != p\.sgen \|\| now\.epoch != p\.epoch/);
 
-  const macWallet = readFileSync(resolve(repoRoot, "app/Sources/RegentsCloak/Wallet.swift"), "utf8");
-  assert.match(macWallet, /authenticateForSigning[\s\S]*?guard canConnect, mutation == nil, let liveDeposits = deposits else \{ return \}/);
+  const gpuiModals = readFileSync(
+    resolve(repoRoot, "desktop/crates/cloak-desktop/src/spheres/private_funds/modals.rs"),
+    "utf8",
+  );
+  assert.match(gpuiModals, /spawn_owner_presence_op\([\s\S]*?eval_clear_sign_guard\([\s\S]*?!g\.stale[\s\S]*?!g\.posture_blocked/);
 
-  const macSurplus = readFileSync(resolve(repoRoot, "app/Sources/RegentsCloak/SurplusMode.swift"), "utf8");
-  assert.match(macSurplus, /authenticateForSigning\(reason: authReason,\s*bypassGrace:\s*true\)[\s\S]*?guard running, !approvingPermit2, !paymentUncertain/);
+  const gpuiModels = readFileSync(
+    resolve(repoRoot, "desktop/crates/cloak-desktop/src/spheres/private_funds/models.rs"),
+    "utf8",
+  );
+  assert.match(
+    gpuiModels,
+    /AwaitingSignature\s*\|\s*ActivityOutcome::Submitted\s*\|\s*ActivityOutcome::OutcomeUnknown => T::SecurityOrange/,
+  );
+  assert.match(gpuiModels, /ActivityOutcome::Confirmed => T::LiveGreen,/);
+  assert.match(gpuiModels, /TxStatus::Confirmed if tx\.receipt_verified => ActivityOutcome::Confirmed,/);
 
-  const macArc = readFileSync(resolve(repoRoot, "app/Sources/RegentsCloak/ArcMode.swift"), "utf8");
-  assert.match(macArc, /authenticateForSigning\(reason: authReason,\s*bypassGrace:\s*true\)[\s\S]*?checkSpendNetworks\(networks\)/);
+  const gpuiBoundless = readFileSync(
+    resolve(repoRoot, "desktop/crates/cloak-desktop-service/src/domains/door_gateway/boundless.rs"),
+    "utf8",
+  );
+  assert.match(
+    gpuiBoundless,
+    /request_owner_presence\(&prompt, generation\)[\s\S]*?pending_presence_nonces\.remove[\s\S]*?can_use_boundless\(\)/,
+  );
 
-  const macVenice = readFileSync(resolve(repoRoot, "app/Sources/RegentsCloak/VeniceMode.swift"), "utf8");
-  assert.match(macVenice, /authenticateForSigning[\s\S]*?let postPolicy = AppSettings\.spendPolicy/);
+  const gpuiZkapi = readFileSync(
+    resolve(repoRoot, "desktop/crates/cloak-desktop-service/src/domains/door_gateway/zkapi.rs"),
+    "utf8",
+  );
+  assert.match(
+    gpuiZkapi,
+    /request_owner_presence\(&reason, gen_for_presence\)[\s\S]*?pending_presence_nonces\.remove[\s\S]*?quote_expires_at_ms/,
+  );
 
-  const macPhase3 = readFileSync(resolve(repoRoot, "app/Sources/RegentsCloak/ShieldedWalletPhase3View.swift"), "utf8");
-  assert.doesNotMatch(macPhase3, /ShieldedWalletPill\(words: submitted\.status\.title, color: \.green\)/);
-  assert.doesNotMatch(macPhase3, /ShieldedWalletPill\(words: f\.status\.title, color: \.green\)/);
+  const gpuiOpenrouter = readFileSync(
+    resolve(repoRoot, "desktop/crates/cloak-desktop-service/src/domains/openrouter_credits/purchase.rs"),
+    "utf8",
+  );
+  assert.match(
+    gpuiOpenrouter,
+    /request_owner_presence\(&prompt, generation\)[\s\S]*?openrouter_net_posture\([\s\S]*?quote\.is_expired\(after_auth\)/,
+  );
+  assert.match(gpuiOpenrouter, /OpenRouterPurchasePhase::PossiblySent[\s\S]*?submit_openrouter_tempo_purchase\(/);
+
+  const gpuiCloudBridge = readFileSync(
+    resolve(repoRoot, "desktop/crates/cloak-desktop/src/spheres/cloud/overview.rs"),
+    "utf8",
+  );
+  assert.match(gpuiCloudBridge, /CrossRailBridgePolicy::validate\(/);
+  assert.match(gpuiCloudBridge, /this\.service\.door_gateway_spend_policy\(\) != policy_chk/);
 
   // 4. Shared wallet engine single-use clear-sign / Safe consumption & unknown-outcome recording
   const engineSession = readFileSync(resolve(repoRoot, "wallet/engine/src/session.rs"), "utf8");

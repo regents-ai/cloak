@@ -105,7 +105,7 @@ test("resolveConnectedAppsPill never emits a duplicate Paused pill", () => {
   assert.deepEqual(resolveConnectedAppsPill(false, 3), { text: "3 grants", tone: "green" });
 });
 
-test("3-OS menu bar redesign invariants hold in TrayPanelWindow.tsx and MenuPanel.swift", () => {
+test("3-OS menu bar redesign invariants hold in TrayPanelWindow.tsx and cloak-platform tray", () => {
   const traySrc = fs.readFileSync(path.join(WINDOWS_ROOT, "src/windows/TrayPanelWindow.tsx"), "utf8");
   assert.doesNotMatch(traySrc, /traypanel-ask|Ask Cloak…/, "Ask Cloak text input must be removed from TrayPanelWindow");
   assert.doesNotMatch(traySrc, /127\.0\.0\.1:\$\{port\}\s*·/, "Truncated 127.0.0.1:<port> · mode string must be removed");
@@ -119,12 +119,16 @@ test("3-OS menu bar redesign invariants hold in TrayPanelWindow.tsx and MenuPane
   assert.match(traySrc, /resolveConnectedAppsPill/, "Connected Apps must delegate pill state so Paused is never duplicated");
   assert.doesNotMatch(traySrc, /text:\s*"Paused"/, "TrayPanelWindow must not attach a duplicate Paused pill");
 
-  const macSrc = fs.readFileSync(path.join(REPO_ROOT, "app/Sources/RegentsCloak/MenuPanel.swift"), "utf8");
-  assert.doesNotMatch(macSrc, /QuickDraftField|Ask Cloak…/, "Ask Cloak text input must be removed from MenuPanel.swift");
-  assert.doesNotMatch(macSrc, /127\.0\.0\.1:\\\(door\.port\)\s*·/, "Truncated 127.0.0.1:<port> · mode string must be removed");
-  assert.doesNotMatch(macSrc, /statusRow\("Model"/, "Dead Model Off status row must be removed from MenuPanel.swift");
-  assert.match(macSrc, /Toggle\("Cloak Incognito"/, "Hero On/Off Toggle must be present in MenuPanel.swift");
-  assert.match(macSrc, /Download your first local model/, "0-model CTA must be present in MenuPanel.swift");
-  assert.match(macSrc, /CloakMenuPanelPresentation\.externalAppsPill/, "External Apps must delegate pill state so Paused is never duplicated");
-  assert.doesNotMatch(macSrc, /pill:\s*settings\.doorPaused/, "External Apps must not render a duplicate Paused pill");
+  const gpuiTrayMenu = fs.readFileSync(path.join(REPO_ROOT, "desktop/crates/cloak-platform/src/lib.rs"), "utf8");
+  assert.doesNotMatch(gpuiTrayMenu, /QuickDraftField|Ask Cloak…/, "Ask Cloak input must not exist in native tray menu");
+  assert.doesNotMatch(gpuiTrayMenu, /127\.0\.0\.1:\{[^}]*\}\s*·/, "Truncated 127.0.0.1:<port> · mode must not exist");
+  assert.doesNotMatch(gpuiTrayMenu, /Model:\s*Off/, "Dead Model Off status row must not exist in native tray menu");
+  assert.match(gpuiTrayMenu, /format!\("CloakDoor: localhost:\{\} \(\{status\}\)", state\.door_port\)/);
+  assert.match(gpuiTrayMenu, /item\(ToggleDoor, door_label, door_ok, ""\)/);
+
+  const gpuiTrayModel = fs.readFileSync(path.join(REPO_ROOT, "desktop/crates/cloak-platform/src/chrome.rs"), "utf8");
+  assert.doesNotMatch(gpuiTrayModel, /QuickDraftField|Ask Cloak…/, "Ask Cloak input must not exist in TrayPanelModel");
+  assert.match(gpuiTrayModel, /host_display: format!\("localhost:\{\}", input\.port\)/);
+  assert.match(gpuiTrayModel, /pub enum LocalModelTraySlot \{[\s\S]*?EmptyNeedsFirstModel,[\s\S]*?IdleHidden,/);
+  assert.match(gpuiTrayModel, /let external_apps_pill = \(!input\.door_paused && input\.live_grant_count > 0\)\.then/);
 });

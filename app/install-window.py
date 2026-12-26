@@ -20,7 +20,7 @@ from pathlib import Path
 from ds_store import DSStore
 from mac_alias import Alias, Bookmark
 
-# In points, as app/art.swift draws the picture: 640 by 400, the icons'
+# In points, in the packaged install-window.tiff: 640 by 400, the icons'
 # centres 180 down.
 WIDTH, HEIGHT, TITLE_BAR = 640, 400, 28
 PLACES = {"Cloak.app": (170, 180), "Applications": (470, 180)}

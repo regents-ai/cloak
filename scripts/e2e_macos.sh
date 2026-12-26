@@ -2,7 +2,7 @@
 # Unified 5-layer macOS E2E verification runner (unit, formal, vm, isolated Cloak Dev.app, opt-in live-cloud).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; cd "$ROOT"
-JOBS="${CLOAK_E2E_JOBS:-2}"; BUILD_LOCK="${CLOAK_BUILD_LOCK:-/tmp/cloak-build.lock}"; ONLY_LAYERS=""; JSON_OUT=""
+JOBS="${CLOAK_E2E_JOBS:-2}"; BUILD_LOCK="${CLOAK_BUILD_LOCK:-/tmp/cloak-heavy-build.lock}"; ONLY_LAYERS=""; JSON_OUT=""
 SKIP_VM=0; SKIP_APP=0; BUILD_VM=0; LIVE_CLOUD=0; INCLUDE_WALLET=0; PERF_STRICT=0
 
 usage() {
@@ -33,13 +33,21 @@ should_run_layer() {
   [[ -n "$ONLY_LAYERS" ]] && { [[ ",$ONLY_LAYERS," == *",$1,"* ]]; return; }
   case "$1" in vm) [[ "$SKIP_VM" -eq 0 ]] ;; app) [[ "$SKIP_APP" -eq 0 ]] ;; live-cloud) [[ "$LIVE_CLOUD" -eq 1 ]] ;; *) return 0 ;; esac
 }
-run_locked() { command -v lockf >/dev/null 2>&1 && lockf "$BUILD_LOCK" nice -n 10 "$@" || nice -n 10 "$@"; }
+run_locked() {
+  if command -v lockf >/dev/null 2>&1; then lockf -k "$BUILD_LOCK" nice -n 10 "$@"
+  else nice -n 10 "$@"; fi
+}
 run_in_dir() { local d="$1"; shift; (cd "$d" && run_locked "$@"); }
 now_ms() { python3 -c 'import time; print(int(time.monotonic() * 1000))'; }
 assert_json() { python3 -c 'import json, sys; exec(sys.argv[2], {"doc": json.loads(sys.argv[1])})' "$1" "$2"; }
-security_agent_count() { pgrep -x SecurityAgent 2>/dev/null | wc -l | tr -d ' '; }
+security_agent_count() { { pgrep -x SecurityAgent 2>/dev/null || true; } | wc -l | tr -d ' '; }
 make_iso_home() { mkdir -p "$1/Library/"{"Application Support",Preferences,Caches}; }
-run_iso() { local h="$1"; shift; CLOAK_DEV=1 CLOAK_DEV_NO_KEYCHAIN=1 CFFIXED_USER_HOME="$h" HOME="$h" "$@"; }
+isolate() {
+  make_iso_home "$1"; mkdir -p "$1/data"
+  unset CLOAK_IPC_SOCKET
+  export CLOAK_DEV=1 CLOAK_DEV_LABEL=K CLOAK_DEV_NO_KEYCHAIN=1 CLOAK_DISABLE_MACOS_KEYCHAIN=1
+  export CFFIXED_USER_HOME="$1" HOME="$1" XDG_CONFIG_HOME="$1" CLOAK_DATA_DIR="$1/data"
+}
 check_no_security_agent() { local after; after="$(security_agent_count)"; [[ "$after" -gt "$1" ]] && { echo "error: SecurityAgent process count grew ($1 -> $after)${2:-}" >&2; return 1; } || true; }
 record_step() {
   printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$RESULTS_TSV"
@@ -77,21 +85,21 @@ run_cli_scrub_checks() {
   echo "CLI scrub + mask-entities + check-json + live stdio mcp-proxy firewall verified"
 }
 
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/cloak-gpui-swarm-target}"
+export CARGO_BUILD_JOBS="$JOBS"
+CLI_BIN="$CARGO_TARGET_DIR/debug/cloak"
+build_cli() { run_in_dir "$ROOT/core" cargo build --locked -p cloak-cli --bin cloak -j "$JOBS"; }
+verify_isolated_cli() { isolate "$E2E_TMP/h-cli"; run_cli_scrub_checks "$CLI_BIN"; }
+
 run_layer_unit() {
-  run_step "unit" "build-cloak-ffi-debug" "$ROOT/scripts/build_cloak_ffi.sh" debug || return
-  run_step "unit" "swift-test" run_locked swift test --package-path "$ROOT/app" -j "$JOBS" || true
+  run_step "unit" "cargo-test-desktop" run_in_dir "$ROOT/desktop" cargo test --locked --workspace --lib -j "$JOBS" || true
   run_step "unit" "cargo-test-guest-sender" run_in_dir "$ROOT/guest/sender" cargo test -j "$JOBS" || true
   run_step "unit" "cargo-test-guest-near" run_in_dir "$ROOT/guest/near" cargo test -j "$JOBS" || true
   [[ "$INCLUDE_WALLET" -eq 1 && -f "$ROOT/wallet/Cargo.toml" ]] && run_step "unit" "cargo-test-wallet" run_in_dir "$ROOT/wallet" cargo test --locked -j "$JOBS" -- --test-threads=1 || true
   if command -v node >/dev/null 2>&1; then run_step "unit" "node-session-guard" node --test "$ROOT/tests/test_cloak_session_guard.mjs" || true
   else record_step "unit" "node-session-guard" "FAIL" 0 "node not found on PATH"; fi
-  local t0 dt cli_bin status="FAIL" detail="cloak CLI build failed"; t0="$(now_ms)"; printf '\n==> [unit] cli-scrub-e2e\n'
-  if run_locked swift build --package-path "$ROOT/app" --product cloak -j "$JOBS" >"$E2E_TMP/cli_build.log" 2>&1; then
-    cli_bin="$(swift build --package-path "$ROOT/app" --show-bin-path)/cloak"
-    if run_cli_scrub_checks "$cli_bin" >"$E2E_TMP/cli_e2e.log" 2>&1; then sed 's/^/    /' "$E2E_TMP/cli_e2e.log"; status="PASS"; detail="ok"
-    else sed 's/^/    /' "$E2E_TMP/cli_e2e.log" >&2; detail="cli checks failed"; fi
-  else tail -n 25 "$E2E_TMP/cli_build.log" | sed 's/^/    /' >&2; fi
-  record_step "unit" "cli-scrub-e2e" "$status" "$(($(now_ms) - t0))" "$detail"
+  run_step "unit" "build-cli" build_cli || return 0
+  run_step "unit" "cli-scrub-e2e" verify_isolated_cli
 }
 run_layer_formal() { run_step "formal" "everystate-and-openshell-z3" "$ROOT/formal/check.sh" --require-prover || true; }
 
@@ -103,10 +111,14 @@ missing_vm_artifacts() {
 run_vm_pytest() { run_step "vm" "$1" uv run --with pytest==8.4.2 pytest -v "${@:2}" || true; }
 run_layer_vm() {
   command -v uv >/dev/null 2>&1 || { record_step "vm" "prerequisites" "FAIL" 0 "uv not found on PATH"; return; }
+  if [[ ! -x "$ROOT/host/.build/release/cloak-host" ]]; then
+    record_step "vm" "legacy-host" "SKIP" 0 "These VM scenarios require the archived pre-GPUI host."
+    return
+  fi
   local missing; missing="$(missing_vm_artifacts)"
   if [[ -n "$missing" && "$BUILD_VM" -eq 1 ]]; then
-    [[ -f "$ROOT/guest/build/Image" && -f "$ROOT/guest/build/initrd.gz" ]] || run_step "vm" "build-guest" "$ROOT/guest/build.sh" || return
-    [[ -x "$ROOT/host/.build/release/cloak-host" && -x "$ROOT/host/.build/tor/tor" ]] || run_step "vm" "build-host" run_locked "$ROOT/host/build.sh" || return
+    [[ -f "$ROOT/guest/build/Image" && -f "$ROOT/guest/build/initrd.gz" ]] || run_step "vm" "build-guest" "$ROOT/guest/build.sh" || return 0
+    [[ -x "$ROOT/host/.build/tor/tor" ]] || run_step "vm" "build-host" run_locked "$ROOT/host/build.sh" || return 0
     missing="$(missing_vm_artifacts)"
   fi
   [[ -n "$missing" ]] && { record_step "vm" "prerequisites" "FAIL" 0 "missing: $missing (run host/build.sh & guest/build.sh, or pass --build-vm / --skip-vm)"; return; }
@@ -117,87 +129,73 @@ run_layer_vm() {
 }
 
 package_isolated_dev_app() {
-  local bin_dir="$1" app_bundle="$2" helper_mode="stub" res="$2/Contents/Resources" sparkle_src=""
-  mkdir -p "$app_bundle/Contents/"{MacOS,Frameworks,Resources/{guest,tor,near,sender,worker}}
-  cp -f "$bin_dir/RegentsCloak" "$bin_dir/cloak" "$app_bundle/Contents/MacOS/"
-  [[ -d "$bin_dir/Sparkle.framework" ]] && sparkle_src="$bin_dir/Sparkle.framework" || sparkle_src="$(find "$ROOT/app/.build" -maxdepth 6 -name "Sparkle.framework" -type d 2>/dev/null | head -n 1 || true)"
-  [[ -n "$sparkle_src" ]] || { echo "error: Sparkle.framework not found in $bin_dir or $ROOT/app/.build" >&2; return 1; }
-  ditto "$sparkle_src" "$app_bundle/Contents/Frameworks/Sparkle.framework"
-  install_name_tool -add_rpath @executable_path/../Frameworks "$app_bundle/Contents/MacOS/RegentsCloak"
-  for f in app/AppIcon.icns app/Credits.html THIRD_PARTY_NOTICES.md app/RegentsCloak.sdef; do cp -f "$ROOT/$f" "$res/"; done
-  for f in app/Assets.car app/ReadinessVoice.m4a app/release-notes.md; do [[ -f "$ROOT/$f" ]] && cp -f "$ROOT/$f" "$res/"; done
-  local worker_bin="$ROOT/llama-worker/.xcode/Build/Products/Release/cloak-rewriter-llama"
-  if [[ -f "$ROOT/guest/build/Image" && -f "$ROOT/guest/build/initrd.gz" && -f "$ROOT/host/.build/tor/tor" && -f "$ROOT/host/.build/tor/libevent-2.1.7.dylib" && -f "$worker_bin" && -f "$ROOT/guest/near/target/release/cloak-near" && -f "$ROOT/guest/sender/target/release/cloak-sender" ]]; then
-    cp -f "$ROOT/guest/build/Image" "$ROOT/guest/build/initrd.gz" "$res/guest/"; cp -f "$ROOT/host/.build/tor/tor" "$ROOT/host/.build/tor/libevent-2.1.7.dylib" "$res/tor/"
-    ditto "$worker_bin" "$res/worker/cloak-rewriter-llama"; cp -f "$ROOT/guest/near/target/release/cloak-near" "$res/near/"; cp -f "$ROOT/guest/sender/target/release/cloak-sender" "$res/sender/"; helper_mode="real"
-  else
-    printf 'stub-kernel' > "$res/guest/Image"; printf 'stub-initrd' > "$res/guest/initrd.gz"; printf 'stub-libevent' > "$res/tor/libevent-2.1.7.dylib"
-    for stub in tor/tor worker/cloak-rewriter-llama near/cloak-near sender/cloak-sender; do printf '#!/bin/sh\nexit 1\n' > "$res/$stub"; chmod +x "$res/$stub"; done
-  fi
-  local release version build_id plist="$app_bundle/Contents/Info.plist"
-  release="$(plutil -extract release raw "$ROOT/app/release.json")"; version="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"; build_id="$(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo e2e-dev)"
-  sed -e "s/RELEASE/$release/" -e "s/BUILD/$version/" "$ROOT/app/Info.plist" > "$plist"
-  plutil -replace CFBundleIdentifier -string "sh.regents.cloak.dev.e2e" "$plist"; plutil -replace CFBundleDisplayName -string "Cloak Dev" "$plist"; plutil -replace CFBundleName -string "Cloak Dev" "$plist"
-  plutil -replace CFBundleURLTypes.0.CFBundleURLName -string "sh.regents.cloak.dev.e2e.action" "$plist"; plutil -replace CFBundleURLTypes.0.CFBundleURLSchemes -json '["cloak-dev-e2e"]' "$plist"
-  plutil -lint "$plist" >/dev/null; xmllint --noout "$res/RegentsCloak.sdef"
-  command -v uv >/dev/null 2>&1 && uv run "$ROOT/app/manifest.py" "$res" "$build_id" || python3 "$ROOT/app/manifest.py" "$res" "$build_id"
-  codesign --force --deep --sign - --identifier sh.regents.cloak.dev.e2e "$app_bundle" >/dev/null 2>&1; codesign --verify --deep --strict "$app_bundle"
-  echo "Packaged isolated Cloak Dev.app ($helper_mode helpers, ad-hoc signed)"
+  CLOAK_SIGN_IDENTITY=- CLOAK_GPUI_BUILD_LOCK="$BUILD_LOCK" CLOAK_SKIP_TOR_FETCH=1 \
+    bash "$ROOT/desktop/scripts/build_macos_dev.sh" --debug --no-install --no-helpers --no-wallet --out-bundle "$1" K
 }
 
 verify_isolated_live_ipc() {
-  local app_bundle="$1" iso_home="$E2E_TMP/h-ipc" app_bin="$1/Contents/MacOS/RegentsCloak" cli_bin="$1/Contents/MacOS/cloak"
-  make_iso_home "$iso_home"; local sock="$iso_home/Library/Application Support/Regents Cloak Dev/control/cloak.sock" sec_before app_pid=""
-  sec_before="$(security_agent_count)"; stop_isolated_app() { stop_pid "$app_pid"; app_pid=""; }; trap stop_isolated_app EXIT
-  env CLOAK_DEV=1 CLOAK_DEV_NO_KEYCHAIN=1 CFFIXED_USER_HOME="$iso_home" HOME="$iso_home" "$app_bin" >"$E2E_TMP/app_ipc.log" 2>&1 &
-  app_pid=$!; local ready=0
-  for _ in $(seq 1 50); do
-    kill -0 "$app_pid" 2>/dev/null || { echo "error: isolated Cloak Dev.app exited prematurely" >&2; cat "$E2E_TMP/app_ipc.log" >&2; app_pid=""; return 1; }
-    [[ -S "$sock" ]] && { ready=1; break; }; sleep 0.2
+  local bin="$1/Contents/MacOS/cloak-desktop" h="$E2E_TMP/h-ipc" sec_before
+  isolate "$h"
+  sec_before="$(security_agent_count)"
+  "$bin" --db-dir "$CLOAK_DATA_DIR" --wait-for-activation-json "$h/activate.json" &
+  APP_PID=$!
+  trap 'stop_pid "$APP_PID"' EXIT
+  for _ in {1..75}; do
+    [[ -s "$h/activate.ready" ]] && break
+    kill -0 "$APP_PID" || return 1
+    sleep 0.2
   done
-  [[ "$ready" -eq 1 ]] || { echo "error: control socket did not appear at $sock within 10s" >&2; cat "$E2E_TMP/app_ipc.log" >&2; return 1; }
-  assert_json "$(run_iso "$iso_home" "$cli_bin" status --json)" 'st=doc.get("status",{}); assert doc.get("version")==1 and st.get("version")==1 and st.get("state") in ("paused","stopped","starting","running") and st.get("release"), doc; print("status state:", st["state"], "release:", st["release"])'
-  local doctor_json doctor_rc=0; set +e; doctor_json="$(run_iso "$iso_home" "$cli_bin" doctor --json)"; doctor_rc=$?; set -e
-  [[ "$doctor_rc" -ne 0 && "$doctor_rc" -ne 1 ]] && { echo "error: cloak doctor exited unexpectedly with $doctor_rc" >&2; return 1; }
-  assert_json "$doctor_json" 'assert "error" not in doc, f"IPC error from doctor: {doc}"; st=doc.get("status",{}); assert st.get("version")==1 and "state" in st, doc; print("doctor state:", st.get("state"))'
-  assert_json "$(run_iso "$iso_home" "$cli_bin" crypto-status --json)" 'assert doc.get("macOSCryptoKitMLDSA65Supported") is True and doc.get("postMathPosture")=="ready" and doc.get("nearPreferredKeyExchange")=="X25519MLKEM768", doc; print("crypto-status:", doc["postMathPosture"], doc["releaseSignatureAlgorithm"])'
-  assert_json "$(run_iso "$iso_home" "$cli_bin" pause --json)" 'assert "error" not in doc and doc.get("status",{}).get("state")=="paused", doc'
-  assert_json "$(run_iso "$iso_home" "$cli_bin" stop --json)" 'assert "error" not in doc and "state" in doc.get("status",{}), doc'
-  check_no_security_agent "$sec_before" "; Keychain dialog popped!" || return 1
-  kill -TERM "$app_pid"; local exited=0
-  for _ in $(seq 1 30); do kill -0 "$app_pid" 2>/dev/null || { exited=1; break; }; sleep 0.2; done
-  [[ "$exited" -eq 1 ]] || { echo "error: isolated Cloak Dev.app did not exit gracefully on SIGTERM" >&2; return 1; }
-  wait "$app_pid" 2>/dev/null || true; app_pid=""; trap - EXIT
-  echo "Isolated Cloak Dev.app IPC (status, doctor, crypto-status, pause, stop) + zero Keychain popups verified"
+  [[ -s "$h/activate.ready" && "$(cat "$h/activate.ready")" == "$APP_PID" ]] || return 1
+  "$CLI_BIN" status --data-dir "$CLOAK_DATA_DIR" --json >"$h/status.json" || return 1
+  "$bin" --db-dir "$CLOAK_DATA_DIR" --open-url 'cloak://local/benchmarks' || return 1
+  wait "$APP_PID" || return 1
+  trap - EXIT
+  check_no_security_agent "$sec_before" || return 1
+  python3 - "$h" "$APP_PID" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+status = json.loads((root / "status.json").read_text())
+handoff = json.loads((root / "activate.json").read_text())
+assert status["source"] == "cloakd" and status["version"] == 1
+assert status["pid"] == handoff["singleInstanceOwnerPid"] == int(sys.argv[2])
+assert handoff["secondLaunchHandled"] and handoff["cleanClose"] and handoff["activeSphere"] == "sphere-local"
+print("Desktop service status, second launch and clean exit verified")
+PY
 }
 
 verify_isolated_ui_perfbench() {
-  local app_bundle="$1" iso_home="$E2E_TMP/h-ui" perf_json="$E2E_TMP/perf-bench.json" sec_before; make_iso_home "$iso_home"; sec_before="$(security_agent_count)"
-  CLOAK_PERF_BENCH_OUT="$perf_json" run_iso "$iso_home" "$app_bundle/Contents/MacOS/RegentsCloak"
-  check_no_security_agent "$sec_before" " during UI action matrix!" || return 1
-  python3 - "$perf_json" "$PERF_STRICT" <<'PY'
-import json, math, sys
-data, strict_flag = json.load(open(sys.argv[1])), sys.argv[2] == "1"
-required = ("menu_bar_ready_ms", "chat_first_open_ms", "chat_reopen_ms", "chat_switch_empty_ms", "chat_switch_50turns_local_a_ms", "chat_switch_50turns_local_b_ms", "chat_switch_30turns_worddiff_ms", "chat_mode_switch_near_ms", "chat_mode_switch_local_ms", "chat_stream_40steps_avg_ms", "chat_stream_40steps_max_ms", "settings_first_open_ms", "settings_reopen_ms", "main_sphere_local_warm_ms", "general_tab_preferences_warm_ms", "main_sphere_apps_warm_ms", "workspace_first_open_ms", "workspace_reopen_ms", "quickbar_first_open_ms", "quickbar_reopen_ms")
-for k in required: assert k in data and isinstance(data[k], (int, float)) and math.isfinite(data[k]) and data[k] >= 0, f"invalid {k}"
-print(f"UI Action Matrix verified ({len(data)} metrics):")
-for k in ("menu_bar_ready_ms", "chat_stream_40steps_avg_ms", "chat_stream_40steps_max_ms", "chat_switch_30turns_worddiff_ms", "main_sphere_local_warm_ms", "workspace_reopen_ms"): print(f"  {k}: {data[k]:.2f}ms")
-if strict_flag:
-    budgets = {"chat_stream_40steps_avg_ms": 16.6, "chat_switch_30turns_worddiff_ms": 250.0, "main_sphere_local_warm_ms": 25.0, "general_tab_preferences_warm_ms": 25.0, "workspace_reopen_ms": 25.0, "chat_reopen_ms": 25.0}
-    breaches = [f"{k}={data[k]:.2f}ms > {lim:.2f}ms" for k, lim in budgets.items() if data[k] > lim]
-    if breaches: raise SystemExit("PerfBench strict budget exceeded: " + ", ".join(breaches))
+  local bin="$1/Contents/MacOS/cloak-desktop" h="$E2E_TMP/h-ui" sec_before
+  isolate "$h"
+  sec_before="$(security_agent_count)"
+  "$bin" --db-dir "$CLOAK_DATA_DIR" --smoke-window-json "$h/render.json" || return 1
+  "$bin" --db-dir "$CLOAK_DATA_DIR" --perf-bench-json "$h/bench.json" || return 1
+  check_no_security_agent "$sec_before" || return 1
+  python3 - "$h" "$PERF_STRICT" <<'PY'
+import json, math, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+smoke = json.loads((root / "render.json").read_text())
+data = json.loads((root / "bench.json").read_text())
+assert smoke["firstRenderEntryObserved"] and smoke["cleanClose"]
+assert data["usableComposerCharObserved"] and data["cleanClose"]
+metrics = {key: data[key] for key in ("firstRenderEntryMs", "usableComposerReadyMs", "chatStream40stepsAvgMs", "chatStream40stepsMaxMs")}
+metrics.update(data["sphereSwitchesMs"])
+for key, value in metrics.items():
+    assert math.isfinite(value) and value >= 0, f"invalid {key}"
+    print(f"{key} {value:.2f} ms")
+if sys.argv[2] == "1":
+    limits = {"chatStream40stepsAvgMs": 16.6, "sphere-local": 25.0, "sphere-chat": 25.0}
+    over = [f"{k}={metrics[k]:.2f}ms > {lim:.2f}ms" for k, lim in limits.items() if metrics[k] > lim]
+    if over:
+        raise SystemExit("PerfBench strict budget exceeded: " + ", ".join(over))
 PY
 }
 
 run_layer_app() {
-  run_step "app" "build-cloak-ffi-release" "$ROOT/scripts/build_cloak_ffi.sh" release || return
-  run_step "app" "release-build-darkbloom" run_locked env CLOAK_FFI_PROFILE=release swift build --package-path "$ROOT/app" -c release -j "$JOBS" -Xswiftc -DDARKBLOOM || return
-  local bin_dir app_bundle="$E2E_TMP/Cloak Dev.app"
-  bin_dir="$(CLOAK_FFI_PROFILE=release swift build --package-path "$ROOT/app" -c release --show-bin-path)"
-  run_step "app" "package-isolated-dev-app" package_isolated_dev_app "$bin_dir" "$app_bundle" || return
+  local app_bundle="$E2E_TMP/Cloak Dev K.app"
+  run_step "app" "build-cli" build_cli || return 0
+  run_step "app" "package-isolated-dev-app" package_isolated_dev_app "$app_bundle" || return 0
   run_step "app" "isolated-ipc-and-zero-keychain" verify_isolated_live_ipc "$app_bundle" || true
-  if [[ -f "$ROOT/app/Sources/RegentsCloak/Dev/PerfBench.swift" || -f "$ROOT/app/Sources/RegentsCloak/PerfBench.swift" ]]; then run_step "app" "isolated-ui-action-matrix" verify_isolated_ui_perfbench "$app_bundle" || true
-  else record_step "app" "isolated-ui-action-matrix" "SKIP" 0 "PerfBench.swift not present on this branch"; fi
+  run_step "app" "isolated-ui-action-matrix" verify_isolated_ui_perfbench "$app_bundle" || true
 }
 
 probe_catalog_json() {

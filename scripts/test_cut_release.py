@@ -83,15 +83,15 @@ class CutReleaseTests(unittest.TestCase):
                 "https://raw.githubusercontent.com/regents-ai/cloak/main/app/beta-appcast.xml",
             )
 
-    def test_release_scripts_enforce_parallel_notarization_lzfse_and_signed_homebrew(self) -> None:
-        build_sh = (ROOT / "app/build.sh").read_text(encoding="utf-8")
-        release_sh = (ROOT / "app/release.sh").read_text(encoding="utf-8")
+    def test_release_scripts_enforce_notarization_lzfse_and_signed_homebrew(self) -> None:
+        build_sh = (ROOT / "desktop/scripts/build_macos_dev.sh").read_text(encoding="utf-8")
+        release_sh = (ROOT / "desktop/scripts/release_macos_gpui.sh").read_text(encoding="utf-8")
         homebrew_sh = (ROOT / "app/update-homebrew-tap.sh").read_text(encoding="utf-8")
         win_yml = (ROOT / ".github/workflows/windows-hyperv-boot.yml").read_text(encoding="utf-8")
 
-        self.assertIn("CLOAK_BUILD_JOBS", build_sh)
-        self.assertIn("notary_pids", release_sh)
-        self.assertIn('delta_compression="${CLOAK_DELTA_COMPRESSION:-lzfse}"', release_sh)
+        self.assertIn("CLOAK_BUILD_JOBS", (ROOT / "app/release.sh").read_text(encoding="utf-8"))
+        self.assertIn('notarize "$WORK/Cloak.zip" app', release_sh)
+        self.assertIn('--delta-compression "${CLOAK_DELTA_COMPRESSION:-lzfse}"', release_sh)
         self.assertIn("git -C \"$tap_dir\" commit -S", homebrew_sh)
         self.assertIn("git -C \"$tap_dir\" verify-commit HEAD", homebrew_sh)
         self.assertNotIn("gh api --method PUT", homebrew_sh)
@@ -100,7 +100,7 @@ class CutReleaseTests(unittest.TestCase):
         self.assertIn("reference/cover.json", win_yml)
         self.assertIn("reference/host/probe/**", win_yml)
         self.assertIn("reference/wrapper/**", win_yml)
-        self.assertIn("notary_failed", release_sh)
+        self.assertIn('notarize "$DMG" dmg', release_sh)
         self.assertIn('RUSTC_WRAPPER+x', build_sh)
 
     def test_sync_prebuilt_file_refreshes_stale_mtime_or_size(self) -> None:
