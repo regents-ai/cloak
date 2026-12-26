@@ -41351,8 +41351,17 @@
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.dev_q.67f204cf8.login_enable_gio_readback_restore"
+            ],
+            "kind": "desktop-journey",
+            "commit": "67f204cf87c04ba3cf0fc0181aea235a07429200",
+            "timestamp": "2026-12-26T08:47:45Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 (emulated), Xvfb, Dev Q, no helpers",
+            "artifact": "Cloak-Stable-1226/Next-wave/Linux.sha256 bedc222defd5aef1a616aa0616ffde309517eb5bd7f9aba6785605c0be13a401"
+          }
         }
       },
       "notes": []
@@ -41374,8 +41383,17 @@
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.dev_q.67f204cf8.login_enable_gio_readback_restore"
+            ],
+            "kind": "desktop-journey",
+            "commit": "67f204cf87c04ba3cf0fc0181aea235a07429200",
+            "timestamp": "2026-12-26T08:47:45Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 (emulated), Xvfb, Dev Q, no helpers",
+            "artifact": "Cloak-Stable-1226/Next-wave/Linux.sha256 bedc222defd5aef1a616aa0616ffde309517eb5bd7f9aba6785605c0be13a401"
+          }
         }
       },
       "notes": []
@@ -44882,8 +44900,17 @@
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.dev_q.67f204cf8.quit_resume_saved_draft"
+            ],
+            "kind": "desktop-journey",
+            "commit": "67f204cf87c04ba3cf0fc0181aea235a07429200",
+            "timestamp": "2026-12-26T08:47:05Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 (emulated), Xvfb, Dev Q, no helpers",
+            "artifact": "Cloak-Stable-1226/Next-wave/Linux.sha256 bedc222defd5aef1a616aa0616ffde309517eb5bd7f9aba6785605c0be13a401"
+          }
         }
       },
       "notes": []
