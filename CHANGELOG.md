@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Quill’s Memory page now opens AI Profile on the first click, even before you visit Local.
+- Agent keeps your draft and clears the folder reminder when you grant access.
 - In Settings, the connection badge opens Connections. Choose Normal Web below Check Now when Local only or Anon only pauses updates.
 - Check Status can find completed Privacy Pools transfers after they leave the pending list.
 - When an optional download is paused, Settings links to the connection or Tor control it needs.

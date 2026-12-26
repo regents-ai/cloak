@@ -3059,6 +3059,7 @@ fn bind_project_grant_locked(
         t.pending_agent_notes.clear();
         t.clear_staged_review();
         if !stopping {
+            t.last_submission_rejected = None;
             t.run_state = AgentRunState::Ready;
         }
         t.log_event("grant", log_msg);
@@ -5145,9 +5146,7 @@ impl DesktopService {
         let Some(grant) = grant_opt else {
             return Ok(reject(
                 &mut g,
-                "Choose a project folder (or Try a sample in fixture mode) first \
-                 so Agent has an explicit, scoped folder grant. Your draft was preserved."
-                    .into(),
+                "Choose a folder for this task, then send again.".into(),
                 None,
                 restore_unsent,
             ));

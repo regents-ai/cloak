@@ -12,7 +12,6 @@ use crate::spheres::local::catalog::ModelCategoryTab;
 use crate::spheres::local::engines::{LocalEnginesInputs, LocalEnginesState};
 use crate::spheres::local::model_download::ActiveModelDownload;
 use crate::spheres::local::registry::{LocalPage, direct_downloads_allowed};
-use crate::state::LocalSubTab;
 use cloak_core::local_models_studio::{
     HfMlxInspection, HfRepoInspection, HfSearchResponse, ModelArtifact, PinnedArtifactStoreData,
 };
@@ -262,8 +261,7 @@ local_ui_state! {
     pub _session_policy_sub: Option<Subscription>,
     pub _pqc_probe_input_sub: Option<Subscription>,
     pub active_page: LocalPage = LocalPage::AiProfile,
-    pub last_synced_sub_tab: LocalSubTab = LocalSubTab::AiProfile,
-    pub last_synced_deep_link: Option<String>,
+    pub page_initialized: bool,
     pub last_policy_epoch: u64,
     pub last_locked: bool,
     pub last_online_allowed: bool,
