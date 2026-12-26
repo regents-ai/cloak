@@ -132,7 +132,9 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
         }
         CloakDestination::PrivateFunds { sub } => {
             let name = match sub {
-                PrivateFundsSubRoute::Overview => "Overview",
+                PrivateFundsSubRoute::Overview => "Accounts",
+                PrivateFundsSubRoute::Payments => "Payments",
+                PrivateFundsSubRoute::PrivateMoney => "Private Money",
                 PrivateFundsSubRoute::PrivacyPools => "Privacy Pools",
                 PrivateFundsSubRoute::Railgun => "RAILGUN",
                 PrivateFundsSubRoute::Zcash => "Zcash",
@@ -143,10 +145,10 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 PrivateFundsSubRoute::Zama => "Zama",
                 PrivateFundsSubRoute::Monerium => "Monerium",
                 PrivateFundsSubRoute::GnosisVpn => "Gnosis VPN",
-                PrivateFundsSubRoute::Coinbase => "Coinbase CLI",
+                PrivateFundsSubRoute::Coinbase => "Coinbase for Agents",
                 PrivateFundsSubRoute::HardwareCustody => "Signer & DeFi",
             };
-            format!("Private Funds · {name}")
+            format!("Money · {name}")
         }
         CloakDestination::Work { sub, item_id } => {
             let name = match sub {

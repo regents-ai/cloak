@@ -1101,7 +1101,7 @@ impl WorkspaceWindow {
             CloakSphere::Local => (LucideIcon::Laptop, 21.),
             CloakSphere::Cloud => (LucideIcon::Cloud, 20.),
             CloakSphere::Apps => (LucideIcon::Plug, 18.),
-            CloakSphere::PrivateFunds => (LucideIcon::ShieldLock, 17.),
+            CloakSphere::PrivateFunds => (LucideIcon::Wallet, 18.),
             CloakSphere::Work => (LucideIcon::Briefcase, 18.),
             CloakSphere::Regents => return BrandMark::crown(19., color).into_any_element(),
             CloakSphere::Settings => (LucideIcon::Settings, 17.),

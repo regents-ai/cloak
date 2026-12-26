@@ -988,7 +988,7 @@ impl WorkWorkbenchView {
             ),
             (
                 "antseed-handoff-wallet",
-                lbl("Private Funds", funds, ""),
+                lbl("Money", funds, ""),
                 CloakDestination::PrivateFunds {
                     sub: PrivateFundsSubRoute::Overview,
                 },

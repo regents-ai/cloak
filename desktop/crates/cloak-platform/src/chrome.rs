@@ -329,7 +329,9 @@ sub_route_enum! {
 
 sub_route_enum! {
     pub enum PrivateFundsSubRoute {
-        Overview => "overview",
+        Overview => "overview" | ["accounts"],
+        Payments => "payments",
+        PrivateMoney => "private-money" | ["privacy"],
         PrivacyPools => "privacy-pools-v2" | ["privacy-pools", "privacypools", "ppv2"],
         Railgun => "railgun",
         Zcash => "zcash" | ["zec"],
@@ -340,7 +342,7 @@ sub_route_enum! {
         Zama => "zama-sepolia" | ["zama", "fhevm"],
         Monerium => "monerium-sepa" | ["monerium", "eure"],
         GnosisVpn => "gnosis-vpn-hopr" | ["gnosis-vpn", "gnosisvpn", "hopr"],
-        Coinbase => "coinbase" | ["coinbase-cli", "cdp"],
+        Coinbase => "coinbase" | ["coinbase-cli", "coinbase-for-agents", "cdp"],
         HardwareCustody => "native-signer-defi" | [
             "hardware", "hardware-custody", "native-signer", "signer", "defi", "allowances", "safe"
         ],
@@ -599,7 +601,12 @@ impl CloakDestination {
                         .unwrap_or(AppsSubRoute::AppsAndRules),
                 })
             }
-            "private-funds" | "privatefunds" | "shieldedwallet" | "private" => {
+            "work" if matches!(slug, "coinbase" | "coinbase-for-agents") => {
+                Ok(Self::PrivateFunds {
+                    sub: PrivateFundsSubRoute::Coinbase,
+                })
+            }
+            "money" | "private-funds" | "privatefunds" | "shieldedwallet" | "private" => {
                 Ok(Self::PrivateFunds {
                     sub: PrivateFundsSubRoute::from_alias(slug)
                         .unwrap_or(PrivateFundsSubRoute::Overview),
@@ -1005,7 +1012,7 @@ impl WheelSector {
             Self::Ask => ("ask", "Ask", 'a', -90.0),
             Self::Local => ("local", "Local", 'l', -30.0),
             Self::Cloud => ("cloud", "Cloud", 'c', 30.0),
-            Self::Private => ("private", "Private", 'p', 90.0),
+            Self::Private => ("private", "Money", 'p', 90.0),
             Self::Work => ("work", "Work", 'w', 150.0),
             Self::Regents => ("regents", "Regents", 'r', -150.0),
         }

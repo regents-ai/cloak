@@ -60,7 +60,7 @@ impl CloakSphere {
             Self::Local => "Local",
             Self::Cloud => "Cloud",
             Self::Apps => "Apps",
-            Self::PrivateFunds => "Private",
+            Self::PrivateFunds => "Money",
             Self::Work => "Work",
             Self::Regents => "Regents",
             Self::Settings => "Settings",
@@ -71,7 +71,7 @@ impl CloakSphere {
         match self {
             Self::Cloud => "Cloud & Credits",
             Self::Apps => "Connected Apps",
-            Self::PrivateFunds => "Private Funds",
+            Self::PrivateFunds => "Money",
             Self::Work => "Local Work",
             Self::Chat | Self::Local | Self::Regents | Self::Settings => self.rail_label(),
         }

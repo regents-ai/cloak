@@ -106,3 +106,5 @@ If a chat is unavailable, Quill hides its forecasts until it can verify the mess
 **Forget** erases the saved forecast and its history after confirmation. Your chat stays. Deleting the chat or making it temporary removes linked predictions. The journal stores confirmed calls as encrypted records with references to the original messages. It stays out of shared notes, agent prompts and new transcripts. Record counts, sizes, order and revision links remain visible in the database. Forget does not erase independent backups.
 
 For a separate pricing walkthrough, choose **Try a fictional forecast**. Compare public access with a private preview, a 60-second quote with an older one and a disputed outcome with a settled one. **Close example** discards that walkthrough.
+
+**Money** groups Coinbase for Agents, wallets and funding under **Accounts**. Use **Payments** to review proposals, fund AI, swap or check activity. **Private Money** contains the privacy protocols. The Coinbase card under Work opens the same account as Money. Connecting an account and enabling prediction discovery are separate choices.

@@ -230,8 +230,8 @@ impl WorkspaceWindow {
         {
             return s.set_error(Format::pick(
                 net,
-                "Unlock Private Funds and connect Tor first.",
-                "Unlock Private Funds first.",
+                "Unlock Money and connect Tor first.",
+                "Unlock Money first.",
             ));
         }
         let addr = s.recipient_draft.trim().to_owned();

@@ -12,6 +12,8 @@ This page and [Import earlier chats](/docs/cloak/legacy) cover the Cloak 0.12.0 
 - [Predict](cloak://quill/predict) lets you match your messages and model replies to markets. Each source is optional. Amounts are simulated.
 - [Research](cloak://quill/research) opens Yukon, Patchbay and Techtree.
 
+Open [Money](cloak://money) to find accounts, payments and privacy tools. The **Coinbase for Agents** card in Work opens the same [Coinbase account](cloak://money/coinbase). Review the amount and destination before approving a request.
+
 ## Turn off cloud {#turn-off-cloud}
 
 Open [Settings → General](cloak://settings/preferences) and choose **Local only**. Check the connection status before you start a chat. To pause online features for the current session, turn on **Offline Session** or **Strict offline**, depending on the build. Turning it off returns you to the previous connection setting.
@@ -86,7 +88,7 @@ Check the account list before relying on a backup. It can include Zama and SEAL 
 
 ## Compare a Tacit Pay draft {#tacit-pay}
 
-Open **Private → Tacit** in a build with the private crypto pack. Use the recipient’s original public `tacit1…` or `bp1…` address. Enter the amount in ETH on Ethereum mainnet. Keep payment links, gift links and recovery words out of both the form and chat.
+Open **Money → Tacit** in a build with the private crypto pack. Use the recipient’s original public `tacit1…` or `bp1…` address. Enter the amount in ETH on Ethereum mainnet. Keep payment links, gift links and recovery words out of both the form and chat.
 
 An approved local agent can check these details with `cloak_tacit_check_pay` or save the amount and comparison code to Private Inbox with `cloak_tacit_draft_pay`. Find saved reviews in **Local → Private Inbox**. The draft omits the address. Each action asks for its own permission. Choose **Allow Once** if you only need one draft.
 

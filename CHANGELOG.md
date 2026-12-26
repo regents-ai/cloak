@@ -4,9 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Find accounts, payments and privacy tools in Money. Work opens the same Coinbase for Agents account. Existing keyboard shortcuts and links still work.
 - Preview a skill edit locally with `cloak_regents_skill_check`. Check for sensitive text and compare changes before requesting a paid evaluation.
 - Qwen4 35B BaseQuant V1 is available on machines with at least 48 GB of RAM.
-- In Private → Tacit, check a Pay address and ETH amount offline. Compare the code with a local agent’s Private Inbox draft. Neither action can send funds.
+- In Money → Tacit, check a Pay address and ETH amount offline. Compare the code with a local agent’s Private Inbox draft. Neither action can send funds.
 - **Cloud filters.** Find Boundless under ZDR for eligible models on Base, Tempo or an API key. The Unlinkable filter is retired.
 - Follow four illustrated steps to search a folder, run a recipe or set up LoRA training. Selected ⓘ examples also cover local chat, a NEAR AI prompt, signing review, an IMD watchlist and phone pairing. The steps stack in narrow panes, follow your text size and stay visible with reduced motion. Each replay button names its guide.
 - Pause app requests, turn on Incognito, switch cloud providers and review spending limits from the Mac menu bar.
@@ -14,8 +15,8 @@ All notable changes to Cloak are documented in this file.
 - Choose an existing EVM payer in [Wallets & Recovery](docs/shared-wallet.md). Keep independent seeds together, add addresses and archive an account without deleting it. Existing wallets keep their keys and backups.
 - Give a registered local agent 24-hour access to an address or unsigned Base USDC drafts. Revoke access and dismiss proposals from Wallets.
 - Set up Starfish with an existing EVM account after verifying the owner and Tacit identity. Existing Starfish wallets remain separate.
-- Create or restore a Starfish wallet in Private → Tacit. Scan balances and prepare private proofs in Cloak with a separate owner check. Save an encrypted backup when creating a new wallet. Signing and submission stay locked.
-- Private → Tacit can open Starfish Beta address cards and offline note reports. Prepare deposits, private sends, withdrawals and emergency exit reviews. Local agents can propose a transaction with a separate grant. The desktop never signs or broadcasts it.
+- Create or restore a Starfish wallet in Money → Tacit. Scan balances and prepare private proofs in Cloak with a separate owner check. Save an encrypted backup when creating a new wallet. Signing and submission stay locked.
+- Money → Tacit can open Starfish Beta address cards and offline note reports. Prepare deposits, private sends, withdrawals and emergency exit reviews. Local agents can propose a transaction with a separate grant. The desktop never signs or broadcasts it.
 - Check for a pinned Starfish Ziren block prover, install a verified local build and manage a single offline proving job on supported systems.
 - Codex profiles use your Connected Apps port when no Cloak address is set. Cloak flags a missing profile before showing run commands.
 - If a chat can’t be saved, the quit dialog explains how to keep your work open.

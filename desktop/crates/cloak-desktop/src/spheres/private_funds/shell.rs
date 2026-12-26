@@ -7,6 +7,7 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 use cloak_desktop_service::{
     DesktopService, LifecycleEvent, PresenceEvidence, ServiceError, ServiceSnapshot,
 };
+use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute as Route};
 #[cfg(feature = "pack-private-crypto")]
 use cloak_ui_kit::Row;
 use cloak_ui_kit::{
@@ -54,7 +55,7 @@ pub(super) fn private_rail_mark(rail: PrivateFundsRailId, size_px: f32, cx: &App
         R::Zama => icon(I::FileLock),
         R::Monerium => icon(I::Landmark),
         R::GnosisVpn => icon(I::ShieldCheck),
-        R::Coinbase => icon(I::Landmark),
+        R::Coinbase => super::coinbase_mark(size_px),
         R::NativeSignerDefi => icon(I::KeyRound),
     }
 }
@@ -115,7 +116,7 @@ const TERMS_ROWS: [(&str, &str, &str); 3] = [
     ),
     (
         "Your privacy",
-        "Switching services or leaving Private clears sensitive details. Use Lock & Wipe to lock Private right away.",
+        "Cloak clears sensitive details when you switch services or leave Money. Use Lock & Wipe to lock Money now.",
         "",
     ),
     (
@@ -263,7 +264,8 @@ impl WorkspaceWindow {
     fn return_to_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.evict_private_funds_qr_slot(cx);
         self.clear_rail_secrets("Returned to Private Funds Overview", cx);
-        self.switch_private_rail(PrivateFundsRailId::Overview, window, cx);
+        let sub = with_window_state(cx, &self.window_id, |s| s.money_section());
+        self.navigate_destination(CloakDestination::PrivateFunds { sub }, window, cx);
     }
 
     pub(super) fn pf_posture_stale(&self, sgen: u64, epoch: u64) -> bool {
@@ -338,7 +340,7 @@ impl WorkspaceWindow {
                 div()
                     .text_lg()
                     .font_semibold()
-                    .child("Before you use Private Funds"),
+                    .child("Before you use Money"),
             )
             .child(FormPageBuilder::kv_group(
                 "private-terms-items",
@@ -351,9 +353,10 @@ impl WorkspaceWindow {
 
     pub(super) fn render_rail_sidebar(
         &self,
-        active: PrivateFundsRailId,
+        st: &PrivateFundsUiState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let active = st.active_rail;
         let pinned = self.command_wheel_state(cx).pinned_sphere_apps;
         let mk_row = |rail: PrivateFundsRailId, cx: &mut Context<Self>| {
             let label = rail.spec().short_label;
@@ -368,16 +371,36 @@ impl WorkspaceWindow {
             .render(cx)
             .into_any_element()
         };
-        let top_rows = vec![mk_row(PrivateFundsRailId::Overview, cx)];
-        let rail_rows: Vec<AnyElement> = PrivateFundsRailId::RAILS_ONLY
-            .iter()
-            .map(|&r| mk_row(r, cx))
-            .collect();
-        SidebarShell::new("private-rail-sidebar")
-            .width(204.0)
-            .section(None, top_rows, cx)
-            .section(Some("Private Rails"), rail_rows, cx)
+        let destinations = [
+            (Route::Overview, "Accounts", LucideIcon::Wallet),
+            (Route::Payments, "Payments", LucideIcon::ArrowLeftRight),
+            (Route::PrivateMoney, "Private Money", LucideIcon::ShieldLock),
+        ]
+        .map(|(sub, title, icon)| {
+            NavRow::new(
+                format!("money-nav-{}", sub.canonical_slug()),
+                title,
+                cx.listener(move |this, _, w, cx| {
+                    this.navigate_destination(CloakDestination::PrivateFunds { sub }, w, cx);
+                }),
+            )
+            .icon(BrandMark::icon(icon, 15.).into_any_element())
+            .selected(active == PrivateFundsRailId::Overview && st.money_section() == sub)
             .render(cx)
+            .into_any_element()
+        });
+        let mut sidebar = SidebarShell::new("private-rail-sidebar")
+            .width(212.0)
+            .section(None, destinations, cx);
+        for (accounts, heading) in [(true, "Accounts and wallets"), (false, "Privacy tools")] {
+            let rows = PrivateFundsRailId::RAILS_ONLY
+                .iter()
+                .filter(|&&r| super::is_account(r) == accounts)
+                .map(|&r| mk_row(r, cx))
+                .collect::<Vec<_>>();
+            sidebar = sidebar.section(Some(heading), rows, cx);
+        }
+        sidebar.render(cx)
     }
 
     pub(super) fn render_shared_toolbar(
@@ -448,12 +471,8 @@ impl WorkspaceWindow {
         let toggle = rail_nav_button(
             "private-toggle-sidebar",
             LucideIcon::PanelLeft,
-            Format::pick(sidebar_open, "Hide Rails", "Rails (11)"),
-            Format::pick(
-                sidebar_open,
-                "Hide Private Funds rail sidebar",
-                "Show Private Funds rail sidebar",
-            ),
+            Format::pick(sidebar_open, "Hide sidebar", "Show sidebar"),
+            Format::pick(sidebar_open, "Hide Money sidebar", "Show Money sidebar"),
         )
         .on_click(cx.listener(|this, _, w, cx| {
             update_window_state(cx, &this.window_id, |s| s.sidebar_hidden ^= true);
@@ -462,25 +481,37 @@ impl WorkspaceWindow {
         }));
         let nav = UiSurface::row_wrap()
             .gap_2()
-            .child(toggle)
+            .when(window.viewport_size().width >= px(900.), |nav| {
+                nav.child(toggle)
+            })
             .when(active != PrivateFundsRailId::Overview, |row| {
                 row.child(
                     rail_nav_button(
                         "private-back-overview",
                         LucideIcon::ChevronLeft,
-                        "Overview",
-                        "Return to Private Funds Overview",
+                        if super::is_account(active) {
+                            "Accounts"
+                        } else {
+                            "Private Money"
+                        },
+                        if super::is_account(active) {
+                            "Back to Accounts"
+                        } else {
+                            "Back to Private Money"
+                        },
                     )
                     .on_click(cx.listener(|this, _, w, cx| this.return_to_overview(w, cx))),
                 )
             })
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_1p5()
-                    .child(private_rail_mark(active, 16.0, cx))
-                    .child(UiSurface::heading_sm(active.spec().title)),
-            )
+            .when(active != PrivateFundsRailId::Overview, |row| {
+                row.child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(private_rail_mark(active, 16.0, cx))
+                        .child(UiSurface::heading_sm(active.spec().title)),
+                )
+            })
             .child(StatusPill::privacy(pill_text, pill_tone, cx));
 
         use ActivePrivateModal as M;
@@ -546,25 +577,33 @@ impl WorkspaceWindow {
             ));
         UiSurface::col()
             .id("private-shared-toolbar")
-            .child(UiSurface::bar().justify_between().child(nav).child(actions))
-            .when(!show_sidebar && sidebar_open, |tb| {
-                let items: Vec<_> = PrivateFundsRailId::ALL
-                    .iter()
-                    .map(|&r| (r, r.spec().short_label))
-                    .collect();
-                let weak = cx.weak_entity();
-                tb.child(SectionTabs::compact(
-                    "private-compact-rails",
-                    "private-compact",
-                    &items,
-                    active,
-                    move |r, w, cx| {
-                        let _ = weak.update(cx, |this, cx| this.select_private_rail(r, w, cx));
-                    },
+            .when(!show_sidebar, |tb| {
+                let groups = [
+                    (Route::Overview, "money-accounts", "Accounts".into(), None),
+                    (Route::Payments, "money-payments", "Payments".into(), None),
+                    (
+                        Route::PrivateMoney,
+                        "money-private",
+                        "Private Money".into(),
+                        None,
+                    ),
+                ];
+                tb.child(SectionTabs::segmented(
+                    groups,
+                    Some(st.money_section()),
+                    window.viewport_size().width - px(212.),
                     window,
                     cx,
+                    cx.listener(|this, sub: &Route, w, cx| {
+                        this.navigate_destination(
+                            CloakDestination::PrivateFunds { sub: *sub },
+                            w,
+                            cx,
+                        );
+                    }),
                 ))
             })
+            .child(UiSurface::bar().justify_between().child(nav).child(actions))
             .child(self.render_posture_banner(st, sess, posture, cx))
     }
 
@@ -689,7 +728,7 @@ impl WorkspaceWindow {
             "offline_session_enforced" | "local_only_profile"
         ) {
             let title = if posture.requires_hard_teardown {
-                "Private Funds network access paused"
+                "Money connections paused"
             } else {
                 "Offline preview available"
             };
