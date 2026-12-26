@@ -1,5 +1,4 @@
-//! First launch from the Swift app. Read the old profile before opening the new
-//! host ledger so an interrupted or failed read can be retried on the next launch.
+//! Import the Mac profile before saving the first settings so an interrupted upgrade can resume.
 mod sealed;
 pub(crate) use sealed::has_archive;
 

@@ -213,9 +213,10 @@ impl DesktopService {
         let runtime_bridge =
             RuntimeBridge::new().map_err(|err| ServiceError::Runtime(err.to_string()))?;
         let db_path = dir.join("host_ledger.sqlite");
-        let is_fresh = !db_path
-            .try_exists()
-            .map_err(|e| ServiceError::Runtime(e.to_string()))?;
+        let ledger = HostLedger::open(&db_path)?;
+        // An interrupted first launch can leave a database without any saved settings.
+        let saved_meta = ledger.load_saved_meta()?;
+        let is_fresh = saved_meta.is_none();
         #[cfg(target_os = "macos")]
         let mac_config = if is_fresh
             && !fixture_mode
@@ -227,15 +228,13 @@ impl DesktopService {
         } else {
             None
         };
-        let ledger = HostLedger::open(&db_path)?;
         #[cfg(any(test, feature = "fixture-pilot"))]
         let worker = fixture_mode
             .then(|| FakeCustodyWorker::open(&dir.join("fake_custody_worker.sqlite")))
             .transpose()
             .map_err(|err| ServiceError::Worker(err.to_string()))?;
-        let mut meta = ledger.load_meta()?;
+        let mut meta = saved_meta.unwrap_or_default();
         let now_unix = Utc::now().timestamp();
-        let mut meta_dirty = false;
         if !fixture_mode && is_fresh {
             meta.security_profile = profile_to_wire(SecurityProfile::PrivateCloud).to_owned();
             #[cfg(target_os = "macos")]
@@ -246,7 +245,6 @@ impl DesktopService {
                 meta.apps_paused = cfg.door_paused;
                 meta.offline_session_enforced = cfg.offline_session_enforced;
             }
-            meta_dirty = true;
         }
         let private_unlock_monotonic = if fixture_mode {
             None
@@ -256,12 +254,10 @@ impl DesktopService {
                 let capped = rem.min(crate::domains::types::PRIVATE_UNLOCK_TTL_SECS);
                 if capped != rem {
                     meta.private_unlocked_until_unix = Some(now_unix.saturating_add(capped));
-                    meta_dirty = true;
                 }
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(capped as u64))
             } else {
                 meta.private_unlocked_until_unix = None;
-                meta_dirty = true;
                 None
             }
         } else {
@@ -269,10 +265,6 @@ impl DesktopService {
         };
         if !fixture_mode && !is_fresh {
             meta.service_generation = meta.service_generation.saturating_add(1);
-            meta_dirty = true;
-        }
-        if meta_dirty {
-            ledger.save_meta(&meta)?;
         }
         let preferences = ledger.load_preferences()?;
         #[cfg(any(test, feature = "fixture-pilot"))]
@@ -296,6 +288,10 @@ impl DesktopService {
             }
             doc
         };
+        // Record the first start only after the settings and profile are ready.
+        if is_fresh || !fixture_mode {
+            ledger.save_meta(&meta)?;
+        }
         let disposable_apps_home = dir.join(if fixture_mode {
             "disposable_apps_home"
         } else {

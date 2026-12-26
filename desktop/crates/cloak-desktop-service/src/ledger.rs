@@ -507,13 +507,10 @@ impl HostLedger {
                 [],
             )?;
         }
-        if self.load_meta_raw()?.is_none() {
-            self.save_meta(&ServiceMeta::default())?;
-        }
         Ok(())
     }
 
-    fn load_meta_raw(&self) -> Result<Option<ServiceMeta>, LedgerError> {
+    pub(crate) fn load_saved_meta(&self) -> Result<Option<ServiceMeta>, LedgerError> {
         let Some(s) = get_meta_kv(&self.conn, "meta_v1")? else {
             return Ok(None);
         };
@@ -525,7 +522,7 @@ impl HostLedger {
     }
 
     pub fn load_meta(&self) -> Result<ServiceMeta, LedgerError> {
-        Ok(self.load_meta_raw()?.unwrap_or_default())
+        Ok(self.load_saved_meta()?.unwrap_or_default())
     }
 
     fn encode_meta_json(meta: &ServiceMeta) -> Result<String, LedgerError> {
