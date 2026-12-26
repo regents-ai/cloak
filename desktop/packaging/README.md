@@ -87,6 +87,10 @@ Saving encrypted chats on Ubuntu also needs a session D-Bus and an unlocked
 Secret Service keyring such as GNOME Keyring. Install `libsecret-tools` for
 `secret-tool` and `libglib2.0-bin` for `gdbus`.
 
+For Open Folder on a minimal X11 desktop, install `xdg-utils`, `file` and a
+file manager. Check that `xdg-mime query default inode/directory` returns the
+file manager’s desktop entry.
+
 Optional inference engines have additional host requirements.
 
 - The Linux x86_64 mlx-serve pack needs CUDA 13 and `libdns_sd.so.1`. On Ubuntu 24.04 the latter comes from `libavahi-compat-libdnssd1`.

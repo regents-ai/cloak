@@ -41611,8 +41611,18 @@
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.67f204cf8.existing_traces_folder",
+              "linux.devq.67f204cf8.new_traces_folder"
+            ],
+            "kind": "desktop-journey",
+            "commit": "67f204cf87c04ba3cf0fc0181aea235a07429200",
+            "timestamp": "2026-12-26T09:02:31Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 (emulated), Xvfb, Dev Q, no helpers",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxFolders.sha256 5eddea7e70ff548918e99f3a124dce9d0f1c3df9c2ece68636645069059ffbcb"
+          }
         }
       },
       "notes": []
@@ -46350,8 +46360,17 @@
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.67f204cf8.open_ledger_backup_folder"
+            ],
+            "kind": "desktop-journey",
+            "commit": "67f204cf87c04ba3cf0fc0181aea235a07429200",
+            "timestamp": "2026-12-26T09:01:54Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 (emulated), Xvfb, Dev Q, no helpers",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxFolders.sha256 5eddea7e70ff548918e99f3a124dce9d0f1c3df9c2ece68636645069059ffbcb"
+          }
         }
       },
       "notes": []
