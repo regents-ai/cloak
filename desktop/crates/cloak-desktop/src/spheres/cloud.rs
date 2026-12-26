@@ -28,7 +28,7 @@ pub(super) use self::state::LiveProviderModel;
 use self::state::{CloudSphereGlobal, CloudUiState};
 use crate::spheres::settings::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
-use cloak_core::provider_registry::{CloudPrivacyTag, ProviderRegistry};
+use cloak_core::provider_registry::ProviderRegistry;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
 use cloak_ui_kit::{
@@ -139,9 +139,9 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
     use CloudProviderKey::*;
     &[
         (
-            "Anonymous & Unlinkable",
+            "Anonymous Network",
             PrivacyBadgeTone::AnonymousTor,
-            "Unlinkable · Tor",
+            "One-time tickets · Tor",
             &[Zkapi],
         ),
         (
@@ -154,7 +154,15 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             "Zero-Retention & Oblivious",
             PrivacyBadgeTone::PrivateCloud,
             "OHTTP / ZDR",
-            &[OpenGradient, Venice, Surplus, Fireworks, Lutheos, Fluence],
+            &[
+                OpenGradient,
+                Venice,
+                Surplus,
+                Boundless,
+                Fireworks,
+                Lutheos,
+                Fluence,
+            ],
         ),
         (
             "Direct & Gateway",
@@ -162,7 +170,6 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             "Direct / Gateway",
             &[
                 Pearl,
-                Boundless,
                 Morph,
                 Dolphin,
                 Engy,
@@ -377,10 +384,7 @@ impl WorkspaceWindow {
 
         let tabs = visible_cloud_tabs(profile, offline);
         let privacy_ctx = ui.privacy_context(tor && tor_ready);
-        let mut taxonomy = ProviderRegistry::bundled().evaluate_taxonomy(&privacy_ctx);
-        taxonomy
-            .tags
-            .retain(|tag| tag.id != CloudPrivacyTag::Unlinkable);
+        let taxonomy = ProviderRegistry::bundled().evaluate_taxonomy(&privacy_ctx);
         let schemas = build_provider_schemas(&privacy_ctx, &taxonomy, &ui);
         let active_notice = ui
             .status_notice

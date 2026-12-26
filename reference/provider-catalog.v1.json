@@ -200,8 +200,8 @@
         "executionLocation": "directCloudHost",
         "accountLinkage": "singleWallet",
         "retentionPolicy": {
-          "kind": "zeroRetentionContract",
-          "policySource": "https://boundless.computer (Zero-data-retention inference; Tempo MPP removes API accounts, though wallet/channel remains linkable)",
+          "kind": "zeroRetentionByModel",
+          "policySource": "https://inference.boundless.network/docs/zdr-privacy",
           "checkedAt": "2026-12-22"
         },
         "plaintextAccess": "servingHostOnly",
@@ -301,8 +301,8 @@
         "executionLocation": "directCloudHost",
         "accountLinkage": "accountApiKey",
         "retentionPolicy": {
-          "kind": "zeroRetentionContract",
-          "policySource": "https://regents.sh/docs/cloak/cloud/boundless",
+          "kind": "zeroRetentionByModel",
+          "policySource": "https://inference.boundless.network/docs/zdr-privacy",
           "checkedAt": "2026-12-22"
         },
         "plaintextAccess": "servingHostOnly",
@@ -354,8 +354,8 @@
         "executionLocation": "directCloudHost",
         "accountLinkage": "singleWallet",
         "retentionPolicy": {
-          "kind": "zeroRetentionContract",
-          "policySource": "https://regents.sh/docs/cloak/cloud/boundless",
+          "kind": "zeroRetentionByModel",
+          "policySource": "https://inference.boundless.network/docs/zdr-privacy",
           "checkedAt": "2026-12-22"
         },
         "plaintextAccess": "servingHostOnly",
@@ -968,7 +968,7 @@
         "accountLinkage": "accountApiKey",
         "retentionPolicy": {
           "kind": "unknown",
-          "policySource": "https://platform.pearlresearch.ai (Store prompts: Unknown / user declared \u2014 Cloak cannot verify account-level retention via API)",
+          "policySource": "https://platform.pearlresearch.ai (Store prompts: Unknown / user declared — Cloak cannot verify account-level retention via API)",
           "checkedAt": "2026-12-13"
         },
         "plaintextAccess": "servingHostOnly",
@@ -1848,7 +1848,7 @@
       "servingProvider": "phala",
       "gateway": "orbio",
       "hostClass": "phala_attested_gateway",
-      "displayName": "DeepSeek V3.2 (Orbio Incognito \u00b7 Phala)",
+      "displayName": "DeepSeek V3.2 (Orbio Incognito · Phala)",
       "contextWindow": 131072,
       "maxOutput": 8192,
       "modalities": [
@@ -1869,7 +1869,7 @@
       "servingProvider": "near",
       "gateway": "orbio",
       "hostClass": "near_model_enclave",
-      "displayName": "DeepSeek V3.1 (Orbio Incognito \u00b7 NEAR)",
+      "displayName": "DeepSeek V3.1 (Orbio Incognito · NEAR)",
       "contextWindow": 128000,
       "maxOutput": 8192,
       "modalities": [
@@ -1890,7 +1890,7 @@
       "servingProvider": "orbio-private",
       "gateway": "orbio",
       "hostClass": "orbio_operated_enclave",
-      "displayName": "Qwen3 32B (Orbio Incognito \u00b7 Orbio-Private)",
+      "displayName": "Qwen3 32B (Orbio Incognito · Orbio-Private)",
       "contextWindow": 65536,
       "maxOutput": 8192,
       "modalities": [
@@ -2607,13 +2607,6 @@
   "privacyTaxonomy": {
     "tags": [
       {
-        "id": "unlinkable",
-        "label": "Unlinkable",
-        "tooltip": "Cloak does not send a reusable account, API key, or wallet identity with each inference request.",
-        "lightHex": "#CC79A7",
-        "darkHex": "#E6A4D0"
-      },
-      {
         "id": "anonNet",
         "label": "Anon Net",
         "tooltip": "The inference endpoint does not directly learn your source IP because Cloak routes through Tor or an oblivious relay.",
@@ -2637,7 +2630,7 @@
       {
         "id": "zdr",
         "label": "ZDR",
-        "tooltip": "This mode is configured not to retain prompt or response content after processing, blocking requests if unavailable.",
+        "tooltip": "Zero data retention for prompts and replies on supported models. Billing records may remain.",
         "lightHex": "#D55E00",
         "darkHex": "#FF7A59"
       },
@@ -2660,13 +2653,12 @@
             "id": "anon",
             "label": "Anon Inference (Tor)",
             "baseEnforcedTags": [
-              "unlinkable",
               "anonNet"
             ],
             "upstreamTags": [],
             "torGate": "required",
             "runnableByDefault": true,
-            "caveat": "One-time ZK credentials prevent account/wallet linkage over Tor, but do not encrypt prompts away from the upstream model host."
+            "caveat": "One-time proofs hide the account or wallet. The model host can still read the prompt."
           }
         ]
       },
@@ -2678,7 +2670,7 @@
         "modes": [
           {
             "id": "confidential",
-            "label": "Confidential TEE \u00b7 E2EE v4",
+            "label": "Confidential TEE · E2EE v4",
             "baseEnforcedTags": [
               "e2ee",
               "attested",
@@ -2888,7 +2880,7 @@
             "upstreamTags": [],
             "torGate": "tokenTor",
             "runnableByDefault": true,
-            "caveat": "Zero-data-retention inference. Your Tempo wallet and payment channel can still link requests."
+            "caveat": "ZDR depends on the model. Your Tempo wallet and channel can link requests."
           },
           {
             "id": "key",
@@ -2899,7 +2891,7 @@
             "upstreamTags": [],
             "torGate": "tokenTor",
             "runnableByDefault": true,
-            "caveat": "Zero-data-retention inference. Boundless can link requests to your account."
+            "caveat": "ZDR depends on the model. Billing records stay linked to your account."
           },
           {
             "id": "x402",
@@ -2910,7 +2902,7 @@
             "upstreamTags": [],
             "torGate": "tokenTor",
             "runnableByDefault": true,
-            "caveat": "Zero-data-retention inference. Getting a quote shares the messages with Boundless, and payments are public on Base."
+            "caveat": "Quotes share prompts. ZDR depends on the model. Public payments can link Base and Tempo wallets."
           }
         ]
       },
@@ -3107,7 +3099,7 @@
             "upstreamTags": [],
             "torGate": "none",
             "runnableByDefault": true,
-            "caveat": "Strict EU host pinning on inference-eu.pearlresearch.ai \u2014 never falls back to Global."
+            "caveat": "Strict EU host pinning on inference-eu.pearlresearch.ai — never falls back to Global."
           }
         ]
       },
@@ -3143,7 +3135,7 @@
             "torGate": "none",
             "toggleGate": "notBlackthornDirectCvm",
             "runnableByDefault": false,
-            "nonPrivacyBadge": "No CPU TEE \u00b7 Sigstore Rekor",
+            "nonPrivacyBadge": "No CPU TEE · Sigstore Rekor",
             "caveat": "Local blackthorn serve seals prompts for NVIDIA CC GPUs without trusting a CPU TEE. Host sees traffic size/timing; billing identifies your account."
           },
           {
@@ -3158,7 +3150,7 @@
             "torGate": "none",
             "toggleGate": "notBlackthornDirectCvm",
             "runnableByDefault": false,
-            "nonPrivacyBadge": "TDX + Blackwell B300 \u00b7 Verified TLS",
+            "nonPrivacyBadge": "TDX + Blackwell B300 · Verified TLS",
             "caveat": "Local blackthorn serve verifies Arcium's SEV-SNP gateway attestation and binds TLS before sending CVM prompts."
           }
         ],
@@ -3184,7 +3176,7 @@
             "torGate": "grayTor",
             "toggleGate": "grayTrustedHosts",
             "runnableByDefault": true,
-            "nonPrivacyBadge": "TDX gateway \u00b7 Unverified receipt ID",
+            "nonPrivacyBadge": "TDX gateway · Unverified receipt ID",
             "caveat": "Gray hides your account and IP. Vendors or AWS Bedrock can read prompts and apply their own retention terms."
           },
           {
@@ -3197,7 +3189,7 @@
             "torGate": "grayTor",
             "toggleGate": "notGrayTrustedHosts",
             "runnableByDefault": false,
-            "nonPrivacyBadge": "TDX gateway \u00b7 Unverified receipt ID",
+            "nonPrivacyBadge": "TDX gateway · Unverified receipt ID",
             "caveat": "Anonymous model hosts can read prompts and set their own retention terms. Keep Privacy Shield on."
           }
         ]
@@ -3249,7 +3241,7 @@
             "torGate": "tokenTor",
             "toggleGate": "fireworksUsOnly",
             "runnableByDefault": false,
-            "nonPrivacyBadge": "US-only \u00b7 Trail of Bits ZDR Assessment",
+            "nonPrivacyBadge": "US-only · Trail of Bits ZDR Assessment",
             "caveat": "Pins requests to us.api.fireworks.ai and US serverless routers with no global fallback. Fireworks still sees plaintext over TLS, keeps an account-isolated RAM prompt cache up to 24h, and links requests to your API key. Third-party Nexus models are blocked."
           }
         ]
@@ -3273,7 +3265,7 @@
             "upstreamTags": [],
             "torGate": "tokenTor",
             "runnableByDefault": true,
-            "nonPrivacyBadge": "Normal & Abliterated \u00b7 Crypto Billing",
+            "nonPrivacyBadge": "Normal & Abliterated · Crypto Billing",
             "caveat": "Contract ZDR across GPU partners (Privacy Policy v2.7); Lutheos gateway and GPU partner see plaintext over TLS, and Lutheos logs model, token counts, cost, timestamp, and IP for billing and abuse prevention."
           }
         ]

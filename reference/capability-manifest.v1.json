@@ -661,7 +661,7 @@
         "trackedFiles": [
           "core/crates/cloak-core/src/route_eligibility.rs"
         ],
-        "liveFilesSha256": "sha256:b69b52179efac1be4259cd0be3ef9c9333c59a701f4249b02154cf15e8f17e30",
+        "liveFilesSha256": "sha256:e25d77a159bf81a39c40a0f42feb75d99525d6487a425fa6842ec535661606b5",
         "platforms": {}
       },
       "releasedArtifactAvailability": {
@@ -1066,7 +1066,7 @@
       "verificationStatus": "none",
       "executionLocation": "directCloudHost",
       "accountLinkage": "singleWallet",
-      "retentionKind": "zeroRetentionContract",
+      "retentionKind": "zeroRetentionByModel",
       "cancellationSemantics": "nonCancellableOnceAccepted",
       "supportedPlatforms": {
         "macos": true,
@@ -1104,7 +1104,7 @@
       "verificationStatus": "none",
       "executionLocation": "directCloudHost",
       "accountLinkage": "accountApiKey",
-      "retentionKind": "zeroRetentionContract",
+      "retentionKind": "zeroRetentionByModel",
       "cancellationSemantics": "streamAbortBestEffort",
       "supportedPlatforms": {
         "macos": true,
@@ -1123,7 +1123,7 @@
       "verificationStatus": "none",
       "executionLocation": "directCloudHost",
       "accountLinkage": "singleWallet",
-      "retentionKind": "zeroRetentionContract",
+      "retentionKind": "zeroRetentionByModel",
       "cancellationSemantics": "streamAbortBestEffort",
       "supportedPlatforms": {
         "macos": true,

@@ -63,7 +63,7 @@ macro_rules! cloud_providers {
 
 cloud_providers! {
     Zkapi => [Zkapi], "zkAPI",
-        "Unlinkable one-time ETH tickets over Tor via macOS Sealed VM.";
+        "One-time ETH tickets over Tor via macOS Sealed VM.";
     Near => [Near], "NEAR AI",
         "Whole-body E2EE v4 with hardware TDX/GPU attestation & Ed25519 receipts.";
     Phala => [Phala], "Phala",
@@ -79,7 +79,7 @@ cloud_providers! {
     Pearl => [Pearl], "Pearl",
         crate::state::PEARL_DESCRIPTION;
     Boundless => [BoundlessX402, Tempo, BoundlessKey], "Boundless",
-        "Base USDC per request, Tempo USDC.e channel, or Boundless API key.";
+        "Base USDC, Tempo USDC.e or API key. Check the model for zero data retention.";
     PrimeInference => [PrimeInference], "Prime",
         "Direct Prime Hosted models and optional Prime Gateway routing.";
     OpenRouter => [OpenRouter], "OpenRouter",
@@ -245,7 +245,7 @@ pub fn build_provider_schemas(
             if modes.is_empty() && !route_defs.is_empty() {
                 modes = reg.evaluated_modes_for(key.id(), ctx);
             }
-            if boundless_detail {
+            if key == CloudProviderKey::Boundless {
                 let mode = match ui.boundless_method {
                     BoundlessRailKind::BaseX402 => "x402",
                     BoundlessRailKind::Tempo => "mpp",

@@ -21,7 +21,7 @@ pub(super) fn provider_card_copy(
 ) -> (SharedString, Option<&'static str>) {
     let (desc, warn): (&'static str, Option<&'static str>) = match schema.key {
         CloudProviderKey::Zkapi => (
-            "Unlinkable ZK ETH tickets over Tor",
+            "One-time ETH tickets over Tor",
             (!schema.platform_supported).then_some("Requires macOS Apple Silicon Sealed VM"),
         ),
         CloudProviderKey::Near => ("Hardware-attested TEE · E2EE v4", None),
@@ -53,7 +53,7 @@ pub(super) fn provider_card_copy(
             None,
         ),
         CloudProviderKey::Pearl => ("Prepaid USD · Global / EU", None),
-        CloudProviderKey::Boundless => ("Base USDC · Tempo USDC.e · API key", None),
+        CloudProviderKey::Boundless => ("Base · Tempo · API key · ZDR on eligible models", None),
         CloudProviderKey::PrimeInference => ("Prime Hosted & Gateway · API key", None),
         CloudProviderKey::OpenRouter => (
             if ui.openrouter_require_zdr {
@@ -280,7 +280,6 @@ pub(super) fn render_gallery_filter_bar<V: 'static>(
             let accent = Hsla::from(rgb(tag_accent_hex(meta, dark)));
             let label = meta.label.clone();
             let tip = match tag {
-                CloudPrivacyTag::Unlinkable => "Unlinkable requests",
                 CloudPrivacyTag::AnonNet => "Anonymous network",
                 CloudPrivacyTag::E2ee => "End-to-end encryption",
                 CloudPrivacyTag::Attested => "Verified hardware",
