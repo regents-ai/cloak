@@ -36,7 +36,21 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 tempfile = "3"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 strip = "symbols"
+
+[profile.verify]
+inherits = "release"
+opt-level = 0
+debug-assertions = false
+debug = 0
+lto = "off"
+codegen-units = 16
