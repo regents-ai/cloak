@@ -3,20 +3,52 @@ name: Linux CI
 on:
   push:
     branches: [main, beta, "linux/**", "feat/linux-*", "refactor/linux-*"]
+    paths:
+      - "core/**"
+      - "handoff/**"
+      - "wallet/**"
+      - "windows/**"
+      - "guest/near/**"
+      - "guest/sender/**"
+      - "guest/runner/**"
+      - "agent-protocol/**"
+      - "agent-worker/**"
+      - "web-tools/**"
+      - "scripts/linux/**"
+      - "reference/**"
+      - ".github/workflows/linux-ci.yml"
   pull_request:
-    paths: ["core/**", "handoff/**", "wallet/**", "windows/**", "guest/near/**", "guest/sender/**", "scripts/linux/**", "reference/**", ".github/workflows/linux-ci.yml"]
+    paths:
+      - "core/**"
+      - "handoff/**"
+      - "wallet/**"
+      - "windows/**"
+      - "guest/near/**"
+      - "guest/sender/**"
+      - "guest/runner/**"
+      - "agent-protocol/**"
+      - "agent-worker/**"
+      - "web-tools/**"
+      - "scripts/linux/**"
+      - "reference/**"
+      - ".github/workflows/linux-ci.yml"
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
+  CARGO_TERM_COLOR: always
   BASE_APT_PKGS: build-essential cmake pkg-config libssl-dev libdbus-1-dev libxdo-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf bubblewrap fakeroot file
+  CORE_APT_PKGS: build-essential cmake pkg-config libssl-dev libdbus-1-dev bubblewrap file
 
 jobs:
-  linux-phase1:
-    name: Linux (${{ matrix.arch }}) Rust Core, Engines & Tauri Shell
+  linux-core:
+    name: Linux (${{ matrix.arch }}) Rust Core & Keyring
     # These runners have no OS keyring, so the tests opt in to the owner-only key file by name.
     # The installed-.deb job below runs with a real keyring and without this opt-in.
     # The model-sharing sandbox check also looks up one public name from inside the sandbox.
@@ -25,56 +57,151 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64, runner: ubuntu-24.04, bundles: "deb,rpm" }
-          - { arch: arm64, runner: ubuntu-24.04-arm, bundles: "deb,rpm" }
+          - { arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Install Linux Tauri v2, WebKitGTK 4.1, and sandbox build dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $BASE_APT_PKGS rpm
+      - name: Start installing Linux core build dependencies
+        run: |
+          (
+            set +e
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+              sudo apt-get install -y --no-install-recommends $CORE_APT_PKGS
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with: { components: clippy }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: linux-${{ matrix.arch }}
-          workspaces: |
-            core -> core/target
-            guest/near -> guest/near/target
-            guest/sender -> guest/sender/target
-            wallet -> wallet/target
-            windows/src-tauri -> windows/src-tauri/target
+          key: linux-core-${{ matrix.arch }}
+          workspaces: core -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+      - name: Finish installing Linux core build dependencies
+        timeout-minutes: 5
+        run: |
+          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
       - name: Test & clippy shared Rust core workspace (default + linux-keyring)
         run: |
           cargo test --manifest-path core/Cargo.toml --workspace --all-targets
           cargo test --manifest-path core/Cargo.toml -p cloak-core --features linux-keyring
           cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --manifest-path core/Cargo.toml -p cloak-core --features linux-keyring --all-targets -- -D warnings
+
+  linux-engines-go:
+    name: Linux (${{ matrix.arch }}) Engines, Wallet & Go Companions
+    env: { CLOAK_ALLOW_PLAINTEXT_KEYFILE: "1" }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Start installing Linux engine build dependencies
+        run: |
+          (
+            set +e
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+              sudo apt-get install -y --no-install-recommends $CORE_APT_PKGS
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: { go-version-file: handoff/go.mod, cache: true, cache-dependency-path: handoff/go.sum }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: linux-engines-${{ matrix.arch }}
+          workspaces: |
+            guest/near -> target
+            guest/sender -> target
+            wallet -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+      - name: Finish installing Linux engine build dependencies
+        timeout-minutes: 5
+        run: |
+          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
       - name: Test guest/near, guest/sender, cloak-wallet, and Linux staging scripts
         run: |
           (cd guest/near && cargo test)
           (cd guest/sender && cargo check && cargo test --lib)
           (cd wallet && cargo test --locked -p cloak-wallet --lib)
           python3 -m unittest discover -s scripts/linux/tests -v
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with: { version: 10 }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: 22, cache: pnpm, cache-dependency-path: windows/pnpm-lock.yaml }
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with: { go-version-file: handoff/go.mod, cache: false }
       - name: Test cloak-handoff and guest/runner on Linux
         run: |
           (cd handoff && go test ./...)
           (cd guest/runner && go test -race ./...)
+
+  linux-tauri-smoke:
+    name: Linux (${{ matrix.arch }}) Tauri Shell & Bundle Smoke
+    env: { CLOAK_ALLOW_PLAINTEXT_KEYFILE: "1" }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-24.04, bundles: "deb,rpm" }
+          - { arch: arm64, runner: ubuntu-24.04-arm, bundles: "deb,rpm" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Start installing Linux Tauri v2, WebKitGTK 4.1, and sandbox build dependencies
+        run: |
+          (
+            set +e
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+              sudo apt-get install -y --no-install-recommends $BASE_APT_PKGS rpm
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: linux-tauri-${{ matrix.arch }}
+          workspaces: windows/src-tauri -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with: { version: 10 }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 22, cache: pnpm, cache-dependency-path: windows/pnpm-lock.yaml }
       - name: Build & test Tauri frontend
         working-directory: windows
         run: pnpm install --frozen-lockfile && pnpm build && pnpm test
+      - name: Finish installing Linux Tauri v2 dependencies
+        timeout-minutes: 5
+        run: |
+          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
       - name: Clippy & test Tauri Rust shell on Linux
         run: |
           cargo clippy --manifest-path windows/src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path windows/src-tauri/Cargo.toml
       - name: Smoke-build Linux Tauri bundles (${{ matrix.bundles }})
         working-directory: windows
-        env: { APPIMAGE_EXTRACT_AND_RUN: "1", NO_STRIP: "true" }
+        # CI smoke bundles skip single-threaded fat LTO; linux-release.yml keeps full release LTO.
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
           pnpm tauri build --config src-tauri/tauri.linux.conf.json --bundles ${{ matrix.bundles }}
           find src-tauri/target/release/bundle -maxdepth 3 -type f -ls
@@ -85,31 +212,55 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Install Linux Tauri v2, desktop runtime, keyring, AppArmor & Polkit dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $BASE_APT_PKGS xvfb dbus-x11 gnome-keyring libsecret-tools libglib2.0-bin apparmor polkitd pkexec
+      - name: Start installing Linux Tauri v2, desktop runtime, keyring, AppArmor & Polkit dependencies
+        run: |
+          (
+            set +e
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+              sudo apt-get install -y --no-install-recommends $BASE_APT_PKGS xvfb dbus-x11 gnome-keyring libsecret-tools libglib2.0-bin apparmor polkitd pkexec
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with: { go-version-file: handoff/go.mod, cache: false }
+        with: { go-version-file: handoff/go.mod, cache: true, cache-dependency-path: handoff/go.sum }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: linux-installed-smoke-x64
           workspaces: |
-            core -> core/target
-            guest/near -> guest/near/target
-            guest/sender -> guest/sender/target
-            wallet -> wallet/target
-            windows/src-tauri -> windows/src-tauri/target
+            core -> target
+            agent-worker -> target
+            guest/near -> target
+            guest/sender -> target
+            wallet -> target
+            windows/src-tauri -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with: { version: 10 }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22, cache: pnpm, cache-dependency-path: windows/pnpm-lock.yaml }
+      - name: Finish installing Linux desktop runtime dependencies
+        timeout-minutes: 5
+        run: |
+          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
       - name: Stage pinned Linux CLI, sidecars, Tor Expert Bundle & llama.cpp CPU runtime
+        # CI smoke skips single-threaded fat LTO; linux-release.yml keeps full release LTO.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
           ./scripts/linux/stage-sidecars.sh --stage-llama --llama-backend cpu
           ls -la windows/src-tauri/binaries windows/src-tauri/target/cloud-binaries windows/src-tauri/target/llama-runtime
       - name: Build Tauri frontend & pinned Linux release .deb
         working-directory: windows
-        env: { NO_STRIP: "true" }
+        env:
+          NO_STRIP: "true"
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
           pnpm install --frozen-lockfile && pnpm build
           pnpm tauri build --config src-tauri/tauri.linux.conf.json --config src-tauri/tauri.linux.release.conf.json --bundles deb
