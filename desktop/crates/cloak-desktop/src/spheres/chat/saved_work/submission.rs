@@ -19,6 +19,9 @@ impl SavedWork {
             self.compare(w, cx);
             return;
         }
+        if v.attachment_issue(&self.displayed).is_some() {
+            return;
+        }
         self.submits.insert(
             self.thread_id.clone(),
             Submit {

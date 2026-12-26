@@ -180,14 +180,18 @@ pub(crate) fn render_project_rail(
     if !atts.is_empty() {
         let rows = atts.iter().take(6).map(|a| {
             kv_line(
-                Format::end_truncate(&a.filename, 22),
-                Format::bytes(a.byte_len),
+                Format::middle_truncate(&a.filename, 22),
+                if a.supported {
+                    Format::bytes(a.byte_len)
+                } else {
+                    "Unsupported".into()
+                },
                 cx,
             )
         });
         drawer = drawer.child(
             inset_box(cx)
-                .child(UiSurface::heading_xs(format!("Attached ({})", atts.len())))
+                .child(UiSurface::heading_xs(format!("Files ({})", atts.len())))
                 .children(rows),
         );
     }
@@ -226,6 +230,7 @@ pub(crate) fn render_project_rail(
         let rows = rail.entries.iter().enumerate().map(|(ix, e)| {
             let att = (!e.is_dir && !files_dis).then(|| {
                 let full = root_path.join(&e.rel_path);
+                let label = format!("Attach {}", e.rel_path);
                 let tgt = target.clone();
                 let c = ctx.clone();
                 Btn::ghost(
@@ -233,22 +238,16 @@ pub(crate) fn render_project_rail(
                     "+",
                     move |_, w, cx| {
                         if let Some((s, r)) = tgt.clone() {
-                            c.attach_files(
-                                (s, r),
-                                vec![full.clone()],
-                                Some("Attached read-only file copy to chat."),
-                                w,
-                                cx,
-                            );
+                            c.attach_files((s, r), vec![full.clone()], None, w, cx);
                         }
                     },
                 )
-                .accessibility_label(format!("Attach {}", e.name))
-                .tooltip("Attach a read-only copy of this file to chat")
+                .accessibility_label(label.clone())
+                .tooltip(label)
             });
             let mut row = NavTreeRow::new(
                 ("chat-project-rail-entry", ix),
-                Format::end_truncate(&e.name, 24),
+                Format::middle_truncate(&e.name, 24),
                 e.depth,
             )
             .directory(e.is_dir, e.is_dir);

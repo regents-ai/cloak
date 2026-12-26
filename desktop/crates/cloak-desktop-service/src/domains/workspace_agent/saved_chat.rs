@@ -179,6 +179,16 @@ pub struct SavedThreadView {
     pub unresolved_op_ids: Vec<String>,
     pub has_pending_save: bool,
     pub tool_review: Option<String>,
+    attachment_budget: Result<Option<usize>, &'static str>,
+}
+
+impl SavedThreadView {
+    /// Include keystrokes still in the editor, even before the next draft save.
+    pub fn attachment_issue(&self, prompt: &str) -> Option<&'static str> {
+        self.attachment_budget
+            .and_then(|limit| super::check_attachment_prompt(limit, prompt.trim()))
+            .err()
+    }
 }
 
 /// Result of [`DesktopService::chat_start_turn`] or [`DesktopService::chat_send_waiting_item`].
@@ -1176,6 +1186,8 @@ fn build_thread_view_locked(g: &ServiceInner, thread_id: &str) -> Option<SavedTh
     let last_save_error = effective_save_error(&thread);
     let has_pending_save = thread_has_pending_save(&thread, wa.paranoid_mode);
     Some(SavedThreadView {
+        attachment_budget: super::prepare_agent_attachments(g, &thread, &thread.attachments)
+            .map(|(_, limit)| limit),
         scope,
         content_rev: s.content_rev,
         draft_rev: s.draft_rev,

@@ -1099,6 +1099,9 @@ before requesting this action again."
                             None => "Question removed. You can still copy your edit.".into(),
                         });
                     }
+                    if let Some(files) = waiting_files(cur, &edit.item) {
+                        list = list.child(UiSurface::quiet(files, cx));
+                    }
                     let editor_h = px(112.).min((w.viewport_size().height - px(184.)).max(px(84.)));
                     list = list.child(
                         Textarea::new(&edit.input)
@@ -1589,6 +1592,11 @@ enum WaitCmd {
     Remove,
 }
 
+fn waiting_files(cur: &SavedThreadView, item: &WaitingItem) -> Option<SharedString> {
+    let files = cur.thread.waiting_attachment_names(&item.id);
+    (!files.is_empty()).then(|| format!("Attached · {}", files.join(" · ")).into())
+}
+
 fn question_row(
     ed: &Entity<SavedWork>,
     cur: &SavedThreadView,
@@ -1597,7 +1605,6 @@ fn question_row(
     w: &mut Window,
     cx: &App,
 ) -> AnyElement {
-    let files = cur.thread.waiting_attachment_names(&item.id);
     let mk = |id: &'static str, lbl: &'static str, ghost: bool, dis: bool, cmd: WaitCmd| {
         let (sc, it) = (cur.scope.clone(), item.clone());
         let cb = w.listener_for(ed, move |t, _, w, cx| {
@@ -1608,6 +1615,7 @@ fn question_row(
         } else {
             b_def((id, ix), lbl, cb)
         }
+        .accessibility_label(format!("{lbl} · Question {}", ix + 1))
         .disabled(dis)
     };
     let btns = UiSurface::row_wrap()
@@ -1621,10 +1629,8 @@ fn question_row(
         ))
         .child(mk("waiting-edit", "Edit", true, false, WaitCmd::Edit))
         .child(mk("waiting-remove", "Remove", true, false, WaitCmd::Remove));
-    let sub: Option<SharedString> =
-        (!files.is_empty()).then(|| format!("Attached · {}", files.join(" · ")).into());
     Row::new(format!("{}. {}", ix + 1, item.text))
-        .maybe_subtitle(sub)
+        .maybe_subtitle(waiting_files(cur, item))
         .stacked(true)
         .trailing(btns)
         .render(cx)
@@ -1791,6 +1797,7 @@ impl Render for SavedWork {
 
         let sc_send = sc.clone();
         let reading = v.thread.preparing_files;
+        let file_issue = v.attachment_issue(&self.displayed);
         let send_btn = comp_btn(
             send_id,
             if reading {
@@ -1821,6 +1828,8 @@ impl Render for SavedWork {
             "Choose Stay here or New chat"
         } else if reading {
             "Reading attachments"
+        } else if let Some(issue) = file_issue {
+            issue
         } else {
             "Enter to submit · Shift+Enter for a new line"
         })
@@ -1828,6 +1837,7 @@ impl Render for SavedWork {
             v.thread.draft_submission_busy()
                 || quitting
                 || self.displayed.trim().is_empty()
+                || file_issue.is_some()
                 || self.submits.contains_key(&tid),
         );
         let mut acts = h_flex()
@@ -1906,6 +1916,7 @@ impl Render for SavedWork {
             root = root.child(attachments::attachment_list(
                 v,
                 self.attachment_preview.as_deref(),
+                file_issue,
                 self.attachment_target(&v.thread, cx).is_none(),
                 w,
                 cx,

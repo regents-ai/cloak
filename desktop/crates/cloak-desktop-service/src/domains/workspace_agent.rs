@@ -2258,11 +2258,32 @@ fn validate_agent_attachments(
     attachments: &[ChatAttachment],
     prompt: &str,
 ) -> Result<Option<String>, &'static str> {
+    let (references, limit) = prepare_agent_attachments(g, thread, attachments)?;
+    check_attachment_prompt(limit, prompt)?;
+    Ok(references)
+}
+
+const ATTACHMENT_CONTEXT: &str =
+    "Shorten the message or remove files to fit this model’s context window.";
+
+fn check_attachment_prompt(limit: Option<usize>, prompt: &str) -> Result<(), &'static str> {
+    if limit.is_some_and(|remaining| prompt.len() > remaining) {
+        return Err(ATTACHMENT_CONTEXT);
+    }
+    Ok(())
+}
+
+/// The draft view keeps only the remaining prompt budget. Submission rebuilds the actual payload.
+fn prepare_agent_attachments(
+    g: &ServiceInner,
+    thread: &ConversationThread,
+    attachments: &[ChatAttachment],
+) -> Result<(Option<String>, Option<usize>), &'static str> {
     if attachments.iter().any(|a| !a.supported) {
-        return Err("Remove unsupported attachments before sending or queuing this message.");
+        return Err("Remove unsupported files to send.");
     }
     if attachments.is_empty() || thread.mode != ChatMode::Agent {
-        return Ok(None);
+        return Ok((None, None));
     }
     let route = thread.effective_route_id();
     let model = thread.effective_model_id();
@@ -2275,11 +2296,11 @@ fn validate_agent_attachments(
             wire_to_profile(&g.meta.security_profile),
             g.meta.offline_session_enforced,
         )
-        || (model.is_none_or(|id| id.trim().is_empty()) && name.trim().is_empty())
     {
-        return Err(
-            "To share files with Agent, select a built-in local model in a new, non-isolated chat.",
-        );
+        return Err("Agent files need a new, non-isolated chat with a built-in local model.");
+    }
+    if model.is_none_or(|id| id.trim().is_empty()) && name.trim().is_empty() {
+        return Err("Choose a built-in local model to use files in Agent.");
     }
 
     #[derive(Serialize)]
@@ -2290,9 +2311,8 @@ fn validate_agent_attachments(
         text: &'a str,
     }
 
-    const TEXT_ONLY: &str = "Agent needs complete UTF-8 text files. Remove binary files, images, PDFs and incomplete copies.";
-    const TOO_LARGE: &str =
-        "Agent attachments must fit within 32 KiB including file details and JSON formatting.";
+    const TEXT_ONLY: &str = "Use complete UTF-8 text files in Agent, or switch to Ask.";
+    const TOO_LARGE: &str = "Shorten or remove files. Agent allows 32 KiB including file details.";
     let mut copies = Vec::with_capacity(attachments.len());
     for att in attachments {
         let basename = att.filename.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -2324,13 +2344,15 @@ fn validate_agent_attachments(
         return Err(TOO_LARGE);
     }
     // No tokenizer here. Budget one token per UTF-8 byte when the selected model reports a window.
-    if let Some(m) = find_local_picker_model(&g.workspace_agent.cached_local_models, model, name)
-        && m.context_tokens > 0
-        && prompt.len() + AGENT_REFERENCE_HEADER.len() + json.len() > m.context_tokens as usize
-    {
-        return Err("Shorten the message or remove files to fit this model’s context window.");
-    }
-    Ok(Some(json))
+    let limit = find_local_picker_model(&g.workspace_agent.cached_local_models, model, name)
+        .filter(|m| m.context_tokens > 0)
+        .map(|m| {
+            (m.context_tokens as usize)
+                .checked_sub(AGENT_REFERENCE_HEADER.len() + json.len())
+                .ok_or(ATTACHMENT_CONTEXT)
+        })
+        .transpose()?;
+    Ok((Some(json), limit))
 }
 
 /// Validates a relative path strictly stays inside `root` and refuses secret/env/escape/symlink paths.
@@ -4463,6 +4485,8 @@ impl DesktopService {
                 step: 1,
             };
             t.updated_at = short_now();
+            let id = t.id.clone();
+            return finish_ws_update(&mut g, Some(id));
         }
         g.workspace_agent.snapshot(&g.meta)
     }
