@@ -32317,16 +32317,34 @@
       "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/apps.rs (WP-2E)",
       "platforms": {
         "macos": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "mac.arm64.4f685bc0b.mcp.coinbase.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:33:17Z",
+            "osBuild": "macOS 27.2.1 (26B131), arm64, GPUI driver, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/MacTools.sha256 ab414e84c9f6787c1f8130fdc65f8579621299b0e0dfa1e87b0750a98c3b0d78"
+          }
         },
         "windows": {
           "status": "unverified",
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.4f685bc0b.mcp.coinbase.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:29:39Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 emulated, Xvfb, Dev Q, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxTools.sha256 950c89e429dd7479d5944d3b981fb4fa1a261341611c118adc36e5d12452373b"
+          }
         }
       },
       "notes": []
@@ -32434,16 +32452,34 @@
       "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/apps.rs (WP-2E)",
       "platforms": {
         "macos": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "mac.arm64.4f685bc0b.mcp.gnosis_vpn.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:33:19Z",
+            "osBuild": "macOS 27.2.1 (26B131), arm64, GPUI driver, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/MacTools.sha256 ab414e84c9f6787c1f8130fdc65f8579621299b0e0dfa1e87b0750a98c3b0d78"
+          }
         },
         "windows": {
           "status": "unverified",
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.4f685bc0b.mcp.gnosis_vpn.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:29:44Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 emulated, Xvfb, Dev Q, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxTools.sha256 950c89e429dd7479d5944d3b981fb4fa1a261341611c118adc36e5d12452373b"
+          }
         }
       },
       "notes": []
@@ -32692,16 +32728,34 @@
       "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/apps.rs (WP-2E)",
       "platforms": {
         "macos": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "mac.arm64.4f685bc0b.mcp.monerium.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:33:20Z",
+            "osBuild": "macOS 27.2.1 (26B131), arm64, GPUI driver, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/MacTools.sha256 ab414e84c9f6787c1f8130fdc65f8579621299b0e0dfa1e87b0750a98c3b0d78"
+          }
         },
         "windows": {
           "status": "unverified",
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.4f685bc0b.mcp.monerium.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:29:47Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 emulated, Xvfb, Dev Q, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxTools.sha256 950c89e429dd7479d5944d3b981fb4fa1a261341611c118adc36e5d12452373b"
+          }
         }
       },
       "notes": []
@@ -32809,16 +32863,34 @@
       "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/apps.rs (WP-2E)",
       "platforms": {
         "macos": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "mac.arm64.4f685bc0b.mcp.peer_bridge.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:33:54Z",
+            "osBuild": "macOS 27.2.1 (26B131), arm64, GPUI driver, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/MacTools.sha256 ab414e84c9f6787c1f8130fdc65f8579621299b0e0dfa1e87b0750a98c3b0d78"
+          }
         },
         "windows": {
           "status": "unverified",
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.4f685bc0b.mcp.peer_bridge.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:29:56Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 emulated, Xvfb, Dev Q, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxTools.sha256 950c89e429dd7479d5944d3b981fb4fa1a261341611c118adc36e5d12452373b"
+          }
         }
       },
       "notes": []
@@ -32879,16 +32951,34 @@
       "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/apps.rs (WP-2E)",
       "platforms": {
         "macos": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "mac.arm64.4f685bc0b.mcp.private_funds.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:33:22Z",
+            "osBuild": "macOS 27.2.1 (26B131), arm64, GPUI driver, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/MacTools.sha256 ab414e84c9f6787c1f8130fdc65f8579621299b0e0dfa1e87b0750a98c3b0d78"
+          }
         },
         "windows": {
           "status": "unverified",
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.4f685bc0b.mcp.private_funds.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:29:51Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 emulated, Xvfb, Dev Q, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxTools.sha256 950c89e429dd7479d5944d3b981fb4fa1a261341611c118adc36e5d12452373b"
+          }
         }
       },
       "notes": []
@@ -33043,16 +33133,34 @@
       "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/apps.rs (WP-2E)",
       "platforms": {
         "macos": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "mac.arm64.4f685bc0b.mcp.subagent_delegate.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:42:21Z",
+            "osBuild": "macOS 27.2.1 (26B131), arm64, GPUI driver, local MCP, warm SmolLM2 only",
+            "artifact": "Cloak-Stable-1226/Next-wave/MacTools.sha256 ab414e84c9f6787c1f8130fdc65f8579621299b0e0dfa1e87b0750a98c3b0d78"
+          }
         },
         "windows": {
           "status": "unverified",
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.4f685bc0b.mcp.subagent_delegate.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:41:14Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 emulated, Xvfb, Dev Q, local MCP, warm SmolLM2 only",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxTools.sha256 950c89e429dd7479d5944d3b981fb4fa1a261341611c118adc36e5d12452373b"
+          }
         }
       },
       "notes": []
@@ -33066,16 +33174,34 @@
       "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/apps.rs (WP-2E)",
       "platforms": {
         "macos": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "mac.arm64.4f685bc0b.mcp.tacit_starfish.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:33:15Z",
+            "osBuild": "macOS 27.2.1 (26B131), arm64, GPUI driver, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/MacTools.sha256 ab414e84c9f6787c1f8130fdc65f8579621299b0e0dfa1e87b0750a98c3b0d78"
+          }
         },
         "windows": {
           "status": "unverified",
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.4f685bc0b.mcp.tacit_starfish.local"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:28:59Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 emulated, Xvfb, Dev Q, read-only MCP status, permit, deny, pause, revoke",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxTools.sha256 950c89e429dd7479d5944d3b981fb4fa1a261341611c118adc36e5d12452373b"
+          }
         }
       },
       "notes": []
