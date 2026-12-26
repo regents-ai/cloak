@@ -697,6 +697,13 @@ impl SurplusClient {
         if (200..300).contains(&init_ans.status) { return Ok((init_ans, None)); }
         let (status, resp_hdrs) = (init_ans.status, init_ans.headers.clone());
         let body = init_ans.whole().await.map_err(|s| self.map_send_err(s))?;
+        if status == 429 {
+            let mut err = DoorFailure::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "Surplus is busy.");
+            if let Some((_, wait)) = resp_hdrs.iter().find(|(key, _)| key.eq_ignore_ascii_case("retry-after")) {
+                err = err.with_retry_after(wait);
+            }
+            return Err(err);
+        }
         if status != 402 { let code = if status == 401 || status == 403 { "surplus_unauthorized" } else { "surplus_failed" };
             return Err(DoorFailure::new(StatusCode::BAD_GATEWAY, code, format!("{} returned HTTP {status}.",
                 DoorRoute::Surplus.provider_name()))); }
@@ -1206,7 +1213,11 @@ impl CompositeUpstreamAdapter {
         if api_key.is_none() && wallet.is_none() { return Err(SurplusClient::wallet_required(DoorRoute::Surplus)); }
         Ok((api_key, wallet))
     }
-    fn surplus_recovery(&self, wallet_payment: bool) -> Result<Option<SurplusGuardWriter>, DoorFailure> {
+    async fn surplus_recovery(
+        &self, wallet_payment: bool,
+    ) -> Result<(Option<SurplusGuardWriter>, Option<tokio::sync::OwnedMutexGuard<()>>), DoorFailure> {
+        // Only wallet payments share a recovery record. A key request never signs a 402.
+        let payment = if wallet_payment { Some(self.surplus_gate.clone().lock_owned().await) } else { None };
         let reader = self.surplus_guard_reader.lock().ok().and_then(|g| g.clone());
         let writer = self.surplus_guard_writer.lock().ok().and_then(|g| g.clone());
         if wallet_payment && (reader.is_none() || writer.is_none()) {
@@ -1217,7 +1228,7 @@ impl CompositeUpstreamAdapter {
         if reader.is_some_and(|read| read().is_some()) {
             return Err(SurplusClient::payment_uncertain(DoorRoute::Surplus));
         }
-        Ok(writer)
+        Ok((writer, payment))
     }
     pub(crate) async fn provider_sender(&self, via_tor: bool) -> Result<Arc<SenderSidecarClient>, DoorFailure> {
         let tor_addr = if via_tor {
@@ -1501,8 +1512,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 DoorRoute::BoundlessX402 => Err(DoorFailure::boundless_unavailable()),
                 DoorRoute::Surplus => {
                     let (s, api_key, model, client) = self.prepare_surplus(&openai_body, identity).await?;
-                    let _lock = self.surplus_gate.lock().await;
-                    let writer = self.surplus_recovery(api_key.is_none())?;
+                    let (writer, _payment) = self.surplus_recovery(api_key.is_none()).await?;
                     let mut signed = false;
                     let res = client.chat_completions(
                         &openai_body, model.as_deref(), s.surplus_require_zdr, s.surplus_privacy_level,
@@ -1603,8 +1613,8 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 DoorRoute::BoundlessX402 => Err(DoorFailure::boundless_unavailable()),
                 DoorRoute::Surplus => {
                     let (s, api_key, model, client) = self.prepare_surplus(&openai_body, identity).await?;
-                    let gate_slot = Arc::new(Mutex::new(Some(self.surplus_gate.clone().lock_owned().await)));
-                    let writer = self.surplus_recovery(api_key.is_none())?;
+                    let (writer, payment) = self.surplus_recovery(api_key.is_none()).await?;
+                    let gate_slot = Arc::new(Mutex::new(payment));
                     let (w_settle, signed) = (writer.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
                     let (s_sign, s_settle, gate_settle) = (Arc::clone(&signed), Arc::clone(&signed), Arc::clone(&gate_slot));
                     let handle = client.chat_completions_stream(

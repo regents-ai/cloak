@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Independent Surplus API key requests can run in parallel across chats and connected apps. Wallet payments still run one at a time.
+
 ## v0.12.0-beta.4 (macOS Beta) — 2026-12-26
 
 On beta 3, choose **Cloak → Check for Updates → Download → Install and Restart**.
