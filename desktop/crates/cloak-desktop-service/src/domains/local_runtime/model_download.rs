@@ -217,9 +217,49 @@ pub fn classify_download_outcome(
         ModelError::UnsafePath(_) => K::UnsafePath,
         ModelError::Io(_) | ModelError::Cancelled => K::Io,
     };
+    // Keep transport details (including temporary download URLs) out of the notice and log.
+    let message = match &err {
+        ModelError::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => {
+            "The drive is full. Free up space and try again.".into()
+        }
+        ModelError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            "Check that Cloak can read and write the models folder.".into()
+        }
+        ModelError::Io(_) => {
+            "Cloak couldn’t read or save the model. Check the models folder.".into()
+        }
+        ModelError::Download { detail, .. } => {
+            // Direct downloads report HTTP status first. Range requests report the received
+            // status after the expected one.
+            let status_code = detail
+                .strip_prefix("HTTP ")
+                .or_else(|| {
+                    detail
+                        .strip_prefix("expected HTTP ")?
+                        .rsplit_once(", got ")
+                        .map(|(_, code)| code)
+                })
+                .and_then(|s| s.split_whitespace().next());
+            match status_code {
+                Some("401" | "403") => {
+                    "The host denied access. Choose another model or import a local copy."
+                }
+                Some("404" | "410") => {
+                    "The model file is unavailable. Choose another model or import a local copy."
+                }
+                Some("429" | "503") => "The download host is busy. Try again shortly.",
+                _ if status.has_partials || status.installed_bytes > 0 => {
+                    "The download stopped. Choose Resume to continue."
+                }
+                _ => "The download stopped. Try again.",
+            }
+            .into()
+        }
+        _ => err.to_string(),
+    };
     ModelDownloadOutcome::Failed {
         kind,
-        message: err.to_string(),
+        message,
         detail: format!("{err:?}"),
         status,
     }

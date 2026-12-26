@@ -27,7 +27,7 @@ mod voice;
 mod websites;
 
 pub(crate) use break_ui::WORST_LONG_NAME;
-pub(crate) use catalog::{build_local_model_catalog, detect_host_hardware};
+pub(crate) use catalog::{build_local_model_catalog_with_space, detect_host_hardware};
 pub(crate) use content_tools::reject_windows_reparse_points;
 pub(crate) use model_download::ActiveModelDownload;
 pub(crate) use models_swarm::{

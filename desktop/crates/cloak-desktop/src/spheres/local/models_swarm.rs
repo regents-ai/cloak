@@ -3,7 +3,7 @@
 use crate::spheres::local::break_ui::apply_models_break_ui;
 use crate::spheres::local::catalog::{
     LocalModelEntry, ModelCategoryTab, append_adopted_local_models, best_fit_orcarouter_mlx_id,
-    build_local_model_catalog, detect_host_hardware, external_decision_launch_commands,
+    build_local_model_catalog_with_space, detect_host_hardware, external_decision_launch_commands,
     inspect_kv_cache_readonly, is_orcarouter_abliterated_mlx, model_matches_category,
 };
 use crate::spheres::local::content_tools::read_input_trimmed;
@@ -707,8 +707,13 @@ impl WorkspaceWindow {
             .as_deref()
             .and_then(|t| t.selected_model_id.clone())
             .or_else(|| ui.selected_model_id.clone());
-        let mut live_models =
-            build_local_model_catalog(&host.local_models, &ui.observed_model_statuses, &hw);
+        let free = agent_snap.missing_model_guidance.available_disk_bytes;
+        let mut live_models = build_local_model_catalog_with_space(
+            &host.local_models,
+            &ui.observed_model_statuses,
+            &hw,
+            free,
+        );
         append_adopted_local_models(&mut live_models, &agent_snap.local_models);
         let all_models = apply_models_break_ui(live_models, break_mode);
         let mut cat_models: Vec<LocalModelEntry> = all_models
@@ -831,8 +836,9 @@ impl WorkspaceWindow {
                 cx,
             )
         });
-        let rec_card = recommended
-            .map(|rec| render_recommended_model_card(rec, ram, active_dl.as_ref(), policy, cx));
+        let rec_card = recommended.map(|rec| {
+            render_recommended_model_card(rec, ram, free, active_dl.as_ref(), policy, cx)
+        });
         let cross_card = active_dl.as_ref().map(|dl| {
             let cancel = Btn::of(
                 "models-cross-tab-cancel",
@@ -2012,12 +2018,10 @@ impl WorkspaceWindow {
                             ModelDownloadOutcome::Failed {
                                 kind,
                                 message,
-                                detail,
                                 status,
+                                ..
                             } => {
-                                eprintln!(
-                                    "cloak-desktop: model download failed ({kind:?}): {detail}"
-                                );
+                                eprintln!("cloak-desktop: model download failed ({kind:?})");
                                 (
                                     status,
                                     format!("Download failed for {display_name}: {message}"),
@@ -3696,13 +3700,13 @@ fn render_model_source_row(
 fn render_recommended_model_card(
     rec: &LocalModelEntry,
     host_ram_gib: u32,
+    free: u64,
     active_dl: Option<&ActiveDownloadView>,
     policy: (SecurityProfile, bool, bool),
     cx: &mut Context<WorkspaceWindow>,
 ) -> Stateful<Div> {
     let rec_active =
         active_dl.filter(|a| a.matches_model(&rec.id, rec.pinned_catalog_id.as_deref()));
-    let fits = host_ram_gib >= rec.min_ram_gib;
     let online_ok = direct_downloads_allowed(policy.0, policy.1);
     UiSurface::titled_card(
         "local-models-recommended-card",
@@ -3719,7 +3723,7 @@ fn render_recommended_model_card(
                     format!(
                         "{} · {} · {}",
                         model_requirements(rec),
-                        Format::pick(fits, "Fits this machine", "Needs more RAM"),
+                        rec.fit_label(host_ram_gib, free),
                         rec.license
                     ),
                     cx,
