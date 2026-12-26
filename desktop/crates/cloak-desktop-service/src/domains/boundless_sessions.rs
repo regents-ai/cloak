@@ -545,11 +545,6 @@ pub(super) enum CloudRouteChange {
 }
 
 impl BoundlessRuntimeState {
-    pub(crate) fn invalidate_all(&mut self) {
-        self.active_session = None;
-        self.active_passes.clear();
-    }
-
     pub(crate) fn push_receipt(&mut self, entry: BoundlessReceiptEntry) {
         self.recent_receipts.push_front(entry);
         while self.recent_receipts.len() > MAX_BOUNDLESS_RECEIPTS {
@@ -963,7 +958,7 @@ impl DesktopService {
             expires_at_unix,
         };
         let snap = session.snapshot(now);
-        g.boundless.active_session = Some(session);
+        replace_session(&mut g, Some(session));
         broadcast_workspace_update(&mut g, None);
         Ok(snap)
     }
@@ -976,7 +971,7 @@ impl DesktopService {
                 .values()
                 .any(ScopedCloudAgentPass::is_boundless)
         {
-            g.boundless.active_session = None;
+            replace_session(&mut g, None);
             g.boundless
                 .active_passes
                 .retain(|_, pass| !pass.is_boundless());
@@ -1260,7 +1255,7 @@ impl DesktopService {
             return Err("The 1-hour Boundless session ended before signing.".into());
         };
         if !session.is_live(now, policy_epoch, service_gen, &spend_fp, apps_paused) {
-            g.boundless.active_session = None;
+            replace_session(&mut g, None);
             broadcast_workspace_update(&mut g, None);
             return Err("The 1-hour Boundless session expired or policy changed.".into());
         }
@@ -1286,7 +1281,7 @@ impl DesktopService {
                 .remaining_micro_usd()
                 .is_some_and(|rem| rem < BOUNDLESS_MIN_QUOTE_MICRO_USD)
         {
-            g.boundless.active_session = None;
+            replace_session(&mut g, None);
         }
         broadcast_workspace_update(&mut g, None);
         Ok(())
@@ -1621,6 +1616,14 @@ fn uses_cloud_route(policy: &cloak_core::ConnectedAppPolicy, default: DoorRoute)
     !policy.is_paused && !policy.local_only && policy.route.unwrap_or(default) != DoorRoute::Local
 }
 
+fn replace_session(g: &mut ServiceInner, next: Option<BoundlessTaskSession>) {
+    if let Some(prior) = g.boundless.active_session.take() {
+        g.workspace_agent.dismiss_boundless_reviews(prior.rail);
+    }
+    g.boundless.active_session = next;
+}
+
 pub(crate) fn invalidate_boundless_in(g: &mut ServiceInner) {
-    g.boundless.invalidate_all();
+    replace_session(g, None);
+    g.boundless.active_passes.clear();
 }

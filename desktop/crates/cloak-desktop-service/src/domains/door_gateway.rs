@@ -3,7 +3,7 @@
 //! snapshot/restore, bounded single-worker Tor cover traffic, and local grammar-constrained
 //! prompt rewriter wiring.
 
-use super::boundless_sessions::{CloudRouteChange, next_allowed_route};
+use super::boundless_sessions::{CloudRouteChange, invalidate_boundless_in, next_allowed_route};
 
 mod backups;
 mod neural_pii;
@@ -3081,7 +3081,7 @@ impl DesktopService {
 
         if token_tor.is_some() {
             rt.door_state.cancel_boundless_review();
-            crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
+            invalidate_boundless_in(&mut self.lock_inner());
         }
         if cfg.neural_pii_enabled == Some(false) {
             rt.neural_pii.invalidate();
@@ -3096,7 +3096,7 @@ impl DesktopService {
                     ..Default::default()
                 });
             });
-            crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
+            invalidate_boundless_in(&mut self.lock_inner());
             if cfg == DoorGatewayConfig::default() {
                 rt.generation.fetch_add(1, Ordering::SeqCst);
                 rt.notify_ui();
@@ -3218,7 +3218,7 @@ impl DesktopService {
                 }
                 if route == DoorRoute::Local {
                     rt.door_state.set_connected_app_route(route);
-                    g.boundless.invalidate_all();
+                    invalidate_boundless_in(&mut g);
                 }
                 (route, stage)
             };
@@ -3231,7 +3231,7 @@ impl DesktopService {
             if saved.is_ok() && !stage && route.is_cloud() {
                 rt.door_state.set_connected_app_route(route);
                 if previous != route {
-                    g.boundless.invalidate_all();
+                    invalidate_boundless_in(&mut g);
                 }
             }
             g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);

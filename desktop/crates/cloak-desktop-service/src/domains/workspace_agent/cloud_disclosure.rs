@@ -1,7 +1,27 @@
 //! Folder disclosure for cloud agents. Rebuild the exact review after route resolution.
 use super::*;
+use crate::domains::boundless_sessions::BoundlessRailKind;
 
 impl WorkspaceAgentState {
+    /// A replacement spending session needs a fresh review, including in background chats.
+    pub(crate) fn dismiss_boundless_reviews(&mut self, rail: BoundlessRailKind) {
+        let mut changed = false;
+        for thread in &mut self.threads {
+            if thread.cloud_inspector.as_ref().is_some_and(|review| {
+                review.spend_cap_micros.is_some()
+                    && BoundlessRailKind::from_route_id(&review.route_id) == Some(rail)
+            }) {
+                let thread = Arc::make_mut(thread);
+                thread.restore_cloud_draft();
+                thread.run_state = AgentRunState::Ready;
+                changed = true;
+            }
+        }
+        if changed {
+            self.bump_search_revision();
+        }
+    }
+
     pub(super) fn cloud_approval_current(&self, t: &ConversationThread, policy_epoch: u64) -> bool {
         let (Some(pending), Some(grant), Some(preview)) = (
             t.pending_cloud_prompt.as_deref(),
