@@ -53,6 +53,7 @@ pub(super) const fn cloud_provider_display_label(key: CloudProviderKey) -> &'sta
 const fn cloud_sub_route_for_tab(tab: CloudTab) -> CloudSubRoute {
     match tab {
         CloudTab::Overview => CloudSubRoute::Overview,
+        CloudTab::Wallets => CloudSubRoute::Wallets,
         CloudTab::Activity => CloudSubRoute::Activity,
         CloudTab::Provider(key) => match key {
             CloudProviderKey::Zkapi => CloudSubRoute::ZkApi,
@@ -279,6 +280,7 @@ impl WorkspaceWindow {
                 ui.selected_item_id = None;
             }
             if tab_changed {
+                ui.wallet_center.reset();
                 ui.clear_idle_wallet_setup();
             }
             ui.pearl_section = CloudSubRoute::Pearl;
@@ -378,7 +380,7 @@ impl WorkspaceWindow {
             .child(WindowStore::mount_hook(move |window, cx| {
                 CloudSphereGlobal::ensure_window_eviction(&win_id_evict, window, cx);
             }))
-            .when(!tabs.is_empty(), |el| el.child(Self::render_cloud_header_bar(&ui, &tabs, cx)))
+            .child(Self::render_cloud_header_bar(&ui, &tabs, cx))
             .when(preview != BreakUiMode::Normal, |el| {
                 el.child(div().px_4().pt_2().child(BreakUiHarness::preview_banner(
                     preview,
@@ -394,7 +396,7 @@ impl WorkspaceWindow {
                         .child(PostureBanner::new(NoticeTone::InfoBlue, note).render(cx)),
                 )
             })
-            .when(tabs.is_empty(), |el| {
+            .when(tabs.is_empty() && ui.active_tab != CloudTab::Wallets, |el| {
                 let title = Format::pick(
                     offline,
                     "Strict Offline Session is active",
@@ -453,7 +455,10 @@ impl WorkspaceWindow {
                         .child(self.provider_gallery(&ui, &schemas, &taxonomy, stamp, None, cx))),
                 )
             })
-            .when(!tabs.is_empty(), |el| {
+            .when(ui.active_tab == CloudTab::Wallets, |el| {
+                el.child(self.render_wallet_center(&ui, cx))
+            })
+            .when(!tabs.is_empty() && ui.active_tab != CloudTab::Wallets, |el| {
                 let pane = div().flex_1().min_h_0().w_full().min_w_0().overflow_hidden();
                 el.child(if ui.active_tab == CloudTab::Activity {
                     pane.child(self.render_cloud_activity_tab(&ui, cx))
@@ -500,13 +505,23 @@ impl WorkspaceWindow {
                     LucideIcon::LayoutGrid,
                     "Overview",
                 ))
-                .child(Self::cloud_provider_button(ui, None, cx))
+                .when(!tabs.is_empty(), |row| {
+                    row.child(Self::cloud_provider_button(ui, None, cx))
+                })
                 .child(tab_button(
-                    CloudTab::Activity,
-                    "cloud-tab-activity",
-                    LucideIcon::Activity,
-                    "Activity",
-                )),
+                    CloudTab::Wallets,
+                    "cloud-tab-wallets",
+                    LucideIcon::KeyRound,
+                    "Wallets",
+                ))
+                .when(!tabs.is_empty(), |row| {
+                    row.child(tab_button(
+                        CloudTab::Activity,
+                        "cloud-tab-activity",
+                        LucideIcon::Activity,
+                        "Activity",
+                    ))
+                }),
         );
         UiSurface::col()
             .id("cloud-sphere-tabs-header")
@@ -515,7 +530,7 @@ impl WorkspaceWindow {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(row)
-            .when(ui.providers_menu_open, |el| {
+            .when(!tabs.is_empty() && ui.providers_menu_open, |el| {
                 el.child(Self::render_cloud_providers_menu(ui, tabs, cx))
             })
     }

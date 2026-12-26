@@ -56,6 +56,22 @@ class CapabilityManifestTests(unittest.TestCase):
         ):
             self.assertEqual(by_id[cap_id]["statusTier"], "implemented")
 
+    def test_desktop_wallet_routes_require_fresh_evidence_for_every_desktop_os(self) -> None:
+        caps = {c["id"]: c for c in gcm.build_manifest(evidence_records=[])["capabilities"]}
+        for name in ("shared_wallet_accounts", "shared_wallet_agent_access", "starfish_native_wallet"):
+            with self.subTest(name=name):
+                cap = caps[name]
+                self.assertEqual(cap["sourceImplementation"], "present")
+                self.assertFalse(cap["releasedArtifactAvailability"]["released"])
+                self.assertEqual(cap["statusTier"], "implemented")
+                evidence = cap["behavioralVerification"]
+                self.assertIn("core/crates/cloak-core/src/shared_wallet.rs", evidence["trackedFiles"])
+                self.assertEqual(set(evidence["requiredPlatforms"]), {"macos", "windows", "linux"})
+                for os in evidence["requiredPlatforms"]:
+                    self.assertEqual(cap["callerWiring"][os], "wired")
+                    self.assertNotEqual(evidence["platforms"][os]["status"], "passed")
+        self.assertEqual(caps["shared_wallet_agent_access"]["defaultState"], "denied_until_owner_grant")
+
     def test_compute_files_sha256_normalizes_crlf_line_endings(self) -> None:
         import tempfile
 

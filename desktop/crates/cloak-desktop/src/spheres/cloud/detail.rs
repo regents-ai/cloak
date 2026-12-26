@@ -159,8 +159,14 @@ pub(super) fn inspect_credentials_vault_readonly(
                     snap.configured_keys.insert(pid, mask_secret_hint(raw));
                 }
             }
-            for w in store.list_wallets() {
-                snap.wallet_addresses.entry(w.kind).or_insert(w.address);
+            for &(_, kind, _) in cloak_core::shared_wallet::PROVIDERS {
+                if let Some(address) = store.connected_address(kind) {
+                    if kind == WalletKind::Tempo {
+                        snap.boundless_key_exportable =
+                            store.wallet_address_for_kind(kind) == Some(address.as_str());
+                    }
+                    snap.wallet_addresses.insert(kind, address);
+                }
             }
         }
         Ok(None) => {}
@@ -605,11 +611,9 @@ async fn probe_provider_health_inner(
     let (api_key, wallet_addr) = match open_existing_vault(&ctx.data_dir)
         .map_err(|e| ctx.fail("Vault read failed", Some(e)))?
     {
-        Some(s) if ctx.key == CloudProviderKey::OpenGradient => (
-            None,
-            s.wallet_address_for_kind(WalletKind::OpenGradient)
-                .map(str::to_owned),
-        ),
+        Some(s) if ctx.key == CloudProviderKey::OpenGradient => {
+            (None, s.connected_address(WalletKind::OpenGradient))
+        }
         Some(s) => (
             s.provider_api_key(ctx.route_id)
                 .map(|k| SecretBuf::new(k.to_owned())),
@@ -1079,6 +1083,7 @@ enum CloudRow {
 impl CloudUiState {
     fn needs_lock_cleanup(&self) -> bool {
         self.last_observed_locked != Some(true)
+            || self.wallet_center.active()
             || !self.provider_key_inputs.is_empty()
             || self.vault_passphrase_input.is_some()
             || self.vault_confirm_input.is_some()
@@ -1130,12 +1135,22 @@ impl WorkspaceWindow {
                 st.provider_uses_tor(k, s.security_profile),
             ),
             CloudTab::Overview => ("overview", false),
+            CloudTab::Wallets => return None,
             CloudTab::Activity => ("activity", false),
         };
         GuardToken::from_session(s, st.refresh_generation, Some(route), via_tor)
     }
 
     pub(super) fn sync_cloud_jobs(&self, cx: &mut Context<Self>) {
+        if self.active_sphere != CloakSphere::Cloud
+            && self
+                .cloud_state(cx)
+                .is_some_and(|ui| ui.wallet_center.active())
+        {
+            let state = self.cloud_state_mut(cx);
+            state.wallet_center.reset();
+            state.clear_idle_wallet_setup();
+        }
         let scope = self.cloud_scope(cx);
         let jobs = cx
             .default_global::<CloudJobStore>()
@@ -1400,6 +1415,7 @@ impl WorkspaceWindow {
                         .windows
                         .get_mut(&this.window_id)
                 {
+                    st.wallet_center.reset();
                     st.abort_in_flight_network_ops();
                     st.vault_scan.cancel();
                     st.provider_key.cancel();

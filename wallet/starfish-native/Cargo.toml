@@ -1,0 +1,31 @@
+[package]
+name = "cloak-starfish-native"
+workspace = "../../desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Starfish Beta wallet, sealed custody and spend proofs for native Cloak hosts"
+
+[dependencies]
+anyhow.workspace = true
+chacha20poly1305.workspace = true
+cloak-core.workspace = true
+hex.workspace = true
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sha3 = "0.10.9"
+tempfile.workspace = true
+zeroize = "1"
+
+# Keep the full wallet, spend relation and ledger on one reviewed revision.
+tacit-wallet-v2 = { git = "https://github.com/z0r0z/tacit", rev = "7bacc0a480fab812c097dcaa84cba5a650963b77" }
+tacit-spend-v2 = { git = "https://github.com/z0r0z/tacit", rev = "7bacc0a480fab812c097dcaa84cba5a650963b77" }
+tacit-block-v2 = { git = "https://github.com/z0r0z/tacit", rev = "7bacc0a480fab812c097dcaa84cba5a650963b77", features = ["tree"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

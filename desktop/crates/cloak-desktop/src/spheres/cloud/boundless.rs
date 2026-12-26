@@ -259,8 +259,8 @@ fn tour_steps(track: BoundlessTourTrack) -> &'static [(&'static str, &'static st
             ),
             (
                 "One shared self-custodial wallet",
-                "Your Boundless wallet lives in Cloak's local encrypted vault. You can copy its \
-                 address, bridge USDC in Private Funds, or export the private key after verifying it's you.",
+                "Your Boundless wallet lives in Cloak's encrypted storage. You can copy its \
+                 address, bridge USDC in Private Funds or back up your account in Wallets.",
                 "Funds",
             ),
             (
@@ -1028,6 +1028,7 @@ impl WorkspaceWindow {
         else {
             return form.row(self.tempo_wallet_setup(cx));
         };
+        let can_export = st.vault_snapshot.boundless_key_exportable;
         let export_busy = self.boundless_ui.export_busy;
         let export_error = self.boundless_ui.export_error.clone();
         let short = format!(
@@ -1063,8 +1064,10 @@ impl WorkspaceWindow {
             .items_center()
             .child(copy)
             .children(self.wallet_actions("boundless", None, cx))
-            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
-            .child(export);
+            .when(can_export, |row| {
+                row.child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
+                    .child(export)
+            });
         form.sub("Wallet Address", short, actions, cx)
             .when_some(self.wallet_fields("boundless", cx), FormPageBuilder::row)
             .when_some(export_error, |f, err| {

@@ -1044,16 +1044,29 @@ pub(crate) fn load_provider_wallet_readonly(
     workspace_root: &Path,
     readonly_host_dir: Option<&Path>,
 ) -> Result<Option<(String, WalletSigningKey)>, String> {
+    let Some((app, _, _)) = cloak_core::shared_wallet::PROVIDERS
+        .iter()
+        .find(|(_, k, _)| *k == kind)
+    else {
+        return Ok(None);
+    };
+    load_app_wallet_readonly(app, workspace_root, readonly_host_dir)
+}
+
+pub(crate) fn load_app_wallet_readonly(
+    app: &str,
+    workspace_root: &Path,
+    readonly_host_dir: Option<&Path>,
+) -> Result<Option<(String, WalletSigningKey)>, String> {
+    // A local routing decision (including a disconnect or unreadable registry)
+    // must never fall back to a different host's signer.
+    let ro = match workspace_root.join("wallet/accounts.seal").try_exists() {
+        Ok(false) => readonly_host_dir,
+        _ => None,
+    };
     Ok(
-        with_readonly_credential_stores(workspace_root, readonly_host_dir, |store| {
-            let addr = store.wallet_address_for_kind(kind)?.trim().to_owned();
-            if addr.is_empty() {
-                return None;
-            }
-            let key = store.wallet_signing_key_for_kind(kind)?;
-            Some((addr, key))
-        })?
-        .map(|(v, _)| v),
+        with_readonly_credential_stores(workspace_root, ro, |store| store.signer_for_app(app))?
+            .map(|(v, _)| v),
     )
 }
 

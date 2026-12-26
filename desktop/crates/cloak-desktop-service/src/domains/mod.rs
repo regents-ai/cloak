@@ -31,6 +31,7 @@ pub mod preferences;
 pub mod quill;
 pub mod runtime_packs;
 pub mod secrets_broker_ops;
+pub mod shared_wallet;
 pub mod skycloak;
 pub mod taskmarket;
 pub mod types;

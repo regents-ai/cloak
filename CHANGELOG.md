@@ -4,6 +4,14 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Choose an existing EVM payer in [Wallets & Recovery](docs/shared-wallet.md). Keep independent seeds together, add addresses and archive an account without deleting it. Existing wallets keep their keys and backups.
+- Give a registered local agent 24-hour access to an address or unsigned Base USDC drafts. Revoke access and dismiss proposals from Wallets.
+- Set up Starfish with an existing EVM account after verifying the owner and Tacit identity. Existing Starfish wallets remain separate.
+
+- Create or restore a Starfish wallet in Private → Tacit. Scan balances and prepare private proofs in Cloak with a separate owner check. Save an encrypted backup when creating a new wallet. Signing and submission stay locked.
+
+- Private → Tacit can open Starfish Beta address cards and offline note reports. Prepare deposits, private sends, withdrawals and emergency exit reviews. Local agents can propose a transaction with a separate grant. The desktop never signs or broadcasts it.
+- Check for a pinned Starfish Ziren block prover, install a verified local build and manage a single offline proving job on supported systems.
 - Windows and Linux build scripts now default to 0.12.0-beta.2. Their public downloads have separate release dates.
 - Reduce stack use during CLI startup so Windows development builds can open commands reliably.
 

@@ -502,6 +502,14 @@ impl ContextBackend for DesktopContextBackend {
             .flatten()
     }
 
+    fn wallet_access_epoch(&self) -> Option<(u64, u64)> {
+        let inner = self.inner_weak.upgrade()?;
+        let g = inner.lock().ok()?;
+        self.door_state.lock().ok()?.as_ref()?;
+        (!g.fixture_mode && !self.read_only() && !g.meta.apps_paused && g.is_private_unlocked())
+            .then_some((g.meta.service_generation, g.presence_lock_epoch))
+    }
+
     fn supports_assignments(&self) -> bool {
         !self.read_only() && cloak_agent_client::locate_agent_worker_binary().is_some()
     }
@@ -875,6 +883,12 @@ impl ContextBackend for DesktopContextBackend {
     fn on_science_mutation(&self, tool: &str) {
         self.notify(ServiceEventKind::ScienceUpdated {
             tool: tool.to_owned(),
+        });
+    }
+
+    fn on_wallet_proposal(&self) {
+        self.notify(ServiceEventKind::AgentHomeUpdated {
+            announcement: "New payment proposal in Wallets.".into(),
         });
     }
 

@@ -963,6 +963,7 @@ impl PrivateFundsUiState {
         wipe_opt_secret(&mut self.preview.railgun_viewing_key_revealed);
         #[cfg(feature = "pack-private-crypto")]
         {
+            self.tacit.clear_wallet();
             self.seal.clear_secrets();
             self.monerium.clear_secrets();
             self.aztec.clear_secrets();
@@ -1307,6 +1308,10 @@ impl PrivateFundsUiState {
                 64,
                 |s, v| {
                     if s.active_rail != PrivateFundsRailId::PrivacyPoolsV2 || s.amount_draft != v {
+                        #[cfg(feature = "pack-private-crypto")]
+                        if s.active_rail == PrivateFundsRailId::Tacit && s.amount_draft != v {
+                            s.tacit.amount_edited();
+                        }
                         s.amount_draft = v;
                         s.edit_invalidate("Amount");
                     }
