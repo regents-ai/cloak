@@ -3,6 +3,24 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.12.0-beta.2</title>
+            <pubDate>Fri, 25 Dec 2026 18:46:53 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2623</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.2 for Mac
+
+- Open Quill to chat, review agent requests and compare forecasts without placing an order.
+- Connect coding agents without changing models. Follow their tasks in Chat and stop one worker at a time.
+- Keep typing when you dock a chat. Pick a provider by logo or search by name in Connected Apps.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.2-2623/Regents-Cloak-0.12.0-beta.2-2623.dmg" length="136937490" type="application/octet-stream" sparkle:edSignature="sEMbkf0WGep7nsxagcXewO4tq5RagLW5tk7WJgM/I7Yl2nQEVcNjEhIa2pAyL3fA4D4hJdu8Cwb3hyz0FDp5BA=="/>
+        </item>
+        <item>
             <title>0.12.0-beta.1</title>
             <pubDate>Wed, 23 Dec 2026 14:55:30 -0500</pubDate>
             <link>https://regents.sh/cloak</link>
