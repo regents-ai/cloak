@@ -309,6 +309,8 @@ fn rail_item_button(
 }
 
 pub struct WorkspaceWindow {
+    // Bundled helpers are fixed for the lifetime of the app. Avoid probing disk on every frame.
+    pub(crate) voice_available: bool,
     pub(crate) service: DesktopService,
     pub(crate) window_id: String,
     pub(crate) settings_presentation: Presentation,
@@ -505,8 +507,11 @@ impl WorkspaceWindow {
             if w.is_window_active() {
                 ws.on_window_activated_check_private_unlock(cx);
                 ws.sync_update_preferences(cx);
-            } else if matches!(ws.settings_presentation, Presentation::Inline) {
-                ws.cancel_shortcut_recording(cx);
+            } else {
+                ws.finish_window_dictation(w, cx);
+                if matches!(ws.settings_presentation, Presentation::Inline) {
+                    ws.cancel_shortcut_recording(cx);
+                }
             }
         })
         .detach();
@@ -562,6 +567,7 @@ impl WorkspaceWindow {
             .flatten();
 
         let mut ws = Self {
+            voice_available: service.voice_input_available(),
             service,
             window_id,
             settings_presentation: Default::default(),
@@ -1256,7 +1262,7 @@ impl WorkspaceWindow {
             self.invalidate_local_notebooks(cx);
             self.last_locked_title_cleared = true;
             self.bump_all_door_field_gens();
-            let _ = self.service.voice_stop_dictation();
+            self.service.voice_cancel_dictation();
             self.teardown_private_funds_on_leave(cx);
             #[cfg(feature = "pack-work-markets")]
             self.pearl_ui.clear_sensitive();
@@ -1832,7 +1838,6 @@ impl WorkspaceWindow {
         let (icon_only, vertical) = (layout == LayoutTier::Medium, layout == LayoutTier::Wide);
         let dark = cx.theme().is_dark();
         let orange: Hsla = NoticeTone::SecurityOrange.border_color(cx).into();
-        let green: Hsla = NoticeTone::LiveGreen.border_color(cx).into();
         let purple: Hsla = rgb(if dark { 0xdb34f2 } else { 0xcb30e0 }).into();
         let (profile_lbl, profile_dot) = if door.paranoid.enabled {
             let degraded = door.paranoid.status.missing_prerequisite.is_some()
@@ -1842,7 +1847,7 @@ impl WorkspaceWindow {
             ("Offline", orange)
         } else {
             match sess.security_profile {
-                SecurityProfile::LocalOnly => ("Local", green),
+                SecurityProfile::LocalOnly => ("Local", cx.theme().muted_foreground),
                 SecurityProfile::AnonCloud => ("Anon", purple),
                 SecurityProfile::PrivateCloud => ("Normal", cx.theme().primary),
             }
@@ -2494,6 +2499,7 @@ impl WorkspaceWindow {
 
     fn render_top_status_strip(
         &self,
+        mic: Option<Button>,
         door: &DoorGatewaySnapshot,
         layout: LayoutTier,
         narrow_collapse: bool,
@@ -2611,6 +2617,7 @@ impl WorkspaceWindow {
                 },
             )
             .child(quick_btn)
+            .children(mic)
             .child(wheel_btn)
             .child(agents_btn)
             .child(sigil)
@@ -2761,6 +2768,7 @@ impl WorkspaceWindow {
                     .or_else(|| window.focused(cx))
                     .unwrap_or_else(|| self.window_focus.clone());
                 self.context_prompt_restore = Some((prompt.prompt_id, prev));
+                self.finish_window_dictation(window, cx);
                 window.focus(&self.context_prompt_focus[3], cx);
             }
         } else if let Some((_, prev)) = self.context_prompt_restore.take()
@@ -2786,7 +2794,7 @@ impl WorkspaceWindow {
         true
     }
 
-    fn can_use_workspace_shortcut(&self, window: &mut Window, cx: &mut App) -> bool {
+    pub(crate) fn can_use_workspace_shortcut(&self, window: &mut Window, cx: &mut App) -> bool {
         !self.session.read(cx).locked
             && self.active_context_prompt.is_none()
             && !self.onboarding.modal_open
@@ -2795,9 +2803,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn can_use_workspace_menu(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.can_use_workspace_shortcut(window, cx)
-            && !self.is_quick_bar_open(cx)
-            && !self.is_command_wheel_open(cx)
+        self.can_use_workspace_shortcut(window, cx) && !self.is_command_wheel_open(cx)
     }
 
     pub(crate) fn toggle_chat_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -2838,14 +2844,19 @@ impl WorkspaceWindow {
         {
             return;
         }
-        if !window.has_active_dialog(cx) && Self::is_explicit_shell_overlay_chord(&ev.keystroke) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        if Self::is_explicit_shell_overlay_chord(&ev.keystroke) {
             if !self.is_command_wheel_open(cx) {
                 self.sync_command_wheel_visibility(cx);
             }
             if self.handle_shell_shortcut(&ev.keystroke, window, cx) {
                 cx.stop_propagation();
+                return;
             }
         }
+        self.handle_voice_key(ev, window, cx);
     }
 
     fn handle_root_key_down(
@@ -3474,12 +3485,14 @@ impl Render for WorkspaceWindow {
             .flatten();
 
         let main_body = self.render_main_body(window, pane_w, door.cover_traffic.tor_available, cx);
-        let top_strip = self.render_top_status_strip(&door, layout, narrow_collapse, cx);
+        let (mic, voice_bar) = self.render_voice_bar(window, cx);
+        let top_strip = self.render_top_status_strip(mic, &door, layout, narrow_collapse, cx);
         let main_col = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .child(top_strip)
+            .children(voice_bar)
             .children(popover)
             .children(breadcrumb)
             .children(tour_strip)
@@ -3523,6 +3536,7 @@ impl Render for WorkspaceWindow {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .capture_key_down(cx.listener(Self::handle_root_capture_key_down))
+            .capture_key_up(cx.listener(Self::finish_push_to_talk))
             .on_key_down(cx.listener(Self::handle_root_key_down))
             .child(
                 h_flex()

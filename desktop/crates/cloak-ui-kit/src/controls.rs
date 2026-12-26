@@ -1411,7 +1411,7 @@ impl VirtualList {
     }
 }
 
-/// Calm inline status indicator, dot, and Okabe-Ito privacy posture pill.
+/// Inline status and privacy indicators. Reserve color for live signals and warnings.
 pub struct StatusPill;
 
 impl StatusPill {
@@ -1443,38 +1443,32 @@ impl StatusPill {
             .text_xs()
             .text_color(ink)
             .whitespace_nowrap()
-            .when(tone != NoticeTone::Neutral, |r| {
-                r.font_medium().child(Self::dot(tone, 6.0, cx))
+            .when(tone == NoticeTone::LiveGreen, |r| {
+                r.child(BrandMark::icon(LucideIcon::Check, 13.))
             })
+            .when(
+                !matches!(tone, NoticeTone::Neutral | NoticeTone::LiveGreen),
+                |r| r.font_medium().child(Self::dot(tone, 6.0, cx)),
+            )
             .child(trunc(label))
     }
 
     pub fn privacy(label: impl Into<SharedString>, tone: PrivacyBadgeTone, cx: &App) -> Div {
-        let dark = cx.theme().is_dark();
-        let accent: Hsla = tone.accent_color(cx).into();
-        let (bg_a, bd_a) = if tone == PrivacyBadgeTone::Neutral {
-            (if dark { 0.16 } else { 0.12 }, 0.22)
-        } else if dark {
-            (0.14, 0.28)
+        let ink = if tone == PrivacyBadgeTone::Caution {
+            cx.theme().danger
         } else {
-            (0.10, 0.24)
+            cx.theme().muted_foreground
         };
         h_flex()
-            .flex_shrink_0()
-            .wrap_safe()
-            .px_2()
-            .py_0p5()
+            .min_w_0()
             .gap_1()
             .items_center()
-            .rounded_full()
-            .bg(accent.opacity(bg_a))
-            .border_1()
-            .border_color(accent.opacity(bd_a))
             .text_xs()
-            .text_color(cx.theme().foreground)
-            .whitespace_nowrap()
-            .truncate()
-            .child(format!("{} {}", tone.shape_marker(), label.into()))
+            .text_color(ink)
+            .when(tone == PrivacyBadgeTone::Caution, |r| {
+                r.child(BrandMark::icon(LucideIcon::TriangleAlert, 13.))
+            })
+            .child(trunc(label))
     }
 }
 

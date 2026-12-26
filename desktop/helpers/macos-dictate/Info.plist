@@ -7,9 +7,9 @@
     <key>CFBundleName</key>
     <string>cloak-dictate</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.2.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Cloak uses on-device Apple Speech recognition for private local dictation with zero cloud audio upload.</string>
     <key>NSMicrophoneUsageDescription</key>

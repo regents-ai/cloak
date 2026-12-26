@@ -100,7 +100,37 @@ impl LocalFolderRagIndex {
                  vec_i8 BLOB NOT NULL,
                  FOREIGN KEY(chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
              );",
-        )?; Ok(()) }
+        )?;
+        self.upgrade_search_tokens()
+    }
+
+    // Only the derived postings change. Keep original excerpts, citations, grants and vector IDs intact.
+    fn upgrade_search_tokens(&self) -> Result<(), RagError> {
+        let version: i32 = self.conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version >= SCRIPT_TOKENS {
+            return Ok(());
+        }
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)?;
+        let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < SCRIPT_TOKENS {
+            let mut old = tx.prepare("SELECT id, relative_path, COALESCE(title,''), tags, wikilinks, content FROM chunks")?;
+            let mut rows = old.query([])?;
+            let mut delete = tx.prepare(DELETE_SEARCH_ROW)?;
+            let mut insert = tx.prepare(INSERT_SEARCH_ROW)?;
+            while let Some(row) = rows.next()? {
+                let id = row.get::<_, i64>(0)?;
+                let fields: [String; 5] = [row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?];
+                if fields.iter().any(|text| text.contains(unspaced_letter)) {
+                    delete.execute(params![id, fields[0], fields[1], fields[2], fields[3], fields[4]])?;
+                    index_search_row(&mut insert, id, fields.each_ref().map(String::as_str))?;
+                }
+            }
+            tx.pragma_update(None, "user_version", SCRIPT_TOKENS)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn add_and_index_folder(&mut self, folder_path: &Path) -> Result<RagFolderSummary, RagError> {
         let canonical = fs::canonicalize(folder_path).map_err(|_| RagError::InvalidFolder(folder_path.display().to_string()))?;
         if !canonical.is_dir() { return Err(RagError::InvalidFolder(canonical.display().to_string())); } let path_str = canonical.to_string_lossy().to_string();
@@ -122,10 +152,13 @@ impl LocalFolderRagIndex {
                 params![folder_id, rel_path, mtime_secs, byte_size, meta.title, tags_json, links_json],)?; let file_id = tx.last_insert_rowid();
             let mut ins_chunk = tx.prepare_cached(
                 "INSERT INTO chunks(file_id, folder_id, relative_path, start_line, end_line, title, tags, wikilinks, content) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",)?;
-            let mut ins_fts = tx.prepare_cached("INSERT INTO chunks_fts(rowid, relative_path, title, tags, wikilinks, content) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",)?;
+            let mut ins_fts = tx.prepare_cached(INSERT_SEARCH_ROW)?;
             let title_str = meta.title.as_deref().unwrap_or(""); for (start_line, end_line, content) in chunks {
                 ins_chunk.execute(params![file_id, folder_id, rel_path, start_line as i64, end_line as i64, meta.title, tags_flat, links_flat, content])?;
-                ins_fts.execute(params![tx.last_insert_rowid(), rel_path, title_str, tags_flat, links_flat, content])?; } } for (rel, &(file_id, _, _)) in &cached_files {
+                index_search_row(&mut ins_fts, tx.last_insert_rowid(), [&rel_path, title_str, &tags_flat, &links_flat, &content])?;
+            }
+        }
+        for (rel, &(file_id, _, _)) in &cached_files {
             if !seen_rel.contains(rel) { delete_file_and_fts_in_tx(&tx, file_id)?; } } let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         tx.execute("UPDATE folders SET last_indexed_at = ?1 WHERE id = ?2", params![now, folder_id])?; tx.commit()?;
         self.folder_summary(folder_id)?.ok_or_else(|| RagError::FolderNotFound(folder_id.into())) }
@@ -145,7 +178,7 @@ impl LocalFolderRagIndex {
         let ids: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?; ids.into_iter().filter_map(|id| self.folder_summary(&id).transpose()).collect() }
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<RagHit>, RagError> { self.scoped_search(None, query, limit) }
     pub fn scoped_search(&self, folder: Option<&str>, query: &str, limit: usize) -> Result<Vec<RagHit>, RagError> { let terms = extract_safe_query_terms(query);
-        if limit == 0 || terms.is_empty() { return Ok(Vec::new()); } let fts_match = terms.iter().map(|t| format!("\"{}\"", t.replace('"', ""))).collect::<Vec<_>>().join(" OR ");
+        if limit == 0 || terms.is_empty() { return Ok(Vec::new()); } let fts_match = search_expression(&terms);
         let candidate_limit = (limit.saturating_mul(4)).max(24) as i64; let mut stmt = self.conn.prepare(
             "SELECT c.folder_id, c.relative_path, c.start_line, c.end_line, c.title,
                     f.tags_json, f.wikilinks_json, c.content, bm25(chunks_fts, 2.5, 2.0, 1.5, 1.5, 1.0) AS rank
@@ -157,9 +190,14 @@ impl LocalFolderRagIndex {
             let (folder_id, relative_path, start_line, end_line, title, tags_json, links_json, content, bm25_raw): (
                 String, String, i64, i64, Option<String>, String, String, String, f64,) = row?; let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
             let wikilinks: Vec<String> = serde_json::from_str(&links_json).unwrap_or_default(); let mut score = (-bm25_raw).max(0.05);
-            let lower_path = relative_path.to_ascii_lowercase(); for term in &terms { if lower_path.contains(term) { score += 0.75; }
-                if title.as_deref().is_some_and(|t| t.to_ascii_lowercase().contains(term)) { score += 0.6; }
-                if tags.iter().any(|t| t.to_ascii_lowercase().contains(term)) { score += 0.5; } }
+            let lower_path = relative_path.to_lowercase();
+            let lower_title = title.as_deref().map(str::to_lowercase);
+            let lower_tags: Vec<_> = tags.iter().map(|tag| tag.to_lowercase()).collect();
+            for term in &terms {
+                if lower_path.contains(term) { score += 0.75; }
+                if lower_title.as_deref().is_some_and(|t| t.contains(term)) { score += 0.6; }
+                if lower_tags.iter().any(|t| t.contains(term)) { score += 0.5; }
+            }
             let citation = document_citation(&relative_path, start_line as usize, end_line as usize);
             let snippet = if folder.is_some() { content } else { make_focused_snippet(&content, &terms, 720) };
             hits.push(RagHit { folder_id, relative_path, citation, snippet, score, title, tags, wikilinks }); }
@@ -176,7 +214,7 @@ impl LocalFolderRagIndex {
     pub fn hybrid_search(&self, folder: Option<&str>, query: &str, query_embedding: Option<&[f32]>, limit: usize) -> Result<Vec<RagHit>, RagError> {
         if limit == 0 { return Ok(Vec::new()); } let Some(qvec) = query_embedding.filter(|v| !v.is_empty()) else { return self.scoped_search(folder, query, limit); };
         let (terms, cand) = (extract_safe_query_terms(query), (limit.saturating_mul(6)).max(32) as i64); let mut bm25_ranks = HashMap::new(); if !terms.is_empty() {
-            let fts = terms.iter().map(|t| format!("\"{}\"", t.replace('"', ""))).collect::<Vec<_>>().join(" OR ");
+            let fts = search_expression(&terms);
             let mut stmt = self.conn.prepare("SELECT c.id FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ?1 AND (?3 IS NULL OR c.folder_id = ?3) ORDER BY bm25(chunks_fts, 2.5, 2.0, 1.5, 1.5, 1.0) ASC LIMIT ?2")?;
             for (rank, id) in stmt.query_map(params![fts, cand, folder], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?.into_iter().enumerate() {
                 bm25_ranks.insert(id, rank + 1); } } let mut vec_scored: Vec<(i64, f64)> = {
@@ -221,8 +259,11 @@ impl LocalFolderRagIndex {
 fn delete_file_and_fts_in_tx(tx: &rusqlite::Transaction<'_>, file_id: i64) -> Result<(), RagError> { let old_chunks: Vec<(i64, String, String, String, String, String)> = {
         let mut stmt = tx.prepare_cached("SELECT id, relative_path, COALESCE(title, ''), tags, wikilinks, content FROM chunks WHERE file_id = ?1")?;
         let mapped = stmt.query_map(params![file_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?; mapped.collect::<Result<_, _>>()? }; {
-        let mut del_fts = tx.prepare_cached("INSERT INTO chunks_fts(chunks_fts, rowid, relative_path, title, tags, wikilinks, content) VALUES ('delete', ?1, ?2, ?3, ?4, ?5, ?6)",
-        )?; for (id, rel, title, tags, links, content) in old_chunks { del_fts.execute(params![id, rel, title, tags, links, content])?; } }
+        let mut del_fts = tx.prepare_cached(DELETE_SEARCH_ROW)?;
+        for (id, rel, title, tags, links, content) in old_chunks {
+            index_search_row(&mut del_fts, id, [&rel, &title, &tags, &links, &content])?;
+        }
+    }
     tx.execute("DELETE FROM chunk_vectors WHERE chunk_id IN (SELECT id FROM chunks WHERE file_id = ?1)", params![file_id])?;
     tx.execute("DELETE FROM chunks WHERE file_id = ?1", params![file_id])?; tx.execute("DELETE FROM files WHERE id = ?1", params![file_id])?; Ok(()) }
 #[derive(Debug, Serialize)] #[serde(rename_all = "camelCase")] pub struct LibraryDocument { pub relative_path: String, pub passages: Vec<LibraryPassage> }
@@ -279,9 +320,92 @@ pub fn quantize_f32_to_i8(vec: &[f32]) -> (f32, Vec<u8>) { let max_abs = vec.ite
 pub fn cosine_similarity_i8(query: &[f32], scale: f32, stored: &[u8]) -> f64 { if query.len() != stored.len() || query.is_empty() || scale <= 0.0 { return 0.0; }
     let (mut dot, mut qn, mut vn) = (0.0f64, 0.0f64, 0.0f64); for (&q, &b) in query.iter().zip(stored.iter()) { let v = f64::from(b as i8) * f64::from(scale);
         let qf = f64::from(q); dot += qf * v; qn += qf * qf; vn += v * v; } let denom = qn.sqrt() * vn.sqrt(); if denom <= f64::EPSILON { 0.0 } else { dot / denom } }
-pub fn extract_safe_query_terms(query: &str) -> Vec<String> { let mut seen = HashSet::new();
-    let mut terms: Vec<String> = query.split(|c: char| !(c.is_alphanumeric() || c == '_')).map(str::to_lowercase)
-        .filter(|t| t.chars().count() >= 2 && !matches!(t.as_str(), "and" | "or" | "not" | "near") && seen.insert(t.clone())).collect(); terms.truncate(16); terms }
+const INSERT_SEARCH_ROW: &str =
+    "INSERT INTO chunks_fts(rowid, relative_path, title, tags, wikilinks, content) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+const DELETE_SEARCH_ROW: &str =
+    "INSERT INTO chunks_fts(chunks_fts, rowid, relative_path, title, tags, wikilinks, content)
+     VALUES ('delete', ?1, ?2, ?3, ?4, ?5, ?6)";
+
+fn unspaced_letter(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3005..=0x3007
+            | 0x3041..=0x3096
+            | 0x309d..=0x309f
+            | 0x30a1..=0x30fa
+            | 0x30fc..=0x30ff
+            | 0x31f0..=0x31ff
+            | 0xff66..=0xff9f
+            | 0x3400..=0x4dbf
+            | 0x4e00..=0x9fff
+            | 0xf900..=0xfaff
+            | 0x20000..=0x2fa1f
+            | 0x30000..=0x3347f
+    )
+}
+
+// Keep words intact outside Han and kana. A quoted query matches adjacent tokens in order.
+fn search_tokens(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(unspaced_letter) {
+        return text.into();
+    }
+    use unicode_normalization::UnicodeNormalization;
+    let mut indexed = String::with_capacity(text.len());
+    let mut previous: Option<bool> = None;
+    let mut separated = false;
+    for ch in text.nfc() {
+        if !ch.is_alphanumeric() && !unspaced_letter(ch) {
+            separated = true;
+            indexed.push(ch);
+            continue;
+        }
+        let single = unspaced_letter(ch);
+        if let Some(was_single) = previous
+            && (was_single || single)
+        {
+            // unicode61 keeps private-use tokens. Preserve boundaries so 合、同 and
+            // 30、日 do not match contiguous 合同 and 30日.
+            indexed.push_str(if separated { " \u{e000} " } else { " " });
+        }
+        indexed.push(ch);
+        previous = Some(single);
+        separated = false;
+    }
+    indexed.into()
+}
+
+fn index_search_row(stmt: &mut rusqlite::Statement<'_>, id: i64, fields: [&str; 5]) -> rusqlite::Result<usize> {
+    let [path, title, tags, links, content] = fields.map(search_tokens);
+    stmt.execute(params![id, path, title, tags, links, content])
+}
+
+const SCRIPT_TOKENS: i32 = 1;
+
+/// Read-only callers can see an older library before its first writable open.
+pub fn read_only_search_expression(db: &Connection, query: &str) -> rusqlite::Result<String> {
+    let version: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let terms = extract_safe_query_terms(query);
+    if version < SCRIPT_TOKENS {
+        return Ok(terms.iter().map(|term| format!("\"{term}\"")).collect::<Vec<_>>().join(" OR "));
+    }
+    Ok(search_expression(&terms))
+}
+
+fn search_expression(terms: &[String]) -> String {
+    terms.iter().map(|term| format!("\"{}\"", search_tokens(term))).collect::<Vec<_>>().join(" OR ")
+}
+
+pub fn extract_safe_query_terms(query: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    query
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || matches!(c, '\u{3099}' | '\u{309a}')))
+        .filter(|t| t.starts_with(unspaced_letter) || t.chars().filter(|c| c.is_alphanumeric()).nth(1).is_some())
+        .map(str::to_lowercase)
+        .filter(|t| !matches!(t.as_str(), "and" | "or" | "not" | "near") && seen.insert(t.clone()))
+        .take(16)
+        .collect()
+}
+
 fn make_focused_snippet(content: &str, terms: &[String], max_chars: usize) -> String { let chars: Vec<char> = content.chars().collect();
     if chars.len() <= max_chars { return content.to_string(); } let lower = content.to_lowercase();
     let first_byte = terms.iter().filter_map(|t| lower.find(t)).min().unwrap_or(0); let (mut acc, mut match_char) = (0usize, 0usize);

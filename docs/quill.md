@@ -11,6 +11,28 @@ Select the pixel feather in the sidebar to open **Quill → Chat**. If an attach
 | Predict | Compare Coinbase contracts with Chainagent evidence, watch a public question or size paper matches from selected chats. |
 | Research | Browse Yukon challenges, Patchbay discussions and Techtree options. Use Back to return to Research. |
 
+## Try a local conversation in a development build
+
+1. On macOS 26, start a local model. Open **Local → Voice & Media → Voice & Translate → Try voice**.
+2. Choose **Speak** and ask “How many days of written notice are required?” Pause. One check means sent.
+   Two mean answered. Check the answer against the 30 days in the agreement.
+3. Ask “What is that in weeks?” You can interrupt the voice. The microphone stays open as you move around Cloak.
+   **Stop reply** cancels the answer and keeps listening.
+4. Say “Stop listening”, press Escape or click the stop square. Switching away from Cloak or locking it ends the call.
+   Open the conversation in Chat or edit the answer and save it to **Local → Inbox & Profile → Private Inbox**.
+
+The microphone in an empty local Quick Bar starts a conversation. To dictate a draft for review instead,
+hold **Control+Shift+Space**, then release and choose **Send** when ready. Escape cancels dictation.
+Cloud questions always need Send. Choose a dictation language from the language menu before you start.
+
+**Play example** uses an included recording with the microphone off. Live speech needs microphone permission
+and a speech language installed on this Mac. Earlier Macs support dictation when available.
+
+In **Local → Voice & Media → Voice & Translate**, save a note before summarizing it.
+Check the summary and tasks against the transcript. An empty list means the model found no tasks.
+For offline translation, choose two different languages from English, French, German, Italian, Portuguese and Spanish.
+Accuracy depends on the local model. Check dates, amounts and names against the source.
+
 ## Start with a question
 
 Open **Regents → All Apps → Predictions**. Choose a view and enter a public topic, such as “H100 rental prices in March 2027”.

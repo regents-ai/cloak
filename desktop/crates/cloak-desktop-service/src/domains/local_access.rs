@@ -555,6 +555,7 @@ impl DesktopService {
             .flatten()
             .filter(|path| probe_apple_foundation_status(Some(path)).is_available());
         let mut context = LocalAskContext {
+            spoken: false,
             service_generation,
             revision,
             apple,
@@ -671,6 +672,7 @@ impl DesktopService {
 
 /// Short-lived local input. Only the service can read it, and no excerpts enter a saved draft.
 pub struct LocalAskContext {
+    pub(crate) spoken: bool,
     service_generation: u64,
     revision: u64,
     pub(crate) apple: Option<PathBuf>,
@@ -679,6 +681,12 @@ pub struct LocalAskContext {
 }
 
 impl LocalAskContext {
+    /// This single answer will be read aloud. Keep saved chat preferences intact.
+    pub fn for_voice(mut self) -> Self {
+        self.spoken = true;
+        self
+    }
+
     /// Check OS permission again after any wait for Quick Bar or local model discovery.
     /// The caller does this before acquiring the chat writer.
     pub(crate) fn take_personal(&mut self) -> Option<String> {

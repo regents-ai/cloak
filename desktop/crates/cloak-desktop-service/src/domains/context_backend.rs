@@ -694,15 +694,16 @@ impl ContextBackend for DesktopContextBackend {
             let path = self.library_path()?;
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
             let source = Connection::open_with_flags(path, flags).ok()?;
-            // The core constructor initializes its schema. Keep its connection open on a
-            // named in-memory database while SQLite copies a consistent view of the live WAL.
+            // Keep the snapshot alive while copying the WAL. Initialize its schema
+            // after the copy so old search tokens are upgraded only in memory.
             let snapshot = PathBuf::from(format!(
                 "file:cloak-{}?mode=memory&cache=shared",
                 Uuid::new_v4()
             ));
-            let index = LocalFolderRagIndex::open(&snapshot).ok()?;
+            let _keeper = Connection::open(&snapshot).ok()?;
             source.backup(DatabaseName::Main, &snapshot, None).ok()?;
-            index
+            LocalFolderRagIndex::open(&snapshot)
+                .ok()?
                 .hybrid_search(None, query, None, limit.clamp(1, 20))
                 .ok()
         };

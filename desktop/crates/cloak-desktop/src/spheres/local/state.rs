@@ -1089,7 +1089,7 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
         website_question_input => ("Ask Local AI about this saved page (e.g. What are the main points?)...", 4_096),
         bench_endpoint_input => ("Loopback endpoint (default http://127.0.0.1:8742, localhost, or [::1])", 512),
         bench_model_input => ("Optional model ID (leave blank to auto-discover via /v1/models)", 256),
-        inbox_note_input => ("Capture a local note into Private Inbox (saved to private-inbox/items.json)...", 8_192),
+        inbox_note_input => ("New note…", 8_192),
         pqc_probe_host_input => ("Public domain (e.g. example.com)", 253),
         legacy_import_path_input => ("Optional legacy Cloak (0.11.x) data folder (blank uses default OS Cloak path)", 4_096),
         notebook_import_path_input => ("Local .ipynb or .py file path to import as a read-only marimo notebook...", 4_096),

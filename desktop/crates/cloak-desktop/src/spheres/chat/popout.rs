@@ -871,8 +871,7 @@ impl PopOutChatWindow {
             .p_3()
             .overflow_hidden();
         if t.messages.is_empty() {
-            let empty = "Popped-out conversation stays bound to this thread even when the main \
-window switches chats or spheres.";
+            let empty = "New chat";
             return area
                 .items_center()
                 .justify_center()
@@ -1047,14 +1046,12 @@ impl Render for PopOutChatWindow {
                 cx.notify();
             }),
         );
-        let dock_btn = self
-            .dock_btn(
-                "popout-chat-dock-btn",
-                format!("Return ({hk})"),
-                Btn::Ghost,
-                cx,
-            )
-            .tooltip("Return this conversation to the main window");
+        let dock_btn = Btn::symbol(
+            "popout-chat-dock-btn",
+            format!("Return to Chat · {hk}"),
+            cloak_ui_kit::LucideIcon::PanelLeftOpen,
+            cx.listener(|this, _, w, cx| this.dock_self(w, cx)),
+        );
         let toolbar = UiSurface::bar()
             .id("popout-chat-toolbar")
             .px_3()

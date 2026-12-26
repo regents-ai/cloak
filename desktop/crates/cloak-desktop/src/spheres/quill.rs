@@ -69,7 +69,11 @@ impl WorkspaceWindow {
 
     pub(crate) fn sync_chat_visibility(&self, cx: &mut App) {
         let visible = self.chat_is_open();
-        self.saved_work.update(cx, |e, _| e.chat_visible = visible);
+        self.saved_work
+            .update(cx, |e, _| e.set_chat_visible(visible));
+        if self.help_open || self.active_sphere != CloakSphere::Local {
+            self.finish_voice_note_dictation(cx);
+        }
     }
 
     pub(crate) fn render_quill_sphere(

@@ -251,16 +251,29 @@ impl WorkspaceWindow {
         };
         let narrow_320 = LayoutTier::from_viewport(width, window.rem_size()).is_compact();
         let has_subpages = active_pillar.pages.len() > 1;
+        let voice_example = active_page == LocalPage::Voice;
         let guide = || {
-            active_spec.value_card().map(|card| {
-                if narrow_320 {
-                    card.info_button()
+            if voice_example {
+                let click = cx.listener(|this, _, w, cx| this.try_voice_example(w, cx));
+                let icon = cloak_ui_kit::LucideIcon::AudioLines;
+                let id = "guide-local_voice";
+                return Some(if narrow_320 {
+                    Btn::symbol(id, "Try voice", icon, click)
                 } else {
-                    card.guide(cx)
-                }
-            })
+                    Btn::interactive(id, click)
+                        .outline()
+                        .icon(icon)
+                        .label("Try voice")
+                        .tooltip("Ask a local model about a sample agreement")
+                });
+            }
+            active_spec.value_card().map(|card| card.info_button())
         };
-        let reserved = if narrow_320 { px(40.) } else { px(222.) };
+        let reserved = if voice_example && !narrow_320 {
+            px(130.)
+        } else {
+            px(40.)
+        };
         let tabs = LOCAL_PILLARS.iter().map(|pillar| {
             let label = if pillar.id == LocalPillar::InboxProfile && attention > 0 {
                 format!("{} ({attention})", pillar.label).into()
@@ -501,6 +514,9 @@ impl WorkspaceWindow {
     }
 
     fn refresh_local_tools(&self, page: LocalPage, cx: &mut Context<Self>) {
+        if page != LocalPage::Voice {
+            self.finish_voice_note_dictation(cx);
+        }
         match page {
             LocalPage::Engines => self.maybe_auto_refresh_local_engines(cx),
             LocalPage::Studio
