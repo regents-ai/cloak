@@ -3,6 +3,24 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.12.0-beta.3</title>
+            <pubDate>Sat, 26 Dec 2026 11:25:21 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2643</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.3 for Mac
+
+- From beta 2, open the verified installer and replace Cloak in Applications. Future updates use Install and Restart.
+- Drop a scanned PDF into Quill and review the text on your Mac. Switch providers without losing your draft.
+- Moving from 0.11.12? Review restored notes, spending limits and paused connections in Local and Apps.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.3-2643/Regents-Cloak-0.12.0-beta.3-2643.dmg" length="138661437" type="application/octet-stream" sparkle:edSignature="msMfar3jvevQVKF4EJg99BZ17snFBut1glNbQWRbWC/KI/9PeyHaR8Jh+nvsWui2ayKVVqNBVVTIgrXfFVskBQ=="/>
+        </item>
+        <item>
             <title>0.12.0-beta.2</title>
             <pubDate>Fri, 25 Dec 2026 18:46:53 -0800</pubDate>
             <link>https://regents.sh/cloak</link>
