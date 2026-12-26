@@ -18,7 +18,7 @@ pub(super) async fn probe_lutheos_live(
     api_key: Option<&str>,
     via: &str,
 ) -> Result<(String, Option<String>), (String, Option<String>)> {
-    let client = tor_http_client!(
+    let (_tor_resolver, client) = tor_http_client!(
         via_tor,
         tor_proxy,
         "Tor routing is required, but no live managed Tor proxy is available."
@@ -79,7 +79,7 @@ pub(super) async fn probe_morph_live(
     api_key: Option<&str>,
     via: &str,
 ) -> Result<(String, Option<String>), (String, Option<String>)> {
-    let client = tor_http_client!(
+    let (_tor_resolver, client) = tor_http_client!(
         via_tor,
         tor_proxy,
         "Tor routing is required, but no live managed Tor proxy is available."

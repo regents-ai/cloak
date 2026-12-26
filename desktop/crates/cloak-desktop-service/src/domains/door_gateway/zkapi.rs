@@ -35,10 +35,12 @@ const MIN_PLAUSIBLE_QUOTE_MS: i64 = 1_577_836_800_000;
 const MAX_PLAUSIBLE_QUOTE_MS: i64 = 4_102_444_800_000;
 const MAX_QUOTE_TTL_MS: i64 = 5 * 60 * 1_000;
 
-const MISSING_ZKAPI_HELPER_NOTE: &str = "No zkAPI payment service (`cloak-pay`) is connected in \
-    this desktop build. The bundled execution-only check VM does not host `cloak-pay` or an \
-    encrypted payment disk; connect an isolated `cloak-pay` guest service over Tor to send \
-    Anonymous Inference requests or execute withdrawals.";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const MISSING_ZKAPI_HELPER_NOTE: &str = "Install the Sealed Linux VM in Local, then connect Tor. \
+    Start opens or creates your encrypted payment disk on this Mac.";
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+const MISSING_ZKAPI_HELPER_NOTE: &str =
+    "Connect the zkAPI payment service over Tor to use Anonymous Inference.";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +98,10 @@ impl AutoWithdrawRuntimeState {
 
 #[derive(Default)]
 pub(super) struct ZkApiRuntimeCache {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    guest: Option<Arc<super::sealed_guest::SealedGuest>>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    booting: Option<Arc<AtomicBool>>,
     manual_zkapi: Option<Arc<ZkApiClient>>,
     manual_vm_sender: Option<Arc<SenderSidecarClient>>,
     discovered_zkapi: Option<(String, Arc<ZkApiClient>)>,
@@ -113,6 +119,13 @@ pub(super) struct ZkApiRuntimeCache {
 }
 
 impl ZkApiRuntimeCache {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn cancel_boot(&self) {
+        if let Some(active) = &self.booting {
+            active.store(true, Ordering::Release);
+        }
+    }
+
     fn cancel_active_pre_submit_op(&mut self) {
         if let Some(tx) = self.op_cancel.take() {
             let _ = tx.send(true);
@@ -157,6 +170,7 @@ impl Drop for ZkApiOpGuard {
 #[serde(rename_all = "camelCase")]
 pub struct ZkApiDepositSnapshot {
     pub platform_supported: bool,
+    pub can_start_on_mac: bool,
     pub client_attached: bool,
     pub auto_withdraw_before_expiry: bool,
     pub deposit_expires: Option<u64>,
@@ -662,6 +676,30 @@ impl DoorGatewayRuntime {
             && st.tor_available_flag
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn refresh_owned_guest(&self, allowed: bool) {
+        let guest = {
+            let cache = lock_unpoison(&self.zkapi_cache);
+            if !allowed {
+                cache.cancel_boot();
+            }
+            cache.guest.clone()
+        };
+        if let Some(vm) = guest {
+            let cover = lock_unpoison(&self.state).policy.cover_traffic;
+            if !allowed || !vm.is_current(self.discover_tor_proxy().as_deref(), cover) {
+                let mut cache = lock_unpoison(&self.zkapi_cache);
+                if cache
+                    .guest
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &vm))
+                {
+                    cache.guest = None;
+                }
+            }
+        }
+    }
+
     pub(super) fn sync_guest_transports(&self) {
         self.sync_guest_transports_with_locked(self.is_session_locked());
     }
@@ -669,10 +707,21 @@ impl DoorGatewayRuntime {
     pub(super) fn sync_guest_transports_with_locked(&self, locked: bool) {
         let zk_allowed = self.allow_zkapi_transport(locked);
         let vm_allowed = self.allow_vm_sender_transport(locked);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        self.refresh_owned_guest(zk_allowed);
         let (zk_client, manual_vm) = {
             let mut cache = lock_unpoison(&self.zkapi_cache);
             let manual_zk = cache.manual_zkapi.clone();
             let manual_vm = cache.manual_vm_sender.clone();
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            let (manual_zk, manual_vm) = if let Some(guest) = &cache.guest {
+                (
+                    manual_zk.or_else(|| Some(guest.payment.clone())),
+                    manual_vm.or_else(|| Some(guest.sender.clone())),
+                )
+            } else {
+                (manual_zk, manual_vm)
+            };
             let zk_client = if zk_allowed {
                 if let Some(c) = manual_zk {
                     cache.discovered_zkapi = None;
@@ -719,6 +768,13 @@ impl DoorGatewayRuntime {
         cache.discovered_zkapi = None;
         cache.clear_live_client_state(false);
         cache.last_client_ptr = None;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            cache.cancel_boot();
+            let retired = cache.guest.take();
+            drop(cache);
+            drop(retired);
+        }
     }
 
     pub(super) fn on_zkapi_lifecycle_change(&self) {
@@ -1169,6 +1225,10 @@ impl DesktopService {
         let missing_helper_note = (!client_attached).then(|| MISSING_ZKAPI_HELPER_NOTE.to_owned());
         ZkApiDepositSnapshot {
             platform_supported,
+            can_start_on_mac: cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && !rt.is_readonly_or_closed()
+                && !client_attached
+                && !locked,
             client_attached,
             auto_withdraw_before_expiry: cfg.auto_withdraw_before_expiry,
             deposit_expires,
@@ -1186,6 +1246,8 @@ impl DesktopService {
     pub fn zkapi_cancel_pending_op(&self) {
         let rt = self.door_rt();
         let mut cache = lock_unpoison(&rt.zkapi_cache);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        cache.cancel_boot();
         let approving_now = cache
             .pending_withdrawal
             .as_ref()
@@ -1229,7 +1291,7 @@ impl DesktopService {
         Ok(self.zkapi_deposit_snapshot())
     }
 
-    fn require_live_zkapi_client(&self) -> Result<Arc<ZkApiClient>, String> {
+    fn check_zkapi_access(&self) -> Result<Arc<DoorGatewayRuntime>, String> {
         let rt = self.door_rt();
         if self.lock_inner().meta.locked {
             return Err("Unlock Cloak to inspect or manage your zkAPI deposit.".into());
@@ -1257,7 +1319,57 @@ impl DesktopService {
         }
         rt.sync_guest_transports();
         rt.sync_door_config_and_readiness();
-        rt.composite
+        Ok(rt)
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    async fn start_payment_guest_if_needed(&self) -> Result<(), String> {
+        let rt = self.check_zkapi_access()?;
+        if rt.composite.zkapi_client().is_some() {
+            return Ok(());
+        }
+        let session = || {
+            let g = self.lock_inner();
+            (
+                g.meta.service_generation,
+                g.meta.policy_epoch,
+                g.meta.locked,
+                rt.tor_gen.load(Ordering::Acquire),
+            )
+        };
+        let before = session();
+        let canceled = Arc::new(AtomicBool::new(false));
+        {
+            let mut cache = lock_unpoison(&rt.zkapi_cache);
+            if cache.booting.is_some() {
+                return Err("Anonymous Inference is already starting.".into());
+            }
+            cache.booting = Some(canceled.clone());
+        }
+        let runtime = rt.clone();
+        let token = canceled.clone();
+        let guest = tokio::task::spawn_blocking(move || {
+            super::sealed_guest::SealedGuest::start(&runtime, &token)
+        })
+        .await
+        .map_err(|_| "Couldn’t start Anonymous Inference.".to_string())
+        .and_then(|g| g);
+        let allowed = before == session() && rt.allow_zkapi_transport(rt.is_session_locked());
+        {
+            let mut cache = lock_unpoison(&rt.zkapi_cache);
+            cache.booting = None;
+            if !allowed || canceled.load(Ordering::Acquire) || cache.last_client_ptr.is_some() {
+                return Err("Anonymous Inference startup canceled.".into());
+            }
+            cache.guest = Some(Arc::new(guest?));
+        }
+        rt.on_zkapi_lifecycle_change();
+        Ok(())
+    }
+
+    fn require_live_zkapi_client(&self) -> Result<Arc<ZkApiClient>, String> {
+        self.check_zkapi_access()?
+            .composite
             .zkapi_client()
             .ok_or_else(|| MISSING_ZKAPI_HELPER_NOTE.to_owned())
     }
@@ -1309,6 +1421,8 @@ impl DesktopService {
         self.runtime_bridge().spawn(async move {
             let res = async {
                 let s = svc.get();
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                s.start_payment_guest_if_needed().await?;
                 let client = s.require_live_zkapi_client()?;
                 let rt = s.door_rt();
                 let (_op_guard, stop_rx, epoch, client_ptr) =

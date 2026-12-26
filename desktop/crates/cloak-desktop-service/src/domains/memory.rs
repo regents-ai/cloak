@@ -73,12 +73,32 @@ pub fn read_memory_note(file: &Path, limit: usize, sync: bool) -> io::Result<Str
     Ok(local)
 }
 
+pub(super) struct HermesChange {
+    path: PathBuf,
+    before: Option<String>,
+    written: String,
+}
+
+impl HermesChange {
+    pub(super) fn undo(&self) -> io::Result<()> {
+        if read_text(&self.path)? != self.written {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if let Some(previous) = &self.before {
+            write_private_file_at_user_path(&self.path, previous.as_bytes())
+        } else {
+            std::fs::remove_file(&self.path)
+        }
+    }
+}
+
 /// An empty draft removes our section without touching Hermes' own text.
-fn update_hermes(file: &Path, draft: &str) -> io::Result<()> {
+pub(super) fn update_hermes(file: &Path, draft: &str) -> io::Result<Option<HermesChange>> {
     if draft.contains(START) || draft.contains(END) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let path = hermes_note(file)?;
+    let existed = path.try_exists()?;
     let original = read_text(&path)?;
     let (before, _, after) = parts(&original)?;
     let base = format!("{before}{after}");
@@ -102,7 +122,7 @@ fn update_hermes(file: &Path, draft: &str) -> io::Result<()> {
         format!("{before}{sep}{START}\n{text}\n{END}{after}")
     };
     if merged == original {
-        return Ok(());
+        return Ok(None);
     }
     if merged.len() > MAX_BYTES as usize {
         return Err(io::ErrorKind::InvalidData.into());
@@ -113,10 +133,15 @@ fn update_hermes(file: &Path, draft: &str) -> io::Result<()> {
     {
         make_owner_only_dir(dir)?;
     }
-    if read_text(&path)? != original {
+    if path.try_exists()? != existed || read_text(&path)? != original {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    write_private_file_at_user_path(&path, merged.as_bytes())
+    write_private_file_at_user_path(&path, merged.as_bytes())?;
+    Ok(Some(HermesChange {
+        path,
+        before: existed.then_some(original),
+        written: merged,
+    }))
 }
 
 impl DesktopService {
@@ -130,16 +155,16 @@ impl DesktopService {
         generation: u64,
         enabled: bool,
     ) -> Result<(), &'static str> {
-        let path = self.data_dir().join("config.json");
+        let (current, root) = self
+            .guard_writable_library_session("changing Hermes sync")
+            .map_err(|_| "Open an unlocked profile to change Hermes sync.")?;
+        if current != generation {
+            return Err("Reopen Memory to change Hermes sync.");
+        }
+        let path = root.join("config.json");
         with_file_lock(&path, || -> io::Result<()> {
             let g = self.lock_inner();
-            if g.meta.locked
-                || g.fixture_mode
-                || g.meta.service_generation != generation
-                || g.readonly_host_dir
-                    .as_deref()
-                    .is_some_and(|p| Some(p) != path.parent())
-            {
+            if g.meta.locked || g.fixture_mode || g.meta.service_generation != generation {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             let gateway = g.door_gateway.get();
@@ -188,8 +213,11 @@ impl DesktopService {
         if draft.chars().count() > limit {
             return Err("Shorten the note to save.");
         }
-        let file = self.data_dir().join("memories").join(file_name);
-        let config_path = self.data_dir().join("config.json");
+        let (generation, dir) = self
+            .guard_writable_library_session("saving memory")
+            .map_err(|_| "Open an unlocked profile to save memory.")?;
+        let file = dir.join("memories").join(file_name);
+        let config_path = dir.join("config.json");
         with_file_lock(&config_path, || -> io::Result<bool> {
             let cfg = self
                 .readonly_cloak_config_if_unlocked()
@@ -200,9 +228,10 @@ impl DesktopService {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             // Finish locally so Hermes' own unmarked notes don't replace a just-cleared draft.
-            let shared = !sync || update_hermes(&file, draft).is_ok();
+            self.require_writable_same_gen(generation)
+                .map_err(io::Error::other)?;
             write_owner_only_atomically(&file, draft.as_bytes())?;
-            Ok(shared)
+            Ok(!sync || update_hermes(&file, draft).is_ok())
         })
         .map_err(|e| match e.kind() {
             io::ErrorKind::WouldBlock => "Memory changed. Copy your draft and reopen to compare.",

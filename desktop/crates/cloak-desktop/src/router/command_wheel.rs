@@ -1299,25 +1299,16 @@ impl WorkspaceWindow {
             (false, Some(sel)) => format!("{live_prompt}\n\n```\n{sel}\n```"),
             (_, None) => live_prompt.clone(),
         };
-        let submitted_prompt = if route_id == "local" {
+        let local_folder_context = if route_id == "local" {
             let query_seed = if live_prompt.is_empty() {
                 attached_selection.as_deref().unwrap_or("")
             } else {
                 live_prompt.as_str()
             };
-            match self
-                .service
+            self.service
                 .build_quick_bar_local_folder_context(query_seed)
-            {
-                Some(folder_ctx) => {
-                    format!(
-                        "[Local Folder Context (RAG)]\n{folder_ctx}\n[/Local Folder Context]\n\n{base_prompt}"
-                    )
-                }
-                None => base_prompt.clone(),
-            }
         } else {
-            base_prompt.clone()
+            None
         };
         let _ = self.stop_quick_bar_run_if_active(cx);
         let prev_id = self.save_active_chat_draft(window, cx);
@@ -1329,8 +1320,11 @@ impl WorkspaceWindow {
         };
         let outcome = match self
             .service
-            .workspace_submit_turn_for_thread_checked(&new_id, &submitted_prompt)
-        {
+            .workspace_submit_turn_for_thread_with_local_folder_context_checked(
+                &new_id,
+                &base_prompt,
+                local_folder_context.as_deref(),
+            ) {
             Ok(TurnSubmissionOutcome::Dispatched { run_gen, .. }) => Ok(Some(run_gen)),
             Ok(TurnSubmissionOutcome::Queued { .. }) => Ok(None),
             Ok(TurnSubmissionOutcome::AwaitingDisclosure { .. }) => {

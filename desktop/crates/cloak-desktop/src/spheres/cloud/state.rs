@@ -216,8 +216,6 @@ pub struct VaultDiskReport {
     pub corrupt_details: Vec<String>,
 }
 
-pub(super) use cloak_desktop_service::discover_managed_tor_endpoint_in as discover_live_tor_proxy_in;
-
 pub(super) fn mask_secret_hint(raw: &str) -> String {
     let trimmed = raw.trim();
     let count = trimmed.chars().count();

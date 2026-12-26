@@ -30,7 +30,7 @@ use super::{ArchiveRestoreOutcome, ArchiveRestoreSelection};
 struct PreRestoreState {
     prefs: Option<UndoStep>,
     inbox: Option<UndoStep>,
-    memory: Option<UndoStep>,
+    memory: Option<RawMemoryPair>,
     projects: Option<UndoStep>,
     recipes: Option<UndoStep>,
 }
@@ -65,7 +65,7 @@ impl PreRestoreState {
             .transpose()?;
         let memory = selection
             .restore_memory
-            .then(|| read_memory_raw_pair(data_dir).map(UndoStep::Memory))
+            .then(|| read_memory_raw_pair(data_dir))
             .transpose()?;
         let projects = selection
             .restore_projects
@@ -247,6 +247,7 @@ impl DesktopService {
         let archive_active_project = extract_raw_v2_active_project(raw_intel);
 
         // Capture full pre-restore state and pre-check writable owners before any write.
+        let sync_hermes = self.hermes_memory_sync();
         let mut pre = PreRestoreState::capture(self, &data_dir, selection)?;
         let mut undo = UndoLog::default();
         self.require_writable_same_gen(expected_gen)?;
@@ -327,15 +328,20 @@ impl DesktopService {
                 restored_inbox = true;
                 parts.push(format!("Private Inbox ({count})"));
             }
-            if selection.restore_memory {
-                if let Err(err) =
-                    write_memory_pair_atomic(&data_dir, &intel.user_memory, &intel.notes_memory)
-                {
+            if let Some(mut previous) = pre.memory.take() {
+                let mem_res = self.require_writable_same_gen(expected_gen).and_then(|()| {
+                    write_memory_pair_atomic(
+                        &data_dir,
+                        &intel.user_memory,
+                        &intel.notes_memory,
+                        sync_hermes,
+                        &mut previous,
+                    )
+                });
+                if let Err(err) = mem_res {
                     return Err(undo.fail_with_rollback(self, &data_dir, "Local Memory", err));
                 }
-                if let Some(step) = pre.memory.take() {
-                    undo.push(step);
-                }
+                undo.push(UndoStep::Memory(previous));
                 restored_memory = true;
                 parts.push("Memory (USER.md & MEMORY.md)".into());
             }

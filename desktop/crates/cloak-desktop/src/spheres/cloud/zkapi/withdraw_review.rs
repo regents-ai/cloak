@@ -42,7 +42,7 @@ pub(super) fn push_zkapi_withdraw_rows(
     let withdraw_allowed = rctx.can_connect_ops && can_start_withdrawal(snap);
     let recovery_allowed = rctx.can_connect_ops && snap.client_attached && needs_recovery(snap);
     let withdraw_sub = if !snap.client_attached {
-        "Connect a zkAPI payment service (`cloak-pay`) over Tor to estimate gas or withdraw."
+        "Connect over Tor to estimate gas or withdraw."
     } else if !rctx.tor_ready {
         "Start managed Tor before requesting a withdrawal quote."
     } else if needs_recovery(snap) {

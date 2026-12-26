@@ -14,7 +14,11 @@ use crate::domains::host_fs_ops::reject_windows_reparse_points;
 const USER_MEMORY_LIMIT: usize = 1_375;
 const NOTES_MEMORY_LIMIT: usize = 2_200;
 
-pub(in crate::domains) type RawMemoryPair = (Option<Vec<u8>>, Option<Vec<u8>>);
+pub(in crate::domains) struct RawMemoryPair {
+    user: Option<Vec<u8>>,
+    notes: Option<Vec<u8>>,
+    hermes: Vec<crate::domains::memory::HermesChange>,
+}
 
 pub(in crate::domains) fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -42,8 +46,15 @@ pub(in crate::domains) fn read_memory_pair_readonly(
     let read = |file: &str, limit| {
         let path = dir.join(file);
         check_safe_path(&path, "memory path")?;
-        crate::domains::memory::read_memory_note(&path, limit, sync)
-            .map_err(|e| format!("Could not read {file}: {e}"))
+        let res = crate::domains::memory::read_memory_note(&path, limit, sync).or_else(|err| {
+            if sync {
+                // Broken or unsafe external Hermes files must not break local snapshots/exports.
+                crate::domains::memory::read_memory_note(&path, limit, false)
+            } else {
+                Err(err)
+            }
+        });
+        res.map_err(|e| format!("Could not read {file}: {e}"))
     };
     Ok((
         read("USER.md", USER_MEMORY_LIMIT)?,
@@ -97,7 +108,20 @@ pub(in crate::domains) fn read_memory_raw_pair(data_dir: &Path) -> Result<RawMem
         (NOTES_MEMORY_LIMIT * 4) as u64,
         "MEMORY.md",
     )?;
-    Ok((user, notes))
+    Ok(RawMemoryPair {
+        user,
+        notes,
+        hermes: Vec::new(),
+    })
+}
+
+fn undo_hermes(prev: &RawMemoryPair) -> Vec<String> {
+    prev.hermes
+        .iter()
+        .rev()
+        .filter_map(|edit| edit.undo().err())
+        .map(|e| format!("Couldn’t restore the previous Hermes note ({e})."))
+        .collect()
 }
 
 pub(in crate::domains) fn rollback_memory_raw_pair(
@@ -105,10 +129,10 @@ pub(in crate::domains) fn rollback_memory_raw_pair(
     prev: &RawMemoryPair,
 ) -> Vec<String> {
     let dir = data_dir.join("memories");
-    let mut errs = Vec::new();
+    let mut errs = undo_hermes(prev);
     for (file, bytes) in [
-        ("USER.md", prev.0.as_deref()),
-        ("MEMORY.md", prev.1.as_deref()),
+        ("USER.md", prev.user.as_deref()),
+        ("MEMORY.md", prev.notes.as_deref()),
     ] {
         if let Err(e) = restore_raw_file_or_remove(&dir.join(file), bytes, file) {
             errs.push(e);
@@ -121,23 +145,45 @@ pub(in crate::domains) fn write_memory_pair_atomic(
     data_dir: &Path,
     user: &str,
     notes: &str,
+    sync_hermes: bool,
+    prev: &mut RawMemoryPair,
 ) -> Result<(), String> {
     let dir = data_dir.join("memories");
     check_safe_path(&dir, "memory folder")?;
-    let prev = read_memory_raw_pair(data_dir)?;
     make_owner_only_dir(&dir).map_err(|e| format!("Could not prepare memories folder: {e}"))?;
     let user_path = dir.join("USER.md");
     let notes_path = dir.join("MEMORY.md");
     check_safe_path(&user_path, "USER.md")?;
     check_safe_path(&notes_path, "MEMORY.md")?;
-    write_owner_only_atomically(&user_path, clamp_chars(user, USER_MEMORY_LIMIT).as_bytes())
-        .map_err(|e| format!("Could not save USER.md: {e}"))?;
-    if let Err(err) = write_owner_only_atomically(
-        &notes_path,
-        clamp_chars(notes, NOTES_MEMORY_LIMIT).as_bytes(),
-    ) {
-        let _ = rollback_memory_raw_pair(data_dir, &prev);
-        return Err(format!("Could not save MEMORY.md: {err}"));
+    let user_text = clamp_chars(user, USER_MEMORY_LIMIT);
+    let notes_text = clamp_chars(notes, NOTES_MEMORY_LIMIT);
+    // Update linked Hermes files before local writes so local mtime stays >= Hermes mtime
+    // and stale Hermes sections cannot resurface after restore or undo.
+    if sync_hermes {
+        for (file, text) in [(&user_path, &user_text), (&notes_path, &notes_text)] {
+            match crate::domains::memory::update_hermes(file, text) {
+                Ok(Some(edit)) => prev.hermes.push(edit),
+                Ok(None) => (),
+                Err(err) => {
+                    let mut failures = vec![format!("Couldn’t update Hermes ({err}).")];
+                    failures.extend(undo_hermes(prev));
+                    return Err(failures.join(" "));
+                }
+            }
+        }
+    }
+    if let Err(err) = write_owner_only_atomically(&user_path, user_text.as_bytes()) {
+        let mut failures = vec![format!("Could not save USER.md: {err}")];
+        failures.extend(undo_hermes(prev));
+        return Err(failures.join(" "));
+    }
+    if let Err(err) = write_owner_only_atomically(&notes_path, notes_text.as_bytes()) {
+        let mut failures = vec![format!("Could not save MEMORY.md: {err}")];
+        failures.extend(undo_hermes(prev));
+        if let Err(e) = restore_raw_file_or_remove(&user_path, prev.user.as_deref(), "USER.md") {
+            failures.push(e);
+        }
+        return Err(failures.join(" "));
     }
     Ok(())
 }

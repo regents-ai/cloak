@@ -62,14 +62,44 @@ struct MainWindowConfig {
     allow_reopen: bool,
 }
 
+enum PendingWindowAction {
+    Url(String),
+    WidgetNav(cloak_platform::WidgetCommandKind),
+    TextService(cloak_platform::OsTextServiceRequest),
+}
+
 struct MainWindowRegistry {
     config: MainWindowConfig,
     active: Option<(AnyWindowHandle, WeakEntity<WorkspaceWindow>)>,
     opening: bool,
     quitting: bool,
     quit_flush_reopen_requested: bool,
-    pending_urls: Vec<String>,
+    pending_actions: Vec<PendingWindowAction>,
     _close_sub: Subscription,
+}
+
+fn apply_pending_window_action(
+    action: PendingWindowAction,
+    service: &DesktopService,
+    view: &mut WorkspaceWindow,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceWindow>,
+) {
+    match action {
+        PendingWindowAction::Url(url) => {
+            let _ = view.apply_deep_link(&url, window, cx);
+        }
+        PendingWindowAction::WidgetNav(cmd) => {
+            let _ = cloak_desktop::macos_shell_bridge::route_widget_navigation_command(
+                cmd, service, view, window, cx,
+            );
+        }
+        PendingWindowAction::TextService(request) => {
+            cloak_desktop::macos_shell_bridge::handle_text_service_request(
+                request, service, view, window, cx,
+            );
+        }
+    }
 }
 
 impl Global for MainWindowRegistry {}
@@ -147,7 +177,7 @@ fn finish_open_main_window(
             if cx.has_global::<MainWindowRegistry>() {
                 let registry = cx.global_mut::<MainWindowRegistry>();
                 registry.opening = false;
-                registry.pending_urls.clear();
+                registry.pending_actions.clear();
             }
             if reopen {
                 set_pending_tray_action(None, cx);
@@ -172,16 +202,21 @@ fn finish_open_main_window(
     registry.opening = false;
     registry.quit_flush_reopen_requested = false;
     registry.active = Some((win_handle, view_entity.downgrade()));
-    let pending = std::mem::take(&mut registry.pending_urls);
+    let service = registry.config.service.clone();
+    let pending = std::mem::take(&mut registry.pending_actions);
     let pending_action = take_pending_tray_action(cx);
     if reopen || initial_url.is_some() || !pending.is_empty() || pending_action.is_some() {
         let _ = cx.update_window(win_handle, |_, window, cx| {
             if reopen {
                 activate_window(window, cx);
             }
-            for url in initial_url.iter().chain(&pending) {
+            for action in initial_url
+                .into_iter()
+                .map(PendingWindowAction::Url)
+                .chain(pending)
+            {
                 view_entity.update(cx, |view, cx| {
-                    let _ = view.apply_deep_link(url, window, cx);
+                    apply_pending_window_action(action, &service, view, window, cx);
                 });
             }
             if let Some(action) = pending_action {
@@ -194,38 +229,55 @@ fn finish_open_main_window(
     Some((win_handle, view_entity))
 }
 
-fn reopen_main_window(url: Option<String>, cx: &mut App) {
+fn reopen_main_window(mut action: Option<PendingWindowAction>, cx: &mut App) {
     let Some(registry) = cx.try_global::<MainWindowRegistry>() else {
         return;
     };
-    if url.is_some() && registry.quitting {
+    if action.is_some() && registry.quitting {
         return;
     }
-    if let Some((handle, view)) = registry.active.clone()
-        && cx
+    if matches!(action, Some(PendingWindowAction::TextService(_)))
+        && !registry.config.service.snapshot().is_ok_and(|s| !s.locked)
+    {
+        cloak_platform::macos_services::clear_pending_os_text_service_requests();
+        return;
+    }
+    if let Some((handle, view)) = registry.active.clone() {
+        let service = registry.config.service.clone();
+        if cx
             .update_window(handle, |_, window, cx| {
                 activate_window(window, cx);
-                let Some(url) = &url else { return true };
+                if action.is_none() {
+                    return true;
+                }
                 view.update(cx, |view, cx| {
-                    let _ = view.apply_deep_link(url, window, cx);
+                    if let Some(act) = action.take() {
+                        apply_pending_window_action(act, &service, view, window, cx);
+                    }
                 })
                 .is_ok()
             })
             .unwrap_or(false)
-    {
-        return;
+        {
+            return;
+        }
     }
     let registry = cx.global_mut::<MainWindowRegistry>();
-    if url.is_some() {
+    if action.is_some() {
         registry.active = None;
     }
     if registry.quitting || !registry.config.allow_reopen {
         return;
     }
-    if let Some(url) = url
-        && registry.pending_urls.len() < 32
-    {
-        registry.pending_urls.push(url);
+    if let Some(act) = action {
+        if matches!(act, PendingWindowAction::TextService(_)) {
+            registry
+                .pending_actions
+                .retain(|a| !matches!(a, PendingWindowAction::TextService(_)));
+        }
+        if registry.pending_actions.len() < 32 {
+            registry.pending_actions.push(act);
+        }
     }
     if registry.opening {
         return;
@@ -1397,7 +1449,7 @@ fn main() {
                     cx.update_global::<MainWindowRegistry, _>(|g, _| {
                         g.quitting = true;
                         g.quit_flush_reopen_requested = false;
-                        g.pending_urls.clear();
+                        g.pending_actions.clear();
                     });
                 }
                 let imports = cloak_desktop::updater::stop_workspace_imports(cx);
@@ -1467,21 +1519,24 @@ fn main() {
             opening: true,
             quitting: false,
             quit_flush_reopen_requested: false,
-            pending_urls: Vec::new(),
+            pending_actions: Vec::new(),
             _close_sub: close_sub,
         });
 
         set_closed_window_tray_handler(Some(Arc::new(handle_tray_action_if_closed)), cx);
         let probe = (process_start, Arc::clone(&first_frame_ms));
         // AppKit may dispatch a Services request as soon as launch returns.
-        let startup_widget_nav = if allow_reopen {
-            cloak_desktop::macos_shell_bridge::init_os_bridges_and_drain_startup_widget(
-                &service,
-                launch_is_dev,
-            )
-        } else {
-            None
-        };
+        if allow_reopen
+            && let Some(dispatched) =
+                cloak_desktop::macos_shell_bridge::init_os_bridges_and_drain_startup_widget(
+                    &service,
+                    launch_is_dev,
+                )
+        {
+            cx.global_mut::<MainWindowRegistry>()
+                .pending_actions
+                .push(PendingWindowAction::WidgetNav(dispatched.command));
+        }
         let open_task = open_main_window(win_cfg, Some(probe), cx);
         cx.spawn(async move |cx| {
             let opened = open_task.await;
@@ -1493,20 +1548,6 @@ fn main() {
             #[cfg(target_os = "macos")]
             cx.update(|cx| macos_automation::register(service.clone(), cx));
             if allow_reopen {
-                if let Some(dispatched) = startup_widget_nav {
-                    let _ = cx.update_window(main_window.0, |_, window, cx| {
-                        main_window.1.update(cx, |view, cx| {
-                            let _ =
-                                cloak_desktop::macos_shell_bridge::route_widget_navigation_command(
-                                    dispatched.command,
-                                    &service,
-                                    view,
-                                    window,
-                                    cx,
-                                );
-                        });
-                    });
-                }
                 let svc_for_widgets = service.clone();
                 cx.spawn(async move |cx| {
                     while cloak_platform::next_widget_command_wakeup().await {
@@ -1535,6 +1576,13 @@ fn main() {
                             let svc_for_pub = svc_for_widgets.clone();
                             cx.update(|cx| {
                                 if let Some(s) = snap {
+                                    if s.locked {
+                                        cx.global_mut::<MainWindowRegistry>()
+                                            .pending_actions
+                                            .retain(|a| {
+                                                !matches!(a, PendingWindowAction::TextService(_))
+                                            });
+                                    }
                                     sync_native_tray_after_lock(
                                         &door,
                                         s.locked,
@@ -1563,75 +1611,25 @@ fn main() {
                             });
                         } else {
                             let cmd = dispatched.command;
-                            let svc = svc_for_widgets.clone();
                             cx.update(|cx| {
-                                if cx.global::<MainWindowRegistry>().active.is_none() {
-                                    reopen_main_window(None, cx);
-                                }
+                                reopen_main_window(Some(PendingWindowAction::WidgetNav(cmd)), cx);
                             });
-                            for _ in 0..40 {
-                                if !cx.update(|cx| cx.global::<MainWindowRegistry>().opening) {
-                                    break;
-                                }
-                                smol::Timer::after(Duration::from_millis(25)).await;
-                            }
-                            let target = cx.update(|cx| {
-                                cx.global::<MainWindowRegistry>().active.clone()
-                            });
-                            if let Some((handle, view)) = target {
-                                let _ = cx.update_window(handle, |_, window, cx| {
-                                    let _ = view.update(cx, |view, cx| {
-                                        let _ = cloak_desktop::macos_shell_bridge::route_widget_navigation_command(
-                                            cmd,
-                                            &svc,
-                                            view,
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                });
-                            }
                         }
                     }
                 })
                 .detach();
-                let svc_for_services = service.clone();
                 cx.spawn(async move |cx| {
                     while let Some(request) = cloak_platform::next_os_text_service_request().await {
                         cx.update(|cx| {
-                            if cx.global::<MainWindowRegistry>().active.is_none() {
-                                reopen_main_window(None, cx);
-                            }
+                            reopen_main_window(Some(PendingWindowAction::TextService(request)), cx);
                         });
-                        for _ in 0..40 {
-                            if !cx.update(|cx| cx.global::<MainWindowRegistry>().opening) {
-                                break;
-                            }
-                            smol::Timer::after(Duration::from_millis(25)).await;
-                        }
-                        let target = cx.update(|cx| {
-                            cx.global::<MainWindowRegistry>().active.clone()
-                        });
-                        if let Some((handle, view)) = target {
-                            let _ = cx.update_window(handle, |_, window, cx| {
-                                let _ = view.update(cx, |view, cx| {
-                                    cloak_desktop::macos_shell_bridge::handle_text_service_request(
-                                        request,
-                                        &svc_for_services,
-                                        view,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            });
-                        }
                     }
                 })
                 .detach();
             }
             cx.spawn(async move |cx| {
                 while let Ok(url) = open_url_rx.recv().await {
-                    cx.update(|cx| reopen_main_window(Some(url), cx));
+                    cx.update(|cx| reopen_main_window(Some(PendingWindowAction::Url(url)), cx));
                 }
             })
             .detach();

@@ -226,9 +226,11 @@ impl TorManager {
         let unix_socks_path: Option<PathBuf>;
         let args = {
             #[cfg(unix)]
-            if let Some(ref sock_dir) = self.unix_socket_dir {
+            if let Some(sock_dir) = &self.unix_socket_dir
+                && let sock_path = default_tor_unix_socket_path(sock_dir)
+                && sock_path.as_os_str().len() < if cfg!(target_os = "linux") { 108 } else { 104 }
+            {
                 make_owner_only_dir(sock_dir).map_err(|e| TorError::DataDir(e.to_string()))?;
-                let sock_path = default_tor_unix_socket_path(sock_dir);
                 let _ = fs::remove_file(&sock_path);
                 let built = build_tor_args_with_unix_socket(&tor_data_dir, &sock_path, Some(socks_port), std::process::id());
                 unix_socks_path = Some(sock_path);

@@ -1185,7 +1185,14 @@ impl CompositeUpstreamAdapter {
     pub(crate) async fn provider_sender(&self, via_tor: bool) -> Result<Arc<SenderSidecarClient>, DoorFailure> {
         let tor_addr = if via_tor {
             if let Some(vm) = self.vm_sender_client() { return Ok(vm); }
-            Some(self.cloak_tor.as_ref().and_then(|t| t()).ok_or_else(cloak_stopped)?)
+            Some(self.cloak_tor.as_ref().and_then(|t| t()).ok_or_else(|| {
+                DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "cloak_stopped",
+                    "Tor is not connected yet. Start or wait for managed Tor, or turn off Tor for \
+                     shared Cloud routes, then try again.",
+                )
+            })?)
         } else {
             if let Some(src) = &self.helper_sender {
                 return src().await.map_err(|e| DoorFailure::new(

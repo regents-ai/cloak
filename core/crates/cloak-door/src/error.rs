@@ -29,7 +29,7 @@ impl DoorFailure {
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, code, msg)
     }
     pub(crate) fn bad_gateway(code: &'static str, msg: impl Into<String>) -> Self { Self::new(StatusCode::BAD_GATEWAY, code, msg) }
-    pub(crate) fn unavailable(code: &'static str, msg: impl Into<String>) -> Self {
+    pub fn unavailable(code: &'static str, msg: impl Into<String>) -> Self {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, code, msg)
     }
     pub(crate) fn internal(code: &'static str, msg: impl Into<String>) -> Self {

@@ -72,12 +72,15 @@ fn build_widget_snapshot_from_door(
 /// Publishes the live operational status snapshot to the shared macOS widget App Group and
 /// requests a WidgetKit timeline refresh (no-op for dev builds and non-macOS hosts).
 pub fn publish_widget_snapshot(service: &DesktopService, is_dev: bool) {
+    let snap = service.snapshot().ok();
+    let locked = snap.as_ref().is_none_or(|s| s.locked);
+    if locked {
+        cloak_platform::macos_services::clear_pending_os_text_service_requests();
+    }
     if is_dev {
         return;
     }
     let door = service.door_gateway_snapshot();
-    let snap = service.snapshot().ok();
-    let locked = snap.as_ref().is_none_or(|s| s.locked);
     let offline = snap.as_ref().is_some_and(|s| s.offline_session_enforced);
     let (active_mode, local_ready) = if locked {
         ("local", false)
@@ -108,6 +111,9 @@ pub fn publish_widget_snapshot_after_lock(
     offline: bool,
     is_dev: bool,
 ) {
+    if locked {
+        cloak_platform::macos_services::clear_pending_os_text_service_requests();
+    }
     if is_dev {
         return;
     }
@@ -202,6 +208,17 @@ pub fn apply_widget_control_command(
     true
 }
 
+fn is_ui_blocked_for_external_dispatch(
+    service: &DesktopService,
+    view: &WorkspaceWindow,
+    cx: &Context<WorkspaceWindow>,
+) -> bool {
+    view.session.read(cx).locked
+        || !service.snapshot().is_ok_and(|s| !s.locked)
+        || view.onboarding.modal_open
+        || view.is_any_break_ui_active(cx)
+}
+
 /// Routes a foreground widget/Control Center navigation command onto an open `WorkspaceWindow`.
 pub fn route_widget_navigation_command(
     cmd: WidgetCommandKind,
@@ -210,14 +227,14 @@ pub fn route_widget_navigation_command(
     window: &mut Window,
     cx: &mut Context<WorkspaceWindow>,
 ) -> bool {
-    let Ok(snap) = service.snapshot() else {
-        return false;
-    };
-    if snap.locked || view.session.read(cx).locked {
+    if is_ui_blocked_for_external_dispatch(service, view, cx) {
         cx.activate(true);
         window.activate_window();
         return false;
     }
+    let Ok(snap) = service.snapshot() else {
+        return false;
+    };
     cx.activate(true);
     window.activate_window();
     let allows_cloud = !snap.offline_session_enforced
@@ -295,9 +312,9 @@ pub fn handle_authenticated_widget_url(
     cx: &mut Context<WorkspaceWindow>,
 ) -> Option<bool> {
     let (dispatched, token_valid) = parse_authenticated_widget_action_url(raw_url, is_dev)?;
-    if !token_valid && dispatched.command.requires_url_confirmation() {
+    if !token_valid {
         view.push_session_notice(
-            "Blocked an unauthenticated external Cloak control link.".into(),
+            "Blocked an unauthenticated external Cloak action link.".into(),
             cx,
         );
         return Some(false);
@@ -318,8 +335,8 @@ pub fn handle_authenticated_widget_url(
 
 /// Handles a macOS Services text-selection request (`Ask Cloak Privately` or
 /// `Rewrite Privately with Cloak`) by opening Quick Bar with the selection attached.
-/// Scoped strictly to the current non-locked session; when locked, brings Cloak forward to the
-/// lock screen without opening Quick Bar or dispatching the selection.
+/// Scoped strictly to an unlocked, non-onboarding session; discards stale selections when
+/// locked or restricted instead of applying them behind onboarding or across a lock.
 pub fn handle_text_service_request(
     request: OsTextServiceRequest,
     service: &DesktopService,
@@ -329,7 +346,17 @@ pub fn handle_text_service_request(
 ) {
     cx.activate(true);
     window.activate_window();
-    if view.session.read(cx).locked || !service.snapshot().is_ok_and(|s| !s.locked) {
+    if is_ui_blocked_for_external_dispatch(service, view, cx) {
+        cloak_platform::macos_services::clear_pending_os_text_service_requests();
+        if !view.session.read(cx).locked
+            && service.snapshot().is_ok_and(|s| !s.locked)
+            && view.onboarding.modal_open
+        {
+            view.push_session_notice(
+                "Finish Cloak setup before sending selected text to Quick Bar.".into(),
+                cx,
+            );
+        }
         return;
     }
     match request {
@@ -354,12 +381,21 @@ pub fn init_os_bridges_and_drain_startup_widget(
     is_dev: bool,
 ) -> Option<DispatchedWidgetCommand> {
     let svc_for_scrub = service.clone();
-    register_os_text_services(Arc::new(move |text| {
-        if !svc_for_scrub.snapshot().is_ok_and(|s| !s.locked) {
-            return Err("Unlock Cloak before scrubbing secrets with Cloak.");
-        }
-        Ok(cloak_core::PrivacyShield::scrub_secrets(text))
-    }));
+    let svc_for_ready = service.clone();
+    register_os_text_services(
+        Arc::new(move |text| {
+            if !svc_for_scrub.snapshot().is_ok_and(|s| !s.locked) {
+                return Err("Unlock Cloak before scrubbing secrets with Cloak.");
+            }
+            Ok(cloak_core::PrivacyShield::scrub_secrets(text))
+        }),
+        Arc::new(move || {
+            if !svc_for_ready.snapshot().is_ok_and(|s| !s.locked) {
+                return Err("Unlock Cloak before sending text to Cloak.");
+            }
+            Ok(())
+        }),
+    );
     ensure_widget_url_token(is_dev);
     register_widget_command_observer(is_dev);
 

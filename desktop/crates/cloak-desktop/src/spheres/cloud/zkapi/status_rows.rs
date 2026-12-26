@@ -177,7 +177,11 @@ pub(super) fn push_zkapi_status_rows(
     let service_state_label = if !rctx.tor_ready {
         "Tor disconnected"
     } else if !snap.client_attached {
-        "Payment service unavailable"
+        Format::pick(
+            snap.can_start_on_mac,
+            "Ready to start",
+            "Payment service unavailable",
+        )
     } else if snap.wallet.is_none() {
         "Check your deposit"
     } else {
@@ -189,8 +193,8 @@ pub(super) fn push_zkapi_status_rows(
             "zkapi-refresh-wallet-btn",
             Format::pick(
                 ui.zkapi_busy_action == Some("refresh"),
-                "Checking…",
-                "Refresh Status",
+                Format::pick(snap.can_start_on_mac, "Starting…", "Checking…"),
+                Format::pick(snap.can_start_on_mac, "Start", "Refresh Status"),
             ),
             Btn::Ghost,
             !rctx.can_connect_ops,

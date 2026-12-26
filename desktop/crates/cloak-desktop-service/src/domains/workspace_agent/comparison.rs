@@ -257,4 +257,51 @@ impl DesktopService {
         }
         answered
     }
+
+    /// Promotes an unsaved Ask Stronger comparison thread to encrypted disk persistence only after
+    /// its first cloud turn has actually been sent/committed (never before network dispatch).
+    pub(super) fn promote_comparison_thread_saved(&self, thread_id: &str, run_gen: u64) {
+        let mut g = self.lock_chat_writer(thread_id);
+        if g.meta.locked
+            || g.workspace_agent.paranoid_mode
+            || g.door_gateway.is_paranoid_enabled()
+            || !g.workspace_agent.default_saved()
+            || g.workspace_agent.gate_store.is_tombstoned(thread_id)
+        {
+            return;
+        }
+        let eligible = g.workspace_agent.thread_by_id(thread_id).is_some_and(|t| {
+            !t.saved
+                && !t.messages.is_empty()
+                && t.save.pending_retention.is_none()
+                && t.answer_comparison.as_ref().is_some_and(|link| {
+                    g.workspace_agent
+                        .thread_by_id(&link.source_thread_id)
+                        .is_some_and(|src| src.saved)
+                })
+        });
+        if !eligible {
+            return;
+        }
+        g = self.apply_thread_saved(g, thread_id, true);
+        let clear_partial = !g.meta.locked
+            && g.workspace_agent.thread_by_id(thread_id).is_some_and(|t| {
+                t.saved
+                    && t.persistence_error.is_none()
+                    && t.save
+                        .partial_turn
+                        .as_ref()
+                        .is_some_and(|p| p.run_gen == run_gen && p.completed)
+            });
+        if clear_partial {
+            if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id) {
+                t.save.partial_turn = None;
+                t.save.content_changed();
+            }
+            g = self.save_chat(g, thread_id, |g| {
+                saved_chat::request_sidecar(g, thread_id);
+            });
+        }
+        broadcast_workspace_update(&mut g, Some(thread_id.to_owned()));
+    }
 }

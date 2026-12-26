@@ -1,5 +1,6 @@
 mod models;
 
+use super::detail::ProviderPanel;
 use super::schema::{CloudProviderKey, CloudTab};
 use super::state::BoundlessMethod;
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
@@ -1198,13 +1199,18 @@ impl WorkspaceWindow {
             .into_any_element()
     }
 
-    pub(super) fn render_boundless_tempo_extras(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_boundless_tempo_extras(
+        &self,
+        panel: ProviderPanel<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let allowed = self.boundless_allowed(cx);
         let active_session = allowed
             .then(|| self.service.boundless_snapshot().active_session)
             .flatten();
         let rows = self.boundless_model_picker(BoundlessMethod::Tempo, allowed, cx);
         self.boundless_wallet(BoundlessMethod::Tempo, cx)
+            .row(self.token_tor_switch_row("boundless-tempo-token-tor-switch", panel, cx))
             .when_some(active_session, |f, sess| {
                 let rem = Format::countdown(sess.remaining_secs as i64);
                 let budget = match (sess.remaining_micro_usd, sess.budget_micro_usd) {

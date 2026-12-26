@@ -12,7 +12,7 @@ use super::schema::{
 use super::state::{
     BoundlessMethod, CloudPostureStamp, CloudSphereGlobal, CloudUiState, OpenGradientTab,
     OpenRouterPendingPkce, OrbioModeTab, ProviderHealthReport, ProviderVaultSnapshot,
-    VeniceLiveRateRow, VeniceLiveSnapshot, discover_live_tor_proxy_in, mask_secret_hint,
+    VeniceLiveRateRow, VeniceLiveSnapshot, mask_secret_hint,
 };
 use crate::runtime_packs::{RuntimePackStatus, inspect_single_pack_readonly};
 pub(super) use crate::spheres::shared_integration::redacted_error;
@@ -57,6 +57,7 @@ use cloak_core::{
     probe_blackthorn_bridge, probe_blackthorn_direct_cvm, record_blackthorn_cvm_probe,
     validate_blackthorn_port,
 };
+use cloak_desktop_service::domains::boundless_sessions::BoundlessRailKind;
 use cloak_desktop_service::{DesktopService, TurnNearProof};
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, EmptyState, Format, InputCap, MetricStrip, NoticeTone, PageHeader,
@@ -578,6 +579,21 @@ async fn probe_provider_health_inner(
             Err(err) => Err(ctx.fail("zkAPI payment service check stopped", Some(err))),
         };
     }
+    if ctx.key == CloudProviderKey::Boundless && ctx.route_id == "tempo" {
+        let via = Format::pick(ctx.via_tor, "via Tor", "direct HTTPS");
+        let models = ctx
+            .service
+            .boundless_models_async(BoundlessRailKind::Tempo)
+            .recv()
+            .await
+            .map_err(|_| ctx.fail("Boundless Tempo model check was cancelled", None))?
+            .map_err(|e| ctx.fail("Boundless Tempo models unavailable", Some(e)))?;
+        let count = Format::plural(models.len(), "model", "models");
+        return Ok(ctx.ok(
+            format!("Boundless (Tempo) reachable · {count} ({via})"),
+            Some("https://api.inference.boundless.network/mpp/v1/models".into()),
+        ));
+    }
     if ctx.key == CloudProviderKey::Orbio
         && read_bounded_regular_file_if_present(
             &ctx.data_dir.join("orbio-oauth.sealed"),
@@ -677,7 +693,7 @@ async fn probe_provider_health_inner(
         out.report.live_models = models.into();
         return Ok(out);
     }
-    let client = tor_http_client!(
+    let (_tor_resolver, client) = tor_http_client!(
         ctx.via_tor,
         ctx.tor_proxy.clone(),
         "Start Tor before probing this provider over Tor."
@@ -1291,6 +1307,28 @@ impl WorkspaceWindow {
         self.sync_native_tray_state(cx);
     }
 
+    pub(super) fn token_tor_switch_row(
+        &self,
+        id: &'static str,
+        panel: ProviderPanel<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        Row::view_switch(
+            "Use Tor for shared Cloud routes",
+            panel.tor_route_sub(panel.ui.token_tor),
+            (
+                id,
+                panel.ui.token_tor,
+                self.session.read(cx).locked
+                    || panel.stamp.offline
+                    || panel.stamp.effective_profile == SecurityProfile::AnonCloud
+                    || self.service.has_external_readonly_host(),
+            ),
+            |this, v, cx| this.set_token_tor_from_cloud_ui(v, cx),
+            cx,
+        )
+    }
+
     fn cloud_tor_sw(
         &self,
         id: &'static str,
@@ -1691,7 +1729,9 @@ impl WorkspaceWindow {
             key,
             route_id: provider_vault_route_id(key, &ui),
             base_url,
-            tor_proxy: discover_live_tor_proxy_in(&data_dir, live.tor_available),
+            tor_proxy: self
+                .service
+                .discover_managed_tor_endpoint(live.tor_available),
             data_dir,
             stamp: live,
             via_tor: ui.provider_uses_tor(key, live.effective_profile),
@@ -1981,7 +2021,9 @@ impl WorkspaceWindow {
     ) -> Result<OAuthHandoff, String> {
         let (slug, label) = (provider.id(), provider.short_label());
         let data_dir = self.service.data_dir();
-        let tor_proxy = discover_live_tor_proxy_in(&data_dir, live.tor_available);
+        let tor_proxy = self
+            .service
+            .discover_managed_tor_endpoint(live.tor_available);
         ensure!(
             !via_tor || tor_proxy.is_some(),
             format!("Start Tor to finish signing in to {label}. You can retry this step.")
@@ -2114,7 +2156,7 @@ impl WorkspaceWindow {
             Some(live),
             true,
             async move {
-                let client = tor_http_client!(
+                let (_tor_resolver, client) = tor_http_client!(
                     via_tor,
                     tor_proxy,
                     "Start Tor before completing OpenRouter sign-in over Tor."
@@ -2999,7 +3041,7 @@ impl WorkspaceWindow {
                     "boundless-base",
                     vec![Info("Base", "Payments are unavailable on this platform.", "USDC")],
                 ),
-                BoundlessMethod::Tempo => return self.render_boundless_tempo_extras(cx),
+                BoundlessMethod::Tempo => return self.render_boundless_tempo_extras(panel, cx),
                 BoundlessMethod::ApiKey => return self.render_boundless_api_key_panel(cx),
             },
             K::Orbio => (
@@ -3052,6 +3094,7 @@ impl WorkspaceWindow {
                         ui.surplus_require_zdr,
                         |st, v| st.surplus_require_zdr = v,
                     ),
+                    El(self.token_tor_switch_row("surplus-token-tor-switch", panel, cx)),
                     El(Row::kv_sub(
                         "Base USDC Permit2 approval cap",
                         "Bounded Permit2 allowance; never grants unlimited ERC-20 approval.",
@@ -3509,20 +3552,7 @@ impl WorkspaceWindow {
                 |st, v| st.venice_all_tiers = v,
                 cx,
             ),
-            Row::view_switch(
-                "Use Tor for shared Cloud routes",
-                panel.tor_route_sub(ui.token_tor),
-                (
-                    "venice-token-tor-switch",
-                    ui.token_tor,
-                    self.session.read(cx).locked
-                        || panel.stamp.offline
-                        || panel.stamp.effective_profile == SecurityProfile::AnonCloud
-                        || self.service.has_external_readonly_host(),
-                ),
-                |this, v, cx| this.set_token_tor_from_cloud_ui(v, cx),
-                cx,
-            ),
+            self.token_tor_switch_row("venice-token-tor-switch", panel, cx),
             Row::sub(
                 "Model Rate Limits & Top-Up",
                 if filtered.is_empty() && !preview {

@@ -1285,6 +1285,16 @@ impl LocalEndpointSpec {
         }
     }
 
+    /// True only for Cloak-managed private local runtimes (`managed_llama` / `managed_mlx` /
+    /// bundled `llama-server` auto-start). External, custom-discovered, and env loopback servers
+    /// can forward prompts remotely and must never receive Local Access context automatically.
+    fn is_private_managed_local(&self) -> bool {
+        matches!(
+            self.plan,
+            LocalEndpointPlan::Running { .. } | LocalEndpointPlan::AutoStart(_)
+        )
+    }
+
     async fn resolve_async(
         &self,
         service: &DesktopService,
@@ -1643,6 +1653,41 @@ fn build_openai_messages(
     msgs
 }
 
+/// Shared Local Access private managed runtime boundary for wire prompt assembly.
+/// Injects Contacts/Calendar/Reminders and Quick Bar folder RAG excerpts ONLY into Cloak-managed
+/// private local runtimes, keeping `user_msg.content` unmodified so a user's own prompt text is
+/// never altered and excerpts cannot leak into external loopback servers or cloud drafts.
+fn compose_private_local_prompt<'a>(
+    input: &AskPrepareInput<'a>,
+    endpoint: &LocalEndpointSpec,
+) -> std::borrow::Cow<'a, str> {
+    if !endpoint.is_private_managed_local() {
+        return std::borrow::Cow::Borrowed(input.prompt);
+    }
+    let personal = input
+        .local_personal_context
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let folder = input
+        .local_folder_context
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (personal, folder) {
+        (None, None) => std::borrow::Cow::Borrowed(input.prompt),
+        (Some(p), None) => {
+            std::borrow::Cow::Owned(format!("{p}\n\nUser message:\n{}", input.prompt))
+        }
+        (None, Some(f)) => std::borrow::Cow::Owned(format!(
+            "[Local Folder Context (RAG)]\n{f}\n[/Local Folder Context]\n\n{}",
+            input.prompt
+        )),
+        (Some(p), Some(f)) => std::borrow::Cow::Owned(format!(
+            "{p}\n\n[Local Folder Context (RAG)]\n{f}\n[/Local Folder Context]\n\nUser message:\n{}",
+            input.prompt
+        )),
+    }
+}
+
 /// Builds OpenAI messages for verified **local-only** endpoints, attaching `video_url` and
 /// `image_url` data-URI parts BEFORE the text prompt (matching `muse-inference` & `oMLX 0.8.8+`).
 fn build_local_openai_messages(
@@ -1659,12 +1704,7 @@ fn build_local_openai_messages(
         .iter()
         .any(|m| matches!(m.kind, LocalMediaKind::Image { .. }));
     let has_any_media = !input.local_media.is_empty();
-    let prompt_with_personal: std::borrow::Cow<'_, str> = match input.local_personal_context {
-        Some(ctx) if !ctx.trim().is_empty() => {
-            std::borrow::Cow::Owned(format!("{ctx}\n\nUser message:\n{}", input.prompt))
-        }
-        _ => std::borrow::Cow::Borrowed(input.prompt),
-    };
+    let prompt_with_personal = compose_private_local_prompt(input, endpoint);
     if !has_any_media {
         return Ok((
             build_openai_messages(
@@ -1845,6 +1885,7 @@ pub(crate) struct AskPrepareInput<'a> {
     pub managed_mlx: Option<&'a ManagedLoopbackEndpoint>,
     pub live_local_models: &'a [ResolvedLocalModel],
     pub local_personal_context: Option<&'a str>,
+    pub local_folder_context: Option<&'a str>,
     pub apple_foundation_helper: Option<&'a Path>,
 }
 
@@ -2343,19 +2384,15 @@ pub(crate) fn prepare_ask_dispatch(
                 || input.selected_model_id.is_none()
                 || input.selected_model_id == Some("apple-foundation"));
         if prefers_apple_fm && let Some(helper_path) = input.apple_foundation_helper {
-            const RAG_OPEN: &str = "[Local Folder Context (RAG)]\n";
-            const RAG_CLOSE: &str = "\n[/Local Folder Context]\n\n";
-            let (folder_ctx, question) = input
-                .prompt
-                .strip_prefix(RAG_OPEN)
-                .and_then(|rest| rest.split_once(RAG_CLOSE))
-                .map_or((None, input.prompt), |(ctx, q)| (Some(ctx), q));
-            let user_part = format_user_prompt_with_attachments(question, input.attachments);
+            let user_part = format_user_prompt_with_attachments(input.prompt, input.attachments);
             let personal = input
                 .local_personal_context
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let folder = folder_ctx.map(str::trim).filter(|s| !s.is_empty());
+            let folder = input
+                .local_folder_context
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let cap = cloak_platform::APPLE_FOUNDATION_MAX_PROMPT_CHARS;
             let bounded = match (personal, folder) {
                 (None, f) => cloak_platform::bound_apple_foundation_prompt(&user_part, f, cap),
@@ -2543,6 +2580,7 @@ pub(crate) struct AskTurnTask {
     pub original_draft: String,
     pub dispatched_attachments: Vec<super::ChatAttachment>,
     pub acquired_route_lock: bool,
+    pub promote_comparison_save: bool,
     pub cancel: ActiveRunCancel,
     pub managed_llama: Arc<ManagedLlamaRuntime>,
 }
@@ -2918,7 +2956,16 @@ pub(crate) fn spawn_ask_turn(
             .await
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        commit_ask_result(&target, task, elapsed_ms, res);
+        if let Some((service, thread_id, run_gen)) =
+            commit_ask_result(&target, task, elapsed_ms, res)
+        {
+            let _ = tokio::task::spawn_blocking(move || {
+                service
+                    .get()
+                    .promote_comparison_thread_saved(&thread_id, run_gen);
+            })
+            .await;
+        }
     }));
 }
 
@@ -5071,16 +5118,18 @@ fn commit_ask_result(
     task: AskTurnTask,
     elapsed_ms: u64,
     result: Result<AskCompletion, AskFailure>,
-) {
+) -> Option<(OffRuntimeServiceHandle, String, u64)> {
     let route_id = task.route_id.as_str();
     let requested_model = task.selected_model.as_str();
     let user_msg = task.user_msg;
     let original_draft = task.original_draft.as_str();
     let mut dispatched_attachments = Some(task.dispatched_attachments);
     let acquired_route_lock = task.acquired_route_lock;
-    let Some(arc) = target.inner.upgrade() else {
-        return;
-    };
+    let promote_comparison_save = task.promote_comparison_save;
+    let thread_id = task.thread_id;
+    let run_gen = task.run_gen;
+    let service = task.service;
+    let arc = target.inner.upgrade()?;
     let mut g = arc.lock().expect("service lock");
     let (stop, unsent) = match &result {
         Err(AskFailure::StopUnconfirmed(reason)) => (Some(Err(reason.clone())), None),
@@ -5097,11 +5146,17 @@ fn commit_ask_result(
         _ => (None, None),
     };
     if target.begin_commit(&mut g, stop, unsent).is_err() {
-        return;
+        let keep_promoted = promote_comparison_save
+            && !matches!(
+                result,
+                Err(AskFailure::NotSent(_) | AskFailure::StoppedBeforeSend(_))
+            )
+            && g.workspace_agent
+                .thread_by_id(&target.thread_id)
+                .is_some_and(|t| !t.messages.is_empty());
+        return keep_promoted.then_some((service, thread_id, run_gen));
     }
-    let Some(t) = target.current_thread(&mut g.workspace_agent) else {
-        return;
-    };
+    let t = target.current_thread(&mut g.workspace_agent)?;
     match result {
         Ok(done) => {
             let masked_count = done.masked_count;
@@ -5176,6 +5231,7 @@ fn commit_ask_result(
                 },
                 AgentRunState::Ready,
             );
+            promote_comparison_save.then_some((service, thread_id, run_gen))
         }
         Err(AskFailure::NotSent(reason)) if !t.save.has_tool_attempt(target.run_gen) => {
             restore_failed_turn(
@@ -5191,6 +5247,7 @@ fn commit_ask_result(
                 None,
             );
             target.finish(&mut g, RunTerminalKind::NotSent);
+            None
         }
         Err(failure) => {
             let reason = match failure {
@@ -5211,6 +5268,7 @@ fn commit_ask_result(
             );
             t.mark_needs_review(reason, Some("stream_error"));
             target.finish(&mut g, RunTerminalKind::PreservePartial);
+            promote_comparison_save.then_some((service, thread_id, run_gen))
         }
     }
 }

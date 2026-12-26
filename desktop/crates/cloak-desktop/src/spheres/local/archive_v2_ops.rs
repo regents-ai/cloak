@@ -280,10 +280,18 @@ impl WorkspaceWindow {
                             s.archive_v2_preview = Some(preview);
                             s.archive_v2_verified_pass = Some(verified_pass);
                             s.archive_v2_notice = None;
+                            s.archive_v2_restored_folder = None;
                             s.archive_v2_error = None;
                         }
                         Ok(None) => {}
-                        Err(err) => s.archive_v2_error = Some(err),
+                        Err(err) => {
+                            s.archive_v2_preview = None;
+                            s.archive_v2_selection = ArchiveRestoreSelection::default();
+                            s.archive_v2_verified_pass = None;
+                            s.archive_v2_notice = None;
+                            s.archive_v2_restored_folder = None;
+                            s.archive_v2_error = Some(err);
+                        }
                     },
                 );
             });

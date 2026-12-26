@@ -575,7 +575,15 @@ if [ -z "$SIGN_IDENTITY" ]; then
   SIGN_IDENTITY="-"
 fi
 
-case "$SIGN_IDENTITY" in
+# CI may select a certificate by fingerprint. Use its name only for deciding
+# which signing options and app group apply. Let codesign keep the exact selector.
+SIGN_NAME="$(printf '%s\n' "$AVAILABLE_IDS" | awk -F'"' -v id="$SIGN_IDENTITY" '
+  length(id) == 40 {
+    split($1, fields, " ")
+    if (toupper(fields[2]) == toupper(id)) {print $2; exit}
+  }')"
+SIGN_NAME="${SIGN_NAME:-$SIGN_IDENTITY}"
+case "$SIGN_NAME" in
   "Developer ID Application:"*) SIGN_MODE="developer_id" ;;
   "Apple Development:"*) SIGN_MODE="apple_dev" ;;
   "-") SIGN_MODE="adhoc" ;;
@@ -598,7 +606,7 @@ sign_target() {
 
 # Widgets share the signed app's Team ID group. Dev slots keep separate identities.
 if [ "$CHANNEL" = "prod" ]; then
-  case "$SIGN_IDENTITY" in
+  case "$SIGN_NAME" in
     *"(367G3Z7G3J)") build_and_stage_widgets ;;
     *) WIDGETS_STATUS="skipped (requires the Regents signing team)" ;;
   esac

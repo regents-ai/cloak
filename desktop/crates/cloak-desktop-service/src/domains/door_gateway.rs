@@ -3152,6 +3152,9 @@ impl DesktopService {
             rt.stop_rewriter_worker();
         }
         rt.refresh_probes();
+        if cfg.cover_traffic.is_some() {
+            rt.sync_guest_transports();
+        }
         rt.sync_door_config_and_readiness();
         if need_server_reconcile {
             rt.reconcile_server(cfg.restart);
@@ -3651,6 +3654,8 @@ impl DesktopService {
 }
 
 mod boundless;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod sealed_guest;
 mod zkapi;
 pub use boundless::{BoundlessModel, BoundlessPrice};
 pub use cloak_door::server::{BoundlessReview, BoundlessReviewStep, BoundlessTaskSession};

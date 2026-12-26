@@ -13,7 +13,6 @@ use super::schema::{
 };
 use super::state::{
     CloudPostureStamp, CloudSphereGlobal, CloudUiState, LiveBridgeQuoteView, VaultDiskReport,
-    discover_live_tor_proxy_in,
 };
 use crate::spheres::settings::SettingsAnchor;
 use crate::spheres::shared_integration::{
@@ -375,7 +374,7 @@ async fn fetch_live_bridge_quote(
         "usePermit": use_permit,
         "useDepositAddress": !use_permit,
     });
-    let client = tor_http_client!(
+    let (_tor_resolver, client) = tor_http_client!(
         via_tor,
         tor_proxy,
         "Start Tor before requesting cross-rail quotes over Tor (clearnet fallback blocked)."
@@ -820,7 +819,9 @@ impl WorkspaceWindow {
 
         let data_dir = self.service.data_dir();
         let policy = self.service.door_gateway_spend_policy();
-        let tor_proxy = discover_live_tor_proxy_in(&data_dir, live.tor_available);
+        let tor_proxy = self
+            .service
+            .discover_managed_tor_endpoint(live.tor_available);
         let policy_chk = policy.clone();
         spawn_tokio_checked(
             cx,

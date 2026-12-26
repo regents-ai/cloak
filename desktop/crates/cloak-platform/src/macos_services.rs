@@ -17,13 +17,25 @@ pub enum OsTextServiceRequest {
 /// original selection untouched when blocked, e.g. while Cloak is locked).
 pub type ScrubTextFn = Arc<dyn Fn(&str) -> Result<(String, usize), &'static str> + Send + Sync>;
 
+/// Callback invoked synchronously by `Ask Cloak Privately` and `Rewrite Privately with Cloak`
+/// before reading or queuing selected text. Returning `Err(msg)` displays an actionable macOS
+/// Services alert without queuing stale text.
+pub type ServiceReadyFn = Arc<dyn Fn() -> Result<(), &'static str> + Send + Sync>;
+
 /// Registers the OS text Services provider on the main application thread (macOS only; no-op
 /// on Windows and Linux).
-pub fn register_os_text_services(scrub_fn: ScrubTextFn) {
+pub fn register_os_text_services(scrub_fn: ScrubTextFn, ready_fn: ServiceReadyFn) {
     #[cfg(target_os = "macos")]
-    macos_impl::register(scrub_fn);
+    macos_impl::register(scrub_fn, ready_fn);
     #[cfg(not(target_os = "macos"))]
-    let _ = scrub_fn;
+    let _ = (scrub_fn, ready_fn);
+}
+
+/// Discards any queued text-selection service requests so selections from before a lock or
+/// restriction can never be delivered later.
+pub fn clear_pending_os_text_service_requests() {
+    #[cfg(target_os = "macos")]
+    macos_impl::clear_pending();
 }
 
 /// Unregisters the OS text Services provider and closes any pending async receiver.
@@ -47,7 +59,7 @@ pub async fn next_os_text_service_request() -> Option<OsTextServiceRequest> {
 
 #[cfg(target_os = "macos")]
 mod macos_impl {
-    use super::{OsTextServiceRequest, ScrubTextFn};
+    use super::{OsTextServiceRequest, ScrubTextFn, ServiceReadyFn};
     use crate::macos::cf::CfStr;
     use crate::macos::objc::{
         PoolGuard, alloc_init, autoreleased_ns_string, cls, ns_string_to_rust, sel, send_ptr,
@@ -95,6 +107,7 @@ mod macos_impl {
         pending: VecDeque<OsTextServiceRequest>,
         waker: Option<Waker>,
         scrub_fn: Option<ScrubTextFn>,
+        ready_fn: Option<ServiceReadyFn>,
         provider_obj: usize,
         closed: bool,
     }
@@ -175,6 +188,31 @@ mod macos_impl {
         }
     }
 
+    pub(super) fn clear_pending() {
+        if let Ok(mut st) = STATE.lock() {
+            st.pending.clear();
+        }
+    }
+
+    fn run_prompt_service(
+        pboard: *mut c_void,
+        build_req: fn(String) -> OsTextServiceRequest,
+    ) -> Option<&'static str> {
+        let ready_fn = STATE.lock().ok().and_then(|st| st.ready_fn.clone());
+        let Some(ready_fn) = ready_fn else {
+            return Some("Cloak is not ready to accept text yet.");
+        };
+        if let Err(msg) = ready_fn() {
+            clear_pending();
+            return Some(msg);
+        }
+        let Some(selected) = read_capped_selection(pboard) else {
+            return Some("No text selected for Cloak.");
+        };
+        enqueue_request(build_req(selected));
+        None
+    }
+
     fn run_scrub_service(pboard: *mut c_void) -> Option<&'static str> {
         let Some(raw) = (unsafe { read_pasteboard_raw(pboard) }) else {
             return Some("No text selected for Cloak.");
@@ -191,7 +229,10 @@ mod macos_impl {
         };
         let (scrubbed, count) = match scrub_fn(&raw) {
             Ok(res) => res,
-            Err(msg) => return Some(msg),
+            Err(msg) => {
+                clear_pending();
+                return Some(msg);
+            }
         };
         if !unsafe { write_pasteboard_string(pboard, &scrubbed) } {
             return Some("Cloak could not write scrubbed text back.");
@@ -218,15 +259,9 @@ mod macos_impl {
             // so the returned error `NSString *` lives in AppKit's caller autorelease pool.
             let err_msg = {
                 let _pool = PoolGuard::push();
-                match read_capped_selection(pboard) {
-                    Some(selected) => {
-                        enqueue_request(OsTextServiceRequest::AskPrivately {
-                            selected_text: selected,
-                        });
-                        None
-                    }
-                    None => Some("No text selected for Cloak."),
-                }
+                run_prompt_service(pboard, |selected_text| OsTextServiceRequest::AskPrivately {
+                    selected_text,
+                })
             };
             if let Some(msg) = err_msg {
                 unsafe { set_service_error(error_out, msg) };
@@ -244,15 +279,9 @@ mod macos_impl {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let err_msg = {
                 let _pool = PoolGuard::push();
-                match read_capped_selection(pboard) {
-                    Some(selected) => {
-                        enqueue_request(OsTextServiceRequest::RewritePrivately {
-                            selected_text: selected,
-                        });
-                        None
-                    }
-                    None => Some("No text selected for Cloak."),
-                }
+                run_prompt_service(pboard, |selected_text| {
+                    OsTextServiceRequest::RewritePrivately { selected_text }
+                })
             };
             if let Some(msg) = err_msg {
                 unsafe { set_service_error(error_out, msg) };
@@ -319,13 +348,14 @@ mod macos_impl {
         }) as *mut c_void
     }
 
-    pub(super) fn register(scrub_fn: ScrubTextFn) {
+    pub(super) fn register(scrub_fn: ScrubTextFn, ready_fn: ServiceReadyFn) {
         let _pool = PoolGuard::push();
         let Ok(mut st) = STATE.lock() else {
             return;
         };
         st.closed = false;
         st.scrub_fn = Some(scrub_fn);
+        st.ready_fn = Some(ready_fn);
         if st.provider_obj == 0 {
             let provider_cls = ensure_services_provider_class();
             if !provider_cls.is_null() {
@@ -353,6 +383,7 @@ mod macos_impl {
                 st.closed = true;
                 st.pending.clear();
                 st.scrub_fn = None;
+                st.ready_fn = None;
                 let ptr = st.provider_obj as *mut c_void;
                 st.provider_obj = 0;
                 (ptr, st.waker.take())

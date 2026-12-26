@@ -282,32 +282,33 @@ impl ZkApiClient {
                 )
                 .with_detail(format!("connecting to cloak-pay on {}: {e}", path.display()))
             })?;
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-            let _ = stream.set_write_timeout(Some(PAY_ANSWER_TIMEOUT));
-            let peer = stream.try_clone().map_err(|e| {
-                DoorFailure::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "zkapi_unreachable",
-                    UNREACHABLE_WORDS,
-                )
-                .with_detail(format!("holding the cloak-pay connection on {}: {e}", path.display()))
-            })?;
-            let stopped = Arc::new(AtomicBool::new(false));
-            let stop_flag = Arc::clone(&stopped);
-            let wrapped = StoppableUnixStream {
-                stream,
-                stopped,
-                deadline: Instant::now() + PAY_ANSWER_TIMEOUT,
-            };
-            Ok(PayConnection {
-                stream: Box::new(wrapped),
-                hang_up: Box::new(move || {
-                    stop_flag.store(true, Ordering::Release);
-                    let _ = peer.shutdown(Shutdown::Write);
-                    let _ = peer.shutdown(Shutdown::Both);
-                }),
-            })
+            Self::unix_connection(stream)
         })))
+    }
+
+    /// Apply the same deadlines and cancellation to Unix and VM sockets.
+    #[cfg(unix)]
+    pub fn unix_connection(stream: std::os::unix::net::UnixStream) -> Result<PayConnection, DoorFailure> {
+        let unavailable = |e: std::io::Error| DoorFailure::unavailable("zkapi_unreachable", UNREACHABLE_WORDS).with_detail(e.to_string());
+        stream.set_nonblocking(false).map_err(unavailable)?;
+        stream.set_read_timeout(Some(Duration::from_millis(200))).map_err(unavailable)?;
+        stream.set_write_timeout(Some(PAY_ANSWER_TIMEOUT)).map_err(unavailable)?;
+        let peer = stream.try_clone().map_err(unavailable)?;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stopped);
+        let wrapped = StoppableUnixStream {
+            stream,
+            stopped,
+            deadline: Instant::now() + PAY_ANSWER_TIMEOUT,
+        };
+        Ok(PayConnection {
+            stream: Box::new(wrapped),
+            hang_up: Box::new(move || {
+                stop_flag.store(true, Ordering::Release);
+                let _ = peer.shutdown(Shutdown::Write);
+                let _ = peer.shutdown(Shutdown::Both);
+            }),
+        })
     }
 
     pub async fn chat_completion(&self, openai_body: &[u8], identity: &str, stop: impl Future<Output = ()>) -> Result<Vec<u8>, DoorFailure> {

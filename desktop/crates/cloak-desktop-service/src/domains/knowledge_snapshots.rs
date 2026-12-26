@@ -443,15 +443,23 @@ impl DesktopService {
                     16 * 1024 * 1024,
                     "profile.json",
                 )?;
-                let prev_memory = read_memory_raw_pair(&data_dir)?;
+                let sync_hermes = self.hermes_memory_sync();
+                let mut prev_memory = read_memory_raw_pair(&data_dir)?;
                 let item_count = self.apply_snapshot_preferences(
                     &data_dir,
                     payload.preferences,
                     &current_prefs,
                 )?;
-                if let Err(err) =
-                    write_memory_pair_atomic(&data_dir, &payload.user_memory, &payload.notes_memory)
-                {
+                let mem_res = self.require_writable_same_gen(expected_gen).and_then(|()| {
+                    write_memory_pair_atomic(
+                        &data_dir,
+                        &payload.user_memory,
+                        &payload.notes_memory,
+                        sync_hermes,
+                        &mut prev_memory,
+                    )
+                });
+                if let Err(err) = mem_res {
                     let rb = self.rollback_preferences_state(
                         &data_dir,
                         current_prefs,

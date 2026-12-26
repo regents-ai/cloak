@@ -4606,6 +4606,20 @@ impl DesktopService {
         thread_id: &str,
         raw_prompt: &str,
     ) -> Result<TurnSubmissionOutcome, ServiceError> {
+        self.workspace_submit_turn_for_thread_with_local_folder_context_checked(
+            thread_id, raw_prompt, None,
+        )
+    }
+
+    /// Submits a user message to `thread_id` while keeping verified Quick Bar local folder RAG
+    /// excerpts strictly out-of-band on the private managed local wire payload (never stored in
+    /// `user_msg.content` or copied into Ask Stronger cloud drafts).
+    pub fn workspace_submit_turn_for_thread_with_local_folder_context_checked(
+        &self,
+        thread_id: &str,
+        raw_prompt: &str,
+        local_folder_context: Option<&str>,
+    ) -> Result<TurnSubmissionOutcome, ServiceError> {
         let trimmed = raw_prompt.trim();
         if trimmed.is_empty() {
             return Ok(TurnSubmissionOutcome::rejected(
@@ -4614,7 +4628,13 @@ impl DesktopService {
                 self.workspace_agent_snapshot(),
             ));
         }
-        self.execute_turn_internal(thread_id, trimmed, None, None)
+        self.execute_turn_with_local_folder_context(
+            thread_id,
+            trimmed,
+            None,
+            None,
+            local_folder_context,
+        )
     }
 
     fn execute_turn_internal(
@@ -4624,16 +4644,31 @@ impl DesktopService {
         approved_review: Option<(u64, u64)>,
         saved_turn: Option<&saved_chat::SavedTurn>,
     ) -> Result<TurnSubmissionOutcome, ServiceError> {
+        self.execute_turn_with_local_folder_context(
+            thread_id,
+            trimmed,
+            approved_review,
+            saved_turn,
+            None,
+        )
+    }
+
+    fn execute_turn_with_local_folder_context(
+        &self,
+        thread_id: &str,
+        trimmed: &str,
+        approved_review: Option<(u64, u64)>,
+        saved_turn: Option<&saved_chat::SavedTurn>,
+        local_folder_context: Option<&str>,
+    ) -> Result<TurnSubmissionOutcome, ServiceError> {
         let waiting_id = saved_turn.and_then(|turn| turn.item_id.as_deref());
         let restore_draft_on_fail = waiting_id.is_none();
-        let (is_local_route, is_any_local_route, exclude_personal_pre, thread_gen) = {
+        let (is_local_route, exclude_personal_pre, thread_gen) = {
             let g = self.lock_inner();
             check_turn_access(&g, thread_id)?;
             let t = g.workspace_agent.require_thread(thread_id)?;
-            let eff = t.effective_route_id();
             (
-                eff == "local",
-                eff == "local" || eff == "external_local",
+                t.effective_route_id() == "local",
                 t.exclude_personal_context,
                 t.thread_generation,
             )
@@ -4649,7 +4684,7 @@ impl DesktopService {
         } else {
             None
         };
-        let local_personal_context = if is_any_local_route {
+        let local_personal_context = if is_local_route {
             self.build_local_personal_data_context_off_lock(trimmed, exclude_personal_pre)
         } else {
             None
@@ -5082,9 +5117,15 @@ impl DesktopService {
                 managed_llama: &managed_llama,
                 managed_mlx: g.workspace_agent.managed_mlx_endpoint.as_ref(),
                 live_local_models: &live_local_models,
-                local_personal_context: (!exclude_personal)
+                local_personal_context: (route_id.eq_ignore_ascii_case("local")
+                    && !exclude_personal)
                     .then_some(local_personal_context.as_deref())
                     .flatten(),
+                local_folder_context: (route_id.eq_ignore_ascii_case("local") && !exclude_personal)
+                    .then_some(local_folder_context)
+                    .flatten()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
                 apple_foundation_helper: apple_foundation_helper.as_deref(),
             }) {
                 Ok(p) => p,
@@ -5119,23 +5160,9 @@ impl DesktopService {
                         && t.answer_comparison.as_ref().is_some_and(|link| {
                             g.workspace_agent
                                 .thread_by_id(&link.source_thread_id)
-                                .is_none_or(|src| src.saved)
+                                .is_some_and(|src| src.saved)
                         })
                 });
-            if promote_comparison_save {
-                g = self.apply_thread_saved(g, thread_id, true);
-                check_turn_access(&g, thread_id)?;
-                let still_valid = g.workspace_agent.require_thread(thread_id).is_ok_and(|t| {
-                    t.thread_generation == thread_gen
-                        && t.save.in_flight_turn.as_ref() == saved_turn
-                        && saved_turn.is_none_or(|turn| turn.current(&g))
-                });
-                if !still_valid {
-                    return Err(ServiceError::ExecutionBlocked(
-                        "The message or its attachments changed. Review it and try again.".into(),
-                    ));
-                }
-            }
             let data_dir = active_data_dir(&g);
             let turn = dispatch(g, &task_model_label, pref_audit, upgrade_note)
                 .map_err(|(error, _)| error)?;
@@ -5156,6 +5183,7 @@ impl DesktopService {
                     original_draft: restore_unsent.unwrap_or_default().to_owned(),
                     dispatched_attachments: turn.attachments,
                     acquired_route_lock: turn.acquired_route_lock,
+                    promote_comparison_save,
                     cancel: turn.cancel,
                     managed_llama,
                 },

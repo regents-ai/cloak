@@ -20,6 +20,8 @@ pub mod macos_apple_fm;
 pub mod macos_keychain;
 pub mod macos_move_app;
 pub mod macos_personal_data;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod macos_sealed_guest;
 pub mod macos_services;
 pub mod macos_widget_bridge;
 pub mod migration;

@@ -614,17 +614,21 @@ fn probe_legacy_source_readonly(
             if total == 0 {
                 return None;
             }
-            let mut probe_batch = PreparedImportBatch::empty(
-                LegacyStoreKind::MacOsConversations,
-                original_profile,
-                &conv_dir,
-            );
             #[cfg(target_os = "macos")]
-            read_macos_chat_saving(source_dir, &mut probe_batch);
-            #[cfg(target_os = "macos")]
-            if !probe_batch.unreadable_entries.is_empty() {
-                return None;
-            }
+            let chat_saving_preference = {
+                let mut batch = PreparedImportBatch::empty(
+                    LegacyStoreKind::MacOsConversations,
+                    original_profile,
+                    &conv_dir,
+                );
+                read_macos_chat_saving(source_dir, &mut batch);
+                if !batch.unreadable_entries.is_empty() {
+                    return None;
+                }
+                batch.chat_saving_preference
+            };
+            #[cfg(not(target_os = "macos"))]
+            let chat_saving_preference = None;
             let _ = key_source;
             Some(LegacyChatProbe {
                 store_kind: LegacyStoreKind::MacOsConversations,
@@ -634,7 +638,7 @@ fn probe_legacy_source_readonly(
                 already_imported: already,
                 skipped_tombstoned: skipped,
                 total_bytes: bytes,
-                chat_saving_preference: probe_batch.chat_saving_preference,
+                chat_saving_preference,
                 dismissed,
             })
         }

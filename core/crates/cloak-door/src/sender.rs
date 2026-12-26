@@ -288,21 +288,24 @@ impl SenderSidecarClient {
                     path.display()
                 ))
             })?;
-            let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
-            let peer = stream.try_clone().map_err(|e| {
-                helper_unreachable(format!(
-                    "holding the cloak-sender connection on {}: {e}",
-                    path.display()
-                ))
-            })?;
-            Ok(PayConnection {
-                stream: Box::new(stream),
-                hang_up: Box::new(move || {
-                    let _ = peer.shutdown(Shutdown::Both);
-                }),
-            })
+            Self::unix_connection(stream)
         })))
+    }
+
+    /// Apply the same deadlines and cancellation to Unix and VM sockets.
+    #[cfg(unix)]
+    pub fn unix_connection(stream: std::os::unix::net::UnixStream) -> Result<PayConnection, DoorFailure> {
+        let unavailable = |e: std::io::Error| helper_unreachable(e.to_string());
+        stream.set_nonblocking(false).map_err(unavailable)?;
+        stream.set_read_timeout(Some(SENDER_IO_TIMEOUT)).map_err(unavailable)?;
+        stream.set_write_timeout(Some(SENDER_IO_TIMEOUT)).map_err(unavailable)?;
+        let peer = stream.try_clone().map_err(unavailable)?;
+        Ok(PayConnection {
+            stream: Box::new(stream),
+            hang_up: Box::new(move || {
+                let _ = peer.shutdown(Shutdown::Both);
+            }),
+        })
     }
     pub fn spawn(sidecar_path: &Path, data_dir: &Path) -> Result<Self, DoorFailure> {
         Self::spawn_with_tor(sidecar_path, data_dir, None)

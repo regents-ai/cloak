@@ -31,12 +31,32 @@ use crate::domains::knowledge_snapshots::profile_codec::{
 };
 use crate::domains::knowledge_snapshots::storage_io::read_memory_pair_readonly;
 use crate::domains::kv_cache::{BUILTIN_RENEWAL_RECIPE_ID, list_document_recipes_readonly};
+use crate::domains::workspace_agent::open_grant_root;
+use crate::domains::workspace_agent::project_commit::ProjectRoot;
 use crate::service::DesktopService;
 
 use self::codec::{
     append_dismissed_items_for_mac, collect_recipes, extract_raw_v2_active_project,
     extract_raw_v2_profile, prefs_status_counts, read_archive_bytes_verified,
 };
+
+fn verify_active_export_grant(
+    svc: &DesktopService,
+    grant_id: &str,
+    grant_gen: u64,
+    root: &ProjectRoot,
+) -> Result<(), String> {
+    let still_active = svc
+        .workspace_agent_snapshot()
+        .grants
+        .iter()
+        .any(|g| g.id == grant_id && g.generation == grant_gen && !g.revoked);
+    if !still_active {
+        return Err("Selected folder is no longer approved for export.".into());
+    }
+    root.root()?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -252,28 +272,30 @@ impl DesktopService {
         let inbox_list = inbox_store.list();
         let inbox_items = (!inbox_list.is_empty()).then_some(inbox_list);
 
-        let collection = if let Some(folder) = include_folder {
+        // Require an active unrevoked folder grant (never historical project folder strings)
+        // and verify folder identity before indexing, after indexing, and before saving.
+        let (collection, verified_grant) = if let Some(folder) = include_folder {
             let canon = inspect_approved_folder_safe(folder)?;
-            let grants = self.workspace_agent_snapshot().grants;
-            let allowed = grants
-                .iter()
-                .any(|g| !g.revoked && paths_refer_to_same_dir(&g.root_path, &canon))
-                || projects.iter().any(|p| {
-                    p.approved_folders
-                        .iter()
-                        .any(|f| paths_refer_to_same_dir(Path::new(f), &canon))
-                });
-            if !allowed {
-                return Err("Selected folder is no longer approved for export.".into());
+            let grant = self
+                .workspace_agent_snapshot()
+                .grants
+                .into_iter()
+                .find(|g| !g.revoked && paths_refer_to_same_dir(&g.root_path, &canon))
+                .ok_or("Selected folder is no longer approved for export.")?;
+            let root = open_grant_root(&grant)?;
+            if !paths_refer_to_same_dir(&root.path, &canon) {
+                return Err("Selected folder changed before export could begin.".into());
             }
             let mut idx = LocalFolderRagIndex::in_memory()
                 .map_err(|e| format!("Could not index folder for export: {e}"))?;
             let summary = idx
-                .add_and_index_folder(&canon)
+                .add_and_index_folder(&root.path)
                 .map_err(|e| format!("Could not index folder for export: {e}"))?;
-            Some(Collection::from_folder(&mut idx, &summary.id)?)
+            let col = Collection::from_folder(&mut idx, &summary.id)?;
+            verify_active_export_grant(self, &grant.id, grant.generation, &root)?;
+            (Some(col), Some((grant.id, grant.generation, root)))
         } else {
-            None
+            (None, None)
         };
 
         let bundle_empty = profile.entries.is_empty()
@@ -324,6 +346,9 @@ impl DesktopService {
             .map_err(|e| format!("Could not encode backup payload: {e}"))?;
         let sealed = seal_raw_envelope(2, passphrase, &plain_bytes)?;
         self.require_writable_same_gen(expected_gen)?;
+        if let Some((grant_id, grant_gen, root)) = verified_grant {
+            verify_active_export_grant(self, &grant_id, grant_gen, &root)?;
+        }
         save_archive(dest_path, &sealed)?;
         Ok(format!(
             "Exported encrypted full backup (.cloaklibrary v2) to {}.",

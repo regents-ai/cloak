@@ -2,9 +2,7 @@
 
 use super::detail::{ProviderPanel, cloud_action, redacted_error};
 use super::schema::{BLACKTHORN_PINNED_MPC_PARTIES, CloudProviderKey, CloudTab};
-use super::state::{
-    CloudPostureStamp, CloudSphereGlobal, CloudUiState, discover_live_tor_proxy_in,
-};
+use super::state::{CloudPostureStamp, CloudSphereGlobal, CloudUiState};
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 use crate::state::{Readiness, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
@@ -58,7 +56,7 @@ async fn install_blackthorn_cli_action(
     via_tor: bool,
 ) -> Result<String, String> {
     let dir = service.data_dir();
-    let proxy = discover_live_tor_proxy_in(&dir, live.tor_available);
+    let proxy = service.discover_managed_tor_endpoint(live.tor_available);
     if via_tor && proxy.is_none() {
         return Err("Start Tor before installing the Blackthorn CLI.".into());
     }
