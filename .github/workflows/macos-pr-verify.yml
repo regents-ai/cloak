@@ -36,7 +36,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: macos-arm64-ffi
-          workspaces: core -> core/target
+          workspaces: core -> target
 
       # Inspect Rust bitcode with the exact LLVM version that produced it.
       # Limit the tool override to the symbol scan, leaving SwiftPM's PATH intact.
@@ -51,10 +51,6 @@ jobs:
 
       - name: Run Swift tests and compile RegentsCloak app target
         working-directory: app
-        # Match the Swift 6.2 package manifests on the legacy maintenance track.
-        # Keep the same strict concurrency checks for both tests and the product.
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         run: |
           xcodebuild -version
           swift --version
