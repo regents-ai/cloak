@@ -21,10 +21,14 @@ pub struct Suggestion {
     key: String,
     pub search: Option<String>,
     pub question: Option<String>,
+    end: Option<String>,
     pub until: Option<NaiveDate>,
-    pub why: String,
 }
 
+const QUESTION: &str = "One yes/no question. Keep the original names, dates, units, numbers \
+    and comparison words exactly as written. Under 300 characters.";
+const EVENT_END: &str = "Last day of the named period (YYYY-MM-DD). For a month use YYYY-MM. \
+    For an undated topic write unknown.";
 const BAD_REPLY: &str =
     "That reply doesn’t fit this request. Ask for the complete JSON or try again.";
 fn public_line(text: &str, max: usize) -> bool {
@@ -33,6 +37,27 @@ fn public_line(text: &str, max: usize) -> bool {
         && !text.chars().any(char::is_control)
         && PrivacyShield::strip_invisible_smuggling_chars(text) == text
         && PrivacyShield::detect_secrets(text).is_empty()
+}
+
+fn event_end(value: &str) -> Option<NaiveDate> {
+    let date = value.trim().replace('/', "-");
+    if let Ok(day) = date.parse() {
+        return Some(day);
+    }
+    if date.len() == 7 && date.as_bytes()[4] == b'-' {
+        return format!("{date}-01")
+            .parse::<NaiveDate>()
+            .ok()?
+            .checked_add_months(chrono::Months::new(1))?
+            .pred_opt();
+    }
+    // Some local models return day-first dates. Never guess between two valid readings.
+    let day_first = NaiveDate::parse_from_str(&date, "%d-%m-%Y").ok();
+    let month_first = NaiveDate::parse_from_str(&date, "%m-%d-%Y").ok();
+    match (day_first, month_first) {
+        (Some(a), Some(b)) if a != b => None,
+        _ => day_first.or(month_first),
+    }
 }
 
 impl Brief {
@@ -64,31 +89,23 @@ impl Brief {
 
     /// Chat answers are bound to one isolated thread. Keep the conversation readable.
     pub fn chat_prompt(&self) -> String {
-        let today = Utc::now().date_naive();
         let mut prompt = format!(
             "Help me phrase “{}”. Use only the topic. No tools. Return only these labeled lines.",
             self.topic
         );
         if self.mode.watches() {
-            prompt.push_str(
-                "\n\nQuestion — a direct, standalone yes/no question. Repeat the subject, source, \
-                 time period, numbers and units from the topic in this line.",
-            );
-            prompt.push_str("\n\nUntil — ");
-            if let Some(date) = self.until {
-                prompt.push_str(&date.to_string());
+            prompt.push_str("\n\nQuestion — ");
+            prompt.push_str(QUESTION);
+            if let Some(until) = self.until {
+                prompt.push_str(&format!("\n\nUntil — {until}"));
             } else {
-                let last = today + chrono::Duration::days(366);
-                prompt.push_str(&format!(
-                    "a date after the event, between {today} and {last} (YYYY-MM-DD)"
-                ));
+                prompt.push_str("\n\nEnd — ");
+                prompt.push_str(EVENT_END);
             }
         }
         if self.mode.markets() {
             prompt.push_str("\n\nSearch — 2–4 keywords naming the subject for a market search");
         }
-        prompt
-            .push_str("\n\nWhy — explain your wording in under 15 words. Add no facts or sources.");
         prompt
     }
 
@@ -103,7 +120,7 @@ impl Brief {
             let (key, value) = line.split_once(['—', '–', ':', '-']).ok_or(bad)?;
             let label = key.trim().trim_matches('*').to_lowercase();
             if fields.get(&label).is_some()
-                || !matches!(label.as_str(), "search" | "question" | "until" | "why")
+                || !matches!(label.as_str(), "search" | "question" | "until" | "end")
             {
                 return Err(bad.into());
             }
@@ -115,19 +132,17 @@ impl Brief {
 
     fn prompt(&self) -> String {
         let today = Utc::now().date_naive();
-        let mut schema =
-            serde_json::json!({"ref":self.key,"why":"Why this wording, up to 200 characters"});
+        let mut schema = serde_json::json!({"ref":self.key});
         if self.mode.markets() {
             schema["search"] = "One short search phrase for Coinbase prediction markets".into();
         }
         if self.mode.watches() {
-            schema["question"] =
-                "A standalone yes/no question. Keep the subject, source, dates, numbers and units. Up to 300 characters."
-                    .into();
-            schema["until"] = self.until.map_or_else(
-                || "YYYY-MM-DD, after the event, within the next 366 days".into(),
-                |date| date.to_string().into(),
-            );
+            schema["question"] = QUESTION.into();
+            if let Some(until) = self.until {
+                schema["until"] = until.to_string().into();
+            } else {
+                schema["end"] = EVENT_END.into();
+            }
         }
         let topic = serde_json::Value::String(self.topic.clone());
         format!(
@@ -161,17 +176,27 @@ impl Brief {
             .or_else(|| raw.strip_prefix("```"))
             .and_then(|s| s.strip_suffix("```"))
             .unwrap_or(raw);
-        let reply: Suggestion = serde_json::from_str(text).map_err(|_| BAD_REPLY)?;
+        let mut reply: Suggestion = serde_json::from_str(text).map_err(|_| BAD_REPLY)?;
         if reply.key != self.key {
             return Err("This reply belongs to another request. Use the latest one.".into());
         }
         if reply.search.is_some() != self.mode.markets()
             || reply.question.is_some() != self.mode.watches()
-            || reply.until.is_some() != self.mode.watches()
-            || !public_line(&reply.why, 200)
+            || reply.until.is_some() != self.until.is_some()
+            || reply.end.is_some() != (self.mode.watches() && self.until.is_none())
             || reply.search.as_ref().is_some_and(|s| !public_line(s, 240))
         {
             return Err(BAD_REPLY.into());
+        }
+        // Ask models to identify the event. Do calendar arithmetic here, the same for every provider.
+        if let Some(end) = reply.end.take() {
+            reply.until = Some(if end.trim().eq_ignore_ascii_case("unknown") {
+                Plan::default_until()
+            } else {
+                event_end(&end)
+                    .and_then(|date| date.checked_add_days(chrono::Days::new(7)))
+                    .ok_or("Enter a deadline or ask for the event’s last day as YYYY-MM-DD.")?
+            });
         }
         if let (Some(q), Some(until)) = (&reply.question, reply.until) {
             if !public_line(q, 300) || self.until.is_some_and(|d| d != until) {

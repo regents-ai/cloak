@@ -83,7 +83,7 @@ impl Desk {
             )?),
             Prepare::Question(text, through) => {
                 let until = match through.trim() {
-                    "" => Utc::now().date_naive() + chrono::Duration::days(30),
+                    "" => Plan::default_until(),
                     date => date
                         .parse::<NaiveDate>()
                         .map_err(|_| "Enter the last day to check as YYYY-MM-DD.")?,

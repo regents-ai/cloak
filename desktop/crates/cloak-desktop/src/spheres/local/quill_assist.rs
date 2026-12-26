@@ -217,7 +217,7 @@ impl WorkspaceWindow {
                         m.role == "assistant" && !m.streaming && m.completion_status.is_none()
                     }) {
                         match b.parse_chat(&message.content) {
-                            Ok(draft) => return Self::suggestion(mode, draft, cx),
+                            Ok(draft) => return Self::suggestion(b, draft, cx),
                             Err(e) => panel = panel.child(UiSurface::quiet_wrap(e, cx)),
                         }
                     }
@@ -237,16 +237,17 @@ impl WorkspaceWindow {
                     ));
                 }
             }
-            Reply::Ready(draft) => return Self::suggestion(mode, draft, cx),
+            Reply::Ready(draft) => return Self::suggestion(b, draft, cx),
         }
         bar = bar.child(Page::Home.button("predict-done", "Back", mode, cx));
         panel.child(bar)
     }
 
-    fn suggestion(mode: Mode, s: Suggestion, cx: &mut Context<Self>) -> Div {
+    fn suggestion(b: Brief, s: Suggestion, cx: &mut Context<Self>) -> Div {
+        let mode = b.mode;
         let mut panel = UiSurface::col()
             .gap_3()
-            .child(UiSurface::quiet_wrap(s.why, cx));
+            .child(UiSurface::quiet_wrap(format!("Original · {}", b.topic), cx));
         for (id, label, topic, date) in [
             ("use-question", "Use question", s.question, s.until),
             ("use-search", "Use search", s.search, None),

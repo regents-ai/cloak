@@ -33,7 +33,9 @@ Choose **Ask AI** after typing a topic, or **Refine with AI** on a contract or w
 
 Cloak includes the topic and any chosen deadline. It leaves out earlier conversations, your personal profile, account details and balances. You decide what to share with a provider. Anything you paste into another app follows that app’s privacy settings.
 
-From Chat, choose **Return to Predict**. Check the suggested wording, source and deadline. Choose **Use search** to fill in the market search or **Use question** to fill in a watch. You can edit either before continuing. **Discard** keeps your original draft. A new suggestion leaves existing watches and their evidence intact.
+Enter a date to keep your deadline. If you leave it blank, the AI identifies the event’s last day. Cloak adds a week for results to arrive. If the AI can’t identify a date, Cloak suggests 30 days. Check the suggestion against the source’s reporting schedule.
+
+From Chat, choose **Return to Predict**. Compare the suggestion with your original wording. Check the numbers, comparison and date. Choose **Use search** to fill in the market search or **Use question** to fill in a watch. You can edit either before continuing. **Discard** keeps your original draft. A new suggestion leaves existing watches and their evidence intact.
 
 If a reply is incomplete, reopen the chat and ask the model to use the labels from the original draft. For a desktop reply, use the most recently copied request. A reply from another request won’t apply.
 
@@ -71,7 +73,7 @@ These are paper amounts that update with the settings and evidence. No price, fi
 
 In **Chainagent** or **Together**, choose **Try H100 → Watch H100** to review the March 2027 example. **Check evidence** reads the public chain without starting a watch. Only finalized March prices count. The rounded average must exceed $2.60 per GPU hour. The [H100 example](https://chainagent.ai/chains/8b611c48-c5f8-46ff-bef5-6107cd166610) follows Polymarket rules. In **Together**, **Find H100 on Coinbase** runs a separate search and can return no matches.
 
-To follow another question, type it and choose a date within a year using YYYY-MM-DD in UTC. A blank date gives a manual watch 30 days. An AI can propose a date if you leave it blank. Choose **Review question**. A listing is optional. Include a measurable outcome, deadline and deciding source if you know it. For example, “Will the port authority reopen the east terminal by January 31?”
+To follow another question, type it and choose a date within a year using YYYY-MM-DD in UTC. Leave the date blank for a 30-day manual watch or use **Ask AI** to work from the event date. Choose **Review question**. A listing is optional. Include a measurable outcome, deadline and deciding source if you know it. For example, “Will the port authority reopen the east terminal by January 31?”
 
 **Start paper watch** creates a private prediction chain using the Regents CLI and your existing Chainagent pairing. Use public questions only. Chainagent sends the question to web search. The research model receives that question, any reviewed public contract terms and the evidence it finds. It can check feeds, monitor dated publisher pages and look for counterevidence. Checks run on the server while Cloak is closed and use the existing research allowance. A watch can stay open without a reliable source or estimate.
 

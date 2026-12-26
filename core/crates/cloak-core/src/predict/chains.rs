@@ -56,6 +56,10 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub(super) fn default_until() -> NaiveDate {
+        Utc::now().date_naive() + chrono::Duration::days(30)
+    }
+
     pub(super) fn new(
         question: String,
         until: NaiveDate,
