@@ -109,14 +109,14 @@ fn b9_clearing_and_truncating_receipts_never_resets_daily_spend_and_survives_res
     // Truncating past PEARL_MAX_RECEIPTS also preserves cumulative daily spend.
     let mut bulk_state = load_pearl_state(dir.path());
     bulk_state.profile.daily_spend_cap_micro_usd = 0;
-    save_pearl_state(dir.path(), &bulk_state).unwrap();
     for _ in 0..(PEARL_MAX_RECEIPTS + 5) {
-        let mut st = load_pearl_state(dir.path());
-        st.recent_receipts
-            .insert(0, sample_receipt(&st.profile, Some(1_000), "completed"));
-        st.daily_spend.settled_micro_usd += 1_000;
-        save_pearl_state(dir.path(), &st).unwrap();
+        bulk_state.recent_receipts.insert(
+            0,
+            sample_receipt(&bulk_state.profile, Some(1_000), "completed"),
+        );
+        bulk_state.daily_spend.settled_micro_usd += 1_000;
     }
+    save_pearl_state(dir.path(), &bulk_state).unwrap();
     let truncated = load_pearl_state(dir.path());
     assert_eq!(truncated.recent_receipts.len(), PEARL_MAX_RECEIPTS);
     assert_eq!(

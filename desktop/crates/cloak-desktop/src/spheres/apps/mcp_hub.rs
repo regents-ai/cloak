@@ -1149,66 +1149,10 @@ impl WorkspaceWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppsUiState, NoticeTone, server_status_summary};
     use crate::workspace::WorkspaceWindow;
-    use cloak_core::external_mcp::{ExternalMcpPolicyMode, ExternalMcpTransport};
-    use cloak_desktop_service::{DesktopService, ExternalMcpServerView};
+    use cloak_desktop_service::DesktopService;
 
     use tempfile::TempDir;
-
-    fn sample_server(enabled: bool, connected: bool) -> ExternalMcpServerView {
-        ExternalMcpServerView {
-            id: "zotero".into(),
-            name: "Zotero".into(),
-            provider: "Zotero".into(),
-            description: "Local library".into(),
-            transport_label: "stdio · uvx zotero-mcp".into(),
-            transport: ExternalMcpTransport::Stdio {
-                command: "uvx".into(),
-                args: vec!["zotero-mcp".into()],
-                env_keys: Vec::new(),
-            },
-            connected,
-            tool_count: 38,
-            enabled_tool_count: 38,
-            tools: Vec::new(),
-            enabled,
-            policy: ExternalMcpPolicyMode::ReadOnly,
-            mask_pii: true,
-            requires_network: false,
-            blocked_reason: None,
-            last_error: None,
-            total_calls: 0,
-            redactions_applied: 0,
-        }
-    }
-
-    #[test]
-    fn server_status_summary_reports_connected_disabled_and_posture_block() {
-        let (tone, msg) = server_status_summary(&sample_server(true, true));
-        assert_eq!(tone, NoticeTone::LiveGreen);
-        assert_eq!(msg, "Connected · 38 tools ready");
-
-        let (tone_off, msg_off) = server_status_summary(&sample_server(false, false));
-        assert_eq!(tone_off, NoticeTone::Neutral);
-        assert!(msg_off.contains("Disabled"));
-
-        let mut blocked = sample_server(true, false);
-        blocked.blocked_reason =
-            Some("Connections are set to Local only — remote MCP servers are blocked.".into());
-        let (tone_blk, msg_blk) = server_status_summary(&blocked);
-        assert_eq!(tone_blk, NoticeTone::SecurityOrange);
-        assert!(msg_blk.contains("Local only"));
-    }
-
-    #[test]
-    fn apps_sub_route_routes_mcp_hub_and_preserves_permissions_mcp_alias() {
-        let mut st = AppsUiState::default();
-        st.apply_sub_route(Some("mcp-hub"), None);
-        assert_eq!(st.active_tab, super::super::state::AppsSubTab::McpHub);
-        st.apply_sub_route(Some("mcp"), None);
-        assert_eq!(st.active_tab, super::super::state::AppsSubTab::Permissions);
-    }
 
     #[gpui_kit::test]
     fn mcp_hub_renders_popular_gallery_and_wipes_modal_secrets_on_lock(

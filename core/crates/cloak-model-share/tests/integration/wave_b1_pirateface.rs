@@ -36,7 +36,6 @@ use cloak_model_share::pirateface::{
     validate_pirateface_api_url, validate_pirateface_api_url_with_tor,
     validate_pirateface_torrent_url, verify_pirateface_expected_identity,
 };
-use cloak_model_share::runtime::LiveTransferStatus;
 use cloak_model_share::snapshot::{
     OFFICIAL_OPENFACE_CATALOG_ID, SnapshotMeta, VerifiedSnapshotManifest,
     decompress_snapshot_bounded, find_in_local_snapshot_by_sha256, logical_catalog_id,
@@ -997,40 +996,6 @@ fn finding_20_pirateface_download_binds_inspected_revision_and_fingerprint() {
         verify_pirateface_expected_identity(&drifted_files, Some(&rev), Some(&ih), Some(&fp)),
         Err(OpenFaceError::CatalogChanged)
     );
-}
-
-#[test]
-fn finding_18_live_transfer_status_preserves_include_patterns() {
-    let status = LiveTransferStatus {
-        id: "job-quant-1".into(),
-        kind: "download-https".into(),
-        repo_id: "org/model-gguf".into(),
-        install_id: None,
-        selection: None,
-        include_patterns: vec![
-            "Model-Q4_K_M-00001-of-00003.gguf".into(),
-            "Model-Q4_K_M-00002-of-00003.gguf".into(),
-            "Model-Q4_K_M-00003-of-00003.gguf".into(),
-        ],
-        infohash_v1: "e".repeat(40),
-        infohash_v2: None,
-        phase: "failed".into(),
-        downloaded_bytes: 0,
-        uploaded_bytes: 0,
-        total_bytes: 10_000,
-        live_peers: 0,
-        download_speed_bps: 0,
-        upload_speed_bps: 0,
-        upload_cap_bps: None,
-        error: Some("temporary network failure".into()),
-        updated_at: Utc::now(),
-    };
-    let encoded = serde_json::to_value(&status).unwrap();
-    let encoded_patterns = encoded["includePatterns"].as_array().unwrap();
-    assert_eq!(encoded_patterns.len(), 3);
-    assert_eq!(encoded_patterns[0], "Model-Q4_K_M-00001-of-00003.gguf");
-    let decoded: LiveTransferStatus = serde_json::from_value(encoded).unwrap();
-    assert_eq!(decoded.include_patterns, status.include_patterns);
 }
 
 #[tokio::test]

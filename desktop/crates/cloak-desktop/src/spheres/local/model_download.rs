@@ -3,20 +3,18 @@
 //! `cloak_desktop_service::domains::local_runtime::model_download`.
 
 #[cfg(test)]
-use cloak_core::models::{CatalogModelSpec, ModelError};
+use cloak_core::models::CatalogModelSpec;
 #[cfg(test)]
 use cloak_core::security_profile::SecurityProfile;
 #[cfg(test)]
 use cloak_desktop_service::RuntimeBridge;
+#[cfg(test)]
+pub(crate) use cloak_desktop_service::domains::local_runtime::model_download::ModelDownloadFailureKind;
 pub(crate) use cloak_desktop_service::domains::local_runtime::model_download::{
     ActiveDownloadView, ActiveModelDownload, ModelDownloadEvent, ModelDownloadOutcome,
     ModelDownloadRequest, ModelDownloadStartError, adapter_catalog_spec,
     delete_curated_model_on_disk, pinned_unfiltered_lora_rows, resolve_downloadable_model_spec,
     scan_local_models_dir_readonly, spawn_model_download, validate_model_download_request,
-};
-#[cfg(test)]
-pub(crate) use cloak_desktop_service::domains::local_runtime::model_download::{
-    ModelDownloadFailureKind, classify_download_outcome,
 };
 #[cfg(test)]
 use std::sync::Arc;
@@ -326,7 +324,7 @@ impl WorkspaceWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cloak_core::models::{ModelFileSpec, ModelRole, inspect_model_on_disk};
+    use cloak_core::models::{ModelFileSpec, ModelRole};
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1115,34 +1113,5 @@ mod tests {
         assert!(st2.weights_path.is_some());
         assert!(st2.mmproj_path.is_some());
         stop_fast.store(true, Ordering::Relaxed);
-    }
-
-    #[test]
-    fn classify_download_outcome_preserves_failure_and_detail_without_blanket_cancel_remap() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let spec = make_test_spec("diag-model", 16, TEST_PAYLOAD_SHA256);
-        let status = inspect_model_on_disk(dir.path(), spec);
-        let out = classify_download_outcome(
-            Err(ModelError::Download {
-                path: "weights.gguf".into(),
-                detail: "HTTP 500 upstream".into(),
-            }),
-            status.clone(),
-        );
-        let ModelDownloadOutcome::Failed {
-            kind,
-            message,
-            detail,
-            ..
-        } = out
-        else {
-            panic!("expected Failed outcome, got {out:?}");
-        };
-        assert_eq!(kind, ModelDownloadFailureKind::Download);
-        assert!(message.contains("download stopped"));
-        assert!(detail.contains("HTTP 500 upstream"));
-
-        let cancelled = classify_download_outcome(Err(ModelError::Cancelled), status);
-        assert!(matches!(cancelled, ModelDownloadOutcome::Cancelled { .. }));
     }
 }

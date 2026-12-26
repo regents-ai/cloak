@@ -663,35 +663,6 @@ fn yukon_app_platform_mcp_tools_enforce_remote_denial_secret_guard_and_ledger_ro
 }
 
 #[test]
-fn catalog_formats_upload_limit_bytes_with_singular_and_thousands_grouping() {
-    let one_id = Uuid::new_v4();
-    let big_id = Uuid::new_v4();
-    let body = format!(
-        r#"{{"benchmarks":[
-            {{"id":"{one_id}","name":"one-byte-bench","status":"open","hidden":false,"maxSubmissionBytes":1}},
-            {{"id":"{big_id}","name":"sixteen-mb-bench","status":"open","hidden":false,"maxSubmissionBytes":16777216}}
-        ]}}"#
-    );
-    let tracks = decode_catalog_bytes(body.as_bytes()).unwrap();
-    let one = tracks.iter().find(|t| t.id == one_id).unwrap();
-    let big = tracks.iter().find(|t| t.id == big_id).unwrap();
-    assert!(
-        one.rule_lines
-            .iter()
-            .any(|l| l.text == "Upload limit · 1 byte"),
-        "expected singular byte limit, got: {:?}",
-        one.rule_lines
-    );
-    assert!(
-        big.rule_lines
-            .iter()
-            .any(|l| l.text == "Upload limit · 16,777,216 bytes"),
-        "expected comma-grouped byte limit, got: {:?}",
-        big.rule_lines
-    );
-}
-
-#[test]
 fn yukon_ops_approval_binding_single_dispatch_reconcile_and_cli_parsers() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path();

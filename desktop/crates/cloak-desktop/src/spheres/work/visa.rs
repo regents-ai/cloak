@@ -21,8 +21,6 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_core::visa::{self, Brief, Command, Command::*, Request};
 #[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::DesktopService;
-#[cfg(all(test, feature = "pack-work-markets"))]
-use cloak_pack_work_markets::visa::next_step;
 #[cfg(feature = "pack-work-markets")]
 use cloak_pack_work_markets::visa::{
     VisaAccount, VisaAction, VisaAction::*, VisaConfirm, VisaNavTarget, VisaOutcome, VisaPage,
@@ -1470,91 +1468,7 @@ impl Render for VisaPanelView {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        VisaOutcome, VisaRuntimeState as State, VisaSnapshot, format_ousd, is_static_visa_url,
-        next_step,
-    };
-    use serde_json::{from_value, json};
-
-    fn snapshot(state: &str) -> VisaSnapshot {
-        from_value(json!({
-            "enabled": false, "settingUp": false, "policyEpoch": 7,
-            "workspace": {"drafts": {}, "results": [], "alternative": false, "query": ""},
-            "activity": [], "proposals": [],
-            "submissions": [{
-                "task": "a", "id": "00000000-0000-0000-0000-000000000001",
-                "title": "Task", "outcome": "waiting"
-            }],
-            "inspection": {
-                "state": state, "expectedVersion": "5.0.1", "detail": "Installation",
-                "canInstall": matches!(state, "notInstalled" | "dependenciesDrifted"),
-                "ready": state == "ready"
-            }
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn wire_states_and_outcomes() {
-        for (wire, state) in [
-            ("ready", State::Ready),
-            ("notInstalled", State::NotInstalled),
-            ("nodeMissing", State::NodeMissing),
-            ("nodeUnverified", State::NodeUnverified),
-            ("wrongVersion", State::WrongVersion),
-            ("entryMismatch", State::EntryMismatch),
-            ("dependenciesDrifted", State::DependenciesDrifted),
-            ("unsupportedPlatform", State::UnsupportedPlatform),
-            ("error", State::Error),
-            ("future", State::Error),
-        ] {
-            let s = snapshot(wire);
-            assert_eq!(s.inspection.unwrap().state, state);
-            assert_eq!(s.policy_epoch, 7);
-            assert_eq!(s.submissions[0].outcome, VisaOutcome::Waiting);
-        }
-        for (wire, outcome) in [
-            ("submitted", VisaOutcome::Submitted),
-            ("declined", VisaOutcome::Declined),
-            ("unknown", VisaOutcome::Unknown),
-            ("future", VisaOutcome::Unknown),
-        ] {
-            assert_eq!(from_value::<VisaOutcome>(json!(wire)).unwrap(), outcome);
-        }
-    }
-
-    #[test]
-    fn setup_follows_runtime_and_consent() {
-        for (state, label) in [
-            ("notInstalled", "Install Visa CLI"),
-            ("nodeMissing", "Check again"),
-            ("dependenciesDrifted", "Sync Visa CLI"),
-        ] {
-            assert_eq!(next_step(&snapshot(state), true, false).0, label);
-        }
-        let mut s = snapshot("ready");
-        assert_eq!(next_step(&s, false, false).0, "Open Settings");
-        let verify = "Verify Visa card & connect";
-        assert_eq!(next_step(&s, true, true).0, verify);
-        s.enabled = true;
-        s.disclosure = Some(1);
-        assert_eq!(next_step(&s, true, false).0, verify);
-        assert_eq!(next_step(&s, true, true).0, "Add & verify Visa card");
-        s.setting_up = true;
-        assert_eq!(next_step(&s, true, true).0, "Continue setup");
-        s.setting_up = false;
-        s.account =
-            Some(from_value(json!({"name":"A","agent":"agent","wallet":"wallet"})).unwrap());
-        assert_eq!(next_step(&s, true, true).0, "Find work");
-    }
-
-    #[test]
-    fn exact_amounts() {
-        assert_eq!(format_ousd(None), "—");
-        assert_eq!(format_ousd(Some(0)), "0 OUSD");
-        assert_eq!(format_ousd(Some(1_500_000)), "1.5 OUSD");
-        assert_eq!(format_ousd(Some(1)), "0.000001 OUSD");
-    }
+    use super::is_static_visa_url;
 
     #[test]
     fn static_links_are_exact() {

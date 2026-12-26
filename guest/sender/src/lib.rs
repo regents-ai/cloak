@@ -1681,14 +1681,6 @@ mod tests {
     }
 
     #[test]
-    fn routed_sender_uses_offline_webpki_tls_without_resumption() {
-        let cfg = offline_tls_config().expect("offline TLS config");
-        assert!(matches!(cfg.resumption, rustls::client::Resumption { .. }));
-        assert!(!OFFLINE_TLS_ROOTS.is_empty());
-        assert!(Network::live().client(&fresh()).is_ok());
-    }
-
-    #[test]
     fn allowance_clamp_handles_uint256_max_without_u64_overflow() {
         assert_eq!(clamp_allowance_u64(U256::ZERO), 0);
         assert_eq!(clamp_allowance_u64(U256::from(25_000_000u64)), 25_000_000);

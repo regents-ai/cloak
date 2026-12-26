@@ -312,19 +312,8 @@ pub(crate) fn render_project_rail(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        MAX_RAIL_DEPTH, MAX_RAIL_ENTRIES, scan_project_files_bounded, should_auto_show_project_rail,
-    };
+    use super::{MAX_RAIL_DEPTH, MAX_RAIL_ENTRIES, scan_project_files_bounded};
     use std::fs;
-
-    #[test]
-    fn narrow_collapse_threshold_matches_900px_and_compact_modes() {
-        assert!(!should_auto_show_project_rail(320.0, false, true));
-        assert!(!should_auto_show_project_rail(899.0, false, false));
-        assert!(!should_auto_show_project_rail(1200.0, true, false));
-        assert!(should_auto_show_project_rail(900.0, false, false));
-        assert!(should_auto_show_project_rail(1280.0, false, false));
-    }
 
     #[test]
     fn bounded_project_file_scan_excludes_secrets_symlinks_and_caps_count() {

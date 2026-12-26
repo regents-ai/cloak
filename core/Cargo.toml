@@ -66,6 +66,14 @@ zeroize = { version = "1", features = ["derive"] }
 [profile.dev.package.cloak-cli]
 opt-level = 1
 
+# Avoid spending ~35s/run in unoptimized debug PBKDF2-HMAC-SHA512 KDF loops during unit/e2e tests.
+[profile.dev.package.pbkdf2]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
+[profile.dev.package.hmac]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 16

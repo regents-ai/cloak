@@ -6,8 +6,6 @@ use std::time::Instant;
 use cloak_core::memory_governor::{HeavyModelKind, MemoryGovernor};
 #[cfg(target_os = "macos")]
 use cloak_core::privacy_shield::{PrivacyShield, RedactionMap};
-#[cfg(target_os = "macos")]
-use cloak_core::seal::{check_prover_memory_with_reserved, review_draft};
 use cloak_core::seal::{
     BACKUP_WARNING, MAX_CLI_OUTPUT_BYTES, PROVER_MIN_HEADROOM_BYTES, SEAL_ADDRESS_LEN,
     SEAL_MAINNET_AUDITED, SEPOLIA_CHAIN_ID, SEPOLIA_DEFAULT_RPC_URL, SEPOLIA_DEPLOYMENT_BLOCK,
@@ -18,6 +16,8 @@ use cloak_core::seal::{
     validate_deployment_config, validate_endpoint_url, validate_seal_address,
     write_encrypted_backup_atomic,
 };
+#[cfg(target_os = "macos")]
+use cloak_core::seal::{check_prover_memory_with_reserved, review_draft};
 #[cfg(target_os = "macos")]
 use cloak_core::seal_exec::{
     SealExecuteRequest, cancel_work_dir_executions, execute_confined, verify_backup_file,
@@ -43,7 +43,7 @@ const REJECTED_MLKEM_POLY: &str = "SEAL_AMMrbCLypqOBCipoVJeNLbPaNDTGnuCjbLDtVoXF
 
 fn valid_sepolia_config_json() -> String {
     let pins: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../reference/seal-sepolia-pins.v1.json"
+        "../../../../../reference/seal-sepolia-pins.v1.json"
     ))
     .unwrap();
     json!({
@@ -517,7 +517,8 @@ fn cli_builder_touch_id_seatbelt_memory_governor_and_backup_o_nofollow() {
         fs::write(&real_target, b"untouched").unwrap();
         let sym_dest = work.join("symlink-backup.json");
         symlink(&real_target, &sym_dest).unwrap();
-        let sym_err = write_encrypted_backup_atomic(sym_dest.to_str().unwrap(), payload).unwrap_err();
+        let sym_err =
+            write_encrypted_backup_atomic(sym_dest.to_str().unwrap(), payload).unwrap_err();
         assert_eq!(sym_err.code, "seal_symlink_rejected");
         assert_eq!(fs::read(&real_target).unwrap(), b"untouched");
     }
@@ -564,9 +565,7 @@ fn cli_builder_touch_id_seatbelt_memory_governor_and_backup_o_nofollow() {
                 .code,
             "seal_needs_tor"
         );
-        assert!(
-            build_seatbelt_profile(work.to_str().unwrap(), "socks5h://127.0.0.1:9050").is_ok()
-        );
+        assert!(build_seatbelt_profile(work.to_str().unwrap(), "socks5h://127.0.0.1:9050").is_ok());
     }
 
     // Post-canonicalization Seatbelt metacharacter guard: symlink target containing `"` or `)` rejected

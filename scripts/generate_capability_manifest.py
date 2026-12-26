@@ -627,7 +627,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "releasedArtifactAvailability": _unreleased_artifact_note(),
             "verificationEvidence": [
                 "core/crates/cloak-core/src/paranoid.rs#tests",
-                "core/crates/cloak-door/tests/paranoid_mode_e2e.rs",
+                "core/crates/cloak-door/tests/integration/paranoid_mode_e2e.rs",
                 "app/Tests/CloakTests/ParanoidModeTests.swift",
                 "scripts/bench_paranoid_comparison.py",
             ],

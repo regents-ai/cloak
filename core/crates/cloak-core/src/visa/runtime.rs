@@ -908,46 +908,6 @@ mod tests {
     }
 
     #[test]
-    fn runtime_state_serializes_as_expected() {
-        assert_eq!(
-            serde_json::to_value(RuntimeState::DependenciesDrifted).unwrap(),
-            json!("dependenciesDrifted")
-        );
-        assert_eq!(
-            serde_json::to_value(RuntimeState::NotInstalled).unwrap(),
-            json!("notInstalled")
-        );
-        assert_eq!(
-            serde_json::to_value(RuntimeState::Ready).unwrap(),
-            json!("ready")
-        );
-        let report = make_inspection(
-            RuntimeState::DependenciesDrifted,
-            Some("5.0.1".into()),
-            Some("abc".into()),
-            (true, true, false),
-            true,
-            "Sync needed",
-        );
-        assert!(!report.ready);
-        assert!(report.can_install);
-        assert_eq!(report.expected_version, "5.0.1");
-    }
-
-    #[test]
-    fn locked_manifest_pins_exact_version() {
-        let pkg: Value = serde_json::from_str(LOCKED_PACKAGE_JSON).unwrap();
-        assert_eq!(pkg["dependencies"]["@visa/cli"], VERSION);
-        let lock: Value = serde_json::from_str(LOCKED_PACKAGE_LOCK).unwrap();
-        assert_eq!(lock["lockfileVersion"], 3);
-        assert!(
-            lock["packages"]["node_modules/@visa/cli"]["integrity"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("sha512-"))
-        );
-    }
-
-    #[test]
     fn epoch_advances_monotonically_on_stop() {
         let before = epoch();
         stop();

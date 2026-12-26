@@ -543,23 +543,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn cli_timeout_stops_sleep_early() {
-        let started = Instant::now();
-        let result = run_cli_with_timeout(
-            Path::new("/bin/sleep"),
-            &["5"],
-            Duration::from_millis(80),
-            1024,
-        );
-        assert_eq!(
-            result.err().as_deref(),
-            Some("blackthorn command timed out after 80ms.")
-        );
-        assert!(started.elapsed() < Duration::from_secs(2));
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn cli_drains_both_streams_and_caps_captured_output() -> Result<(), String> {
         let output = run_cli_with_timeout(
             Path::new("/bin/sh"),

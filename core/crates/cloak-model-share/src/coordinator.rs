@@ -1159,6 +1159,21 @@ mod tests {
         (weights, notice, torrent, art, binding, rights)
     }
 
+    /// Re-opens after dropping a prior coordinator in the same process. Absorbs the brief
+    /// Unix fork/exec `FD_CLOEXEC` window when parallel tests spawn subprocesses while `flock` is held.
+    fn reopen_after_drop(dir: &Path) -> ModelDistributionCoordinator {
+        for attempt in 0..20 {
+            match ModelDistributionCoordinator::open(dir) {
+                Ok(c) => return c,
+                Err(CoordinatorError::OwnedElsewhere(_)) if attempt + 1 < 20 => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => panic!("reopen_after_drop failed on attempt {attempt}: {e}"),
+            }
+        }
+        unreachable!()
+    }
+
     #[test]
     fn crash_point_matrix_leases_gc_corrupt_journal_and_symlink_defenses() {
         let (weights, notice, torrent, art, binding, rights) = fixture();
@@ -1175,7 +1190,7 @@ mod tests {
             assert!(c.commit_staged_job_with_crash_hook(&job.job_id, &art, &binding, &torrent, None, Some(cp)).is_err());
             // The crashed owner is gone; reopen must reconcile cleanly, zero committed installs, zero false Ready!
             drop(c);
-            let reopened = ModelDistributionCoordinator::open(tmp.path()).unwrap();
+            let reopened = reopen_after_drop(tmp.path());
             assert!(reopened.journal.installs.is_empty(), "crash at {cp:?} must NOT leave a committed install");
             assert!(reopened.journal.pending_txs.is_empty());
             assert_eq!(reopened.journal.jobs[&job.job_id].phase, TransferJobPhase::Failed);
@@ -1270,7 +1285,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (owner, job) = owner_with_https_job(tmp.path());
         drop(owner);
-        let next = ModelDistributionCoordinator::open(tmp.path()).unwrap();
+        let next = reopen_after_drop(tmp.path());
         assert_eq!(next.journal.jobs[&job.job_id].phase, TransferJobPhase::Paused);
         assert!(!next.journal.leases.contains_key(&format!("lease-job-{}", job.job_id)));
     }

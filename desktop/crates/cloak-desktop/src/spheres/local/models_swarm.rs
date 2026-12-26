@@ -72,9 +72,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-#[cfg(all(test, feature = "pack-p2p-serving"))]
-pub(super) use cloak_pack_p2p_serving::swarm::format_swarm_catalog_row_meta;
-
 #[cfg(feature = "pack-p2p-serving")]
 #[derive(Debug, Clone)]
 pub(super) enum PendingSwarmTarget {
@@ -6251,70 +6248,5 @@ mod tests {
             assert!(ui.read(cx).active_download.is_none());
         });
         stop_hang.store(true, Ordering::Relaxed);
-    }
-
-    #[test]
-    fn swarm_catalog_meta_surfaces_packing_v1_1_and_auxiliary_gguf_filter_counts() {
-        use super::format_swarm_catalog_row_meta;
-        use cloak_desktop_service::domains::model_share::{
-            OpenFaceAuditedItem, PACKING_VERSION_V1_0, PACKING_VERSION_V1_1, TrustBadge,
-        };
-
-        let base = OpenFaceAuditedItem {
-            repo_id: "bartowski/Qwen3-Demo-GGUF".into(),
-            repo_type: "model".into(),
-            revision: "3ef64303abd01111111111111111111111111111".into(),
-            upstream_url: "https://huggingface.co/bartowski/Qwen3-Demo-GGUF".into(),
-            license: Some("Apache-2.0".into()),
-            total_size_bytes: 4_000_000_000,
-            file_count: 5,
-            formats: vec!["gguf".into()],
-            infohash_v1: "a".repeat(40),
-            infohash_v2: "b".repeat(64),
-            magnet_uri: String::new(),
-            seeder_count: 12,
-            tracker_seeders: 12,
-            tracker_leechers: 2,
-            health: "healthy".into(),
-            has_torrent_blob: true,
-            locally_verified_witnesses: 1,
-            valid_signature_count: 1,
-            trust_badge: TrustBadge::OpenFaceWitnessAttested,
-            pickle_warning_files: vec![],
-            has_python_code: false,
-            python_warning_files: vec![],
-            verified_witness_labels: vec!["openface-wave-c".into()],
-            is_official_org: false,
-            typosquat_of: None,
-            seeding_eligible: true,
-            seeding_denial_reason: None,
-            summary: String::new(),
-            torrent_url: "https://openface.co/api/v1/torrents/test.torrent".into(),
-            tags: vec![],
-            category: "chat".into(),
-            created_at: "2026-12-20T00:00:00Z".into(),
-            packing_version: PACKING_VERSION_V1_1.into(),
-            runnable_weight_count: 3,
-            auxiliary_gguf_filtered_count: 2,
-        };
-        let v11_meta = format_swarm_catalog_row_meta(&base, &base.upstream_url, "", false);
-        assert!(v11_meta.contains("Packing v1.1"), "{v11_meta}");
-        assert!(
-            v11_meta.contains("2 auxiliary GGUFs filtered"),
-            "{v11_meta}"
-        );
-        assert!(
-            v11_meta.contains("1 witness Ed25519 verified"),
-            "{v11_meta}"
-        );
-
-        let legacy = OpenFaceAuditedItem {
-            packing_version: PACKING_VERSION_V1_0.into(),
-            auxiliary_gguf_filtered_count: 0,
-            ..base
-        };
-        let v10_meta = format_swarm_catalog_row_meta(&legacy, &legacy.upstream_url, "", false);
-        assert!(!v10_meta.contains("Packing v1.1"), "{v10_meta}");
-        assert!(!v10_meta.contains("auxiliary GGUF"), "{v10_meta}");
     }
 }

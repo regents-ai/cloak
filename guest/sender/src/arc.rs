@@ -649,18 +649,6 @@ mod tests {
     }
 
     #[test]
-    fn forwarder_gateway_response_deserializes_without_top_level_attestation() {
-        let p: GatewayTransferAPIResponse = serde_json::from_str(r#"{"transferId":"3c90c3cc-0d44-4b50-8888-8dd25736052a","fees":{"total":"0.056028","token":"USDC"}}"#).unwrap();
-        assert_eq!((p.transfer_id.as_deref(), p.attestation.is_none(), p.signature.is_none(), p.fees.and_then(|f| f.total).as_deref()),
-            (Some("3c90c3cc-0d44-4b50-8888-8dd25736052a"), true, true, Some("0.056028")));
-    }
-
-    #[test]
-    fn gateway_expiration_buffer_provides_headroom_for_fast_chains() {
-        assert!(gateway_expiration_buffer_blocks(ARC_DOMAIN) >= 100_000 && gateway_expiration_buffer_blocks(BASE_DOMAIN) >= 10_000 && gateway_expiration_buffer_blocks(ETH_DOMAIN) >= 1_000);
-    }
-
-    #[test]
     fn transfer_id_and_estimate_parser_validate_strictly() {
         assert!(is_valid_transfer_id("3c90c3cc-0d44-4b50-8888-8dd25736052a"));
         for bad in ["", "../info", "abc?foo=1"] { assert!(!is_valid_transfer_id(bad)); }

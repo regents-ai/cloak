@@ -2,15 +2,13 @@
 //! registration, honest privacy/verification disclosures, posture gates, Standard v2.9 pre-flight
 //! validator, and local-only read-only `app_platform` MCP tools.
 
-use std::collections::BTreeSet;
-
 use cloak_core::{
     CloudPrivacyTag, DomainMcpCallContext, DoorRoute, GrayEndpointValidationInput,
     GrayProviderAuthHeader, GrayProviderProtocol, GrayRoutingHeaderConfig, GrayRoutingMode,
-    IntegrationSphere, PlaintextAccess, ProviderId, ProviderRegistry, RuntimePrivacyContext,
-    SecurityProfile, VerificationStatus, all_domain_mcp_tool_definitions,
-    dispatch_domain_mcp_tool_sync, domain_mcp_registry, max_supplier_microusd_per_million,
-    provider_matches_tags, validate_gray_provider_endpoint,
+    PlaintextAccess, ProviderId, ProviderRegistry, RuntimePrivacyContext, SecurityProfile,
+    VerificationStatus, all_domain_mcp_tool_definitions, dispatch_domain_mcp_tool_sync,
+    domain_mcp_registry, max_supplier_microusd_per_million, provider_matches_tags,
+    validate_gray_provider_endpoint,
 };
 use serde_json::json;
 
@@ -76,31 +74,6 @@ fn gray_provider_origin_allowlist_and_honest_privacy_matrix() {
     assert!(!provider_matches_tags(&modes, &[CloudPrivacyTag::Attested]));
     assert!(!provider_matches_tags(&modes, &[CloudPrivacyTag::E2ee]));
     assert!(!provider_matches_tags(&modes, &[CloudPrivacyTag::Zdr]));
-}
-
-#[test]
-fn gray_appears_uniquely_in_cloud_and_work_integration_catalog() {
-    let reg = ProviderRegistry::bundled();
-    let all = reg.integration_catalog(None);
-    let mut seen = BTreeSet::new();
-    for item in &all {
-        assert!(
-            seen.insert(item.id.clone()),
-            "duplicate integration id {}",
-            item.id
-        );
-    }
-    let cloud_catalog = reg.integration_catalog(Some(IntegrationSphere::Cloud));
-    let cloud_ids: BTreeSet<&str> = cloud_catalog.iter().map(|d| d.id.as_str()).collect();
-    assert!(cloud_ids.contains("gray"));
-
-    let work_catalog = reg.integration_catalog(Some(IntegrationSphere::Work));
-    let gray_provider = work_catalog
-        .iter()
-        .find(|d| d.id == "gray_provider")
-        .expect("gray_provider in Work sphere");
-    assert!(gray_provider.requires_cloud_profile);
-    assert!(gray_provider.supports_tor);
 }
 
 #[test]

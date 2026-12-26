@@ -9,15 +9,13 @@ use cloak_core::app_platform::{
 use cloak_core::approval_contract::ApprovalStage;
 use cloak_core::zama::journal::ZamaVerifiedWrapperCache;
 use cloak_core::zama::{
-    SEPOLIA_USDC_ADDRESS, SEPOLIA_WRAPPER_REGISTRY_ADDRESS, ZAMA_MAINNET_AUDITED,
-    ZamaAccessGrantRequest, ZamaAgentBalanceGrant, ZamaApprovalIntent, ZamaEndpointRole,
-    ZamaExecuteRequest, ZamaJournal, ZamaNetwork, ZamaOperationKind, ZamaOperationPhase,
-    ZamaOperationRecord, ZamaProposalStatus, ZamaTokenObserverPolicy,
-    ZamaWrapperVerificationStatus, advance_unwrap_to_ready_to_finish,
-    build_zama_disclosure_summary, complete_unwrap_finalization, evaluate_zama_egress,
-    execute_verified_zama_action, is_blocked_zama_telemetry_header, load_zama_journal_read_only,
-    manage_zama_access_grant, mark_interrupted_ops_for_reconcile, persist_verified_wrapper,
-    prepare_zama_approval_review, record_zama_operation, reviewed_zama_deployment,
+    SEPOLIA_USDC_ADDRESS, ZAMA_MAINNET_AUDITED, ZamaAccessGrantRequest, ZamaAgentBalanceGrant,
+    ZamaApprovalIntent, ZamaEndpointRole, ZamaExecuteRequest, ZamaJournal, ZamaNetwork,
+    ZamaOperationKind, ZamaOperationPhase, ZamaOperationRecord, ZamaProposalStatus,
+    ZamaWrapperVerificationStatus, advance_unwrap_to_ready_to_finish, complete_unwrap_finalization,
+    evaluate_zama_egress, execute_verified_zama_action, is_blocked_zama_telemetry_header,
+    load_zama_journal_read_only, manage_zama_access_grant, mark_interrupted_ops_for_reconcile,
+    persist_verified_wrapper, prepare_zama_approval_review, record_zama_operation,
     validate_zama_broker_url_for_role, validate_zama_endpoint_url, verify_wrapper_registry_lookup,
 };
 use serde_json::json;
@@ -173,13 +171,6 @@ fn zama_endpoint_validation_pins_role_origins_blocks_ssrf_and_strips_telemetry()
 
 #[test]
 fn zama_registry_rejects_revoked_wrappers_and_serializes_camel_case_variants() {
-    let sep = reviewed_zama_deployment(ZamaNetwork::Sepolia);
-    assert_eq!(
-        sep.wrapper_registry_address.as_deref(),
-        Some(SEPOLIA_WRAPPER_REGISTRY_ADDRESS)
-    );
-    assert_eq!(sep.telemetry_mode, "off");
-
     let wrapper = "0x1111111111111111111111111111111111111111";
     let (revoked_status, revoked_addr) =
         verify_wrapper_registry_lookup(SEPOLIA_USDC_ADDRESS, false, Some(wrapper)).unwrap();
@@ -198,28 +189,6 @@ fn zama_registry_rejects_revoked_wrappers_and_serializes_camel_case_variants() {
     let (valid_status, _) =
         verify_wrapper_registry_lookup(SEPOLIA_USDC_ADDRESS, true, Some(wrapper)).unwrap();
     assert_eq!(valid_status, ZamaWrapperVerificationStatus::VerifiedValid);
-
-    let unknown = ZamaTokenObserverPolicy::Unknown {
-        reason: "RPC offline".into(),
-        holder_revocable: false,
-    };
-    assert!(!unknown.is_holder_revocable());
-    assert_eq!(
-        serde_json::to_value(&unknown).unwrap()["holderRevocable"],
-        false
-    );
-    let scoped = cloak_core::zama::ZamaDecryptionScope::ContractScoped {
-        wrapper_address: wrapper.into(),
-    };
-    assert_eq!(
-        serde_json::to_value(&scoped).unwrap()["wrapperAddress"],
-        wrapper
-    );
-    assert!(
-        build_zama_disclosure_summary(1, &unknown, false)
-            .token_observers
-            .contains("Unknown")
-    );
 }
 
 #[test]

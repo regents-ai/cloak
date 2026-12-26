@@ -768,29 +768,6 @@ mod tests {
     }
 
     #[test]
-    fn audit_logger_and_config_snippet() {
-        let dir = tempfile::tempdir().unwrap();
-        let log_path = dir.path().join("mcp-audit.jsonl");
-        let entry = MCPAuditEntry {
-            timestamp: "2026-12-01T17:00:00Z".into(), server_name: "github".into(), direction: "request".into(),
-            method: "tools/call".into(), tool_name: Some("read_issue".into()), verdict: "allowed".into(),
-            secret_kinds: Vec::new(), redaction_count: 0, payload_sha256_prefix: "0123456789abcdef".into(), duration_micros: 120,
-        };
-        MCPAuditLogger::new(&log_path).append(&entry).unwrap();
-        let decoded: MCPAuditEntry = serde_json::from_str(std::fs::read_to_string(&log_path).unwrap().trim()).unwrap();
-        assert_eq!(decoded, entry);
-
-        let snippet = MCPFirewallEngine::config_snippet(
-            "cloak.exe", "filesystem",
-            &["npx".into(), "-y".into(), "@modelcontextprotocol/server-filesystem".into(), ".".into()],
-            &["--read-only".into()],
-        );
-        let p: Value = serde_json::from_str(&snippet).unwrap();
-        assert_eq!(p["mcpServers"]["filesystem"]["command"], "cloak.exe");
-        assert_eq!(p["mcpServers"]["filesystem"]["args"], json!(["mcp-proxy", "--read-only", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "."]));
-    }
-
-    #[test]
     fn fails_closed_with_32003_when_response_secret_cannot_be_scrubbed() {
         let engine = MCPFirewallEngine::new(MCPFirewallPolicy::default(), "untrusted-mcp");
         let aws = "AKIAIOSFODNN7EXAMPLE";

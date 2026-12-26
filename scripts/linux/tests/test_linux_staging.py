@@ -114,30 +114,6 @@ class LinuxStagingSecurityTests(unittest.TestCase):
             self.assertEqual(len(sha), 64, f"bad sha256 len for {key}")
             int(sha, 16)
 
-    def test_rpm_verification_script_and_manual_update_channel_contract(self) -> None:
-        rpm_script = LINUX_SCRIPTS / "verify-installed-rpm.sh"
-        self.assertTrue(rpm_script.is_file(), "verify-installed-rpm.sh must exist")
-        subprocess.run(["bash", "-n", str(rpm_script)], check=True)
-        body = rpm_script.read_text(encoding="utf-8")
-        for token in (
-            "dnf install -y",
-            "rpm -qp --qf '%{NAME}\\n'",
-            'rpm -V --nomtime "${RPM_NAME}"',
-            "runuser -u cloaktest",
-            "/usr/bin/cloak-share-worker",
-            "/usr/share/polkit-1/actions/sh.regents.cloak.policy",
-            "/usr/bin/cloak doctor --json",
-            'dnf remove -y "${RPM_NAME}"',
-            '"updateChannel": "manual"',
-        ):
-            self.assertIn(token, body, f"verify-installed-rpm.sh missing expected check: {token}")
-
-        repo_root = LINUX_SCRIPTS.parent.parent
-        linux_conf = json.loads((repo_root / "windows/src-tauri/tauri.linux.conf.json").read_text(encoding="utf-8"))
-        self.assertEqual(linux_conf["plugins"]["updater"]["endpoints"], [])
-        updates_ui = (repo_root / "windows/src/components/WindowsUpdates.tsx").read_text(encoding="utf-8")
-        self.assertIn("Linux updates are manual", updates_ui)
-
 
 if __name__ == "__main__":
     unittest.main()

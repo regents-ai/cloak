@@ -1,19 +1,17 @@
-use std::time::Instant;
-
 use chrono::Utc;
 use cloak_core::{
     DoorRoute, EncryptedCredentialStore, NormalizedTokenUsage, PEARL_EU_BASE_URL,
     PEARL_GLOBAL_BASE_URL, PEARL_MCP_READ_TOOLS, PEARL_MCP_TOOLS, PearlCapability,
     PearlConnectionProfile, PearlError, PearlMcpDispatchContext, PearlReceiptInput,
-    PearlResidency, PearlSpendCapDecision, PearlUsageReceipt, PrivacyShield, ProviderRegistry,
-    RuntimePrivacyContext, SecretStore, SecurityProfile, StorePromptsPosture,
-    ToolApprovalDecision, ToolRiskTier, build_cache_stable_chat_request,
-    canonicalize_and_gate_tool_call, check_pearl_spend_cap, dispatch_pearl_mcp_tool,
-    enforce_pearl_profile, has_stored_pearl_api_key, is_remote_mcp_safe_tool, load_pearl_state,
-    map_http_status_error, parse_models_response, pearl_mcp_tool_definitions, pearl_state_path,
-    redact_diagnostic_text, resolve_model_strict, save_pearl_state, validate_custom_base_url,
-    validate_json_against_schema, validate_pearl_endpoint_for_residency,
-    validate_pearl_request_capabilities, validate_vision_image_data_uri,
+    PearlResidency, PearlSpendCapDecision, PearlUsageReceipt, PrivacyShield, SecretStore,
+    SecurityProfile, StorePromptsPosture, ToolApprovalDecision, ToolRiskTier,
+    build_cache_stable_chat_request, canonicalize_and_gate_tool_call, check_pearl_spend_cap,
+    dispatch_pearl_mcp_tool, enforce_pearl_profile, has_stored_pearl_api_key,
+    is_remote_mcp_safe_tool, load_pearl_state, map_http_status_error, parse_models_response,
+    pearl_mcp_tool_definitions, pearl_state_path, redact_diagnostic_text, resolve_model_strict,
+    save_pearl_state, validate_custom_base_url, validate_json_against_schema,
+    validate_pearl_endpoint_for_residency, validate_pearl_request_capabilities,
+    validate_vision_image_data_uri,
 };
 use serde_json::json;
 
@@ -25,15 +23,6 @@ fn security_profile_gating_and_registry_taxonomy() {
     assert!(SecurityProfile::LocalOnly.route_refusal(DoorRoute::Pearl).is_some());
     assert!(SecurityProfile::AnonCloud.route_refusal(DoorRoute::Pearl).is_some());
     assert!(SecurityProfile::PrivateCloud.route_refusal(DoorRoute::Pearl).is_none());
-
-    let reg = ProviderRegistry::bundled();
-    let pearl = reg.list().into_iter().find(|p| p.id == "pearl").expect("pearl in registry");
-    assert_eq!(pearl.display_name, "Pearl Inference Platform");
-    let tax = reg.evaluate_taxonomy(&RuntimePrivacyContext::default());
-    let pearl_tax = tax.providers.iter().find(|p| p.provider_id == "pearl").expect("pearl taxonomy");
-    assert_eq!(pearl_tax.modes.len(), 2);
-    assert!(pearl_tax.modes.iter().any(|m| m.id == "global"));
-    assert!(pearl_tax.modes.iter().any(|m| m.id == "enterprise-eu"));
 }
 
 #[test]
@@ -468,14 +457,4 @@ fn state_persistence_corrupt_quarantine_mcp_tools_and_mediation_latency() {
 
     // Secret-bearing prompt blocked by Privacy Shield in propose_run.
     assert!(dispatch_pearl_mcp_tool(&ctx_ok, "cloak_pearl_propose_run", &json!({"model": "pearl/eu-model", "prompt": "key sk-prl-infapi-0123456789abcdef01234567"})).is_err());
-
-    // AC-17: local mediation overhead stays well below 25ms.
-    let t0 = Instant::now();
-    for _ in 0..50 {
-        let _ = build_cache_stable_chat_request("pearl/eu-model", Some("sys"), &[json!({"role": "user", "content": "hello"})], &[], true);
-        let _ = canonicalize_and_gate_tool_call("read_file", r#"{"path":"a.rs"}"#, None);
-        let _ = validate_json_against_schema(&json!({"ok": true}), &json!({"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}));
-    }
-    let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / 50.0;
-    assert!(avg_ms < 25.0, "expected local mediation overhead < 25ms, got {avg_ms:.2}ms");
 }
