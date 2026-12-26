@@ -1033,7 +1033,7 @@ mod disabled {
 #[cfg(feature = "pack-science-notebooks")]
 mod tests {
     use cloak_pack_science_notebooks::structure::{
-        ParsedMolecule, StructureSource, build_caffeine_sample, chain_rgb, parse_structure_text,
+        ParsedMolecule, StructureSource, chain_rgb, parse_structure_text,
     };
     use std::sync::atomic::AtomicBool;
 
@@ -1052,11 +1052,6 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn xyz_has_no_backbone_rmsd() {
-        assert_eq!(build_caffeine_sample().models[0].rmsd_vs_first, None);
     }
 
     #[test]

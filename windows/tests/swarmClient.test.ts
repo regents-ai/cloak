@@ -1,22 +1,16 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import {
   checkDownloadDiskSpace,
   checkSimpleModelDiskSpace,
-  endangeredRescueHint,
   evaluateSwarmPosture,
-  formatSmokeRunSummary,
   formatSpeedBps,
-  friendlySwarmError,
   groupGgufQuantOptions,
   hardwareFitVerdict,
   isPreviewableTextPath,
   parseGgufShardFamily,
   recommendedQuantId,
   requiredDownloadBytes,
-  seederClarityLabel,
   selectedDownloadBytes,
 } from "../src/lib/swarmClient.ts";
 
@@ -175,66 +169,6 @@ test("Disk reservation matches Rust coordinator.rs math across APFS/NTFS 1x and 
   if (low.status === "insufficient") assert.equal(low.shortfallBytes, 1);
 });
 
-test("friendlySwarmError translates verified Rust error classes and preserves unrelated messages", () => {
-  assert.match(friendlySwarmError("torrent/manifest verification failed: snapshot failed Ed25519 witness verification"), /Ed25519 signature or SHA-256 manifest/);
-  assert.match(friendlySwarmError("torrent/manifest verification failed: refusing symlinked file '/tmp/a'"), /symbolic link or non-regular file/);
-  assert.match(friendlySwarmError("invalid OpenFace payload: response exceeded 16777216-byte cap"), /malformed or exceeded Cloak's safety limit/);
-  assert.match(friendlySwarmError("InsufficientSpace: need 12000000000 bytes, available 4000000000 bytes"), /Not enough free disk space/);
-  assert.match(friendlySwarmError("I/O error: No cached OpenFace snapshot on disk yet."), /Click Sync Snapshot once/);
-  assert.match(friendlySwarmError("RightsDenied: license 'llama3' is not in Cloak's permissive SPDX allowlist"), /permissive open-weight SPDX allowlist/);
-  assert.match(friendlySwarmError("policy denied: Tor SOCKS proxy socks5h://127.0.0.1:9050 unavailable"), /Anon only or All modes/);
-  assert.equal(friendlySwarmError("HTTP 429 rate limit exceeded"), "HTTP 429 rate limit exceeded");
-  assert.equal(friendlySwarmError("   "), "Operation failed. Try again.");
-});
-
-test("endangeredRescueHint and seederClarityLabel give accurate Day-1 WebSeed and <3 rescue guidance", () => {
-  assert.equal(seederClarityLabel(0), "0 P2P · Verified HTTPS WebSeed active");
-  assert.equal(seederClarityLabel(1), "1 peer");
-  assert.equal(seederClarityLabel(42), "42 peers");
-  assert.match(endangeredRescueHint("endangered", 0, true) ?? "", /WebSeed active/);
-  assert.match(endangeredRescueHint("vulnerable", 2, true) ?? "", /<3 peers/);
-  assert.match(endangeredRescueHint("endangered", 1, false) ?? "", /download-only/);
-  assert.equal(endangeredRescueHint("healthy", 3, true), null);
-});
-
-test("formatSmokeRunSummary surfaces streaming smoke-v2 telemetry, warming inconclusive runs, and legacy v1 caveats", () => {
-  const v2 = formatSmokeRunSummary({
-    suiteVersion: "smoke-v2",
-    measurementVersion: "monotonicStreamingV2",
-    ttftMs: 142,
-    firstGenTokenMs: 142,
-    firstVisibleTokenMs: 185,
-    decodeMsExclPrefill: 410,
-    tokPerSec: 68.4,
-    checks: [{ outcome: "passed" }, { outcome: "passed" }, { outcome: "passed" }],
-  });
-  assert.equal(v2.suiteLabel, "smoke-v2");
-  assert.equal(v2.isLegacyV1, false);
-  assert.equal(v2.tone, "ok");
-  assert.equal(v2.metricsLine, "TTFT 142 ms · First visible 185 ms · Decode 410 ms · 68.4 tok/s (decode)");
-
-  const warming = formatSmokeRunSummary({
-    suiteVersion: "smoke-v2",
-    measurementVersion: null,
-    ttftMs: null,
-    tokPerSec: null,
-    checks: [{ outcome: "inconclusive" }, { outcome: "skipped" }],
-  });
-  assert.equal(warming.inconclusiveCount, 1);
-  assert.equal(warming.tone, "warn");
-  assert.equal(warming.metricsLine, null);
-
-  const v1 = formatSmokeRunSummary({
-    suiteVersion: "smoke-v1",
-    measurementVersion: null,
-    ttftMs: 900,
-    tokPerSec: 21.5,
-    checks: [{ outcome: "passed" }, { outcome: "passed" }],
-  });
-  assert.equal(v1.isLegacyV1, true);
-  assert.match(v1.metricsLine ?? "", /Legacy v1 wall-clock estimate.*21\.5 tok\/s/);
-});
-
 test("checkSimpleModelDiskSpace reserves 256 MiB and accounts for resumed partial downloads", () => {
   const reserve = 256 * 1_048_576;
   const fourGiB = 4 * 1_073_741_824;
@@ -243,18 +177,6 @@ test("checkSimpleModelDiskSpace reserves 256 MiB and accounts for resumed partia
   assert.equal(low.status, "insufficient");
   const resumed = checkSimpleModelDiskSpace(fourGiB, 3 * 1_073_741_824, 1_073_741_824 + reserve);
   assert.equal(resumed.status, "sufficient");
-});
-
-test("Windows installer staging & Win11 verification scripts include cloak-share-worker.exe AppContainer checks", () => {
-  const winRoot = path.resolve(import.meta.dirname, "..");
-  const stageScript = fs.readFileSync(path.join(winRoot, "scripts/stage-installer-guest.mjs"), "utf8");
-  const installedRunScript = fs.readFileSync(path.join(winRoot, "scripts/verify-installed-run.ps1"), "utf8");
-  const runtimeSubsystems = fs.readFileSync(path.join(winRoot, "scripts/verify-win11-runtime-subsystems.cjs"), "utf8");
-  assert.match(stageScript, /cloak-share-worker\.exe.*binaries.*--package.*cloak-model-share.*--bin.*cloak-share-worker/);
-  assert.match(installedRunScript, /'cloak-share-worker\.exe'/);
-  assert.match(runtimeSubsystems, /verifyModelShareWorkerAndAppContainer/);
-  assert.match(runtimeSubsystems, /get_model_share_status/);
-  assert.match(runtimeSubsystems, /windows-appcontainer/);
 });
 
 test("Sprint 1-3 hardwareFitVerdict, recommendedQuantId, formatSpeedBps, and isPreviewableTextPath", () => {

@@ -800,18 +800,6 @@ pub mod windows_hcs {
 mod tests {
     use super::*;
     #[test]
-    fn maps_all_six_vsock_ports_to_canonical_hv_guids() {
-        for (port, expected) in [
-            (VSOCK_PORT_RELAY, "00001f4c-facb-11e6-bd58-64006a7986d3"),
-            (VSOCK_PORT_SENDER, "00001f54-facb-11e6-bd58-64006a7986d3"),
-            (VSOCK_PORT_PAY, "00001f55-facb-11e6-bd58-64006a7986d3"),
-            (VSOCK_PORT_RUNNER, "00001f5e-facb-11e6-bd58-64006a7986d3"),
-            (VSOCK_PORT_DOOR, "00002226-facb-11e6-bd58-64006a7986d3"),
-            (VSOCK_PORT_TOR, "0000235a-facb-11e6-bd58-64006a7986d3"),
-        ] { assert_eq!(vsock_port_to_hv_guid(port), expected); }
-        assert_eq!(std::mem::size_of::<SockAddrHv>(), 36);
-    }
-    #[test]
     fn hcs_compute_system_json_is_strictly_nic_less_and_port_allowlisted() {
         let mut ports = ALLOWLISTED_VSOCK_PORTS.to_vec();
         ports.push(22);

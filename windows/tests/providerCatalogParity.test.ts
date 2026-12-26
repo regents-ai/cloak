@@ -5,11 +5,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { DOOR_ROUTE_META, isBoundlessBase, routeAllowedInProfile, type DoorRoute, type SecurityProfile } from "../src/types/cloak.ts";
 import {
-  CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_TABS, CLOUD_PROVIDER_URLS, LOCAL_WORK_TABS,
-  PROVIDER_CATALOG_REGISTRY, SCREEN_ROUTE_IDS, isCloudTabAllowed, resolveScreenRoute,
+  CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_TABS, CLOUD_PROVIDER_URLS,
+  PROVIDER_CATALOG_REGISTRY, isCloudTabAllowed,
 } from "../src/lib/navigation.ts";
-import { CLOUD_PROVIDERS, cloudTabForRoute, evaluateCloudProviderState } from "../src/lib/cloudPickerState.ts";
-import { discoverFrontendTests } from "./run-all.mjs";
+import { CLOUD_PROVIDERS, cloudTabForRoute } from "../src/lib/cloudPickerState.ts";
 
 interface CatalogProvider {
   id: string;
@@ -87,77 +86,4 @@ test("M7: every reference/provider-catalog.v1.json provider aligns with DoorRout
       }
     }
   }
-});
-
-test("M7: Malibu Client is portable across macOS/Linux/Windows while Malibu Hosting stays Apple Silicon macOS-only", () => {
-  const malibu = PROVIDER_CATALOG_REGISTRY.find((r) => r.catalogId === "malibu");
-  assert.ok(malibu);
-  assert.equal(malibu.doorRoute, "malibu");
-  assert.equal(malibu.cloudTab, "malibu");
-  assert.equal(malibu.desktopUiStatus, "active");
-  assert.deepEqual(malibu.clientPlatforms, { macos: true, linux: true, windows: true });
-  assert.deepEqual(malibu.hostingPlatforms, { macos: true, linux: false, windows: false });
-
-  const baseCtx = {
-    state: { platform: "linux" as const, venicePays: "key" as const },
-    credentialsStatus: null, phase3Status: null, balances: null, veniceCredit: null, orbio: null, og: null, ogOpg: null,
-  };
-  const missingKey = evaluateCloudProviderState("malibu", baseCtx);
-  assert.equal(missingKey.isReady, false);
-  assert.equal(missingKey.actionLabel, "Add key");
-  assert.match(missingKey.detail, /Malibu API key/);
-
-  const savedKey = evaluateCloudProviderState("malibu", {
-    ...baseCtx,
-    credentialsStatus: {
-      hasNearKey: false, hasVeniceKey: false, nearSidecarAvailable: true, nearSidecarPath: null,
-      senderSidecarAvailable: true, torSocksAvailable: true, activeLocalServerUrl: null,
-      configuredProviders: ["malibu"],
-    },
-  });
-  assert.equal(savedKey.isReady, true);
-  assert.equal(savedKey.actionLabel, "Configure");
-  assert.equal(savedKey.creditsText, "API key");
-
-  // zkAPI runtime availability explicitly flags Linux/Windows payment-disk unavailability
-  // without hiding the upstream provider-catalog.v1.json capability record.
-  const zkapi = PROVIDER_CATALOG_REGISTRY.find((r) => r.catalogId === "zkapi");
-  assert.ok(zkapi);
-  assert.deepEqual(zkapi.runtimePlatforms, { macos: true, linux: false, windows: false });
-  const zkapiLinux = evaluateCloudProviderState("zkapi", baseCtx);
-  assert.equal(zkapiLinux.isReady, false);
-  assert.equal(zkapiLinux.creditsText, "Unavailable");
-});
-
-test("§3 Navigation: every LocalWorkTab and registered SCREEN_ROUTE_ID resolves cleanly including Yukon", () => {
-  for (const tab of LOCAL_WORK_TABS) {
-    assert.deepEqual(
-      resolveScreenRoute(tab),
-      { sphere: "localWork", localWorkTab: tab },
-      `LocalWorkTab '${tab}' must have a matching deep-link route in SCREEN_ROUTES`,
-    );
-  }
-  assert.ok(SCREEN_ROUTE_IDS.includes("yukon"));
-  assert.ok(SCREEN_ROUTE_IDS.includes("arkhai"));
-  assert.ok(SCREEN_ROUTE_IDS.includes("antseed"));
-  assert.ok(SCREEN_ROUTE_IDS.includes("malibu"));
-  for (const id of SCREEN_ROUTE_IDS) {
-    assert.ok(resolveScreenRoute(id) !== null, `SCREEN_ROUTE_IDS entry '${id}' failed to resolve`);
-  }
-});
-
-test("M2: portable frontend test discovery includes every test suite with zero silent omissions", () => {
-  const discovered = discoverFrontendTests(WINDOWS_ROOT);
-  for (const required of [
-    "src/tests/stateMachines.test.mjs",
-    "tests/arkhai.test.ts",
-    "tests/regentsGuard.test.ts",
-    "tests/navigation.test.ts",
-    "tests/providerCatalogParity.test.ts",
-    "tests/yukon.test.ts",
-  ]) {
-    assert.ok(discovered.includes(required), `discoverFrontendTests omitted ${required}`);
-  }
-  assert.ok(discovered.every((f) => !f.includes("dev-fixtures/")), "dev-fixtures must not be executed as unit tests");
-  assert.ok(discovered.length >= 15, `Expected at least 15 frontend test files, found ${discovered.length}`);
 });

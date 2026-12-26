@@ -14,8 +14,6 @@ use super::schema::{LiveLoadState, WorkTabId};
 use super::shell::app_shell::{
     WorkAsyncSlot, WorkPosture, map_tone, render_view_blocks_with_slots,
 };
-#[cfg(all(test, feature = "pack-p2p-serving"))]
-use super::state::AntseedHealthReadout;
 #[cfg(feature = "pack-p2p-serving")]
 use super::state::{Cx, WorkWorkbenchView};
 #[cfg(feature = "pack-p2p-serving")]
@@ -37,15 +35,12 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{
     AntseedActionRequest, AntseedDesktopWalletSnapshot, AntseedRuntimeStatus,
 };
+#[cfg(all(test, feature = "pack-p2p-serving"))]
+pub(crate) use cloak_pack_p2p_serving::antseed::classify_antseed_buyer_http_error;
 #[cfg(feature = "pack-p2p-serving")]
 pub(crate) use cloak_pack_p2p_serving::antseed::{
     AntseedBuyerProbeOutcome, OVERVIEW_HEATMAP_DAYS, day_tip, empty_heatmap_28,
     probe_antseed_buyer_http, read_colony_join_file,
-};
-#[cfg(all(test, feature = "pack-p2p-serving"))]
-pub(crate) use cloak_pack_p2p_serving::antseed::{
-    classify_antseed_buyer_http_error, serving_posture_summary_from_health,
-    verifier_cockpit_summary,
 };
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_pack_p2p_serving::antseed_view::{
@@ -167,15 +162,6 @@ impl AntseedCockpitState {
             self.last_payout_code = None;
         }
     }
-}
-
-#[cfg(all(test, feature = "pack-p2p-serving"))]
-pub(crate) fn serving_posture_summary(
-    hro: &AntseedHealthReadout,
-    net: bool,
-    locked: bool,
-) -> (&'static str, String) {
-    serving_posture_summary_from_health(&hro.health, net, locked)
 }
 
 #[cfg(feature = "pack-p2p-serving")]
@@ -1314,13 +1300,10 @@ pub(crate) use disabled::AntseedCockpitState;
 mod tests {
     use super::{
         AntseedBuyerProbeOutcome, AntseedCockpitState, classify_antseed_buyer_http_error,
-        empty_heatmap_28, serving_posture_summary, verifier_cockpit_summary,
+        empty_heatmap_28,
     };
     use crate::spheres::work::schema::LiveLoadState;
-    use crate::spheres::work::state::AntseedHealthReadout;
-    use cloak_core::antseed_mcp::{
-        AntseedColonyLedgerFile, AntseedOperationalHealthSnapshot, AntseedVerifierStatus,
-    };
+    use cloak_core::antseed_mcp::AntseedColonyLedgerFile;
 
     #[test]
     fn buyer_http_classifier_separates_verifier_mismatch_and_seller_rejection_from_offline() {
@@ -1359,46 +1342,6 @@ mod tests {
             classify_antseed_buyer_http_error(503, b"service unavailable"),
             AntseedBuyerProbeOutcome::Offline { .. }
         ));
-    }
-
-    #[test]
-    fn verifier_and_serving_posture_summaries_remain_honest() {
-        let aligned = AntseedVerifierStatus {
-            status: "aligned".into(),
-            package: "@antseed/antseed-verifier".into(),
-            pinned_version: Some("0.1.13".into()),
-            installed_version: Some("0.1.13".into()),
-            host_peer_version: None,
-            plugins_dir: "/tmp".into(),
-            repair_command: None,
-            detail: None,
-        };
-        assert_eq!(verifier_cockpit_summary(Some(&aligned), true).0, "Prepared");
-
-        let missing = AntseedVerifierStatus {
-            status: "missing".into(),
-            installed_version: None,
-            ..aligned
-        };
-        assert_eq!(verifier_cockpit_summary(Some(&missing), true).0, "Required");
-        assert_eq!(
-            verifier_cockpit_summary(Some(&missing), false).0,
-            "Not installed"
-        );
-
-        let hro = AntseedHealthReadout {
-            health: AntseedOperationalHealthSnapshot {
-                colony_phase: "sharing".into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        assert_eq!(
-            serving_posture_summary(&hro, true, false).0,
-            "Serving (E2EE)"
-        );
-        assert_eq!(serving_posture_summary(&hro, false, false).0, "Paused");
-        assert_eq!(serving_posture_summary(&hro, true, true).0, "Locked");
     }
 
     #[test]

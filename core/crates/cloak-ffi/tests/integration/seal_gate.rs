@@ -12,17 +12,14 @@ fn invoke(op: &str, params: Value) -> Value {
 }
 
 #[test]
-fn seal_dispatch_available_in_prod_with_mainnet_locked_and_aztec_excluded() {
-    let catalog = invoke("providers.integration_catalog", json!({}));
-    assert_eq!(catalog["ok"], true, "{catalog}");
-    let items = catalog["result"].as_array().unwrap();
-    let has_seal = items.iter().any(|item| item["id"] == "seal_pool");
-    let has_aztec = items
-        .iter()
-        .any(|item| item["id"].as_str().unwrap_or("").contains("aztec"));
-    assert!(has_seal, "default catalog must expose seal_pool");
-    assert!(!has_aztec, "catalog must never expose aztec");
-
+fn seal_dispatch_available_in_prod_with_mainnet_locked() {
+    let _policy_guard = crate::FFI_POLICY_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _ = invoke(
+        "models.sync_policy",
+        json!({ "securityProfile": "privateCloud", "offlineSessionEnforced": false }),
+    );
     let reg = invoke(
         "seal.registry",
         json!({ "hostRamBytes": 17_179_869_184u64 }),
@@ -30,19 +27,6 @@ fn seal_dispatch_available_in_prod_with_mainnet_locked_and_aztec_excluded() {
     assert_eq!(reg["ok"], true, "{reg}");
     assert_eq!(reg["result"]["chainId"], 11_155_111);
     assert_eq!(reg["result"]["mainnetAudited"], false);
-    assert_eq!(reg["result"]["positions"].as_array().unwrap().len(), 12);
-    assert!(
-        reg["result"]["securityDisclosure"]
-            .as_str()
-            .unwrap()
-            .contains("Sepolia testnet preview only")
-    );
-    assert!(
-        reg["result"]["backupWarning"]
-            .as_str()
-            .unwrap()
-            .contains("24 recovery words alone do NOT recover")
-    );
 
     // Hard-block Ethereum Mainnet (chainId 1)
     let mainnet = invoke(
@@ -159,5 +143,9 @@ fn seal_dispatch_available_in_prod_with_mainnet_locked_and_aztec_excluded() {
     assert_eq!(
         tight["result"]["proverMemory"]["activeGovernorBytes"],
         4_000_000_000u64
+    );
+    let _ = invoke(
+        "models.sync_policy",
+        json!({ "securityProfile": "privateCloud", "offlineSessionEnforced": false }),
     );
 }

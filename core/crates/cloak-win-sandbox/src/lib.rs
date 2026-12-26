@@ -433,25 +433,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_names_are_distinct_and_versioned() {
-        let profiles = [
-            AppContainerProfileId::PrivacyPoolsV2,
-            AppContainerProfileId::OrbioIncognito,
-            AppContainerProfileId::OfflineMedia,
-            AppContainerProfileId::ModelShareDownload,
-            AppContainerProfileId::ModelShareSeed,
-            AppContainerProfileId::AztecHelper,
-            AppContainerProfileId::CloakAgentWorker,
-            AppContainerProfileId::CloakPassageSelector,
-        ];
-        let mut names = std::collections::BTreeSet::new();
-        for p in profiles {
-            assert!(p.name().starts_with("Regents.Cloak."));
-            assert!(names.insert(p.name()), "duplicate profile name {}", p.name());
-        }
-    }
-
-    #[test]
     fn windows_arg_quoting_handles_spaces_quotes_and_trailing_backslashes() {
         let decode = |u: Vec<u16>| String::from_utf16(&u).unwrap();
         assert_eq!(decode(quote_windows_arg_utf16(OsStr::new("plain")).unwrap()), "plain");

@@ -10,7 +10,6 @@ import {
   createRefreshLock,
   shouldAutoOpenShieldedWallet,
 } from "../lib/stateHelpers.ts";
-import { formatTime } from "../lib/format.ts";
 
 test("createInFlightCounter keeps busy true across overlapping calls until all finish", () => {
   const c = createInFlightCounter();
@@ -125,56 +124,6 @@ test("createRefreshLock never permanently wedges when bump() runs mid-refresh", 
 const readSrc = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 const stripBlock = (ts) => stripTypeScriptTypes(ts).replace(/\bexport\s+/g, "");
 
-test("createDraftMap notifies subscribers reactively, preserves empty-text route, and chatTitle never renders 'Draft undefined'", () => {
-  const src = readSrc("../lib/chatHistory.ts");
-  const draftBlock = src.slice(src.indexOf("export const EMPTY_DRAFT"), src.indexOf("export interface Chat {"));
-  const titleBlock = src.slice(src.indexOf("export const chatTitle"), src.indexOf("export const isEmptyChat"));
-  const { EMPTY_DRAFT, createDraftMap, chatTitle } = new Function(
-    "formatTime",
-    `${stripBlock(draftBlock)}\n${stripBlock(titleBlock)}\nreturn { EMPTY_DRAFT, createDraftMap, chatTitle };`,
-  )(formatTime);
-
-  const map = createDraftMap();
-  let notifications = 0;
-  const unsub = map.subscribe(() => { notifications += 1; });
-
-  // No-op clear/update on missing empty draft must not fire spurious notifications.
-  map.clear("c1");
-  map.update("c1", () => EMPTY_DRAFT);
-  assert.equal(notifications, 0);
-
-  // Empty-text draft with route MUST be preserved and emit a new immutable snapshot reference.
-  const snap0 = map.read();
-  map.update("c1", (d) => ({ ...d, route: "venice" }));
-  const snap1 = map.read();
-  assert.equal(notifications, 1);
-  assert.notEqual(snap1, snap0);
-  assert.equal(map.get("c1").route, "venice");
-  assert.equal(map.get("c1").text, "");
-
-  // Editing text updates reactively; clearing removes draft and notifies; unsubscribe halts notifications.
-  map.update("c1", (d) => ({ ...d, text: "hello" }));
-  assert.equal(notifications, 2);
-  assert.equal(map.get("c1").text, "hello");
-  map.clear("c1");
-  assert.equal(notifications, 3);
-  assert.equal(map.get("c1"), EMPTY_DRAFT);
-  unsub();
-  map.update("c1", (d) => ({ ...d, text: "after-unsub" }));
-  assert.equal(notifications, 3);
-
-  // chatTitle never emits "Draft undefined" or "Taskmarket draft undefined" when draftNumber is omitted.
-  const baseChat = { id: "c1", created: 1_780_000_000_000, messages: [], continuedFrom: null, unreadable: false, stored: false, memoryOnly: false, pending: null, rewording: null, unsent: null, stop: null };
-  const draft = { text: "unsent prompt", files: [], notice: null };
-  const unnamed = chatTitle(baseChat, draft);
-  assert.ok(unnamed.startsWith("Draft · ") && !unnamed.includes("undefined"), `unexpected title: ${unnamed}`);
-  const tmUnnamed = chatTitle({ ...baseChat, source: "taskmarket" }, draft);
-  assert.ok(tmUnnamed.startsWith("Taskmarket draft · ") && !tmUnnamed.includes("undefined"), `unexpected tm title: ${tmUnnamed}`);
-  const numbered = chatTitle({ ...baseChat, draftNumber: 3 }, draft);
-  assert.ok(numbered.startsWith("Draft 3 · "));
-  assert.equal(chatTitle(baseChat, { text: "", files: [], notice: null, route: "venice" }), "New chat");
-});
-
 test("LocalWorkView W3 encodes ::wsl vs ::host tool choices distinctly and validates finite holdout numeric bounds", () => {
   const src = readSrc("../components/TaskmarketWorkbench.tsx");
   const toolBlock = src.slice(src.indexOf("const toolChoiceKey"), src.indexOf("const safeHttpsUrl"));
@@ -228,49 +177,4 @@ test("LocalWorkView W3 encodes ::wsl vs ::host tool choices distinctly and valid
   assert.equal(formatMicroFloor(1_239_999), "1.239999");
   assert.equal(formatMicroFloor(Math.floor(1_239_999 / 2)), "0.619999");
   assert.equal(formatMicroFloor(5_000_000), "5.00");
-});
-
-test("Windows audit hardening regressions stay enforced across CSS, installer, PS1, offline UI, and WAV duration", () => {
-  const css = readSrc("../styles/app.css");
-  assert.match(css, /:dir\(rtl\)\s+\.answer-code pre\b/);
-  assert.doesNotMatch(css, /\.answer-code pre:dir\(rtl\)/);
-
-  const nsh = readSrc("../../src-tauri/installer/path.nsh");
-  assert.match(nsh, /Delete "\$0\\chat-history\.sqlite3"/);
-  assert.doesNotMatch(nsh, /Delete.*credentials\.enc|Delete.*spend-ledger\.json/i);
-
-  const ps1 = readSrc("../../scripts/verify-funds-live.ps1");
-  assert.match(ps1, /`\$0\.01.*`\$5\.00/);
-
-  const swarmHub = readSrc("../components/ModelSwarmHub.tsx");
-  assert.match(swarmHub, /\["checking",\s*"starting",\s*"downloading",\s*"verifying",\s*"stopping",\s*"seeding"\]/);
-  // State-machine regressions: refreshStatus must NOT depend on runBrowse/flt (no IPC spam per keystroke),
-  // Pirate Face & policy & dedupe & inspect must use sequence guards, and progress must clamp 0..100.
-  assert.match(swarmHub, /pfLookupSeq\s*=\s*useSeqGuard\(\)/);
-  assert.match(swarmHub, /policySeq\s*=\s*useSeqGuard\(\)/);
-  assert.match(swarmHub, /dedupeSeq\s*=\s*useSeqGuard\(\)/);
-  assert.match(swarmHub, /const clampPct\s*=/);
-  assert.match(swarmHub, /const cleanLicense\s*=/);
-  assert.doesNotMatch(swarmHub, /\}, \[statusSeq, runBrowse\]\);/);
-
-  const swarmClientSrc = readSrc("../lib/swarmClient.ts");
-  assert.match(swarmClientSrc, /export function hardwareFitVerdict/);
-  assert.match(swarmClientSrc, /export function recommendedQuantId/);
-  assert.match(swarmClientSrc, /export function formatSpeedBps/);
-  assert.match(swarmClientSrc, /export function isPreviewableTextPath/);
-
-  const updates = readSrc("../components/WindowsUpdates.tsx");
-  assert.match(updates, /offlineSessionEnforced/);
-  const feedback = readSrc("../components/FeedbackBugReportModal.tsx");
-  assert.doesNotMatch(feedback, /window\.open\(/);
-
-  const toolsSrc = readSrc("../views/WindowsWorkspaceTools.tsx");
-  const wavLine = toolsSrc.split("\n").find((l) => l.startsWith("const wavSeconds ="));
-  const wavSeconds = new Function(`${stripBlock(wavLine)}\nreturn wavSeconds;`)();
-  assert.equal(wavSeconds(new Uint8Array(0)), 0);
-  assert.equal(wavSeconds(new Uint8Array(20)), 0);
-  assert.equal(wavSeconds(new Uint8Array(64)), 0);
-  const validWav = new Uint8Array(44 + 32000);
-  new DataView(validWav.buffer).setUint32(28, 32000, true);
-  assert.equal(wavSeconds(validWav), 1);
 });

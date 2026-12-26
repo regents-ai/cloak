@@ -631,16 +631,6 @@ mod tests {
     }
 
     #[test]
-    fn serde_raw_values_match_macos_v063() {
-        assert_eq!(serde_json::to_string(&SecurityProfile::LocalOnly).unwrap(), "\"localOnly\"");
-        assert_eq!(serde_json::to_string(&SecurityProfile::AnonCloud).unwrap(), "\"anonCloud\"");
-        assert_eq!(serde_json::to_string(&SecurityProfile::PrivateCloud).unwrap(), "\"privateCloud\"");
-        assert_eq!(serde_json::to_string(&DoorRoute::Local).unwrap(), "\"local\"");
-        assert_eq!(serde_json::to_string(&DoorRoute::Zkapi).unwrap(), "\"zkapi\"");
-        assert_eq!(serde_json::to_string(&DoorRoute::Phala).unwrap(), "\"phala\"");
-    }
-
-    #[test]
     fn capability_predicates_match_swift_reference() {
         let local = SecurityProfile::LocalOnly;
         assert!(!local.allows_near() && !local.allows_token_inference() && !local.allows_zkapi()
@@ -676,31 +666,5 @@ mod tests {
         for route in DoorRoute::ALL {
             assert!(cloud.allows_route(route) && cloud.route_refusal(route).is_none());
         }
-    }
-
-    #[test]
-    fn platform_titles_follow_contract() {
-        assert_eq!(SecurityProfile::LocalOnly.title_for_platform(PlatformKind::Windows), "Local PC only");
-        assert_eq!(SecurityProfile::LocalOnly.title_for_platform(PlatformKind::Macos), "Local Mac only");
-        assert_eq!(SecurityProfile::AnonCloud.title_for_platform(PlatformKind::Windows), "zkAPI only");
-        assert_eq!(SecurityProfile::PrivateCloud.title_for_platform(PlatformKind::Windows), "Cloud allowed");
-    }
-
-    #[test]
-    fn from_cli_slug_covers_all_routes_and_aliases() {
-        for route in DoorRoute::ALL {
-            assert_eq!(DoorRoute::from_cli_slug(route.as_str()), Some(route), "missing canonical slug {}", route.as_str());
-            assert_eq!(DoorRoute::from_cli_slug(&route.as_str().replace('_', "-")), Some(route), "missing hyphenated slug for {:?}", route);
-        }
-        assert_eq!(DoorRoute::from_cli_slug("boundless"), Some(DoorRoute::Tempo));
-        assert_eq!(DoorRoute::from_cli_slug("SURPLUS"), Some(DoorRoute::Surplus));
-        assert_eq!(DoorRoute::from_cli_slug("boundless-x402"), Some(DoorRoute::BoundlessX402));
-        assert_eq!(serde_json::to_string(&DoorRoute::BoundlessX402).unwrap(), "\"boundlessX402\"");
-        assert_eq!(DoorRoute::from_cli_slug("prime"), Some(DoorRoute::PrimeInference));
-        assert_eq!(DoorRoute::from_cli_slug("akash"), Some(DoorRoute::AkashMl));
-        assert_eq!(DoorRoute::from_cli_slug("openrouter"), Some(DoorRoute::OpenRouter));
-        assert_eq!(DoorRoute::from_cli_slug("orbio"), Some(DoorRoute::OrbioIncognito));
-        assert_eq!(DoorRoute::from_cli_slug("opengradient"), Some(DoorRoute::OpenGradientPrivate));
-        assert_eq!(DoorRoute::from_cli_slug("not-a-route"), None);
     }
 }

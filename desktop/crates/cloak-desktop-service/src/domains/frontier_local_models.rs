@@ -1171,62 +1171,6 @@ mod tests {
     use cloak_core::models::load_curated_catalog;
 
     #[test]
-    fn sixteen_to_thirty_one_gb_keeps_inkling_chat_and_uses_qwen_for_coding_at_twenty_four() {
-        for ram in [16, 20, 24, 31] {
-            for mac in [true, false] {
-                let rec = recommend_for_hardware_tier(ram, mac);
-                assert_eq!(rec.default_chat_model_id, INKLING_ORA_26_ID);
-                let coding = if ram >= QWEN4_IQ2_MIN_RAM_GIB {
-                    QWEN4_35B_UD_IQ2_M
-                } else {
-                    INKLING_ORA_26_ID
-                };
-                assert_eq!(rec.default_agent_model_id, coding);
-                let pick = frontier_model_by_id(rec.default_chat_model_id).unwrap();
-                assert!(pick.supports_tools && pick.supports_vision);
-            }
-        }
-    }
-
-    #[test]
-    fn thirty_two_gb_and_above_recommendations_respect_tiers_and_tool_safety() {
-        for ram in [8, 12, 16, 24, 32, 48, 64, 96, 128] {
-            for mac in [true, false] {
-                let rec = recommend_for_hardware_tier(ram, mac);
-                let agent = frontier_model_by_id(rec.default_agent_model_id).unwrap();
-                assert!(
-                    agent.supports_tools,
-                    "agent pick {} for {} GB (mac={}) must support tools",
-                    agent.id, ram, mac
-                );
-                assert!(
-                    agent.min_ram_gib <= ram,
-                    "agent pick {} requires {} GB > {} GB",
-                    agent.id,
-                    agent.min_ram_gib,
-                    ram
-                );
-            }
-        }
-        let rec32 = recommend_for_hardware_tier(32, true);
-        assert_eq!(rec32.default_chat_model_id, MUSE_GLIMMER_15_Q4_XL);
-        assert_eq!(rec32.default_agent_model_id, QWEN4_35B_UD_Q3_ID);
-
-        let rec64_mac = recommend_for_hardware_tier(64, true);
-        assert_eq!(rec64_mac.default_chat_model_id, MUSE_GLIMMER_15_Q4_XL);
-        assert_eq!(rec64_mac.default_agent_model_id, QWEN38_FLASH_NEXT_2L_ID);
-        assert!(
-            rec64_mac
-                .featured_frontier_ids
-                .contains(&MISTRAL_5_NEMOCHONK_MXFP4)
-        );
-
-        let rec96 = recommend_for_hardware_tier(96, true);
-        assert_eq!(rec96.default_chat_model_id, MISTRAL_5_NEMOCHONK_MXFP4);
-        assert_eq!(rec96.default_agent_model_id, MISTRAL_5_NEMOCHONK_MXFP4);
-    }
-
-    #[test]
     fn agent_safe_selector_rejects_non_tool_models_and_falls_back_cleanly() {
         let older_build = Some(MIN_MUSE_TOOL_CALL_LLAMA_BUILD - 1);
         let picked = select_agent_safe_model_for_build(

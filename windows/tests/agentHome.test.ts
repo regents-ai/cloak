@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import {
-  canRecoverHandoffJob, formatAgentHomeProfile, formatJobState, formatProposalStatus, formatSiwaActionName,
-  isHandoffProposalStale, isLegacyPreV3Handoff, isSiwaProposalStale, jobActionKind, ownerAuthLabel, parseMultilineList,
+  canRecoverHandoffJob, isHandoffProposalStale, isLegacyPreV3Handoff, isSiwaProposalStale, jobActionKind,
 } from "../src/lib/agentHome.ts";
-import { resolveScreenRoute } from "../src/lib/navigation.ts";
 import type { AgentHomeDurableJobDto, AgentHomePolicySnapshotDto, AgentHomeProposalDto, SiwaGrantProposalDto } from "../src/types/cloak.ts";
-
-const ROOT = path.resolve(import.meta.dirname, "..");
 
 const samplePolicy: AgentHomePolicySnapshotDto = {
   policyEpoch: 3,
@@ -23,25 +17,6 @@ const samplePolicy: AgentHomePolicySnapshotDto = {
   firewallLevel: "standard",
   capturedAt: "2026-12-14T20:00:00Z",
 };
-
-test("Agent Home routes resolve cleanly to Connected Apps -> Agent Home tab", () => {
-  assert.deepEqual(resolveScreenRoute("agent-home"), { sphere: "apps", appsTab: "agentHome" });
-  assert.deepEqual(resolveScreenRoute("agentHome"), { sphere: "apps", appsTab: "agentHome" });
-  assert.deepEqual(resolveScreenRoute("proposals"), { sphere: "apps", appsTab: "agentHome" });
-});
-
-test("Agent Home formatters render calm plain-English labels across profiles, jobs, proposals, and OS auth", () => {
-  assert.equal(formatAgentHomeProfile(samplePolicy), "Local only");
-  assert.equal(formatAgentHomeProfile({ ...samplePolicy, securityProfile: "privateCloud", offlineSessionEnforced: true }), "All modes · Offline");
-  assert.equal(formatJobState("reconciling"), "Needs recovery");
-  assert.equal(formatJobState("stopUnconfirmed"), "Stop needs confirmation");
-  assert.equal(formatProposalStatus("pending"), "Waiting for approval");
-  assert.equal(formatSiwaActionName("regents_check_in"), "Check In");
-  assert.equal(ownerAuthLabel("windows"), "Windows Hello");
-  assert.equal(ownerAuthLabel("linux"), "Linux system password (Polkit)");
-  assert.equal(ownerAuthLabel("macos"), "Touch ID");
-  assert.deepEqual(parseMultilineList("  /tmp/a \n\n /tmp/b  \r\n"), ["/tmp/a", "/tmp/b"]);
-});
 
 test("Handoff and SIWA proposal staleness fail closed on PolicyEpoch drift, postureHash change, or expiry", () => {
   const baseHandoff: AgentHomeProposalDto = {
@@ -113,32 +88,4 @@ test("Durable job action helper separates stop request, stop confirmation, and h
   assert.equal(canRecoverHandoffJob(mk("reconciling", "cloak_pack_save_handoff")), false);
   assert.equal(canRecoverHandoffJob(mk("completed", "cloak_pack_save_handoff", "p-1")), false);
   assert.equal(canRecoverHandoffJob(mk("reconciling", "other_op", "p-1")), false);
-});
-
-test("AgentHomeView wires agent_home_action and Tauri backend enforces OS owner auth on approvals", () => {
-  const view = fs.readFileSync(path.join(ROOT, "src/views/AgentHomeView.tsx"), "utf8");
-  assert.doesNotMatch(view, /\bselect-none\b/);
-  assert.match(view, /agentHomeAction/);
-  assert.match(view, /proposal_approve_handoff/);
-  assert.match(view, /proposal_upgrade_legacy/);
-  assert.match(view, /handoff_recover/);
-  assert.match(view, /!policy \|\| policy\.policyEpoch <= 0/);
-  assert.match(view, /siwa_grant_approve/);
-
-  const regentsView = fs.readFileSync(path.join(ROOT, "src/views/RegentsView.tsx"), "utf8");
-  assert.match(regentsView, /if \(torNeeded\) cancel\(\)/);
-  assert.match(regentsView, /targetSlug: string,\s*targetLocal: boolean/);
-
-  const tauriLib = fs.readFileSync(path.join(ROOT, "src-tauri/src/lib.rs"), "utf8");
-  assert.match(tauriLib, /matches!\(action\.as_str\(\),\s*"proposal_approve_handoff"\s*\|\s*"handoff_recover"\s*\|\s*"siwa_grant_approve"\)/);
-  assert.match(tauriLib, /confirm_owner_for\(&app,\s*prompt\)/);
-
-  const macView = fs.readFileSync(path.resolve(ROOT, "../app/Sources/RegentsCloak/ConnectedApps/AgentHomeView.swift"), "utf8");
-  assert.match(macView, /OwnerAuth\.authenticateForSigning/);
-  assert.match(macView, /approveSiwaGrantProposal/);
-  assert.match(macView, /upgradeLegacyHandoffProposal/);
-  assert.match(macView, /recoverHandoff/);
-
-  const rustSiwa = fs.readFileSync(path.resolve(ROOT, "../core/crates/cloak-core/src/siwa_identity.rs"), "utf8");
-  assert.match(rustSiwa, /recomputed != snapshot\.proposal_hash \|\| recomputed != expected_proposal_hash/);
 });

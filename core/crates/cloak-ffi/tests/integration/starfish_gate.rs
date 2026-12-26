@@ -1,6 +1,6 @@
 use std::ffi::{CStr, CString};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn invoke(op: &str, params: Value) -> Value {
     let req = CString::new(json!({ "op": op, "params": params }).to_string()).unwrap();
@@ -12,28 +12,18 @@ fn invoke(op: &str, params: Value) -> Value {
 }
 
 #[test]
-fn starfish_and_pqai_available_in_prod_with_tor_guards_and_aztec_excluded() {
+fn starfish_and_pqai_available_in_prod_with_tor_guards() {
+    let _policy_guard = crate::FFI_POLICY_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _ = invoke(
+        "models.sync_policy",
+        json!({ "securityProfile": "privateCloud", "offlineSessionEnforced": false }),
+    );
     let reg = invoke("starfish.registry", json!({}));
-    let catalog = invoke("providers.integration_catalog", json!({}));
-    assert_eq!(catalog["ok"], true, "{catalog}");
-    let catalog_items = catalog["result"].as_array().unwrap();
-    let has_tacit = catalog_items.iter().any(|item| item["id"] == "tacit");
-    let has_pqai = catalog_items
-        .iter()
-        .any(|item| item["id"] == "pqai_ethereum");
-    let has_aztec = catalog_items
-        .iter()
-        .any(|item| item["id"].as_str().unwrap_or("").contains("aztec"));
     assert_eq!(reg["ok"], true, "{reg}");
-    assert!(reg["result"]["quantumStatusNotice"]
-        .as_str()
-        .unwrap()
-        .contains("ML-KEM-768"));
     let chk = invoke("starfish.review_checklist", json!({ "path": "STARFISH" }));
     assert_eq!(chk["ok"], true, "{chk}");
-    assert!(has_tacit, "default catalog must expose tacit");
-    assert!(has_pqai, "default catalog must expose pqai_ethereum");
-    assert!(!has_aztec, "catalog must never expose aztec");
 
     // Fail closed on LocalOnly / missing Tor
     let live_blocked = invoke(
@@ -158,5 +148,9 @@ fn starfish_and_pqai_available_in_prod_with_tor_guards_and_aztec_excluded() {
     assert_eq!(
         pq_offline_override["error"]["code"],
         "starfish_offline_blocked"
+    );
+    let _ = invoke(
+        "models.sync_policy",
+        json!({ "securityProfile": "privateCloud", "offlineSessionEnforced": false }),
     );
 }

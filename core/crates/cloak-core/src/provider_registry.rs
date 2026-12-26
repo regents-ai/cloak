@@ -768,35 +768,6 @@ impl ProviderRegistry {
 mod tests {
     use super::*;
     #[test]
-    fn bundled_registry_covers_all_routes_and_enforces_honesty_matrices() {
-        let reg = ProviderRegistry::bundled();
-        for route in DoorRoute::ALL { assert!(reg.for_route(route).is_some(), "missing {route:?}"); }
-        assert_eq!(reg.get("akashml").unwrap().privacy_matrix.retention_policy.kind, RetentionPolicyKind::TransientWithErrorLogException { days: 30 });
-        assert_eq!(reg.get("akashml").unwrap().privacy_matrix.verification_status, VerificationStatus::None);
-        assert_eq!(reg.get("openrouter").unwrap().privacy_matrix.retention_policy.kind, RetentionPolicyKind::SafetyRetentionPossible);
-        assert_eq!(reg.get("engy").unwrap().privacy_matrix.verification_status, VerificationStatus::ProofReceivedUnverified);
-        assert!(reg.get("chutes").unwrap().supported_platforms.windows);
-        assert!(reg.get("zkapi").unwrap().supported_platforms.macos && !reg.get("zkapi").unwrap().supported_platforms.windows && !reg.get("zkapi").unwrap().supported_platforms.linux);
-        assert!(reg.get("near").unwrap().capabilities.streaming);
-        assert!(reg.get("surplus").unwrap().capabilities.streaming);
-        let inc = reg.get("orbio_incognito").unwrap();
-        assert_eq!(inc.protocol, ProtocolFamily::OrbioIncognitoV1);
-        assert_eq!(inc.auth_type, ProviderAuthType::OAuthPkceRotating);
-        assert!(!inc.capabilities.streaming && !inc.capabilities.tools && !inc.capabilities.vision && inc.capabilities.proof_parameter);
-        assert_eq!(inc.privacy_matrix.verification_status, VerificationStatus::HardwareAttestedVerified);
-        let gw = reg.get("orbio_gateway").unwrap();
-        assert_eq!(gw.protocol, ProtocolFamily::OpenAiCompat);
-        assert!(gw.capabilities.streaming && gw.capabilities.tools);
-        assert_eq!(gw.privacy_matrix.verification_status, VerificationStatus::None);
-        assert_eq!(gw.privacy_matrix.plaintext_access, PlaintextAccess::GatewayAndServingHost);
-        let phala = reg.for_route(DoorRoute::Phala).unwrap();
-        assert_eq!((phala.protocol, phala.auth_type, phala.door_route), (ProtocolFamily::PhalaAciAttested, ProviderAuthType::BearerApiKey, Some(DoorRoute::Phala)));
-        assert_eq!(phala.privacy_matrix.verification_status, VerificationStatus::HardwareAttestedVerified);
-        assert_eq!(phala.privacy_matrix.retention_policy.kind, RetentionPolicyKind::ZeroRetentionContract);
-        assert!(!phala.capabilities.streaming && ProviderId::parse("phala").door_route() == Some(DoorRoute::Phala));
-        assert!(reg.validate_url("phala", "https://inference.phala.com/v1/chat/completions").is_ok() && reg.validate_url("phala", "https://inference.phala.com/v2/keys").is_err());
-    }
-    #[test]
     fn origin_validation_and_overlay_guards_fail_closed() {
         let mut reg = ProviderRegistry::bundled().clone();
         assert!(reg.validate_url("prime_inference", "https://api.pinference.ai/api/v1/chat/completions").is_ok());

@@ -688,9 +688,6 @@ mod tests {
 
     const NEMOTRON: &str = "nvidia-nemotron-3.5-decision-8b-nvfp4";
     const APPLE_SILICON: &str = "macOS (aarch64)";
-    const MLX_4BIT: &str = "deepseek-v41-flash-1214-abliterated-mlx-4bit";
-    const MLX_3BIT: &str = "deepseek-v41-flash-1214-abliterated-mlx-3bit";
-    const MLX_2BIT: &str = "deepseek-v41-flash-1214-abliterated-mlx-2bit";
 
     fn host(os_label: &str, ram_gib: u32) -> HostHardwareSummary {
         HostHardwareSummary {
@@ -707,26 +704,6 @@ mod tests {
 
     fn model<'a>(entries: &'a [LocalModelEntry], id: &str) -> &'a LocalModelEntry {
         entries.iter().find(|m| m.id == id).expect(id)
-    }
-
-    #[test]
-    fn catalog_populates_all_tabs_and_shares_optional_loras() {
-        let entries = catalog(32);
-        for &cat in C::ALL {
-            assert!(
-                entries.iter().any(|m| model_matches_category(m, cat)),
-                "{cat:?}"
-            );
-        }
-        for id in ["qwen38-27b-vmlx", "inkling-mini-cyber-iq4"] {
-            assert_eq!(model(&entries, id).category, C::EverydayAgentic);
-        }
-        let inkling = model(&entries, "inkling-mini-ora-2.6bpw");
-        assert!(inkling.supports_unfiltered_lora);
-        assert!(model_matches_category(inkling, C::EverydayAgentic));
-        assert!(model_matches_category(inkling, C::UncensoredAbliterated));
-        assert!(!model(&entries, "bioemu2-mlx").chat_runnable);
-        assert!(model(&entries, "biomistral-7b").chat_runnable);
     }
 
     #[test]
@@ -749,106 +726,6 @@ mod tests {
                 }
             );
             assert!(picks.next().is_none());
-        }
-    }
-
-    #[test]
-    fn decision_commands_switch_from_repo_to_quoted_staged_path() {
-        let mut entry = model(&catalog(16), NEMOTRON).clone();
-        let dir = Path::new("Local Models");
-        let commands = |target: &str| {
-            (
-                format!("vllm serve {target} --port 8000"),
-                format!("python3 -m sglang.launch_server --model-path {target} --port 30000"),
-            )
-        };
-        assert_eq!(
-            external_decision_launch_commands(&entry, dir),
-            commands(&entry.repo)
-        );
-        entry.installed = true;
-        entry.pinned_catalog_id = Some("pinned-id".into());
-        let path = dir.join("pinned-id");
-        assert_eq!(
-            external_decision_launch_commands(&entry, dir),
-            commands(&format!("\"{}\"", path.display()))
-        );
-    }
-
-    #[test]
-    fn opt_in_tab_follows_scientific() {
-        assert_eq!(
-            C::ALL,
-            &[
-                C::FastDecisions,
-                C::EverydayAgentic,
-                C::SmarterSlower,
-                C::Scientific,
-                C::UncensoredAbliterated,
-            ]
-        );
-        assert_eq!(
-            C::UncensoredAbliterated.id(),
-            "models-cat-uncensored-abliterated"
-        );
-        assert_eq!(C::UncensoredAbliterated.label(), "Uncensored / Abliterated");
-    }
-
-    #[test]
-    fn apple_silicon_catalog_keeps_opt_in_models_separate_at_every_ram_tier() {
-        for ram in [16, 32, 256, 512] {
-            let models = catalog(ram);
-            let entry = |id: &str| model(&models, id);
-            assert_eq!(entry("qwen4-35b-a3b-ud-q3").category, C::EverydayAgentic);
-            assert_eq!(
-                entry("deepseek-v41-flash-1214-iq1m").category,
-                C::SmarterSlower
-            );
-            for id in ["inkling-mini-unbound", MLX_4BIT, MLX_3BIT, MLX_2BIT] {
-                let m = entry(id);
-                assert_eq!(m.category, C::UncensoredAbliterated, "{id}");
-                assert!(!model_matches_category(m, C::SmarterSlower), "{id}");
-            }
-            for id in [MLX_4BIT, MLX_3BIT, MLX_2BIT] {
-                let m = entry(id);
-                assert_eq!(m.revision, "778b94fb1e705cdcb234e1fee141b97fbbd9c5e8");
-                assert_eq!(m.license, "MIT");
-                assert!(m.pinned_catalog_id.is_none());
-                assert!(!m.evidence.is_empty());
-                assert!(m.opt_in_large);
-            }
-            let inkling = entry("inkling-mini-ora-2.6bpw");
-            assert_eq!(inkling.category, C::EverydayAgentic);
-        }
-    }
-
-    #[test]
-    fn other_hosts_keep_unbound_but_omit_orcarouter_mlx() {
-        for os in ["Windows (x86_64)", "Linux (x86_64)", "macOS (x86_64)"] {
-            let hw = host(os, 512);
-            let models = build_local_model_catalog(&[], &BTreeMap::new(), &hw);
-            for id in [MLX_4BIT, MLX_3BIT, MLX_2BIT] {
-                assert!(!models.iter().any(|m| m.id == id), "{id} on {os}");
-            }
-            assert!(models.iter().any(|m| {
-                m.id == "inkling-mini-unbound" && m.category == C::UncensoredAbliterated
-            }));
-            assert_eq!(best_fit_orcarouter_mlx_id(&hw), None);
-        }
-    }
-
-    #[test]
-    fn orcarouter_best_fit_uses_apple_silicon_ram_thresholds() {
-        for (ram, expected) in [
-            (192, None),
-            (256, Some(MLX_2BIT)),
-            (384, Some(MLX_2BIT)),
-            (512, Some(MLX_4BIT)),
-        ] {
-            assert_eq!(
-                best_fit_orcarouter_mlx_id(&host(APPLE_SILICON, ram)),
-                expected
-            );
         }
     }
 

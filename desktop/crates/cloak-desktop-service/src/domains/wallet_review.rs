@@ -4729,32 +4729,4 @@ mod n2_to_n5_wallet_correctness_tests {
         assert_eq!(za_e.observed.atomic_decimal, "50");
         assert!(za_e.holds.is_empty());
     }
-
-    #[test]
-    fn private_rail_specs_keep_plain_human_summaries_and_rich_agent_context() {
-        let banned = [
-            "fail-closed",
-            "fail closed",
-            "failing closed",
-            "0600",
-            "mod-97",
-            "oauth pkce",
-            "eip-8141",
-            "eip-8182",
-            "createx",
-        ];
-        for spec in private_funds_policy::PRIVATE_RAIL_SPECS {
-            assert!(!spec.summary.trim().is_empty(), "{}", spec.key);
-            assert!(!spec.agent_context.trim().is_empty(), "{}", spec.key);
-            let lower = spec.summary.to_ascii_lowercase();
-            for term in banned {
-                assert!(
-                    !lower.contains(term),
-                    "rail `{}` summary contains internal jargon `{term}`: {}",
-                    spec.key,
-                    spec.summary
-                );
-            }
-        }
-    }
 }

@@ -24,15 +24,15 @@
 //!
 //!     cargo test --locked --manifest-path guest/near/Cargo.toml
 
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use base64::Engine;
-use cloak_near::{
-    verify_gpu, verify_intel, Collateral, GpuProof, GpuRefusal, IntelProof, Pins, Refusal,
-    TcbStatus, Who,
-};
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{KeyPair, RsaKeyPair, RsaPublicKeyComponents, RSA_PSS_SHA384};
-use serde_json::{json, Value};
+use aws_lc_rs::signature::{KeyPair, RSA_PSS_SHA384, RsaKeyPair, RsaPublicKeyComponents};
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use cloak_near::{
+    Collateral, GpuProof, GpuRefusal, IntelProof, Pins, Refusal, TcbStatus, Who, verify_gpu,
+    verify_intel,
+};
+use serde_json::{Value, json};
 
 const DAY: u64 = 24 * 60 * 60;
 const TEST_KID: &str = "cloak-test";
@@ -56,13 +56,14 @@ struct Case {
 impl Case {
     fn real() -> Case {
         Case {
-            report: include_bytes!("fixtures/report.json").to_vec(),
-            nonce: hex32(include_str!("fixtures/nonce.hex")),
-            spki: hex32(include_str!("fixtures/spki.hex")),
-            model: include_str!("fixtures/model.txt").trim().to_owned(),
-            collateral: serde_json::from_str(include_str!("fixtures/collateral.json")).unwrap(),
-            pins: serde_json::from_str(include_str!("../../../reference/near-pins.json")).unwrap(),
-            now: include_str!("fixtures/fetched-at.txt")
+            report: include_bytes!("../fixtures/report.json").to_vec(),
+            nonce: hex32(include_str!("../fixtures/nonce.hex")),
+            spki: hex32(include_str!("../fixtures/spki.hex")),
+            model: include_str!("../fixtures/model.txt").trim().to_owned(),
+            collateral: serde_json::from_str(include_str!("../fixtures/collateral.json")).unwrap(),
+            pins: serde_json::from_str(include_str!("../../../../reference/near-pins.json"))
+                .unwrap(),
+            now: include_str!("../fixtures/fetched-at.txt")
                 .trim()
                 .parse()
                 .unwrap(),
@@ -72,13 +73,15 @@ impl Case {
     /// The report of the GPU side's set.
     fn ita() -> Case {
         Case {
-            report: include_bytes!("fixtures/ita/report.json").to_vec(),
-            nonce: hex32(include_str!("fixtures/ita/nonce.hex")),
-            spki: hex32(include_str!("fixtures/ita/spki.hex")),
-            model: include_str!("fixtures/ita/model.txt").trim().to_owned(),
-            collateral: serde_json::from_str(include_str!("fixtures/ita/collateral.json")).unwrap(),
-            pins: serde_json::from_str(include_str!("../../../reference/near-pins.json")).unwrap(),
-            now: include_str!("fixtures/ita/fetched-at.txt")
+            report: include_bytes!("../fixtures/ita/report.json").to_vec(),
+            nonce: hex32(include_str!("../fixtures/ita/nonce.hex")),
+            spki: hex32(include_str!("../fixtures/ita/spki.hex")),
+            model: include_str!("../fixtures/ita/model.txt").trim().to_owned(),
+            collateral: serde_json::from_str(include_str!("../fixtures/ita/collateral.json"))
+                .unwrap(),
+            pins: serde_json::from_str(include_str!("../../../../reference/near-pins.json"))
+                .unwrap(),
+            now: include_str!("../fixtures/ita/fetched-at.txt")
                 .trim()
                 .parse()
                 .unwrap(),
@@ -253,9 +256,9 @@ impl GpuCase {
             pins: case.pins.clone(),
             now: case.now,
             case,
-            answer: serde_json::from_str(include_str!("fixtures/ita/ita.json")).unwrap(),
-            keys: serde_json::from_str(include_str!("fixtures/ita/ita-keys.json")).unwrap(),
-            test_key: RsaKeyPair::from_der(include_bytes!("fixtures/ita/test-key.der")).unwrap(),
+            answer: serde_json::from_str(include_str!("../fixtures/ita/ita.json")).unwrap(),
+            keys: serde_json::from_str(include_str!("../fixtures/ita/ita-keys.json")).unwrap(),
+            test_key: RsaKeyPair::from_der(include_bytes!("../fixtures/ita/test-key.der")).unwrap(),
         }
     }
 

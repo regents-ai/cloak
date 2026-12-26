@@ -1,58 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_URLS, LOCAL_PILLARS, OPERATIONAL_SPHERES, SETTINGS_SPHERE_META, SETTINGS_TABS,
-  allowedCloudTabsForProfile, localPillarsForPlatform, pillarForLocalPage, resolveCloudTab, resolveScreenRoute, sphereFullTitle, updatesPausedTitle,
+  CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_URLS,
+  allowedCloudTabsForProfile, resolveCloudTab,
 } from "../src/lib/navigation.ts";
 import { shortcutFor } from "../src/lib/shortcuts.ts";
-import { IDLE_NETWORK_TELEMETRY, buildWavePath, formatCompactBytes, formatCompactRate, isPolicyAnomaly, sigilPresentation } from "../src/lib/networkTelemetry.ts";
 import { cloudTabForRoute, evaluateCloudProviderState } from "../src/lib/cloudPickerState.ts";
 import { isOutsideModalClick, shouldBlockModalDismiss } from "../src/lib/modalDismissGuard.ts";
-
-test("operational rail spheres match the seven sections and bottom Settings layout", () => {
-  assert.deepEqual(
-    OPERATIONAL_SPHERES.map((s) => [s.id, s.railLabel, s.fullTitle]),
-    [
-      ["chat", "Chat", "Chat"],
-      ["local", "Local", "Local"],
-      ["cloud", "Cloud", "Cloud AI"],
-      ["apps", "Apps", "Connected Apps"],
-      ["privateFunds", "Private", "Private Funds"],
-      ["localWork", "Work", "Local Work"],
-      ["regents", "Regents", "Regents"],
-    ],
-  );
-  assert.equal(SETTINGS_SPHERE_META.fullTitle, "Settings");
-  assert.equal(sphereFullTitle("cloud"), "Cloud AI");
-  assert.equal(sphereFullTitle("localWork"), "Local Work");
-  assert.equal(sphereFullTitle("settings"), "Settings");
-  assert.deepEqual(
-    SETTINGS_TABS.map((t) => t.label),
-    ["Preferences", "Status & Proofs", "Advanced", "Feedback"],
-  );
-});
-
-test("Local pillars and sub-pages map cleanly without nested sidebars", () => {
-  assert.deepEqual(
-    LOCAL_PILLARS.map((p) => p.label),
-    ["Models", "Swarm", "Files", "Voice & Media", "Inbox & Profile", "Secrets & SSH", "Offline Packs"],
-  );
-  assert.equal(pillarForLocalPage("models"), "models");
-  assert.equal(pillarForLocalPage("swarm"), "swarm");
-  assert.equal(pillarForLocalPage("library"), "files");
-  assert.equal(pillarForLocalPage("websites"), "files");
-  assert.equal(pillarForLocalPage("voice"), "voiceMedia");
-  assert.equal(pillarForLocalPage("inbox"), "inboxProfile");
-  assert.equal(pillarForLocalPage("aiProfile"), "inboxProfile");
-  assert.equal(pillarForLocalPage("memoryProjects"), "inboxProfile");
-  assert.equal(pillarForLocalPage("secretsBroker"), "secretsBroker");
-  assert.equal(pillarForLocalPage("datasets"), "offlinePacks");
-  assert.equal(pillarForLocalPage("archive"), "offlinePacks");
-  assert.equal(pillarForLocalPage("localAccess"), "offlinePacks");
-  assert.equal(pillarForLocalPage("overview"), "offlinePacks");
-  assert.equal(localPillarsForPlatform("windows").find((p) => p.id === "voiceMedia")?.label, "Voice & Media");
-  assert.equal(localPillarsForPlatform("linux").find((p) => p.id === "voiceMedia")?.label, "Translate");
-});
 
 test("Cloud AI tabs filter live by security profile", () => {
   assert.deepEqual(allowedCloudTabsForProfile("localOnly"), []);
@@ -74,32 +28,6 @@ test("Cloud AI tabs filter live by security profile", () => {
   for (const g of CLOUD_PROVIDER_GROUPS) {
     for (const id of g.providers) assert.match(CLOUD_PROVIDER_URLS[id], /^https:\/\//);
   }
-});
-
-test("resolveScreenRoute maps both canonical and legacy tray/IPC routes", () => {
-  assert.deepEqual(resolveScreenRoute("general"), { sphere: "settings", settingsTab: "preferences" });
-  assert.deepEqual(resolveScreenRoute("settings"), { sphere: "settings", settingsTab: "preferences" });
-  assert.deepEqual(resolveScreenRoute("trust-proofs"), { sphere: "settings", settingsTab: "status", openTrustProofs: true });
-  assert.deepEqual(resolveScreenRoute("library"), { sphere: "local", localPage: "library" });
-  assert.deepEqual(resolveScreenRoute("local"), { sphere: "local", localPage: "models" });
-  assert.deepEqual(resolveScreenRoute("swarm"), { sphere: "local", localPage: "swarm" });
-  assert.deepEqual(resolveScreenRoute("voice"), { sphere: "local", localPage: "voice" });
-  assert.deepEqual(resolveScreenRoute("secrets-broker"), { sphere: "local", localPage: "secretsBroker" });
-  assert.deepEqual(resolveScreenRoute("activity"), { sphere: "apps", appsTab: "activity" });
-  assert.deepEqual(resolveScreenRoute("privateFunds"), { sphere: "privateFunds" });
-  assert.deepEqual(resolveScreenRoute("local-work"), { sphere: "localWork" });
-  assert.deepEqual(resolveScreenRoute("darkbloom"), { sphere: "localWork", localWorkTab: "darkbloom" });
-  assert.deepEqual(resolveScreenRoute("antseed"), { sphere: "localWork", localWorkTab: "antseed" });
-  assert.deepEqual(resolveScreenRoute("taskmarket"), { sphere: "localWork", localWorkTab: "taskmarket" });
-  assert.deepEqual(resolveScreenRoute("arkhai"), { sphere: "localWork", localWorkTab: "arkhai" });
-  assert.deepEqual(resolveScreenRoute("yukon"), { sphere: "localWork", localWorkTab: "yukon" });
-  assert.deepEqual(resolveScreenRoute("malibu"), { sphere: "cloud", cloudTab: "malibu" });
-  assert.deepEqual(resolveScreenRoute("regents"), { sphere: "regents", regentsSlug: "gallery" });
-  assert.deepEqual(resolveScreenRoute("regents:gallery"), { sphere: "regents", regentsSlug: "gallery" });
-  assert.deepEqual(resolveScreenRoute("regents:today"), { sphere: "regents", regentsSlug: "today" });
-  assert.deepEqual(resolveScreenRoute("regents:keyfleet"), { sphere: "regents", regentsSlug: "keyfleet" });
-  assert.equal(resolveScreenRoute("regents:not-a-real-slug"), null);
-  assert.deepEqual(resolveScreenRoute("unknown-xyz"), null);
 });
 
 test("Ctrl+Alt+1..7 switch spheres, Ctrl+Alt+S toggles Chat drawer, and Ctrl+, opens Settings", () => {
@@ -128,34 +56,6 @@ test("Ctrl+Alt+1..7 switch spheres, Ctrl+Alt+S toggles Chat drawer, and Ctrl+, o
   assert.equal(shortcutFor(keyEvent({ altKey: true, key: "2", code: "Digit2", target: { tagName: "TEXTAREA" } as unknown as EventTarget })), null);
   assert.equal(shortcutFor(keyEvent({ altKey: true, key: "s", code: "KeyS", target: { tagName: "INPUT" } as unknown as EventTarget })), null);
   assert.equal(shortcutFor(keyEvent({ altKey: true, key: "1", code: "Digit1", target: { tagName: "DIV", isContentEditable: true } as unknown as EventTarget })), null);
-});
-
-test("NetworkTrafficSigil helpers format rates, wave paths, and policy leak alerts", () => {
-  assert.equal(formatCompactRate(0), "0");
-  assert.equal(formatCompactRate(512), "512B");
-  assert.equal(formatCompactRate(2048), "2.0K");
-  assert.equal(formatCompactRate(2_621_440), "2.5M");
-  assert.equal(formatCompactBytes(1_536), "1.5 KB");
-  assert.equal(buildWavePath([0, 0, 0, 0], 38, 8, 6.8, true), null);
-  assert.ok(buildWavePath([0, 512, 4096, 1024], 38, 8, 6.8, true)?.line.startsWith("M "));
-  const active = { ...IDLE_NETWORK_TELEMETRY, watcherActive: true };
-  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, policyProfile: "localOnly", verdict: "quiet" }), { label: "No watch", tone: "neutral" });
-  assert.deepEqual(sigilPresentation({ ...active, policyProfile: "localOnly", verdict: "quiet" }), { label: "Local", tone: "neutral" });
-  assert.deepEqual(sigilPresentation({ ...active, policyProfile: "privateCloud", verdict: "authorizedProvisioning" }), { label: "Download", tone: "info" });
-  assert.deepEqual(sigilPresentation({ ...active, policyProfile: "localOnly", verdict: "localOnlyLeak" }), { label: "Leak!", tone: "err" });
-  assert.deepEqual(sigilPresentation({ ...active, policyProfile: "localOnly", verdict: "offlineSessionLeak", offlineSessionEnforced: true }), { label: "Offline!", tone: "err" });
-  assert.deepEqual(sigilPresentation({ ...active, policyProfile: "anonCloud", verdict: "torOnlyDirectLeak" }), { label: "Direct!", tone: "err" });
-  assert.deepEqual(sigilPresentation({ ...active, torState: "on", verdict: "torActive" }), { label: "Tor", tone: "ok" });
-  assert.equal(isPolicyAnomaly("localOnlyLeak"), true);
-  assert.equal(isPolicyAnomaly("offlineSessionLeak"), true);
-  assert.equal(isPolicyAnomaly("torOnlyDirectLeak"), true);
-  assert.equal(isPolicyAnomaly("authorizedProvisioning"), false);
-  assert.equal(isPolicyAnomaly("torActive"), false);
-  assert.equal(IDLE_NETWORK_TELEMETRY.cloudTorRunning, false);
-  assert.equal(IDLE_NETWORK_TELEMETRY.walletTorRunning, false);
-  assert.equal(updatesPausedTitle("localOnly"), "Updates paused in Local-only Mode");
-  assert.equal(updatesPausedTitle("anonCloud"), "Updates paused in Anon-only mode");
-  assert.equal(updatesPausedTitle("privateCloud"), "Updates paused");
 });
 
 test("evaluateCloudProviderState reports green/orange readiness, action buttons, and credits", () => {

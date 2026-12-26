@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import {
   CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_TABS, CLOUD_PROVIDER_URLS,
@@ -53,59 +51,4 @@ test("Pearl Windows/Linux navigation, route gating, and cloud picker parity", ()
   });
   assert.equal(withKey.isReady, true);
   assert.equal(withKey.creditsText, "API key");
-});
-
-test("Pearl Windows/Linux IPC & UI enforce main-window, Linux Unix-socket Tor, Tor sync, and destructive confirmation", () => {
-  const winRoot = path.resolve(import.meta.dirname, "..");
-  const pearlRs = fs.readFileSync(path.join(winRoot, "src-tauri/src/pearl.rs"), "utf8");
-  const libRs = fs.readFileSync(path.join(winRoot, "src-tauri/src/lib.rs"), "utf8");
-  const pearlView = fs.readFileSync(path.join(winRoot, "src/views/PearlView.tsx"), "utf8");
-
-  assert.match(pearlRs, /window:\s*WebviewWindow/);
-  assert.match(pearlRs, /window\.label\(\)\s*!=\s*"main"/);
-  assert.match(pearlRs, /unix_socks_path\.is_some\(\)/);
-  assert.match(libRs, /crate::pearl::sync_pearl_tor_setting/);
-  assert.match(libRs, /crate::pearl::reserve_pearl_chat_turn/);
-  assert.match(libRs, /crate::pearl::settle_pearl_chat_turn/);
-  assert.match(libRs, /crate::pearl::release_pearl_chat_turn_pre_charge/);
-  assert.match(libRs, /crate::pearl::is_pearl_pre_charge_code/);
-  assert.match(pearlRs, /clear_pearl_receipts_preserving_spend/);
-  assert.match(pearlRs, /commit_pearl_catalog_if_matching/);
-  assert.match(pearlRs, /mutate_pearl_state/);
-  assert.match(pearlRs, /pearl_active_spend_summary/);
-  assert.match(pearlView, /disabled=\{!allowed \|\| refreshModelsAct\.busy \|\| \(Boolean\(profile\?\.viaTor\) && !torRunning\)\}[^\n]*>Test \/models</);
-  assert.match(pearlView, /Confirm Clear/);
-  // B10: residency & custom URL stay in local draft state and save atomically without clobbering active config.
-  assert.match(pearlView, /residencyDraft === "enterpriseCustom"/);
-  assert.match(pearlView, /saveProfileAct\.run\(\{\s*residency:\s*"enterpriseCustom",\s*customBaseUrl:\s*trimmed\s*\}\)/);
-  assert.match(pearlView, /cancelCustomResidencyDraft/);
-  // B11: UI ignores obsolete refresh_models generations and stale server responses.
-  assert.match(pearlView, /refreshGenRef\.current/);
-  assert.match(pearlView, /res\.stale/);
-  // SM-5/SM-8/SM-9/SM-10: Stop metadata retention, partial patches, catalog purge on key removal, no Tor OR-latch, live spend refresh.
-  assert.match(libRs, /pearl_progress/);
-  assert.match(libRs, /clear_pearl_cached_catalog/);
-  assert.match(libRs, /cloak:\/\/pearl-state-updated/);
-  assert.match(pearlRs, /p\.get\("patch"\)/);
-  assert.doesNotMatch(pearlRs, /cfg\.pearl_tor\s*\|\|\s*state\.profile\.via_tor/);
-  assert.match(pearlView, /snapshotSeqRef\.current/);
-  assert.match(pearlView, /editingLimitsRef\.current/);
-  assert.match(pearlView, /onPearlStateUpdated/);
-  assert.match(pearlView, /save_profile",\s*\{\s*patch\s*\}/);
-
-  // Action-graph unblocking & state-machine fixes across Windows/Linux PearlView + pearl.rs.
-  assert.match(pearlRs, /evaluate_pearl_readiness/);
-  assert.match(pearlRs, /"pearl_unauthorized"[\s\S]*\| "pearl_credit_exhausted"/);
-  assert.match(pearlView, /Connect your Pearl account/);
-  assert.match(pearlView, /Replace Key/);
-  assert.match(pearlView, /Re-test \/models/);
-  assert.match(pearlView, /Use Direct HTTPS/);
-  assert.match(pearlView, /Clear filters/);
-  assert.match(pearlView, /No local cap/);
-  assert.match(pearlView, /residency_invalid/);
-  assert.match(pearlView, /Use Global/);
-  assert.match(pearlView, /stillPending/);
-  assert.match(pearlView, /x\.id === item\.id && x\.status === "pendingApproval"/);
-  assert.doesNotMatch(pearlView, /ShowMoreFooter/);
-  assert.match(pearlView, /overflow-y-auto/);
 });

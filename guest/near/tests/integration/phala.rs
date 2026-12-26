@@ -33,12 +33,12 @@ struct Case {
 impl Case {
     fn real() -> Case {
         Case {
-            report: serde_json::from_slice(include_bytes!("fixtures/phala/report.json")).unwrap(),
-            nonce: hex32(include_str!("fixtures/phala/nonce.hex")),
-            spki: hex32(include_str!("fixtures/phala/spki.hex")),
-            collateral: serde_json::from_str(include_str!("fixtures/phala/collateral.json")).unwrap(),
-            pins: serde_json::from_str(include_str!("../../../reference/phala-pins.json")).unwrap(),
-            now: include_str!("fixtures/phala/fetched-at.txt").trim().parse().unwrap(),
+            report: serde_json::from_slice(include_bytes!("../fixtures/phala/report.json")).unwrap(),
+            nonce: hex32(include_str!("../fixtures/phala/nonce.hex")),
+            spki: hex32(include_str!("../fixtures/phala/spki.hex")),
+            collateral: serde_json::from_str(include_str!("../fixtures/phala/collateral.json")).unwrap(),
+            pins: serde_json::from_str(include_str!("../../../../reference/phala-pins.json")).unwrap(),
+            now: include_str!("../fixtures/phala/fetched-at.txt").trim().parse().unwrap(),
         }
     }
 

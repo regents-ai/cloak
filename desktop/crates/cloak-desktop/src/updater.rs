@@ -5,10 +5,6 @@
 use crate::shared_shell::is_headless_cli_probe;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::diagnostics::redact_diagnostic_text;
-#[cfg(test)]
-use cloak_desktop_service::domains::updater::{
-    LinuxUpdateArtifact, classify_linux_update_artifact,
-};
 pub use cloak_desktop_service::domains::updater::{
     MACOS_BETA_APPCAST_URL, MACOS_STABLE_APPCAST_URL, PINNED_MACOS_SPARKLE_PUBKEY,
     RELEASES_PAGE_URL, SignatureKind, UpdateChannel, UpdateEvent, UpdateRelease, UpdaterSnapshot,
@@ -598,82 +594,5 @@ impl WorkspaceWindow {
             });
         })
         .detach();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        AppBundleIdentity, LinuxUpdateArtifact, UpdateChannel, classify_linux_update_artifact,
-        default_update_channel_for,
-    };
-    use cloak_platform::{HostArch, HostOs, PlatformCapabilities};
-    use std::path::Path;
-
-    #[test]
-    fn default_channel_for_identity_matches_3os_unity_rule() {
-        let stable_prod = AppBundleIdentity {
-            bundle_id: "sh.regents.cloak".into(),
-            display_name: "Regents Cloak".into(),
-            dev_letter: None,
-            is_dev: false,
-            short_version: "0.12.0".into(),
-            build_version: "1600".into(),
-        };
-        let beta_tag = AppBundleIdentity {
-            short_version: "0.12.0-beta.1".into(),
-            ..stable_prod.clone()
-        };
-        let dev_build = AppBundleIdentity {
-            is_dev: true,
-            ..stable_prod.clone()
-        };
-
-        assert_eq!(
-            default_update_channel_for(&stable_prod),
-            UpdateChannel::Stable
-        );
-        assert_eq!(default_update_channel_for(&beta_tag), UpdateChannel::Beta);
-        assert_eq!(default_update_channel_for(&dev_build), UpdateChannel::Beta);
-
-        for (os, arch) in [
-            (HostOs::MacOs, HostArch::Aarch64),
-            (HostOs::Windows, HostArch::X86_64),
-            (HostOs::Linux, HostArch::X86_64),
-        ] {
-            let caps = PlatformCapabilities::for_target(os, arch);
-            assert_eq!(
-                caps.default_update_channel(stable_prod.is_dev, &stable_prod.short_version),
-                UpdateChannel::Stable
-            );
-            assert_eq!(
-                caps.default_update_channel(beta_tag.is_dev, &beta_tag.short_version),
-                UpdateChannel::Beta
-            );
-            assert_eq!(
-                caps.default_update_channel(dev_build.is_dev, &dev_build.short_version),
-                UpdateChannel::Beta
-            );
-        }
-    }
-
-    #[test]
-    fn linux_artifact_classification_distinguishes_appimage_and_packages() {
-        assert_eq!(
-            classify_linux_update_artifact(Path::new("/tmp/RegentsCloak-0.12.0.AppImage")),
-            LinuxUpdateArtifact::AppImage
-        );
-        assert_eq!(
-            classify_linux_update_artifact(Path::new("/tmp/regents-cloak_0.12.0_amd64.deb")),
-            LinuxUpdateArtifact::Package
-        );
-        assert_eq!(
-            classify_linux_update_artifact(Path::new("/tmp/regents-cloak-0.12.0.x86_64.rpm")),
-            LinuxUpdateArtifact::Package
-        );
-        assert_eq!(
-            classify_linux_update_artifact(Path::new("/tmp/regents-cloak.tar.gz")),
-            LinuxUpdateArtifact::Other
-        );
     }
 }

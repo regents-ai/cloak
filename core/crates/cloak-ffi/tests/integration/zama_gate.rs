@@ -14,6 +14,13 @@ fn invoke(op: &str, params: Value) -> Value {
 
 #[test]
 fn zama_dispatch_available_in_prod_with_mainnet_compile_locked_off() {
+    let _policy_guard = crate::FFI_POLICY_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _ = invoke(
+        "models.sync_policy",
+        json!({ "securityProfile": "privateCloud", "offlineSessionEnforced": false }),
+    );
     let dir = tempdir().unwrap();
 
     // Status works in default prod builds and reports mainnet compile-locked off.

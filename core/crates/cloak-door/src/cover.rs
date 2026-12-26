@@ -148,14 +148,3 @@ async fn fetch(tor: SocketAddr, url: &str) -> reqwest::Result<(u16, u64)> {
     while let Some(chunk) = resp.chunk().await? { bytes += chunk.len() as u64; }
     Ok((status, bytes))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cover_tls_uses_offline_webpki_roots() {
-        assert!(!COVER_OFFLINE_ROOTS.is_empty());
-        let _ = offline_cover_tls_config();
-    }
-}

@@ -2226,9 +2226,20 @@ mod approval_binding_v3_enforcement_tests {
             job_id: protected_id, principal_id: pid, op_id: "protected.op".into(), state: JobState::PartialCompleted,
             created_at: base, updated_at: base, ..Default::default()
         }).unwrap();
-        for idx in 0..520 {
+        // Pre-fill right up to MAX_JOB_JOURNAL_ENTRIES in one write, then upsert past the cap via public API.
+        j6.store.mutate_locked(AgentHomeError::Storage, |jobs| {
+            let need = MAX_JOB_JOURNAL_ENTRIES.saturating_sub(jobs.len());
+            for idx in 0..need {
+                jobs.push(DurableJob {
+                    job_id: Uuid::new_v4(), principal_id: pid, op_id: format!("done.{idx}"), state: JobState::Completed,
+                    created_at: base, updated_at: base, ..Default::default()
+                });
+            }
+            Ok(())
+        }).unwrap();
+        for idx in 0..5 {
             j6.upsert(DurableJob {
-                job_id: Uuid::new_v4(), principal_id: pid, op_id: format!("done.{idx}"), state: JobState::Completed,
+                job_id: Uuid::new_v4(), principal_id: pid, op_id: format!("done.overflow.{idx}"), state: JobState::Completed,
                 created_at: base, updated_at: base, ..Default::default()
             }).unwrap();
         }
@@ -2239,29 +2250,36 @@ mod approval_binding_v3_enforcement_tests {
 
         let full_dir = tempfile::tempdir().unwrap();
         let mut jf = JobJournal::open(full_dir.path()).unwrap();
-        for idx in 0..MAX_JOB_JOURNAL_ENTRIES {
-            jf.upsert(DurableJob {
-                job_id: Uuid::new_v4(), principal_id: pid, op_id: format!("live.{idx}"), state: JobState::Running,
-                created_at: base, updated_at: base, ..Default::default()
-            }).unwrap();
-        }
+        jf.store.mutate_locked(AgentHomeError::Storage, |jobs| {
+            for idx in 0..(MAX_JOB_JOURNAL_ENTRIES - 1) {
+                jobs.push(DurableJob {
+                    job_id: Uuid::new_v4(), principal_id: pid, op_id: format!("live.{idx}"), state: JobState::Running,
+                    created_at: base, updated_at: base, ..Default::default()
+                });
+            }
+            Ok(())
+        }).unwrap();
+        jf.upsert(DurableJob {
+            job_id: Uuid::new_v4(), principal_id: pid, op_id: "live.last".into(), state: JobState::Running,
+            created_at: base, updated_at: base, ..Default::default()
+        }).unwrap();
         assert!(jf.upsert(DurableJob {
             job_id: Uuid::new_v4(), principal_id: pid, op_id: "overflow".into(), state: JobState::Running,
             created_at: base, updated_at: base, ..Default::default()
         }).is_err());
 
-        // B8: >500 receipts + unrelated files deterministically returns newest valid receipts.
+        // B8: >cap*4 receipts + unrelated files triggers multiple truncation passes and returns newest verified receipts.
         let rdir = tempfile::tempdir().unwrap();
         let jr = rdir.path().join("job-records");
         fs::create_dir_all(&jr).unwrap();
-        for i in 0..100 {
+        for i in 0..25 {
             fs::write(jr.join(format!("unrelated-{i:03}.txt")), b"noise").unwrap();
         }
         let mut newest_ids = Vec::new();
-        for i in 0..515i64 {
+        for i in 0..65i64 {
             let rid = Uuid::new_v4();
             let ts = base + chrono::Duration::seconds(i);
-            if i >= 510 { newest_ids.push(rid); }
+            if i >= 60 { newest_ids.push(rid); }
             ExecutionReceiptRecord::seal(
                 rdir.path(),
                 ExecutionReceiptPayload {

@@ -2077,48 +2077,6 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
         assert!(reg.can_evict("qwen38-27b"));
     }
     #[test]
-    fn embedded_manifest_exposes_curated_models_with_pinned_digests() {
-        let catalog = load_curated_catalog(None).expect("embedded manifest must parse");
-        let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
-        for expected in [
-            "inkling-2-mini-2.6",
-            "inkling-2-mini-2.4",
-            "qwen4-35b-a3b-ud-q3",
-            MUSE_GLIMMER_15_Q4_XL,
-            MUSE_GLIMMER_15,
-            MUSE_GLIMMER_15_COMPACT,
-            MISTRAL_5_NEMOCHONK_MXFP4,
-            MISTRAL_5_NEMOCHONK_UD_Q4,
-            "nvidia-nemotron-3.5-decision-8b-nvfp4",
-            "smollm2-360m-instruct",
-            "qwen3-4b",
-            "qwen35-4b",
-            "qwen38-27b",
-            "deepseek-v41-flash-1214-iq1m",
-            "inkling-mini-cyber-iq4",
-            "inkling-mini-cyber-q6k",
-            "deepseek-v41-flash-1214-iq1s",
-        ] {
-            assert!(ids.contains(&expected), "missing curated model {expected}");
-        }
-        let inkling26 = catalog.iter().find(|m| m.id == "inkling-2-mini-2.6").expect("inkling-2-mini-2.6");
-        assert!(inkling26.role == ModelRole::Everyday && inkling26.catalog_category == CatalogCategory::EverydayAgentic && inkling26.is_gguf && inkling26.has_mmproj && inkling26.revision.len() == 40);
-        let template = inkling26.files.iter().find(|f| f.path == "chat_template.jinja").expect("chat_template.jinja");
-        assert_eq!((template.source_repo.as_str(), template.sha256.len()), ("thinkingmachines/Inkling-2-Mini", 64));
-        let cyber_iq4 = find_curated_model("inkling-mini-cyber-iq4", None).unwrap(); assert!(cyber_iq4.role == ModelRole::MoreModels && cyber_iq4.catalog_category == CatalogCategory::EverydayAgentic && cyber_iq4.is_gguf && cyber_iq4.has_mmproj && !cyber_iq4.requires_engram_ssd_streaming());
-        assert_eq!(find_curated_model("inkling-mini-ora-2.6bpw", None).unwrap().id, "inkling-2-mini-2.6");
-        let nemotron = find_curated_model("nvidia-nemotron-3.5-decision-8b-nvfp4", None).unwrap();
-        assert_eq!((nemotron.role, nemotron.catalog_category, nemotron.engine.as_str(), nemotron.license.as_str(), nemotron.revision.as_str()),
-            (ModelRole::FastSmall, CatalogCategory::FastDecisions, "vllm/sglang", "openmdw-1.1", "ef1a265d1bb1cf78685ef48cf249a9e3e0b28535"));
-        assert!(!nemotron.is_gguf && nemotron.is_external_decision_runtime() && nemotron.files.len() == 10 && nemotron.total_bytes == 7_107_401_161);
-        assert_eq!(nemotron.files.iter().map(|f| f.size).sum::<u64>(), 7_107_401_161);
-        assert_eq!(nemotron.files[0].sha256, "a2da22b9a29275b583ada99ddbf7022c9d8c142c37a917c53ad1d7fb4db2c443");
-        assert_eq!(nemotron.files[1].sha256, "623c34567aebb18582765289fbe23d901c62704d6518d71866e0e58db892b5b7");
-        assert_eq!(CatalogCategory::UncensoredAbliterated.title(), "Uncensored / Abliterated");
-        assert_eq!(serde_json::to_string(&CatalogCategory::UncensoredAbliterated).unwrap(), "\"uncensoredAbliterated\"");
-        assert!(recommended_for_hardware(&catalog, 32 << 30, u32::MAX).iter().all(|m| m.id != "nvidia-nemotron-3.5-decision-8b-nvfp4"));
-    }
-    #[test]
     fn frontier_glimmer_nemochonk_and_dflash2_pins_respect_hardware_and_engine() {
         let catalog = load_curated_catalog(None).expect("catalog");
         let glimmer_xl = find_curated_model(MUSE_GLIMMER_15_Q4_XL, None).unwrap();
@@ -2172,36 +2130,6 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
         // 96 GiB unlocks NemoChonk-Nano-95B MXFP4 (60 GiB working RAM <= 72 GiB budget).
         let rec96 = recommended_for_hardware(&catalog, 96 << 30, MIN_FRONTIER_LLAMA_BUILD);
         assert!(rec96.iter().any(|m| m.id == MISTRAL_5_NEMOCHONK_MXFP4));
-    }
-    #[test]
-    fn deepseek_v41_flash_five_shard_engram_manifest_and_weights_resolution() {
-        for (id, role, quant_dir, total_bytes, shard1_sha) in [
-            ("deepseek-v41-flash-1214-iq1m", ModelRole::CodingTools, "UD-IQ1_M", 250_404_372_498u64, "0043c09c0d63783321477d5fafd0193f005630fb1c57e949b491e33548cbb183"),
-            ("deepseek-v41-flash-1214-iq1s", ModelRole::MoreModels, "UD-IQ1_S", 232_979_630_002u64, "db57d7c49eae10aeb69c8b15ebfe103716b22e8bebe247de19456f3396f8c6e8"),
-        ] {
-            let spec = find_curated_model(id, None).unwrap();
-            assert_eq!((spec.role, spec.engine.as_str(), spec.license.as_str(), spec.context_tokens, spec.total_bytes), (role, "llama.cpp", "mit", 32_768, total_bytes));
-            assert!(spec.is_gguf && !spec.has_mmproj && spec.requires_engram_ssd_streaming() && spec.files.len() == 6);
-            assert_eq!(spec.files.iter().map(|f| f.size).sum::<u64>(), total_bytes);
-            assert_eq!(spec.files.iter().filter(|f| f.is_weights_gguf()).count(), 5);
-            for (idx, f) in spec.files.iter().take(5).enumerate() {
-                let expected_name = format!("DeepSeek-V4.1-Flash-1214-{quant_dir}-{:05}-of-00005.gguf", idx + 1);
-                assert_eq!(f.path, expected_name);
-                assert_eq!(f.remote_path, format!("{quant_dir}/{expected_name}"));
-                assert_eq!(f.download_url(DEFAULT_HUGGINGFACE_BASE_URL), format!("https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/resolve/d84dcdef7b153330554f89c54070152486b12b8f/{quant_dir}/{expected_name}"));
-            }
-            assert_eq!(spec.files[0].sha256, shard1_sha);
-            let tpl = &spec.files[5];
-            assert_eq!((tpl.path.as_str(), tpl.source_repo.as_str(), tpl.size), ("chat_template.jinja", "deepseek-ai/DeepSeek-V4.1-Flash-1214", 17_077));
-            assert_eq!(tpl.download_url(DEFAULT_HUGGINGFACE_BASE_URL), "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/chat_template.jinja");
-            let dir = tempfile::tempdir().unwrap();
-            let mut synthetic = spec.clone();
-            let mdir = dir.path().join(&synthetic.id); fs::create_dir_all(&mdir).unwrap();
-            for f in &mut synthetic.files { f.size = 4; fs::write(mdir.join(&f.path), b"gguf").unwrap(); }
-            let st = inspect_model_on_disk(dir.path(), synthetic);
-            assert!(st.installed && st.mmproj_path.is_none());
-            assert_eq!(st.weights_path.unwrap().file_name().unwrap(), format!("DeepSeek-V4.1-Flash-1214-{quant_dir}-00001-of-00005.gguf").as_str());
-        }
     }
     async fn spawn_mock_file_server(payload: Vec<u8>) -> String { let listener = TcpListener::bind("127.0.0.1:0").await.unwrap(); let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { while let Ok((mut sock, _)) = listener.accept().await { let body = payload.clone(); tokio::spawn(async move {

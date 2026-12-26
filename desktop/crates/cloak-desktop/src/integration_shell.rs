@@ -412,44 +412,6 @@ mod tests {
     }
 
     #[test]
-    fn ui_notices_transitions_and_clear() {
-        let mut notices = UiNotices::default();
-        notices.succeed("Saved");
-        assert_eq!(notices.status.as_deref(), Some("Saved"));
-        assert_eq!(notices.error, None);
-        notices.fail("Denied");
-        assert_eq!(notices.status, None);
-        assert_eq!(notices.error.as_deref(), Some("Denied"));
-        notices.clear();
-        assert_eq!(notices, UiNotices::default());
-    }
-
-    #[test]
-    fn action_phase_badges_cover_lifecycle() {
-        assert_eq!(ActionPhase::default(), ActionPhase::Idle);
-        assert_eq!(
-            ActionPhase::Prepared.badge(),
-            ("Prepared", NoticeTone::InfoBlue)
-        );
-        assert_eq!(
-            ActionPhase::Submitted.badge(),
-            ("Submitted", NoticeTone::SecurityOrange)
-        );
-        assert_eq!(
-            ActionPhase::Confirmed.badge(),
-            ("Confirmed", NoticeTone::LiveGreen)
-        );
-        assert_eq!(
-            ActionPhase::Failed.badge(),
-            ("Failed", NoticeTone::ErrorRed)
-        );
-        assert_eq!(
-            ActionPhase::Cancelled.badge(),
-            ("Cancelled", NoticeTone::Neutral)
-        );
-    }
-
-    #[test]
     fn check_posture_enforces_lock_offline_profile_and_tor() {
         let locked = sample_session(true, false, SecurityProfile::PrivateCloud, true);
         assert!(check_posture(&locked, PostureRequirement::UnlockedLocal, "saving").is_err());

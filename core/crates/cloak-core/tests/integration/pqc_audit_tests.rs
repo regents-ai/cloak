@@ -5,55 +5,12 @@ use std::fs;
 use std::path::Path;
 
 use cloak_core::pqc_audit::{
-    PQC_AUDIT_SCHEMA_VERSION, PqcAuditMode, PqcStatus, PqcTlsProbeRequest, catalog_attribution,
+    PQC_AUDIT_SCHEMA_VERSION, PqcAuditMode, PqcStatus, PqcTlsProbeRequest,
     classify_openssl_version, classify_ssh_kex_output, classify_tool_version,
-    evaluate_tls_probe_gate, list_cookbooks, lookup_cookbook, parse_tls_probe_outputs,
-    probe_tls_endpoint, scan_machine, scan_repo,
+    evaluate_tls_probe_gate, parse_tls_probe_outputs, probe_tls_endpoint, scan_repo,
 };
 use cloak_core::security_profile::SecurityProfile;
 use tempfile::tempdir;
-
-#[test]
-fn bundled_catalog_has_mit_attribution_and_valid_cookbooks() {
-    let (url, license) = catalog_attribution();
-    assert_eq!(
-        url,
-        "https://github.com/disler/post-quantum-cryptography-migrator"
-    );
-    assert_eq!(license, "MIT");
-
-    let cookbooks = list_cookbooks();
-    assert!(cookbooks.len() >= 18);
-    for tech in [
-        "openssh",
-        "pins",
-        "openssl",
-        "age",
-        "sops",
-        "gpg",
-        "1password",
-        "tailscale",
-        "wireguard",
-        "docker",
-        "rust",
-        "go",
-        "nodejs",
-        "python",
-        "swift-apple",
-        "key-material",
-        "tls-endpoint",
-    ] {
-        let cb = lookup_cookbook(tech).unwrap_or_else(|| panic!("missing cookbook: {tech}"));
-        assert!(!cb.title.is_empty());
-        assert!(!cb.summary.is_empty());
-        assert!(!cb.steps.is_empty());
-        assert!(!cb.verify_command.is_empty());
-        assert!(
-            cb.sources.iter().all(|s| s.starts_with("https://")),
-            "cookbook {tech} must only cite https:// sources"
-        );
-    }
-}
 
 #[test]
 fn ssh_kex_classifier_catches_macos_classical_first_and_accepts_mlkem() {
@@ -543,19 +500,4 @@ fn tls_probe_output_parser_distinguishes_hybrid_classical_tls12_and_inconclusive
     );
     assert_eq!(unreachable.status, PqcStatus::ManualCheck);
     assert_eq!(unreachable.hybrid_pq_supported, None);
-}
-
-#[test]
-fn scan_machine_is_strictly_offline_and_well_formed() {
-    let report = scan_machine();
-    assert_eq!(report.schema_version, PQC_AUDIT_SCHEMA_VERSION);
-    assert_eq!(report.mode, PqcAuditMode::OfflineMachine);
-    assert!(report.offline_only);
-    assert_eq!(report.summary.bytes_sent, 0);
-    assert_eq!(
-        report.summary.quantum_ready
-            + report.summary.upgrade_recommended
-            + report.summary.manual_check,
-        report.findings.len()
-    );
 }

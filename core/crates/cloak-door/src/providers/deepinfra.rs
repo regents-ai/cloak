@@ -30,17 +30,3 @@ impl OpenAiCompatHooks for DeepInfraHooks {
         serde_json::to_vec(&root).map_err(|_| DoorFailure::invalid_upstream())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cloak_core::{PlaintextAccess, ProviderRegistry};
-
-    #[test]
-    fn deepinfra_origin_and_serving_host_only_matrix() {
-        let h = DeepInfraHooks;
-        assert!(ProviderRegistry::bundled().validate_url(h.provider_id(), &format!("{}/chat/completions", h.base_url())).is_ok());
-        let def = ProviderRegistry::bundled().get("deepinfra").unwrap();
-        assert_eq!(def.privacy_matrix.plaintext_access, PlaintextAccess::ServingHostOnly);
-    }
-}

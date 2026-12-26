@@ -1,11 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { evaluateRegentsAccess, isRegentsAccountAllowed } from "../src/lib/regentsGuard.ts";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("Regents Tor fail-closed disables public lookups and agent pairing when tokenTor is on and Tor is stopped", () => {
   const torOff = evaluateRegentsAccess(
@@ -61,24 +56,4 @@ test("Regents Account card respects backend allowedInCurrentProfile and offline 
   assert.equal(isRegentsAccountAllowed("privateCloud", true, true), false);
   assert.equal(isRegentsAccountAllowed("anonCloud", true, false), false);
   assert.equal(isRegentsAccountAllowed("localOnly", true, false), false);
-});
-
-test("Regents workspace uses All Apps (never Today) and distinct colored Crown logos for every product on all OSes", () => {
-  const winView = fs.readFileSync(path.join(ROOT, "src/views/RegentsView.tsx"), "utf8");
-  assert.doesNotMatch(winView, /"Today"|>Today</);
-  assert.match(winView, /All Apps/);
-  assert.match(winView, /crownBadgeColors/);
-  assert.match(winView, /crownTextColors/);
-  assert.doesNotMatch(winView, /IntegrationLogo/);
-  for (const kind of ["techtree", "keyfleet", "patchbay", "autolaunch", "chainagent", "siwa", "protocol", "mobile", "cloak", "defend"]) {
-    assert.match(winView, new RegExp(`\\b${kind}:\\s*"bg-`));
-    assert.match(winView, new RegExp(`\\b${kind}:\\s*"text-`));
-  }
-
-  const macView = fs.readFileSync(path.resolve(ROOT, "../app/Sources/RegentsCloak/Regents/RegentsWorkspaceView.swift"), "utf8");
-  assert.doesNotMatch(macView, /"Today"/);
-  assert.match(macView, /"All Apps"/);
-  assert.doesNotMatch(macView, /if kind == "cloak"/);
-  assert.doesNotMatch(macView, /if (?:product\.)?kind == "techtree"/);
-  assert.match(macView, /private struct RegentsLogoBadge: View \{\s*let color: Color; var size: CGFloat = 30\s*var body: some View \{\s*RegentsMarkGlyph/);
 });

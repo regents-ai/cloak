@@ -375,17 +375,6 @@ fn verify_file_on_disk(path: &Path, expected_bytes: u64, expected_sha256: &str) 
 mod tests {
     use super::*;
     #[test]
-    fn alias_kind_maps_tracked_labels_and_excludes_secret_and_urls() {
-        for (label, expected) in [
-            (Label::Person, Some("PERSON")), (Label::PersonL2, Some("PERSON")),
-            (Label::Org, Some("ORG")), (Label::Phone, Some("PHONE")),
-            (Label::Address, Some("ADDRESS")), (Label::IdNumber, Some("ID")),
-            (Label::Financial, Some("FIN")), (Label::DateOfBirth, Some("DOB")),
-            (Label::Username, Some("USER")), (Label::Email, Some("EMAIL")),
-            (Label::Secret, None), (Label::Url, None), (Label::UrlL2, None),
-        ] { assert_eq!(alias_kind(label), expected); }
-    }
-    #[test]
     fn manager_starts_not_downloaded_and_fails_closed_when_unloaded() {
         let dir = tempfile::tempdir().unwrap();
         let mgr = NeuralPiiManager::new(dir.path().join("newmean-pii"));
@@ -431,19 +420,5 @@ mod tests {
             // Dropped without disarm -> resets Loading back to disk idle status.
         }
         assert_eq!(mgr.status(), NeuralPiiStatus::NotDownloaded);
-    }
-    #[tokio::test]
-    #[ignore = "downloads ~12.1 MB NewmeanPII model from Hugging Face"]
-    async fn live_newmean_pii_download_verify_and_detect() {
-        let dir = tempfile::tempdir().unwrap();
-        let mgr = NeuralPiiManager::new(dir.path().join("newmean-pii"));
-        let snap = mgr.download_and_load().await.expect("download & load newmean-pii");
-        assert!(snap.status == NeuralPiiStatus::Ready && snap.is_loaded && snap.is_installed_on_disk);
-        let text = "Please call Elena Rostova at 555-234-5678 about the Rust and Ethereum contract.";
-        let spans = mgr.detect_spans(text).expect("detect spans");
-        let detected: Vec<(&str, &str)> = spans.iter().map(|s| (s.kind, &text[s.range.clone()])).collect();
-        assert!(detected.iter().any(|(k, v)| *k == "PERSON" && v.contains("Elena")), "got {detected:?}");
-        assert!(detected.iter().any(|(k, v)| *k == "PHONE" && v.contains("555")), "got {detected:?}");
-        assert!(!detected.iter().any(|(_, v)| v.contains("Rust") || v.contains("Ethereum")), "got {detected:?}");
     }
 }

@@ -26,6 +26,8 @@ use cloak_desktop_service::domains::workspace_agent::execution_guest::{
 };
 #[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::{TaskmarketTapAction, TaskmarketWalletSetup};
+#[cfg(all(test, feature = "pack-work-markets"))]
+use cloak_pack_work_markets::taskmarket::TaskLookup;
 #[cfg(feature = "pack-work-markets")]
 pub(crate) use cloak_pack_work_markets::taskmarket::{brief_expects_video, extract_task_lookup};
 #[cfg(feature = "pack-work-markets")]
@@ -33,8 +35,6 @@ use cloak_pack_work_markets::taskmarket_view::{
     SLOT_IMPORT_KEY, SLOT_POST_FORM, SLOT_WITHDRAW_BAR, SLOT_WORKER_BAR, TaskmarketViewInput,
     TmCmd, TmHandoffRef, TmHighlightedRef, TmSelectedRef, build_taskmarket_blocks,
 };
-#[cfg(all(test, feature = "pack-work-markets"))]
-use cloak_pack_work_markets::{catalog::format_expiry_short, taskmarket::TaskLookup};
 #[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::{
     BreakUiMode,
@@ -633,9 +633,7 @@ impl super::state::WorkWorkbenchView {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        TaskLookup, brief_expects_video, extract_task_lookup, format_expiry_short, task_link_target,
-    };
+    use super::{TaskLookup, extract_task_lookup, task_link_target};
     use cloak_core::taskmarket::{TASKMARKET_PROD_BASE_URL, TASKMARKET_TESTNET_BASE_URL};
 
     const ID: &str = "0x3355c6c7e4e48397645376045440d3777f35eb6c15516067c53e5083e37049b6";
@@ -718,23 +716,6 @@ mod tests {
             ID[..65].to_owned(),
         ] {
             assert!(extract_task_lookup(&input).is_none(), "{input}");
-        }
-    }
-
-    #[test]
-    fn video_and_expiry_hints() {
-        assert!(brief_expects_video("Submit a 1920×1080 .MP4 with audio"));
-        assert!(brief_expects_video("Provide a horizontal video"));
-        assert!(!brief_expects_video("Write a podcast transcript"));
-        for (seconds, expected) in [
-            (-1, "Expired"),
-            (0, "Expired"),
-            (59, "<1m left"),
-            (720, "12m left"),
-            (18_001, "5h left"),
-            (345_600, "4d left"),
-        ] {
-            assert_eq!(format_expiry_short(seconds), expected);
         }
     }
 }

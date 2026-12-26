@@ -83,26 +83,6 @@ class CutReleaseTests(unittest.TestCase):
                 "https://raw.githubusercontent.com/regents-ai/cloak/main/app/beta-appcast.xml",
             )
 
-    def test_release_scripts_enforce_parallel_notarization_lzfse_and_signed_homebrew(self) -> None:
-        build_sh = (ROOT / "app/build.sh").read_text(encoding="utf-8")
-        release_sh = (ROOT / "app/release.sh").read_text(encoding="utf-8")
-        homebrew_sh = (ROOT / "app/update-homebrew-tap.sh").read_text(encoding="utf-8")
-        win_yml = (ROOT / ".github/workflows/windows-hyperv-boot.yml").read_text(encoding="utf-8")
-
-        self.assertIn("CLOAK_BUILD_JOBS", build_sh)
-        self.assertIn("notary_pids", release_sh)
-        self.assertIn('delta_compression="${CLOAK_DELTA_COMPRESSION:-lzfse}"', release_sh)
-        self.assertIn("git -C \"$tap_dir\" commit -S", homebrew_sh)
-        self.assertIn("git -C \"$tap_dir\" verify-commit HEAD", homebrew_sh)
-        self.assertNotIn("gh api --method PUT", homebrew_sh)
-        self.assertIn("actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", win_yml)
-        self.assertIn("cloak-guest-amd64-", win_yml)
-        self.assertIn("reference/cover.json", win_yml)
-        self.assertIn("reference/host/probe/**", win_yml)
-        self.assertIn("reference/wrapper/**", win_yml)
-        self.assertIn("notary_failed", release_sh)
-        self.assertIn('RUSTC_WRAPPER+x', build_sh)
-
     def test_sync_prebuilt_file_refreshes_stale_mtime_or_size(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

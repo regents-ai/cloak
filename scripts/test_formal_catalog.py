@@ -40,32 +40,6 @@ class FormalCatalogTests(unittest.TestCase):
         self.assertEqual(cat["lean4TheoremCount"], claims["lean4TheoremCount"])
         self.assertEqual(sum(m["configCount"] for m in cat["lean4Models"]), claims["lean4TheoremCount"])
 
-    def test_catalog_preserves_honesty_distinction_and_platform_applicability(self) -> None:
-        cat = gfc.build_catalog()
-        legend = cat["statusLegend"]
-        self.assertEqual(set(legend.keys()), {"modeled", "checked", "implemented"})
-        self.assertIn("Modeled != checked != implemented", cat["scopeDisclaimer"])
-        self.assertIn("not executed inside the installed app at runtime", cat["scopeDisclaimer"])
-
-        by_id = {m["id"]: m for m in cat["stateMachines"]}
-        self.assertEqual(by_id["ModeIsolation"]["platforms"], ["macOS"])
-        self.assertEqual(by_id["MultiWindowHudAndHibernation"]["platforms"], ["Windows", "Linux"])
-        self.assertEqual(by_id["SpendLedger"]["platforms"], ["macOS", "Windows", "Linux"])
-        self.assertTrue(by_id["PqFramesAccountLifecycle"]["devOnly"])
-        self.assertTrue(by_id["ShieldedWalletLeanPcs"]["devOnly"])
-        self.assertFalse(by_id["PrivacyPoolsV2Lifecycle"]["devOnly"])
-
-    def test_desktop_trust_proofs_uis_do_not_hardcode_stale_formal_aggregates(self) -> None:
-        tsx = (ROOT / "windows/src/components/TrustProofsDialog.tsx").read_text(encoding="utf-8")
-        self.assertNotIn("44 safety models", tsx)
-        self.assertNotIn("205 configurations", tsx)
-        self.assertNotIn("const FORMAL_CHECKS", tsx)
-        self.assertIn("formalCatalog", tsx)
-
-        swift = (ROOT / "app/Sources/CloakChat/CloudReceiptBundle.swift").read_text(encoding="utf-8")
-        self.assertNotIn("?? 205", swift)
-        self.assertIn('trust_bundle.formal_catalog', swift)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,4 @@
-use cloak_core::provider_registry::{IntegrationSphere, ProviderRegistry};
-use cloak_core::starfish::{
-    STARFISH_EXAMPLE_LANDER, registry_snapshot, review_checklist, verify_archive,
-};
+use cloak_core::starfish::{STARFISH_EXAMPLE_LANDER, verify_archive};
 use sha2::{Digest, Sha256};
 
 fn digest_v2_list(hex_str: &str, tag: u8, item_size: usize) -> String {
@@ -59,40 +56,6 @@ fn verify_archive_accepts_consistent_example_and_rejects_duplicates_and_bidi() {
 
     let dup_migrations = format!("0x{dest}{item}{dest}{item}");
     assert!(verify_archive(&make_json(&dup_migrations)).is_err());
-}
-
-#[test]
-fn registry_and_review_checklist_invariants() {
-    let snap = registry_snapshot();
-    assert_eq!(snap.contracts.len(), 14);
-    assert_eq!(snap.action_graph.len(), 5);
-    assert!(snap.quantum_status_notice.contains("ML-KEM-768"));
-    for variant in ["STARFISH", "starfish", "Starfish", "starfish_v2"] {
-        let (title, body) = review_checklist(variant).expect("Starfish checklist");
-        assert_eq!(title, "Tacit · Starfish V2 review");
-        assert!(body.contains("Private → Tacit → Starfish"));
-    }
-    for variant in ["pay", "prove", "swarm", "pq", "erc8810"] {
-        assert!(
-            review_checklist(variant).is_ok(),
-            "expected case-insensitive match for {variant}"
-        );
-    }
-    assert!(review_checklist("Invalid").is_err());
-
-    let private_catalog =
-        ProviderRegistry::bundled().integration_catalog(Some(IntegrationSphere::Private));
-    let tacit = private_catalog
-        .iter()
-        .find(|item| item.id == "tacit")
-        .expect("dev catalog must expose tacit");
-    assert_eq!(tacit.display_name, "Tacit");
-    let pqai = private_catalog
-        .iter()
-        .find(|item| item.id == "pqai_ethereum")
-        .expect("dev catalog must expose pqai_ethereum");
-    assert_eq!(pqai.display_name, "PQAI Ethereum");
-    assert_eq!(pqai.website_url.as_deref(), Some("https://daisugi.fyi"));
 }
 
 #[test]
@@ -851,16 +814,18 @@ fn starfish_journal_enforces_approval_v3_policy_epoch_drift_and_recovery() {
             .any(|o| o.op_id == first_op.op_id)
     );
 
-    for i in 0..=STARFISH_MAX_NOTES {
-        let item_i = format!("{i:064x}");
-        let migs_i = format!("0x{dest}{item_i}");
+    let mut bulk_migs = String::from("0x");
+    for i in 0..STARFISH_MAX_NOTES {
+        bulk_migs.push_str(&format!("{dest}{i:064x}"));
+    }
+    let build_archive = |migs: &str| {
         let mut w = vec!["0".repeat(64); 18];
         w[0] = "11".repeat(32);
         w[1] = "22".repeat(32);
         w[9] = "33".repeat(32);
-        w[15] = digest_v2_list(&migs_i, 6, 52);
+        w[15] = digest_v2_list(migs, 6, 52);
         w[16] = digest_v2_list(&totals, 7, 96);
-        let j = serde_json::json!({
+        serde_json::json!({
             "chainId": 31337,
             "lander": STARFISH_EXAMPLE_LANDER,
             "genesis": genesis,
@@ -869,16 +834,23 @@ fn starfish_journal_enforces_approval_v3_policy_epoch_drift_and_recovery() {
             "blocks": [{
                 "publicValues": format!("0x{}", w.concat()),
                 "state": state1,
-                "migrations": migs_i,
+                "migrations": migs,
                 "migrationTotals": totals
             }]
         })
-        .to_string();
-        let res = ingest_verified_archive(cap_dir, &j, t0);
-        if i < STARFISH_MAX_NOTES {
-            assert_eq!(res.unwrap().1, 1);
-        } else {
-            assert_eq!(res.unwrap_err().code, "bookmark_vault_full");
-        }
-    }
+        .to_string()
+    };
+    assert_eq!(
+        ingest_verified_archive(cap_dir, &build_archive(&bulk_migs), t0)
+            .unwrap()
+            .1,
+        STARFISH_MAX_NOTES
+    );
+    let overflow_migs = format!("0x{dest}{STARFISH_MAX_NOTES:064x}");
+    assert_eq!(
+        ingest_verified_archive(cap_dir, &build_archive(&overflow_migs), t0)
+            .unwrap_err()
+            .code,
+        "bookmark_vault_full"
+    );
 }

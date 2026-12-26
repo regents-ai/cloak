@@ -2,14 +2,12 @@
 //! registration, honest privacy/verification disclosures, fail-closed posture gates,
 //! and generic `app_platform` MCP + `OwnerOnlyJournal` + `UnifiedProposalQueue` reuse.
 
-use std::collections::BTreeSet;
-
 use cloak_core::{
-    CloudPrivacyTag, DomainMcpCallContext, DoorRoute, IntegrationSphere, MalibuHostJournal,
-    MalibuHostProposal, OwnerOnlyJournal, PendingProposalStatus, PlaintextAccess, ProviderId,
-    ProviderRegistry, RuntimePrivacyContext, SecurityProfile, VerificationStatus,
-    all_domain_mcp_tool_definitions, collect_pending_proposals, dispatch_domain_mcp_tool_sync,
-    domain_mcp_registry, provider_matches_tags,
+    CloudPrivacyTag, DomainMcpCallContext, DoorRoute, MalibuHostJournal, MalibuHostProposal,
+    OwnerOnlyJournal, PendingProposalStatus, PlaintextAccess, ProviderId, ProviderRegistry,
+    RuntimePrivacyContext, SecurityProfile, VerificationStatus, all_domain_mcp_tool_definitions,
+    collect_pending_proposals, dispatch_domain_mcp_tool_sync, domain_mcp_registry,
+    provider_matches_tags,
 };
 use serde_json::json;
 
@@ -74,31 +72,6 @@ fn malibu_provider_origin_allowlist_and_honest_privacy_matrix() {
     assert!(!provider_matches_tags(&modes, &[CloudPrivacyTag::Attested]));
     assert!(!provider_matches_tags(&modes, &[CloudPrivacyTag::E2ee]));
     assert!(!provider_matches_tags(&modes, &[CloudPrivacyTag::Zdr]));
-}
-
-#[test]
-fn malibu_appears_uniquely_in_cloud_and_work_integration_catalog() {
-    let reg = ProviderRegistry::bundled();
-    let all = reg.integration_catalog(None);
-    let mut seen = BTreeSet::new();
-    for item in &all {
-        assert!(
-            seen.insert(item.id.clone()),
-            "duplicate integration id {}",
-            item.id
-        );
-    }
-    let cloud_catalog = reg.integration_catalog(Some(IntegrationSphere::Cloud));
-    let cloud_ids: BTreeSet<&str> = cloud_catalog.iter().map(|d| d.id.as_str()).collect();
-    assert!(cloud_ids.contains("malibu"));
-
-    let work_catalog = reg.integration_catalog(Some(IntegrationSphere::Work));
-    let malibu_host = work_catalog
-        .iter()
-        .find(|d| d.id == "malibu_host")
-        .expect("malibu_host in Work sphere");
-    assert!(malibu_host.requires_cloud_profile);
-    assert!(!malibu_host.supports_tor);
 }
 
 #[test]

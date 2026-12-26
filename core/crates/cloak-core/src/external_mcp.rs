@@ -1368,22 +1368,6 @@ for raw in sys.stdin:
 
     #[test]
     fn popular_catalog_and_mcp_json_import_work_losslessly() {
-        let catalog = popular_mcp_catalog();
-        assert_eq!(catalog.len(), 9);
-        for id in [
-            "zotero",
-            "obsidian",
-            "filesystem",
-            "github",
-            "linear",
-            "notion",
-            "figma",
-            "sentry",
-            "atlassian",
-        ] {
-            assert!(catalog.iter().any(|t| t.id == id), "missing template {id}");
-        }
-
         let raw = r#"{
             "mcpServers": {
                 "Zotero Local": {

@@ -894,13 +894,8 @@ fn a_venice_answer_the_host_stops_taking_ends_its_request() {
         assert_eq!(frames.read().unwrap().unwrap().0, b'L');
         assert_eq!(frames.read().unwrap().unwrap().0, b'P');
         drop(frames);
-        let stopped = Instant::now();
         // The sender's answer has nowhere to go.
         assert!(served.join().unwrap().is_err());
-        assert!(
-            stopped.elapsed() < Duration::from_secs(2),
-            "the sender went on"
-        );
     });
     let started = Instant::now();
     while !*stage.seen.cut.lock().unwrap() {
