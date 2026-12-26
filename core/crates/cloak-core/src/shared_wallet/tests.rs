@@ -161,7 +161,7 @@ fn tacit_v2_eip191_mainnet_matches_upstream_identity_fixture() {
         "b8c544227d1c04b8f88a1c924b22e12f4d6655d043cc4795c55c2ffeef15540f",
         "48c9256213df2e21bb2a0c0b8a05f786a8aa93828c32a87f1ee218fa6bd4c5621b"
     );
-    assert_eq!(hex::encode(&*sig), expected);
+    assert_eq!(hex::encode(sig.as_slice()), expected);
 }
 
 #[test]
@@ -233,4 +233,57 @@ fn portable_backup_restores_children_without_restoring_permissions() {
         assert_ne!(orig.id, new.id);
     }
     assert!(after.connections.iter().all(|c| c.account_id.is_none()));
+}
+
+#[test]
+fn a_thousand_new_roles_have_no_implicit_payer_and_can_reuse_one_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = credentials(tmp.path()).unwrap();
+    let account = store.create_wallet(WalletKind::Tempo, "owner").unwrap();
+    let apps: Vec<_> = (0..1000).map(|i| format!("service.{i}")).collect();
+    let mut registry = Registry::default();
+    let roles = || {
+        apps.iter().map(|id| Role {
+            app: id,
+            label: id,
+            legacy: None,
+        })
+    };
+    let empty = registry.project(&store, roles());
+    assert!(empty.connections.iter().all(|c| c.account_id.is_none()));
+    for app in &apps {
+        registry
+            .change(tmp.path(), &empty, Change::Connect(app, account.id))
+            .unwrap();
+    }
+    registry
+        .change(tmp.path(), &empty, Change::Disconnect(&apps[32]))
+        .unwrap();
+    let view = registry.project(&store, roles());
+    assert_eq!(view.accounts.len(), 1);
+    assert_eq!(view.connections.len(), 1000);
+    assert_eq!(view.connections[32].account_id, None);
+    assert_eq!(
+        view.connections
+            .iter()
+            .filter(|c| c.account_id == Some(account.id))
+            .count(),
+        999
+    );
+    assert_eq!(store.list_wallets().len(), 1);
+}
+#[test]
+fn missing_sidecar_does_not_reenable_a_legacy_payer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut store = credentials(dir).unwrap();
+    let original = store.create_wallet(WalletKind::Venice, "owner").unwrap();
+    let addresses = store.connected_provider_addresses().unwrap();
+    assert_eq!(addresses[&WalletKind::Venice], original.address);
+    change(dir, Change::Disconnect("venice"));
+    fs::remove_file(dir.join(FILE)).unwrap();
+    assert!(has_routing_state(dir));
+    assert!(store.connected_signer(WalletKind::Venice).is_none());
+    assert!(store.connected_provider_addresses().is_err());
+    assert!(snapshot(dir).is_err());
 }

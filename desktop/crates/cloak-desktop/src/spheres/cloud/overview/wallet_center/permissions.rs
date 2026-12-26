@@ -277,7 +277,7 @@ impl Panel<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Uuid, amount, requester};
     #[test]
     fn drafts_keep_base_units_and_identity() {
         assert_eq!(amount(1), "0.000001 USDC");

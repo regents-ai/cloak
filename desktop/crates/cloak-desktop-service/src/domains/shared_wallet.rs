@@ -119,6 +119,9 @@ impl Action {
                 "Restore {} without reactivating access",
                 address(account_id)?
             ),
+            Self::Connect { app, account_id } if app == "arc" => {
+                format!("Use {} for Arc bridge quotes", address(account_id)?)
+            }
             Self::Connect { app, account_id } => format!(
                 "Use {} for {} payments",
                 address(account_id)?,

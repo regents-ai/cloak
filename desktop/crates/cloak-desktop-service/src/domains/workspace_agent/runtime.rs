@@ -1060,9 +1060,10 @@ pub(crate) fn load_app_wallet_readonly(
 ) -> Result<Option<(String, WalletSigningKey)>, String> {
     // A local routing decision (including a disconnect or unreadable registry)
     // must never fall back to a different host's signer.
-    let ro = match workspace_root.join("wallet/accounts.seal").try_exists() {
-        Ok(false) => readonly_host_dir,
-        _ => None,
+    let ro = if cloak_core::shared_wallet::has_routing_state(workspace_root) {
+        None
+    } else {
+        readonly_host_dir
     };
     Ok(
         with_readonly_credential_stores(workspace_root, ro, |store| store.signer_for_app(app))?

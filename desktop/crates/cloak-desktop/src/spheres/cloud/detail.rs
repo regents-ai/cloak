@@ -159,14 +159,15 @@ pub(super) fn inspect_credentials_vault_readonly(
                     snap.configured_keys.insert(pid, mask_secret_hint(raw));
                 }
             }
-            for &(_, kind, _) in cloak_core::shared_wallet::PROVIDERS {
-                if let Some(address) = store.connected_address(kind) {
-                    if kind == WalletKind::Tempo {
-                        snap.boundless_key_exportable =
-                            store.wallet_address_for_kind(kind) == Some(address.as_str());
-                    }
-                    snap.wallet_addresses.insert(kind, address);
+            match store.connected_provider_addresses() {
+                Ok(addresses) => {
+                    snap.boundless_key_exportable =
+                        addresses.get(&WalletKind::Tempo).is_some_and(|a| {
+                            store.wallet_address_for_kind(WalletKind::Tempo) == Some(a.as_str())
+                        });
+                    snap.wallet_addresses = addresses;
                 }
+                Err(error) => snap.vault_error = Some(error),
             }
         }
         Ok(None) => {}

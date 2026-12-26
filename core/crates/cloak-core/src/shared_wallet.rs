@@ -19,6 +19,14 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const FILE: &str = "wallet/accounts.seal";
+// A missing registry must not quietly turn a disconnect back into a legacy payer.
+const MARKER: &str = "wallet/accounts.initialized";
+
+pub fn has_routing_state(dir: &Path) -> bool {
+    [FILE, MARKER]
+        .iter()
+        .any(|file| !matches!(dir.join(file).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
+}
 const AAD: &[u8] = b"cloak-shared-accounts-v1";
 const LIMIT: u64 = 4 * 1024 * 1024;
 const MAX_ADDRESSES: u32 = 4096;
@@ -57,11 +65,34 @@ pub struct View {
 pub const PROVIDERS: &[(&str, WalletKind, &str)] = &[
     ("venice", WalletKind::Venice, "Venice"),
     ("tempo", WalletKind::Tempo, "Boundless · Tempo"),
-    ("arc", WalletKind::Arc, "Arc"),
+    ("arc", WalletKind::Arc, "Arc · bridge quotes"),
     ("surplus", WalletKind::Surplus, "Surplus"),
     ("opengradient", WalletKind::OpenGradient, "OpenGradient"),
     ("arkhai", WalletKind::Arkhai, "Arkhai"),
 ];
+
+/// An integration declares a payment role, not another custody format. New roles
+/// start disconnected. Only an established adapter may specify a legacy payer.
+#[derive(Clone, Copy)]
+struct Role<'a> {
+    app: &'a str,
+    label: &'a str,
+    legacy: Option<WalletKind>,
+}
+
+fn roles() -> impl Iterator<Item = Role<'static>> {
+    PROVIDERS
+        .iter()
+        .chain(PAYMENT_SLOTS)
+        .map(|&(app, kind, label)| Role {
+            app,
+            label,
+            legacy: Some(kind),
+        })
+        .chain(NEW_ROLES.iter().copied())
+}
+
+const NEW_ROLES: &[Role<'static>] = &[];
 
 // Each secondary consumer has its own connection. Its compatibility payer is
 // the original account, never the currently routed payer of a different app.
@@ -168,6 +199,9 @@ fn load(dir: &Path) -> Result<Registry, String> {
         storage::read_bounded_regular_file_if_present(&dir.join(FILE), LIMIT, "shared wallets")
             .map_err(|_| LOCKED)?
     else {
+        if has_routing_state(dir) {
+            return Err(LOCKED.into());
+        }
         return Ok(Registry::default());
     };
     let raw = Zeroizing::new(
@@ -186,6 +220,14 @@ fn eligible(kind: WalletKind) -> bool {
 }
 impl Registry {
     fn view(&self, store: &EncryptedCredentialStore) -> View {
+        self.project(store, roles())
+    }
+
+    fn project<'a>(
+        &self,
+        store: &EncryptedCredentialStore,
+        slots: impl Iterator<Item = Role<'a>>,
+    ) -> View {
         let legacy = store.list_wallets();
         let mut accounts: Vec<_> = legacy
             .iter()
@@ -219,28 +261,32 @@ impl Registry {
             }
         }
         let by_id: BTreeMap<_, _> = accounts.iter().map(|a| (a.id, a)).collect();
-        let connections = PROVIDERS
-            .iter()
-            .chain(PAYMENT_SLOTS)
-            .map(|&(app, kind, label)| {
-                let account_id = match self.apps.get(app) {
-                    None => legacy
-                        .iter()
-                        .find(|w| w.kind == kind && !self.archived.contains(&w.id))
-                        .map(|w| w.id),
-                    Some(binding) => binding.as_ref().and_then(|b| {
-                        by_id
-                            .get(&b.id)
-                            .filter(|a| !a.archived && a.address == b.address)
-                            .map(|a| a.id)
-                    }),
-                };
-                Connection {
-                    app: app.to_owned(),
-                    label: label.to_owned(),
-                    account_id,
-                }
-            })
+        let connections = slots
+            .map(
+                |Role {
+                     app,
+                     legacy: kind,
+                     label,
+                 }| {
+                    let account_id = match self.apps.get(app) {
+                        None => kind
+                            .and_then(|k| legacy.iter().find(|w| w.kind == k))
+                            .filter(|w| !self.archived.contains(&w.id))
+                            .map(|w| w.id),
+                        Some(binding) => binding.as_ref().and_then(|b| {
+                            by_id
+                                .get(&b.id)
+                                .filter(|a| !a.archived && a.address == b.address)
+                                .map(|a| a.id)
+                        }),
+                    };
+                    Connection {
+                        app: app.to_owned(),
+                        label: label.to_owned(),
+                        account_id,
+                    }
+                },
+            )
             .collect();
         View {
             accounts,
@@ -493,7 +539,12 @@ pub fn apply(
                 EncryptedCredentialStore::ensure_provider_store(dir).map_err(|_| LOCKED)?;
                 check()?;
             }
-            storage::write_owner_only_atomically(&path, &sealed).map_err(|_| LOCKED.to_owned())
+            storage::write_owner_only_atomically(&path, &sealed).map_err(|_| LOCKED)?;
+            let marker = dir.join(MARKER);
+            if !marker.try_exists().map_err(|_| LOCKED)? {
+                storage::write_owner_only_atomically(&marker, b"v1").map_err(|_| LOCKED)?;
+            }
+            Ok(())
         })())
     })
     .map_err(|_| LOCKED)?
@@ -542,7 +593,7 @@ impl EncryptedCredentialStore {
         }
         let dir = self.path().parent().ok_or(LOCKED)?;
         let registry = load(dir)?;
-        let view = registry.view(self);
+        let view = registry.project(self, roles().filter(|role| role.app == app));
         let Some(id) = view
             .connections
             .iter()
@@ -557,6 +608,30 @@ impl EncryptedCredentialStore {
             .find(|a| a.id == id && !a.archived)
             .ok_or(STALE)?;
         Ok(Some((registry, a)))
+    }
+
+    /// One keyring read for the entire provider overview. Never combine accounts
+    /// and connections from two revisions of the registry.
+    pub fn connected_provider_addresses(
+        &self,
+    ) -> Result<std::collections::HashMap<WalletKind, String>, String> {
+        if self.is_locked() {
+            return Err(LOCKED.into());
+        }
+        let view = load(self.path().parent().ok_or(LOCKED)?)?.view(self);
+        let by_id: BTreeMap<_, _> = view.accounts.iter().map(|a| (a.id, &a.address)).collect();
+        let connected: BTreeMap<_, _> = view
+            .connections
+            .iter()
+            .filter_map(|c| Some((c.app.as_str(), c.account_id?)))
+            .collect();
+        Ok(PROVIDERS
+            .iter()
+            .filter_map(|&(app, kind, _)| {
+                let address = *by_id.get(connected.get(app)?)?;
+                Some((kind, address.clone()))
+            })
+            .collect())
     }
 
     pub fn connected_address(&self, kind: WalletKind) -> Option<String> {
@@ -575,6 +650,10 @@ impl EncryptedCredentialStore {
     }
 
     pub fn signer_for_app(&self, app: &str) -> Option<(String, WalletSigningKey)> {
+        // Arc currently provides a public destination for quotes only.
+        if app == "arc" {
+            return None;
+        }
         let (reg, a) = self.routed_account(app).ok().flatten()?;
         let dir = self.path().parent()?;
         let key = reg.key(dir, self, &a).ok()?;

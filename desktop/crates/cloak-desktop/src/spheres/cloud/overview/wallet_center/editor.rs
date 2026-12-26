@@ -313,7 +313,7 @@ impl WorkspaceWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Form, Uuid, validate_editor};
     #[test]
     fn creation_checks_password_confirmation_and_import_uses_the_phrase() {
         assert!(validate_editor(Form::Fresh, "Business", "long enough pass", false).is_err());

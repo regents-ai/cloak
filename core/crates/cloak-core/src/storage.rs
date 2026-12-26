@@ -488,7 +488,8 @@ pub const FINANCIAL_STATE_REL_PATHS: &[&str] = &["credentials.enc", "spend-ledge
     "monerium/config.json", "monerium/journal-sandbox.json",
     "monerium/journal-production.json", "monerium/accounting.json",
     "poidh/wallet.seal", "poidh/ops.json", "imd/wallet.seal", "imd/journal.json", "imd/proposals.json",
-    "tacit/starfish-journal.json", "tacit/starfish-wallet.seal",  "wallet/accounts.seal", "wallet/agent-access.seal",
+    "tacit/starfish-journal.json", "tacit/starfish-wallet.seal",
+    "wallet/accounts.seal", "wallet/accounts.initialized", "wallet/agent-access.seal",
     "wallet/spend-receipts.json", "wallet/shielded-grants.json",
     "shielded-wallet", "Shielded Wallet", "zcash", "Zcash Wallet",];
 /// Relative paths inside `default_data_dir()` holding non-financial settings/caches safe to reset.

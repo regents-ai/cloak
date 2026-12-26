@@ -112,11 +112,11 @@
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center.rs",
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/editor.rs"
         ],
-        "liveFilesSha256": "sha256:3268b0972aaeb4b010ef7b996ebeaa8692ec78428461d0327a6d54cd06c6b45e",
+        "liveFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:3268b0972aaeb4b010ef7b996ebeaa8692ec78428461d0327a6d54cd06c6b45e",
+            "expectedFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -124,7 +124,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:3268b0972aaeb4b010ef7b996ebeaa8692ec78428461d0327a6d54cd06c6b45e",
+            "expectedFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -132,7 +132,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:3268b0972aaeb4b010ef7b996ebeaa8692ec78428461d0327a6d54cd06c6b45e",
+            "expectedFilesSha256": "sha256:e55cb9da511d9261ec26c6d992003dc04a52876433b58d261d1b1bd9d538d654",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -202,11 +202,11 @@
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/editor.rs",
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/permissions.rs"
         ],
-        "liveFilesSha256": "sha256:aec23aacb77050a18c883f49a71b119aebf5a9bbe4def7a32153fff21d5a61e2",
+        "liveFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:aec23aacb77050a18c883f49a71b119aebf5a9bbe4def7a32153fff21d5a61e2",
+            "expectedFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -214,7 +214,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:aec23aacb77050a18c883f49a71b119aebf5a9bbe4def7a32153fff21d5a61e2",
+            "expectedFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -222,7 +222,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:aec23aacb77050a18c883f49a71b119aebf5a9bbe4def7a32153fff21d5a61e2",
+            "expectedFilesSha256": "sha256:ac6e8a11e875033bf75f49109c1885b519753bf7b22857669c478437ed197c02",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -299,11 +299,11 @@
           "wallet/starfish-native/src/spend.rs",
           "wallet/starfish-native/src/vault.rs"
         ],
-        "liveFilesSha256": "sha256:e4646c30024a31d63ff1c7f9543ff08c8911c8f41e39854bd2433de77f4aad90",
+        "liveFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e4646c30024a31d63ff1c7f9543ff08c8911c8f41e39854bd2433de77f4aad90",
+            "expectedFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -311,7 +311,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e4646c30024a31d63ff1c7f9543ff08c8911c8f41e39854bd2433de77f4aad90",
+            "expectedFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -319,7 +319,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e4646c30024a31d63ff1c7f9543ff08c8911c8f41e39854bd2433de77f4aad90",
+            "expectedFilesSha256": "sha256:6af61ee9be81e2849d42bf409854aea42b3e2a1f49ac5b6353318365a5480245",
             "command": null,
             "suite": null,
             "configuration": null,

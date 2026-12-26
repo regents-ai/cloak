@@ -489,7 +489,10 @@ fn pager(offset: usize, total: usize, cx: &mut Context<WorkspaceWindow>) -> Div 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        Access, Account, Arc, CloudProviderKey, CloudTab, CloudUiState, Mutation, Page, SecretBuf,
+        SecurityProfile, Uuid, active_account, is_cloud_tab_allowed, requires_terms,
+    };
 
     #[test]
     fn a_selection_overrides_the_default_but_never_chooses_an_archive() {
