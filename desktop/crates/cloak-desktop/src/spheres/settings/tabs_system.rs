@@ -95,7 +95,7 @@ fn pack_group_meta(g: RuntimePackGroup) -> (&'static str, &'static str) {
         ),
         RuntimePackGroup::PrivateMoney => (
             "Private Money (Opt-in · Over Tor)",
-            "Downloads strictly over Tor so your opt-in is not linked to your home IP.",
+            "Optional tools for Private Funds. Downloads require Tor.",
         ),
     }
 }

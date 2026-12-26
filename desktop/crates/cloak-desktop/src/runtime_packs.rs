@@ -721,12 +721,12 @@ impl WorkspaceWindow {
             .statuses
             .get(pack.id)
             .unwrap_or(&RuntimePackStatus::NotInstalled);
-        let connected = self
-            .service
-            .door_gateway_snapshot()
-            .cover_traffic
-            .tor_available;
-        let view = pack_action_view(pack, st, policy.for_display(connected));
+        let display = if policy.requires_tor_for(pack) && !st.is_on_disk() && !st.unpublished() {
+            policy.for_display(self.service.door_tor_ready())
+        } else {
+            policy
+        };
+        let view = pack_action_view(pack, st, display);
         let source_url = snap
             .card_meta
             .get(pack.id)

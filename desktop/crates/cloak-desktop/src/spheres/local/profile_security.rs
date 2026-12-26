@@ -1362,12 +1362,7 @@ impl WorkspaceWindow {
                 levels.insert(id.to_owned(), lvl);
             }
         }
-        let policy = policy.for_display(
-            self.service
-                .door_gateway_snapshot()
-                .cover_traffic
-                .tor_available,
-        );
+        let policy = policy.for_display(self.service.door_tor_ready());
         let tor_ready = policy.downloads_allowed() && policy.tor_available;
         let connection = if policy.offline {
             "Offline session"
