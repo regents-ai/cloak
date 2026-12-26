@@ -72,6 +72,25 @@ pub struct PrivacyPoolsRecoveryRowView {
     #[serde(skip_serializing_if = "Option::is_none")] pub tx_hash: Option<String>, pub created_at_unix: i64,
 }
 
+impl From<&PrivacyPoolsRecoveryRow> for PrivacyPoolsRecoveryRowView {
+    fn from(row: &PrivacyPoolsRecoveryRow) -> Self {
+        Self {
+            op_id: row.op_id.clone(),
+            kind: row.kind.clone(),
+            status: row.status.clone(),
+            tx_hash: row.tx_hash.clone(),
+            created_at_unix: crate::phase2_views::clamp_unix_timestamp(row.created_at_unix),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PrivacyPoolsStateRequest {
+    #[serde(default)]
+    pub transaction_ids: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrivacyPoolsLiveState {
@@ -79,7 +98,11 @@ pub struct PrivacyPoolsLiveState {
     pub artifacts_ready: bool, pub cached_circuits: Vec<String>, pub missing_circuits: Vec<String>, pub synced_block: u64,
     pub last_verified_asp_root: String, pub verifier_codehash_verified: bool, pub relayer_processor_verified: bool,
     pub per_tx_tor_isolated: bool, pub routes: Vec<AssetRoute>, pub notes: Vec<PrivacyPoolsNoteView>,
-    pub in_flight_ops: Vec<PrivacyPoolsRecoveryRowView>, pub spendable_by_asset: BTreeMap<String, String>, pub pending_by_asset: BTreeMap<String, String>,
+    pub in_flight_ops: Vec<PrivacyPoolsRecoveryRowView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_op: Option<PrivacyPoolsRecoveryRowView>,
+    pub spendable_by_asset: BTreeMap<String, String>,
+    pub pending_by_asset: BTreeMap<String, String>,
     #[serde(default)] pub asp_leaf_count: u64,
     #[serde(default)] pub keystore_registered: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub viewing_public_key: Option<String>,
@@ -286,7 +309,7 @@ pub fn unsupported_chain_state(chain_id: u64, chain_name: &str) -> PrivacyPoolsL
         missing_circuits: CORE_CIRCUITS.iter().map(|s| (*s).to_owned()).collect(),
         synced_block: 0, last_verified_asp_root: String::new(), verifier_codehash_verified: false,
         relayer_processor_verified: false, per_tx_tor_isolated: has_https_proxy(), routes: Vec::new(),
-        notes: Vec::new(), in_flight_ops: Vec::new(), spendable_by_asset: BTreeMap::new(),
+        notes: Vec::new(), in_flight_ops: Vec::new(), recovery_op: None, spendable_by_asset: BTreeMap::new(),
         pending_by_asset: BTreeMap::new(), asp_leaf_count: 0, keystore_registered: false, viewing_public_key: None, pool_stats: None,
         trees_loaded_in_memory: false, max_spendable_note_by_asset: BTreeMap::new(), next_action: Some("switch_network".to_owned()),
     }
@@ -395,6 +418,27 @@ impl PrivacyPoolsLiveSession {
     }
 
     pub fn live_state(&self) -> PrivacyPoolsLiveState {
+        self.live_state_for(&[])
+    }
+
+    // A finished operation leaves the pending list. Only return the unique row
+    // requested by this poll, even when the wallet was closed before it finished.
+    fn recovery_op(&self, refs: &[String]) -> Option<PrivacyPoolsRecoveryRowView> {
+        if refs.is_empty() {
+            return None;
+        }
+        let mut rows = self.state.recovery_rows.values().filter(|row| {
+            row.chain_id == self.manifest.chain_id
+                && refs.iter().filter(|id| !id.is_empty()).any(|id| {
+                    row.op_id.eq_ignore_ascii_case(id)
+                        || row.tx_hash.as_deref().is_some_and(|hash| hash.eq_ignore_ascii_case(id))
+                })
+        });
+        let row = rows.next()?;
+        rows.next().is_none().then(|| row.into())
+    }
+
+    pub(crate) fn live_state_for(&self, refs: &[String]) -> PrivacyPoolsLiveState {
         let tier = CeremonyTier::for_chain_id(self.manifest.chain_id).unwrap_or(CeremonyTier::Production);
         let (mut cached, mut missing) = (Vec::new(), Vec::new());
         for &c in CORE_CIRCUITS {
@@ -442,10 +486,7 @@ impl PrivacyPoolsLiveSession {
         }
         let in_flight_ops: Vec<PrivacyPoolsRecoveryRowView> = self.state.recovery_rows.values()
             .filter(|r| matches!(r.status.as_str(), "in_flight" | "outcome_unknown"))
-            .map(|r| PrivacyPoolsRecoveryRowView {
-                op_id: r.op_id.clone(), kind: r.kind.clone(), status: r.status.clone(),
-                tx_hash: r.tx_hash.clone(), created_at_unix: crate::phase2_views::clamp_unix_timestamp(r.created_at_unix),
-            })
+            .map(PrivacyPoolsRecoveryRowView::from)
             .collect();
         let per_tx_tor_isolated = has_https_proxy();
         let trees_loaded_in_memory = !self.cached_state_leaves.is_empty()
@@ -477,6 +518,7 @@ impl PrivacyPoolsLiveSession {
             verifier_codehash_verified: self.state.verifier_codehash_verified,
             relayer_processor_verified: self.state.relayer_processor_verified,
             per_tx_tor_isolated, routes: self.manifest.asset_routes.clone(), notes, in_flight_ops,
+            recovery_op: self.recovery_op(refs),
             spendable_by_asset: spendable_raw.into_iter().map(|(k, (v, d))| (k, format_units_decimal(v, d))).collect(),
             pending_by_asset: pending_raw.into_iter().map(|(k, (v, d))| (k, format_units_decimal(v, d))).collect(),
             asp_leaf_count: self.state.last_asp_leaf_count, keystore_registered: self.state.keystore_registered,
@@ -1340,7 +1382,7 @@ impl PrivacyPoolsLiveSession {
         self.reconcile_rows_inner(op_id).await?;
         self.vault_store.save(&self.state)?;
         self.evict_worker();
-        Ok(self.live_state())
+        Ok(self.live_state_for(op_id.map(str::to_owned).as_slice()))
     }
 
     fn reply_status_for_row(&self, row_key: &str, kind: &PrivacyPoolsOpKind) -> &'static str {

@@ -5,6 +5,7 @@ All notable changes to Cloak are documented in this file.
 ## Unreleased
 
 - In Settings, the connection badge opens Connections. Choose Normal Web below Check Now when Local only or Anon only pauses updates.
+- Check Status can find completed Privacy Pools transfers after they leave the pending list.
 - When an optional download is paused, Settings links to the connection or Tor control it needs.
 - Windows and Linux build scripts now default to 0.12.0-beta.2. Their public downloads have separate release dates.
 - Reduce stack use during CLI startup so Windows development builds can open commands reliably.
