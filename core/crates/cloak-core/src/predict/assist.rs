@@ -66,15 +66,14 @@ impl Brief {
     pub fn chat_prompt(&self) -> String {
         let today = Utc::now().date_naive();
         let mut prompt = format!(
-            "Help me phrase “{}”. Keep the original numbers, dates and source. \
-             Draft only. No tools. Use exactly these short lines.",
+            "Help me phrase “{}”. Use only the topic. No tools. Return only these labeled lines.",
             self.topic
         );
-        if self.mode.markets() {
-            prompt.push_str("\n\nSearch — one 2–4 word market search phrase, no lists");
-        }
         if self.mode.watches() {
-            prompt.push_str("\n\nQuestion — one measurable yes/no question with a deadline");
+            prompt.push_str(
+                "\n\nQuestion — a direct, standalone yes/no question. Repeat the subject, source, \
+                 time period, numbers and units from the topic in this line.",
+            );
             prompt.push_str("\n\nUntil — ");
             if let Some(date) = self.until {
                 prompt.push_str(&date.to_string());
@@ -85,7 +84,11 @@ impl Brief {
                 ));
             }
         }
-        prompt.push_str("\n\nWhy — which public source to check, in under 15 words");
+        if self.mode.markets() {
+            prompt.push_str("\n\nSearch — 2–4 keywords naming the subject for a market search");
+        }
+        prompt
+            .push_str("\n\nWhy — explain your wording in under 15 words. Add no facts or sources.");
         prompt
     }
 
@@ -112,13 +115,14 @@ impl Brief {
 
     fn prompt(&self) -> String {
         let today = Utc::now().date_naive();
-        let mut schema = serde_json::json!({"ref":self.key,"why":"One reason for your wording, up to 200 characters"});
+        let mut schema =
+            serde_json::json!({"ref":self.key,"why":"Why this wording, up to 200 characters"});
         if self.mode.markets() {
             schema["search"] = "One short search phrase for Coinbase prediction markets".into();
         }
         if self.mode.watches() {
             schema["question"] =
-                "A yes/no question with a public measure and time window, up to 300 characters"
+                "A standalone yes/no question. Keep the subject, source, dates, numbers and units. Up to 300 characters."
                     .into();
             schema["until"] = self.until.map_or_else(
                 || "YYYY-MM-DD, after the event, within the next 366 days".into(),
