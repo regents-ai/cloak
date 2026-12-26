@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- In dark mode, blue buttons such as **+ New** and **Download** now use solid blue with white text. Custom teal and orange tints stay the same.
 - Give a connected agent local tasks or rotate new cloud tasks through models you choose. Restrict OpenRouter to a named host. Review calls stay on the chosen route.
 - See each subagent’s progress in Chat. Open a result, review a pending request or stop a single worker. Late replies stay with their original task.
 

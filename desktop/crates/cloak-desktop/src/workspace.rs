@@ -2456,7 +2456,7 @@ impl WorkspaceWindow {
         let door_port = door.bound_port.unwrap_or(door.configured_port);
         let door_ep = format!("http://127.0.0.1:{door_port}/v1/context/mcp");
         let crown_col = if self.agents_popover_open {
-            cx.theme().primary_foreground
+            cx.theme().button_primary_foreground
         } else {
             cx.theme().foreground
         };

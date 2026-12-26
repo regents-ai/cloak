@@ -116,6 +116,13 @@ impl Appearance {
             layer(0.066)
         };
         let over = if dark { blk } else { wht };
+        // Pale blue stays legible for links and focus rings on dark surfaces.
+        let (button, label, shade) =
+            if dark && (!self.tint || neutral || surf == SurfaceTheme::OledMidnight) {
+                (Hsla::from(rgb(0x007aff)), wht, blk)
+            } else {
+                (acc, over, ink)
+            };
         let (ah, ap) = (acc.blend(ink.opacity(0.08)), acc.blend(ink.opacity(0.15)));
         let tone = |l, n| {
             let b = pair(l, n);
@@ -131,15 +138,19 @@ impl Appearance {
                 button_secondary_foreground, group_box_foreground, accent_foreground,
                 sidebar_accent_foreground, tab_active_foreground, table_head_foreground);
             set_c!(sep => title_bar_border, border, window_border, input, sidebar_border, table_row_border);
-            set_c!(acc => primary, button_primary, ring, caret, slider_bar, progress_bar,
+            set_c!(acc => primary, ring, caret, slider_bar, progress_bar,
                 sidebar_primary, list_active_border, list_highlight_foreground, table_active_border);
             set_c!(card => secondary, button_secondary, group_box, list_even, list_head, tab, table_even, table_head, table_foot);
             set_c!(hov => button_hover, secondary_hover, button_secondary_hover, list_hover, table_hover);
             set_c!(ctrl_track => muted);
             set_c!(prs => button_active, secondary_active, button_secondary_active);
-            set_c!(over => primary_foreground, button_primary_foreground, sidebar_primary_foreground);
-            set_c!(ah => primary_hover, button_primary_hover, link_hover);
-            set_c!(ap => primary_active, button_primary_active, link_active);
+            set_c!(over => primary_foreground, sidebar_primary_foreground);
+            set_c!(ah => primary_hover, link_hover);
+            set_c!(ap => primary_active, link_active);
+            c.button_primary = button;
+            c.button_primary_foreground = label;
+            c.button_primary_hover = button.blend(shade.opacity(0.08));
+            c.button_primary_active = button.blend(shade.opacity(0.15));
             set_c!(sel => accent, list_active, table_active);
             set_c!(quiet => muted_foreground, tab_foreground, table_foot_foreground);
             set_c!(over => danger_foreground, warning_foreground, success_foreground);
