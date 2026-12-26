@@ -89,11 +89,56 @@ impl YukonLoadState {
 pub struct YukonTrackCache {
     pub track_id: Uuid,
     pub fetched_at: Option<String>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_receipts")]
     pub submissions: Vec<YukonReceipt>,
     pub leaderboard: Option<YukonLeaderboard>,
 }
 
+// Core omits the raw status from its public projection. Preserve it across restarts
+// so a saved receipt can be compared with the next history response.
+#[derive(Serialize)]
+struct CachedReceipt<'a> {
+    #[serde(flatten)]
+    receipt: &'a YukonReceipt,
+    status: &'a Option<String>,
+}
+
+fn cached_receipt(receipt: &YukonReceipt) -> CachedReceipt<'_> {
+    CachedReceipt {
+        receipt,
+        status: &receipt.status,
+    }
+}
+
+fn serialize_receipts<S: serde::Serializer>(
+    rows: &[YukonReceipt],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(rows.iter().map(cached_receipt))
+}
+
+fn serialize_receipt<S: serde::Serializer>(
+    receipt: &YukonReceipt,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    cached_receipt(receipt).serialize(serializer)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YukonPinnedReceipt {
+    pub track_id: Uuid,
+    pub pinned_at: String,
+    pub last_seen_at: String,
+    #[serde(default)]
+    pub missing_since: Option<String>,
+    #[serde(default)]
+    pub upstream_edited: bool,
+    #[serde(serialize_with = "serialize_receipt")]
+    pub receipt: YukonReceipt,
+}
+
+/// Owner-only offline cache written explicitly on sync (never created during read-only views).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YukonOfflineCache {
@@ -104,6 +149,8 @@ pub struct YukonOfflineCache {
     pub tracks: Vec<YukonTrack>,
     #[serde(default)]
     pub histories: BTreeMap<String, YukonTrackCache>,
+    #[serde(default)]
+    pub pinned_receipts: BTreeMap<String, YukonPinnedReceipt>,
 }
 
 fn default_cache_version() -> u32 {
@@ -117,6 +164,7 @@ impl Default for YukonOfflineCache {
             catalog_fetched_at: None,
             tracks: Vec::new(),
             histories: BTreeMap::new(),
+            pinned_receipts: BTreeMap::new(),
         }
     }
 }
@@ -125,6 +173,40 @@ impl YukonOfflineCache {
     pub fn track_history(&self, track_id: Uuid) -> Option<&YukonTrackCache> {
         self.histories.get(&track_id.hyphenated().to_string())
     }
+
+    pub fn pinned_receipt(&self, track_id: Uuid) -> Option<&YukonPinnedReceipt> {
+        self.pinned_receipts.get(&track_id.to_string())
+    }
+}
+
+pub fn pin_receipt_into_cache(
+    cache: &mut YukonOfflineCache,
+    track_id: Uuid,
+    receipt: YukonReceipt,
+    now: String,
+) {
+    let last_seen_at = cache
+        .track_history(track_id)
+        .and_then(|history| history.fetched_at.clone())
+        .unwrap_or_else(|| now.clone());
+    cache.pinned_receipts.insert(
+        track_id.to_string(),
+        YukonPinnedReceipt {
+            track_id,
+            pinned_at: now,
+            last_seen_at,
+            missing_since: None,
+            upstream_edited: false,
+            receipt,
+        },
+    );
+}
+
+pub fn unpin_receipt_from_cache(cache: &mut YukonOfflineCache, track_id: Uuid) -> bool {
+    cache
+        .pinned_receipts
+        .remove(&track_id.to_string())
+        .is_some()
 }
 
 #[derive(Debug, Clone)]
@@ -469,8 +551,26 @@ pub fn ingest_history_into_cache(
     leaderboard: YukonLeaderboard,
     fetched_at: String,
 ) {
+    let key = track_id.hyphenated().to_string();
+    if let Some(pinned) = cache.pinned_receipts.get_mut(&key) {
+        let saved = &pinned.receipt;
+        if let Some(fresh) = submissions.iter().find(|r| r.id == saved.id) {
+            pinned.last_seen_at = fetched_at.clone();
+            pinned.missing_since = None;
+            pinned.upstream_edited = fresh.score != saved.score
+                || fresh.status != saved.status
+                || fresh.decision != saved.decision
+                || fresh.promotion_status != saved.promotion_status
+                || fresh.evaluated_rev != saved.evaluated_rev
+                || fresh.promoted_rev != saved.promoted_rev;
+        } else {
+            pinned
+                .missing_since
+                .get_or_insert_with(|| fetched_at.clone());
+        }
+    }
     cache.histories.insert(
-        track_id.hyphenated().to_string(),
+        key,
         YukonTrackCache {
             track_id,
             fetched_at: Some(fetched_at),

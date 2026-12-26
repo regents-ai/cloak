@@ -34,7 +34,7 @@ use cloak_desktop_service::{DesktopService, PresenceEvidence, ServiceError};
 use cloak_pack_work_markets::yukon::{
     YUKON_INPUT_SPECS as INPUT_SPECS, YUKON_LENS_WIRE as LENS_WIRE, build_preview_cache,
     build_yukon_chat_prompt, chart_range, downsample_indices, norm_axis, op_phase_lbl,
-    parse_opt_ms, parse_trial_ms,
+    parse_opt_ms, parse_trial_ms, pin_receipt_into_cache, unpin_receipt_from_cache,
 };
 #[cfg(feature = "pack-work-markets")]
 pub(crate) use cloak_pack_work_markets::yukon_view::YukonSubTab;
@@ -326,6 +326,7 @@ impl YukonPanelView {
                     cx.notify();
                 }
             }
+            PinReceipt(track, receipt) => self.toggle_pin(track, receipt.map(|r| *r), cx),
             ClearCache => self.clear_cache(cx),
             CancelClear => {
                 self.ui.clear_armed = false;
@@ -1176,6 +1177,36 @@ impl YukonPanelView {
         );
     }
 
+    fn toggle_pin(&mut self, track_id: Uuid, receipt: Option<YukonReceipt>, cx: &mut Cx) {
+        if !self.unlocked(cx) {
+            return;
+        }
+        let previous = self.cache.pinned_receipt(track_id).cloned();
+        let saving = receipt.is_some();
+        if let Some(receipt) = receipt {
+            pin_receipt_into_cache(&mut self.cache, track_id, receipt, Utc::now().to_rfc3339());
+        } else {
+            unpin_receipt_from_cache(&mut self.cache, track_id);
+        }
+        match self.service.yukon_save_offline_cache(&self.cache) {
+            Ok(()) => {
+                self.notices.error = None;
+                self.notices.notice =
+                    Some(pick(saving, "Saved receipt offline.", "Unpinned receipt.").into());
+            }
+            Err(err) => {
+                unpin_receipt_from_cache(&mut self.cache, track_id);
+                if let Some(previous) = previous {
+                    self.cache
+                        .pinned_receipts
+                        .insert(track_id.to_string(), previous);
+                }
+                self.notices.error = Some(err.message);
+            }
+        }
+        cx.notify();
+    }
+
     fn clear_cache(&mut self, cx: &mut Cx) {
         if !self.unlocked(cx) {
             return;
@@ -1183,7 +1214,7 @@ impl YukonPanelView {
         if !self.ui.clear_armed {
             self.ui.clear_armed = true;
             self.notices.notice = Some(
-                "Click 'Confirm Clear Cache' to erase saved catalog/history cache (dispatched locks are preserved).".into(),
+                "Click 'Confirm Clear Cache' to erase the saved catalog, history and pinned receipts (dispatched locks are preserved).".into(),
             );
             return cx.notify();
         }

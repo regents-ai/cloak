@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Pin a Yukon result offline. When you refresh, Cloak shows whether the public result changed or disappeared.
 - Changing the Boundless payer ends the previous session for that account.
 - Choose which Antseed account to check. Cloak now requests only that account’s Base USDC balance.
 - Preview bridge fees without sharing either wallet address with the quote service.

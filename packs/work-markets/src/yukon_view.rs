@@ -66,6 +66,7 @@ pub enum YukonCmd {
     TrackOnly,
     ResearchPage(usize),
     InspectResult(Uuid),
+    PinReceipt(Uuid, Option<Box<YukonReceipt>>),
     AddLedger,
     DelLedger(Uuid),
     RunPreflight,
@@ -310,6 +311,39 @@ fn build_challenges(page: &mut ViewPage<YukonCmd>, i: &YukonViewInput<'_>) {
             },
         );
         page.slot(SLOT_FRONTIER_CHART).slot(SLOT_PARETO_CHART);
+        let pin = i.cache.pinned_receipt(tr.id);
+        if let Some(saved) = pin {
+            let rc = &saved.receipt;
+            let status = if let Some(since) = &saved.missing_since {
+                format!("Missing from public history since {since}")
+            } else if saved.upstream_edited {
+                "The public result changed. Your saved copy is unchanged.".into()
+            } else {
+                format!("Last seen {}", saved.last_seen_at)
+            };
+            page.sec(
+                "yukon-pinned-receipt",
+                Some("Pinned receipt"),
+                Some(status),
+                |r| {
+                    r.kv(
+                        format!("{} · {}", rc.solver, rc.decision),
+                        format!("Receipt {} · pinned {}", rc.id, saved.pinned_at),
+                        rc.score.as_deref().unwrap_or("Unscored"),
+                    );
+                    r.ctrls(
+                        "Offline copy",
+                        "",
+                        vec![ghost_control(
+                            "yukon-unpin",
+                            "Unpin",
+                            i.locked,
+                            PinReceipt(tr.id, None),
+                        )],
+                    );
+                },
+            );
+        }
         if let Some(rc) = i.selected_receipt {
             page.sec(
                 "yukon-selected-receipt-detail",
@@ -331,6 +365,18 @@ fn build_challenges(page: &mut ViewPage<YukonCmd>, i: &YukonViewInput<'_>) {
                     }
                     if let Some(p) = &rc.promotion_status {
                         r.kv("Promotion Status", p, "Official");
+                    }
+                    if pin.is_none_or(|p| p.receipt.id != rc.id || p.upstream_edited) {
+                        r.ctrls(
+                            "Offline copy",
+                            "",
+                            vec![ghost_control(
+                                "yukon-pin",
+                                pick(pin.is_some(), "Replace pinned receipt", "Pin receipt"),
+                                i.locked,
+                                PinReceipt(tr.id, Some(Box::new(rc.clone()))),
+                            )],
+                        );
                     }
                     for d in rc.details.iter().take(3) {
                         r.kv("Receipt Detail", &d.text, pick(d.mono, "Ref", "Info"));
