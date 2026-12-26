@@ -503,12 +503,10 @@ pub fn swarm_mcp_tool_definitions() -> Vec<Value> {
             ],
             &[],
         ),
-        S::strict(
+        S::no_args(
             "cloak_swarm_status",
             "Read-only status of Cloak OpenFace & ModelTorrent Swarm: \
              verified local bundles, active transfers, seeding policy preset, and sandbox posture.",
-            &[],
-            &[],
         ),
         S::strict(
             "cloak_swarm_inspect_sha256",
@@ -712,12 +710,10 @@ pub fn malibu_mcp_tool_definitions() -> Vec<Value> {
             &[P::str("note", "Optional caller note checked through Cloak's untrusted-text & secret guard.")],
             &[],
         ),
-        S::strict(
+        S::no_args(
             "cloak_malibu_host_status",
             "Read-only local Malibu host inspection (CLI/LaunchAgent presence and owner-only journal \
              summary; never returns secrets or executes shell commands).",
-            &[],
-            &[],
         ),
         S::strict(
             "cloak_malibu_pool_status",
