@@ -10,9 +10,9 @@ use super::schema::{
     verification_status_label,
 };
 use super::state::{
-    BoundlessMethod, CloudPostureStamp, CloudSphereGlobal, CloudUiState, OpenGradientTab,
-    OpenRouterPendingPkce, OrbioModeTab, ProviderHealthReport, ProviderVaultSnapshot,
-    VeniceLiveRateRow, VeniceLiveSnapshot, discover_live_tor_proxy_in, mask_secret_hint,
+    CloudPostureStamp, CloudSphereGlobal, CloudUiState, OpenGradientTab, OpenRouterPendingPkce,
+    OrbioModeTab, ProviderHealthReport, ProviderVaultSnapshot, VeniceLiveRateRow,
+    VeniceLiveSnapshot, discover_live_tor_proxy_in, mask_secret_hint,
 };
 use crate::runtime_packs::{RuntimePackStatus, inspect_single_pack_readonly};
 pub(super) use crate::spheres::shared_integration::redacted_error;
@@ -57,7 +57,7 @@ use cloak_core::{
     probe_blackthorn_bridge, probe_blackthorn_direct_cvm, record_blackthorn_cvm_probe,
     validate_blackthorn_port,
 };
-use cloak_desktop_service::{DesktopService, TurnNearProof};
+use cloak_desktop_service::{BoundlessRailKind, DesktopService, TurnNearProof};
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, EmptyState, Format, InputCap, MetricStrip, NoticeTone, PageHeader,
     PostureBanner, Row, SectionTabs, ThemeTokens, UiSurface,
@@ -108,8 +108,10 @@ fn provider_wallet_kind(key: CloudProviderKey, ui: &CloudUiState) -> Option<Wall
     match key {
         CloudProviderKey::Venice => Some(WalletKind::Venice),
         CloudProviderKey::Surplus => Some(WalletKind::Surplus),
-        CloudProviderKey::Boundless if ui.boundless_method == BoundlessMethod::ApiKey => None,
-        CloudProviderKey::Boundless => Some(WalletKind::Tempo),
+        CloudProviderKey::Boundless => ui
+            .boundless_method
+            .requires_wallet_payment()
+            .then_some(WalletKind::Tempo),
         CloudProviderKey::OpenGradient => Some(WalletKind::OpenGradient),
         _ => None,
     }
@@ -2717,7 +2719,7 @@ impl WorkspaceWindow {
         };
         let content = content
             .child(self.render_provider_modes_group(schema, taxonomy, dark, cx))
-            .when(schema.key != CloudProviderKey::Boundless || ui.boundless_method == BoundlessMethod::ApiKey, |el| {
+            .when(schema.key != CloudProviderKey::Boundless || ui.boundless_method == BoundlessRailKind::ApiKey, |el| {
                 el.child(self.render_provider_vault_and_health_group(panel, cx))
             })
             .when(!self.session.read(cx).locked, |el| el.child(self.render_provider_specific_panel(panel, cx)))
@@ -3000,15 +3002,15 @@ impl WorkspaceWindow {
                 (gid, vec![Info(title, sub, val)])
             }
             K::Boundless => match ui.boundless_method {
-                BoundlessMethod::Base if panel.schema.platform_supported => {
+                BoundlessRailKind::BaseX402 if panel.schema.platform_supported => {
                     return self.render_boundless_panel(cx);
                 }
-                BoundlessMethod::Base => (
+                BoundlessRailKind::BaseX402 => (
                     "boundless-base",
                     vec![Info("Base", "Payments are unavailable on this platform.", "USDC")],
                 ),
-                BoundlessMethod::Tempo => return self.render_boundless_tempo_extras(cx),
-                BoundlessMethod::ApiKey => return self.render_boundless_api_key_panel(cx),
+                BoundlessRailKind::Tempo => return self.render_boundless_tempo_extras(cx),
+                BoundlessRailKind::ApiKey => return self.render_boundless_api_key_panel(cx),
             },
             K::Orbio => (
                 "orbio-panel",
