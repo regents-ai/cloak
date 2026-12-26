@@ -299,11 +299,11 @@ fn build_shielded_entry(
 
 fn wallet_entry(it: &InboxProposalRef) -> AgentHomeProposalEntry {
     let status = super::wallet_review_status(&it.state);
-    let stale = (it.state != "awaiting_review").then(|| format!("Current state · {status}"));
     let effect = format!(
         "Revision {} · {status} · {}",
         it.revision, it.environment_badge
     );
+    let stale = (it.state != "awaiting_review").then(|| effect.clone());
     proposal_entry(
         (
             format!("wallet-{}", it.proposal_id),

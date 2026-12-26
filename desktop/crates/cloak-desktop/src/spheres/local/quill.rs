@@ -390,6 +390,7 @@ impl WorkspaceWindow {
                 .group("quill-journal")
                 .relative()
                 .w_full()
+                .pr_3()
                 .h((window.viewport_size().height * 0.55).clamp(px(200.), px(720.)))
                 .child(list(scroll.clone(), row).size_full())
                 .child(
