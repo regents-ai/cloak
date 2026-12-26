@@ -2,8 +2,13 @@
 
 ## Mac desktop beta
 
-For `0.12.0-beta.1`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.1` at the repository root.
+For `0.12.0-beta.2`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.2` at the repository root.
 The desktop build reads [its own release notes](../desktop/release-notes.md). The older Mac build reads `app/release-notes.md`.
+
+For an upgrade from Mac beta 1 (2581), select **Beta → Check Now** in Updates, then **Download & Verify**.
+Open the verified disk image. Quit the old copy before replacing it. Launch again, confirm the new version
+and check a saved chat. In Quill, dock a detached chat with a draft and keep typing.
+Follow the [offline forecast walkthrough](quill.md#try-the-daily-list-offline) without connecting an account.
 
 Use an isolated profile on each system. Import disposable 0.11.x chats from Local → Archive, quit and repeat the import.
 Check for duplicates and confirm that the original still opens in 0.11.x. Start a local reply, pause it in Skycloak,

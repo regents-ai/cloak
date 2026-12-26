@@ -1,6 +1,10 @@
 # Cloak Wallet Security, Recovery & 30-Day zkAPI Limit
 
-## Moving to 0.12.0-beta.1
+## Moving to 0.12.0-beta.2
+
+An update from Mac beta 1 keeps the existing profile. Check the wallet address and network before resuming a payment.
+Where Cloak offers encrypted backup, keep the file and its password separately. Restore only the accounts you need.
+In Quill, **Open Coinbase** takes you to the Coinbase panel in Private. Neither paper sizing nor opening the panel sends an order.
 
 The chat import covers conversations. It does not move your wallet keys. Keep the original installation and backups.
 Check the address and network before funding a wallet. Boundless can use the same address on Base and Tempo.

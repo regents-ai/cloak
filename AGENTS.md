@@ -1,6 +1,6 @@
 # Regents Cloak: agent instructions
 
-Development snapshot · `0.12.0-beta.1` uses the shared Rust desktop in `desktop/`.
+Development snapshot · `0.12.0-beta.2` uses the shared Rust desktop in `desktop/`.
 The [candidate notes](desktop/release-notes.md) describe work in progress. Public installers have their own version history.
 
 Live desktop release line as of `2026-12-16`:

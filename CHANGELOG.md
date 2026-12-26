@@ -4,35 +4,51 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- Give a connected agent local tasks or rotate new cloud tasks through models you choose. Restrict OpenRouter to a named host. Review calls stay on the chosen route.
-- See each subagent’s progress in Chat. Open a result, review a pending request or stop a single worker. Late replies stay with their original task.
+- Windows and Linux build scripts now default to 0.12.0-beta.2. Their public downloads have separate release dates.
+- Reduce stack use during CLI startup so Windows development builds can open commands reliably.
 
-- Give a connected agent a task from Coding Agents. In Quill, see the app and route, pause, step through a model call, change direction or stop. Check progress and activity in Quill → Agents.
-- Find available tools, inspect their permissions and ask for a second opinion. A reviewer gets a separate question without access to tools or project files.
-- Review the full text of a worker’s changes before applying them. Cloak stops stalled workers at their time limit. Pending changes survive restarts and stay available when the recent list fills up.
-- Choose Ask about this page from Agents to start a local draft with help for the current page. Review it before sending.
-- Save an encrypted backup when setting up supported Cloud and Work wallets or Zama and SEAL Sepolia signers. Restore selected accounts without replacing existing keys.
-- Open [Quill](docs/quill.md) straight into Chat. Check Today for recent work, review requests in Agents and browse projects in Research. Keep typing when you dock a chat.
-- In Predict, compare forecasts from your messages and model replies. Try samples offline or load Coinbase events without sharing chats. Paper sizing never sends an order.
-- Search, revise or erase a saved forecast in Memory. Opening a journal keeps newer changes from another window intact.
+## v0.12.0-beta.2 (macOS Beta) — 2026-12-25
+
+On Apple silicon, choose Beta in Updates, then select **Check Now**. If you have 0.11.x, use **Check for Updates**.
+
+### Quill
+
+- Open [Quill](docs/quill.md) in Chat. Check Today for recent work, review requests in Agents and browse projects in Research.
+- Return a detached chat to its window and keep typing without losing your draft.
+- Opt in to Predict for individual chats. Compare forecasts from messages and model replies, try fictional markets offline or load Coinbase events. Paper sizing never places an order.
+- Search, correct or erase saved forecasts in Memory. A correction made in another window survives an older edit.
+- Read the full source and time on narrow screens. Scroll through long journals and request lists with larger text.
+
+### Connected agents
+
+- Choose Connect Agents during setup to give selected coding agents access to Cloak tools while keeping their current models.
+- Use separate MCP settings for Antigravity, Grok Build and Cursor. Factory Droid, Gemini CLI, VS Code and T3 also support setup.
+- Remove a tools-only connection to revoke its key. Other model connections keep their settings.
+- Copy a task prompt from Coding Agents. Choose local inference, one cloud model or a rotation of approved models for new tasks. Reviews stay on the chosen route.
+- Follow each subagent in Chat. Open a result, review a request or stop one worker. Late replies stay with the original task.
+- In Quill → Agents, check who started a task and which route it uses. Open Agent controls to pause, redirect, step through a model call or stop.
+- Inspect tool permissions or request a second opinion. The reviewer gets a separate question without tools or project files.
+- Review proposed edits before applying them. Pending changes survive restarts. Stalled workers stop at the approved time limit.
+- Choose Ask about this page in Agents to prepare a local draft. Review it before sending.
+
+### Providers and wallets
+
+- Find providers by logo or name in Connected Apps. Choose a payment method before changing routes. Selecting a provider leaves cloud routing off if it was off.
+- Use Fluence or OffRouter in Chat, Nanocode and Connected Apps. Browse models before adding a key. Fluence requires zero retention. OffRouter uses prepaid credits and retention varies by host.
+- Check supported payment methods separately from provider connection status. Restrict OpenRouter to a named host and review the total before approval.
+- In Work → Antseed, check the buyer address and network before funding. Use the QR code for USDC on Base or review an x402 top-up.
+- In Private → Coinbase CLI, check device sign-in, review account access and inspect agent proposals.
+- Save an encrypted backup for supported Cloud and Work wallets and Zama and SEAL Sepolia signers. Restore selected accounts without replacing existing keys.
+
+### Everyday controls
+
 - Type as soon as the model picker opens. Escape clears the search, then closes the picker and returns focus to Chat.
 - Dragging across the edge of Quick Bar keeps your draft. A separate click outside closes it.
-- Selected tabs stay in view in narrow windows. Help lists every heading, and controls are easier to read in light and dark themes.
-- Cloud distinguishes supported payment methods from connection status. OpenRouter shows the full total before approval.
-- Choose Connect Agents during setup to add Cloak tools to one or more supported coding agents without switching models.
-- Antigravity, Grok Build and Cursor now use their own MCP settings. Factory Droid, Gemini CLI, VS Code and T3 also support setup.
-- Removing a tools-only connection revokes its key. Existing model connections keep their settings.
-- See a short animation on each integration card, Local guide and Local AI walkthrough page in either theme. Reduce Motion keeps the artwork still.
-- Open ⓘ on a Local, Cloud, Private, Work or Regents card for a short introduction and an example in either theme. The same guide is available on the integration page, including Lutheos, Morph and Signer & DeFi.
-- Choose a provider by logo in Connected Apps. Search by name and pick a payment method before changing routes.
-- Use Fluence or OffRouter in Chat, Nanocode and Connected Apps. Browse models before adding a key in Cloud.
-  Fluence requires zero retention. OffRouter uses prepaid credits and retention varies by host.
-- Connected Apps remembers the selected provider after restart. Choosing a provider while routing is off leaves it off.
+- Keep selected tabs visible in narrow windows. Find every heading in Help and read controls more easily in either theme.
+- Open ⓘ on an integration card for a short introduction and example. Reduce Motion keeps the illustrations still.
 - Open an agent’s details for configuration paths. Hover or tab to reveal Connect or Disconnect. Pauses and errors stay visible.
 - Hover for short labels. Turn on Show agent controls in Advanced settings to copy technical details.
-- Buttons and cards respond to hover and press. New chats offer editable suggestions that pause while you read them.
-- Windows and Linux now identify this beta as 0.12.0-beta.1 in the app and package. Linux updates remain manual.
-- Reduce stack use during CLI startup so Windows development builds can open commands reliably.
+- Buttons and cards respond to hover and press. Suggestions in new chats pause while you read them.
 
 ## v0.12.0-beta.1 (macOS Beta) — 2026-12-23
 
