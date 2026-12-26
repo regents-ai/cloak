@@ -1,4 +1,4 @@
-//! Connected Apps -> Agent Home sub-tab: Proposals Inbox across MCP domains, read-only
+//! Quill → Agents. Proposals across MCP domains, read-only
 //! Peer Bridge handoff summary, live OS Owner Presence approve/decline & legacy pre-V3
 //! re-rehearsal, `PolicyEpoch` & hard-blocked scopes, Project Context Packs, Job Journal,
 //! and Ed25519 receipts.
@@ -42,13 +42,17 @@ use cloak_desktop_service::domains::agent_home::{
 use cloak_desktop_service::{AgentHomeOp, AgentHomePosture, DesktopService, VerifiedAgentHomeOp};
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute,
-    RegentsSubRoute, WorkSubRoute,
+    QuillSubRoute, RegentsSubRoute, WorkSubRoute,
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, ConfirmSheet, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader,
-    PostureBanner, Row, StatusPill, ThemeTokens, UiSurface, VirtualList,
+    PostureBanner, Row, StatusPill, ThemeTokens, UiSurface,
 };
-use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex};
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::{
+    ActiveTheme as _, button::Button, scroll::ScrollableElement as _, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -320,7 +324,10 @@ fn wallet_entry(it: &InboxProposalRef) -> AgentHomeProposalEntry {
 
 pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnapshot {
     let Some(snap) = service.load_agent_home_disk_snapshot() else {
-        return AgentHomeDiskSnapshot::default();
+        return AgentHomeDiskSnapshot {
+            jobs_error: Some("Couldn’t read the task journal. Refresh to try again.".into()),
+            ..Default::default()
+        };
     };
     let (now, epoch) = (Utc::now(), snap.epoch);
     let persisted = (epoch.policy_epoch > 0).then_some(epoch.policy_epoch);
@@ -416,6 +423,12 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
             callers.extend(apps.into_iter().map(|app| (app.saved.id, app.saved.name)));
         }
     }
+    let since = now - chrono::Duration::hours(24);
+    let completed_day = snap
+        .jobs
+        .iter()
+        .filter(|job| job.state == JobState::Completed && (since..=now).contains(&job.updated_at))
+        .count();
     let jobs =
         snap.jobs
             .into_iter()
@@ -483,6 +496,7 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
         packs_error: snap.packs_error,
         siwa_error: snap.siwa_error,
         jobs,
+        completed_day: Some(completed_day),
         jobs_error: snap.jobs_error,
         receipts: snap.receipts,
         receipts_error: snap.receipts_error,
@@ -523,7 +537,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn trigger_agent_home_refresh(&self, cx: &mut Context<Self>) {
         let sess = self.session.read(cx);
-        if sess.locked {
+        if sess.locked || self.is_any_break_ui_active(cx) {
             return;
         }
         let start_gen = sess.service_generation;
@@ -795,6 +809,8 @@ impl WorkspaceWindow {
         ui: &AppsUiState,
         stamp: AppsPostureStamp,
         auth_busy: bool,
+        compact: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sess = self.session.read(cx).clone();
@@ -838,9 +854,17 @@ impl WorkspaceWindow {
             .map(|p| (p.row.domain_id.clone(), p.row.domain_title.clone()))
             .collect::<BTreeMap<_, _>>();
         let show_filters = filters.len() > 1;
-        if let Some(dom) = ui.selected_domain_filter.as_deref() {
+        let selected = ui
+            .selected_domain_filter
+            .as_deref()
+            .filter(|dom| show_filters && filters.contains_key(*dom));
+        if let Some(dom) = selected {
             props.retain(|e| e.row.domain_id == dom);
         }
+        let awaiting = props
+            .iter()
+            .filter(|p| p.row.status == PendingProposalStatus::Pending)
+            .count();
         let (len, locked, normal) = (props.len(), sess.locked, mode == BreakUiMode::Normal);
         let can_mut = !locked && !auth_busy && normal && !ui.slot(Slot::AhAction).busy;
         let grp = |t: &str, n, s: &str, p: &str| format!("{t} ({})", Format::plural(n, s, p));
@@ -852,7 +876,7 @@ impl WorkspaceWindow {
             .id("agent-home-domain-filter-chips")
             .gap_1()
             .children(filters.into_iter().map(|(id, lbl)| {
-                let on = ui.selected_domain_filter.as_deref() == Some(id.as_str());
+                let on = selected == Some(id.as_str());
                 Btn::v_toggle(
                     format!("dom-chip-{id}"),
                     lbl,
@@ -869,23 +893,46 @@ impl WorkspaceWindow {
             }));
         let empty = EmptyState::new(
             "agent-home-proposals-empty",
-            if ui.selected_domain_filter.is_some() {
+            if selected.is_some() {
                 "Nothing to review here"
             } else {
                 "No pending proposals"
             },
             "Agent requests for approval will appear here.",
         );
-        let prop_list = VirtualList::uniform_or_empty(
-            "agent-home-proposals-virtual",
-            cx.entity(),
-            (len, 58.0, 260.0),
-            None,
-            empty,
-            move |_, ix, _, cx| render_proposal_row(ix, &props[ix], locked, can_mut, cx),
-            cx,
-        );
-        let clear_btn = ui.selected_domain_filter.is_some().then(|| {
+        let prop_list = if props.is_empty() {
+            empty.render(cx).into_any_element()
+        } else if len <= 5 {
+            // Keep short queues in the page scroll, including at large text sizes.
+            UiSurface::group_box("agent-home-proposals-virtual", cx)
+                .children(props.iter().enumerate().map(|(ix, entry)| {
+                    render_proposal_row(ix, entry, locked, can_mut, compact, cx)
+                }))
+                .into_any_element()
+        } else {
+            // Let the list measure wrapped actions and scaled labels as rows appear.
+            let estimate = window.rem_size() * if compact { 6. } else { 3.5 };
+            let key = format!("agent-requests-{}", selected.unwrap_or("all"));
+            let scroll = window
+                .use_keyed_state(key, cx, |_, _| {
+                    ListState::new(len, ListAlignment::Top, estimate)
+                        .with_uniform_item_height(estimate)
+                })
+                .read(cx)
+                .clone();
+            if scroll.item_count() != len {
+                scroll.reset_with_uniform_height(len, estimate);
+            }
+            let row = cx.processor(move |_, ix: usize, _, cx| {
+                render_proposal_row(ix, &props[ix], locked, can_mut, compact, cx)
+            });
+            UiSurface::group_box("agent-home-proposals-virtual", cx)
+                .relative()
+                .child(list(scroll.clone(), row).w_full().h(rems(16.25)))
+                .vertical_scrollbar(&scroll)
+                .into_any_element()
+        };
+        let clear_btn = selected.is_some().then(|| {
             Btn::v_ghost(
                 "agent-home-clear-domain-filter",
                 "Show all",
@@ -894,13 +941,12 @@ impl WorkspaceWindow {
             )
             .into_any_element()
         });
-        let p_title = format!(
-            "To review ({})",
-            Format::plural(len, "proposal", "proposals")
-        );
-        let prop_hdr = PageHeader::new(p_title)
+        let prop_hdr = PageHeader::new(format!("Requests ({})", Format::thousands(len as u64)))
             .compact()
-            .subtitle("Wallet requests open separately.")
+            .subtitle(format!(
+                "{} awaiting review. Wallet requests open in Apps.",
+                Format::thousands(awaiting as u64)
+            ))
             .maybe_right(clear_btn)
             .render(cx);
         let pack_rows: Vec<_> = packs
@@ -967,10 +1013,31 @@ impl WorkspaceWindow {
         };
         let ep_ctrl = UiSurface::row_wrap()
             .gap_1()
-            .child(Btn::v_ghost(
+            .child(Btn::v_win_act(
+                "agent-controls",
+                "Agent controls",
+                Btn::Secondary,
+                |t, w, cx| {
+                    t.navigate_with_return(
+                        "Agents",
+                        CloakDestination::Quill {
+                            sub: QuillSubRoute::Agents,
+                        },
+                        CloakDestination::Quill {
+                            sub: QuillSubRoute::Controls,
+                        },
+                        w,
+                        cx,
+                    )
+                },
+                cx,
+            ))
+            .child(Btn::view(
                 "agent-home-refresh-btn",
                 "Refresh",
-                |t, cx| t.trigger_agent_home_refresh(cx),
+                Btn::Ghost,
+                !normal,
+                |t: &mut Self, cx| t.trigger_agent_home_refresh(cx),
                 cx,
             ))
             .child(Btn::v_ghost(
@@ -1111,8 +1178,8 @@ impl WorkspaceWindow {
                         let (label, target) = if job.stop_op.is_some() {
                             (
                                 "Guide",
-                                CloakDestination::Local {
-                                    sub: LocalSubRoute::Skycloak,
+                                CloakDestination::Quill {
+                                    sub: QuillSubRoute::Controls,
                                 },
                             )
                         } else {
@@ -1123,7 +1190,7 @@ impl WorkspaceWindow {
                                 },
                             )
                         };
-                        let focused = job.job_id.parse().ok();
+                        let focused = job.stop_op.as_ref().and_then(|_| job.job_id.parse().ok());
                         right = right.child(Btn::v_win_act(
                             format!("ah-open-{}", job.job_id),
                             label,
@@ -1131,9 +1198,9 @@ impl WorkspaceWindow {
                             move |t, w, cx| {
                                 t.update_local_ui(cx, |ui| ui.quill_focus_task = focused);
                                 t.navigate_with_return(
-                                    "Agent Home",
-                                    CloakDestination::Apps {
-                                        sub: AppsSubRoute::AgentHome,
+                                    "Agents",
+                                    CloakDestination::Quill {
+                                        sub: QuillSubRoute::Agents,
                                     },
                                     target.clone(),
                                     w,
@@ -1283,22 +1350,26 @@ fn render_proposal_row(
     entry: &AgentHomeProposalEntry,
     locked: bool,
     can_mut: bool,
+    compact: bool,
     cx: &mut Context<WorkspaceWindow>,
 ) -> AnyElement {
     let p = &entry.row;
-    let cost = p
-        .cost_micro_usd
-        .map(Format::usd_micros)
-        .unwrap_or_else(|| "No spend".into());
+    let cost = p.cost_micro_usd.map(Format::usd_micros).unwrap_or_else(|| {
+        if p.wallet_proposal_id.is_some() {
+            "See details".into()
+        } else {
+            "No spend".into()
+        }
+    });
     let st_lbl = format!("{} · {cost}", proposal_status_label(p.status));
     let st_tone = if p.status == PendingProposalStatus::Stale {
         NoticeTone::SecurityOrange
     } else {
         NoticeTone::Neutral
     };
-    let mut right = h_flex()
+    let mut right = UiSurface::row_wrap()
         .gap_1()
-        .items_center()
+        .max_w_full()
         .child(StatusPill::label(st_lbl, st_tone, cx).font_features(ThemeTokens::tabular_nums()));
     match entry.action.clone() {
         ProposalActionKind::Wallet => {
@@ -1444,40 +1515,37 @@ fn render_proposal_row(
         }
         ProposalActionKind::ReadOnly => {}
     }
-    let (title, detail) = if let Some(pid) = &p.wallet_proposal_id {
-        (
-            format!("Proposal ID {pid} · {}", p.proposed_by),
-            p.exact_effect.clone(),
-        )
+    let title = if p.wallet_proposal_id.is_some() {
+        p.title.clone()
     } else {
-        let sub = p.stale_reason.as_deref().unwrap_or(&p.exact_effect);
-        (
-            format!(
-                "[{}] {} ({})",
-                p.domain_title,
-                Format::end_truncate(&p.title, 42),
-                Format::middle_truncate(&p.id, 14)
-            ),
-            format!(
-                "{} · {}",
-                Format::end_truncate(&p.proposed_by, 20),
-                Format::end_truncate(sub, 50)
-            ),
-        )
+        format!("{} · {} · {}", p.title, p.domain_title, p.id)
     };
-    let row = VirtualList::row(
-        ("ah-prop-row", ix),
-        58.0,
-        cx.theme().border,
-        title,
-        Some(detail.into()),
-        right,
-        cx,
-    );
-    if p.wallet_proposal_id.is_some() {
-        row.aria_description(p.title.clone())
-    } else {
-        row
-    }
-    .into_any_element()
+    let effect = p.stale_reason.as_deref().unwrap_or(&p.exact_effect);
+    let detail = format!("{} · {effect}", p.proposed_by);
+    let labels = v_flex()
+        .min_w_0()
+        .when_else(compact, |d| d.w_full(), |d| d.flex_1())
+        .gap_0p5()
+        .child(
+            div()
+                .truncate()
+                .text_xs()
+                .font_medium()
+                .child(title.clone()),
+        )
+        .child(UiSurface::quiet_trunc(detail.clone(), cx));
+    UiSurface::row_wrap()
+        .id(("ah-prop-row", ix))
+        .role(Role::ListItem)
+        .aria_label(title.clone())
+        .aria_description(detail.clone())
+        .tooltip(UiSurface::hint(format!("{title}\n{detail}")))
+        .w_full()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(labels)
+        .child(right)
+        .into_any_element()
 }

@@ -590,7 +590,7 @@ impl FormPageBuilder {
             Some(title) => {
                 let head = h_row(6.)
                     .flex_wrap()
-                    .text_size(px(13.))
+                    .text_size(rems(13. / 16.))
                     .font_semibold()
                     .child(title)
                     .when(sec.active_badge, |el| {

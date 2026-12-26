@@ -123,6 +123,12 @@ impl WorkspaceWindow {
     pub(crate) fn skip_private_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_pending_presence_task(Some(cx));
         self.unlock_failed = false;
+        if self.return_link.as_ref().is_some_and(|(_, dest)| {
+            crate::shared_shell::destination_sphere(dest) != Some(CloakSphere::PrivateFunds)
+        }) && self.follow_return_link(window, cx)
+        {
+            return;
+        }
         let last = self.private_unlock.last_non_private;
         let fallback = if last == CloakSphere::PrivateFunds || self.is_sphere_hidden(last, cx) {
             CloakSphere::Chat

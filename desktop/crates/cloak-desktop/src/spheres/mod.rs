@@ -6,6 +6,7 @@ pub mod cloud;
 pub mod help;
 pub mod local;
 pub mod private_funds;
+mod quill;
 pub mod regents;
 pub mod settings;
 pub(crate) mod shared_integration;

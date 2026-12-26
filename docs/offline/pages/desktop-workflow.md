@@ -2,6 +2,16 @@
 
 This page and [Import earlier chats](/docs/cloak/legacy) cover the Cloak 0.12.0 native desktop app across macOS, Windows, and Linux. Some controls differ by platform or installed optional pack. You can read the whole guide offline.
 
+## Find your way around
+
+[Quill](cloak://quill) opens your current chat. Pick another section without starting a new conversation.
+
+- [Today](cloak://quill/today) shows work completed in the last 24 hours and requests waiting for you.
+- [Agents](cloak://quill/agents) holds requests, active tasks and receipts. Use **Apps** to manage connections and permissions.
+- [Memory](cloak://quill/memory) lets you open, correct or erase forecasts you saved on this device.
+- [Predict](cloak://quill/predict) lets you match your messages and model replies to markets. Each source is optional. Amounts are simulated.
+- [Research](cloak://quill/research) opens Yukon, Patchbay and Techtree.
+
 ## Turn off cloud {#turn-off-cloud}
 
 Open [Settings → General](cloak://settings/preferences) and choose **Local only**. Check the connection status before you start a chat. To pause online features for the current session, turn on **Offline Session** or **Strict offline**, depending on the build. Turning it off returns you to the previous connection setting.
@@ -61,7 +71,7 @@ echo "Suggest one short headline." | cloak agents assign --app codex --json --id
 
 - **Check** with `cloak agents assign status --id "$task" --app codex --json`. If your session ended, use the printed ID. Check activity before retrying an interrupted task.
 - **Steer** with `pause`, `step` or `resume`. Pause takes effect before the next model call. Pipe new instructions into `redirect` to continue. Use `stop` to cancel remaining work. A request already sent may still cost money.
-- **Guide** a running task from **Apps → Agent Home**. Quill shows the same task ID and controls. If Cloak closed during a task, check **Activity** before asking again. Save the answer in your agent if you need it later. History keeps the status and activity references.
+- **Guide** a running task from **Quill → Agents**. Select **Agent controls** to steer it. If Cloak closed during a task, check **Activity** before asking again. Save the answer in your agent if you need it later. History keeps the status and activity references.
 - **Review** worker changes before applying them. Reopen the review if the files change. Unreviewed changes stay available after a restart. A separate Nanocode reviewer receives a question without access to tools or your project folder.
 
 Local tasks can use specific read actions you name with `--allow-tool`. Each still needs permission. For cloud tasks choose an exact provider and model. The provider receives the prompt and any follow-ups, including a review question. Each model call can incur a separate charge. Boundless on Base requires a separate payment review in Connected Apps. Use its chat endpoint instead of assigning a task. A task cannot grant itself wallet access or approve a payment.

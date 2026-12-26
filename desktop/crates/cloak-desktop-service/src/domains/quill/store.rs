@@ -60,15 +60,20 @@ pub(super) fn read(root: &Path) -> Result<Vec<Record>, String> {
     Ok(records)
 }
 
-fn latest(db: &Connection, key: &str) -> Result<Option<String>, String> {
+fn check_revision(db: &Connection, key: &str, prior: Option<Uuid>) -> Result<(), String> {
     use rusqlite::OptionalExtension;
-    db.query_row(
-        "SELECT id FROM quill_events WHERE stream=?1 ORDER BY seq DESC LIMIT 1",
-        [key],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(fail)
+    let latest: Option<String> = db
+        .query_row(
+            "SELECT id FROM quill_events WHERE stream=?1 ORDER BY seq DESC LIMIT 1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(fail)?;
+    if latest != prior.map(|id| id.to_string()) {
+        return Err("This forecast changed. Reopen the journal to review it.".into());
+    }
+    Ok(())
 }
 
 pub(super) fn write(
@@ -87,9 +92,7 @@ pub(super) fn write(
         )
         .map_err(|_| "Quill couldn’t protect this forecast. Nothing was saved.")?;
     with_immediate_tx(&root.join(DB), INIT, fail, |tx| {
-        if latest(tx, &stream)? != prior.map(|p| p.to_string()) {
-            return Err("This forecast changed. Reopen memory to review it.".into());
-        }
+        check_revision(tx, &stream, prior)?;
         tx.execute(
             "INSERT INTO quill_events(id,stream,sealed) VALUES (?1,?2,?3)",
             params![id, stream, sealed],
@@ -99,13 +102,15 @@ pub(super) fn write(
     })
 }
 
-pub(super) fn forget(root: &Path, keys: &[Uuid]) -> Result<(), String> {
+pub(super) fn forget(root: &Path, keys: &[(Uuid, Uuid)]) -> Result<(), String> {
     if keys.is_empty() {
         return Ok(());
     }
     with_immediate_tx(&root.join(DB), INIT, fail, |tx| {
-        for k in keys {
-            tx.execute("DELETE FROM quill_events WHERE stream=?1", [k.to_string()])
+        for (key, prior) in keys {
+            let stream = key.to_string();
+            check_revision(tx, &stream, Some(*prior))?;
+            tx.execute("DELETE FROM quill_events WHERE stream=?1", [stream])
                 .map_err(fail)?;
         }
         Ok(())

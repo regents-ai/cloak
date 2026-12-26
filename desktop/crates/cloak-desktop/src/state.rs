@@ -57,7 +57,7 @@ impl CloakSphere {
 
     pub const fn rail_label(self) -> &'static str {
         match self {
-            Self::Chat => "Chat",
+            Self::Chat => "Quill",
             Self::Local => "Local",
             Self::Cloud => "Cloud",
             Self::Apps => "Apps",
@@ -71,7 +71,7 @@ impl CloakSphere {
     pub const fn full_title(self) -> &'static str {
         match self {
             Self::Cloud => "Cloud & Credits",
-            Self::Apps => "Connected Apps & Agent Home",
+            Self::Apps => "Connected Apps",
             Self::PrivateFunds => "Private Funds",
             Self::Work => "Local Work",
             Self::Chat | Self::Local | Self::Regents | Self::Settings => self.rail_label(),

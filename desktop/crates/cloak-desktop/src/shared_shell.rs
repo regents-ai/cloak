@@ -92,7 +92,7 @@ impl LayoutTier {
 
 pub(crate) fn destination_sphere(dest: &CloakDestination) -> Option<CloakSphere> {
     match dest {
-        CloakDestination::Chat { .. } => Some(CloakSphere::Chat),
+        CloakDestination::Chat { .. } | CloakDestination::Quill { .. } => Some(CloakSphere::Chat),
         CloakDestination::Local { .. } => Some(CloakSphere::Local),
         CloakDestination::Cloud { .. } => Some(CloakSphere::Cloud),
         CloakDestination::Apps { .. } => Some(CloakSphere::Apps),
@@ -499,12 +499,6 @@ pub(crate) trait ShellHost {
     ))]
     fn select_sphere(&self, sphere: CloakSphere, w: &mut Window, cx: &mut App);
     fn record_sub_navigation(&self, prev: CloakDestination, next: CloakDestination, cx: &mut App);
-    #[cfg(any(
-        feature = "pack-work-markets",
-        feature = "pack-p2p-serving",
-        feature = "pack-science-notebooks",
-        feature = "pack-regents-network"
-    ))]
     fn navigate_with_return(
         &self,
         label: &'static str,

@@ -453,11 +453,17 @@ local_ui_state! {
     pub onefold_import_error: Option<String>,
     pub capture_review: Option<CaptureReview>,
 
-    // Skycloak Guide & Computer Controller
+    // Quill
+    pub quill_sizing: Option<cloak_desktop_service::domains::quill::daily::Lane>,
+    pub quill_show_all: bool,
     pub quill_filter: Option<Entity<InputState>>,
+    pub quill_list: Option<gpui_kit::ListState>,
     pub(super) quill_replay: Option<super::quill_replay::Replay>,
     pub quill_forget: Option<uuid::Uuid>,
+    pub quill_notice: Option<String>,
     pub quill_focus_task: Option<uuid::Uuid>,
+
+    // Skycloak Guide & Computer Controller
     pub skycloak_gen: u64,
     pub skycloak_busy: bool,
     pub skycloak_notice: Option<String>,
@@ -648,10 +654,19 @@ impl LocalUiState {
         self.translation = None;
     }
 
-    pub(super) fn clear_quill(&mut self) {
-        self.quill_replay = None;
+    pub(super) fn close_quill_journal(&mut self) {
         self.quill_filter = None;
+        self.quill_list = None;
         self.quill_forget = None;
+    }
+
+    pub(super) fn clear_quill(&mut self) {
+        self.quill_sizing = None;
+        self.quill_show_all = false;
+        self.quill_replay = None;
+        self.close_quill_journal();
+        self.quill_notice = None;
+        self.quill_focus_task = None;
     }
 
     pub fn on_session_locked(&mut self) {
@@ -676,7 +691,6 @@ impl LocalUiState {
         }
         self.notebook_launch_notice = None;
         self.skycloak_notice = None;
-        self.quill_focus_task = None;
         self.clear_quill();
         self.engines.cancel_all(true);
     }
@@ -918,17 +932,55 @@ pub(crate) fn local_ui_entity(window_id: &str, cx: &mut App) -> Entity<LocalUiSt
     existing_local_ui(window_id, cx).unwrap_or_else(|| new_local_ui(window_id, cx))
 }
 
-pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut App) {
+// Quill needs window cleanup without constructing all the Local settings editors.
+pub(super) fn bind_local_window(
+    window_id: &str,
+    window: &Window,
+    cx: &mut App,
+) -> Entity<LocalUiState> {
     let live_win_id = window.window_handle().window_id();
     let mut entity = local_ui_entity(window_id, cx);
-    let st = entity.read(cx);
-    if st.bound_window_id.is_some_and(|prev| prev != live_win_id) {
+    if let Some(prev) = entity.read(cx).bound_window_id {
+        if prev == live_win_id {
+            return entity;
+        }
         entity.update(cx, |st, _| st.cancel_all_jobs());
         entity = new_local_ui(window_id, cx);
-    } else if st.capture_input.is_some() {
+    }
+    let win_key = window_id.to_owned();
+    let close_sub = cx.on_window_closed(move |cx, closed_id| {
+        if closed_id == live_win_id
+            && existing_local_ui(&win_key, cx)
+                .is_some_and(|e| e.read(cx).bound_window_id == Some(closed_id))
+            && let Some(ent) = cx
+                .global_mut::<LocalWorkspaceGlobal>()
+                .windows
+                .remove(&win_key)
+        {
+            ent.update(cx, |st, _| st.cancel_all_jobs());
+        }
+    });
+    let quit_key = window_id.to_owned();
+    let quit_sub = cx.on_app_quit(move |cx| {
+        if let Some(ent) = existing_local_ui(&quit_key, cx) {
+            ent.update(cx, |st, _| st.cancel_all_jobs());
+        }
+        async {}
+    });
+
+    entity.update(cx, |st, _| {
+        st.bound_window_id = Some(live_win_id);
+        st._window_close_sub = Some(close_sub);
+        st._app_quit_sub = Some(quit_sub);
+    });
+    entity
+}
+
+pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut App) {
+    let entity = bind_local_window(window_id, window, cx);
+    if entity.read(cx).capture_input.is_some() {
         return;
     }
-
     // Lock clears only the private proposal. Keep unrelated editors and their drafts.
     let capture = cx.new(|cx| {
         cloak_ui_kit::InputCap::capped_input(
@@ -938,7 +990,7 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
             4_096,
         )
     });
-    if entity.read(cx).bound_window_id.is_some() {
+    if entity.read(cx).pending_guide_edit_input.is_some() {
         entity.update(cx, |st, _| st.capture_input = Some(capture));
         return;
     }
@@ -985,38 +1037,12 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
         recipes_phrases_input => ("1–12 search phrases separated by commas or newlines (e.g. renew, nonrenewal, 30 days)", 1_024),
     };
     let engines_inputs = LocalEnginesInputs::init(window, cx);
-    let win_key = window_id.to_owned();
-    let close_sub = cx.on_window_closed(move |cx, closed_id| {
-        if closed_id == live_win_id
-            && existing_local_ui(&win_key, cx)
-                .is_some_and(|e| e.read(cx).bound_window_id == Some(closed_id))
-            && let Some(ent) = cx
-                .global_mut::<LocalWorkspaceGlobal>()
-                .windows
-                .remove(&win_key)
-        {
-            ent.update(cx, |st, _| st.cancel_all_jobs());
-        }
-    });
-    let quit_key = window_id.to_owned();
-    let quit_sub = cx.on_app_quit(move |cx| {
-        if let Some(ent) = existing_local_ui(&quit_key, cx) {
-            ent.update(cx, |st, _| st.cancel_all_jobs());
-        }
-        async {}
-    });
-
     entity.update(cx, |st, cx| {
-        if st.bound_window_id.is_none() {
-            st.capture_input = Some(capture);
-            st.bound_window_id = Some(live_win_id);
-            st._window_close_sub = Some(close_sub);
-            st._app_quit_sub = Some(quit_sub);
-            st.engines.inputs = engines_inputs;
-            st.engines.mlx.init_input(window, cx);
-            st.engines.muse.init_input(window, cx);
-            attach_inputs(st);
-            cx.notify();
-        }
+        st.capture_input = Some(capture);
+        st.engines.inputs = engines_inputs;
+        st.engines.mlx.init_input(window, cx);
+        st.engines.muse.init_input(window, cx);
+        attach_inputs(st);
+        cx.notify();
     });
 }

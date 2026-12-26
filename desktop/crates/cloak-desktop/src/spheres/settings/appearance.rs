@@ -471,7 +471,7 @@ impl WorkspaceWindow {
                 .disabled(dis)
             }));
         let preset_sub = if is_beginner {
-            "Chat, Local, Cloud and Apps. Search still finds all sections."
+            "Quill, Local, Cloud and Apps. Search still finds all sections."
         } else if is_all {
             "All sections are visible."
         } else {

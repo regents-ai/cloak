@@ -152,8 +152,8 @@ impl TourRouteSpec {
 const TOUR_ROUTES: &[TourRouteSpec] = &[
     TourRouteSpec {
         sphere: CloakSphere::Chat,
-        name: "Chat",
-        example: "Chat privately with local or cloud AI. File edits always wait for your approval.",
+        name: "Quill",
+        example: "Start a chat, check today’s work and review requests from your agents.",
     },
     TourRouteSpec {
         sphere: CloakSphere::Local,

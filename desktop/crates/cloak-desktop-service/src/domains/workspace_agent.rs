@@ -305,9 +305,25 @@ impl ConversationThread {
         }
     }
 
+    const AUTO_TITLE_LEN: usize = 48;
+
     fn title_from_first_prompt(&mut self, prompt: &str) {
         if self.messages.is_empty() && self.title == "New conversation" {
-            self.title = prompt.chars().take(48).collect();
+            self.title = prompt.chars().take(Self::AUTO_TITLE_LEN).collect();
+        }
+    }
+
+    // Older and newer chats keep the same saved title. Mark a cut only when the
+    // first message actually continues beyond the generated prefix.
+    pub(super) fn display_title(&self) -> String {
+        if self.title.chars().count() == Self::AUTO_TITLE_LEN
+            && self.messages.first().is_some_and(|m| {
+                m.content.len() > self.title.len() && m.content.starts_with(&self.title)
+            })
+        {
+            format!("{}…", self.title.trim_end())
+        } else {
+            self.title.clone()
         }
     }
 

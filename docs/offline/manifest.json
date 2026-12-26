@@ -18,7 +18,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "5470146ad7c5d3c6d3d861c41591d6d42a96d8b5239a5b0643112c6c377629ae",
+      "sha256": "948cfc47eab4148eff0874f60c039e7aa18e346083ebc872b722f058a2f6e38c",
       "aliases": [
         "/docs/cloak",
         "cloak",
@@ -188,7 +188,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "da5af0a78f97aee771f176bba3f0ea57b7273d7ff1c75d4d792b4c78443d6a32",
+      "sha256": "8c2d77c6829819c5013b67ebd734724e688492d1bbfca4aae2cd484364bf5d83",
       "aliases": [
         "/docs/cloak/quick-controls",
         "cloak/quick-controls",
@@ -249,7 +249,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "43b2adbef733a4dedbdcd831b8f14682ceebce69d4c7cd38577b632bf63e6f5c",
+      "sha256": "f0f7b927f53a3d78044437e94fa89b5a3b51150151e3594e80f7fe07ecf75428",
       "aliases": [
         "/docs/cloak/chat",
         "cloak/chat",
@@ -3220,7 +3220,7 @@
       "language": "en",
       "applicableVersion": "GPUI",
       "supplement": true,
-      "sha256": "b45731b3e146a469dda5e5b31b2a61e34e80b1b7082cb8cd7fa47f0d50ff537d",
+      "sha256": "c4159305f059efc96d506a10c20ddbb9b5ff591eb9399613da81875297a6fc7c",
       "aliases": [
         "/docs/cloak/desktop-workflow",
         "cloak/desktop-workflow",
@@ -3245,6 +3245,10 @@
         {
           "anchor": "work-with-cloak-on-this-device",
           "title": "Work with Cloak on this device"
+        },
+        {
+          "anchor": "find-your-way-around",
+          "title": "Find your way around"
         },
         {
           "anchor": "turn-off-cloud",

@@ -65,7 +65,7 @@ fn gemini_cli_subagent_bar<V: 'static>(
         move |t, cx| on_copy(prompt.clone(), t, cx),
         cx,
     );
-    let hint = "Review and stop workers in Agent Home.";
+    let hint = "Review and stop workers in Quill → Agents.";
     Some(
         UiSurface::sub(cx)
             .id(format!("subagent-gemini-cli-{tid}"))

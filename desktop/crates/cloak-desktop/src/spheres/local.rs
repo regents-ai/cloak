@@ -13,6 +13,7 @@ mod models_swarm_tools;
 mod notebooks;
 mod profile_security;
 mod quill;
+mod quill_markets;
 mod quill_replay;
 mod recipes;
 mod registry;
@@ -480,9 +481,6 @@ impl WorkspaceWindow {
             LocalPage::SecretsBroker => self
                 .render_local_secrets_page(narrow_320, window, cx)
                 .into_any_element(),
-            LocalPage::Skycloak => self
-                .render_local_skycloak_page(narrow_320, window, cx)
-                .into_any_element(),
             LocalPage::Datasets => self
                 .render_local_datasets_page(narrow_320, cx)
                 .into_any_element(),
@@ -528,6 +526,7 @@ impl WorkspaceWindow {
             return;
         };
         let page = ent.update(cx, |s, cx| {
+            s.clear_quill();
             if next != BreakUiMode::Normal {
                 s.engines.on_enter_break_ui();
                 s.invalidate_notebook_library();
@@ -614,7 +613,6 @@ const fn local_sub_route_for_page(page: LocalPage) -> LocalSubRoute {
         LocalPage::AiProfile => LocalSubRoute::AiProfile,
         LocalPage::MemoryProjects => LocalSubRoute::MemoryProjects,
         LocalPage::SecretsBroker => LocalSubRoute::SecretsBroker,
-        LocalPage::Skycloak => LocalSubRoute::Skycloak,
         LocalPage::Datasets => LocalSubRoute::OfflinePacks,
         LocalPage::Archive => LocalSubRoute::Archive,
         LocalPage::LocalAccess => LocalSubRoute::LocalAccess,
@@ -645,7 +643,7 @@ const fn local_page_for_sub_route(sub: LocalSubRoute) -> LocalPage {
         LocalSubRoute::AiProfile => LocalPage::AiProfile,
         LocalSubRoute::MemoryProjects => LocalPage::MemoryProjects,
         LocalSubRoute::SecretsBroker => LocalPage::SecretsBroker,
-        LocalSubRoute::Skycloak => LocalPage::Skycloak,
+        LocalSubRoute::Skycloak => LocalPage::Overview, // Legacy links are redirected by the router.
         LocalSubRoute::OfflinePacks => LocalPage::Datasets,
         LocalSubRoute::Archive => LocalPage::Archive,
         LocalSubRoute::LocalAccess => LocalPage::LocalAccess,

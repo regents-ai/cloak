@@ -1,5 +1,7 @@
 //! Owner-only forecast journal. Never projected into a worker, transcript, notes or IPC.
+pub mod daily;
 mod forecast;
+mod matching;
 pub mod replay;
 mod store;
 
@@ -37,6 +39,14 @@ fn available(g: &ServiceInner) -> bool {
 
 impl Source {
     fn message<'a>(&self, g: &'a ServiceInner) -> Option<&'a WorkspaceMessage> {
+        self.message_for_role(g, "user")
+    }
+
+    fn message_for_role<'a>(
+        &self,
+        g: &'a ServiceInner,
+        role: &str,
+    ) -> Option<&'a WorkspaceMessage> {
         let wa = &g.workspace_agent;
         if !available(g) || wa.gate_store.is_tombstoned(&self.thread) {
             return None;
@@ -47,7 +57,8 @@ impl Source {
         }
         t.messages.iter().find(|m| {
             m.id == self.message
-                && m.role == "user"
+                && m.role == role
+                && m.completion_status.is_none()
                 && !m.streaming
                 && self.digest == <[u8; 32]>::from(Sha256::digest(m.content.as_bytes()))
         })
@@ -118,10 +129,19 @@ impl Record {
     }
 }
 
+struct Pending {
+    run: u64,
+    source: Source,
+    personal: bool,
+    match_markets: bool,
+    research_model: Option<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct Quill {
+    daily: daily::Daily,
     discover: BTreeSet<String>,
-    pending: BTreeMap<String, (u64, Source)>,
+    pending: BTreeMap<String, Pending>,
     suggestions: BTreeMap<String, Record>,
     journal: Option<Vec<Record>>,
     paused: bool,
@@ -141,6 +161,8 @@ pub struct Prediction {
 }
 
 pub struct QuillView {
+    pub board: daily::Board,
+    pub research: bool,
     pub thread: String,
     pub chat: String,
     pub eligible: bool,
@@ -149,6 +171,7 @@ pub struct QuillView {
     pub paused: bool,
     pub open: bool,
     pub records: Vec<Prediction>,
+    pub hidden_records: usize,
     pub cleanup_failed: bool,
 }
 
@@ -164,6 +187,8 @@ pub enum Edit {
 #[derive(Clone)]
 pub enum QuillAction {
     Discover(String, bool),
+    Research(String, bool),
+    Markets(daily::Change),
     Pause(bool),
     Open,
     Close,
@@ -186,7 +211,7 @@ impl Record {
         for (at, change) in &self.revisions {
             history.push_str(&format!(
                 "  →  {change} · {}",
-                at.with_timezone(&Local).format("%b %e, %Y %H:%M")
+                at.with_timezone(&Local).format("%b %-d, %Y %H:%M")
             ));
         }
         Some(Prediction {
@@ -196,14 +221,14 @@ impl Record {
             title: format!(
                 "{} public by {}?  ·  {}",
                 self.call.subject,
-                self.call.by.format("%b %e, %Y"),
+                self.call.by.format("%b %-d, %Y"),
                 self.current.map(side).unwrap_or("Withdrawn")
             ),
             statement: format!("“{quote}”"),
             source: format!(
                 "{}  ·  {}  ·  {}",
-                t.title,
-                src.sent.format("%b %e, %Y %H:%M:%S %:z"),
+                t.display_title(),
+                src.sent.format("%b %-d, %Y %H:%M:%S\u{a0}%:z"),
                 if src.queued {
                     "Queued message"
                 } else {
@@ -226,104 +251,184 @@ pub(crate) fn sent(
     queued: bool,
     has_files: bool,
 ) {
-    g.skycloak.quill.suggestions.remove(thread);
+    let Some(t) = g.workspace_agent.thread_by_id(thread) else {
+        return;
+    };
+    let q = &mut g.skycloak.quill;
+    q.suggestions.remove(thread);
+    q.pending.remove(thread);
+    let personal = q.discover.contains(thread);
+    let research_model = q
+        .daily
+        .research
+        .contains(thread)
+        .then(|| t.selected_model.clone());
     if has_files
-        || !g.skycloak.quill.discover.contains(thread)
-        || g.skycloak.quill.paused
-        || !available(g)
-        || !g.workspace_agent.thread_by_id(thread).is_some_and(eligible)
+        || (!personal && research_model.is_none())
+        || q.paused
+        || !eligible(t)
         || m.role != "user"
-        || m.content.len() > 640
+        || !available(g)
     {
         return;
     }
-    let q = &mut g.skycloak.quill;
-    q.pending.insert(
+    let source = Source::new(thread, m, queued, Local::now().fixed_offset());
+    g.skycloak.quill.pending.insert(
         thread.into(),
-        (
+        Pending {
             run,
-            Source {
-                thread: thread.into(),
-                message: m.id,
-                digest: Sha256::digest(m.content.as_bytes()).into(),
-                sent: Local::now().fixed_offset(),
-                queued,
-            },
-        ),
+            source,
+            personal,
+            match_markets: true,
+            research_model,
+        },
     );
 }
 
-pub(crate) fn finish(g: &mut ServiceInner, thread: &str, run: u64, success: bool) {
+impl Source {
+    fn new(thread: &str, m: &WorkspaceMessage, queued: bool, sent: DateTime<FixedOffset>) -> Self {
+        Self {
+            thread: thread.into(),
+            message: m.id,
+            digest: Sha256::digest(m.content.as_bytes()).into(),
+            sent,
+            queued,
+        }
+    }
+}
+
+pub(crate) fn finish(
+    g: &mut ServiceInner,
+    thread: &str,
+    run: u64,
+    reply: Option<u64>,
+    success: bool,
+) {
     let q = &mut g.skycloak.quill;
-    if q.pending.get(thread).is_none_or(|p| p.0 != run) {
+    if q.pending.get(thread).is_none_or(|p| p.run != run) {
         return;
     }
-    let Some((_, src)) = q.pending.remove(thread) else {
+    let Some(p) = q.pending.remove(thread) else {
         return;
     };
-    if !success || q.paused || !q.discover.contains(thread) {
+    if !success || q.paused || p.source.message(g).is_none() {
         return;
     }
-    let Some(message) = src.message(g) else {
+    let Some(t) = g.workspace_agent.thread_by_id(thread) else {
         return;
     };
-    if let Some(call) = forecast::suggest(&message.content, src.sent) {
-        let id = Uuid::new_v4();
-        g.skycloak
-            .quill
-            .suggestions
-            .insert(thread.into(), Record::new(id, id, src, call));
+    // A reply that crosses midnight must not size a new day without its opposing prompt.
+    let completed = Local::now().fixed_offset();
+    let match_markets = p.match_markets && p.source.sent.date_naive() == completed.date_naive();
+    let q = &mut g.skycloak.quill;
+    if p.personal
+        && q.discover.contains(thread)
+        && let Some(m) = t.messages.iter().find(|m| m.id == p.source.message)
+    {
+        if match_markets {
+            q.daily.observe(p.source.clone(), None, &m.content);
+        }
+        if let Some(call) = forecast::suggest(&m.content, p.source.sent) {
+            let id = Uuid::new_v4();
+            q.suggestions
+                .insert(thread.into(), Record::new(id, id, p.source, call));
+        }
+    }
+    if match_markets
+        && let (Some(model), Some(id)) = (p.research_model, reply)
+        && q.daily.research.contains(thread)
+        && let Some(m) = t.messages.iter().find(|m| {
+            m.id == id && m.role == "assistant" && !m.streaming && m.completion_status.is_none()
+        })
+    {
+        q.daily.observe(
+            Source::new(thread, m, false, completed),
+            Some(model),
+            &m.content,
+        );
     }
 }
 
 // Reconcile committed source removals before any journal presentation, including after a crash.
-fn read_journal(g: &ServiceInner, removed: Option<&str>) -> Result<Vec<Record>, String> {
+fn reconcile_journal(g: &mut ServiceInner, removed: Option<&str>) -> Result<Vec<Record>, String> {
     let wa = &g.workspace_agent;
     let mut entries = store::read(&wa.workspace_root)?;
     let mut stale = Vec::new();
+    let mut current = BTreeMap::new();
+    let mut deferred = false;
     entries.retain(|item| {
         let id = &item.source.thread;
-        let erased = removed == Some(id)
-            || wa.gate_store.is_tombstoned(id)
-            // Becoming temporary removes the chat file without a deletion marker.
-            // Only treat its absence as final after an error-free history scan.
-            || (available(g) && wa.thread_by_id(id).is_none()
-                && wa.gate_store.load_errors().is_empty()
-                && wa.gate_store.loaded_session(id).is_none())
-            || wa.thread_by_id(id).is_some_and(|t| {
-                available(g) && (!t.saved || (eligible(t) && item.source.message(g).is_none()))
-            });
-        if erased {
-            stale.push(item.id)
+        let thread = wa.thread_by_id(id);
+        let missing = thread.is_none() && wa.gate_store.loaded_session(id).is_none();
+        if removed != Some(id) && !wa.gate_store.is_tombstoned(id) {
+            let absent = missing
+                || thread
+                    .is_some_and(|t| !t.saved || (eligible(t) && item.source.message(g).is_none()));
+            if !absent {
+                return true;
+            }
+            if !available(g) || (missing && !wa.gate_store.load_errors().is_empty()) {
+                deferred = true;
+                return true;
+            }
+            // A second process may have saved this chat or turn since we loaded history.
+            let same = current
+                .entry(id.clone())
+                .or_insert_with(|| wa.gate_store.saved_history_is_current(id));
+            if !matches!(same, Ok(true)) {
+                deferred |= same.is_err();
+                return true;
+            }
         }
-        !erased
+        stale.push((item.id, item.version));
+        false
     });
     store::forget(&wa.workspace_root, &stale)?;
+    g.skycloak.quill.cleanup_failed = deferred;
     Ok(entries)
 }
 
 pub(crate) fn remove_thread(g: &mut ServiceInner, thread: &str) {
     let q = &mut g.skycloak.quill;
     q.discover.remove(thread);
+    q.daily.research.remove(thread);
+    q.daily.revoke(thread, None);
     q.suggestions.remove(thread);
     q.pending.remove(thread);
     let open = q.journal.take().is_some();
     if !available(g) {
         // The next explicit open reconciles committed removals before showing anything.
+        g.skycloak.quill.cleanup_failed = true;
         return;
     }
-    let result = read_journal(g, Some(thread));
-    g.skycloak.quill.cleanup_failed = result.is_err();
+    let result = reconcile_journal(g, Some(thread));
+    if result.is_err() {
+        g.skycloak.quill.cleanup_failed = true;
+    }
     if open {
         g.skycloak.quill.journal = result.ok()
     }
 }
 
 impl DesktopService {
-    pub fn quill_discovering(&self, thread: &str) -> bool {
+    pub fn quill_chat_status(&self, thread: &str) -> Option<&'static str> {
         let g = self.lock_inner();
         let q = &g.skycloak.quill;
-        !q.paused && q.discover.contains(thread) && available(&g)
+        if q.paused
+            || !available(&g)
+            || !g.workspace_agent.thread_by_id(thread).is_some_and(eligible)
+        {
+            return None;
+        }
+        match (
+            q.discover.contains(thread),
+            q.daily.research.contains(thread),
+        ) {
+            (true, true) => Some("Conviction + Research"),
+            (true, false) => Some("Conviction"),
+            (false, true) => Some("External Research"),
+            _ => None,
+        }
     }
 
     pub fn quill_suggestion(&self, thread: &str) -> Option<Prediction> {
@@ -338,22 +443,21 @@ impl DesktopService {
         }
         let q = &g.skycloak.quill;
         let id = &g.workspace_agent.active_thread_id;
-        let t = g.workspace_agent.thread_by_id(id)?;
+        let t = g.workspace_agent.thread_by_id(id);
+        let journal = q.journal.as_deref().unwrap_or_default();
+        let records: Vec<_> = journal.iter().rev().filter_map(|r| r.view(&g)).collect();
         Some(QuillView {
             thread: id.clone(),
-            chat: t.title.clone(),
-            eligible: eligible(t),
+            chat: t.map(ConversationThread::display_title).unwrap_or_default(),
+            eligible: t.is_some_and(eligible),
             discover: q.discover.contains(id),
-            enabled_chats: q.discover.len(),
+            research: q.daily.research.contains(id),
+            board: q.daily.view(&g),
+            enabled_chats: q.discover.union(&q.daily.research).count(),
             paused: q.paused,
             open: q.journal.is_some(),
-            records: q
-                .journal
-                .iter()
-                .flatten()
-                .rev()
-                .filter_map(|r| r.view(&g))
-                .collect(),
+            hidden_records: journal.len() - records.len(),
+            records,
             cleanup_failed: q.cleanup_failed,
         })
     }
@@ -364,21 +468,42 @@ impl DesktopService {
             return Err("Unlock Cloak and leave Paranoid Mode to use Quill.".into());
         }
         let root = g.workspace_agent.workspace_root.clone();
-        let stale = "This forecast changed. Open memory to review it.";
+        let stale = "This forecast changed. Reopen the journal to review it.";
         match action {
-            QuillAction::Discover(id, on) => {
-                if g.workspace_agent.active_thread_id != id
-                    || (on && !g.workspace_agent.thread_by_id(&id).is_some_and(eligible))
+            QuillAction::Markets(change) => daily::Daily::change(&mut g, change)?,
+            QuillAction::Discover(ref id, on) | QuillAction::Research(ref id, on) => {
+                let research = matches!(action, QuillAction::Research(..));
+                let id = id.clone();
+                if on && g.skycloak.quill.paused {
+                    return Err("Resume discovery to enable a source.".into());
+                }
+                if on
+                    && (g.workspace_agent.active_thread_id != id
+                        || !g.workspace_agent.thread_by_id(&id).is_some_and(eligible))
                 {
-                    return Err("Select a saved personal chat to use Discover.".into());
+                    return Err("Select a saved personal chat to enable predictions.".into());
                 }
                 let q = &mut g.skycloak.quill;
-                if on {
-                    q.discover.insert(id);
+                let selected = if research {
+                    &mut q.daily.research
                 } else {
-                    q.discover.remove(&id);
-                    q.pending.remove(&id);
-                    q.suggestions.remove(&id);
+                    &mut q.discover
+                };
+                if on {
+                    selected.insert(id);
+                } else {
+                    selected.remove(&id);
+                    q.daily.revoke(&id, Some(research));
+                    if let Some(turn) = q.pending.get_mut(&id) {
+                        if research {
+                            turn.research_model = None;
+                        } else {
+                            turn.personal = false;
+                        }
+                    }
+                    if !research {
+                        q.suggestions.remove(&id);
+                    }
                 }
             }
             QuillAction::Pause(paused) => {
@@ -386,14 +511,13 @@ impl DesktopService {
                 q.paused = paused;
                 if paused {
                     q.pending.clear();
+                    q.daily.pause();
                     q.suggestions.clear()
                 }
             }
             QuillAction::Open => {
-                g.skycloak.quill.journal = None;
-                let records = read_journal(&g, None)?;
+                let records = reconcile_journal(&mut g, None)?;
                 g.skycloak.quill.journal = Some(records);
-                g.skycloak.quill.cleanup_failed = false;
             }
             QuillAction::Close => g.skycloak.quill.journal = None,
             QuillAction::Save(id) | QuillAction::Dismiss(id) => {
@@ -417,8 +541,8 @@ impl DesktopService {
                     if let Some(items) = &mut g.skycloak.quill.journal {
                         items.push(saved)
                     }
-                } else {
-                    g.skycloak.quill.suggestions.remove(&thread);
+                } else if let Some(item) = g.skycloak.quill.suggestions.remove(&thread) {
+                    g.skycloak.quill.daily.ignore(&thread, item.source.message);
                 }
             }
             QuillAction::Edit(id, prior, edit) => {
@@ -431,6 +555,7 @@ impl DesktopService {
                     .ok_or(stale)?;
                 let records = g.skycloak.quill.journal.as_mut().ok_or(stale)?;
                 let record = &mut records[i];
+                let source = (record.source.thread.clone(), record.source.message);
                 let event = match edit {
                     Edit::Forget => None,
                     Edit::Review if record.unread => Some(Event::Reviewed),
@@ -447,8 +572,12 @@ impl DesktopService {
                     let version = store::write(&root, id, Some(prior), &event)?;
                     record.apply(version, event)?;
                 } else {
-                    store::forget(&root, &[id])?;
+                    store::forget(&root, &[(id, prior)])?;
                     records.remove(i);
+                }
+                // A withdrawn or revised personal forecast can no longer size the original side.
+                if !matches!(edit, Edit::Review) {
+                    g.skycloak.quill.daily.ignore(&source.0, source.1);
                 }
             }
         }

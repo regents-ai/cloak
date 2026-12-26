@@ -24,7 +24,7 @@ use cloak_desktop_service::{
     ContextPermissionPromptDto, DesktopService, EventSubscriber, LifecycleEvent,
     OfflineGuideCatalog, ServiceEventKind, ServiceSnapshot, SingleInstanceLock, TrayMenuAction,
 };
-use cloak_platform::chrome::{AppsSubRoute, CloakDestination, RegentsSubRoute, ShellCommand};
+use cloak_platform::chrome::{CloakDestination, QuillSubRoute, RegentsSubRoute, ShellCommand};
 use cloak_platform::{
     NativeNotificationSink, NativeTrayConfig, NativeTrayHandle, PlatformError, TrayAction,
     TrayMenuState, evaluate_signed_updater_gate,
@@ -316,6 +316,7 @@ pub struct WorkspaceWindow {
     pub(crate) review_heading_focus: FocusHandle,
     pub(crate) onboarding_focus: FocusHandle,
     pub(crate) active_sphere: CloakSphere,
+    pub(crate) quill_page: Option<QuillSubRoute>,
     pub(crate) session: Entity<AppSession>,
     pub(crate) inbox: Entity<InboxStore>,
     pub(crate) funds: Entity<FundsStore>,
@@ -565,6 +566,7 @@ impl WorkspaceWindow {
             review_heading_focus,
             onboarding_focus,
             active_sphere: initial_sphere,
+            quill_page: None,
             session,
             inbox,
             funds,
@@ -937,8 +939,12 @@ impl WorkspaceWindow {
         if self.nav_history_snapshot(cx).back.last() == Some(&dest) {
             return self.navigate_back(window, cx);
         }
-        let _ = self.navigate_destination_no_history(dest, window, cx);
-        true
+        // The old history entry may have been pruned with a deleted chat.
+        let moved = self.navigate_destination_no_history(dest, window, cx);
+        if moved {
+            self.sync_current_nav_destination(self.current_destination(cx), window, cx);
+        }
+        moved
     }
 
     pub(crate) fn navigate_back_button(
@@ -1008,10 +1014,7 @@ impl WorkspaceWindow {
 
     fn sync_chat_unread_state(&mut self, event_tid: Option<&str>, cx: &App) {
         let (seq, last_tid) = self.service.workspace_completed_assistant_reply_state();
-        if self.active_sphere == CloakSphere::Chat
-            && !self.help_open
-            && !self.session.read(cx).locked
-        {
+        if self.chat_is_open() && !self.help_open && !self.session.read(cx).locked {
             self.last_seen_reply_seq = seq;
             self.has_unread_answer = false;
             return;
@@ -1051,7 +1054,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn sphere_rail_icon(sphere: CloakSphere, color: Hsla) -> AnyElement {
         let (icon, sz) = match sphere {
-            CloakSphere::Chat => (LucideIcon::MessagesSquare, 20.),
+            CloakSphere::Chat => (LucideIcon::Feather, 20.),
             CloakSphere::Local => (LucideIcon::Laptop, 21.),
             CloakSphere::Cloud => (LucideIcon::Cloud, 20.),
             CloakSphere::Apps => (LucideIcon::Plug, 18.),
@@ -1200,6 +1203,7 @@ impl WorkspaceWindow {
             return;
         }
         self.active_context_prompt = None;
+        self.return_link = None;
         self.onboarding.close_for_lock();
         self.close_transient_popovers();
         self.active_review = None;
@@ -1528,34 +1532,27 @@ impl WorkspaceWindow {
                 !self.help_open && self.active_sphere == CloakSphere::Local,
                 |r| r.child(self.render_local_dev_toggles(cx)),
             )
-            .when(
-                !self.help_open && self.active_sphere == CloakSphere::Chat,
-                |r| {
-                    let narrow = crate::spheres::chat::is_chat_narrow_320(&self.window_id, cx);
-                    let missing = self.service.workspace_agent_snapshot().missing_local_model;
-                    r.child(Btn::toggle(
-                        "break-ui-320px",
-                        "320px",
-                        narrow,
-                        cx.listener(|this, _, window, cx| {
-                            crate::spheres::chat::toggle_chat_narrow_320(
-                                &this.window_id,
-                                window,
-                                cx,
-                            );
-                            cx.notify();
-                        }),
-                    ))
-                    .child(Btn::ghost(
-                        "chat-toggle-missing-model-preview",
-                        Format::pick(missing, "Simulate ready model", "Simulate missing model"),
-                        cx.listener(move |this, _, _, cx| {
-                            this.service.workspace_set_missing_local_model(!missing);
-                            cx.notify();
-                        }),
-                    ))
-                },
-            );
+            .when(!self.help_open && self.chat_is_open(), |r| {
+                let narrow = crate::spheres::chat::is_chat_narrow_320(&self.window_id, cx);
+                let missing = self.service.workspace_agent_snapshot().missing_local_model;
+                r.child(Btn::toggle(
+                    "break-ui-320px",
+                    "320px",
+                    narrow,
+                    cx.listener(|this, _, window, cx| {
+                        crate::spheres::chat::toggle_chat_narrow_320(&this.window_id, window, cx);
+                        cx.notify();
+                    }),
+                ))
+                .child(Btn::ghost(
+                    "chat-toggle-missing-model-preview",
+                    Format::pick(missing, "Simulate ready model", "Simulate missing model"),
+                    cx.listener(move |this, _, _, cx| {
+                        this.service.workspace_set_missing_local_model(!missing);
+                        cx.notify();
+                    }),
+                ))
+            });
         div()
             .id("global-break-ui-dock")
             .flex_shrink_0()
@@ -1818,7 +1815,7 @@ impl WorkspaceWindow {
                         let is_chat_dbl = sphere == CloakSphere::Chat
                             && ev.click_count() >= 2
                             && ev.click_count().is_multiple_of(2)
-                            && this.active_sphere == CloakSphere::Chat
+                            && this.chat_is_open()
                             && !this.help_open;
                         if is_chat_dbl {
                             if !std::mem::take(&mut this.entered_chat_on_first_click) {
@@ -1828,7 +1825,7 @@ impl WorkspaceWindow {
                             }
                         } else {
                             this.entered_chat_on_first_click = sphere == CloakSphere::Chat
-                                && (this.active_sphere != CloakSphere::Chat || this.help_open);
+                                && (!this.chat_is_open() || this.help_open);
                             this.return_link = None;
                             this.select_sphere(sphere, window, cx);
                         }
@@ -1883,7 +1880,6 @@ impl WorkspaceWindow {
             settings_sel,
             |this, window, cx| {
                 this.entered_chat_on_first_click = false;
-                this.return_link = None;
                 this.select_sphere(CloakSphere::Settings, window, cx);
             },
             cx,
@@ -1976,7 +1972,7 @@ impl WorkspaceWindow {
 
     fn render_return_breadcrumb_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (label, dest) = self.return_link.as_ref()?;
-        if self.is_hidden_return_dest(dest, cx) {
+        if self.help_open || self.is_hidden_return_dest(dest, cx) {
             return None;
         }
         let text = format!("Return to {label}");
@@ -2353,10 +2349,10 @@ impl WorkspaceWindow {
         };
         let home_btn = nav_btn(
             "agents-pop-open-home",
-            "Agent Home ›",
+            "Quill · Agents ›",
             Btn::Ghost,
-            CloakDestination::Apps {
-                sub: AppsSubRoute::AgentHome,
+            CloakDestination::Quill {
+                sub: QuillSubRoute::Agents,
             },
         );
         let regents_btn = nav_btn(
@@ -3312,7 +3308,7 @@ impl WorkspaceWindow {
             return self.render_help_guide_surface(cx).into_any_element();
         }
         match self.active_sphere {
-            CloakSphere::Chat => self.render_chat_sphere(cx).into_any_element(),
+            CloakSphere::Chat => self.render_quill_sphere(window, pane_w, cx),
             CloakSphere::Local => self
                 .render_local_sphere_with_tabs(window, pane_w, cx)
                 .into_any_element(),
@@ -3443,7 +3439,7 @@ impl Render for WorkspaceWindow {
             }))
             .relative()
             .when(
-                self.active_sphere != CloakSphere::Chat || self.help_open || sess.locked,
+                !self.chat_is_open() || self.help_open || sess.locked,
                 |root| root.track_focus(&self.window_focus),
             )
             .size_full()

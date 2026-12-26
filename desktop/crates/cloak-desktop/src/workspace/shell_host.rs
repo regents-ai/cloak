@@ -77,12 +77,6 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
         }
     }
 
-    #[cfg(any(
-        feature = "pack-work-markets",
-        feature = "pack-p2p-serving",
-        feature = "pack-science-notebooks",
-        feature = "pack-regents-network"
-    ))]
     fn navigate_with_return(
         &self,
         label: &'static str,
@@ -219,14 +213,6 @@ impl WorkspaceWindow {
         self.set_command_wheel_sidebar_visibility(hidden, pins, cx);
     }
 
-    fn restore_docked_chat(&mut self, tid: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.service.workspace_agent_snapshot().active_thread_id != tid {
-            self.saved_work.update(cx, |e, cx| e.sync(w, cx));
-            let _ = self.service.workspace_select_thread(tid);
-            self.bind_chat_thread(tid, w, cx);
-        }
-    }
-
     pub(crate) fn execute_popout_command(
         &mut self,
         cmd: PopOutCommand,
@@ -264,8 +250,7 @@ impl WorkspaceWindow {
         if !popout::close_popout_for_main_dock(tid, main_w, cx) {
             return false;
         }
-        self.restore_docked_chat(tid, main_w, cx);
-        self.select_sphere(CloakSphere::Chat, main_w, cx);
+        self.open_chat_and_focus(tid.to_owned(), main_w, cx);
         main_w.activate_window();
         cx.notify();
         true
@@ -371,11 +356,7 @@ impl PopOutHost for WorkspacePopOutHost {
                         return;
                     }
                     w.activate_window();
-                    ws.restore_docked_chat(&tid, w, cx);
-                    ws.dismiss_command_wheel(w, cx);
-                    ws.dismiss_quick_bar(w, cx);
-                    ws.select_sphere(CloakSphere::Chat, w, cx);
-                    cx.notify();
+                    ws.open_chat_and_focus(tid, w, cx);
                 });
             });
         });

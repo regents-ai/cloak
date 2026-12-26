@@ -495,7 +495,7 @@ impl SavedWork {
             self.forget(&old.thread_id.clone());
         }
         self.view = cur;
-        self.sync_quill_state();
+        self.sync_quill_state(w, cx);
         if let (Some(o), Some(n)) = (&prev, &self.view)
             && o.scope == n.scope
             && o.draft_rev == n.draft_rev
@@ -556,19 +556,7 @@ impl SavedWork {
             cx.background_spawn(async move { _ = svc.voice_speak_text(&tid, &body) })
                 .detach();
         }
-        let keep = prev.is_some_and(|o| self.view.as_ref().is_some_and(|v| o.scope == v.scope));
-        let sel = (keep
-            && !self.input.read(cx).value().is_empty()
-            && self
-                .view
-                .as_ref()
-                .is_some_and(|v| v.draft != self.displayed.as_ref())
-            && !self.edits.contains_key(&self.thread_id))
-        .then(|| self.input.read(cx).selections());
         self.show_text(w, cx);
-        if let Some(r) = sel {
-            self.input.update(cx, |i, cx| i.set_selections(r, cx));
-        }
         cx.notify();
     }
 
@@ -600,8 +588,12 @@ impl SavedWork {
                 .unwrap_or(&v.draft)
         });
         if self.input.read(cx).value().as_ref() != text {
-            self.input
-                .update(cx, |i, cx| i.set_value(text.to_owned(), w, cx));
+            // The old selection belongs to different text. Continue after the restored draft.
+            self.input.update(cx, |i, cx| {
+                i.set_value(text.to_owned(), w, cx);
+                let end = i.value().len();
+                i.set_selected_range(end..end, cx);
+            });
         }
         self.displayed = self.input.read(cx).value();
     }
@@ -1837,8 +1829,9 @@ impl Render for SavedWork {
         };
         if conflict && failed {
             status.push_str(" · Save failed");
-        } else if self.service.quill_discovering(&self.thread_id) {
-            status.push_str(" · Quill Discover");
+        } else if let Some(lanes) = self.service.quill_chat_status(&self.thread_id) {
+            status.push_str(" · Quill · ");
+            status.push_str(lanes);
         }
         let (count, sc, text, rev, tool_review) = (
             v.waiting_items.len(),
@@ -1959,7 +1952,7 @@ impl Render for SavedWork {
                         };
                         editor.message = match editor.service.quill_action(action) {
                             Ok(()) if save => {
-                                Some("Forecast saved. Review it in Local → Quill.".into())
+                                Some("Forecast saved. Review it in Quill → Memory.".into())
                             }
                             Ok(()) => None,
                             Err(message) => Some(message),

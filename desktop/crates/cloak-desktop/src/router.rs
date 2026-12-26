@@ -15,7 +15,8 @@ use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::{LifecycleEvent, TrayMenuAction, build_redacted_notification};
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute,
-    RegentsSubRoute, SettingsSubRoute, ShellCommand, ShellSecurityProfile, WorkSubRoute,
+    QuillSubRoute, RegentsSubRoute, SettingsSubRoute, ShellCommand, ShellSecurityProfile,
+    WorkSubRoute,
 };
 use gpui_kit::*;
 use std::collections::BTreeSet;
@@ -56,6 +57,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 "Chat".to_owned()
             }
         }
+        CloakDestination::Quill { sub } => format!("Quill · {}", sub.label()),
         CloakDestination::Local { sub } => {
             let name = match sub {
                 LocalSubRoute::Overview => "Overview",
@@ -253,6 +255,9 @@ impl WorkspaceWindow {
     ) -> CloakDestination {
         match sphere {
             CloakSphere::Chat => {
+                if let Some(sub) = self.quill_page {
+                    return CloakDestination::Quill { sub };
+                }
                 let tid = self.service.workspace_agent_snapshot().active_thread_id;
                 CloakDestination::Chat {
                     item_id: (!tid.is_empty()).then_some(tid),
@@ -421,14 +426,20 @@ impl WorkspaceWindow {
         }
         if self.help_open {
             self.help_open = false;
+            self.sync_chat_visibility(cx);
             self.clear_shared_external_browser_confirm(ExternalConfirmOrigin::Help, cx);
         }
         if target == CloakSphere::Settings && self.show_settings_window(window, cx) {
             return;
         }
+        if record_history {
+            if self.quill_page.is_some() {
+                self.return_link = None;
+            }
+            self.set_quill_page(None, cx);
+        }
         self.active_sphere = target;
-        self.saved_work
-            .update(cx, |e, _| e.chat_visible = target == CloakSphere::Chat);
+        self.sync_chat_visibility(cx);
         self.sync_live_chat_nav_history(cx);
         if let Some(prev_dest) = prev_dest {
             if prev != target {
@@ -550,13 +561,31 @@ impl WorkspaceWindow {
         self.navigate_destination(dest, window, cx)
     }
 
+    pub(crate) fn open_chat_and_focus(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let opened =
+            self.navigate_destination(CloakDestination::Chat { item_id: Some(id) }, window, cx);
+        if opened {
+            window.focus(&self.chat_input.focus_handle(cx), cx);
+        }
+        opened
+    }
+
     pub fn navigate_destination(
         &mut self,
         dest: CloakDestination,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.return_link = None;
+        if !matches!(dest, CloakDestination::Settings { .. })
+            || matches!(self.settings_presentation, Presentation::Inline)
+        {
+            self.return_link = None;
+        }
         self.navigate_destination_inner(dest, true, window, cx)
     }
 
@@ -574,7 +603,22 @@ impl WorkspaceWindow {
         if !is_live_destination(&dest, &live) {
             dest = CloakDestination::Chat { item_id: None };
         }
+        // Preserve old bookmarks and internal links to the two former agent pages.
+        dest = match dest {
+            CloakDestination::Apps {
+                sub: AppsSubRoute::AgentHome,
+            } => CloakDestination::Quill {
+                sub: QuillSubRoute::Agents,
+            },
+            CloakDestination::Local {
+                sub: LocalSubRoute::Skycloak,
+            } => CloakDestination::Quill {
+                sub: QuillSubRoute::Controls,
+            },
+            dest => dest,
+        };
         let (sphere, slug) = match &dest {
+            CloakDestination::Quill { sub } => (CloakSphere::Chat, sub.canonical_slug()),
             CloakDestination::Chat { item_id } => {
                 if let Some(tid) = item_id.as_deref() {
                     self.saved_work.update(cx, |e, cx| e.sync(window, cx));
@@ -655,6 +699,7 @@ impl WorkspaceWindow {
                     window,
                     cx,
                 );
+                self.set_quill_page(None, cx);
                 if is_monerium {
                     self.select_sphere_inner(CloakSphere::PrivateFunds, false, window, cx);
                     self.handle_monerium_oauth_deep_link(window, cx);
@@ -689,6 +734,11 @@ impl WorkspaceWindow {
         {
             self.select_settings_tab(*sub, cx);
         } else {
+            let page = match &dest {
+                CloakDestination::Quill { sub } => Some(*sub),
+                _ => None,
+            };
+            self.set_quill_page(page, cx);
             RouterGlobal::record_destination(
                 &self.window_id,
                 prev_live,
@@ -698,7 +748,14 @@ impl WorkspaceWindow {
                 cx,
             );
             match sphere {
-                CloakSphere::Chat => {}
+                CloakSphere::Chat => {
+                    if matches!(
+                        self.quill_page,
+                        Some(QuillSubRoute::Today | QuillSubRoute::Agents)
+                    ) {
+                        self.trigger_agent_home_refresh(cx);
+                    }
+                }
                 CloakSphere::Local => {
                     self.sync_local_from_router(cx);
                 }
@@ -964,7 +1021,7 @@ impl WorkspaceWindow {
                     };
                     return self.start_cloud_mode(route, window, cx);
                 }
-                (true, "s") if self.active_sphere == CloakSphere::Chat && !self.help_open => {
+                (true, "s") if self.chat_is_open() && !self.help_open => {
                     self.toggle_chat_sidebar(cx);
                     return true;
                 }

@@ -7,12 +7,14 @@ All notable changes to Cloak are documented in this file.
 - Give a connected agent local tasks or rotate new cloud tasks through models you choose. Restrict OpenRouter to a named host. Review calls stay on the chosen route.
 - See each subagent’s progress in Chat. Open a result, review a pending request or stop a single worker. Late replies stay with their original task.
 
-- Give a connected agent a task from Coding Agents. In Quill, see the app and route, pause, step through a model call, change direction or stop. Check progress and activity in Agent Home.
+- Give a connected agent a task from Coding Agents. In Quill, see the app and route, pause, step through a model call, change direction or stop. Check progress and activity in Quill → Agents.
 - Find available tools, inspect their permissions and ask for a second opinion. A reviewer gets a separate question without access to tools or project files.
 - Review the full text of a worker’s changes before applying them. Cloak stops stalled workers at their time limit. Pending changes survive restarts and stay available when the recent list fills up.
 - Choose Ask about this page from Agents to start a local draft with help for the current page. Review it before sending.
 - Save an encrypted backup when setting up supported Cloud and Work wallets or Zama and SEAL Sepolia signers. Restore selected accounts without replacing existing keys.
-- Find agent controls in Local → Quill. With [Quill (Predict)](docs/quill.md), opt in to suggestions in a saved chat, confirm release forecasts and review, revise or erase them on this device. Try a fictional market example without an account.
+- Open [Quill](docs/quill.md) straight into Chat. Check Today for recent work, review requests in Agents and browse projects in Research. Keep typing when you dock a chat.
+- In Predict, compare forecasts from your messages and model replies. Try samples offline or load Coinbase events without sharing chats. Paper sizing never sends an order.
+- Search, revise or erase a saved forecast in Memory. Opening a journal keeps newer changes from another window intact.
 - Type as soon as the model picker opens. Escape clears the search, then closes the picker and returns focus to Chat.
 - Dragging across the edge of Quick Bar keeps your draft. A separate click outside closes it.
 - Selected tabs stay in view in narrow windows. Help lists every heading, and controls are easier to read in light and dark themes.

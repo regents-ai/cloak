@@ -197,12 +197,12 @@ impl RegentsWorkbenchView {
             }
             RegentsSlug::Techtree => [2, 6, 7, 8, 10, 11, 12, 13, 14, 17, 21, 22, 23], // Pine
             RegentsSlug::Keyfleet => [0, 1, 2, 5, 7, 10, 11, 12, 13, 14, 17, 19, 24],  // Key
-            RegentsSlug::Patchbay => [1, 3, 6, 8, 10, 11, 12, 13, 14, 16, 17, 18, 22], // Plug
+            RegentsSlug::Patchbay => super::PATCHBAY_MARK,
             RegentsSlug::Autolaunch => [4, 7, 9, 12, 14, 15, 17, 19, 20, 21, 22, 23, 24], // Market
-            RegentsSlug::Chainagent => [2, 3, 4, 7, 9, 11, 12, 13, 15, 17, 20, 21, 22], // Links
-            RegentsSlug::Siwa => [1, 2, 3, 6, 8, 10, 11, 12, 13, 14, 15, 17, 19],      // Passkey
-            RegentsSlug::Defend => [0, 2, 4, 5, 6, 7, 8, 9, 11, 13, 17, 21, 23],       // Keep
-            RegentsSlug::Mobile => [1, 2, 3, 6, 8, 11, 13, 16, 17, 18, 21, 22, 23],    // Handset
+            RegentsSlug::Chainagent => [2, 3, 4, 7, 9, 11, 12, 13, 15, 17, 20, 21, 22],   // Links
+            RegentsSlug::Siwa => [1, 2, 3, 6, 8, 10, 11, 12, 13, 14, 15, 17, 19],         // Passkey
+            RegentsSlug::Defend => [0, 2, 4, 5, 6, 7, 8, 9, 11, 13, 17, 21, 23],          // Keep
+            RegentsSlug::Mobile => [1, 2, 3, 6, 8, 11, 13, 16, 17, 18, 21, 22, 23],       // Handset
         };
         BrandMark::product_mark(cells, size, color)
     }

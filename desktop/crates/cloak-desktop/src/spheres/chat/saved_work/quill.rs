@@ -61,7 +61,7 @@ impl SavedWork {
             .take_if(|r| r.target.scope.thread_id == id);
     }
 
-    pub(super) fn sync_quill_state(&mut self) {
+    pub(super) fn sync_quill_state(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(r) = &self.quill.redirect {
             let valid = !self.locked
                 && self.view.as_ref().is_some_and(|v| {
@@ -73,6 +73,9 @@ impl SavedWork {
                     .matching_pacing(&r.target)
                     .is_some_and(|g| !matches!(g.state, PacingState::Stopped { .. }));
             if !valid {
+                if !self.locked && self.chat_visible && r.input.focus_handle(cx).is_focused(w) {
+                    w.focus(&self.input.focus_handle(cx), cx);
+                }
                 self.clear_quill_state();
             }
         }
@@ -90,17 +93,26 @@ impl SavedWork {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PacingSnapshot> {
-        if self.locked || is_quitting(cx) || !self.showing(&target.scope, cx) {
+        if self.locked || is_quitting(cx) {
             self.clear_quill_state();
+            return None;
+        }
+        if !self.showing(&target.scope, cx) {
+            self.refresh(w, cx);
             return None;
         }
         let gate = self
             .matching_pacing(target)
             .filter(|g| !matches!(g.state, PacingState::Stopped { .. }));
         if gate.is_none() {
-            self.clear_quill_state();
-            self.message = Some("This task ended.".into());
             self.refresh(w, cx);
+            if self
+                .view
+                .as_ref()
+                .is_some_and(|v| v.thread.active_run_generation == target.run_gen)
+            {
+                self.message = Some("This task ended.".into());
+            }
         }
         gate
     }
@@ -130,9 +142,7 @@ impl SavedWork {
             QuillCmd::Step => self.service.skycloak_step_thread(tid, Some(rg)),
         };
         self.message = res.err().map(|_| "Couldn’t update this task.".into());
-        if self.message.is_some() {
-            self.clear_quill_state();
-        }
+        // Only the refreshed task can tell us whether the unsent redirect still belongs to it.
         self.refresh(w, cx);
     }
 

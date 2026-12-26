@@ -21,7 +21,7 @@ use cloak_desktop_service::domains::voice::VoicePackState;
 use cloak_desktop_service::{LifecycleEvent, TrayMenuAction, build_redacted_notification};
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination as D, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute,
-    RegentsSubRoute, SettingsSubRoute as SR, WorkSubRoute,
+    QuillSubRoute, RegentsSubRoute, SettingsSubRoute as SR, WorkSubRoute,
 };
 use cloak_platform::{
     GlobalHotkeyScope, GlobalHotkeySpec, LoginItem, PlatformCapabilities, TrayStatus,
@@ -64,6 +64,18 @@ pub(crate) fn cross_sphere_targets() -> &'static [CrossSphereSearchEntry] {
     static LIST: OnceLock<Vec<CrossSphereSearchEntry>> = OnceLock::new();
     LIST.get_or_init(|| {
         let specs: &[CrossSpec] = cross_rows! {
+            "cross-quill-chat|Quill · Chat|Resume a conversation with your local or cloud model|Quill"
+                => MessagesSquare (0x9276CC, 0x5856D6) false => D::Chat { item_id: None };
+            "cross-quill-today|Quill · Today|Check task results, pending reviews and market matches|Quill"
+                => Activity (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Today };
+            "cross-quill-agents|Quill · Agents|Supervise agents and review proposals, jobs and receipts|Quill"
+                => Cable (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Agents };
+            "cross-quill-memory|Quill · Memory|Find, correct or forget saved forecasts|Quill"
+                => Cpu (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Memory };
+            "cross-quill-predict|Quill · Predict|Match personal conviction and external research to prediction markets on paper|Quill"
+                => Activity (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Predict };
+            "cross-quill-research|Quill · Research|Explore Yukon, Patchbay and Techtree|Quill"
+                => Compass (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Research };
             "cross-local-swarm|Local · Swarm|Offline witnessed model catalog, 8x HTTPS vs confined P2P, and cache export|Local"
                 => GitBranch (0x34C759, 0x30B0C7) true => D::Local { sub: LocalSubRoute::Swarm };
             "cross-local-models|Local · Models|Install, verify, and run on-device GGUF and MLX models privately|Local"
@@ -98,8 +110,7 @@ pub(crate) fn cross_sphere_targets() -> &'static [CrossSphereSearchEntry] {
                 => Zap (0xAF52DE, 0xFF2D55) false => D::work(WorkSubRoute::Darkbloom);
             "cross-work-yukon|Work · Yukon|Local benchmark evaluation runs and trace export|Work"
                 => Compass (0x30B0C7, 0x34C759) false => D::work(WorkSubRoute::Yukon);
-            "cross-apps-firewall|Apps · Firewall & Secret Rules|Per-app routing, secret masking rules, and Agent Home \
-             permissions|Connected Apps"
+            "cross-apps-firewall|Apps · Firewall & Secret Rules|Per-app routing, secret masking rules and tool permissions|Connected Apps"
                 => Cable (0x70859E, 0x4D5C73) false => D::Apps { sub: AppsSubRoute::AppsAndRules };
         };
         specs

@@ -7,8 +7,8 @@ use cloak_core::skycloak::{
 };
 use cloak_desktop_service::domains::agent_home::connected_task_id;
 use cloak_ui_kit::{
-    ActionBar, Btn, FormPageBuilder, Format, MetricStrip, NoticeTone, PageHeader, PostureBanner,
-    Row, ThemeTokens, UiSurface,
+    ActionBar, Btn, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner, Row,
+    ThemeTokens, UiSurface,
 };
 use gpui_kit::component::{Sizable as _, input::Input, v_flex};
 use gpui_kit::*;
@@ -84,7 +84,7 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    pub(crate) fn render_local_skycloak_page(
+    pub(crate) fn render_agent_controls(
         &self,
         narrow_320: bool,
         window: &mut Window,
@@ -119,7 +119,7 @@ impl WorkspaceWindow {
             ))
             .secondary(Btn::view(
                 "local-skycloak-recheck-driver",
-                "Check Driver",
+                "Check driver",
                 Btn::Ghost,
                 locked,
                 |this, cx| {
@@ -136,19 +136,20 @@ impl WorkspaceWindow {
         } else {
             NoticeTone::LiveGreen
         };
-        let held_val = if snap.held_inputs.is_empty() {
-            "Clear (0 held)".into()
-        } else {
+        let held_val = if snap.has_unresolved_held_inputs {
             format!(
-                "{} active (unresolved: {})",
-                snap.held_inputs.len(),
-                snap.has_unresolved_held_inputs
+                "{} held. Check for keys or buttons still pressed.",
+                snap.held_inputs.len()
             )
+        } else if snap.held_inputs.is_empty() {
+            "No keys or buttons held".to_owned()
+        } else {
+            format!("{} held", snap.held_inputs.len())
         };
         let mut posture_bar =
             ActionBar::new("local-skycloak-posture-actions").secondary(Btn::view(
                 "local-skycloak-mode-guide",
-                "Guide Mode (Default)",
+                "Guide mode (default)",
                 if snap.mode == SkycloakMode::Guide {
                     Btn::Primary
                 } else {
@@ -198,45 +199,49 @@ impl WorkspaceWindow {
                 .body(snap.driver_probe.status_summary.clone())
                 .render(cx),
             )
-            .child(MetricStrip::tuples(
-                [
-                    (
-                        "Authority Epoch",
-                        format!(
-                            "Epoch {} · Sem Gen {}",
-                            snap.authority_epoch, snap.semantic_generation
+            .child(
+                UiSurface::row_wrap().gap_3().items_start().children(
+                    [
+                        (
+                            "Session",
+                            format!(
+                                "Epoch {} · Generation {}",
+                                snap.authority_epoch, snap.semantic_generation
+                            ),
                         ),
-                        "Rotates on Stop, lock, or posture change",
-                    ),
-                    (
-                        "Accessibility Backend",
-                        snap.driver_probe.accessibility_backend.clone(),
-                        "Isolated subprocess; no blind click fallback",
-                    ),
-                    (
-                        "Held-Input Ledger",
-                        held_val,
-                        "Unwinds Buttons -> Keys -> Modifiers on Stop",
-                    ),
-                    (
-                        "State & Idempotency",
-                        format!(
-                            "{} observations · {} idempotency keys ({} uncertain)",
-                            snap.stored_observations,
-                            snap.idempotency_records,
-                            snap.uncertain_controller_actions
+                        (
+                            "Desktop driver",
+                            snap.driver_probe.accessibility_backend.clone(),
                         ),
-                        "RFC 8785 JCS Own / Join / Replay / Conflict",
-                    ),
-                ],
-                cx,
-            ))
+                        ("Keys and buttons", held_val),
+                        (
+                            "Action history",
+                            format!(
+                                "{} observations · {} action records · {} uncertain",
+                                snap.stored_observations,
+                                snap.idempotency_records,
+                                snap.uncertain_controller_actions
+                            ),
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(title, value)| {
+                        v_flex()
+                            .flex_basis(px(210.))
+                            .flex_grow(1.)
+                            .min_w_0()
+                            .gap_1()
+                            .child(UiSurface::heading_xs(title))
+                            .child(UiSurface::quiet(value, cx))
+                    }),
+                ),
+            )
             .child(posture_bar.render(cx));
         let guide_card = self.render_skycloak_guide_card(&snap, locked, window, cx);
         let lite_card = self.render_skycloak_lite_card(&snap, locked, busy, narrow_320, cx);
         let mut page = FormPageBuilder::new("local-skycloak-wrap").standalone(
-            PageHeader::new("Quill")
-                .subtitle("Review predictions and supervise your agents.")
+            PageHeader::new("Agent controls")
+                .subtitle("Guide running tasks and check desktop access.")
                 .right(header_actions)
                 .render(cx),
             cx,
@@ -258,13 +263,8 @@ impl WorkspaceWindow {
                 cx,
             );
         }
-        let predict = self.quill_panel(window, cx);
-        let page = if snap.active_pacing_gates.is_empty() {
-            page.standalone(predict, cx).standalone(guide_card, cx)
-        } else {
-            page.standalone(guide_card, cx).standalone(predict, cx)
-        };
-        page.standalone(posture_card, cx)
+        page.standalone(guide_card, cx)
+            .standalone(posture_card, cx)
             .standalone(lite_card, cx)
             .finish_scroll(cx)
     }
