@@ -238,7 +238,8 @@ impl DesktopService {
             let is_pending = matches!(
                 receipt.status,
                 SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous
-            ) || refund_status == CloudRefundStatus::Pending;
+            ) || (receipt.boundless.is_some()
+                && event.status == CloudUsageStatus::Unresolved);
             match receipt.status {
                 SpendReceiptStatus::Released | SpendReceiptStatus::Failed => {
                     failed_or_released_count += 1;
@@ -254,8 +255,14 @@ impl DesktopService {
                         pending_ambiguous.saturating_add(receipt.authorized_max_micro_usd);
                 }
                 SpendReceiptStatus::Settled => {
-                    if refund_status == CloudRefundStatus::Pending {
+                    if is_pending {
+                        // The debit is final, but the net price can still change.
                         pending_count += 1;
+                        pending_ambiguous = pending_ambiguous.saturating_add(
+                            receipt
+                                .actual_charge_micro_usd
+                                .unwrap_or(receipt.authorized_max_micro_usd),
+                        );
                     }
                     let compute = event.compute_value_micro_usd.unwrap_or(0);
                     let diem = event.diem_credits_micro_usd.unwrap_or(0);
