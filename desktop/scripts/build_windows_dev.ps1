@@ -53,7 +53,7 @@ foreach ($req in @($IconSrc, $ManifestTemplate, $NsisTemplate)) {
     }
 }
 
-$ShortVersion = if ($Channel -eq "dev") { "0.12.1-dev" } else { "0.12.1-beta.1" }
+$ShortVersion = if ($Channel -eq "dev") { "0.12.0-dev" } else { "0.12.0-beta.2" }
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "desktop\target" }
 $ProfileArgs = if ($Profile -eq "release") { @("--release") } else { @() }
 $DesktopToolchain = "1.100.1"

@@ -6,7 +6,7 @@
     "macos": "0.11.5",
     "windows": "0.11.5",
     "linux": "0.11.5",
-    "desktopGpui": "0.12.1"
+    "desktopGpui": "0.12.0"
   },
   "releases": {
     "macos": {

@@ -108,7 +108,7 @@ if [ "$CHANNEL" = "dev" ]; then
   DESKTOP_SRC="$ROOT/desktop/packaging/linux/sh.regents.cloak-dev.desktop"
   DESKTOP_NAME="sh.regents.cloak-dev.desktop"
   ICON_BASENAME="sh.regents.cloak-dev.png"
-  SHORT_VERSION="0.12.1-dev"
+  SHORT_VERSION="0.12.0-dev"
   DEFAULT_INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/regents-cloak-gpui-dev"
   if [[ "$DEV_LABEL" == [A-Za-z] ]]; then
     DEV_LABEL="$(printf '%s' "$DEV_LABEL" | tr '[:lower:]' '[:upper:]')"
@@ -122,7 +122,7 @@ else
   DESKTOP_SRC="$ROOT/desktop/packaging/linux/sh.regents.cloak.desktop"
   DESKTOP_NAME="sh.regents.cloak.desktop"
   ICON_BASENAME="sh.regents.cloak.png"
-  SHORT_VERSION="0.12.1-beta.1"
+  SHORT_VERSION="0.12.0-beta.2"
   DEFAULT_INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/regents-cloak-gpui"
 fi
 

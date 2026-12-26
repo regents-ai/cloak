@@ -47,7 +47,7 @@ Options:
   --release            Build optimized release binaries (default)
   --debug              Build unoptimized debug binaries for fast iteration (dev channel only)
   --channel dev|prod   Bundle channel: dev (default, requires <A-Z>) or prod (Cloak.app, requires --no-install --out-bundle)
-  --version <ver>      Override CFBundleShortVersionString (default: 0.12.1-dev for dev, 0.12.1-beta.1 for prod)
+  --version <ver>      Override CFBundleShortVersionString (default: 0.12.0-dev for dev, 0.12.0-beta.2 for prod)
   --out-bundle <path>  Copy verified signed .app bundle to <path> before cleaning staging dir (with --no-install)
   --no-install         Stage, sign, and verify without writing to /Applications
   --no-helpers         Skip building/staging bundled helpers
@@ -295,9 +295,9 @@ BUILD_NUMBER="$(git -C "$ROOT" rev-list --count "${SOURCE_BEFORE%% *}" 2>/dev/nu
 if [ -n "$SHORT_VERSION_OVERRIDE" ]; then
   SHORT_VERSION="$SHORT_VERSION_OVERRIDE"
 elif [ "$CHANNEL" = "prod" ]; then
-  SHORT_VERSION="0.12.1-beta.1"
+  SHORT_VERSION="0.12.0-beta.2"
 else
-  SHORT_VERSION="0.12.1-dev"
+  SHORT_VERSION="0.12.0-dev"
 fi
 
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
