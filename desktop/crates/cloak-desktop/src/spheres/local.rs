@@ -7,6 +7,8 @@ mod break_ui;
 mod catalog;
 mod content_tools;
 mod engines;
+#[cfg(all(feature = "hkv-lab", debug_assertions))]
+mod hkv_lab;
 mod knowledge_rollback;
 mod library;
 mod local_access;
@@ -118,9 +120,7 @@ impl WorkspaceWindow {
                 let prev = s.active_page;
                 s.active_page = target;
                 s.last_synced_sub_tab = coarse;
-                if prev == LocalPage::Engines && target != LocalPage::Engines {
-                    s.engines.cancel_server_scan();
-                }
+                s.finish_page_change(prev);
                 cx.notify();
                 (
                     prev,
@@ -256,9 +256,7 @@ impl WorkspaceWindow {
                 st.last_synced_sub_tab = host_store.local_sub_tab;
                 scan_models = needs_model_disk_scan(st.active_page);
             }
-            if prev_page == LocalPage::Engines && st.active_page != LocalPage::Engines {
-                st.engines.cancel_server_scan();
-            }
+            st.finish_page_change(prev_page);
             if host_store.last_deep_link != st.last_synced_deep_link {
                 st.last_synced_deep_link = host_store.last_deep_link.clone();
             }

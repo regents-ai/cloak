@@ -14,6 +14,7 @@ workspace = true
 default = []
 linux-keyring = ["dep:oo7"]
 dev-private-funds = []
+hkv-lab = []
 
 [dependencies]
 base64.workspace = true

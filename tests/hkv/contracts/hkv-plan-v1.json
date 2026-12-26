@@ -1,0 +1,145 @@
+{
+  "schema": "cloak-hkv-plan/1",
+  "cloak_base": "1ba4894a8450347241a3b9c6c95f843185b6e0f6",
+  "hkv_commit": "29b30469a6405ccbc18466fe9efe968bd89a033c",
+  "model_reference": "mlx-community/Qwen4-35B-A3B-4bit-text",
+  "model_source": "local_verified_only",
+  "source_policy": "synthetic_only",
+  "profiles": {
+    "smoke": {
+      "target_total_tokens": [
+        4096
+      ],
+      "output_budget": 128,
+      "arms": [
+        "stock",
+        "hkv_disk"
+      ],
+      "workloads": [
+        "sustained",
+        "retrieval"
+      ],
+      "warmups": 0,
+      "repetitions": 1,
+      "decision_eligible": false
+    },
+    "paired": {
+      "target_total_tokens": [
+        32768,
+        65536,
+        131072,
+        262144
+      ],
+      "output_budget": 1024,
+      "arms": [
+        "stock",
+        "stock_quantized",
+        "hkv_disk"
+      ],
+      "workloads": [
+        "sustained",
+        "retrieval",
+        "revision",
+        "tools",
+        "project"
+      ],
+      "warmups": 1,
+      "repetitions": 5,
+      "decision_eligible": true
+    },
+    "resume": {
+      "target_total_tokens": [
+        131072,
+        262144
+      ],
+      "output_budget": 1024,
+      "arms": [
+        "stock",
+        "stock_saved",
+        "hkv_disk"
+      ],
+      "workloads": [
+        "resume"
+      ],
+      "starts_by_arm": {
+        "stock": [
+          "replay"
+        ],
+        "stock_saved": [
+          "reopen",
+          "restart"
+        ],
+        "hkv_disk": [
+          "reopen",
+          "restart",
+          "replay"
+        ]
+      },
+      "warmups": 1,
+      "repetitions": 5,
+      "decision_eligible": true
+    },
+    "capacity": {
+      "target_total_tokens": [
+        262144
+      ],
+      "output_budget": 1024,
+      "arms": [
+        "stock",
+        "hkv_disk"
+      ],
+      "workloads": [
+        "switch",
+        "concurrent"
+      ],
+      "sessions": 4,
+      "active_decoders_by_workload": {
+        "switch": 1,
+        "concurrent": 4
+      },
+      "warmups": 1,
+      "repetitions": 5,
+      "decision_eligible": false
+    },
+    "stress": {
+      "target_total_tokens": [
+        1048576
+      ],
+      "output_budget": 1024,
+      "arms": [
+        "stock",
+        "hkv_disk"
+      ],
+      "workloads": [
+        "sustained",
+        "retrieval"
+      ],
+      "warmups": 0,
+      "repetitions": 1,
+      "decision_eligible": false,
+      "explicit_opt_in": true
+    }
+  },
+  "defaults": {
+    "start": "fresh",
+    "sessions": 1,
+    "active_decoders": 1,
+    "prefill_chunk": 1024,
+    "decode": "greedy",
+    "speculation": "off",
+    "hkv_hot_tokens": 512,
+    "hkv_refresh_every": 32,
+    "quality_output_budget": 128,
+    "quality_seeds": [
+      17,
+      29,
+      53,
+      83,
+      101
+    ],
+    "quality_cases_per_seed_per_task": 20,
+    "trial_max_bytes": 32768,
+    "report_max_bytes": 16777216,
+    "max_rows": 8192
+  }
+}

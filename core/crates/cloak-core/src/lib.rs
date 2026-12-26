@@ -37,6 +37,8 @@ pub mod approval_contract;
 pub mod arkhai;
 pub mod attachments;
 pub mod benchmarks;
+#[cfg(all(feature = "hkv-lab", debug_assertions))]
+pub mod hkv_lab;
 pub mod blackthorn;
 pub mod boundless;
 pub mod bridge;

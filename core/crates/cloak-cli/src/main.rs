@@ -43,6 +43,9 @@ use cloak_door::{
 use serde::Serialize;
 use serde_json::json;
 
+#[cfg(all(feature = "hkv-lab", debug_assertions))]
+mod hkv_lab;
+
 /// Regents Cloak cross-platform CLI.
 /// Structurally never logs or echoes raw secrets on check/audit paths.
 #[derive(Debug, Parser)]
@@ -131,6 +134,14 @@ enum Commands {
     Record { #[arg(long, global = true)] json: bool, #[command(subcommand)] action: RecordAction },
     /// Inspect Pearl Inference Platform status, cached catalog, local schema validation, and audit receipts.
     Pearl { #[arg(long)] data_dir: Option<PathBuf>, #[arg(long, global = true)] json: bool, #[command(subcommand)] action: PearlAction },
+    /// Plan or inspect synthetic long-context trials locally.
+    #[cfg(all(feature = "hkv-lab", debug_assertions))]
+    HkvLab {
+        #[command(subcommand)]
+        action: hkv_lab::Action,
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Run 100% offline local LLM benchmarks, inspect/verify signed cloak-bench/1 receipts, or opt-in submit.
     Bench {
         #[arg(long, global = true)]
@@ -666,7 +677,15 @@ fn write_locked_line(lock: &Mutex<()>, bytes: &[u8]) {
 }
 
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        #[cfg(all(feature = "hkv-lab", debug_assertions))]
+        Err(e) if e.use_stderr() && std::env::args_os().nth(1).is_some_and(|arg| arg == "hkv-lab") => {
+            return hkv_lab::invalid("command");
+        }
+        Err(e) => e.exit(),
+    };
+    match cli.command {
         Commands::Status { data_dir, json } => run_status(data_dir, json),
         Commands::Start(a) => run_control(control::Command::Start, a),
         Commands::Pause(a) => run_control(control::Command::Pause, a),
@@ -701,6 +720,8 @@ fn main() -> ExitCode {
         Commands::Siwa { data_dir: d, json, action } => run_cli(|| run_siwa(d, action, json)),
         Commands::Record { json, action } => run_cli(|| run_record(action, json)),
         Commands::Pearl { data_dir: d, json, action } => run_cli(|| run_pearl(d, json, action)),
+        #[cfg(all(feature = "hkv-lab", debug_assertions))]
+        Commands::HkvLab { action, json } => hkv_lab::run(action, json),
         Commands::Bench { data_dir: d, action } => run_cli(|| run_bench(d, action)),
         Commands::Home { data_dir: d, json, action } => run_cli(|| run_home(d, action, json)),
         Commands::Capabilities { config, data_dir, json } => run_cli(|| run_capabilities(config, data_dir, json)),
