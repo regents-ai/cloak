@@ -1,8 +1,8 @@
 {
   "schema": "cloak.gpui.parity-matrix.v1",
   "seedCommit": "f09384b4ee8f6cd4627b2653c74b4bd30c4340aa",
-  "lastCollectedCommit": "5da0641291826c2e10daf539125fb103e56e746c",
-  "totalOutcomes": 1159,
+  "lastCollectedCommit": "a1107e4a8b905222c6d4b104b843cab601a5a56c",
+  "totalOutcomes": 1162,
   "outcomes": [
     {
       "id": "abi.cloak_ffi_handle_close",
@@ -596,6 +596,75 @@
             "timestamp": "2026-12-18T03:19:31Z",
             "artifact": "https://github.com/regents-ai/cloak/actions/runs/50211861665"
           }
+        }
+      },
+      "notes": []
+    },
+    {
+      "id": "capability.shared_wallet_accounts",
+      "category": "capability",
+      "source": "manifest",
+      "line": 1,
+      "origin": "live-a1107e4a8",
+      "destinationOwner": "cloak-core + cloak-door + cloak-desktop-service + Wallets & Recovery",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "id": "capability.shared_wallet_agent_access",
+      "category": "capability",
+      "source": "manifest",
+      "line": 1,
+      "origin": "live-a1107e4a8",
+      "destinationOwner": "cloak-core + cloak-door + cloak-desktop-service + Wallets & Recovery",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "id": "capability.starfish_native_wallet",
+      "category": "capability",
+      "source": "manifest",
+      "line": 1,
+      "origin": "live-a2edf4582",
+      "destinationOwner": "wallet/starfish-native + cloak-desktop-service + Private Funds",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
         }
       },
       "notes": []

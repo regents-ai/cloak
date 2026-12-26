@@ -1,3 +1,6 @@
+mod prover;
+mod wallet;
+
 use super::break_ui::tacit_preview;
 use super::rail_panels::RailPanel;
 use super::rail_panels::{funds_session_open, map_pack_tone};
@@ -28,9 +31,13 @@ type Request = Option<(u64, Arc<str>)>;
 
 #[derive(Default, Clone)]
 pub(super) struct TacitUiState {
+    prover: prover::Prover,
+    wallet: wallet::WalletPanel,
     prover_binary_verified: bool,
     pq_report: Option<PqCoverageReport>,
     live_req: Request,
+    history_req: Request,
+    history_digest: Option<String>,
     pq_req: Request,
     vault_req: Request,
     journal_requested: bool,
@@ -44,24 +51,40 @@ pub(super) struct TacitUiState {
 #[derive(Clone)]
 enum Job {
     Live,
+    History,
     Pq,
     Load,
     Reconcile,
     Import,
+    Wallet,
     Remove(String),
 }
 
 impl TacitUiState {
+    pub(super) fn amount_edited(&mut self) {
+        self.wallet.discard_review();
+    }
+
+    pub(super) fn clear_wallet(&mut self) {
+        self.wallet.reset();
+    }
+
     pub(super) fn cancel_network_only(&mut self) {
-        for (_, id) in [self.live_req.take(), self.pq_req.take()]
-            .into_iter()
-            .flatten()
+        for (_, id) in [
+            self.live_req.take(),
+            self.pq_req.take(),
+            self.history_req.take(),
+        ]
+        .into_iter()
+        .flatten()
         {
             cancel_live_request(&id);
         }
     }
 
     pub(super) fn cancel_in_flight(&mut self) {
+        self.prover.cancel();
+        self.wallet.reset();
         self.cancel_network_only();
         self.vault_req = None;
         self.journal_requested = false;
@@ -103,6 +126,8 @@ fn mine(s: &mut PrivateFundsUiState) {
 }
 
 enum Reply {
+    History(String),
+    Wallet(Arc<cloak_core::starfish_view::WalletView>),
     Coverage(PqCoverageReport),
     Journal(Arc<StarfishJournalView>, Option<usize>),
 }
@@ -131,6 +156,7 @@ impl WorkspaceWindow {
         }
         let (net, slot): (bool, fn(&mut TacitUiState) -> &mut Request) = match job {
             Job::Live => (true, |t| &mut t.live_req),
+            Job::History => (true, |t| &mut t.history_req),
             Job::Pq => (true, |t| &mut t.pq_req),
             _ => (false, |t| &mut t.vault_req),
         };
@@ -141,6 +167,9 @@ impl WorkspaceWindow {
             .entry_mut(&self.window_id);
         if net && let Some((_, old)) = slot(&mut s.tacit).take() {
             return cancel_live_request(&old);
+        }
+        if matches!(job, Job::History) {
+            s.tacit.history_digest = None;
         }
         if matches!(job, Job::Load) {
             s.tacit.journal_requested = true;
@@ -178,19 +207,43 @@ impl WorkspaceWindow {
             })
         };
         let refresh_rails = matches!(job, Job::Import | Job::Reconcile | Job::Remove(_));
-        let picker = matches!(job, Job::Import).then(|| {
+        let picker = matches!(job, Job::Import | Job::Wallet).then(|| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Import Archive".into()),
+                prompt: Some("Open Starfish JSON".into()),
             })
         });
+        let save = matches!(job, Job::History)
+            .then(|| cx.prompt_for_new_path(&svc.data_dir(), Some("starfish-history.json")));
         let work = async move {
             let valid = || current(&svc).filter(|_| active.strong_count() > 0);
             let live = valid().ok_or("Session changed.")?;
             let reply = match job {
-                Job::Import => {
+                Job::History => {
+                    let Ok(Ok(Some(path))) = save.ok_or("Cannot open file picker.")?.await else {
+                        return Ok(None);
+                    };
+                    valid().ok_or("Session changed.")?;
+                    let endpoint = svc.probe_private_funds_tor_readiness().0;
+                    let tor = endpoint.as_deref().map(normalize_tor_proxy);
+                    let (bytes, digest) = svc
+                        .runtime_bridge()
+                        .block_on(history::fetch(
+                            live.security_profile,
+                            live.offline_session_enforced,
+                            tor,
+                            &id,
+                        ))
+                        .map_err(|e| e.message)?;
+                    valid().ok_or("Session changed.")?;
+                    wallet::save_history(&path, &bytes, || valid().is_some()).map_err(
+                        |_| "History not saved. Check the session and choose a new file.",
+                    )?;
+                    Reply::History(digest)
+                }
+                Job::Import | Job::Wallet => {
                     let picked = picker.ok_or("Cannot open file picker.")?.await;
                     let Some(paths) = picked.unwrap_or(Ok(None)).map_err(|e| e.to_string())? else {
                         return Ok(None);
@@ -198,13 +251,17 @@ impl WorkspaceWindow {
                     let path = paths.first().ok_or("Select an archive.")?;
                     valid().ok_or("Session changed.")?;
                     let raw = read_archive(path).map_err(|e| e.to_string())?;
-                    Reply::Journal(
-                        svc.tacit_ingest_archive(&raw)
-                            .map_err(|e| e.message)?
-                            .2
-                            .into(),
-                        None,
-                    )
+                    if matches!(job, Job::Wallet) {
+                        Reply::Wallet(cloak_core::starfish_view::read_view(&raw)?.into())
+                    } else {
+                        Reply::Journal(
+                            svc.tacit_ingest_archive(&raw)
+                                .map_err(|e| e.message)?
+                                .2
+                                .into(),
+                            None,
+                        )
+                    }
                 }
                 Job::Load => Reply::Journal(
                     svc.tacit_journal_view().map_err(|e| e.message)?.into(),
@@ -255,6 +312,13 @@ impl WorkspaceWindow {
                         return;
                     }
                     match result {
+                        Ok(Some(Reply::History(digest))) => t.history_digest = Some(digest),
+                        Ok(Some(Reply::Wallet(view))) => {
+                            if !s.privacy_shield_hidden {
+                                t.wallet.reset();
+                                t.wallet.view = Some(view);
+                            }
+                        }
                         Ok(Some(Reply::Coverage(r))) => t.pq_report = Some(r),
                         Ok(Some(Reply::Journal(view, n))) => {
                             t.apply_journal_view(view, n);
@@ -374,7 +438,8 @@ impl WorkspaceWindow {
             }
         }
         let fetch = Format::pick(t.live_req.is_some(), "Cancel", "Check via Tor");
-        let busy = locked || preview || t.vault_req.is_some() || t.live_req.is_some();
+        let busy =
+            locked || preview || t.vault_req.is_some() || t.live_req.is_some() || t.wallet.busy();
         rows.push(Row::sub(
             "Starfish Beta · Ethereum",
             pools,
@@ -388,6 +453,27 @@ impl WorkspaceWindow {
             ),
             cx,
         ));
+        let exporting = t.history_req.is_some();
+        let history = t.history_digest.as_ref().map_or_else(
+            || "Save public logs from two Ethereum providers via Tor for offline scanning.".into(),
+            |digest| format!("Saved · Compare this SHA-256 in the offline worker\n{digest}"),
+        );
+        rows.push(Row::selectable(
+            "starfish-history-digest",
+            "Starfish history",
+            history,
+            true,
+            tacit_btn(
+                "starfish-history",
+                Format::pick(exporting, "Cancel", "Save history…"),
+                Btn::Ghost,
+                !exporting && (blocked || busy),
+                Job::History,
+                cx,
+            ),
+            cx,
+        ));
+        rows.extend(self.starfish_rows(st, busy || exporting, blocked, cx));
         let count = if view.is_some() {
             archive_summary
         } else if t.vault_req.is_some() {
@@ -543,6 +629,7 @@ impl WorkspaceWindow {
             mine_btn,
             cx,
         ));
+        rows.push(self.tacit_prover_row(st, busy, cx));
         const DIRS: &[&str] = &["tacit", "binaries", ""];
         let verify = self.verify_button(
             "tacit-verify-prover",
@@ -553,7 +640,7 @@ impl WorkspaceWindow {
             cx,
         );
         rows.push(Row::sub(
-            "Tacit Prover",
+            "Tacit V1 Prover",
             "Checks the local binary against Cloak’s manifest. The prover stays stopped.",
             verify,
             cx,

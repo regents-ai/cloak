@@ -22,13 +22,14 @@ pub enum ContextPermissionScope {
     DelegateLocal,
     DelegateCloud,
     WriteDrafts,
+    DraftStarfishTx,
     ReadFinancialInfo,
     ExternalPublication,
     ModifySecurityPosture,
 }
 
 impl ContextPermissionScope {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::ReadLibraryFiles,
         Self::ReadAiProfile,
         Self::ReadMemory,
@@ -36,6 +37,7 @@ impl ContextPermissionScope {
         Self::DelegateLocal,
         Self::DelegateCloud,
         Self::WriteDrafts,
+        Self::DraftStarfishTx,
         Self::ReadFinancialInfo,
         Self::ExternalPublication,
         Self::ModifySecurityPosture,
@@ -49,6 +51,7 @@ impl ContextPermissionScope {
             Self::ReadMemory => "Read local memory", Self::ReadProjects => "Read saved projects",
             Self::DelegateLocal => "Run tasks on this device",
             Self::DelegateCloud => "Send tasks to cloud models",
+            Self::DraftStarfishTx => "Save Starfish proposals to Private Inbox",
             Self::WriteDrafts => "Write drafts to approved output", Self::ReadFinancialInfo => "Read financial & wallet info",
             Self::ExternalPublication => "Publish or post externally",
             Self::ModifySecurityPosture => "Modify security posture or policy",
@@ -59,6 +62,7 @@ impl ContextPermissionScope {
             Self::ReadLibraryFiles => "read_library_files", Self::ReadAiProfile => "read_ai_profile", Self::ReadMemory => "read_memory",
             Self::ReadProjects => "read_projects", Self::WriteDrafts => "write_drafts",
             Self::DelegateLocal => "delegate_local", Self::DelegateCloud => "delegate_cloud",
+            Self::DraftStarfishTx => "draft_starfish_tx",
             Self::ReadFinancialInfo => "read_financial_info", Self::ExternalPublication => "external_publication",
             Self::ModifySecurityPosture => "modify_security_posture",
         }
@@ -69,6 +73,7 @@ impl ContextPermissionScope {
             "read_memory" | "memory" => Some(Self::ReadMemory), "read_projects" | "projects" => Some(Self::ReadProjects),
             "delegate_local" => Some(Self::DelegateLocal),
             "delegate_cloud" => Some(Self::DelegateCloud),
+            "draft_starfish_tx" => Some(Self::DraftStarfishTx),
             "write_drafts" | "drafts" => Some(Self::WriteDrafts), "read_financial_info" | "financial" => Some(Self::ReadFinancialInfo),
             "external_publication" | "publish" => Some(Self::ExternalPublication),
             "modify_security_posture" | "posture" => Some(Self::ModifySecurityPosture),
@@ -251,6 +256,9 @@ impl PermissionCenter {
         if scope.is_hard_blocked() {
             return Err(format!("{} is hard-blocked and can never be granted.", scope.title()));
         }
+        if scope == ContextPermissionScope::DraftStarfishTx && allowed_output_folder.is_some() {
+            return Err("Starfish proposals can only go to Private Inbox.".into());
+        }
         let app_name = app_name.into();
         let (expires_at, remaining_uses) = match duration {
             PermissionDuration::Once => (Some(now + Duration::minutes(5)), Some(1)),
@@ -416,6 +424,30 @@ impl PermissionCenter {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn starfish_proposals_require_a_separate_per_app_grant() {
+        use ContextPermissionScope::{DraftStarfishTx, WriteDrafts};
+        use PermissionCheckOutcome::{Allowed, NeedsPrompt};
+        use PermissionDuration::{Once, UntilRevoked};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut center = PermissionCenter::open(dir.path());
+        let (a, b, now) = (Uuid::new_v4(), Uuid::new_v4(), Utc::now());
+        assert_eq!(ContextPermissionScope::parse(DraftStarfishTx.as_str()), Some(DraftStarfishTx));
+        center.grant(a, "A", WriteDrafts, UntilRevoked, vec![], now).unwrap();
+        assert_eq!(center.check_and_consume(a, "A", DraftStarfishTx, now), NeedsPrompt);
+        assert!(center.grant_with_options(a, "A", DraftStarfishTx, Once, vec![], Some("folder".into()), None, now).is_err());
+        center.grant(a, "A", DraftStarfishTx, Once, vec![], now).unwrap();
+        assert_eq!(center.check_and_consume(b, "B", DraftStarfishTx, now), NeedsPrompt);
+        assert!(center.granted_scopes(a, now).unwrap().contains(&DraftStarfishTx));
+        assert!(matches!(center.check_and_consume(a, "A", DraftStarfishTx, now), Allowed { .. }));
+        assert_eq!(center.check_and_consume(a, "A", DraftStarfishTx, now), NeedsPrompt);
+        let grant = center.grant(b, "B", DraftStarfishTx, UntilRevoked, vec![], now).unwrap();
+        assert_eq!(center.check_and_consume(b, "B", WriteDrafts, now), NeedsPrompt);
+        assert!(center.revoke(grant.id));
+        assert_eq!(center.check_and_consume(b, "B", DraftStarfishTx, now), NeedsPrompt);
+    }
 
     #[test]
     fn hard_blocks_financial_and_publish_and_consumes_once_grant() {

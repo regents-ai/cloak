@@ -1,8 +1,51 @@
-# Tacit V2 STARFISH, Swarm Node (`Prove`), and ERC-8810 PQ Recovery (Dev-Preview)
+# Tacit in Cloak 0.12
+
+## Native Starfish Beta wallet
+
+Private → Tacit uses [Tacit’s Rust wallet](https://github.com/z0r0z/tacit/tree/7bacc0a480fab812c097dcaa84cba5a650963b77/contracts/starfish/wallet), ledger and spend prover in the desktop process. No terminal, Node, browser, separate SDK installation or Ziren block prover is needed for a wallet proof. This is unreleased development code. Use disposable test identities only.
+
+### Setup
+
+Unlock Private and open Tacit. Each profile holds one Starfish wallet. Setup cannot overwrite it.
+
+- **Choose account…** lists available local Ethereum accounts. Check the full address and use **Next** to switch. For a new identity, choose **Sign and open**. To recover a previous Ethereum-based Tacit V2 identity, copy its public Starfish Beta address or `tacit2:` fingerprint and choose **Paste and compare…**. Confirm the account through the operating system. A mismatch stops setup before saving.
+- **Create** generates an independent wallet and requires an encrypted backup. Choose this for separation from your Ethereum identity.
+- **Restore** opens a Cloak Starfish backup. **Import root** takes the original 32-byte Tacit V2 root as 64 hex characters. Never paste a mnemonic, Ethereum private key, signature or derived seed into this field.
+
+**Treat the Tacit signature like a spending key.** Cloak signs only Tacit’s fixed [V2 identity message](https://github.com/z0r0z/tacit/blob/7bacc0a480fab812c097dcaa84cba5a650963b77/dapp/identity-message.js#L20-L33) locally during Ethereum setup. Anyone who obtains the same signature can regenerate the same [Starfish root](https://github.com/z0r0z/tacit/blob/7bacc0a480fab812c097dcaa84cba5a650963b77/contracts/starfish/wallet/src/keys.rs#L104-L111). Never sign it for another site or share it with an agent. Reusing the signature across apps reuses the identity. A different signing method can produce a different wallet, even for the same address.
+
+Cloak seals only the derived root in the Starfish vault. Archiving the Ethereum account prevents new setup with that account while archived. Changing the default, archiving or unarchiving leaves a configured Starfish wallet usable. Archiving cannot revoke a signature or protect a compromised identity.
+
+Choose **Back up…** for any configured wallet. Enter a strong passphrase of at least 12 characters twice. Save the encrypted `.cloakstar` file in a private folder. Cloak reads it back to verify it. Store the passphrase separately. This file recovers only the Starfish root. Keep the original Ethereum backup and track pending spends separately.
+
+Choose **Receive** and compare the fingerprint with an independent record. Share the full address. Enable Tor and choose **Scan notes**. Two public Ethereum endpoints must agree on the finalized block, contract state and published history. The app replays that history and decrypts notes locally. No wallet address goes to either endpoint. A failed scan produces no usable checkpoint. Agreement cannot independently prove Ethereum finality or block validity.
+
+### Review and prove
+
+1. Choose ETH, TAC, DAI or wstETH and enter the amount. **Deposit** takes tokens. **Send** and **Withdraw** take pool shares. For Send, copy the full Beta address first. For Withdraw, copy the Ethereum destination first. Confirm the displayed fingerprint or address independently.
+2. Alternatively, an authorized local agent can use `cloak_starfish_propose_tx` with the separate `draft_starfish_tx` grant. Copy the draft from Private Inbox and choose **Paste proposal**. An agent cannot load the wallet, see balances, approve or request a proof.
+3. For deposits copy your Ethereum refund address. Choose **Check details**. Review the wallet, asset, amount, recipient, fee, rate and public payout or refund. Choose **Approve and save** and confirm through the operating system. Keep the output private on encrypted storage. Anyone with a spend proof may be able to spend the notes. No transaction is signed, sent to a leader or submitted on chain by Cloak.
+4. Scan again before another payment. After a reservation, cancellation or an interrupted export can leave the inputs blocked. Reconcile against pending activity and fresh history. A restored wallet cannot see reservations made on another machine. Never use two copies concurrently. A completed export provides no evidence of settlement.
+
+### Frozen pools
+
+Scan a frozen pool and choose **Review exit**. Copy the original lowercase payout address and choose **Check details**. Select a JSON file with just the [recovery evidence object](../wallet/starfish-worker/RECOVERY.md) for the exact scan timestamp. Independently verify its reads at the displayed Ethereum block. The app checks commitment and binding delays, prepares batches of up to five notes and can prepare credit withdrawals. It never constructs a binding that exposes private keys. Binding and submission remain external.
+
+### Integration
+
+The [Rust wallet library](../wallet/starfish-native) contains replay, proof construction, recovery, encrypted backups and sealed storage. The desktop workspace pins its dependencies. Cloak’s desktop service handles the Tor read, session checks, owner prompt, proof lease and export. The engine can be tested independently of the graphical application.
+
+### Scope
+
+Cloak adds an agent Inbox with separate permissions, a local owner check and OS-backed reservations. Compared with the upstream web wallet, setup and proving require no extra runtime, but direct settlement, live leader checks and automatic recovery evidence collection are unavailable. OS keychain availability, full UI interaction and settlement on release hardware remain unqualified. On Mac, Windows and Linux this is **implemented in source**, unreleased and inactive until setup. Production enforcement remains unverified.
+
+The [optional offline worker and separate block prover](../wallet/starfish-worker/README.md) remain available for compatibility. An imported report is display-only. The Alpha addresses below are historical.
+
+# Historical Tacit Alpha and Swift preview
 
 ## Compile-Time Release Exclusion Gate
 
-All Tacit, STARFISH V2, Swarm Node, and ERC-8810 preview surfaces are strictly compile-time gated and compiled **out** of release builds:
+The legacy Tacit, STARFISH V2, Swarm Node, and ERC-8810 preview surfaces were strictly compile-time gated and compiled **out** of release builds:
 
 - **Rust crates (`cloak-core`, `cloak-door`, `cloak-ffi`):** `--features dev-private-funds`
 - **macOS Swift (`RegentsCloak`, `CloakChat`, `CloakDoor`):** `-Xswiftc -DCLOAK_DEV_PRIVATE_FUNDS`
@@ -11,7 +54,7 @@ All Tacit, STARFISH V2, Swarm Node, and ERC-8810 preview surfaces are strictly c
   - Release builds omit both flags, and `scripts/build_cloak_ffi.sh` (`FORBIDDEN_RE` including `erc8810|tacit|starfish|aztec|dev_private_funds`) + `scripts/verify_prod_exclusion.py` verify zero preview symbols or strings exist in release Mach-O binaries or static libraries.
 - **No runtime env-var unlock:** Release binaries have no environment variable or hidden toggle that reveals Tacit/STARFISH or Private Funds dev previews.
 
-## Verified Mainnet Contracts (STARFISH V2 & ERC-8810)
+## Legacy Alpha contracts (STARFISH V2 & ERC-8810)
 
 | Contract | Ethereum Mainnet Address | Role |
 |---|---|---|

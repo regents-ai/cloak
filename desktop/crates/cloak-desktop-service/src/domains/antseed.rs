@@ -90,6 +90,8 @@ pub struct AntseedActionRequest {
     pub destination: Option<String>,
     #[serde(default)]
     pub payer_wallet_kind: Option<String>,
+    #[serde(default)]
+    pub expected_payer: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -155,7 +157,7 @@ mod enabled {
     use crate::domains::agent_home::{live_posture_from_meta, resolve_live_policy_for_mutation};
     use crate::domains::antseed_colony::ColonyWorkerController;
     use crate::domains::workspace_agent::runtime::{
-        load_provider_api_key_readonly, load_provider_wallet_readonly,
+        load_app_wallet_readonly, load_provider_api_key_readonly,
     };
     use crate::service::{DesktopService, wire_to_profile};
 
@@ -359,6 +361,14 @@ mod enabled {
 
     /// Reuses Cloak's existing encrypted Base EVM wallets (`WalletKind::Tempo` from Boundless,
     /// `WalletKind::Surplus`, or `WalletKind::Venice`) without creating a separate wallet store.
+    fn load_provider_wallet_readonly(
+        kind: WalletKind,
+        dir: &Path,
+        ro: Option<&Path>,
+    ) -> Result<Option<(String, WalletSigningKey)>, String> {
+        load_app_wallet_readonly(&format!("antseed.{}", wallet_kind_id(kind)), dir, ro)
+    }
+
     fn list_base_x402_wallets_readonly(
         data_dir: &Path,
         ro: Option<&Path>,
@@ -1218,11 +1228,22 @@ mod enabled {
             } else {
                 "antseed://base/8453"
             };
+            let prompt = if act == "x402_topup" {
+                let payer = req
+                    .expected_payer
+                    .as_deref()
+                    .ok_or("Refresh the selected Base wallet before paying.")?;
+                let (_, amount) =
+                    parse_antseed_topup_usd(req.amount_usdc.as_deref().unwrap_or(""))?;
+                format!("Pay {amount} USDC on Base from {payer} for Antseed")
+            } else {
+                format!("Confirm Antseed action: {act}")
+            };
             let (binding, exp_gen, exp_meta_epoch) = self.authorize_antseed_effect(
                 &format!("antseed.{act}"),
                 stage,
                 req.destination.as_deref().unwrap_or(default_dest),
-                &format!("Confirm Antseed action: {act}"),
+                &prompt,
                 "USDC",
                 &json!({
                     "action": act,
@@ -1230,6 +1251,7 @@ mod enabled {
                     "amountUsdc": req.amount_usdc,
                     "payoutWallet": req.payout_wallet,
                     "payerWalletKind": req.payer_wallet_kind,
+                    "payerAddress": req.expected_payer,
                 }),
             )?;
 
@@ -1378,6 +1400,11 @@ mod enabled {
                         &dir,
                         ro_dir.as_deref(),
                     )?;
+                    if req.expected_payer.as_deref() != Some(payer_addr.as_str()) {
+                        return Err(
+                            "The Base payer changed. Refresh and approve the top-up again.".into(),
+                        );
+                    }
                     self.ensure_authorized_posture_live(
                         exp_gen,
                         exp_meta_epoch,

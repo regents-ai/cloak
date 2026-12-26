@@ -86,6 +86,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
         CloakDestination::Cloud { sub } => {
             let name = match sub {
                 CloudSubRoute::Overview => "Overview",
+                CloudSubRoute::Wallets => "Wallets",
                 CloudSubRoute::ZkApi => "Anon Inference",
                 CloudSubRoute::Near => "NEAR AI",
                 CloudSubRoute::Phala => "Phala",

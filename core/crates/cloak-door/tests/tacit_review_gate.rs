@@ -7,6 +7,7 @@ fn tacit_review_tool_is_advertised_in_local_capabilities() {
     for name in [
         "cloak_tacit_review",
         "cloak_tacit_registry",
+        "cloak_starfish_propose_tx",
         "cloak_starfish_verify_archive",
         "cloak_tacit_journal_status",
     ] {
@@ -25,8 +26,10 @@ async fn tacit_mcp_tools_enforce_scope_remote_lease_and_actionable_errors() {
     use std::sync::Arc;
 
     use axum::body::to_bytes;
+    use chrono::Utc;
     use cloak_core::{
-        AiProfileCategory, AiProfileEntry, ContextPermissionScope, PermissionCheckOutcome,
+        AiProfileCategory, AiProfileEntry, ContextPermissionScope, PermissionCenter,
+        PermissionCheckOutcome, PermissionDuration, PrivateInboxSource, PrivateInboxStore,
         ProjectProfile, SecurityProfile,
     };
     use cloak_door::context_api::{
@@ -45,13 +48,16 @@ async fn tacit_mcp_tools_enforce_scope_remote_lease_and_actionable_errors() {
     }
 
     impl ContextBackend for TacitTestBackend {
+        fn granted_scopes(&self, app: Uuid) -> Option<Vec<ContextPermissionScope>> {
+            PermissionCenter::open(&self.dir).granted_scopes(app, Utc::now())
+        }
         fn check_permission(
             &self,
-            _: Uuid,
-            _: &str,
-            _: ContextPermissionScope,
+            app: Uuid,
+            name: &str,
+            scope: ContextPermissionScope,
         ) -> PermissionCheckOutcome {
-            PermissionCheckOutcome::NeedsPrompt
+            PermissionCenter::open(&self.dir).check_and_consume(app, name, scope, Utc::now())
         }
         fn prompt_user<'a>(
             &'a self,
@@ -99,13 +105,23 @@ async fn tacit_mcp_tools_enforce_scope_remote_lease_and_actionable_errors() {
             _: Uuid,
             _: &str,
             request: &ContextDraftRequest,
-            _: Option<&str>,
+            folder: Option<&str>,
         ) -> Result<ContextDraftResult, DoorFailure> {
+            assert_eq!(request.destination.as_deref(), Some("inbox"));
+            assert!(folder.is_none() && request.folder_path.is_none());
+            let saved = PrivateInboxStore::open(&self.dir)
+                .add_item(
+                    Some(request.title.clone()),
+                    request.content.clone(),
+                    PrivateInboxSource::Note,
+                    None,
+                )
+                .unwrap();
             Ok(ContextDraftResult {
                 destination: "inbox".into(),
                 title: request.title.clone(),
                 path: None,
-                inbox_item_id: Some(Uuid::nil()),
+                inbox_item_id: Some(saved.id),
             })
         }
         fn taskmarket_data_dir(&self) -> PathBuf {
@@ -237,6 +253,80 @@ async fn tacit_mcp_tools_enforce_scope_remote_lease_and_actionable_errors() {
     let j_json: Value = serde_json::from_str(j_text).unwrap();
     assert_eq!(j_json["activeOpCount"], json!(0));
     assert_eq!(j_json["needsReconcileCount"], json!(0));
+
+    // A generic WriteDrafts grant cannot authorize structured Starfish proposals.
+    let tool = "cloak_starfish_propose_tx";
+    let to = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+    let args = json!({"action":"withdraw","asset":"DAI","amount":"7.25","recipient":to});
+    let call = |name: &str, args: &Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":name,"arguments":args}})
+    };
+    let once = |scope| {
+        PermissionCenter::open(tmp.path())
+            .grant(
+                Uuid::nil(),
+                "agent",
+                scope,
+                PermissionDuration::Once,
+                vec![],
+                Utc::now(),
+            )
+            .unwrap()
+    };
+    let inbox = || PrivateInboxStore::open(tmp.path()).list();
+    let before = inbox().len();
+    once(ContextPermissionScope::WriteDrafts);
+    let denied = call_mcp(&deny_b, call(tool, &args), None).await;
+    assert_eq!(denied["error"]["data"]["code"], "permission_denied");
+    once(ContextPermissionScope::DraftStarfishTx);
+    let remote = call_mcp(&allow_b, call(tool, &args), Some(&[tool.into()])).await;
+    assert_eq!(remote["error"]["data"]["code"], "remote_mcp_tool_forbidden");
+
+    // Discovery and malformed requests must leave the one-time permission untouched.
+    let query = call("cloak_find_integrations", &json!({"query":tool}));
+    let found = call_mcp(&deny_b, query, None).await;
+    let row = &found["result"]["structuredContent"]["actions"][0];
+    assert_eq!(row["permissions"], json!(["draft_starfish_tx"]));
+    assert_eq!(row["access"], "granted");
+    assert_eq!(row["assignableRead"], false);
+    assert_eq!(row["inputSchema"]["additionalProperties"], false);
+    for (key, value) in [
+        ("execute", json!(true)),
+        ("folderPath", json!("out")),
+        ("chainId", json!(1)),
+        ("amount", json!(7.25)),
+        ("recipient", json!("example-sensitive-input")),
+    ] {
+        let mut bad = args.clone();
+        bad[key] = value;
+        let failed = call_mcp(&deny_b, call(tool, &bad), None).await;
+        assert_eq!(failed["error"]["data"]["code"], "invalid_starfish_proposal");
+        assert!(!failed.to_string().contains("example-sensitive-input"));
+    }
+    let duplicate = call(tool, &args)
+        .to_string()
+        .replace(r#""amount":"#, r#""amount":"1","amount":"#);
+    let resp = handle_mcp_jsonrpc(&deny_b, Uuid::nil(), "agent", duplicate.as_bytes()).await;
+    let raw = to_bytes(resp.into_body(), 4096).await.unwrap();
+    let failed: Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(failed["error"]["data"]["code"], "invalid_starfish_proposal");
+    assert_eq!(inbox().len(), before);
+
+    let saved = call_mcp(&deny_b, call(tool, &args), None).await;
+    let result = &saved["result"]["structuredContent"];
+    assert_eq!(result["status"], "draft_saved");
+    assert_eq!(result["canExecute"], false);
+    assert_eq!(result["requiresOwnerReview"], true);
+    assert!(!saved.to_string().contains(to));
+    assert!(!saved.to_string().contains("7.25"));
+    let id = result["inboxItemId"].as_str().unwrap();
+    let draft = inbox().into_iter().find(|i| i.id.to_string() == id).unwrap();
+    assert!(draft.content.contains("7.25 DAI pool shares"));
+    let parsed = cloak_core::starfish_proposal::parse(&draft.content).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), args);
+    let replay = call_mcp(&deny_b, call(tool, &args), None).await;
+    assert_eq!(replay["error"]["data"]["code"], "permission_denied");
+    assert_eq!(inbox().len(), before + 1);
     assert!(
         !cloak_core::starfish_journal::default_starfish_journal_path(tmp.path()).exists(),
         "cloak_tacit_journal_status must be strictly side-effect free on read"

@@ -1,5 +1,7 @@
 //! Host-side Local Context API (`/v1/context/*`) & Streamable HTTP MCP (`/v1/context/mcp`).
 pub mod discovery;
+mod shared_wallet;
+mod starfish;
 
 use std::{path::PathBuf, sync::Arc};
 use axum::http::StatusCode;
@@ -122,6 +124,8 @@ pub trait ContextBackend: Send + Sync {
         Err((501, "peer_bridge_unavailable", format!("Cloak Peer Bridge MCP tool '{name}' is not attached to this backend.")))
     }
     fn granted_scopes(&self, _app: Uuid) -> Option<Vec<ContextPermissionScope>> { None }
+    fn wallet_access_epoch(&self) -> Option<(u64, u64)> { None }
+    fn on_wallet_proposal(&self) {}
     fn supports_assignments(&self) -> bool { false }
     fn assignment<'a>(
         &'a self, _request: crate::delegate_mcp::assignment::Request,
@@ -276,6 +280,9 @@ fn local_only_mcp_tools() -> Vec<Value> {
         crate::delegate_mcp::tool_definition(),
         crate::delegate_mcp::assignment::tool_definition(),
         discovery::tool_definition(),
+        shared_wallet::list_definition(),
+        shared_wallet::proposal_definition(),
+        starfish::tool_definition(),
         mcp_tool_def("cloak_tacit_review",
             "Save an offline Tacit/STARFISH/Prove/PQ review checklist in Private Inbox with draft permission. No wallet access.",
             props_map(&[], &[("path", enum_prop(&["Pay", "STARFISH", "Prove", "PQ"]))]), &["path"], false),
@@ -402,6 +409,8 @@ pub(crate) fn domain_required_scopes(name: &str, args: &Value, is_remote: bool) 
     let action = args.get("action").and_then(Value::as_str);
     match name {
         "cloak_regents_describe" | "cloak_regents_prepare" | "cloak_find_integrations" => &[],
+        // Account grants are separate from the generic permission scopes.
+        shared_wallet::LIST | shared_wallet::PROPOSE => &[],
         "cloak_get_profile" => &[S::ReadAiProfile],
         "cloak_get_memory" => &[S::ReadMemory],
         "cloak_search_library" | "cloak_swarm_dedupe_scan" => &[S::ReadLibraryFiles],
@@ -409,6 +418,7 @@ pub(crate) fn domain_required_scopes(name: &str, args: &Value, is_remote: bool) 
         "cloak_delegate" | "cloak_assign" if args.get("target").and_then(Value::as_str)
             .is_some_and(|t| matches!(t, "cloud" | "waterfall")) => &[S::DelegateCloud],
         "cloak_delegate" | "cloak_assign" => &[S::DelegateLocal],
+        starfish::TOOL => &[S::DraftStarfishTx],
         "cloak_write_draft" | "cloak_wallet_propose_tx" | "cloak_tacit_review" | "cloak_seal_draft_review"
         | "cloak_imd_draft_request" | "cloak_imd_propose_request" | "cloak_swarm_propose_download"
         | "cloak_swarm_export_hf_cache" | "cloak_peer_send" | "cloak_peer_spawn" | "cloak_peer_stop"
@@ -483,6 +493,7 @@ pub(crate) async fn dispatch_mcp_tool_call(
             json_val(validate_and_write_draft(backend, app_id, app_name, &draft_req, grant.allowed_output_folder.as_deref())?)
         }
         "cloak_find_integrations" if !is_remote => discovery::dispatch(backend, app_id, args),
+        starfish::TOOL if !is_remote => starfish::dispatch(backend, app_id, app_name, args).await,
         "cloak_assign" if !is_remote => {
             crate::delegate_mcp::assignment::dispatch(backend, app_id, app_name, args).await
         }
@@ -533,6 +544,10 @@ pub(crate) async fn dispatch_mcp_tool_call(
             ).map_err(|e| DoorFailure::bad_request(e.code, e.message))?;
             write_inbox_only_draft(backend, app_id, app_name, name, title, content,
                 "cloak_seal_draft_review may only write drafts to Private Inbox.").await
+        }
+        shared_wallet::LIST | shared_wallet::PROPOSE => {
+            validate_remote_mcp(name, is_remote, eff_profile, offline)?;
+            shared_wallet::dispatch(backend, app_id, name, args).await
         }
         "cloak_wallet_propose_tx" if !is_remote => {
             auth(S::WriteDrafts).await?;
@@ -764,6 +779,17 @@ pub async fn handle_mcp_jsonrpc_scoped(
                 return (rpc_err(id, -32003, format!("Tool '{name}' is not enabled on this Remote MCP Bridge lease."),
                     Some(json!({"code": "remote_mcp_tool_forbidden"}))), 0);
             }
+            // Value collapses duplicate keys. Reject ambiguous transaction details before prompting.
+            if matches!(name, shared_wallet::LIST | shared_wallet::PROPOSE)
+                && cloak_core::jcs::parse_strict_json_no_dups(body).is_err()
+            {
+                return (rpc_err(id, -32602, "Use each wallet field exactly once.",
+                    Some(json!({"code": "invalid_wallet_request"}))), 0);
+            }
+            if name == starfish::TOOL && cloak_core::jcs::parse_strict_json_no_dups(body).is_err() {
+                return (rpc_err(id, -32602, "Use each Starfish field exactly once.",
+                    Some(json!({"code": "invalid_starfish_proposal"}))), 0);
+            }
             let args = params.get("arguments").cloned().unwrap_or(Value::Null);
             match dispatch_mcp_tool_call(backend, app_id, app_name, name, &args, allowed_tools.is_some()).await {
                 Ok(None) => (rpc_err(id, -32601, format!("Unknown tool '{name}'"), None), 0),
@@ -856,11 +882,13 @@ fn queue_agent_wallet_proposal(data_dir: &std::path::Path, app_id: Uuid, app_nam
 
 #[cfg(test)]
 mod tests {
+    mod wallet_access;
     use super::*;
     use axum::body::to_bytes;
     use cloak_core::TaskmarketController;
     struct DummyBackend { dir: PathBuf, allow: bool }
     impl ContextBackend for DummyBackend {
+        fn wallet_access_epoch(&self) -> Option<(u64, u64)> { self.allow.then_some((1, 1)) }
         fn check_permission(&self, _: Uuid, _: &str, _: ContextPermissionScope) -> PermissionCheckOutcome { PermissionCheckOutcome::NeedsPrompt }
         fn prompt_user<'a>(&'a self, _: Uuid, _: &'a str, _: ContextPermissionScope, _: &'a str) -> BoxFuture<'a, ContextPermissionDecision> {
             let allow = self.allow;

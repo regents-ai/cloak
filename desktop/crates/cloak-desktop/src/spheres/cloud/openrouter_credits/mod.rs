@@ -417,6 +417,7 @@ impl WorkspaceWindow {
         &mut self,
         quote: OpenRouterCreditQuote,
         offer: OpenRouterTempoOffer,
+        expected_payer: String,
         stamp: CloudPostureStamp,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -437,6 +438,7 @@ impl WorkspaceWindow {
             let expired = quote.is_expired(Utc::now());
             let pay_owner = owner.clone();
             let q_exec = quote.clone();
+            let payer = expected_payer.clone();
             let tok = offer.token;
             dialog
                 .overlay_closable(!busy)
@@ -477,12 +479,8 @@ impl WorkspaceWindow {
                                 Row::kv("Platform fee", None, format_micro_usd(offer.fee_micro_usd), cx),
                                 Row::kv("Network", None, format!("Tempo Mainnet (Chain {}) · {gas_label}", offer.chain_id), cx),
                                 Row::kv("Transport", None, net_label, cx),
-                                Row::kv(
-                                    "Deposit recipient",
-                                    None,
-                                    Format::middle_truncate(&offer.recipient, 26),
-                                    cx,
-                                ),
+                                Row::kv("Payer", None, expected_payer.clone(), cx),
+                                Row::kv("Deposit recipient", None, offer.recipient.clone(), cx),
                                 Row::kv(
                                     "Idempotency-Key",
                                     None,
@@ -510,7 +508,9 @@ impl WorkspaceWindow {
                             move |_, w, cx| {
                                 w.close_dialog(cx);
                                 pay_owner.update(cx, |this, cx| {
-                                    this.execute_openrouter_purchase(q_exec.clone(), tok, stamp, cx);
+                                    this.execute_openrouter_purchase(
+                                        q_exec.clone(), tok, payer.clone(), stamp, cx,
+                                    );
                                 });
                             },
                         ))
@@ -523,6 +523,7 @@ impl WorkspaceWindow {
         &mut self,
         quote: OpenRouterCreditQuote,
         token: OpenRouterTempoToken,
+        expected_payer: String,
         stamp: CloudPostureStamp,
         cx: &mut Context<Self>,
     ) {
@@ -533,6 +534,21 @@ impl WorkspaceWindow {
             self.openrouter_credits_ui.active_quote = None;
             return cx.notify();
         }
+        if self
+            .service
+            .openrouter_credits_snapshot()
+            .tempo_wallet_address
+            .as_ref()
+            != Some(&expected_payer)
+        {
+            self.openrouter_credits_ui.invalidate_network_state();
+            self.openrouter_credits_ui.status_note = Some((
+                NoticeTone::SecurityOrange,
+                "Payment account changed. Check the address and request a new quote.".into(),
+                stamp,
+            ));
+            return cx.notify();
+        }
         let via_tor = self.openrouter_via_tor(stamp, cx);
         let op_gen = self.openrouter_credits_ui.op_gen;
         self.openrouter_credits_ui.pay_busy = true;
@@ -541,9 +557,9 @@ impl WorkspaceWindow {
             "Waiting for biometric / owner verification…".into(),
             stamp,
         ));
-        let rx = self
-            .service
-            .openrouter_execute_purchase_async(quote, token, via_tor);
+        let rx =
+            self.service
+                .openrouter_execute_purchase_async(quote, token, via_tor, expected_payer);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = rx

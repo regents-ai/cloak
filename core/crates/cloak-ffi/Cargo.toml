@@ -15,6 +15,7 @@ crate-type = ["staticlib", "rlib"]
 
 [features]
 default = []
+swift-production = ["cloak-core/swift-production"]
 dev-private-funds = ["cloak-core/dev-private-funds", "cloak-door/dev-private-funds"]
 
 [dependencies]

@@ -372,7 +372,121 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         records,
     )
 
+    # The desktop shells share the same Rust callers. Behavioral evidence still
+    # belongs to one exact source snapshot and one target OS at a time.
+    def wallet_capability(
+        capability_id: str, files: list[str], site: str, implemented: bool, wired: bool,
+        default_state: str, delta: str, gate: str = "none",
+    ) -> dict[str, object]:
+        platforms = ["macos", "windows", "linux"]
+        present = implemented and all(_read(path) for path in files)
+        passed, verification = evaluate_behavioral_verification(capability_id, platforms, files, records)
+        return {
+            "id": capability_id,
+            "pillar": "Private Funds",
+            "platform": "cross_platform_desktop",
+            "release": "source",
+            "featureGate": gate,
+            "runtimePackDependency": None,
+            "defaultState": default_state,
+            "enforcementSite": site,
+            "sourceImplementation": "present" if present else "absent",
+            "callerWiring": {
+                platform: "wired" if present and wired else "pending"
+                for platform in ("rustCore", *platforms)
+            },
+            "behavioralVerification": verification,
+            "releasedArtifactAvailability": _unreleased_artifact_note(),
+            "verificationEvidence": files,
+            "statusTier": status_tier(present, wired, passed),
+            "releaseDeltaNote": delta,
+        }
+
+    core = "core/crates/cloak-core/src"
+    door = "core/crates/cloak-door/src"
+    service = "desktop/crates/cloak-desktop-service/src/domains"
+    panel = "desktop/crates/cloak-desktop/src/spheres"
+    center = f"{panel}/cloud/overview/wallet_center"
+    shared_files = [
+        "desktop/Cargo.lock",
+        *(f"{core}/{name}.rs" for name in (
+            "credentials", "storage", "shared_wallet", "shared_wallet/backup", "shared_wallet/tests",
+        )),
+    ]
+    account_files = [
+        *shared_files,
+        f"{service}/shared_wallet.rs",
+        f"{panel}/cloud.rs",
+        f"{center}.rs",
+        f"{center}/editor.rs",
+    ]
+    wallet_rs = _read(f"{core}/shared_wallet.rs")
+    service_rs = _read(f"{service}/shared_wallet.rs")
+    account_wiring = all((
+        "self.render_wallet_center(" in _read(f"{panel}/cloud.rs"),
+        "service.shared_wallet_apply(" in _read(f"{center}.rs"),
+        "self.verify_wallet_owner(" in service_rs,
+        "shared_wallet::apply(" in service_rs,
+    ))
+    access_files = [
+        *account_files,
+        f"{center}/permissions.rs",
+        f"{service}/context_backend.rs",
+        f"{core}/wallet_access.rs",
+        f"{door}/server/connected_apps.rs",
+        f"{door}/context_api.rs",
+        f"{door}/context_api/shared_wallet.rs",
+        f"{door}/context_api/tests/wallet_access.rs",
+    ]
+    access_rs = _read(f"{core}/wallet_access.rs")
+    access_wiring = account_wiring and all((
+        "Access::Propose" in _read(f"{center}/permissions.rs"),
+        "access.grant_checked(" in service_rs,
+        "access.revoke(" in service_rs,
+        "fn wallet_access_epoch(" in _read(f"{service}/context_backend.rs"),
+        "shared_wallet::dispatch(" in _read(f"{door}/context_api.rs"),
+        "CONTEXT_CALL.try_with(" in _read(f"{door}/context_api/shared_wallet.rs"),
+    ))
+    sf_crate = "wallet/starfish-native/src"
+    sf_service = f"{service}/wallet_review/starfish_wallet.rs"
+    sf_panel = f"{panel}/private_funds/tacit"
+    sf_files = [
+        *shared_files,
+        "wallet/starfish-native/Cargo.toml",
+        *(f"{sf_crate}/{name}.rs" for name in ("lib", "replay", "spend", "recovery", "backup", "vault")),
+        sf_service,
+        f"{sf_panel}/wallet.rs",
+        f"{sf_panel}/wallet/native.rs",
+        f"{core}/starfish_live/history.rs",
+    ]
+    sf_wiring = all((
+        "service.starfish_wallet(" in "".join(_read(f"{sf_panel}/wallet/native.rs").split()),
+        "Action::UseEvm(" in _read(f"{sf_panel}/wallet/native.rs"),
+        "shared_wallet::tacit_signature(" in _read(sf_service),
+        "spend::prove(" in _read(sf_service),
+        "self.verify_wallet_owner(" in _read(sf_service),
+    ))
+
     capabilities = [
+        wallet_capability(
+            "shared_wallet_accounts", account_files, f"{service}/shared_wallet.rs:shared_wallet_apply",
+            "pub fn apply(" in wallet_rs and "pub fn signer_for_app(" in wallet_rs,
+            account_wiring, "existing_accounts_preserved",
+            "Source only. Owner-reviewed address creation, backup, recovery and per-app EVM account selection.",
+        ),
+        wallet_capability(
+            "shared_wallet_agent_access", access_files, f"{door}/context_api/shared_wallet.rs:dispatch",
+            "pub fn grant_checked(" in access_rs and "pub fn propose(" in access_rs,
+            access_wiring, "denied_until_owner_grant",
+            "Source only. Expiring local app grants expose selected Base addresses and optional unsigned USDC drafts. No agent signing or execution.",
+        ),
+        wallet_capability(
+            "starfish_native_wallet", sf_files, f"{sf_service}:starfish_wallet",
+            ".prove(" in _read(f"{sf_crate}/spend.rs") and "pub fn evm_root(" in _read(f"{sf_crate}/lib.rs"),
+            sf_wiring, "owner_setup_required",
+            "Source only. Native note scans, spend proofs and recovery preparation require user setup. The owner can initialize Starfish from a selected EVM account. No submission.",
+            gate="pack-private-crypto",
+        ),
         {
             "id": "strict_offline_pauses_updates",
             "pillar": "Security & Updates",

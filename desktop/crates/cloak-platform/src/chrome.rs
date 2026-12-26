@@ -277,7 +277,8 @@ sub_route_enum! {
 
 sub_route_enum! {
     pub enum CloudSubRoute {
-        Overview => "overview" | ["credits", "wallets"],
+        Overview => "overview" | ["credits"],
+        Wallets => "wallets",
         ZkApi => "zkapi" | ["anon-inference"],
         Near => "near" | ["near-ai"],
         Phala => "phala",

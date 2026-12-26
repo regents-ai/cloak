@@ -1,6 +1,8 @@
 //! Tor-only live STARFISH V2 on-chain state reader, 4-chain ERC-8810 PQ recovery
 //! coverage inspector, and real Keccak-256 CreateX/CREATE2 vanity salt miner.
 
+pub mod history;
+
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -452,6 +454,15 @@ async fn post_tor_rpc_batch(
     payload: &Value,
     expected_len: usize,
 ) -> Result<(String, Vec<String>), StarfishLiveError> {
+    post_read(tor, rpc_urls, payload, |body| extract_batch_results(body, expected_len)).await
+}
+
+async fn post_read<T>(
+    tor: &TorSocksResolver,
+    rpc_urls: &[&str],
+    payload: &Value,
+    decode: impl Fn(&[u8]) -> Result<T, String>,
+) -> Result<(String, T), StarfishLiveError> {
     let body_bytes = serde_json::to_vec(payload).map_err(|_| err("starfish_encode", "Failed to serialize RPC batch."))?;
     let mut last_err = err("starfish_rpc_unreachable", "No allowlisted Ethereum RPC answered over Tor.");
 
@@ -487,7 +498,7 @@ async fn post_tor_rpc_batch(
                 continue;
             }
         };
-        match extract_batch_results(&bytes, expected_len) {
+        match decode(&bytes) {
             Ok(results) => return Ok((host, results)),
             Err(msg) => last_err = err("starfish_bad_rpc_response", msg),
         }

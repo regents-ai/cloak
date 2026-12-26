@@ -467,6 +467,13 @@ impl WorkWorkbenchView {
                     .loaded()
                     .and_then(|w| w.wallet_address.clone()),
                 payer_wallet_kind: self.local.antseed_cockpit.selected_x402_wallet.clone(),
+                expected_payer: self.local.antseed_cockpit.wallet.loaded().and_then(|w| {
+                    let kind = self.local.antseed_cockpit.selected_x402_wallet.as_ref()?;
+                    w.cloak_evm_wallets
+                        .iter()
+                        .find(|v| &v.kind == kind)
+                        .map(|v| v.address.clone())
+                }),
                 ..Default::default()
             },
             cx,
