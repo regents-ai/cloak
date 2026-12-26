@@ -290,11 +290,12 @@ fn allow_live_app_group(is_dev: bool) -> bool {
 /// Ensures the App Group URL authentication token exists so `CloakWidgets.appex` can sign
 /// `cloak://action/<cmd>?t=<token>&id=<uuid>` URLs.
 pub fn ensure_widget_url_token(is_dev: bool) {
-    if !allow_live_app_group(is_dev) {
-        return;
-    }
     #[cfg(target_os = "macos")]
-    let _ = macos_impl::ensure_url_token();
+    if allow_live_app_group(is_dev) {
+        let _ = macos_impl::ensure_url_token();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = is_dev;
 }
 
 /// Writes the live operational `WidgetSnapshotPayload` to the shared macOS App Group defaults
@@ -358,36 +359,33 @@ pub fn parse_authenticated_widget_action_url(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let token_valid = if !allow_live_app_group(is_dev) {
-        false
-    } else {
-        #[cfg(target_os = "macos")]
-        {
-            match (
-                macos_impl::read_url_token(),
-                extract_query_param(query, "t"),
-            ) {
-                (Some(expected), Some(got)) if expected.len() >= 32 => {
-                    constant_time_eq(expected.as_bytes(), got.as_bytes())
-                }
-                _ => false,
+    #[cfg(target_os = "macos")]
+    let token_valid = allow_live_app_group(is_dev)
+        && match (
+            macos_impl::read_url_token(),
+            extract_query_param(query, "t"),
+        ) {
+            (Some(expected), Some(got)) if expected.len() >= 32 => {
+                constant_time_eq(expected.as_bytes(), got.as_bytes())
             }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            false
-        }
+            _ => false,
+        };
+    #[cfg(not(target_os = "macos"))]
+    let token_valid = {
+        let _ = is_dev;
+        false
     };
     Some((DispatchedWidgetCommand { id, command }, token_valid))
 }
 
 /// Registers the macOS Darwin notification observer for `sh.regents.cloak.widgetCommand`.
 pub fn register_widget_command_observer(is_dev: bool) {
-    if !allow_live_app_group(is_dev) {
-        return;
-    }
     #[cfg(target_os = "macos")]
-    macos_impl::register_observer();
+    if allow_live_app_group(is_dev) {
+        macos_impl::register_observer();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = is_dev;
 }
 
 /// Unregisters the macOS Darwin notification observer and wakes any waiting task.
@@ -412,11 +410,12 @@ pub async fn next_widget_command_wakeup() -> bool {
 /// Requests macOS WidgetKit (`WidgetCenter` and, on macOS 26+, `ControlCenter`) to reload
 /// Cloak's desktop widgets and Control Center controls.
 pub fn reload_os_widgets_and_controls(is_dev: bool) {
-    if !allow_live_app_group(is_dev) {
-        return;
-    }
     #[cfg(target_os = "macos")]
-    macos_impl::reload_widgets();
+    if allow_live_app_group(is_dev) {
+        macos_impl::reload_widgets();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = is_dev;
 }
 
 #[cfg(target_os = "macos")]

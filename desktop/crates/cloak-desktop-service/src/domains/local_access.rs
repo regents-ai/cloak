@@ -48,6 +48,13 @@ fn locked_local_access_snapshot() -> LocalAccessSnapshot {
     }
 }
 
+// The live app can also read its own profile through the host projection.
+fn inspecting_external_profile(g: &crate::service::ServiceInner) -> bool {
+    g.readonly_host_dir
+        .as_deref()
+        .is_some_and(|host| Some(host) != g.db_path.parent())
+}
+
 fn data_dir_from_inner(g: &crate::service::ServiceInner) -> PathBuf {
     g.db_path
         .parent()
@@ -399,7 +406,7 @@ impl DesktopService {
                     "Unlock Cloak before changing Local Access permissions.".into(),
                 ));
             }
-            if g.readonly_host_dir.is_some() {
+            if inspecting_external_profile(&g) {
                 return Err(ServiceError::ExecutionBlocked(
                     "Local Access settings are read-only while inspecting an external profile."
                         .into(),
@@ -420,7 +427,7 @@ impl DesktopService {
                 let g = self.lock_inner();
                 if g.meta.locked
                     || g.meta.service_generation != start_gen
-                    || g.readonly_host_dir.is_some()
+                    || inspecting_external_profile(&g)
                 {
                     return Err(ServiceError::ExecutionBlocked(
                         "Session locked or changed before Local Access update completed.".into(),
@@ -486,7 +493,7 @@ impl DesktopService {
                     "Unlock Cloak before changing Local Access settings.".into(),
                 ));
             }
-            if g.readonly_host_dir.is_some() {
+            if inspecting_external_profile(&g) {
                 return Err(ServiceError::ExecutionBlocked(
                     "Local Access settings are read-only while inspecting an external profile."
                         .into(),
@@ -511,7 +518,7 @@ impl DesktopService {
                 let g = self.lock_inner();
                 if g.meta.locked
                     || g.meta.service_generation != start_gen
-                    || g.readonly_host_dir.is_some()
+                    || inspecting_external_profile(&g)
                 {
                     return Err(ServiceError::ExecutionBlocked(
                         "Session locked or changed before Local Access update completed.".into(),
