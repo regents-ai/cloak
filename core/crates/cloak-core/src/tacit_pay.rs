@@ -116,7 +116,7 @@ pub fn check_address(address: &str) -> Result<AddressFormat, &'static str> {
     if bytes.len() != pool + 97 + 32 * hashes {
         return Err(BAD_ADDRESS);
     }
-    for key in bytes[2..pool].chunks_exact(33) {
+    for key in bytes[2..pool].as_chunks::<33>().0 {
         point(key)?;
     }
     point(&bytes[pool..pool + 33])?;
@@ -171,7 +171,9 @@ pub fn review(address: &str, amount_eth: &str, chain_id: u64) -> Result<PayRevie
         .chain_update(address.to_ascii_lowercase())
         .finalize();
     let review_code = digest[..10]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(hex::encode)
         .collect::<Vec<_>>()
         .join("-");
