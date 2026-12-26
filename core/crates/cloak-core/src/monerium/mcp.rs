@@ -16,8 +16,8 @@ use uuid::Uuid;
 
 use crate::app_platform::{
     DEFAULT_GUARD_MAX_BYTES, DomainMcpCallContext, OwnerOnlyJournal, guard_untrusted_text,
-    mcp_tool_def,
 };
+use crate::integration_kit::{McpProp as P, McpToolSpec as S, build_mcp_tools};
 use crate::monerium::client::{MoneriumClient, load_monerium_config_read_only};
 use crate::monerium::journal::{
     MONERIUM_MAX_DRAFTS, MoneriumJournal, MoneriumOrderDraft, MoneriumProposalStatus,
@@ -41,127 +41,111 @@ pub const MONERIUM_MCP_READ_TOOLS: &[&str] = &[
 pub const MONERIUM_MCP_PROPOSE_TOOLS: &[&str] = &["cloak_monerium_draft_sepa_order"];
 
 pub fn monerium_mcp_tool_definitions() -> Vec<Value> {
-    vec![
-        mcp_tool_def(
+    const OPT_ENV: P = P::str(
+        "environment",
+        "Optional environment: sandbox (default) or production.",
+    );
+    build_mcp_tools(&[
+        S::strict(
             "cloak_monerium_status",
             concat!(
                 "Inspect Monerium EURe / SEPA Instant connection state, supported chains ",
                 "(Gnosis, Base, Ethereum, Polygon), daily EUR cap remaining, and egress posture ",
                 "(read-only; never exposes OAuth tokens or private keys)."
             ),
-            json!({
-                "environment": {
-                    "type": "string",
-                    "description": "Optional environment: sandbox (default) or production."
-                }
-            }),
+            &[OPT_ENV],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_monerium_list_ibans",
             concat!(
                 "List locally cached Monerium dedicated SEPA IBANs, provisioning states, and ",
                 "linked EVM chains/addresses (read-only)."
             ),
-            json!({
-                "environment": {
-                    "type": "string",
-                    "description": "Optional environment: sandbox (default) or production."
-                }
-            }),
+            &[OPT_ENV],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_monerium_list_orders",
             concat!(
                 "List cached incoming SEPA Instant -> EURe mint receipts, outgoing EURe -> SEPA ",
                 "wires, and pending owner-approval SEPA drafts (read-only)."
             ),
-            json!({
-                "environment": {
-                    "type": "string",
-                    "description": "Optional environment: sandbox (default) or production."
-                },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 50,
-                    "description": "Maximum number of orders to return (default 20)."
-                }
-            }),
+            &[
+                OPT_ENV,
+                P::int_range(
+                    "limit",
+                    1,
+                    50,
+                    Some("Maximum number of orders to return (default 20)."),
+                ),
+            ],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_monerium_draft_sepa_order",
             concat!(
                 "Draft an outgoing EURe -> SEPA Instant payment intent with a local ERC-7730 ",
                 "clear-sign preview for human owner biometric approval in Cloak Private -> Monerium ",
                 "(draft-only; NEVER signs or executes transfers)."
             ),
-            json!({
-                "environment": {
-                    "type": "string",
-                    "description": "Target environment: sandbox (default) or production."
-                },
-                "chain": {
-                    "type": "string",
-                    "description": "Source chain: gnosis (default), base, ethereum, or polygon."
-                },
-                "accountKind": {
-                    "type": "string",
-                    "description": "Optional account kind: selfCustodyEoa (default), safeV141, or privateFundsBridge."
-                },
-                "sourceAddress": {
-                    "type": "string",
-                    "description": "Linked source EVM or Safe address (0x...)."
-                },
-                "recipientName": {
-                    "type": "string",
-                    "description": "Recipient legal or personal name on the target SEPA IBAN."
-                },
-                "recipientKind": {
-                    "type": "string",
-                    "description": "Optional recipient type: company (default) or individual."
-                },
-                "recipientCountry": {
-                    "type": "string",
-                    "description": "Optional 2-letter ISO country code (defaults to IBAN prefix)."
-                },
-                "recipientIban": {
-                    "type": "string",
-                    "description": "Target SEPA IBAN (validated locally with ISO 13616 MOD-97)."
-                },
-                "amountEur": {
-                    "type": "string",
-                    "description": "Positive EUR decimal amount (e.g. \"125.50\")."
-                },
-                "memo": {
-                    "type": "string",
-                    "description": "Optional SEPA invoice or payment reference."
-                },
-                "rationale": {
-                    "type": "string",
-                    "description": "Short plain-English purpose shown to the owner during review."
-                },
-                "ttlSeconds": {
-                    "type": "integer",
-                    "minimum": 60,
-                    "maximum": 3600,
-                    "description": "Draft expiry window in seconds (default 600)."
-                }
-            }),
+            &[
+                P::str(
+                    "environment",
+                    "Target environment: sandbox (default) or production.",
+                ),
+                P::str(
+                    "chain",
+                    "Source chain: gnosis (default), base, ethereum, or polygon.",
+                ),
+                P::str(
+                    "accountKind",
+                    "Optional account kind: selfCustodyEoa (default), safeV141, or privateFundsBridge.",
+                ),
+                P::str(
+                    "sourceAddress",
+                    "Linked source EVM or Safe address (0x...).",
+                ),
+                P::str(
+                    "recipientName",
+                    "Recipient legal or personal name on the target SEPA IBAN.",
+                ),
+                P::str(
+                    "recipientKind",
+                    "Optional recipient type: company (default) or individual.",
+                ),
+                P::str(
+                    "recipientCountry",
+                    "Optional 2-letter ISO country code (defaults to IBAN prefix).",
+                ),
+                P::str(
+                    "recipientIban",
+                    "Target SEPA IBAN (validated locally with ISO 13616 MOD-97).",
+                ),
+                P::str(
+                    "amountEur",
+                    "Positive EUR decimal amount (e.g. \"125.50\").",
+                ),
+                P::str("memo", "Optional SEPA invoice or payment reference."),
+                P::str(
+                    "rationale",
+                    "Short plain-English purpose shown to the owner during review.",
+                ),
+                P::int_range(
+                    "ttlSeconds",
+                    60,
+                    3600,
+                    Some("Draft expiry window in seconds (default 600)."),
+                ),
+            ],
             &[
                 "sourceAddress",
                 "recipientName",
                 "recipientIban",
                 "amountEur",
             ],
-            true,
         ),
-    ]
+    ])
 }
 
 pub fn dispatch_monerium_mcp_tool(

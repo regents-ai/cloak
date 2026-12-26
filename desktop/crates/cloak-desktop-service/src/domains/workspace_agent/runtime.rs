@@ -1045,16 +1045,30 @@ pub(crate) fn load_provider_wallet_readonly(
     workspace_root: &Path,
     readonly_host_dir: Option<&Path>,
 ) -> Result<Option<(String, WalletSigningKey)>, String> {
+    let Some((app, _, _)) = cloak_core::shared_wallet::PROVIDERS
+        .iter()
+        .find(|(_, k, _)| *k == kind)
+    else {
+        return Ok(None);
+    };
+    load_app_wallet_readonly(app, workspace_root, readonly_host_dir)
+}
+
+pub(crate) fn load_app_wallet_readonly(
+    app: &str,
+    workspace_root: &Path,
+    readonly_host_dir: Option<&Path>,
+) -> Result<Option<(String, WalletSigningKey)>, String> {
+    // A local routing decision (including a disconnect or unreadable registry)
+    // must never fall back to a different host's signer.
+    let ro = if cloak_core::shared_wallet::has_routing_state(workspace_root) {
+        None
+    } else {
+        readonly_host_dir
+    };
     Ok(
-        with_readonly_credential_stores(workspace_root, readonly_host_dir, |store| {
-            let addr = store.wallet_address_for_kind(kind)?.trim().to_owned();
-            if addr.is_empty() {
-                return None;
-            }
-            let key = store.wallet_signing_key_for_kind(kind)?;
-            Some((addr, key))
-        })?
-        .map(|(v, _)| v),
+        with_readonly_credential_stores(workspace_root, ro, |store| store.signer_for_app(app))?
+            .map(|(v, _)| v),
     )
 }
 
@@ -1892,6 +1906,7 @@ pub(crate) struct AskPrepareInput<'a> {
     pub selected_model_id: Option<&'a str>,
     pub selected_model: &'a str,
     pub reasoning_effort: ReasoningEffort,
+    pub direct_reply: bool,
     pub prompt: &'a str,
     pub attachments: &'a [super::ChatAttachment],
     pub local_media: &'a [LocalMediaAttachment],
@@ -1997,6 +2012,7 @@ pub(crate) enum PreparedAskDispatch {
         endpoint: LocalEndpointSpec,
         messages: Vec<Value>,
         reasoning_effort: ReasoningEffort,
+        direct_reply: bool,
         has_video_media: bool,
         has_mixed_video_and_image: bool,
         approved_server_kind: Option<String>,
@@ -2375,6 +2391,7 @@ pub(crate) fn prepare_ask_dispatch(
             endpoint,
             messages,
             reasoning_effort: input.reasoning_effort,
+            direct_reply: input.direct_reply,
             has_video_media,
             has_mixed_video_and_image,
             approved_server_kind: effective_kind,
@@ -3899,6 +3916,7 @@ async fn execute_ask_async(
             endpoint,
             messages,
             reasoning_effort,
+            direct_reply,
             has_video_media,
             has_mixed_video_and_image,
             approved_server_kind,
@@ -4014,7 +4032,12 @@ async fn execute_ask_async(
                 "stream_options": { "include_usage": true },
             }))
             .map_err(|e| AskFailure::NotSent(e.to_string()))?;
-            let (policy_body, _) = service.apply_local_inference_request_policy(&raw_body);
+            // A short structured reply can otherwise spend its full output budget on reasoning.
+            let (policy_body, _) = if direct_reply && !endpoint.is_external() {
+                cloak_core::local_ai_wave2::apply_thinking_budget_to_request(&raw_body, Some(0))
+            } else {
+                service.apply_local_inference_request_policy(&raw_body)
+            };
             let body = apply_local_reasoning_effort(&policy_body, reasoning_effort);
             activity(if has_video_media {
                 format!("Decoding local MP4 video with {model_id}...")

@@ -516,6 +516,14 @@ impl SavedWork {
         });
         self.view = cur;
         self.sync_quill_state(w, cx);
+        // The conversation's review notice already shows this rejection and clears with it.
+        if let Some(v) = &self.view
+            && v.thread.staged_patch.is_none()
+            && let AgentRunState::NeedsReview { reason } = &v.thread.run_state
+            && self.message.as_ref() == Some(reason)
+        {
+            self.message = None;
+        }
         if let (Some(o), Some(n)) = (&prev, &self.view)
             && o.scope == n.scope
             && o.draft_rev == n.draft_rev

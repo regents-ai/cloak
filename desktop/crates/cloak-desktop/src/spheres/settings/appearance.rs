@@ -569,7 +569,6 @@ impl WorkspaceWindow {
                         let name = match sphere {
                             CloakSphere::Cloud => "Cloud AI",
                             CloakSphere::Apps => "Connected Apps",
-                            CloakSphere::PrivateFunds => "Private Funds Wallet",
                             _ => sphere.full_title(),
                         };
                         let mut row = ToggleRow::new(

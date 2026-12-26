@@ -12,7 +12,7 @@ hkv-lab = ["cloak-core/hkv-lab"]
 default = []
 pack-p2p-serving = ["dep:cloak-pack-p2p-serving"]
 pack-peer-bridge = ["dep:cloak-pack-peer-bridge"]
-pack-private-crypto = ["dep:cloak-pack-private-crypto"]
+pack-private-crypto = ["dep:cloak-pack-private-crypto", "dep:cloak-starfish-native"]
 pack-work-markets = ["dep:cloak-pack-work-markets"]
 # Dev-only fixture seeder and isolated fake custody worker. Never enabled in production builds.
 fixture-pilot = []
@@ -21,12 +21,16 @@ fixture-pilot = []
 serde_json.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+cloak-starfish-native = { path = "../../../wallet/starfish-native", optional = true }
+zeroize = "1"
 cap-std.workspace = true
 chacha20poly1305.workspace = true
 chrono.workspace = true
 cloak-agent-client.workspace = true
 cloak-core.workspace = true
 cloak-door.workspace = true
+cloak-dory.workspace = true
 cloak-model-share.workspace = true
 cloak-pack-p2p-serving = { workspace = true, optional = true }
 cloak-pack-peer-bridge = { workspace = true, optional = true }

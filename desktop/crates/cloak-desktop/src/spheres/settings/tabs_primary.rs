@@ -78,6 +78,14 @@ pub(crate) fn cross_sphere_targets() -> &'static [CrossSphereSearchEntry] {
                 => Activity (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Predict };
             "cross-quill-research|Quill · Research|Explore Yukon, Patchbay and Techtree|Quill"
                 => Compass (0x9276CC, 0x5856D6) false => D::Quill { sub: QuillSubRoute::Research };
+            "cross-money-accounts|Money · Accounts|View wallets, signers and funding accounts|Money"
+                => Landmark (0x007AFF, 0x5856D6) false => D::PrivateFunds { sub: PrivateFundsSubRoute::Overview };
+            "cross-money-coinbase|Money · Coinbase for Agents|Device Login, spot balances, x402 approvals and spending limits|Money"
+                => Landmark (0x0052FF, 0x248A3D) false => D::PrivateFunds { sub: PrivateFundsSubRoute::Coinbase };
+            "cross-money-payments|Money · Payments|Review requests, fund AI, swap and inspect activity|Money"
+                => Activity (0x007AFF, 0x5856D6) false => D::PrivateFunds { sub: PrivateFundsSubRoute::Payments };
+            "cross-money-private|Money · Private Money|Find privacy protocols and shielded wallets|Money"
+                => ShieldLock (0x007AFF, 0x5856D6) false => D::PrivateFunds { sub: PrivateFundsSubRoute::PrivateMoney };
             "cross-local-swarm|Local · Swarm|Offline witnessed model catalog, 8x HTTPS vs confined P2P, and cache export|Local"
                 => GitBranch (0x34C759, 0x30B0C7) true => D::Local { sub: LocalSubRoute::Swarm };
             "cross-local-models|Local · Models|Install, verify, and run on-device GGUF and MLX models privately|Local"
@@ -94,17 +102,19 @@ pub(crate) fn cross_sphere_targets() -> &'static [CrossSphereSearchEntry] {
                 => ShieldCheck (0x007AFF, 0x5856D6) true => D::Cloud { sub: CloudSubRoute::Near };
             "cross-cloud-phala|Cloud · Phala|Encrypted GPU TEE inference with hardware attestation|Cloud AI"
                 => ShieldCheck (0x34C759, 0x007AFF) false => D::Cloud { sub: CloudSubRoute::Phala };
+            "cross-cloud-wallets|Wallets & Recovery|Manage accounts, app connections, backups and agent permissions|Cloud AI"
+                => KeyRound (0x34C759, 0x007AFF) false => D::Cloud { sub: CloudSubRoute::Wallets };
             "cross-cloud-venice|Cloud · Venice|Zero-retention private inference with API key or credits|Cloud AI"
                 => Cloud (0xFF9500, 0xFF3B30) false => D::Cloud { sub: CloudSubRoute::Venice };
             "cross-cloud-boundless|Cloud · Boundless|Per-call Tempo MPP inference over Tor with zero account signup|Cloud AI"
                 => Sparkles (0xAF52DE, 0x30B0C7) false => D::Cloud { sub: CloudSubRoute::Boundless };
-            "cross-private-ppv2|Private Funds · Privacy Pools v2|Shielded deposits and relayed withdrawals over isolated Tor|Private Funds"
+            "cross-private-ppv2|Money · Privacy Pools v2|Shielded deposits and relayed withdrawals over isolated Tor|Money"
                 => Shield (0xFF9500, 0xFF6B00) true => D::PrivateFunds { sub: PrivateFundsSubRoute::PrivacyPools };
-            "cross-private-railgun|Private Funds · RAILGUN|0zk shielded transfers with self-linkability checks over Tor|Private Funds"
+            "cross-private-railgun|Money · RAILGUN|0zk shielded transfers with self-linkability checks over Tor|Money"
                 => Shield (0x5856D6, 0xAF52DE) false => D::PrivateFunds { sub: PrivateFundsSubRoute::Railgun };
-            "cross-private-zcash|Private Funds · Zcash|Orchard shielded ZEC with dedicated 24-word local recovery seed|Private Funds"
+            "cross-private-zcash|Money · Zcash|Orchard shielded ZEC with dedicated 24-word local recovery seed|Money"
                 => ShieldCheck (0xFF9500, 0xE67E00) false => D::PrivateFunds { sub: PrivateFundsSubRoute::Zcash };
-            "cross-private-pqai|Private Funds · PQAI Ethereum|Post-quantum hegota-devnet-0 and EIP-8182 preview rail|Private Funds"
+            "cross-private-pqai|Money · PQAI Ethereum|Post-quantum hegota-devnet-0 and EIP-8182 preview rail|Money"
                 => Atom (0x30B0C7, 0x007AFF) false => D::PrivateFunds { sub: PrivateFundsSubRoute::PqaiEthereum };
             "cross-work-taskmarket|Work · Taskmarket & Idle Compute|Confined work tabs, bounties, and compute scheduling|Work"
                 => Briefcase (0x007AFF, 0x32ADE6) true => D::work(WorkSubRoute::Taskmarket);
@@ -420,6 +430,7 @@ impl WorkspaceWindow {
         p: &mut Page<PriAct>,
         eff: SP,
         prof_name: &str,
+        paranoid: bool,
         auto_check: bool,
         dis: bool,
     ) {
@@ -431,14 +442,38 @@ impl WorkspaceWindow {
         );
         let id = current_bundle_identity(p.cx);
         let snap = updater_snapshot(p.cx);
-        let blocked =
-            !gate.check_allowed || dis || self.service.is_fixture_mode() || is_headless_cli_probe();
+        let preview = self.service.is_fixture_mode() || is_headless_cli_probe();
+        let blocked = !gate.check_allowed || dis || preview;
         let (ch, manual) = (
             snap.channel,
             self.service
                 .platform_capabilities()
                 .updater_requires_manual_install_current(),
         );
+        let paused = if manual || preview || gate.check_allowed {
+            None
+        } else if sess.offline_session_enforced {
+            Some((
+                "Offline Session",
+                "End the session to use Normal Web.",
+                "Offline Session…",
+                Some(A::OfflineSession),
+            ))
+        } else if paranoid {
+            Some((
+                "Paranoid Mode",
+                "Turn off Paranoid Mode to use Normal Web.",
+                "Paranoid Mode…",
+                Some(A::ParanoidMode),
+            ))
+        } else {
+            Some((
+                prof_name,
+                "Normal Web allows direct connections across Cloak.",
+                "Use Normal Web",
+                None,
+            ))
+        };
         type BtnSpec = (&'static str, &'static str, BStyle, bool, PriAct);
         let check = (
             "updater-check-now",
@@ -479,21 +514,13 @@ impl WorkspaceWindow {
                 cancel("Installation cancelled."),
             ),
             UpdaterState::Idle => {
-                let (title, detail) = if sess.offline_session_enforced {
-                    (
-                        "Updates paused".into(),
-                        "End Strict Offline Session to check for updates.",
-                    )
-                } else if !gate.check_allowed {
-                    (
-                        format!("Updates paused under {prof_name}"),
-                        "Switch to Normal Web to check for updates.",
-                    )
-                } else if self.service.is_fixture_mode() || is_headless_cli_probe() {
+                let (title, detail) = if preview {
                     (
                         "Cloak Updates".into(),
                         "Update checks are disabled in this preview.",
                     )
+                } else if let Some((mode, reason, ..)) = paused {
+                    (format!("Updates paused · {mode}"), reason)
                 } else {
                     ("Cloak Updates".into(), "")
                 };
@@ -588,6 +615,31 @@ impl WorkspaceWindow {
             }
             actions = actions.child(button);
         }
+        let connection_action =
+            paused
+                .filter(|_| !dis && !snap.state.is_busy())
+                .map(|(_, _, label, target)| {
+                    let shown = crate::state::SessionPosture::from_session(&sess);
+                    self.s_btn(
+                        "updater-connection",
+                        label,
+                        false,
+                        move |t, _, cx| {
+                            if let Some(anchor) = target {
+                                t.update_settings_ui(cx, |ui| ui.reveal(anchor));
+                            } else {
+                                let _ = t.set_security_profile_from_ui_checked(
+                                    SP::PrivateCloud,
+                                    shown,
+                                    cx,
+                                );
+                            }
+                        },
+                        p.cx,
+                    )
+                    .small()
+                });
+        actions = actions.children(connection_action);
         let mut sub = format!("Installed · {}", id.display_version());
         if !line.is_empty() {
             sub.push_str(&format!("\n{line}"));
@@ -620,7 +672,10 @@ impl WorkspaceWindow {
                 .loading(percent.is_none())
                 .value(percent.unwrap_or_default())
         });
-        let mut header = PageHeader::new(title).compact().mark(mark).subtitle(sub);
+        let mut header = PageHeader::new(title).compact().subtitle(sub);
+        if !p.narrow {
+            header = header.mark(mark);
+        }
         if !snap.install_pending
             && let UpdaterState::Verified(update) = &snap.state
         {
@@ -932,8 +987,20 @@ impl WorkspaceWindow {
         if embedded {
             self.add_desktop_controls_sec(&mut p, dis);
         }
-        self.add_updater_sec(&mut p, eff, prof_name, prefs.auto_check_updates, dis);
-        let packs_col = self.render_runtime_packs_col(narrow, break_mode, p.cx);
+        self.add_updater_sec(
+            &mut p,
+            eff,
+            prof_name,
+            door.paranoid.enabled,
+            prefs.auto_check_updates,
+            dis,
+        );
+        let packs_col = self.render_runtime_packs_col(
+            narrow,
+            break_mode,
+            door.cover_traffic.tor_available,
+            p.cx,
+        );
         p.free_at(A::RuntimePacks, packs_col);
 
         let tok = ThemeTokens::of(p.cx);
@@ -1201,22 +1268,30 @@ impl WorkspaceWindow {
             "Wallet Backup Boundaries",
             None,
         );
+        let wallets = p.jump(
+            "settings-wallet-operating",
+            "Open…",
+            SR::General,
+            D::Cloud {
+                sub: CloudSubRoute::Wallets,
+            },
+            dis,
+        );
+        p.row(
+            "Wallets & Recovery",
+            "Manage accounts, backups, app connections and agent access",
+            wallets,
+        );
         for (id, lbl, detail, sub) in [
             (
-                "settings-wallet-operating",
-                "Operating EVM Wallets",
-                "Encrypted .cloakvault backup",
-                PrivateFundsSubRoute::Overview,
-            ),
-            (
                 "settings-wallet-evm",
-                "Private Funds · EVM",
+                "Money · EVM",
                 "Separate 12-word recovery phrase",
                 PrivateFundsSubRoute::PrivacyPools,
             ),
             (
                 "settings-wallet-zcash",
-                "Private Funds · Zcash",
+                "Money · Zcash",
                 "Separate 24-word recovery phrase",
                 PrivateFundsSubRoute::Zcash,
             ),

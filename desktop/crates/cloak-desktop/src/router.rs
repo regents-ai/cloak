@@ -86,6 +86,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
         CloakDestination::Cloud { sub } => {
             let name = match sub {
                 CloudSubRoute::Overview => "Overview",
+                CloudSubRoute::Wallets => "Wallets",
                 CloudSubRoute::ZkApi => "Anon Inference",
                 CloudSubRoute::Near => "NEAR AI",
                 CloudSubRoute::Phala => "Phala",
@@ -131,7 +132,9 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
         }
         CloakDestination::PrivateFunds { sub } => {
             let name = match sub {
-                PrivateFundsSubRoute::Overview => "Overview",
+                PrivateFundsSubRoute::Overview => "Accounts",
+                PrivateFundsSubRoute::Payments => "Payments",
+                PrivateFundsSubRoute::PrivateMoney => "Private Money",
                 PrivateFundsSubRoute::PrivacyPools => "Privacy Pools",
                 PrivateFundsSubRoute::Railgun => "RAILGUN",
                 PrivateFundsSubRoute::Zcash => "Zcash",
@@ -142,10 +145,10 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 PrivateFundsSubRoute::Zama => "Zama",
                 PrivateFundsSubRoute::Monerium => "Monerium",
                 PrivateFundsSubRoute::GnosisVpn => "Gnosis VPN",
-                PrivateFundsSubRoute::Coinbase => "Coinbase CLI",
+                PrivateFundsSubRoute::Coinbase => "Coinbase for Agents",
                 PrivateFundsSubRoute::HardwareCustody => "Signer & DeFi",
             };
-            format!("Private Funds · {name}")
+            format!("Money · {name}")
         }
         CloakDestination::Work { sub, item_id } => {
             let name = match sub {
@@ -178,7 +181,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
             }
             format!("Work · {name}")
         }
-        CloakDestination::Regents { sub, .. } => {
+        CloakDestination::Regents { sub, item_id } => {
             let name = match sub {
                 RegentsSubRoute::Gallery | RegentsSubRoute::Today => "All Apps",
                 RegentsSubRoute::Keyfleet => "Keyfleet",
@@ -187,6 +190,11 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 RegentsSubRoute::Autolaunch => "Autolaunch",
                 RegentsSubRoute::Techtree => "Techtree",
                 RegentsSubRoute::Chainagent => "Chainagent",
+                RegentsSubRoute::Predict => match item_id.as_deref() {
+                    Some("chainagent") => "Chainagent watches",
+                    Some("combined") => "Predict + Chainagent",
+                    _ => "Cloak {Predict}",
+                },
                 RegentsSubRoute::Defend => "Defend",
                 RegentsSubRoute::Protocol => "Protocol",
                 RegentsSubRoute::Companion => "Phone Companion",

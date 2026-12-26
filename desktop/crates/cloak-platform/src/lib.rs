@@ -440,10 +440,17 @@ pub enum TrayAction {
     PickTempo,
     PickZkapi,
     StopCloudSession,
+    SetAppRequests(bool),
+    SetIncognito(bool),
+    SetCloudRouting(bool),
+    SetCloudTor(bool),
+    SelectCloudRoute(usize),
+    OpenProviderSettings,
+    ReviewDailyCap(Option<u32>),
 }
 
 impl TrayAction {
-    const ALL: [Self; 23] = {
+    const ALL: [Self; 24] = {
         use TrayAction::*;
         [
             OpenCloak,
@@ -469,11 +476,17 @@ impl TrayAction {
             PickTempo,
             PickZkapi,
             StopCloudSession,
+            OpenProviderSettings,
         ]
     };
 
-    pub const fn tag(self) -> i32 {
-        (self as i32) + 1
+    /// Only the fixed items in the Windows and Linux menus have numeric IDs.
+    /// Interactive controls pass the full action directly to the callback.
+    pub fn tag(self) -> i32 {
+        Self::ALL
+            .iter()
+            .position(|item| *item == self)
+            .map_or(0, |i| i as i32 + 1)
     }
 
     pub const fn from_tag(tag: isize) -> Option<Self> {
@@ -495,10 +508,42 @@ pub struct TrayMenuEntry {
     pub key_equivalent: &'static str,
 }
 
+impl TrayMenuEntry {
+    const SEPARATOR: Self = Self {
+        tag: 0,
+        label: String::new(),
+        enabled: false,
+        is_separator: true,
+        key_equivalent: "",
+    };
+}
+
+/// Extra controls in a native panel. Route IDs index the fixed catalog, never a
+/// filtered or ranked list, so a ranking change cannot redirect an open picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayRoute {
+    pub id: usize,
+    pub title: &'static str,
+    pub method: Option<&'static str>,
+    pub selected: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TrayPanelState {
+    pub incognito: bool,
+    pub routed_apps: usize,
+    pub routes: Vec<TrayRoute>,
+    pub provider_logo: Option<(&'static [u8], bool)>,
+    pub cloud_balance: Option<String>,
+    pub daily_presets: &'static [u32],
+}
+
 /// Live state snapshot reflected in the native OS menu bar / system tray.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayMenuState {
+    #[serde(skip)]
+    pub panel: TrayPanelState,
     pub door_port: u16,
     pub door_running: bool,
     pub door_paused: bool,
@@ -533,6 +578,7 @@ pub struct TrayMenuState {
 impl Default for TrayMenuState {
     fn default() -> Self {
         Self {
+            panel: TrayPanelState::default(),
             door_port: 8742,
             door_running: false,
             door_paused: false,
@@ -583,19 +629,47 @@ pub enum TrayStatus {
 /// Thread-safe callback invoked when the user clicks a native tray menu item.
 pub type TrayEventCallback = Arc<dyn Fn(TrayAction) + Send + Sync>;
 
+impl TrayMenuState {
+    fn door_status(&self) -> (&'static str, bool) {
+        if self.offline_session {
+            ("Offline", false)
+        } else if self.door_suspended || self.locked {
+            ("Locked", false)
+        } else if self.door_running {
+            ("Running", true)
+        } else if self.door_paused {
+            ("Paused", true)
+        } else {
+            ("Stopped", true)
+        }
+    }
+
+    fn route_names(&self) -> (&str, &str) {
+        let current = if self.cloud_route_label.is_empty() {
+            "Boundless · Tempo"
+        } else {
+            &self.cloud_route_label
+        };
+        let next = if self.cloud_next_route_label.is_empty() {
+            "NEAR AI"
+        } else {
+            &self.cloud_next_route_label
+        };
+        (current, next)
+    }
+
+    fn transport_label(&self) -> &'static str {
+        match (self.cloud_tor_enabled, self.cloud_tor_available) {
+            (true, false) => "Tor unavailable",
+            (true, true) => "Tor",
+            (false, _) => "Direct HTTPS",
+        }
+    }
+}
+
 /// Formats the single concise CloakDoor status line used in the native tray menu.
 pub fn format_tray_door_status(state: &TrayMenuState) -> (String, bool) {
-    let (status, enabled) = if state.offline_session {
-        ("Offline", false)
-    } else if state.door_suspended || state.locked {
-        ("Locked", false)
-    } else if state.door_running {
-        ("Running", true)
-    } else if state.door_paused {
-        ("Paused", true)
-    } else {
-        ("Stopped", true)
-    };
+    let (status, enabled) = state.door_status();
     (
         format!("CloakDoor: localhost:{} ({status})", state.door_port),
         enabled,
@@ -612,13 +686,6 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
         is_separator: false,
         key_equivalent: if is_macos { key } else { "" },
     };
-    let sep = TrayMenuEntry {
-        tag: 0,
-        label: String::new(),
-        enabled: false,
-        is_separator: true,
-        key_equivalent: "",
-    };
     let (door_label, door_ok) = format_tray_door_status(state);
     let upd_label = state
         .available_version
@@ -634,21 +701,8 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
         ("Quick Bar (Alt+Space)", "Command Wheel (Alt+Shift+Space)")
     };
     let unlk = !state.locked;
-    let route_name = if state.cloud_route_label.is_empty() {
-        "Boundless · Tempo"
-    } else {
-        state.cloud_route_label.as_str()
-    };
-    let next_name = if state.cloud_next_route_label.is_empty() {
-        "NEAR AI"
-    } else {
-        state.cloud_next_route_label.as_str()
-    };
-    let transport_tag = match (state.cloud_tor_enabled, state.cloud_tor_available) {
-        (true, false) => "Tor unavailable",
-        (true, true) => "Tor",
-        (false, _) => "Direct HTTPS",
-    };
+    let (route_name, next_name) = state.route_names();
+    let transport_tag = state.transport_label();
     let cloud_toggle_label = if !unlk {
         "Cloud Routing".into()
     } else if state.offline_session {
@@ -670,7 +724,7 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
         item(OpenCloak, "Open Cloak".into(), true, ""),
         item(OpenChat, "Open Chat".into(), true, ""),
         item(ToggleDoor, door_label, door_ok, ""),
-        sep.clone(),
+        TrayMenuEntry::SEPARATOR,
         item(ToggleCloudRouting, cloud_toggle_label, cloud_ok, ""),
     ];
     if unlk && !state.offline_session {
@@ -713,18 +767,18 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
             unlk,
             "",
         ),
-        sep.clone(),
+        TrayMenuEntry::SEPARATOR,
         item(OpenQuickBar, quick.into(), unlk, ""),
         item(OpenCommandWheel, wheel.into(), unlk, ""),
-        sep.clone(),
+        TrayMenuEntry::SEPARATOR,
         item(ShowLocal, "Local".into(), true, ""),
         item(ShowWork, "Work".into(), true, ""),
         item(ShowCloud, "Cloud".into(), true, ""),
         item(ShowPrivateFunds, "Private Funds".into(), true, ""),
-        sep.clone(),
+        TrayMenuEntry::SEPARATOR,
         item(CheckUpdates, upd_label, unlk, ""),
         item(OpenSettings, "Settings…".into(), true, ","),
-        sep,
+        TrayMenuEntry::SEPARATOR,
         item(LockNow, "Lock Now".into(), unlk, ""),
         item(Quit, "Quit Cloak".into(), true, "q"),
     ]);

@@ -3,24 +3,57 @@ name: Desktop GPUI 3-OS Qualification
 on:
   push:
     branches: [main, beta, "feat/gpui-*"]
-  pull_request:
     paths:
       - "desktop/**"
+      - "packs/**"
       - "core/**"
+      - "agent-protocol/**"
       - "agent-worker/**"
+      - "guest/near/**"
+      - "guest/sender/**"
       - "handoff/**"
       - "web-tools/**"
       - "wallet/clear-sign-core/**"
       - "app/AppIcon.icns"
+      - "app/RegentsCloak.sdef"
+      - "app/Sources/RegentsCloak/CloakIntents.swift"
+      - "app/Sources/RegentsCloak/Scripting.swift"
       - "scripts/gpui/**"
       - "tests/hkv/**"
       - "scripts/hkv_lab/**"
+      - "scripts/check_cloak_guards.py"
+      - "scripts/assert_tests_ran.py"
+      - "scripts/verify_prod_exclusion.py"
+      - "reference/**"
+      - ".github/workflows/desktop-gpui-3os.yml"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "packs/**"
+      - "core/**"
+      - "agent-protocol/**"
+      - "agent-worker/**"
+      - "guest/near/**"
+      - "guest/sender/**"
+      - "handoff/**"
+      - "web-tools/**"
+      - "wallet/clear-sign-core/**"
+      - "app/AppIcon.icns"
+      - "app/RegentsCloak.sdef"
+      - "app/Sources/RegentsCloak/CloakIntents.swift"
+      - "app/Sources/RegentsCloak/Scripting.swift"
+      - "scripts/gpui/**"
+      - "tests/hkv/**"
+      - "scripts/hkv_lab/**"
+      - "scripts/check_cloak_guards.py"
+      - "scripts/assert_tests_ran.py"
+      - "scripts/verify_prod_exclusion.py"
       - "reference/**"
       - ".github/workflows/desktop-gpui-3os.yml"
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -28,6 +61,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  GPUI_LINUX_APT_PKGS: build-essential cmake pkg-config libclang-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libxcb-randr0-dev libx11-dev libx11-xcb-dev libwayland-dev libvulkan-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev libssl-dev desktop-file-utils
 
 jobs:
   local-report:
@@ -70,38 +104,23 @@ jobs:
             core/target/debug/cloak hkv-lab compare --file "$file" --json
           done
 
-  macos-arm64:
-    name: macOS arm64 (GPUI Clippy, Tests & Dev Bundle Check)
-    runs-on: macos-26
-    timeout-minutes: 45
+  static-guards:
+    name: Static Guards, Parity Inventory & Rustfmt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
-      - name: Install Rust 1.100.1 toolchain
+      - name: Install Rust 1.100.1 rustfmt
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: "1.100.1"
-          components: rustfmt, clippy
+          components: rustfmt
 
-      - name: Setup Go toolchain for cloak-handoff & check-host guest
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: handoff/go.mod
-          cache: false
-
-      - name: Cache Rust builds
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: gpui-macos-arm64
-          workspaces: |
-            desktop -> desktop/target
-            core -> core/target
-            agent-worker -> agent-worker/target
-
-      - name: Verify parity inventory structure, 3-OS unity guard, Cloak static guards & offline docs
+      - name: Verify parity inventory structure, 3-OS unity guard, Cloak static guards, offline docs & rustfmt
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.base_ref }}" ]; then
             python3 scripts/check_cloak_guards.py --base "origin/${{ github.base_ref }}" --no-swift
@@ -112,9 +131,30 @@ jobs:
           python3 scripts/gpui/collect_inventory.py --check
           python3 scripts/gpui/check_parity.py
           python3 scripts/gpui/check_offline_docs.py --all-platforms
+          cargo fmt --manifest-path desktop/Cargo.toml -p cloak-platform -p cloak-ui-kit -p cloak-desktop-service -p cloak-desktop -- --check
 
-      - name: Verify Rust formatting (edition 2024)
-        run: cargo fmt --manifest-path desktop/Cargo.toml -p cloak-platform -p cloak-ui-kit -p cloak-desktop-service -p cloak-desktop -- --check
+  macos-arm64-check:
+    name: macOS arm64 (GPUI Clippy & Tests)
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust 1.100.1 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: "1.100.1"
+          components: clippy
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: gpui-macos-check
+          workspaces: desktop -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
 
       - name: Strict clippy (default + fixture-pilot)
         run: |
@@ -146,20 +186,13 @@ jobs:
           path: ${{ runner.temp }}/parity-macos
           retention-days: 14
 
-      - name: Verify macOS dev bundle structure, cloak-handoff, web-tools syntax check & ad-hoc signing
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/desktop/target
-          CLOAK_SIGN_IDENTITY: "-"
-          CLOAK_SKIP_WEB_TOOLS: "1"
-        run: |
-          bash -n desktop/scripts/build_macos_dev.sh
-          python3 -m py_compile web-tools/build.py web-tools/cloak_web.py
-          ./desktop/scripts/build_macos_dev.sh --no-install --debug Z
-
-  windows-x64:
-    name: Windows x64 MSVC (GPUI Clippy, Tests & Verification Build)
-    runs-on: windows-2025
+  macos-arm64-bundle:
+    name: macOS arm64 (Dev Bundle, Helpers & Ad-Hoc Signing)
+    runs-on: macos-26
+    # Leave room for signing and the Rust cache upload after a cold build.
     timeout-minutes: 75
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -170,20 +203,58 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: "1.100.1"
-          targets: x86_64-pc-windows-msvc
-          components: clippy
 
-      - name: Setup Go toolchain for cloak-handoff.exe
+      - name: Setup Go toolchain for cloak-handoff & check-host guest
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: handoff/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: handoff/go.sum
 
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: gpui-windows-x64
-          workspaces: desktop -> desktop/target
+          key: gpui-macos-bundle-${{ hashFiles('core/Cargo.lock', 'agent-worker/Cargo.lock', 'guest/near/Cargo.lock', 'guest/sender/Cargo.lock') }}
+          workspaces: desktop -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+
+      - name: Cache pinned macOS llama.cpp archive
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: desktop/target/cache
+          key: macos-arm64-llama-${{ hashFiles('desktop/scripts/build_macos_dev.sh') }}
+
+      - name: Verify macOS dev bundle structure, cloak-handoff, web-tools syntax check & ad-hoc signing
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/desktop/target
+          CLOAK_SIGN_IDENTITY: "-"
+          CLOAK_SKIP_WEB_TOOLS: "1"
+        run: |
+          bash -n desktop/scripts/build_macos_dev.sh
+          python3 -m py_compile web-tools/build.py web-tools/cloak_web.py
+          ./desktop/scripts/build_macos_dev.sh --no-install --debug Z
+
+  windows-x64-check:
+    name: Windows x64 MSVC (GPUI Clippy & Tests)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust 1.100.1 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: "1.100.1"
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: gpui-windows-check
+          workspaces: desktop -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
 
       - name: Strict clippy (default + fixture-pilot)
         run: |
@@ -217,6 +288,34 @@ jobs:
           name: gpui-parity-evidence-windows
           path: ${{ runner.temp }}/parity-windows
           retention-days: 14
+
+  windows-x64-bundle:
+    name: Windows x64 MSVC (Verification Build & Packaging)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust 1.100.1 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: "1.100.1"
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup Go toolchain for cloak-handoff.exe
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: handoff/go.mod
+          cache: true
+          cache-dependency-path: handoff/go.sum
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: gpui-windows-bundle
+          workspaces: desktop -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
 
       - name: Build cloak-desktop.exe & cloak-handoff.exe and validate Windows packaging
         run: |
@@ -255,23 +354,27 @@ jobs:
           python scripts/gpui/check_bundle_probe.py --self-test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-  linux-x64:
-    name: Linux x64 Ubuntu 24.04 (GPUI Clippy, Tests & Verification Build)
+  linux-x64-check:
+    name: Linux x64 Ubuntu 24.04 (GPUI Clippy & Tests)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 35
     env:
       CLOAK_ALLOW_PLAINTEXT_KEYFILE: "1"
-      GPUI_LINUX_APT_PKGS: build-essential cmake pkg-config libclang-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libxcb-randr0-dev libx11-dev libx11-xcb-dev libwayland-dev libvulkan-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev libssl-dev desktop-file-utils
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
 
-      - name: Install Linux GPUI system dependencies (X11, Wayland, Vulkan, Fontconfig; zero GTK3)
+      - name: Start installing Linux GPUI system dependencies (X11, Wayland, Vulkan, Fontconfig; zero GTK3)
         run: |
-          read -r -a packages <<< "$GPUI_LINUX_APT_PKGS"
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          (
+            set +e
+            read -r -a packages <<< "$GPUI_LINUX_APT_PKGS"
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+              sudo apt-get install -y --no-install-recommends "${packages[@]}"
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
       - name: Install Rust 1.100.1 toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
@@ -280,17 +383,20 @@ jobs:
           targets: x86_64-unknown-linux-gnu
           components: clippy
 
-      - name: Setup Go toolchain for cloak-handoff
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: handoff/go.mod
-          cache: false
-
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: gpui-linux-x64
-          workspaces: desktop -> desktop/target
+          key: gpui-linux-check
+          workspaces: desktop -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+
+      - name: Finish installing Linux GPUI system dependencies
+        timeout-minutes: 5
+        run: |
+          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
 
       - name: Strict clippy (default + fixture-pilot)
         run: |
@@ -319,6 +425,56 @@ jobs:
           name: gpui-parity-evidence-linux
           path: ${{ runner.temp }}/parity-linux
           retention-days: 14
+
+  linux-x64-bundle:
+    name: Linux x64 Ubuntu 24.04 (Verification Build & Packaging)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CLOAK_ALLOW_PLAINTEXT_KEYFILE: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Start installing Linux GPUI system dependencies (X11, Wayland, Vulkan, Fontconfig; zero GTK3)
+        run: |
+          (
+            set +e
+            read -r -a packages <<< "$GPUI_LINUX_APT_PKGS"
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+              sudo apt-get install -y --no-install-recommends "${packages[@]}"
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+
+      - name: Install Rust 1.100.1 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: "1.100.1"
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Setup Go toolchain for cloak-handoff
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: handoff/go.mod
+          cache: true
+          cache-dependency-path: handoff/go.sum
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: gpui-linux-bundle
+          workspaces: desktop -> target
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+
+      - name: Finish installing Linux GPUI system dependencies
+        timeout-minutes: 5
+        run: |
+          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
 
       - name: Build cloak-desktop & cloak-handoff and validate Linux packaging templates
         run: |

@@ -29,3 +29,11 @@ pub use state::{
 };
 pub use window_menu::install_window_actions;
 pub use workspace::WorkspaceWindow;
+
+#[cfg(all(
+    test,
+    feature = "fixture-pilot",
+    feature = "pack-regents-network",
+    feature = "pack-work-markets"
+))]
+mod workspace_journey;

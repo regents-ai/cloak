@@ -40,6 +40,7 @@ use crate::taskmarket::scan_for_disclosure;
 pub const REGENTS_MCP_READ_TOOLS: &[&str] = &[
     "cloak_regents_describe",
     "cloak_regents_prepare",
+    "cloak_regents_skill_check",
     "cloak_regents_patchbay_search",
     "cloak_regents_techtree_list",
     "cloak_regents_keyfleet_status",
@@ -914,7 +915,7 @@ pub async fn dispatch_regents_mcp_tool(
     }
     let a = McpArgs(args);
     match name {
-        "cloak_regents_describe" | "cloak_regents_prepare" => {
+        "cloak_regents_describe" | "cloak_regents_prepare" | "cloak_regents_skill_check" => {
             regents_work::preview(name, args).map_err(bad_req)
         }
         "cloak_regents_patchbay_search" => handle_patchbay_search(a, ctx).await,
@@ -930,6 +931,28 @@ pub async fn dispatch_regents_mcp_tool(
             format!("Unknown Regents MCP tool '{name}'."),
         )),
     }
+}
+
+/// Read only this handoff's proposed text. This never claims or approves a proposal.
+pub fn prediction_reply(data_dir: &Path, target: &str, epoch: u64) -> Option<String> {
+    let store = read_bounded_json::<RegentsProposalStore>(
+        &regents_proposals_path(data_dir),
+        DEFAULT_JOURNAL_MAX_BYTES,
+    )
+    .ok()??;
+    store
+        .proposals
+        .into_iter()
+        .find(|p| {
+            p.target_id.as_deref() == Some(target)
+                && p.product == "chainagent"
+                && p.action_kind == "post_question"
+                && p.status == "pending_owner_review"
+                && !p.approved_by_human
+                && !p.leak_scan.flagged
+                && p.policy_epoch == epoch
+        })
+        .map(|p| p.body)
 }
 
 /// Strictly read-only collector surfacing pending Regents MCP proposals in Personal Agent Home.

@@ -13,6 +13,8 @@ fixture-pilot = []
 
 [dependencies]
 gpui-kit.workspace = true
+# Keep GPUI Kit icons in portable debug builds, even without the builder's Cargo cache.
+rust-embed = { version = "8", features = ["debug-embed"] }
 qrcode.workspace = true
 unicode-segmentation = "1.14.0"
 image = { version = "0.25", default-features = false }

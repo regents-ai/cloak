@@ -89,31 +89,44 @@ impl PaidResponse {
     }
 
     pub(crate) async fn whole_for_mode_cancellable(
-        mut self,
+        self,
         model: &str,
         allow_tool_calls: bool,
         cancel: Option<&mut watch::Receiver<bool>>,
     ) -> Result<Vec<u8>, DoorFailure> {
+        let Self {
+            state,
+            _sender,
+            mut session,
+            id,
+            answer,
+            ..
+        } = self;
+        let mark_reconcile = || {
+            let _ = state.record(id, BoundlessProof::NeedsReconciliation);
+            uncertain()
+        };
         let bytes = match cancel {
             Some(c) => {
                 race_session_cancel(
-                    &mut self.session,
+                    &mut session,
                     c,
-                    async { self.answer.whole().await.map_err(|_| uncertain()) },
+                    async { answer.whole().await.map_err(|_| uncertain()) },
                     uncertain(),
                 )
-                .await?
+                .await
             }
             None => {
                 race_session(
-                    &mut self.session,
-                    async { self.answer.whole().await.map_err(|_| uncertain()) },
+                    &mut session,
+                    async { answer.whole().await.map_err(|_| uncertain()) },
                     uncertain(),
                 )
-                .await?
+                .await
             }
-        };
-        let json: Value = serde_json::from_slice(&bytes).map_err(|_| uncertain())?;
+        }
+        .map_err(|_| mark_reconcile())?;
+        let json: Value = serde_json::from_slice(&bytes).map_err(|_| mark_reconcile())?;
         let msg = &json["choices"][0]["message"];
         let has_content = msg["content"].is_string();
         let has_tools = allow_tool_calls
@@ -124,11 +137,11 @@ impl PaidResponse {
             || json.get("model").is_some_and(|v| v != model)
             || (!has_content && !has_tools)
         {
-            return Err(uncertain());
+            return Err(mark_reconcile());
         }
-        self.state
-            .record(self.id, BoundlessProof::Answered)
-            .map_err(|_| uncertain())?;
+        state
+            .record(id, BoundlessProof::Answered)
+            .map_err(|_| mark_reconcile())?;
         Ok(bytes)
     }
     pub(crate) fn stream(
@@ -142,10 +155,11 @@ impl PaidResponse {
         tokio::spawn(async move {
             let (mut channel, mut line, mut total, mut trailer_deadline) =
                 (Some(tx), Vec::new(), 0usize, None);
-            loop {
+            let (mut answered, mut saw_refund) = (false, false);
+            'read: loop {
                 let chunk = tokio::select! {
                     biased;
-                    _ = self.session.changed() => break,
+                    _ = self.session.changed() => { channel.take(); break; },
                     _ = async { if let Some(d) = trailer_deadline { tokio::time::sleep_until(d).await; } },
                         if trailer_deadline.is_some() => break,
                     _ = async { if let Some(tx) = &channel { tx.closed().await; } },
@@ -160,10 +174,12 @@ impl PaidResponse {
                 for part in bytes.split_inclusive(|b| *b == b'\n') {
                     line.extend_from_slice(part);
                     if line.last() == Some(&b'\n') {
-                        let done = self.refund_comment(&line) && trailer_deadline.is_some();
+                        if self.refund_comment(&line) {
+                            saw_refund = true;
+                        }
                         line.clear();
-                        if done {
-                            break;
+                        if saw_refund && trailer_deadline.is_some() {
+                            break 'read;
                         }
                     }
                 }
@@ -172,28 +188,34 @@ impl PaidResponse {
                 }
                 let Some(tx) = &channel else { continue };
                 for mut ev in tr.push_bytes(&bytes) {
-                    if matches!(ev, StreamEvent::Completed { .. })
-                        && self
-                            .state
-                            .record(self.id, BoundlessProof::Answered)
-                            .is_err()
-                    {
-                        ev = crate::provider_stream::failure_to_stream_event(&uncertain());
+                    if matches!(ev, StreamEvent::Completed { .. }) {
+                        if tx.is_closed() {
+                            break 'read;
+                        }
+                        answered = self.state.record(self.id, BoundlessProof::Answered).is_ok();
+                        if !answered {
+                            ev = crate::provider_stream::failure_to_stream_event(&uncertain());
+                        }
                     }
-                    if tx.send(ev).await.is_err() && !tr.is_finished() {
-                        let _ = self.state.record(self.id, BoundlessProof::NeedsReconciliation);
-                        self.state.changes.send_replace(());
-                        return;
+                    tokio::select! {
+                        biased;
+                        _ = self.session.changed() => { channel.take(); break 'read; }
+                        result = tx.send(ev) => if result.is_err() { break 'read; },
                     }
                 }
                 if tr.is_finished() {
                     channel.take();
+                    if saw_refund {
+                        break 'read;
+                    }
                     trailer_deadline = Some(tokio::time::Instant::now() + REFUND_TRAILER_WAIT);
                 }
             }
             self.refund_comment(&line);
-            if !tr.is_finished() {
-                let _ = self.state.record(self.id, BoundlessProof::NeedsReconciliation);
+            if !answered {
+                let _ = self
+                    .state
+                    .record(self.id, BoundlessProof::NeedsReconciliation);
             }
             self.state.changes.send_replace(());
             if let Some(tx) = channel {

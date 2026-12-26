@@ -41,7 +41,7 @@ Hold or tap **`Option + Shift + Space`** on macOS—or **`Alt + Shift + Space`**
 - **`Ask`:** Jump straight into Quick Bar, a new **Local Chat**, a new **Cloud Chat**, or a new offline **Voice Note**.
 - **`Local`:** Open **Local Models**, **Library / Local Access**, **OpenFace 10x Hub**, **Secrets & SSH / Local PQC Audit**, or **Cloak Benchmarks**.
 - **`Cloud`:** Jump directly into **Cloud AI Overview**, **Connected Apps (Cloak Incognito)**, **Paranoid Mode**, or your active cloud providers.
-- **`Private`:** Open **Private Funds** (Privacy Pools v2, RAILGUN, Zcash, Aztec `zk.money`, PQAI, SEAL, Tacit, Zama) or **Trust & Proofs**.
+- **Money** opens accounts, payments and privacy tools, including Privacy Pools, RAILGUN and Zcash.
 - **`Work`:** Jump into **Taskmarket**, **Darkbloom**, **Antseed**, **Yukon**, **POIDH**, **IMD**, **Arkhai SCM**, **Bio/Molecule**, or **Malibu**.
 - **`Regents`:** Deep-navigate directly into Regents products (**Techtree**, **Keyfleet**, **Patchbay**, **Autolaunch**, **SIWA**) and **All Apps** (automatically guarded whenever **Strict Offline Session** or **Local only** is active).
 
@@ -53,7 +53,7 @@ Every major sphere, chat mode, and action has a first-class keyboard shortcut (`
 | --- | --- | --- |
 | **Radial Command Wheel** | `⌥⇧Space` | `Alt+Shift+Space` |
 | **Floating Quick Bar** | Custom in **Settings → Shortcuts** (e.g. `⌥Space`, `⌘⇧K`) | Custom in **Settings → Shortcuts** |
-| **Switch Workspaces (Left Rail)** | `⌘⌥1` Quill → Chat · `⌘⌥2` Local · `⌘⌥3` Cloud AI · `⌘⌥4` Apps · `⌘⌥5` Private · `⌘⌥6` Work · `⌘⌥7` Regents | `Ctrl+Alt+1`–`7` |
+| **Switch Workspaces (Left Rail)** | `⌘⌥1` Quill → Chat · `⌘⌥2` Local · `⌘⌥3` Cloud AI · `⌘⌥4` Apps · `⌘⌥5` Money · `⌘⌥6` Work · `⌘⌥7` Regents | `Ctrl+Alt+1`–`7` |
 | **New Private Chat** | `⌘N` (mode auto) · `⌘1` Local · `⌘2` NEAR · `⌘3` Cloud · `⌘4` Anon | `Ctrl+N` · `Ctrl+1`–`4` |
 | **Toggle Chat Sidebar** | `⌘⌥S` | `Ctrl+Alt+S` |
 | **Pop Out / Dock Chat Window** | `⌘⇧P` | Workspace multi-window button |

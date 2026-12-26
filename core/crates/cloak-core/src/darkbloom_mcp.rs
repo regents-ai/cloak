@@ -60,14 +60,13 @@ pub struct ConnectionFile {
 
 pub fn darkbloom_mcp_tool_definitions() -> Vec<Value> {
     build_mcp_tools(&[
-        McpToolSpec::strict(
+        McpToolSpec::no_args(
             "cloak_darkbloom_status",
             concat!(
                 "Read local Darkbloom serving status, active models, Autopilot state, ",
                 "Cloak security posture, and a structured actionGraph of blockers, ",
                 "available/blocked actions, and next steps (loopback-only; never exposes auth tokens)."
             ),
-            &[], &[],
         ),
         McpToolSpec::strict(
             "cloak_darkbloom_models",

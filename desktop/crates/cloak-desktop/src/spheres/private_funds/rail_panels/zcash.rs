@@ -92,10 +92,11 @@ pub(super) fn render_panel<V: 'static>(
         policy_detail
     } else if !ready {
         match pack_status {
-            Some(Pack::InstalledUnverified { .. }) => "Verify the pack above to continue.",
-            Some(Pack::Unpublished) => "The pack is unavailable for this build.",
+            None | Some(Pack::Refreshing(_)) => "Checking Zcash…",
+            Some(Pack::InstalledUnverified { .. }) => "Choose Verify Disk to continue.",
+            Some(s) if s.unpublished() => "Zcash is unavailable in this build.",
             Some(s) if s.is_busy() => "Preparing Zcash…",
-            _ => "Install the pack above to continue.",
+            _ => "Set up the Zcash pack above to continue.",
         }
     } else if opened {
         "Save an encrypted backup."

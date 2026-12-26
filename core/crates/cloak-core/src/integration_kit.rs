@@ -808,6 +808,10 @@ pub struct McpToolSpec<'a> {
 }
 
 impl<'a> McpToolSpec<'a> {
+    pub(crate) const fn no_args(name: &'a str, description: &'a str) -> Self {
+        Self::strict(name, description, &[], &[])
+    }
+
     pub const fn strict(name: &'a str, description: &'a str, props: &'a [McpProp], required: &'a [&'a str]) -> Self {
         Self { name, description, props, required, strict_additional: true }
     }

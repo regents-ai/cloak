@@ -5,6 +5,7 @@ use super::darkbloom::is_apple_silicon_host;
 use super::schema::{LiveLoadState, PlatformSupportKind, WORK_TAB_SPECS, WorkTabId};
 use super::state::{Cx, WorkWorkbenchView};
 use crate::state::{AppSession, gallery};
+use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute, WorkSubRoute};
 use cloak_ui_kit::{
     Btn, Format, GalleryGrid, MetricStrip, NoticeTone, PostureBanner, Row, StatusPill, UiSurface,
 };
@@ -100,7 +101,7 @@ impl WorkWorkbenchView {
         let integrations = WORK_TAB_SPECS
             .iter()
             .filter(|x| x.id != WorkTabId::Overview);
-        let total = integrations.clone().count();
+        let total = integrations.clone().count() + 1;
         let pins = self.shell.pinned_sphere_apps(cx);
         let query = self.filter_query.trim().to_lowercase();
         let mut cards: Vec<_> = integrations
@@ -124,8 +125,16 @@ impl WorkWorkbenchView {
             })
             .collect();
         cards.sort_by_key(|(_, key)| !pins.contains(key));
-        let shown = cards.len();
-        let quick = GalleryGrid {
+        let show_account =
+            "coinbase for agents payments x402 limits spot trades money account".contains(&query);
+        let pin_key = "private.coinbase";
+        let position = if pins.contains(pin_key) {
+            0
+        } else {
+            cards.iter().take_while(|(_, k)| pins.contains(k)).count()
+        };
+        let shown = cards.len() + usize::from(show_account);
+        let mut quick = GalleryGrid {
             id: "work-quick-launch",
             min: 220.,
             max: 420.,
@@ -197,6 +206,48 @@ impl WorkWorkbenchView {
                 })
                 .collect(),
         };
+        if show_account {
+            let shell = self.shell.clone();
+            let (card, actions) = gallery::card(
+                UiSurface::card("work-card-coinbase", cx),
+                move |key, cx| shell.toggle_sphere_pin(key, cx),
+                (&pins, pin_key.to_owned()),
+                "Coinbase for Agents",
+                ("work-quick-coinbase".to_owned(), "Open in Money"),
+                cx,
+                |this, w, cx| {
+                    this.shell.navigate_with_return(
+                        "Work",
+                        CloakDestination::work(WorkSubRoute::Overview),
+                        CloakDestination::PrivateFunds {
+                            sub: PrivateFundsSubRoute::Coinbase,
+                        },
+                        w,
+                        cx,
+                    )
+                },
+            );
+            let heading = h_flex()
+                .gap_3()
+                .items_center()
+                .min_w_0()
+                .child(crate::spheres::private_funds::coinbase_mark(48.))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(UiSurface::heading_sm("Coinbase for Agents"))
+                        .child(UiSurface::quiet("Money · Accounts", cx)),
+                );
+            let detail = "Check spending limits and review x402 payments or spot trades your agents propose.";
+            quick.cards.insert(
+                position,
+                card.child(heading)
+                    .child(UiSurface::quiet(detail, cx))
+                    .child(actions.mt_auto().justify_end()),
+            );
+        }
         let title = if query.is_empty() {
             "Work & Earn".to_owned()
         } else {

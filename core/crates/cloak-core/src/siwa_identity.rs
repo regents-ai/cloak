@@ -1128,13 +1128,12 @@ impl SiwaIdentityManager {
 /// Native Cloak `app_platform` MCP tool definitions for SIWA (read-only and propose-only).
 pub fn siwa_mcp_tool_definitions() -> Vec<Value> {
     build_mcp_tools(&[
-        McpToolSpec::strict(
+        McpToolSpec::no_args(
             "cloak_siwa_list_identities",
             concat!(
                 "List local Cloak SIWA agent identities ",
                 "(public addresses and canonical subjects only; works offline, never returns private keys)."
             ),
-            &[], &[],
         ),
         McpToolSpec::strict(
             "cloak_siwa_list_proposals",

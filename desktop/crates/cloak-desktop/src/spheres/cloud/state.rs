@@ -19,7 +19,7 @@ use cloak_core::provider_registry::{CloudPrivacyTag, RuntimePrivacyContext};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::read_bounded_regular_file_if_present;
 use cloak_core::vault::WalletKind;
-use cloak_desktop_service::{ServiceSnapshot, TurnNearProof};
+use cloak_desktop_service::{BoundlessRailKind, ServiceSnapshot, TurnNearProof};
 use cloak_platform::chrome::CloudSubRoute;
 use cloak_ui_kit::WindowStore;
 use gpui_kit::component::input::InputState;
@@ -40,24 +40,6 @@ pub enum OpenGradientTab {
     #[default]
     PrivateOhttp,
     VerifiedX402,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BoundlessMethod {
-    #[default]
-    Base,
-    Tempo,
-    ApiKey,
-}
-
-impl BoundlessMethod {
-    pub const fn route_id(self) -> &'static str {
-        match self {
-            Self::Base => "boundless_x402",
-            Self::Tempo => "tempo",
-            Self::ApiKey => "boundless_key",
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +141,7 @@ pub struct ProviderVaultSnapshot {
     pub loaded: bool,
     pub configured_keys: BTreeMap<String, String>,
     pub wallet_addresses: HashMap<WalletKind, String>,
+    pub boundless_key_exportable: bool,
     pub backing_label: String,
     pub orbio_oauth_state: Option<OrbioConnectionState>,
     pub orbio_balance_label: Option<String>,
@@ -198,7 +181,6 @@ pub struct LiveBridgeQuoteView {
     pub quote: RelayBridgeQuote,
     pub circle_cctp_fee_bps: Option<u64>,
     pub policy_violation: Option<String>,
-    pub wallet_ready: bool,
     pub via_tor: bool,
     pub stamp: CloudPostureStamp,
 }
@@ -232,7 +214,7 @@ default_struct! {
     pub struct CloudUiState {
         pub active_tab: CloudTab = CloudTab::Overview,
     pub providers_menu_open: bool,
-    pub boundless_method: BoundlessMethod,
+    pub boundless_method: BoundlessRailKind = BoundlessRailKind::BaseX402,
     pub selected_tags: BTreeSet<CloudPrivacyTag>,
     pub selected_model_styles: BTreeSet<cloak_core::ModelStyleTag>,
     pub analytics_range: ActivityRangeFilter = ActivityRangeFilter::ThirtyDays,
@@ -241,6 +223,7 @@ default_struct! {
     pub last_observed_posture: Option<(u64, u64, SecurityProfile, bool, bool)>,
     pub terms_accepted: bool,
 
+    pub(super) wallet_center: super::overview::WalletCenter,
     pub vault_panel_open: bool,
     pub(super) wallet_setup: Option<super::overview::VaultAction>,
     pub vault_status_note: Option<String>,
@@ -373,7 +356,7 @@ impl CloudUiState {
         }
     }
 
-    pub fn select_boundless_method(&mut self, method: BoundlessMethod) {
+    pub fn select_boundless_method(&mut self, method: BoundlessRailKind) {
         if self.boundless_method != method {
             self.boundless_method = method;
             self.clear_idle_wallet_setup();
@@ -390,13 +373,13 @@ impl CloudUiState {
         let route = sub.map(|slug| slug.trim().to_ascii_lowercase());
         match route.as_deref() {
             Some("boundless_x402" | "boundless-x402") => {
-                self.select_boundless_method(BoundlessMethod::Base);
+                self.select_boundless_method(BoundlessRailKind::BaseX402);
             }
             Some("tempo" | "mpp") => {
-                self.select_boundless_method(BoundlessMethod::Tempo);
+                self.select_boundless_method(BoundlessRailKind::Tempo);
             }
             Some("boundless_key" | "boundless-key") => {
-                self.select_boundless_method(BoundlessMethod::ApiKey);
+                self.select_boundless_method(BoundlessRailKind::ApiKey);
             }
             Some("orbio_incognito") => self.orbio_mode = OrbioModeTab::Incognito,
             Some("orbio_gateway") => self.orbio_mode = OrbioModeTab::Gateway,
@@ -406,7 +389,8 @@ impl CloudUiState {
         }
         let target = match route.as_deref() {
             None => self.active_tab,
-            Some("overview" | "wallets" | "") => CloudTab::Overview,
+            Some("overview" | "") => CloudTab::Overview,
+            Some("wallets") => CloudTab::Wallets,
             Some("activity" | "usage" | "ledger") => CloudTab::Activity,
             Some("near-ai") => Provider(Key::Near),
             Some("og") => Provider(Key::OpenGradient),
@@ -448,6 +432,7 @@ impl CloudUiState {
         }
         let tab_changed = self.active_tab != target;
         if tab_changed {
+            self.wallet_center.reset();
             self.clear_idle_wallet_setup();
             if self.active_tab == Provider(Key::Zkapi)
                 && !self.zkapi_op.busy
@@ -626,6 +611,7 @@ impl CloudUiState {
     }
 
     pub fn on_session_locked(&mut self) {
+        self.wallet_center.reset();
         self.abort_in_flight_network_ops();
         self.provider_key.cancel();
         self.vault_op.cancel();
@@ -758,7 +744,7 @@ impl CloudUiState {
         }
         let stamp = self.live_stamp(epoch, gen_id, profile, offline, tor);
         let tab_or_busy = if stamp.cloud_blocked() {
-            self.active_tab != CloudTab::Overview
+            !matches!(self.active_tab, CloudTab::Overview | CloudTab::Wallets)
                 || self.provider_health_busy.is_some()
                 || self.bridge_quote.busy
                 || self.zkapi_op.busy
@@ -800,8 +786,10 @@ impl CloudUiState {
             self.zkapi_pending_quote = None;
             self.zkapi_quote_stale = false;
         }
-        // Offline Cloud stays on the catalog. Only Pearl's saved data can be opened
-        // there, never the connection editor or the provider's network jobs.
+        if changed {
+            self.wallet_center.reset();
+        }
+        // Local custody and Pearl’s saved data stay available offline. Provider jobs stay off.
         let allowed = is_cloud_tab_allowed(self.active_tab, profile, offline);
         if cfg!(feature = "pack-work-markets")
             && clear
@@ -863,6 +851,7 @@ impl CloudUiState {
     }
 
     pub fn on_break_ui_mode_changed(&mut self) {
+        self.wallet_center.reset();
         self.abort_in_flight_network_ops();
         self.csv_export_op.cancel();
         self.near_traces_slot.cancel();

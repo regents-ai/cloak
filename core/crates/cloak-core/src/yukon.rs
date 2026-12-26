@@ -1025,11 +1025,10 @@ pub const YUKON_MCP_PROPOSE_TOOLS: &[&str] = &[
 pub fn yukon_mcp_tool_definitions() -> Vec<Value> {
     const ACTIONS: &[&str] = &["list", "add_hypothesis", "record_trial", "set_status"];
     let mut defs = build_mcp_tools(&[
-        S::strict(
+        S::no_args(
             "cloak_yukon_describe",
             "Describe Cloak Yukon research posture, egress rules, supported checkout inspection modes, \
              and explicit Unknown telemetry disclosures (read-only; never runs the yukon CLI).",
-            &[], &[],
         ),
         S::strict(
             "cloak_yukon_inspect_checkout",

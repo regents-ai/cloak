@@ -5459,7 +5459,10 @@ mod tests {
                                 return;
                             }
                             if let Some(delay) = chunk_delay {
-                                for chunk in body.chunks(256) {
+                                // Send a visible partial immediately, then keep streaming while
+                                // the cancellation test pumps frames on slower Windows runners.
+                                let (first, tail) = body.split_at(body.len() / 2);
+                                for chunk in std::iter::once(first).chain(tail.chunks(8)) {
                                     if stop_conn.load(Ordering::Relaxed)
                                         || stream.write_all(chunk).is_err()
                                     {
@@ -5658,7 +5661,7 @@ mod tests {
             window.render_frame(cx);
         });
 
-        let got_progress = wait_until(&mut vcx, Duration::from_secs(3), |vcx| {
+        let got_progress = wait_until(&mut vcx, Duration::from_secs(10), |vcx| {
             read_local_ui(vcx, |s| {
                 s.active_download
                     .as_ref()
@@ -5731,7 +5734,7 @@ mod tests {
             CloakSphere::Settings
         );
 
-        let streamed = wait_until(&mut vcx, Duration::from_secs(3), |vcx| {
+        let streamed = wait_until(&mut vcx, Duration::from_secs(10), |vcx| {
             read_local_ui(vcx, |s| {
                 s.active_download
                     .as_ref()

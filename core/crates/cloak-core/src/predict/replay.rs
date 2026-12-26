@@ -117,3 +117,71 @@ impl Example {
         }
     }
 }
+
+/// Steps of the optional paper walkthrough, independent of the host UI.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    #[default]
+    Forecast,
+    Morning,
+    Result,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub struct Replay {
+    pub step: Step,
+    pub example: Example,
+    pub outcome: Outcome,
+}
+
+impl Replay {
+    pub fn explanation(self) -> String {
+        match self.step {
+            Step::Forecast => format!("Jan 4, 09:14 Eastern · {}", self.example.explanation()),
+            Step::Morning => format!(
+                "Jan 5 · Invitations went out. Public access is still undecided. {}",
+                self.example.explanation()
+            ),
+            Step::Result => format!("Feb 1 · {}", self.example.settlement(self.outcome)),
+        }
+    }
+
+    pub fn choices(self) -> Vec<(&'static str, Self)> {
+        match self.step {
+            Step::Forecast => Example::ALL
+                .into_iter()
+                .map(|(example, label)| (label, Self { example, ..self }))
+                .collect(),
+            Step::Morning => vec![],
+            Step::Result => [
+                (Outcome::Missed, "Deadline missed"),
+                (Outcome::Released, "Released on time"),
+                (Outcome::Disputed, "Disputed"),
+                (Outcome::Void, "Void"),
+            ]
+            .into_iter()
+            .map(|(outcome, label)| (label, Self { outcome, ..self }))
+            .collect(),
+        }
+    }
+
+    pub fn next_step(self) -> Option<(&'static str, Self)> {
+        match self.step {
+            Step::Forecast => Some((
+                "Next morning",
+                Self {
+                    step: Step::Morning,
+                    ..self
+                },
+            )),
+            Step::Morning => Some((
+                "See the outcome",
+                Self {
+                    step: Step::Result,
+                    ..self
+                },
+            )),
+            Step::Result => None,
+        }
+    }
+}

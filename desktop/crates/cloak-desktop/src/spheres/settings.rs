@@ -588,7 +588,12 @@ impl WorkspaceWindow {
         let (can_back, can_fwd) = (!st.back_stack.is_empty(), !st.forward_stack.is_empty());
         let query = st.draft(SettingsInputField::Search).to_owned();
         let (focus, narrow_preview) = (st.focus_handle.clone(), st.narrow_preview_320);
-        let narrow = narrow_preview || window.viewport_size().width < px(640.);
+        let width = if narrow_preview {
+            px(320.)
+        } else {
+            window.viewport_size().width
+        };
+        let narrow = width < px(640.);
         let pending_ext = st
             .pending_external_browser
             .as_ref()
@@ -686,7 +691,7 @@ impl WorkspaceWindow {
                 Button::new(id)
                     .small()
                     .ghost()
-                    .w(px(26.))
+                    .w(px(30.))
                     .h(px(24.))
                     .p_0()
                     .disabled(dis)
@@ -707,35 +712,56 @@ impl WorkspaceWindow {
             .child(arrow(false, !can_back))
             .child(div().h(px(14.)).w(px(1.)).bg(ThemeTokens::of(cx).divider))
             .child(arrow(true, !can_fwd));
-        let heading = if query.trim().is_empty() {
-            meta.title
+        let heading = if narrow {
+            let tab_items = SIDEBAR_GROUPS
+                .iter()
+                .flat_map(|g| g.iter().copied())
+                .map(|tab| {
+                    let meta = tab_meta(tab);
+                    let (icon, ..) = BrandMark::settings_squircle_spec(meta.id);
+                    (tab, meta.id, meta.title.into(), Some(icon))
+                });
+            let tab_picker = SectionTabs::segmented(
+                tab_items,
+                query.trim().is_empty().then_some(active_tab),
+                width - inset * 2. - px(80.),
+                window,
+                cx,
+                cx.listener(|t, tab: &SettingsTab, _, cx| {
+                    t.open_settings_tab_from_ui(*tab, cx);
+                }),
+            );
+            h_flex().flex_1().min_w_0().child(tab_picker)
         } else {
-            "Search Settings"
+            let title = if query.trim().is_empty() {
+                meta.title
+            } else {
+                "Search Settings"
+            };
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_semibold()
+                .text_size(px(14.))
+                .child(title)
         };
-        let toolbar = hrow(6.)
+        let toolbar = hrow(12.)
             .flex_shrink_0()
             .h(px(if detached { 52. } else { 44. }))
             .border_b(px(0.5))
             .border_color(cx.theme().border)
-            .pl(px(if narrow { 10. } else { 5. }))
-            .pr(px(10.))
+            .px(inset)
             .child(nav_pill)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_semibold()
-                    .text_size(px(14.))
-                    .child(heading),
-            )
-            .when(detached && !narrow, |el| {
-                el.child(self.render_network_traffic_sigil(
-                    &sess,
-                    &door,
-                    window.viewport_size().width < px(780.),
-                    cx,
-                ))
+            .child(heading)
+            .when(detached && width >= px(420.), |el| {
+                el.child(
+                    self.render_network_traffic_sigil(&sess, &door, width < px(780.), cx)
+                        .tooltip("Connections")
+                        .on_click(cx.listener(|t, _, _, cx| {
+                            t.update_settings_ui(cx, |ui| ui.reveal(SettingsAnchor::Connections));
+                        })),
+                )
             });
 
         let banner =
@@ -774,7 +800,7 @@ impl WorkspaceWindow {
                         .flex_shrink_0()
                         .max_h(window.viewport_size().height * 0.38)
                         .overflow_y_scroll()
-                        .px(px(if narrow { 12. } else { 20. }))
+                        .px(inset)
                         .py(px(10.))
                         .when_some(pending_ext, |el, ext| {
                             el.child(self.render_external_browser_confirm_card(
@@ -875,46 +901,7 @@ impl WorkspaceWindow {
             }));
 
         if narrow {
-            let avail_w = if narrow_preview {
-                px(320.)
-            } else {
-                window.viewport_size().width
-            } - px(16.);
-            let tab_items = SIDEBAR_GROUPS
-                .iter()
-                .flat_map(|g| g.iter().copied())
-                .map(|tab| {
-                    let meta = tab_meta(tab);
-                    let (icon, ..) = BrandMark::settings_squircle_spec(meta.id);
-                    (tab, meta.id, meta.title.into(), Some(icon))
-                });
-            let tab_picker = SectionTabs::segmented(
-                tab_items,
-                query.trim().is_empty().then_some(active_tab),
-                avail_w,
-                window,
-                cx,
-                cx.listener(|t, tab: &SettingsTab, _, cx| {
-                    t.open_settings_tab_from_ui(*tab, cx);
-                }),
-            );
-            let hdr = if narrow_preview || window.viewport_size().width < px(420.) {
-                col(8.)
-                    .child(search_box)
-                    .child(h_flex().w_full().min_w_0().items_center().child(tab_picker))
-            } else {
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_shrink_0().child(tab_picker))
-                    .child(div().flex_1().min_w_0().child(search_box))
-            }
-            .flex_shrink_0()
-            .p_2()
-            .border_b_1()
-            .border_color(cx.theme().border);
+            let hdr = div().flex_shrink_0().px(inset).pt_2().child(search_box);
             return root.child(
                 col(0.)
                     .h_full()

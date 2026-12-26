@@ -1089,30 +1089,38 @@ impl DesktopService {
         let reply = if pools {
             let chain = parse_eip155_chain_id(&plan.chain_context.caip2)
                 .ok_or_else(|| blocked("Missing Privacy Pools network."))?;
-            let (state, wallet) =
-                self.wallet_preview_op("privacyPoolsState", Some(chain), None, json!({}))?;
-            let known = known_tx_refs(attempt);
-            let Some(id) = state["inFlightOps"].as_array().and_then(|rows| {
-                rows.iter().find_map(|row| {
-                    let id = j_nonempty(row, "opId")?;
-                    let hash = j_str(row, "txHash").unwrap_or_default();
-                    (known.contains(&id.to_ascii_lowercase())
-                        || known.contains(&hash.to_ascii_lowercase()))
-                    .then_some(id)
-                })
-            }) else {
+            let (state, wallet) = self.wallet_preview_op(
+                "privacyPoolsState",
+                Some(chain),
+                None,
+                json!({ "transactionIds": known_tx_refs(attempt) }),
+            )?;
+            let Some(id) = j_nonempty(&state["recoveryOp"], "opId") else {
                 return Ok(None);
             };
-            let (state, _) = self.wallet_preview_op(
-                "privacyPoolsReconcile",
-                Some(chain),
-                Some(wallet.session),
-                json!({ "opId": id }),
-            )?;
-            if state["chainId"] != chain || state["perTxTorIsolated"] != true {
+            let on_route = |s: &Value| s["chainId"] == chain && s["perTxTorIsolated"] == true;
+            if !on_route(&state) {
                 return Ok(None);
             }
-            state
+            // Final rows can already be in the journal when the app reopens.
+            // Only poll the network if the wallet still lists this operation as pending.
+            if state["inFlightOps"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| j_nonempty(row, "opId") == Some(id)))
+            {
+                let (updated, _) = self.wallet_preview_op(
+                    "privacyPoolsReconcile",
+                    Some(chain),
+                    Some(wallet.session),
+                    json!({ "opId": id }),
+                )?;
+                if !on_route(&updated) || j_nonempty(&updated["recoveryOp"], "opId") != Some(id) {
+                    return Ok(None);
+                }
+                updated
+            } else {
+                state
+            }
         } else {
             self.wallet_rpc("activityHistory", json!({}), true)?
         };
@@ -1549,32 +1557,35 @@ fn extract_reconcile_observations(
 ) -> Option<Vec<TxObservation>> {
     let known = known_tx_refs(attempt);
     let (mut obs, mut seen) = (Vec::new(), BTreeSet::new());
-    let ops = reply
-        .get("inFlightOps")
-        .unwrap_or(&reply["state"]["inFlightOps"]);
-    for (pool, rows) in [(is_pool_plan(plan), &reply["entries"]), (true, ops)] {
-        for row in rows.as_array().into_iter().flatten() {
-            let hash = j_str(row, "txHash").unwrap_or_default().trim();
-            let op = j_str(row, "opId").unwrap_or_default().trim();
-            let matched = known.contains(&hash.to_ascii_lowercase())
-                || if pool {
-                    known.contains(&op.to_ascii_lowercase())
-                } else {
-                    j_nonempty(row, "id") == Some(attempt.attempt_id.as_str())
-                };
-            let id = if pool && hash.is_empty() { op } else { hash };
-            if !matched || id.is_empty() || !seen.insert(id.to_ascii_lowercase()) {
-                continue;
-            }
-            let status = j_str(row, "status")
-                .unwrap_or("submitted")
-                .to_ascii_lowercase();
-            let mut tx = observed_tx(id, &status, !hash.is_empty());
-            if tx.status != TxStatus::Expired {
-                tx.fee_charged = parse_observed_fee(row, attempt, plan, false);
-            }
-            obs.push(tx);
+    let pool = is_pool_plan(plan);
+    let rows = if pool {
+        std::slice::from_ref(reply.get("recoveryOp")?)
+    } else {
+        reply["entries"].as_array()?.as_slice()
+    };
+    for row in rows {
+        let hash = j_str(row, "txHash").unwrap_or_default().trim();
+        let op = j_str(row, "opId").unwrap_or_default().trim();
+        let id = if known.contains(&hash.to_ascii_lowercase())
+            || (!pool && j_nonempty(row, "id") == Some(attempt.attempt_id.as_str()))
+        {
+            hash
+        } else if pool && known.contains(&op.to_ascii_lowercase()) {
+            op
+        } else {
+            continue;
+        };
+        if id.is_empty() || !seen.insert(id.to_ascii_lowercase()) {
+            continue;
         }
+        let status = j_str(row, "status")
+            .unwrap_or("submitted")
+            .to_ascii_lowercase();
+        let mut tx = observed_tx(id, &status, !hash.is_empty());
+        if tx.status != TxStatus::Expired {
+            tx.fee_charged = parse_observed_fee(row, attempt, plan, false);
+        }
+        obs.push(tx);
     }
     (!obs.is_empty()).then_some(obs)
 }

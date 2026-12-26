@@ -564,6 +564,7 @@ pub struct AppsUiState {
     pub quick_connect_show_all_providers: bool,
     pub quick_connect_methods: Option<crate::spheres::cloud::CloudProviderKey>,
     pub quick_connect_custom_cap_open: bool,
+    pub quick_connect_cap_draft: Option<u32>,
     pub add_local_app_open: bool,
     pub notice: Option<(NoticeTone, String)>,
 }
@@ -654,6 +655,7 @@ impl AppsUiState {
         self.mcp_import_open = false;
         self.mcp_import_textarea = None;
         self.quick_connect_custom_cap_open = false;
+        self.quick_connect_cap_draft = None;
         self.add_local_app_open = false;
         let _ = self.cancel_neural_pii_download();
         self.slots.iter_mut().for_each(|s| {

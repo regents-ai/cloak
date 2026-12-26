@@ -8,11 +8,12 @@
 //!    `GuardrailInput` and `ReceiptVisibilityPolicy::PrivateLocalEncryptedOnly`.
 //! 3. Strictly local-only (`remote_safe: false` in `DOMAIN_REGISTRY` and `mcp-authz-matrix.v1.json`).
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -43,14 +44,12 @@ const VISIBILITY_ENUM: &[&str] = &["privateLocalEncryptedOnly", "merchantScopedR
 
 pub fn wallet_mcp_tool_definitions() -> Vec<Value> {
     build_mcp_tools(&[
-        McpToolSpec::strict(
+        McpToolSpec::no_args(
             "cloak_wallet_capabilities",
             concat!(
                 "Inspect Cloak Private Funds rails, supported networks, Tor posture, active ",
                 "shielded grant count, and pending owner proposals (read-only; zero keys or balances)."
             ),
-            &[],
-            &[],
         ),
         McpToolSpec::strict(
             "cloak_wallet_list_proposals",
@@ -87,7 +86,7 @@ pub fn wallet_mcp_tool_definitions() -> Vec<Value> {
             ],
             &["grantId", "merchantId", "assetSymbol", "amountAtomic", "planSha256"],
         ),
-        McpToolSpec::strict(
+        McpToolSpec::no_args(
             "cloak_wallet_privacy_pools_status",
             concat!(
                 "Read-only local status of Privacy Pools v2 (0xbow): local store/journal ",
@@ -95,10 +94,8 @@ pub fn wallet_mcp_tool_definitions() -> Vec<Value> {
                 "Tor-mandatory posture, and owner-confirmation requirement (zero keys, ",
                 "viewing keys, note secrets, or balances)."
             ),
-            &[],
-            &[],
         ),
-        McpToolSpec::strict(
+        McpToolSpec::no_args(
             "cloak_wallet_railgun_status",
             concat!(
                 "Read-only local status of RAILGUN (Kohaku): local vault/state file ",
@@ -106,10 +103,8 @@ pub fn wallet_mcp_tool_definitions() -> Vec<Value> {
                 "proposal count, Tor-mandatory posture, and owner-confirmation requirement ",
                 "(never reads or decrypts keys, viewing keys, or balances)."
             ),
-            &[],
-            &[],
         ),
-        McpToolSpec::strict(
+        McpToolSpec::no_args(
             "cloak_wallet_zcash_status",
             concat!(
                 "Read-only local status of Zcash (Orchard): isolated ZIP-32 SQLCipher ",
@@ -117,8 +112,6 @@ pub fn wallet_mcp_tool_definitions() -> Vec<Value> {
                 "(lightwalletd / Zaino), and owner-confirmation requirement (never opens ",
                 "or reads seed, keys, or balances)."
             ),
-            &[],
-            &[],
         ),
     ])
 }
@@ -142,18 +135,10 @@ fn dir_has_matching_file(dir: &Path, pred: impl Fn(&str) -> bool) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
-    for entry in entries.take(256).flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_file()
-            && !ft.is_symlink()
+    entries.take(256).flatten().any(|entry| {
+        entry.file_type().is_ok_and(|ft| ft.is_file() && !ft.is_symlink())
             && entry.file_name().to_str().is_some_and(&pred)
-        {
-            return true;
-        }
-    }
-    false
+    })
 }
 
 fn shielded_wallet_dir(data_dir: &Path) -> Result<PathBuf, McpErr> {
@@ -166,33 +151,33 @@ fn shielded_wallet_dir(data_dir: &Path) -> Result<PathBuf, McpErr> {
     })
 }
 
+fn read_grant_store_json(path: &Path) -> std::io::Result<Option<Value>> {
+    read_bounded_json::<Value>(path, DEFAULT_GUARD_MAX_BYTES as u64 * 64)
+}
+
+fn json_vec_field<T: DeserializeOwned>(raw: &Value, key: &str) -> Vec<T> {
+    raw.get(key)
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
 /// Strictly side-effect-free per-rail scope & pending-proposal counts from `shielded-grants.json`.
 fn read_only_rail_grant_counts(path: &Path, rail_prefixes: &[&str]) -> (usize, usize, bool) {
-    let raw = match read_bounded_json::<Value>(path, DEFAULT_GUARD_MAX_BYTES as u64 * 64) {
+    let raw = match read_grant_store_json(path) {
         Ok(Some(v)) => v,
         Ok(None) => return (0, 0, false),
         Err(_) => return (0, 0, true),
     };
-    let scopes: Vec<ShieldedAuthorityScope> = raw
-        .get("scopes")
-        .cloned()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
-    let reservations: Vec<ShieldedReservation> = raw
-        .get("reservations")
-        .cloned()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
-    let matches_rail = |rail_id: &str| {
-        let low = rail_id.to_ascii_lowercase();
-        rail_prefixes.iter().any(|p| low.starts_with(p))
-    };
+    let scopes: Vec<ShieldedAuthorityScope> = json_vec_field(&raw, "scopes");
+    let reservations: Vec<ShieldedReservation> = json_vec_field(&raw, "reservations");
     let now = Utc::now();
-    let mut matching_grants: HashMap<Uuid, bool> = HashMap::new();
+    let mut matching_grants = HashSet::new();
     let mut active_scopes = 0usize;
     for scope in &scopes {
-        if matches_rail(&scope.rail_id) {
-            matching_grants.insert(scope.grant_id, true);
+        let low = scope.rail_id.to_ascii_lowercase();
+        if rail_prefixes.iter().any(|p| low.starts_with(p)) {
+            matching_grants.insert(scope.grant_id);
             if scope.revoked_at.is_none()
                 && scope.expires_at.is_none_or(|e| now < e)
                 && scope.remaining_budget_atomic > 0
@@ -205,7 +190,7 @@ fn read_only_rail_grant_counts(path: &Path, rail_prefixes: &[&str]) -> (usize, u
         .iter()
         .filter(|r| {
             r.status == ShieldedReservationStatus::PendingOwnerApproval
-                && matching_grants.contains_key(&r.grant_id)
+                && matching_grants.contains(&r.grant_id)
         })
         .count();
     (active_scopes, pending, false)
@@ -314,11 +299,10 @@ pub fn dispatch_wallet_mcp_tool(
             let limit = a.clamped_usize("limit", 20, 1, 50);
             let include_resolved = a.bool_or("includeResolved", false);
             let rows = if include_resolved {
-                read_bounded_json::<Value>(&path, DEFAULT_GUARD_MAX_BYTES as u64 * 64)
+                read_grant_store_json(&path)
                     .ok()
                     .flatten()
-                    .and_then(|v| v.get("reservations").cloned())
-                    .and_then(|v| serde_json::from_value::<Vec<ShieldedReservation>>(v).ok())
+                    .map(|raw| json_vec_field::<ShieldedReservation>(&raw, "reservations"))
                     .unwrap_or_default()
             } else {
                 ShieldedGrantLedger::read_only_pending_proposals(&path)

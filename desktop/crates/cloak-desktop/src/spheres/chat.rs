@@ -1289,6 +1289,7 @@ fn render_chat_workbench(
         GuidanceFlags {
             has_patch: patch.is_some(),
             welcome,
+            offer_folder: !folder_open && g.is_none_or(|g| g.revoked),
             folder_open,
             picker_open,
             in_break,
@@ -1372,6 +1373,7 @@ fn render_chat_workbench(
 struct GuidanceFlags {
     has_patch: bool,
     welcome: bool,
+    offer_folder: bool,
     folder_open: bool,
     picker_open: bool,
     in_break: bool,
@@ -1430,7 +1432,7 @@ fn collect_guidance_items(
                     Ok(_) => {
                         fs.update(cx, |s, cx| s.set_value("", w, cx));
                         c.ui.update(cx, |u, _| u.s.folder_picker_open = false);
-                        c.toast("Granted scoped folder access.", cx);
+                        c.toast("Folder access granted.", cx);
                     }
                     Err(e) => c.toast(format!("Folder grant refused: {e}"), cx),
                 }
@@ -1612,7 +1614,7 @@ fn collect_guidance_items(
     if vc.ws.missing_local_model && t.is_none_or(|t| t.selected_route_id == "local") {
         items.push(render_missing_model_card(vc, cx).into_any_element());
     }
-    if f.welcome {
+    if f.welcome && t.is_none_or(|tr| !tr.exclude_personal_context || tr.draft.is_empty()) {
         items.push(render_empty_welcome_state(vc, t, f, cx).into_any_element());
     }
     items
@@ -1628,13 +1630,6 @@ fn render_empty_welcome_state(
     let starter = t
         .filter(|_| !flags.in_break)
         .and_then(|t| welcome::Starter::for_thread(vc, t, cx));
-    let folder = ctx.ui_act(
-        "chat-empty-choose-folder",
-        "Choose a folder",
-        Btn::Ghost,
-        |u| u.s.folder_picker_open = true,
-    );
-    let actions = UiSurface::row_wrap().justify_center().child(folder);
     v_flex()
         .id("chat-empty-state")
         .w_full()
@@ -1657,7 +1652,14 @@ fn render_empty_welcome_state(
                 )),
         )
         .children(starter)
-        .child(actions)
+        .when(flags.offer_folder, |el| {
+            el.child(ctx.ui_act(
+                "chat-empty-choose-folder",
+                "Choose a folder",
+                Btn::Ghost,
+                |u| u.s.folder_picker_open = true,
+            ))
+        })
 }
 
 fn tts_spec(

@@ -118,7 +118,6 @@ impl X402SlotSnapshot {
         let g = w.and_then(|x| x.gateway.as_ref());
         let evm_wallets = w
             .map(|x| x.cloak_evm_wallets.clone())
-            .filter(|v| !v.is_empty())
             .or_else(|| rt.map(|r| r.cloak_evm_wallets.clone()))
             .unwrap_or_default();
         let (qr_uri, qr_matrix) = if preview.wallet.is_some() {
@@ -138,7 +137,7 @@ impl X402SlotSnapshot {
                 || g.is_some_and(|p| p.key_configured),
             topup_enabled: g.and_then(|p| p.topup_enabled),
             evm_wallets,
-            sel_wallet: ck.selected_x402_wallet.clone(),
+            sel_wallet: w.and(ck.selected_x402_wallet.clone()),
             pending: w
                 .and_then(|x| x.pending_x402_topup.clone())
                 .or_else(|| rt.and_then(|r| r.pending_x402_topup.clone())),
@@ -159,15 +158,6 @@ impl X402SlotSnapshot {
             busy,
             locked,
         }
-    }
-}
-
-fn wallet_label(k: &str) -> &'static str {
-    match k {
-        "tempo" => "Boundless",
-        "surplus" => "Surplus",
-        "venice" => "Venice",
-        _ => "Cloak EVM",
     }
 }
 
@@ -360,25 +350,19 @@ impl WorkWorkbenchView {
 
     pub(crate) fn load_antseed_wallet_async(&mut self, cx: &mut Cx) {
         let (svc, lk) = (self.service.clone(), self.session.read(cx).locked);
+        let payer = self.local.antseed_cockpit.selected_x402_wallet.clone();
         self.spawn_slot(
             |c| &mut c.wallet_slot,
             (None, true, Some(lk)),
-            move || svc.antseed_read_desktop_wallet_status(),
+            move || svc.antseed_read_desktop_wallet_status(payer.as_deref()),
             |t, w, cx| {
-                if let Some(best) = w
+                let selected = &mut t.local.antseed_cockpit.selected_x402_wallet;
+                if !w
                     .cloak_evm_wallets
                     .iter()
-                    .max_by_key(|x| x.usdc_micro.unwrap_or(0))
+                    .any(|a| Some(&a.kind) == selected.as_ref())
                 {
-                    let missing = t
-                        .local
-                        .antseed_cockpit
-                        .selected_x402_wallet
-                        .as_ref()
-                        .is_none_or(|sel| !w.cloak_evm_wallets.iter().any(|x| &x.kind == sel));
-                    if missing {
-                        t.local.antseed_cockpit.selected_x402_wallet = Some(best.kind.clone());
-                    }
+                    *selected = None;
                 }
                 if let Some(dw) = w.deposit_watch.clone() {
                     t.local.antseed_cockpit.deposit_watch = Some(dw);
@@ -467,6 +451,13 @@ impl WorkWorkbenchView {
                     .loaded()
                     .and_then(|w| w.wallet_address.clone()),
                 payer_wallet_kind: self.local.antseed_cockpit.selected_x402_wallet.clone(),
+                expected_payer: self.local.antseed_cockpit.wallet.loaded().and_then(|w| {
+                    let kind = self.local.antseed_cockpit.selected_x402_wallet.as_ref()?;
+                    w.cloak_evm_wallets
+                        .iter()
+                        .find(|v| &v.kind == kind)
+                        .map(|v| v.address.clone())
+                }),
                 ..Default::default()
             },
             cx,
@@ -617,18 +608,14 @@ impl WorkWorkbenchView {
         let sel = snap
             .evm_wallets
             .iter()
-            .find(|w| snap.sel_wallet.as_deref() == Some(w.kind.as_str()))
-            .or_else(|| snap.evm_wallets.first());
+            .find(|w| snap.sel_wallet.as_deref() == Some(w.kind.as_str()));
         let insufficient = sel
             .and_then(|w| w.usdc_micro)
             .zip(parsed.as_ref().ok().map(|(m, _)| *m))
             .is_some_and(|(bal, need)| bal < need);
         let w_row = if snap.evm_wallets.is_empty() {
             UiSurface::row_wrap()
-                .child(UiSurface::quiet(
-                    "Reuses your Cloak Base EVM wallet (Boundless / Surplus / Venice).",
-                    cx,
-                ))
+                .child(UiSurface::quiet("No eligible Base account available.", cx))
                 .child(cmd_btn(
                     "antseed-open-private-funds",
                     "Set Up Cloak Wallet →",
@@ -638,17 +625,21 @@ impl WorkWorkbenchView {
                     cx,
                 ))
         } else {
-            let chips = snap.evm_wallets.iter().enumerate().map(|(ix, w)| {
-                let active = snap.sel_wallet.as_deref() == Some(w.kind.as_str())
-                    || (snap.sel_wallet.is_none() && ix == 0);
+            let chips = snap.evm_wallets.iter().map(|w| {
+                let active = snap.sel_wallet.as_deref() == Some(w.kind.as_str());
                 let bal = w
                     .usdc_micro
                     .map(format_usdc_micro_usd_display)
-                    .unwrap_or_else(|| Format::middle_truncate(&w.address, 12));
+                    .map(|b| format!(" · {b}"))
+                    .unwrap_or_default();
                 let k = w.kind.clone();
                 Btn::toggle(
                     SharedString::from(format!("antseed-x402-wallet-{}", w.kind)),
-                    format!("{} · {bal}", wallet_label(&w.kind)),
+                    format!(
+                        "{} · {}{bal}",
+                        AntseedDesktopWalletSnapshot::payer_label(&w.kind),
+                        Format::middle_truncate(&w.address, 12)
+                    ),
                     active,
                     cx.listener(move |t, _, w, cx| {
                         t.exec_ant_cmd(AntCmd::SelectX402Wallet(k.clone()), w, cx)
@@ -656,7 +647,10 @@ impl WorkWorkbenchView {
                 )
             });
             UiSurface::row_wrap()
-                .child(UiSurface::quiet("Pay from:", cx))
+                .child(UiSurface::quiet(
+                    pick(sel.is_none(), "Choose an account", "Pay from"),
+                    cx,
+                ))
                 .children(chips)
                 .when(insufficient, |r| {
                     r.child(StatusPill::label(
@@ -666,7 +660,7 @@ impl WorkWorkbenchView {
                     ))
                     .child(cmd_btn(
                         "antseed-fund-private-funds",
-                        "Fund from Private Funds →",
+                        "Fund from Money →",
                         Ghost,
                         false,
                         AntCmd::OpenPrivateFunds,
@@ -732,7 +726,7 @@ impl WorkWorkbenchView {
         let blocked = snap.disabled
             || !gw_ready
             || snap.pending.is_some()
-            || snap.evm_wallets.is_empty()
+            || sel.is_none()
             || parsed.is_err()
             || insufficient;
         card.child(

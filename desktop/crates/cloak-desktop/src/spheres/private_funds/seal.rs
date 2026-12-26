@@ -266,8 +266,8 @@ impl WorkspaceWindow {
         {
             let m = Format::pick(
                 is_net,
-                "Unlock Private Funds and connect Tor before running SEAL network actions.",
-                "Unlock Private Funds first.",
+                "Unlock Money and connect Tor before running SEAL network actions.",
+                "Unlock Money first.",
             );
             return self.pf_update(cx, |s| s.set_error(m));
         }

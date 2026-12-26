@@ -648,10 +648,7 @@ impl OfflinePackGroup {
                      staged; file review, apply, and undo stay available everywhere."
                 }
             },
-            Self::PrivateMoneyTor => {
-                "Opt-in — only needed if you use Private Funds. Downloads strictly over Tor \
-                 so GitHub and your ISP do not log opt-in."
-            }
+            Self::PrivateMoneyTor => "Optional tools for Private Funds. Downloads require Tor.",
         }
     }
 }

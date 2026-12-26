@@ -18,6 +18,8 @@ if [[ -n "${CLOAK_BUILD_JOBS:-}" ]]; then
 fi
 if [[ "$DEV_PRIVATE_FUNDS" == "1" ]]; then
   CARGO_ARGS+=(--features dev-private-funds)
+else
+  CARGO_ARGS+=(--features swift-production)
 fi
 if [[ "$PROFILE" == "release" ]]; then
   CARGO_ARGS+=(--release)
@@ -52,7 +54,7 @@ if [[ "$DEV_PRIVATE_FUNDS" != "1" ]]; then
 fi
 if grep -Eiq "$FORBIDDEN_RE" "$NM_TMP"; then
   echo "error: forbidden dev-only symbol leaked into $LIB_PATH" >&2
-  grep -Ei "$FORBIDDEN_RE" "$NM_TMP" | head -n 10 >&2
+  grep -Eim 10 "$FORBIDDEN_RE" "$NM_TMP" >&2
   exit 1
 fi
 

@@ -401,6 +401,7 @@ const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
     dom(("poidh", "POIDH", "localWork", "poidh", "torSupported"),
         (&["cloak_poidh_"], REMOTE_MCP_POIDH_READ_TOOLS, crate::poidh::REMOTE_MCP_POIDH_PROPOSE_TOOLS,
          &["cloak_poidh_preflight_proof", "cloak_poidh_propose_tx"]), (true, false, true)),
+    #[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
     dom(("aztec_zkmoney", "Aztec Private & zk.money", "privateFunds", "aztec", "torSupported"),
         (&["cloak_aztec_"], crate::aztec::AZTEC_MCP_READ_TOOLS, crate::aztec::AZTEC_MCP_PROPOSE_TOOLS, &[]),
         (false, false, false)),
@@ -471,7 +472,9 @@ pub fn all_domain_mcp_tool_definitions() -> Vec<Value> {
         science_mcp_tool_definitions, notebook_mcp_tool_definitions, arkhai_mcp_tool_definitions,
         pearl_mcp_tool_definitions, malibu_mcp_tool_definitions, gray_mcp_tool_definitions,
         crate::yukon::yukon_mcp_tool_definitions, poidh_mcp_tool_definitions,
-        crate::aztec::aztec_mcp_tool_definitions, crate::zama::zama_mcp_tool_definitions,
+        #[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
+        crate::aztec::aztec_mcp_tool_definitions,
+        crate::zama::zama_mcp_tool_definitions,
         crate::monerium::monerium_mcp_tool_definitions,
         crate::gnosis_vpn::gnosis_vpn_mcp_tool_definitions,
         crate::coinbase_cli::coinbase_mcp_tool_definitions,
@@ -503,12 +506,10 @@ pub fn swarm_mcp_tool_definitions() -> Vec<Value> {
             ],
             &[],
         ),
-        S::strict(
+        S::no_args(
             "cloak_swarm_status",
             "Read-only status of Cloak OpenFace & ModelTorrent Swarm: \
              verified local bundles, active transfers, seeding policy preset, and sandbox posture.",
-            &[],
-            &[],
         ),
         S::strict(
             "cloak_swarm_inspect_sha256",
@@ -712,12 +713,10 @@ pub fn malibu_mcp_tool_definitions() -> Vec<Value> {
             &[P::str("note", "Optional caller note checked through Cloak's untrusted-text & secret guard.")],
             &[],
         ),
-        S::strict(
+        S::no_args(
             "cloak_malibu_host_status",
             "Read-only local Malibu host inspection (CLI/LaunchAgent presence and owner-only journal \
              summary; never returns secrets or executes shell commands).",
-            &[],
-            &[],
         ),
         S::strict(
             "cloak_malibu_pool_status",
@@ -1073,7 +1072,7 @@ pub fn dispatch_domain_mcp_tool_sync(
                 .map_err(|msg| (400, "local_ai_mcp_error", msg))
         }
         "regents" => match name {
-            "cloak_regents_describe" | "cloak_regents_prepare" => {
+            "cloak_regents_describe" | "cloak_regents_prepare" | "cloak_regents_skill_check" => {
                 crate::regents_work::preview(name, args).map_err(|msg| (400, "regents_mcp_error", msg))
             }
             _ => Err((
@@ -1106,6 +1105,7 @@ pub fn dispatch_domain_mcp_tool_sync(
         "antseed" => crate::antseed_mcp::dispatch_antseed_mcp_tool(data_dir, name, args, ctx),
         "visa" => crate::visa::dispatch_visa_mcp_tool(data_dir, name, args, ctx),
         "yukon" => crate::yukon::dispatch_yukon_mcp_tool(data_dir, home_dir, name, args, ctx),
+        #[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
         "aztec_zkmoney" => crate::aztec::dispatch_aztec_mcp_tool(data_dir, name, args, ctx),
         "zama" => crate::zama::dispatch_zama_mcp_tool(data_dir, name, args, ctx),
         "monerium" => crate::monerium::dispatch_monerium_mcp_tool(data_dir, name, args, ctx),

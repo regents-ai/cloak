@@ -331,10 +331,10 @@ route_catalog! {
         | ["Loopback"]
         | { required_profile: SecurityProfile::LocalOnly, is_cloud: false, is_external_loopback: true }
         | [("local", "Server default", 0, 0, 0)];
-    "zkapi" / "Anonymous Cloud" => "zkAPI (Unlinkable · Tor)" | "Anonymous cloud"
+    "zkapi" / "Anonymous Cloud" => "zkAPI (Tor)" | "Anonymous cloud"
         | "zkapi.regents.sh (via Tor)"
-        | "Unlinkable one-time ZK tickets over Tor; upstream host retention varies."
-        | ["Unlinkable", "Anon Net"]
+        | "One-time tickets over Tor. Retention varies by model host."
+        | ["Anon Net"]
         | { required_profile: SecurityProfile::AnonCloud, requires_tor: true }
         | [("zkapi:qwen3-235b", "Qwen3 235B (zkAPI)", 128, 450, 1_800)];
     "blackthorn" / "Private Cloud" => "Arcium Blackthorn" | "Encrypted to the GPU"
@@ -396,12 +396,12 @@ route_catalog! {
     "tempo" / "Private Cloud" => "Boundless (Tempo MPP)" | "Accountless Wallet"
         | "api.boundless.computer"
         | "Accountless pay-per-prompt in USDC.e; supports 1-hour custom caps and Nanocode tool loops."
-        | ["Standard"]
+        | ["ZDR on eligible models"]
         | [("tempo:qwen3-235b", "Qwen3 235B (Boundless Tempo)", 128, 450, 1_800)];
     "boundless_x402" / "Private Cloud" => "Boundless (Base x402)" | "Exact Base USDC"
         | "api.inference.boundless.network"
         | "Exact EIP-3009 Base USDC quotes with custom 1-hour caps and Nanocode function tools."
-        | ["Standard"]
+        | ["ZDR on eligible models"]
         | [
             ("boundless_x402:deepseek/deepseek-v4-flash-0731", "DeepSeek V4 Flash (Boundless Base)", 131, 180, 720),
             ("boundless_x402:qwen/qwen3-235b-a22b", "Qwen3 235B A22B (Boundless Base)", 131, 450, 1_800),
@@ -409,7 +409,7 @@ route_catalog! {
     "boundless_key" / "Private Cloud" => "Boundless (API key)" | "Prepaid Credits"
         | "api.inference.boundless.network"
         | "Prepaid Boundless API key credits over Direct HTTPS or Tor; supports streaming and Nanocode tools."
-        | ["Standard"]
+        | ["ZDR on eligible models"]
         | [
             ("boundless_key:deepseek/deepseek-v4-flash-0731", "DeepSeek V4 Flash (Boundless API)", 131, 180, 720),
             ("boundless_key:qwen/qwen3-235b-a22b", "Qwen3 235B A22B (Boundless API)", 131, 450, 1_800),

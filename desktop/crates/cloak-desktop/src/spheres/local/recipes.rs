@@ -971,7 +971,7 @@ impl WorkspaceWindow {
                 )
             }));
         let saved = format!("{} saved", Format::plural(shelf.len(), "recipe", "recipes"));
-        let sub = "Saved document-review recipes (recipes.sqlite3) over local collections, plus Scrubbed Chat JSONL export.";
+        let sub = "Review local documents or export scrubbed chats as JSONL.";
         let header = PageHeader::new("Recipes")
             .subtitle(sub)
             .posture(saved, PrivacyBadgeTone::LocalOnly)
@@ -1009,9 +1009,14 @@ impl WorkspaceWindow {
             return EmptyState::new(
                 "recipes-no-collections",
                 "No approved collection folders yet",
-                "Approve a folder in Memory & Projects to run document recipes offline.",
+                "Start in Memory & Projects. Recipes run offline.",
             )
-            .action(act)
+            .action(
+                UiSurface::col()
+                    .gap_3()
+                    .child(act)
+                    .child(cloak_ui_kit::StepGuide::RECIPES.inline("recipe-steps", 0x268f7e)),
+            )
             .render(cx)
             .into_any_element();
         }

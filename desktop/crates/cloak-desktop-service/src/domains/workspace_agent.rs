@@ -65,6 +65,13 @@ use crate::service::{
     wire_to_profile,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DraftOrigin {
+    QuotedSource,
+    PredictLocal,
+    PredictCloud,
+}
+
 /// Complete multi-conversation thread state (`messages` shared via `Arc<[WorkspaceMessage]>`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConversationThread {
@@ -87,6 +94,8 @@ pub struct ConversationThread {
     pub selected_model: String,
     pub reasoning_effort: ReasoningEffort,
     pub locked_route: Option<RouteLock>,
+    // Session-only request for the first short forecast. Never change the global model settings.
+    direct_first_reply: bool,
     pub exclude_personal_context: bool,
     pub return_destination: Option<String>,
     pub work_task_id: Option<String>,
@@ -2869,6 +2878,7 @@ fn bind_project_grant_locked(
         t.pending_agent_notes.clear();
         t.clear_staged_review();
         if !stopping {
+            t.last_submission_rejected = None;
             t.run_state = AgentRunState::Ready;
         }
         t.log_event("grant", log_msg);
@@ -3133,18 +3143,60 @@ impl DesktopService {
 
     /// Open a quoted source for review without sending it or carrying over other conversations.
     pub fn workspace_open_local_draft(&self, title: &str, draft: &str) -> Option<String> {
+        self.open_isolated_draft(title, draft, DraftOrigin::QuotedSource)
+    }
+
+    /// Prepare an unsent question, without a project, tools or chat history.
+    pub fn workspace_open_predict_draft(
+        &self,
+        brief: &cloak_core::predict::assist::Brief,
+        cloud: bool,
+    ) -> Option<String> {
+        let origin = if cloud {
+            DraftOrigin::PredictCloud
+        } else {
+            DraftOrigin::PredictLocal
+        };
+        self.open_isolated_draft("Predict", &brief.chat_prompt(), origin)
+    }
+
+    fn open_isolated_draft(&self, title: &str, draft: &str, origin: DraftOrigin) -> Option<String> {
         let g = self.lock_inner();
         if g.meta.locked {
             return None;
         }
-        let mut t = local_locked_thread(
-            title,
-            ChatMode::Ask,
-            g.workspace_agent.default_saved(),
-            g.workspace_agent.resolve_default_local_model_choice(),
-            "Local only",
+        let agent = &g.workspace_agent;
+        let profile = wire_to_profile(&g.meta.security_profile);
+        let active = agent.active_thread().filter(|t| match origin {
+            DraftOrigin::QuotedSource => false,
+            DraftOrigin::PredictCloud => route_by_id(t.effective_route_id()).is_cloud,
+            DraftOrigin::PredictLocal => t.effective_route_id() == "local",
+        });
+        let fallback = match origin {
+            DraftOrigin::PredictCloud if profile == SecurityProfile::AnonCloud => "zkapi",
+            DraftOrigin::PredictCloud => "near",
+            _ => "local",
+        };
+        let id = active.map_or(fallback, ConversationThread::effective_route_id);
+        let model = agent.resolve_explicit_selection(
+            id,
+            active.and_then(ConversationThread::effective_model_id),
+            active.map_or("", ConversationThread::effective_model_name),
         );
+        let saved = agent.default_saved();
+        let mut t = if origin == DraftOrigin::PredictCloud {
+            let route = route_by_id(id);
+            if !route.is_cloud || !route.is_allowed(profile, g.meta.offline_session_enforced) {
+                return None;
+            }
+            let mut t = new_empty_thread(title, ChatMode::Ask, saved, None, model);
+            t.selected_route_id = id.into();
+            t
+        } else {
+            local_locked_thread(title, ChatMode::Ask, saved, model, "Local only")
+        };
         t.exclude_personal_context = true;
+        t.direct_first_reply = origin == DraftOrigin::PredictLocal;
         t.draft = draft.to_owned();
         let id = t.id.clone();
         self.activate_isolated_draft(g, t);
@@ -3620,6 +3672,7 @@ impl DesktopService {
             && t.reasoning_effort != effort
         {
             t.reasoning_effort = effort;
+            t.direct_first_reply = false;
             t.updated_at = short_now();
             changed = true;
             should_persist = t.saved
@@ -4509,6 +4562,7 @@ impl DesktopService {
         };
         let grant_opt = wa.project_grant(thread).cloned();
         let exclude_personal = thread.exclude_personal_context;
+        let direct_reply = thread.direct_first_reply && thread.messages.is_empty();
 
         // If an untouched initial local thread started in the unselected state before any model
         // was installed, resolve a newly installed/running local default now (NEVER substituting
@@ -4787,6 +4841,7 @@ impl DesktopService {
                 selected_model_id: model_id.as_deref(),
                 selected_model: &model_name,
                 reasoning_effort,
+                direct_reply,
                 prompt: trimmed,
                 attachments: &turn_attachments,
                 local_media: &local_media,
@@ -4899,9 +4954,7 @@ impl DesktopService {
         let Some(grant) = grant_opt else {
             return Ok(reject(
                 &mut g,
-                "Choose a project folder first \
-                 so Agent has an explicit, scoped folder grant. Your draft was preserved."
-                    .into(),
+                "Choose a folder for this task, then send again.".into(),
                 None,
                 restore_unsent,
             ));

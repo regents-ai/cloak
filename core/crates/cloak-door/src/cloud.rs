@@ -1144,7 +1144,7 @@ impl CompositeUpstreamAdapter {
     }
     fn wallet_pair(&self, kind: WalletKind) -> Option<(String, WalletSigningKey)> {
         self.credentials.lock().ok().and_then(|c| {
-            c.wallet_address_for_kind(kind).map(str::to_string).zip(c.wallet_signing_key_for_kind(kind))
+            c.connected_signer(kind)
         })
     }
     fn zkapi(&self) -> Result<Arc<ZkApiClient>, DoorFailure> {
@@ -1215,17 +1215,16 @@ impl CompositeUpstreamAdapter {
         }).await.map_err(|_| unavailable())?
     }
     pub(crate) fn boundless_payer(&self) -> Result<String, DoorFailure> {
-        self.credentials.lock().ok().and_then(|c| c.wallet_address_for_kind(WalletKind::Tempo).map(str::to_owned))
+        self.credentials.lock().ok().and_then(|c| c.connected_address(WalletKind::Tempo))
             .ok_or_else(|| DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "boundless_wallet_required",
                 "Set up a Boundless wallet in Cloud."))
     }
     pub(crate) fn sign_boundless(&self, reviewed: cloak_core::boundless::Approved) -> Result<zeroize::Zeroizing<String>, DoorFailure> {
         let store = self.credentials.lock().map_err(|_| DoorFailure::boundless_unavailable())?;
-        let address = store.wallet_address_for_kind(WalletKind::Tempo).ok_or_else(DoorFailure::boundless_unavailable)?;
+        let (address, raw) = store.connected_signer(WalletKind::Tempo).ok_or_else(DoorFailure::boundless_unavailable)?;
         if !address.eq_ignore_ascii_case(&reviewed.quote.envelope.payer) { return Err(DoorFailure::invalid("Wallet changed.")); }
-        let raw = store.wallet_private_key_for_kind(WalletKind::Tempo).ok_or_else(DoorFailure::boundless_unavailable)?;
         let mut key = zeroize::Zeroizing::new([0u8; 32]);
-        hex::decode_to_slice(raw.strip_prefix("0x").unwrap_or(raw), &mut *key).map_err(|_| DoorFailure::boundless_unavailable())?;
+        hex::decode_to_slice(raw.strip_prefix("0x").unwrap_or(&raw), &mut *key).map_err(|_| DoorFailure::boundless_unavailable())?;
         reviewed.sign(&key).map(zeroize::Zeroizing::new).map_err(DoorFailure::invalid)
     }
     fn load_tempo_deposit(&self) -> Result<Option<Value>, DoorFailure> {
@@ -1443,7 +1442,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 }
                 DoorRoute::Tempo => {
                     self.check_credentials_unlocked()?;
-                    let key = self.credentials.lock().ok().and_then(|c| c.wallet_signing_key_for_kind(WalletKind::Tempo))
+                    let key = self.credentials.lock().ok().and_then(|c| c.connected_signer(WalletKind::Tempo).map(|(_, key)| key))
                         .ok_or_else(|| DoorFailure::new(
                             StatusCode::PAYMENT_REQUIRED, "tempo_wallet_required",
                             "Boundless needs a Tempo wallet with USDC.e. Set one up in Private Cloud, then try again.",

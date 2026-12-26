@@ -156,10 +156,9 @@ pub fn evaluate_pearl_readiness(
 
 pub fn pearl_mcp_tool_definitions() -> Vec<Value> {
     let mut defs = build_mcp_tools(&[
-        McpToolSpec::strict(
+        McpToolSpec::no_args(
             "cloak_pearl_status",
             "Inspect Pearl connection posture, residency, Store prompts declaration, spend caps, and action graph.",
-            &[], &[],
         ),
         McpToolSpec::strict(
             "cloak_pearl_list_models",

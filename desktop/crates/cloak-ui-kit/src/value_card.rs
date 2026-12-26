@@ -4,10 +4,12 @@ mod catalog;
 mod gpu;
 mod mark;
 mod motion;
+mod steps;
 
 pub use catalog::INTEGRATION_CARDS;
 use mark::Mark;
 use motion::{Finish, Scene};
+pub use steps::StepGuide;
 
 use gpui_kit::base::{StyledExt as _, TestSupportExt as _, box_shadow};
 use gpui_kit::component::{
@@ -39,6 +41,17 @@ impl ValueCard {
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> impl IntoElement {
+        self.render_guide(id, panel, None, on_click, cx)
+    }
+
+    fn render_guide(
+        self,
+        id: impl Into<ElementId>,
+        panel: impl IntoElement,
+        steps: Option<StepGuide>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> impl IntoElement {
         let id = id.into();
         let aid = a11y_id_from_element_id(&id);
         let dark = ThemeTokens::of(cx).dark;
@@ -51,13 +64,18 @@ impl ValueCard {
             })
             .child(BrandMark::icon(LucideIcon::ArrowRight, 16.));
 
+        let mut description = format!("{} {}", self.headline, self.line);
+        if let Some(steps) = steps {
+            description.push(' ');
+            description.push_str(&steps.description());
+        }
         v_col(0.)
             .id(id)
             .group("value-card")
             .role(Role::Button)
             .when_some(aid, |el, id| el.accessibility_id(id))
             .aria_label(format!("{} · {}", self.name, self.action))
-            .aria_description(format!("{} {}", self.headline, self.line))
+            .aria_description(description)
             .tab_index(0)
             .cursor_pointer()
             .card_chrome(
@@ -81,7 +99,7 @@ impl ValueCard {
             .child(
                 div()
                     .w_full()
-                    .aspect_square()
+                    .when(steps.is_none(), |art| art.aspect_square())
                     .flex_shrink_0()
                     .bg(rgb(if dark { 0x07070b } else { 0xf7f8fc }))
                     .child(panel),
@@ -175,6 +193,11 @@ impl IntegrationCard {
             })
     }
 
+    /// Show a card’s walkthrough outside the dialog with the same name and colors.
+    pub fn inline_steps(self) -> Option<impl IntoElement> {
+        StepGuide::example(self.id).map(|steps| steps.inline(self.id, self.accent))
+    }
+
     pub fn info_button(self) -> Button {
         self.info_for(format!("info-{}", self.id), self.name)
     }
@@ -207,7 +230,14 @@ impl IntegrationCard {
         let showing = *state.read(cx);
         let dark = ThemeTokens::of(cx).dark;
         let accent = rgb(self.accent);
-        let panel = if showing {
+        let steps = if showing {
+            StepGuide::example(self.id)
+        } else {
+            None
+        };
+        let panel = if let Some(steps) = steps {
+            steps.diagram(accent, true, 0).into_any_element()
+        } else if showing {
             self.mark.original(dark, accent, cx)
         } else {
             motion::panel(self.motion, self.accent, move |cx| self.mark.mask(dark, cx))
@@ -225,9 +255,10 @@ impl IntegrationCard {
             .into(),
             tint: accent.into(),
         }
-        .render(
+        .render_guide(
             id,
             panel,
+            steps,
             move |_, _, cx| {
                 state.update(cx, |example, cx| {
                     *example = !*example;

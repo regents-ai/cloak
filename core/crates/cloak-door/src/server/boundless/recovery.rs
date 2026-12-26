@@ -1,8 +1,13 @@
 use super::*;
+use cloak_core::spend_guard::OperationLifecycleStage;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Observation { transfer: Option<VerifiedTransfer>, #[serde(default)] used_not_in_window: bool }
+struct Observation {
+    transfer: Option<VerifiedTransfer>,
+    #[serde(default, alias = "authorizationUsed")]
+    used_not_in_window: bool,
+}
 
 fn debit_query(payer: &str, payee: &str, nonce: &str, amount: u64, from_block: u64, tx: Option<&str>) -> Value {
     json!({"kind": "debit", "payer": payer, "payee": payee, "nonce": nonce, "amount": amount, "fromBlock": from_block, "transaction": tx})
@@ -38,12 +43,27 @@ impl DoorState {
         let (mut checked, mut failure) = (0, None);
         for receipt in self.all_spend_receipts() {
             let Some(p) = &receipt.boundless else { continue };
+            // A stalled response and a dropped client both leave PossiblySent behind.
+            // Look up that authorization without waiting for the quote to expire.
+            let waiting_to_sign = p.lifecycle_stage == Some(OperationLifecycleStage::Reserved)
+                && Utc::now().timestamp() <= p.valid_before as i64;
             if (receipt.status != SpendReceiptStatus::Ambiguous && !p.refund_pending())
                 || (p.needs_manual_tx && p.debit.is_none())
-                || (p.reported_debit.is_none() && !p.answered && p.debit.is_none() && Utc::now().timestamp() <= p.valid_before as i64)
-            { continue; }
-            let sender = self.recovery_sender(p.via_tor).await?;
-            match self.check_payment(&sender, &receipt).await { Ok(()) => checked += 1, Err(e) => failure = Some(e) }
+                || waiting_to_sign
+            {
+                continue;
+            }
+            let sender = match self.recovery_sender(p.via_tor).await {
+                Ok(sender) => sender,
+                Err(err) => {
+                    failure = Some(err);
+                    continue;
+                }
+            };
+            match self.check_payment(&sender, &receipt).await {
+                Ok(()) => checked += 1,
+                Err(err) => failure = Some(err),
+            }
         }
         failure.map_or(Ok(checked), Err)
     }
@@ -83,7 +103,8 @@ impl DoorState {
                 let finalized = proof.finalized;
                 self.record(r.id, BoundlessProof::Debit(proof))?;
                 if !finalized { return Ok(()); }
-            } else if obs.used_not_in_window {
+            } else if obs.used_not_in_window && expired {
+                // While a response can still arrive, give the receipt and RPC logs time to catch up.
                 return self.record(r.id, BoundlessProof::NeedsManualTx);
             } else {
                 if expired {

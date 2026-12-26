@@ -16,6 +16,37 @@ All notable changes to Cloak are documented in this file.
   and see which files are attached while editing a queued question.
 - Quill and Local Models consider free disk space when recommending a download.
   Error messages distinguish a full drive, denied access and a busy download host.
+- Pin a Yukon result offline. When you refresh, Cloak shows whether the public result changed or disappeared.
+- Changing the Boundless payer ends the previous session for that account.
+- Choose which Antseed account to check. Cloak now requests only that account’s Base USDC balance.
+- Preview bridge fees without sharing either wallet address with the quote service.
+- Find accounts, payments and privacy tools in Money. Work opens the same Coinbase for Agents account. Existing keyboard shortcuts and links still work.
+- Preview a skill edit locally with `cloak_regents_skill_check`. Check for sensitive text and compare changes before requesting a paid evaluation.
+- Qwen4 35B BaseQuant V1 is available on machines with at least 48 GB of RAM.
+- In Money → Tacit, check a Pay address and ETH amount offline. Compare the code with a local agent’s Private Inbox draft. Neither action can send funds.
+- **Cloud filters.** Find Boundless under ZDR for eligible models on Base, Tempo or an API key. The Unlinkable filter is retired.
+- Follow four illustrated steps to search a folder, run a recipe or set up LoRA training. Selected ⓘ examples also cover local chat, a NEAR AI prompt, signing review, an IMD watchlist and phone pairing. The steps stack in narrow panes, follow your text size and stay visible with reduced motion. Each replay button names its guide.
+- Pause app requests, turn on Incognito, switch cloud providers and review spending limits from the Mac menu bar.
+- Interrupted Boundless payments can reconcile sooner. Cloak asks for the transaction hash when Base needs it.
+- Choose an existing EVM payer in [Wallets & Recovery](docs/shared-wallet.md). Keep independent seeds together, add addresses and archive an account without deleting it. Existing wallets keep their keys and backups.
+- Give a registered local agent 24-hour access to an address or unsigned Base USDC drafts. Revoke access and dismiss proposals from Wallets.
+- Set up Starfish with an existing EVM account after verifying the owner and Tacit identity. Existing Starfish wallets remain separate.
+- Create or restore a Starfish wallet in Money → Tacit. Scan balances and prepare private proofs in Cloak with a separate owner check. Save an encrypted backup when creating a new wallet. Signing and submission stay locked.
+- Money → Tacit can open Starfish Beta address cards and offline note reports. Prepare deposits, private sends, withdrawals and emergency exit reviews. Local agents can propose a transaction with a separate grant. The desktop never signs or broadcasts it.
+- Check for a pinned Starfish Ziren block prover, install a verified local build and manage a single offline proving job on supported systems.
+- Codex profiles use your Connected Apps port when no Cloak address is set. Cloak flags a missing profile before showing run commands.
+- If a chat can’t be saved, the quit dialog explains how to keep your work open.
+- Development builds keep their toolbar and sidebar icons when moved to another computer.
+- Offline Packs shows when Tor needs to start and lets you remove incomplete files even if a download is unavailable.
+- Windows now checks the Tor executable it installs and keeps the default downloads when optional packs are added.
+- Quill’s Memory page now opens AI Profile on the first click, even before you visit Local.
+- Agent keeps your draft and clears the folder reminder when you grant access.
+- In Settings, the connection badge opens Connections. Choose Normal Web below Check Now when Local only or Anon only pauses updates.
+- Check Status can find completed Privacy Pools transfers after they leave the pending list.
+- When an optional download is paused, Settings links to the connection or Tor control it needs.
+- Cloud Activity shows the upfront Boundless payment until the final cost is known.
+- In Work → Yukon → Runs, search local reports across challenges, follow several agents, and inspect results without leaving the list.
+- Start in **Regents → All Apps → Predictions** with one topic. Explore Coinbase, follow a question with Chainagent or compare both. Ask a local model, a cloud model or a desktop assistant to refine a draft. You review every suggestion. Positions stay on paper.
 
 ## v0.12.0-beta.3 (macOS Beta) — 2026-12-26
 

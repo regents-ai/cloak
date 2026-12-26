@@ -45,6 +45,8 @@ pub const SAFE_ZODIAC_CAP_MICRO_USD: u64 = 500_000_000;
 pub enum OverviewTab {
     #[default]
     Balances,
+    Payments,
+    PrivateMoney,
     Activity,
     FundAi,
     Swaps,
@@ -506,6 +508,10 @@ pub struct SharedInputs {
     pub filter: Entity<InputState>,
     pub amount: Entity<InputState>,
     pub recipient: Entity<InputState>,
+    #[cfg(feature = "pack-private-crypto")]
+    pub tacit_address: Entity<InputState>,
+    #[cfg(feature = "pack-private-crypto")]
+    pub tacit_eth: Entity<InputState>,
     pub memo: Entity<InputState>,
     pub safe_addr: Entity<InputState>,
     pub safe_passkey_signer: Entity<InputState>,
@@ -763,6 +769,22 @@ impl Drop for PrivateFundsUiState {
 }
 
 impl PrivateFundsUiState {
+    pub fn money_section(&self) -> PrivateFundsSubRoute {
+        use PrivateFundsSubRoute as Route;
+        if self.active_rail != PrivateFundsRailId::Overview {
+            return if super::is_account(self.active_rail) {
+                Route::Overview
+            } else {
+                Route::PrivateMoney
+            };
+        }
+        match self.overview_tab {
+            OverviewTab::Balances => Route::Overview,
+            OverviewTab::PrivateMoney => Route::PrivateMoney,
+            _ => Route::Payments,
+        }
+    }
+
     pub fn select_overview(&mut self, tab: OverviewTab) {
         if self.overview_tab != tab {
             self.overview_tab = tab;
@@ -795,7 +817,8 @@ impl PrivateFundsUiState {
         }
         let target_rail = slug.and_then(|key| {
             let route = match key {
-                "summary" | "" | "activity" | "fundai" | "fund-ai" | "swaps" => Route::Overview,
+                "summary" | "" | "activity" | "fundai" | "fund-ai" | "swaps" | "payments"
+                | "private-money" | "privacy" => Route::Overview,
                 "pool" | "privacy_pools_v2" => Route::PrivacyPools,
                 "pqai_ethereum" => Route::PqaiEthereum,
                 "sepa" => Route::Monerium,
@@ -817,6 +840,8 @@ impl PrivateFundsUiState {
         }
         if target_rail == Some(PrivateFundsRailId::Overview) {
             self.select_overview(match slug {
+                Some("payments") => OverviewTab::Payments,
+                Some("private-money" | "privacy") => OverviewTab::PrivateMoney,
                 Some("activity") => OverviewTab::Activity,
                 Some("fundai" | "fund-ai") => OverviewTab::FundAi,
                 Some("swaps") => OverviewTab::Swaps,
@@ -963,6 +988,7 @@ impl PrivateFundsUiState {
         wipe_opt_secret(&mut self.preview.railgun_viewing_key_revealed);
         #[cfg(feature = "pack-private-crypto")]
         {
+            self.tacit.clear_wallet();
             self.seal.clear_secrets();
             self.monerium.clear_secrets();
             self.aztec.clear_secrets();
@@ -1307,6 +1333,10 @@ impl PrivateFundsUiState {
                 64,
                 |s, v| {
                     if s.active_rail != PrivateFundsRailId::PrivacyPoolsV2 || s.amount_draft != v {
+                        #[cfg(feature = "pack-private-crypto")]
+                        if s.active_rail == PrivateFundsRailId::Tacit && s.amount_draft != v {
+                            s.tacit.amount_edited();
+                        }
                         s.amount_draft = v;
                         s.edit_invalidate("Amount");
                     }
@@ -1326,6 +1356,17 @@ impl PrivateFundsUiState {
                     s.edit_invalidate("Recipient");
                 },
             ),
+            #[cfg(feature = "pack-private-crypto")]
+            tacit_address: t(
+                "Public tacit1… or bp1… address",
+                &self.tacit.pay_address,
+                512,
+                |s, v| s.tacit.edit_pay_address(v),
+            ),
+            #[cfg(feature = "pack-private-crypto")]
+            tacit_eth: t("ETH amount", &self.tacit.pay_eth, 64, |s, v| {
+                s.tacit.edit_pay_eth(v);
+            }),
             memo: t(
                 "Memo / param (0x or text)…",
                 &self.memo_draft,
@@ -1412,11 +1453,17 @@ pub fn with_window_state<R>(
         .entry_mut(window_id))
 }
 
-pub(crate) fn active_rail_readonly(cx: &App, window_id: &str) -> PrivateFundsRailId {
+pub(super) fn money_destination(cx: &App, window_id: &str) -> PrivateFundsSubRoute {
     cx.try_global::<PrivateFundsUiRegistry>()
         .and_then(|reg| reg.0.windows.get(window_id))
-        .map(|s| s.active_rail)
-        .unwrap_or(PrivateFundsRailId::Overview)
+        .map(|s| {
+            if s.active_rail == PrivateFundsRailId::Overview {
+                s.money_section()
+            } else {
+                super::private_funds_sub_route_for_rail(s.active_rail)
+            }
+        })
+        .unwrap_or(PrivateFundsSubRoute::Overview)
 }
 
 pub(crate) fn teardown_window_if_present(cx: &mut App, window_id: &str) {
@@ -1481,6 +1528,10 @@ pub fn sync_inputs_for_rail(
                 (&i.filter, ""),
                 (&i.amount, &s.amount_draft),
                 (&i.recipient, &s.recipient_draft),
+                #[cfg(feature = "pack-private-crypto")]
+                (&i.tacit_address, &s.tacit.pay_address),
+                #[cfg(feature = "pack-private-crypto")]
+                (&i.tacit_eth, &s.tacit.pay_eth),
                 (&i.memo, &s.memo_draft),
                 (&i.safe_addr, &s.safe_address_draft),
                 (&i.safe_passkey_signer, &s.safe_passkey_signer_draft),

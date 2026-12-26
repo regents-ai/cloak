@@ -206,8 +206,10 @@ pub const MISTRAL_5_NEMOCHONK_DMIX_Q3: &str = "mistral-5-nemochonk-nano-95b-dmix
 pub const INKLING_2_SMALL_IQ2_XXS: &str = "inkling-2-small-iq2-xxs";
 pub const MISTRAL_5_NEMOCHONK_FLASH_Q2_K: &str = "mistral-5-nemochonk-flash-422b-q2-k";
 pub const MISTRAL_5_NEMOCHONK_FLASH_MXFP4: &str = "mistral-5-nemochonk-flash-422b-mxfp4";
+pub const QWEN4_35B_BASEQUANT_V1: &str = "qwen4-35b-a3b-basequant-v1";
 pub const GLIMMER_Q4_MIN_RAM_GIB: u32 = 32;
 pub const NEMOCHONK_DMIX_MIN_RAM_GIB: u32 = 48;
+pub const QWEN4_BASEQUANT_MIN_RAM_GIB: u32 = 48;
 pub const NEMOCHONK_MIN_RAM_GIB: u32 = 64;
 pub const NEMOTRON_CASCADE_3_MIN_RAM_GIB: u32 = 24;
 pub const NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB: u32 = 32;
@@ -244,6 +246,15 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
         (ModelRole::Everyday, CatalogCategory::EverydayAgentic),
         "35B sparse MoE / 3B active + SSD-streamed Engram table + vision projector (32 GB+ RAM / 24 GB+ VRAM).",
         21.5,
+        32_768,
+    ),
+    curated(
+        QWEN4_35B_BASEQUANT_V1,
+        QWEN4_35B_BASEQUANT_V1,
+        "Qwen4 35B-A3B (High-Precision BaseQuant V1 · Vision · DFlash 2)",
+        (ModelRole::Everyday, CatalogCategory::EverydayAgentic),
+        "BaseQuant V1 Medium GGUF (Q5_K routed experts + Q8_0 Engram + BF16 embeddings/MTP + vision projector, 48 GB+ RAM).",
+        26.5,
         32_768,
     ),
     curated(
@@ -1737,6 +1748,8 @@ pub fn recommended_for_hardware(
                     || ram_gib >= u64::from(NEMOCHONK_FLASH_MXFP4_MIN_RAM_GIB))
                 && (m.id != MISTRAL_5_NEMOCHONK_DMIX_Q3
                     || ram_gib >= u64::from(NEMOCHONK_DMIX_MIN_RAM_GIB))
+                && (m.id != QWEN4_35B_BASEQUANT_V1
+                    || ram_gib >= u64::from(QWEN4_BASEQUANT_MIN_RAM_GIB))
                 && (!m.id.starts_with("mistral-5-nemochonk")
                     || m.id == MISTRAL_5_NEMOCHONK_DMIX_Q3
                     || ram_gib >= u64::from(NEMOCHONK_MIN_RAM_GIB))

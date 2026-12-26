@@ -2,7 +2,7 @@
 use super::apps::break_ui::{build_job_journal_rows, build_unified_proposals};
 use crate::{CloakSphere, WorkspaceWindow};
 use chrono::Local;
-use cloak_core::{agent_home::JobState, app_platform::PendingProposalStatus};
+use cloak_core::{agent_home::JobState, app_platform::PendingProposalStatus, predict::desk::Mode};
 use cloak_desktop_service::domains::quill::QuillView;
 use cloak_platform::chrome::{
     CloakDestination as Destination, QuillSubRoute as Page, RegentsSubRoute, WorkSubRoute,
@@ -55,12 +55,12 @@ impl WorkspaceWindow {
             })
     }
 
-    pub(super) fn quill_display(&self, _cx: &App) -> Option<QuillView> {
+    pub(super) fn quill_display(&self, mode: Mode, _cx: &App) -> Option<QuillView> {
         #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
         if self.is_any_break_ui_active(_cx) {
             return Some(preview::view(self.break_ui_mode(_cx), self.quill_page));
         }
-        self.service.quill_view()
+        self.service.quill_view_for(mode)
     }
 
     pub(crate) fn chat_is_open(&self) -> bool {
@@ -113,9 +113,11 @@ impl WorkspaceWindow {
             Some(Page::Controls) => self
                 .render_agent_controls(width < px(500.), window, cx)
                 .into_any_element(),
-            Some(Page::Memory | Page::Predict) => {
-                self.render_quill_journal(self.quill_page == Some(Page::Memory), window, cx)
-            }
+            Some(Page::Memory | Page::Predict) => self.render_quill_journal(
+                (self.quill_page == Some(Page::Predict)).then_some(Mode::Combined),
+                window,
+                cx,
+            ),
             Some(Page::Research) => self.quill_research(cx),
         };
         v_flex()
@@ -177,7 +179,12 @@ impl WorkspaceWindow {
             label,
             style,
             move |this, w, cx| {
-                this.navigate_with_return(from.label(), origin.clone(), dest.clone(), w, cx);
+                let back = if this.active_sphere == CloakSphere::Regents {
+                    this.current_destination(cx)
+                } else {
+                    origin.clone()
+                };
+                this.navigate_with_return(from.label(), back, dest.clone(), w, cx);
             },
             cx,
         )
@@ -261,7 +268,7 @@ impl WorkspaceWindow {
             ("Agent activity".to_owned(), "Open Agents", Btn::Secondary)
         };
         let today = Local::now().date_naive();
-        let markets = match self.quill_display(cx) {
+        let markets = match self.quill_display(Mode::Combined, cx) {
             None => "Prediction matching is unavailable in this session.".to_owned(),
             Some(v) if v.paused => "Discovery is paused.".to_owned(),
             Some(v) if v.board.busy => "Refreshing the market list…".to_owned(),

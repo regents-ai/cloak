@@ -10,9 +10,9 @@ use super::schema::{
     verification_status_label,
 };
 use super::state::{
-    BoundlessMethod, CloudPostureStamp, CloudSphereGlobal, CloudUiState, OpenGradientTab,
-    OpenRouterPendingPkce, OrbioModeTab, ProviderHealthReport, ProviderVaultSnapshot,
-    VeniceLiveRateRow, VeniceLiveSnapshot, mask_secret_hint,
+    CloudPostureStamp, CloudSphereGlobal, CloudUiState, OpenGradientTab, OpenRouterPendingPkce,
+    OrbioModeTab, ProviderHealthReport, ProviderVaultSnapshot, VeniceLiveRateRow,
+    VeniceLiveSnapshot, mask_secret_hint,
 };
 use crate::runtime_packs::{RuntimePackStatus, inspect_single_pack_readonly};
 pub(super) use crate::spheres::shared_integration::redacted_error;
@@ -57,8 +57,7 @@ use cloak_core::{
     probe_blackthorn_bridge, probe_blackthorn_direct_cvm, record_blackthorn_cvm_probe,
     validate_blackthorn_port,
 };
-use cloak_desktop_service::domains::boundless_sessions::BoundlessRailKind;
-use cloak_desktop_service::{DesktopService, TurnNearProof};
+use cloak_desktop_service::{BoundlessRailKind, DesktopService, TurnNearProof};
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, EmptyState, Format, InputCap, MetricStrip, NoticeTone, PageHeader,
     PostureBanner, Row, SectionTabs, ThemeTokens, UiSurface,
@@ -109,8 +108,10 @@ fn provider_wallet_kind(key: CloudProviderKey, ui: &CloudUiState) -> Option<Wall
     match key {
         CloudProviderKey::Venice => Some(WalletKind::Venice),
         CloudProviderKey::Surplus => Some(WalletKind::Surplus),
-        CloudProviderKey::Boundless if ui.boundless_method == BoundlessMethod::ApiKey => None,
-        CloudProviderKey::Boundless => Some(WalletKind::Tempo),
+        CloudProviderKey::Boundless => ui
+            .boundless_method
+            .requires_wallet_payment()
+            .then_some(WalletKind::Tempo),
         CloudProviderKey::OpenGradient => Some(WalletKind::OpenGradient),
         _ => None,
     }
@@ -160,8 +161,15 @@ pub(super) fn inspect_credentials_vault_readonly(
                     snap.configured_keys.insert(pid, mask_secret_hint(raw));
                 }
             }
-            for w in store.list_wallets() {
-                snap.wallet_addresses.entry(w.kind).or_insert(w.address);
+            match store.connected_provider_addresses() {
+                Ok(addresses) => {
+                    snap.boundless_key_exportable =
+                        addresses.get(&WalletKind::Tempo).is_some_and(|a| {
+                            store.wallet_address_for_kind(WalletKind::Tempo) == Some(a.as_str())
+                        });
+                    snap.wallet_addresses = addresses;
+                }
+                Err(error) => snap.vault_error = Some(error),
             }
         }
         Ok(None) => {}
@@ -627,11 +635,9 @@ async fn probe_provider_health_inner(
     let (api_key, wallet_addr) = match open_existing_vault(&ctx.data_dir)
         .map_err(|e| ctx.fail("Vault read failed", Some(e)))?
     {
-        Some(s) if ctx.key == CloudProviderKey::OpenGradient => (
-            None,
-            s.wallet_address_for_kind(WalletKind::OpenGradient)
-                .map(str::to_owned),
-        ),
+        Some(s) if ctx.key == CloudProviderKey::OpenGradient => {
+            (None, s.connected_address(WalletKind::OpenGradient))
+        }
         Some(s) => (
             s.provider_api_key(ctx.route_id)
                 .map(|k| SecretBuf::new(k.to_owned())),
@@ -1101,6 +1107,7 @@ enum CloudRow {
 impl CloudUiState {
     fn needs_lock_cleanup(&self) -> bool {
         self.last_observed_locked != Some(true)
+            || self.wallet_center.active()
             || !self.provider_key_inputs.is_empty()
             || self.vault_passphrase_input.is_some()
             || self.vault_confirm_input.is_some()
@@ -1152,12 +1159,22 @@ impl WorkspaceWindow {
                 st.provider_uses_tor(k, s.security_profile),
             ),
             CloudTab::Overview => ("overview", false),
+            CloudTab::Wallets => return None,
             CloudTab::Activity => ("activity", false),
         };
         GuardToken::from_session(s, st.refresh_generation, Some(route), via_tor)
     }
 
     pub(super) fn sync_cloud_jobs(&self, cx: &mut Context<Self>) {
+        if self.active_sphere != CloakSphere::Cloud
+            && self
+                .cloud_state(cx)
+                .is_some_and(|ui| ui.wallet_center.active())
+        {
+            let state = self.cloud_state_mut(cx);
+            state.wallet_center.reset();
+            state.clear_idle_wallet_setup();
+        }
         let scope = self.cloud_scope(cx);
         let jobs = cx
             .default_global::<CloudJobStore>()
@@ -1449,6 +1466,7 @@ impl WorkspaceWindow {
                         .windows
                         .get_mut(&this.window_id)
                 {
+                    st.wallet_center.reset();
                     st.abort_in_flight_network_ops();
                     st.vault_scan.cancel();
                     st.provider_key.cancel();
@@ -2765,7 +2783,7 @@ impl WorkspaceWindow {
         };
         let content = content
             .child(self.render_provider_modes_group(schema, taxonomy, dark, cx))
-            .when(schema.key != CloudProviderKey::Boundless || ui.boundless_method == BoundlessMethod::ApiKey, |el| {
+            .when(schema.key != CloudProviderKey::Boundless || ui.boundless_method == BoundlessRailKind::ApiKey, |el| {
                 el.child(self.render_provider_vault_and_health_group(panel, cx))
             })
             .when(!self.session.read(cx).locked, |el| el.child(self.render_provider_specific_panel(panel, cx)))
@@ -3034,15 +3052,15 @@ impl WorkspaceWindow {
                 (gid, vec![Info(title, sub, val)])
             }
             K::Boundless => match ui.boundless_method {
-                BoundlessMethod::Base if panel.schema.platform_supported => {
+                BoundlessRailKind::BaseX402 if panel.schema.platform_supported => {
                     return self.render_boundless_panel(cx);
                 }
-                BoundlessMethod::Base => (
+                BoundlessRailKind::BaseX402 => (
                     "boundless-base",
                     vec![Info("Base", "Payments are unavailable on this platform.", "USDC")],
                 ),
-                BoundlessMethod::Tempo => return self.render_boundless_tempo_extras(panel, cx),
-                BoundlessMethod::ApiKey => return self.render_boundless_api_key_panel(cx),
+                BoundlessRailKind::Tempo => return self.render_boundless_tempo_extras(panel, cx),
+                BoundlessRailKind::ApiKey => return self.render_boundless_api_key_panel(cx),
             },
             K::Orbio => (
                 "orbio-panel",

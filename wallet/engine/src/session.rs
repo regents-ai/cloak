@@ -166,7 +166,9 @@ impl Session {
             Op::PrivacyPoolsManifests => Ok(Reply::PrivacyPoolsManifests(pp_tx::manifests_reply())),
             Op::PrivacyPoolsRoutes => parse_do!(pp_tx::PrivacyPoolsRoutesRequest, |r| pp_tx::routes_reply(r.chain_id).map(Reply::PrivacyPoolsRoutes)),
             Op::PrivacyPoolsPhase2Plan => parse_do!(pp_p2::Phase2HandoffPlanRequest, |r| pp_p2::build_phase2_handoff_plan(&r).map(|p| Reply::PrivacyPoolsPhase2Plan(Box::new(p)))),
-            Op::PrivacyPoolsState => Ok(Reply::PrivacyPoolsLiveState(Box::new(self.wallet()?.privacy_pools_state()))),
+            Op::PrivacyPoolsState => parse_do!(wallet pp_live::PrivacyPoolsStateRequest, |w, r| {
+                Ok(Reply::PrivacyPoolsLiveState(Box::new(w.privacy_pools_state(&r.transaction_ids))))
+            }),
             Op::PrivacyPoolsPrewarm => parse_do!(wallet pp_live::PrivacyPoolsPrewarmRequest, |w, r| w.pp_live_mut()?.prewarm(r.circuits.as_deref(), report).await.map(|s| Reply::PrivacyPoolsLiveState(Box::new(s)))),
             Op::PrivacyPoolsSync => {
                 let req = serde_json::from_str::<pp_live::PrivacyPoolsSyncRequest>(line).unwrap_or_default();
@@ -3322,9 +3324,9 @@ impl Wallet {
         chain::confirm(pending).await
     }
 
-    fn privacy_pools_state(&self) -> crate::privacy_pools_live::PrivacyPoolsLiveState {
+    fn privacy_pools_state(&self, refs: &[String]) -> crate::privacy_pools_live::PrivacyPoolsLiveState {
         match &self.pp_live {
-            Some(pp) => pp.live_state(),
+            Some(pp) => pp.live_state_for(refs),
             None => crate::privacy_pools_live::unsupported_chain_state(
                 self.network.chain_id(),
                 match self.network.chain_id() {

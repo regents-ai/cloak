@@ -82,6 +82,7 @@ pub(super) fn view(mode: BreakUiMode, page: Option<Page>) -> QuillView {
     }).collect();
     QuillView {
         board: Board {
+            desk: Default::default(),
             limits: [Limit { grade: 98, bps: 50 }, Limit::default()],
             bankroll: 1_000,
             rows,

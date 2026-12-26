@@ -1,7 +1,10 @@
 //! Runtime pack entries shared by the installer, local tools and app services.
 
+#[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
 use super::{env_override_binary, is_valid_sha256_hex, locate_bundled_manifest};
+#[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
 use crate::app_platform::{DEFAULT_JOURNAL_MAX_BYTES, read_bounded_json};
+#[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
 use crate::storage::reject_symlink_path;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -118,8 +121,10 @@ pub fn private_runtime_pack_roots(
     bases.into_iter().map(|base| base.join(pack_id)).collect()
 }
 
+#[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
 pub const AZTEC_PACK: &str = "anon_funds_aztec";
 
+#[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
 impl RuntimeManifestDoc {
     /// This optional helper has no built-in executable. Its name and digest ship together.
     pub fn aztec_helper_name(&self) -> Option<&str> {
@@ -144,6 +149,7 @@ impl RuntimeManifestDoc {
     }
 }
 
+#[cfg(any(not(feature = "swift-production"), feature = "dev-private-funds"))]
 /// Cheap discovery only. The confined launcher verifies the binary before starting it.
 pub fn locate_aztec_helper_binary(data_dir: &Path) -> Option<PathBuf> {
     let present = |path: &PathBuf| {

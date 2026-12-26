@@ -120,7 +120,8 @@
         "everyday": "mistral-5-nemochonk-nano-95b-mxfp4",
         "fastSmall": "qwen35-4b-vmlx",
         "codingTools": "qwen38-flash-next-jang4m",
-        "specialist": "inkling-2-small-iq2-xxs"
+        "specialist": "inkling-2-small-iq2-xxs",
+        "everydayAlt": "qwen4-35b-a3b-basequant-v1"
       },
       "guidance": "192 GB Mac Studio: NemoChonk-Nano 95B + Qwen 3.8 Flash Next 4M everyday, unlocking opt-in first-class managed Inkling 2 Small (594B MoE GGUF + vision)."
     },
@@ -133,7 +134,8 @@
         "fastSmall": "qwen35-4b-vmlx",
         "codingTools": "qwen38-flash-next-jang4m",
         "specialist": "mistral-5-nemochonk-flash-422b-q2-k",
-        "specialistMlx": "mistral-5-nemochonk-flash-422b-oq4e-mtp"
+        "specialistMlx": "mistral-5-nemochonk-flash-422b-oq4e-mtp",
+        "everydayAlt": "qwen4-35b-a3b-basequant-v1"
       },
       "guidance": "256 GB Mac Studio: Unlocks opt-in Mistral 5 NemoChonk-Flash 422B (Q2_K GGUF & oQ4e MTP ~197 GiB on oMLX 0.8.8) plus Inkling 2 Small oQ2e MLX."
     },
@@ -146,7 +148,8 @@
         "fastSmall": "qwen35-4b-vmlx",
         "codingTools": "qwen38-flash-next-jang4m",
         "specialist": "mistral-5-nemochonk-flash-422b-mxfp4",
-        "specialistMlx": "deepseek-v41-flash-1214-mlx-lossless"
+        "specialistMlx": "deepseek-v41-flash-1214-mlx-lossless",
+        "everydayAlt": "qwen4-35b-a3b-basequant-v1"
       },
       "guidance": "512 GB Mac Studio Flagship Tier: Unlocks opt-in native MXFP4 NemoChonk-Flash 422B, Lossless DeepSeek V4.1 Flash 1214 MLX, and Inkling 2 Small oQ4e MLX."
     },
@@ -271,7 +274,8 @@
         "fastSmall": "lfm3-vl-2b-dflash2",
         "codingTools": "mistral-5-nemochonk-nano-95b-dmix-q3",
         "codingAlt": "qwen4-35b-a3b-ora-3.5bpw",
-        "specialist": "inkling-mini-cyber-q6k"
+        "specialist": "inkling-mini-cyber-q6k",
+        "everydayAlt": "qwen4-35b-a3b-basequant-v1"
       },
       "guidance": "Windows 48 GB Workstation GPU (RTX 6000 Ada, Radeon Pro W7900): Unlocks 41.1 GB NemoChonk-Nano 95B DMix-Q3_K_S at 32K context."
     },
@@ -284,7 +288,8 @@
         "fastSmall": "lfm3-vl-2b-dflash2",
         "codingTools": "mistral-5-nemochonk-nano-95b-mxfp4",
         "codingAlt": "mistral-5-nemochonk-nano-95b-dmix-q3",
-        "specialist": "inkling-mini-cyber-q6k"
+        "specialist": "inkling-mini-cyber-q6k",
+        "everydayAlt": "qwen4-35b-a3b-basequant-v1"
       },
       "guidance": "Windows 64 GB GPU / Multi-GPU: Full native MXFP4 Mistral 5 NemoChonk-Nano 95B + vision & MTP."
     },
@@ -296,7 +301,8 @@
         "everyday": "mistral-5-nemochonk-nano-95b-mxfp4",
         "fastSmall": "lfm3-vl-2b-dflash2",
         "codingTools": "mistral-5-nemochonk-nano-95b-mxfp4",
-        "specialist": "inkling-2-small-iq2-xxs"
+        "specialist": "inkling-2-small-iq2-xxs",
+        "everydayAlt": "qwen4-35b-a3b-basequant-v1"
       },
       "guidance": "Windows 96 GB+ Workstation (RTX PRO 6000 Blackwell / Multi-GPU): NemoChonk-Nano MXFP4 (or Basalt loopback) + opt-in Inkling 2 Small & 422B Flash."
     },
@@ -421,7 +427,8 @@
         "fastSmall": "lfm3-vl-2b-dflash2",
         "codingTools": "mistral-5-nemochonk-nano-95b-dmix-q3",
         "codingAlt": "qwen4-35b-a3b-ora-3.5bpw",
-        "specialist": "inkling-mini-cyber-q6k"
+        "specialist": "inkling-mini-cyber-q6k",
+        "everydayAlt": "qwen4-35b-a3b-basequant-v1"
       },
       "guidance": "Linux 48 GB Workstation GPU (RTX 6000 Ada, Radeon Pro W7900): Unlocks 41.1 GB NemoChonk-Nano 95B DMix-Q3_K_S at 32K context."
     },
@@ -434,7 +441,8 @@
         "fastSmall": "lfm3-vl-2b-dflash2",
         "codingTools": "mistral-5-nemochonk-nano-95b-mxfp4",
         "codingAlt": "mistral-5-nemochonk-nano-95b-dmix-q3",
-        "specialist": "inkling-mini-cyber-q6k"
+        "specialist": "inkling-mini-cyber-q6k",
+        "everydayAlt": "qwen4-35b-a3b-basequant-v1"
       },
       "guidance": "Linux 64 GB GPU / Multi-GPU: Full native MXFP4 Mistral 5 NemoChonk-Nano 95B + vision & MTP."
     },
@@ -446,7 +454,8 @@
         "everyday": "mistral-5-nemochonk-nano-95b-mxfp4",
         "fastSmall": "lfm3-vl-2b-dflash2",
         "codingTools": "mistral-5-nemochonk-nano-95b-mxfp4",
-        "specialist": "inkling-2-small-iq2-xxs"
+        "specialist": "inkling-2-small-iq2-xxs",
+        "everydayAlt": "qwen4-35b-a3b-basequant-v1"
       },
       "guidance": "Linux 96 GB+ Workstation (RTX PRO 6000 Blackwell / Multi-GPU): NemoChonk-Nano MXFP4 (or Basalt loopback) + opt-in Inkling 2 Small & 422B Flash."
     },

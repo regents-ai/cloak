@@ -1,7 +1,9 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/cloak-dory",
     "crates/cloak-platform",
+    "../wallet/starfish-native",
     "crates/cloak-ui-kit",
     "crates/cloak-desktop-service",
     "crates/cloak-desktop",
@@ -21,6 +23,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 cloak-agent-client = { path = "../core/crates/cloak-agent-client" }
 cloak-core = { path = "../core/crates/cloak-core" }
 cloak-door = { path = "../core/crates/cloak-door" }
+cloak-dory = { path = "crates/cloak-dory" }
 cloak-model-share = { path = "../core/crates/cloak-model-share" }
 cloak-pack-p2p-serving = { path = "../packs/p2p-serving" }
 cloak-pack-peer-bridge = { path = "../packs/peer-bridge" }
@@ -66,7 +69,7 @@ windows-sys = { version = "0.59", features = [
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 
 [profile.dev]
 debug = "line-tables-only"
@@ -76,6 +79,8 @@ debug = 0
 
 [profile.verify]
 inherits = "release"
-opt-level = 1
+opt-level = 0
+debug-assertions = false
+debug = 0
 lto = "off"
 codegen-units = 16

@@ -178,6 +178,8 @@ impl Default for SubagentDelegationConfig {
 pub struct SubagentDelegationStatus {
     pub codex_path: String,
     pub codex_configured: bool,
+    #[serde(skip)]
+    pub codex_missing_profile: Option<&'static str>,
     pub codex_backup_exists: bool,
     pub claude_path: String,
     pub claude_configured: bool,
@@ -1162,7 +1164,12 @@ impl AgentAutoWirer {
 
         let local_prof = read_codex_split_profile(&codex_local_path, "cloak_local");
         let cloud_prof = read_codex_split_profile(&codex_cloud_path, "cloak");
-        let codex_configured = local_prof.is_some() || cloud_prof.is_some();
+        let codex_configured = local_prof.is_some() && cloud_prof.is_some();
+        let codex_missing_profile = match (&local_prof, &cloud_prof) {
+            (None, Some(_)) => Some("cloak_local"),
+            (Some(_), None) => Some("cloak_cloud"),
+            _ => None,
+        };
 
         let claude_model = storage::reject_symlink_path(&claude_path)
             .ok()
@@ -1186,7 +1193,7 @@ impl AgentAutoWirer {
         let pi_configured = pi_worker_model.is_some();
 
         let mut config = SubagentDelegationConfig::default();
-        if codex_configured {
+        if codex_configured || codex_missing_profile.is_some() {
             config.enabled = true;
             config.default_subagent_model = local_prof
                 .as_ref()
@@ -1210,6 +1217,7 @@ impl AgentAutoWirer {
         SubagentDelegationStatus {
             codex_path: codex_local_path.to_string_lossy().into_owned(),
             codex_configured,
+            codex_missing_profile,
             codex_backup_exists: has_active_codex_subagent_backup(&backups.join("codex-subagents.json")),
             claude_path: claude_path.to_string_lossy().into_owned(),
             claude_configured,
@@ -1228,6 +1236,15 @@ impl AgentAutoWirer {
         config: &SubagentDelegationConfig,
         home: &Path,
         backup_dir: Option<&Path>,
+    ) -> Result<SubagentDelegationOutcome, AgentError> {
+        Self::write_subagent_delegation_for_port(config, home, backup_dir, crate::state::DEFAULT_DOOR_PORT)
+    }
+
+    pub fn write_subagent_delegation_for_port(
+        config: &SubagentDelegationConfig,
+        home: &Path,
+        backup_dir: Option<&Path>,
+        fallback_port: u16,
     ) -> Result<SubagentDelegationOutcome, AgentError> {
         if !config.apply_codex && !config.apply_claude_code && !config.apply_pi {
             return Err(AgentError::Policy("Select at least one coding agent target.".into()));
@@ -1265,6 +1282,7 @@ impl AgentAutoWirer {
                 model.as_deref(),
                 effort.as_deref(),
                 &backups.join("codex-subagents.json"),
+                fallback_port,
             )?;
             updated_paths.extend(paths.into_iter().map(|p| p.to_string_lossy().into_owned()));
             labels.push("Codex");
@@ -1826,7 +1844,6 @@ const CODEX_LOCAL_PROFILE_REL: &str = ".codex/cloak_local.config.toml";
 const CODEX_CLOUD_PROFILE_REL: &str = ".codex/cloak_cloud.config.toml";
 const CODEX_PROFILE_START: &str = "# >>> cloak-managed-profile >>>";
 const CODEX_PROFILE_END: &str = "# <<< cloak-managed-profile <<<";
-const DEFAULT_CODEX_BASE_URL: &str = "http://127.0.0.1:8742/v1";
 const DEFAULT_CODEX_LOCAL_MODEL: &str = "cloak-local-only";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1928,12 +1945,12 @@ fn extract_env_var_from_tool(tool_id: &str, key: &str, home: &Path) -> Option<St
     })
 }
 
-fn extract_codex_base_url(home: &Path) -> String {
+fn extract_codex_base_url(home: &Path, fallback_port: u16) -> String {
     let config_path = home.join(".codex/config.toml");
     extract_codex_provider_field(&config_path, "base_url")
         .or_else(|| extract_env_var_from_tool("codex", "OPENAI_BASE_URL", home))
         .filter(|u| !u.trim().is_empty() && !u.chars().any(char::is_control))
-        .unwrap_or_else(|| DEFAULT_CODEX_BASE_URL.to_string())
+        .unwrap_or_else(|| format!("http://127.0.0.1:{fallback_port}/v1"))
 }
 
 fn is_cloak_virtual_model(model: &str) -> bool {
@@ -1975,9 +1992,7 @@ fn read_codex_split_profile(path: &Path, expected_provider: &str) -> Option<Pars
     let top = parse_toml_top_level(&raw);
     let provider = top.get("model_provider").and_then(|v| parse_toml_string(v));
     let provider_section = parse_toml_section(&raw, &format!("model_providers.{expected_provider}"));
-    let managed = raw.contains(CODEX_PROFILE_START)
-        || (provider.as_deref() == Some(expected_provider) && !provider_section.is_empty());
-    if !managed {
+    if provider.as_deref() != Some(expected_provider) || provider_section.is_empty() {
         return None;
     }
     let model = top.get("model").and_then(|v| parse_toml_string(v)).filter(|s| !s.is_empty());
@@ -2283,6 +2298,7 @@ fn apply_codex_split_profiles(
     requested_model: Option<&str>,
     effort: Option<&str>,
     backup_file: &Path,
+    fallback_port: u16,
 ) -> Result<Vec<PathBuf>, AgentError> {
     let config_path = home.join(".codex/config.toml");
     let local_path = home.join(CODEX_LOCAL_PROFILE_REL);
@@ -2327,7 +2343,7 @@ fn apply_codex_split_profiles(
     let mut cloud_bk = prepare_profile_backup(&cloud_path, backup.cloud_profile.take(), active)?;
 
     let local_model = resolve_codex_local_model(requested_model);
-    let base_url = extract_codex_base_url(home);
+    let base_url = extract_codex_base_url(home, fallback_port);
     let api_key = AgentAutoWirer::wired_api_key("codex", home);
     let local_content = render_codex_profile(
         "cloak_local",

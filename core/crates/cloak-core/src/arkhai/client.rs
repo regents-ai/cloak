@@ -158,11 +158,10 @@ impl ArkhaiNet {
             return Err(ArkhaiError::coded("deal_changed", "Open a new review."));
         }
         let private_key_hex = open_vault(&self.dir, true, |st| {
-            if st.wallet_address_for_kind(WalletKind::Arkhai) != Some(addr.as_str()) {
-                return Err("Wallet changed.".into());
-            }
-            st.wallet_signing_key_for_kind(WalletKind::Arkhai)
-                .ok_or_else(|| "Missing key.".into())
+            st.connected_signer(WalletKind::Arkhai)
+                .filter(|(address, _)| address == &addr)
+                .map(|(_, key)| key)
+                .ok_or_else(|| "Wallet changed.".into())
         })
         .map_err(|_| ArkhaiError::coded("wallet_unavailable", "Unlock the reviewed wallet."))?;
         let transport = self.tr();
@@ -870,8 +869,7 @@ pub fn read_wallet_addr(dir: &Path) -> Result<Option<String>, String> {
     }
     let v = EncryptedCredentialStore::open_from_bytes(path, store, &bytes)
         .map_err(|_| "Unlock your credential store to check the Arkhai wallet.")?;
-    Ok(v.wallet_address_for_kind(WalletKind::Arkhai)
-        .map(str::to_owned))
+    Ok(v.connected_address(WalletKind::Arkhai))
 }
 
 pub fn pub_url(raw: &str) -> Option<String> {

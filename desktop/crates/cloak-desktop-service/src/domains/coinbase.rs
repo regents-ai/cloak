@@ -169,6 +169,7 @@ impl DesktopService {
             CoinbaseJob::SetEnv(raw_env) => {
                 self.with_inner(|g| check_posture(&g.meta, Some(scope), false))?;
                 let saved = set_coinbase_active_env(&dir, &raw_env).map_err(ExecutionBlocked)?;
+                self.forget_prediction_connection();
                 notice = Some(format!("Switched Coinbase CLI environment to `{saved}`."));
             }
             CoinbaseJob::DismissProposal(id) => {
@@ -229,6 +230,7 @@ impl DesktopService {
                             }),
                     )
                 })?;
+                self.forget_prediction_connection();
                 let msg = logout_coinbase_env(&env_name, forget_local).map_err(ExecutionBlocked)?;
                 let _ = self.with_inner(|g| {
                     g.ledger

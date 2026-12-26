@@ -18,9 +18,9 @@ use cloak_core::models::{
     MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2, NEMOCHONK_DMIX_MIN_RAM_GIB, NEMOCHONK_FLASH_MIN_RAM_GIB,
     NEMOCHONK_MIN_RAM_GIB, NEMOTRON_CASCADE_3_IQ4_NL, NEMOTRON_CASCADE_3_MIN_RAM_GIB,
     NEMOTRON_CASCADE_3_MLX_4BIT, NEMOTRON_CASCADE_3_Q5_0, NEMOTRON_CASCADE_3_Q5_0_XL,
-    NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB, NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB, QWEN4_35B_ORA_2_6BPW,
-    QWEN4_35B_ORA_3_5BPW, QWEN4_35B_UD_IQ2_M, QWEN4_IQ2_MIN_RAM_GIB, QWEN35_2B_GGUF,
-    QWEN35_9B_GGUF, QWEN38_27B_UD_Q4_K_M,
+    NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB, NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB, QWEN4_35B_BASEQUANT_V1,
+    QWEN4_35B_ORA_2_6BPW, QWEN4_35B_ORA_3_5BPW, QWEN4_35B_UD_IQ2_M, QWEN4_BASEQUANT_MIN_RAM_GIB,
+    QWEN4_IQ2_MIN_RAM_GIB, QWEN35_2B_GGUF, QWEN35_9B_GGUF, QWEN38_27B_UD_Q4_K_M,
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,7 @@ pub const PINNED_LLAMA_BUILD: u32 = 13_595;
 pub const INKLING_ORA_26_ID: &str = "inkling-mini-ora-2.6bpw";
 pub const INKLING_MINI_OQ25E_MTP_ID: &str = "inkling-mini-oq2.5e-mtp";
 pub const INKLING_MINI_JANGHT42_ID: &str = "inkling-mini-janght4.2";
+pub const QWEN4_35B_BASEQUANT_V1_ID: &str = QWEN4_35B_BASEQUANT_V1;
 pub const QWEN4_35B_UD_Q3_ID: &str = "qwen4-35b-a3b-ud-q3";
 pub const QWEN4_35B_LAYERFIT_MLX_ID: &str = "qwen4-35b-a3b-layerfit-mlx-2.5bit";
 pub const QWEN35_4B_VMLX_ID: &str = "qwen35-4b-vmlx";
@@ -295,6 +296,10 @@ frontier_profiles! {
         | (32, 32) | (21.5, 31.78) | "llama.cpp (b13595 + libmtmd + DFlash 2)"
         | { supports_vision: true, dflash2_draft_id: Some("qwen4-35b-a3b-dflash2-gguf"),
             speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
+    QWEN4_35B_BASEQUANT_V1_ID => "Qwen4 35B-A3B (High-Precision BaseQuant V1 · Vision · DFlash 2)" | "qwen4"
+        | (QWEN4_BASEQUANT_MIN_RAM_GIB, QWEN4_BASEQUANT_MIN_RAM_GIB) | (26.5, 49.88) | "llama.cpp (b13595 + libmtmd + DFlash 2)"
+        | { supports_vision: true, dflash2_draft_id: Some("qwen4-35b-a3b-dflash2-gguf"),
+            speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
     INKLING_ORA_26_ID => "Inkling 2 Mini (Compact + Vision · Ora 2.6bpw)" | "inkling-2-mini"
         | (16, 16) | (10.2, 9.09) | "llama.cpp (b13595 + libmtmd)"
         | { context_window_tokens: 19_456, default_local_context_tokens: 19_456, supports_vision: true };
@@ -428,6 +433,10 @@ dflash2_pairings! {
         | "66d7eb473e4a26ce6331e7cf78a2551b439e341a" | "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
         | 240_356_608 | "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac"
         | (8, 4) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
+    QWEN4_35B_BASEQUANT_V1_ID => "qwen4-35b-a3b-dflash2-gguf" | "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF"
+        | "66d7eb473e4a26ce6331e7cf78a2551b439e341a" | "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
+        | 240_356_608 | "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac"
+        | (8, 4) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
     QWEN4_35B_UD_IQ2_M => "qwen4-35b-a3b-dflash2-gguf" | "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF"
         | "66d7eb473e4a26ce6331e7cf78a2551b439e341a" | "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
         | 240_356_608 | "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac"
@@ -519,7 +528,7 @@ pub fn dflash2_drafts_for_model(model_id: &str) -> Vec<&'static DFlash2DraftPair
 ///   Apple Silicon `oQ2.5e-mtp`.
 /// - `24..32 GB` is a distinct coding tier pairing `inkling-mini-ora-2.6bpw` everyday with
 ///   `qwen4-35b-a3b-ud-iq2-m` (35B MoE coding + vision) and Apple Silicon LayerFit MLX / JANGHT4.2.
-/// - `32..64 GB` uses `Muse Glimmer 1.5 30B (UD-Q4_K_XL)` for chat and `Qwen4 35B UD-Q3` for agents.
+/// - `32..64 GB` uses `Muse Glimmer 1.5 30B (UD-Q4_K_XL)` for chat and `Qwen4 35B` for agents (BaseQuant from 48 GB).
 /// - `64..96 GB` unlocks `Qwen 3.8 Flash Next 2L` + `NemoChonk Nano oQ3e MTP` (~50 GB MLX headroom).
 /// - `96..192 GB` promotes `Mistral 5 NemoChonk-Nano 95B MXFP4` (128 GB+ adds `Flash Next 4M`).
 /// - `192 GB`, `256 GB`, and `512 GB` unlock opt-in Mac Studio / workstation flagships
@@ -673,7 +682,7 @@ pub fn recommend_for_hardware_tier(
             if is_apple_silicon {
                 QWEN38_FLASH_NEXT_2L_ID
             } else {
-                QWEN4_35B_UD_Q3_ID
+                QWEN4_35B_BASEQUANT_V1_ID
             },
             if is_apple_silicon {
                 &[
@@ -681,6 +690,7 @@ pub fn recommend_for_hardware_tier(
                     QWEN38_FLASH_NEXT_2L_ID,
                     MISTRAL_5_NEMOCHONK_NANO_OQ3E_ID,
                     NEMOTRON_CASCADE_3_Q5_0_XL,
+                    QWEN4_35B_BASEQUANT_V1_ID,
                     QWEN4_35B_UD_Q3_ID,
                     MISTRAL_5_NEMOCHONK_MXFP4,
                 ]
@@ -688,6 +698,7 @@ pub fn recommend_for_hardware_tier(
                 &[
                     MUSE_GLIMMER_15_Q4_XL,
                     NEMOTRON_CASCADE_3_Q5_0_XL,
+                    QWEN4_35B_BASEQUANT_V1_ID,
                     QWEN4_35B_UD_Q3_ID,
                     MISTRAL_5_NEMOCHONK_MXFP4,
                 ]
@@ -697,7 +708,11 @@ pub fn recommend_for_hardware_tier(
         ),
         32..64 => (
             MUSE_GLIMMER_15_Q4_XL,
-            QWEN4_35B_UD_Q3_ID,
+            if ram_gib >= QWEN4_BASEQUANT_MIN_RAM_GIB {
+                QWEN4_35B_BASEQUANT_V1_ID
+            } else {
+                QWEN4_35B_UD_Q3_ID
+            },
             if is_apple_silicon {
                 &[
                     MUSE_GLIMMER_15_Q4_XL,
@@ -718,8 +733,8 @@ pub fn recommend_for_hardware_tier(
                     MUSE_GLIMMER_15,
                 ]
             },
-            "32-48 GB recommends Muse Glimmer 1.5 30B (UD-Q4_K_XL) for vision chat and features \
-             Qwen4 35B UD-Q3, Nemotron Cascade 3 30B, and JANGHT4.2 for coding and agent threads.",
+            "Muse Glimmer 1.5 30B handles vision chat. Qwen4 35B uses UD-Q3 below 48 GB and \
+             BaseQuant V1 from 48 GB for coding and agent threads.",
         ),
         24..32 => (
             INKLING_ORA_26_ID,
@@ -865,6 +880,9 @@ pub fn catalog_recommendation_priority(ram_gib: u32, is_apple_silicon: bool) -> 
     push_unique(tier.default_agent_model_id);
     for &id in tier.featured_frontier_ids {
         push_unique(id);
+    }
+    if ram_gib >= QWEN4_BASEQUANT_MIN_RAM_GIB {
+        push_unique(QWEN4_35B_BASEQUANT_V1_ID);
     }
     if ram_gib >= 32 {
         push_unique(QWEN4_35B_UD_Q3_ID);

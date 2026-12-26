@@ -9,7 +9,7 @@ use super::schema::{
 };
 use super::tabs_primary::door_gateway_short_status;
 use crate::runtime_packs::{
-    PackPolicy, RuntimePackGroup, RuntimePackStatus, RuntimePacksGlobal, pack_action_view,
+    RuntimePackGroup, RuntimePackStatus, RuntimePacksGlobal, pack_action_view,
 };
 use crate::shared_shell::from_core_profile;
 use crate::state::{GuardToken, spawn_guarded};
@@ -95,7 +95,7 @@ fn pack_group_meta(g: RuntimePackGroup) -> (&'static str, &'static str) {
         ),
         RuntimePackGroup::PrivateMoney => (
             "Private Money (Opt-in · Over Tor)",
-            "Downloads strictly over Tor so your opt-in is not linked to your home IP.",
+            "Optional tools for Private Funds. Downloads require Tor.",
         ),
     }
 }
@@ -677,7 +677,12 @@ impl WorkspaceWindow {
                 ));
             }
         }
-        let packs_col = self.render_runtime_packs_col(narrow, break_mode, p.cx);
+        let packs_col = self.render_runtime_packs_col(
+            narrow,
+            break_mode,
+            door.cover_traffic.tor_available,
+            p.cx,
+        );
         p.free(packs_col);
         p.sec(
             "settings-group-verification",
@@ -776,9 +781,10 @@ impl WorkspaceWindow {
         &self,
         narrow: bool,
         break_mode: BM,
+        tor_connected: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let policy = PackPolicy::from_session(self.session.read(cx));
+        let policy = self.session.read(cx).pack_policy();
         let ui = self.settings_entry(cx).0;
         let (expanded, fallback) = (ui.expanded_packs, ui.pack_notice.clone());
         let notice = RuntimePacksGlobal::notice(&self.window_id, cx).or(fallback);
@@ -788,6 +794,7 @@ impl WorkspaceWindow {
             policy,
             cx,
         );
+        let display_policy = policy.for_display(tor_connected);
         let mut rows = Vec::new();
         if break_mode == BM::Empty {
             rows.push(
@@ -817,7 +824,7 @@ impl WorkspaceWindow {
                         .statuses
                         .get(pack.id)
                         .unwrap_or(&RuntimePackStatus::NotInstalled);
-                    let view = pack_action_view(pack, st, policy);
+                    let view = pack_action_view(pack, st, display_policy);
                     if view.is_busy || matches!(st, RuntimePackStatus::Error(_)) {
                         status = Some(view.status_label.clone());
                     }
@@ -1074,7 +1081,7 @@ impl WorkspaceWindow {
         let in_break = break_mode != BM::Normal;
         let door = self.service.door_gateway_snapshot();
         let active_port = door.bound_port.unwrap_or(door.configured_port);
-        let policy = PackPolicy::from_session(&sess);
+        let policy = sess.pack_policy();
         let readonly = in_break || sess.locked || self.service.has_external_readonly_host();
         let mut p = Page::with_act(
             self,

@@ -172,8 +172,8 @@ const TOUR_ROUTES: &[TourRouteSpec] = &[
     },
     TourRouteSpec {
         sphere: CloakSphere::PrivateFunds,
-        name: "Private Money",
-        example: "Review clear amounts before signing. Unlock stays active for 60 minutes.",
+        name: "Money",
+        example: "Manage accounts, review payments and open privacy tools. Check amounts before signing.",
     },
     TourRouteSpec {
         sphere: CloakSphere::Work,
@@ -264,7 +264,7 @@ const GALLERY_CARDS: &[GalleryCard] = &[
     GalleryCard {
         sphere: CloakSphere::PrivateFunds,
         id: "onboarding-card-private",
-        title: "Private Money",
+        title: "Money",
         top_hex: 0x10b981,
         bot_hex: 0x059669,
         icon: Some(LucideIcon::ShieldLock),

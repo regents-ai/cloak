@@ -23,9 +23,10 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     PrivateFundsRailId as Rail, evaluate_safe_zodiac_policy,
 };
 use cloak_desktop_service::{DesktopService, ServiceError, ServiceSnapshot};
+use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute, QuillSubRoute};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, CatalogWorkbench, CopySecretButton, FormPageBuilder, Format, MetricItem,
-    NoticeTone, PageHeader, QrCard, QrMatrix, Row, SectionTabs, StatusPill, UiSurface, WindowStore,
+    BreakUiMode, Btn, CopySecretButton, FormPageBuilder, Format, MetricItem, NoticeTone,
+    PageHeader, QrCard, QrMatrix, Row, SectionTabs, StatusPill, UiSurface, WindowStore,
 };
 use gpui_kit::component::{
     Disableable as _, VirtualListScrollHandle, button::Button, h_flex, input::InputState, v_flex,
@@ -48,7 +49,6 @@ use super::models::{
     ActivityEntry, activity_csv, allowances_for_mode, mask_if_shielded,
     rail_rows_for_mode_with_live,
 };
-use super::shell::private_rail_pin_key;
 use super::state::{
     ActivePrivateModal as Modal, LocalDefiModule, NativeSignerSubTab, OverviewTab,
     PrivateFundsUiState as PfState, SAFE_ZODIAC_CAP_MICRO_USD, SharedInputs, WalletRead,
@@ -92,20 +92,7 @@ type TorBgSlots = (
 type ReadLabels = (&'static str, &'static str, &'static str);
 type ReadMeta = (WalletRead, Btn, bool);
 
-const OVERVIEW_CARD_GRID: (f32, f32, f32) = (300., 620., 12.);
 const OVERVIEW_MAX_W: f32 = 908.;
-const OVERVIEW_IDS: [&str; 4] = [
-    "private-rail-filter",
-    "private-overview-rails",
-    "private-rail-empty",
-    "private-rail-clear",
-];
-const OVERVIEW_COPY: [&str; 4] = [
-    "Filter private rails",
-    "Clear Filter",
-    "No Matching Private Rails",
-    "Try a name, network, or status.",
-];
 const ACTIVITY_FILTERS: [(&str, &str); 4] = [
     ("", "All"),
     ("Reviews", "Reviews"),
@@ -1267,6 +1254,51 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             .into_any_element()
     }
 
+    fn payment_reviews(&mut self) -> AnyElement {
+        let mut page =
+            FormPageBuilder::new("money-payment-reviews").bare_section("payment-tools", self.cx);
+        for (id, title, detail, label, target) in [
+            (
+                "pay-coinbase",
+                "Coinbase for Agents",
+                "Check spending limits and review proposed x402 payments or spot trades.",
+                "Open Coinbase",
+                CloakDestination::PrivateFunds {
+                    sub: PrivateFundsSubRoute::Coinbase,
+                },
+            ),
+            (
+                "pay-inbox",
+                "Wallet requests",
+                "Inspect what an agent wants to spend and review the exact amount.",
+                "Review requests",
+                CloakDestination::Quill {
+                    sub: QuillSubRoute::Agents,
+                },
+            ),
+        ] {
+            let action = Btn::v_win_act(
+                id,
+                label,
+                Btn::Secondary,
+                move |this, w, cx| {
+                    this.navigate_with_return(
+                        "Payments",
+                        CloakDestination::PrivateFunds {
+                            sub: PrivateFundsSubRoute::Payments,
+                        },
+                        target.clone(),
+                        w,
+                        cx,
+                    );
+                },
+                self.cx,
+            );
+            page = page.sub(title, detail, action, self.cx);
+        }
+        page.finish(self.cx).into_any_element()
+    }
+
     fn panel_overview(&mut self, funds: &FundsStore) -> Stateful<Div> {
         let (st, sess, mode) = (self.p.state, self.p.session, self.mode());
         let h = st.privacy_shield_hidden || sess.locked;
@@ -1395,37 +1427,11 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                 self.cx,
             ));
         }
-        let pins = self.w.command_wheel_state(self.cx).pinned_sphere_apps;
-        let mut rails = Rail::RAILS_ONLY.to_vec();
-        rails.sort_by_key(|&r| private_rail_pin_key(r, &pins).is_none());
-        let svc = &self.w.service;
-        let cards = rails
-            .into_iter()
-            .map(|r| {
-                let weak = self.cx.weak_entity();
-                overview_card::render_card(
-                    r,
-                    &pins,
-                    (st, sess, mode),
-                    svc,
-                    (
-                        move |t: &mut WorkspaceWindow, w, cx| t.open_rail(r, w, cx),
-                        move |key, cx| {
-                            let _ = weak.update(cx, |ws, cx| ws.toggle_sphere_pin(key, cx));
-                        },
-                        |url, t: &mut WorkspaceWindow, w, cx| t.review_rail_website(url, w, cx),
-                    ),
-                    self.cx,
-                )
-            })
-            .collect();
         let dis = probing || paused || preview;
         let r_lbl = pick(probing, "Refreshing…", "Refresh");
         let on_ref = WorkspaceWindow::refresh_private_rails_runtime_status;
         let refresh = self.ghost("private-refresh-rails-status", r_lbl, dis, on_ref);
-        let sgen = sess.service_generation;
-        let gallery =
-            CatalogWorkbench::new(OVERVIEW_IDS, OVERVIEW_COPY, sgen, OVERVIEW_CARD_GRID, cards);
+        let gallery = self.money_gallery(false);
         let head = PageHeader::new("Wallet details")
             .compact()
             .right(refresh)
@@ -2674,20 +2680,22 @@ impl WorkspaceWindow {
         match st.active_rail {
             Rail::Overview => {
                 use OverviewTab::*;
-                let opts = [
-                    (Balances, "Balances"),
-                    (Activity, "Activity"),
-                    (FundAi, "Fund AI"),
-                    (Swaps, "Swaps"),
-                ];
-                let tabs = ui.tabs(
-                    "pf-overview",
-                    &opts,
-                    st.overview_tab,
-                    PfState::select_overview,
-                );
                 let content = match st.overview_tab {
-                    Balances => ui.panel_overview(funds).into_any_element(),
+                    Balances | PrivateMoney => {
+                        let private = st.overview_tab == PrivateMoney;
+                        let title = if private { "Private Money" } else { "Accounts" };
+                        let header = PageHeader::new(title).compact().render(ui.cx);
+                        let gallery = if private {
+                            ui.money_gallery(true).into_any_element()
+                        } else {
+                            ui.panel_overview(funds).into_any_element()
+                        };
+                        return UiSurface::col()
+                            .child(header)
+                            .child(gallery)
+                            .into_any_element();
+                    }
+                    Payments => ui.payment_reviews(),
                     _ if context.is_none() => {
                         let m = pick(
                             st.privacy_shield_hidden,
@@ -2699,6 +2707,18 @@ impl WorkspaceWindow {
                     Activity => ui.panel_activity(),
                     FundAi | Swaps => ui.panel_wallet_quote(),
                 };
+                let opts = [
+                    (Payments, "Review"),
+                    (Activity, "Activity"),
+                    (FundAi, "Fund AI"),
+                    (Swaps, "Swaps"),
+                ];
+                let tabs = ui.tabs(
+                    "pf-overview",
+                    &opts,
+                    st.overview_tab,
+                    PfState::select_overview,
+                );
                 UiSurface::col()
                     .gap_3()
                     .child(tabs)
@@ -2956,8 +2976,7 @@ impl WorkspaceWindow {
             s.set_status(format!("Resolving {name} strictly over isolated Tor…"))
         });
         let blk = |s: &mut PfState| {
-            let m =
-                "Unlock Private Funds and connect to the Tor proxy before resolving an ENS name.";
+            let m = "Unlock Money and connect to the Tor proxy before resolving an ENS name.";
             s.set_error(m);
         };
         let apply = move |_: &mut Self, s: &mut PfState, res, ok: bool| {
@@ -3018,7 +3037,7 @@ impl WorkspaceWindow {
     }
 
     fn load_live_safe_state(&self, cx: &mut Context<Self>) {
-        let blk = "Unlock Private Funds and connect to Tor before loading Safe state.";
+        let blk = "Unlock Money and connect to Tor before loading Safe state.";
         let prep = |s: &mut PfState| match parse_nonzero_evm_addr(&s.safe_address_draft) {
             Ok(a) => {
                 s.safe_state_status = Some("Loading Safe v1.4.1 nonce & owners over Tor…".into());
@@ -3068,7 +3087,7 @@ impl WorkspaceWindow {
             Option<String>,
             Option<String>,
         );
-        let blk = "Unlock Private Funds and connect to Tor before reading DeFi state.";
+        let blk = "Unlock Money and connect to Tor before reading DeFi state.";
         let prep = |s: &mut PfState| -> Option<DefiIn> {
             let (tgt, m) = (s.recipient_draft.trim().to_owned(), s.preview.defi_module);
             let owner = (!s.preview.use_eoa_mode)
@@ -3097,7 +3116,7 @@ impl WorkspaceWindow {
 
     fn build_and_stage_live_defi_plan(&self, cx: &mut Context<Self>) {
         let blk = |s: &mut PfState| {
-            let m = "Unlock Private Funds and connect to Tor before building a DeFi plan.";
+            let m = "Unlock Money and connect to Tor before building a DeFi plan.";
             s.defi_status = Some(m.into());
         };
         let prep = |s: &mut PfState| match build_defi_plan_req(s) {

@@ -85,17 +85,15 @@ pub fn evaluate_blackthorn_readiness(
 
 pub fn blackthorn_mcp_tool_definitions() -> Vec<Value> {
     build_mcp_tools(&[
-        S::strict(
+        S::no_args(
             "cloak_blackthorn_status",
             "Inspect Arcium Blackthorn posture, GPU-only MPC/CC attestation state, \
              local blackthorn serve bridge, and daily spend caps.",
-            &[], &[],
         ),
-        S::strict(
+        S::no_args(
             "cloak_blackthorn_list_models",
             "List verified Arcium Blackthorn confidential GPU models, weights SHA-256 \
              tree digests, context limits, and live bridge models.",
-            &[], &[],
         ),
         S::strict(
             "cloak_blackthorn_quote",

@@ -2674,6 +2674,13 @@ impl DesktopService {
         (ready, label)
     }
 
+    /// Use the same live Tor check as the status bar without gathering model and app details.
+    pub fn door_tor_ready(&self) -> bool {
+        let rt = self.door_rt();
+        let generation = rt.live_tor_generation(&lock_unpoison(&rt.state));
+        rt.probe_tor_snapshot(generation)
+    }
+
     /// Returns a live snapshot of `CloakDoor`, Paranoid Mode, Tor cover traffic, and the prompt rewriter.
     pub fn door_gateway_snapshot(&self) -> DoorGatewaySnapshot {
         let rt = self.door_rt();

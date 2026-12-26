@@ -420,18 +420,24 @@ pub fn execute_tool_change(
             service.check_wiring_session(generation)?;
             if let Some(mut cfg) = config {
                 (cfg.apply_codex, cfg.apply_claude_code, cfg.apply_pi) = (codex, !codex, false);
-                let out = AgentAutoWirer::write_subagent_delegation(&cfg, home, Some(&dir))
-                    .map_err(|e| e.to_string())?;
+                let out = AgentAutoWirer::write_subagent_delegation_for_port(
+                    &cfg,
+                    home,
+                    Some(&dir),
+                    door_port,
+                )
+                .map_err(|e| e.to_string())?;
                 Ok(out.summary)
             } else {
                 let changed = AgentAutoWirer::restore_tool_subagents(spec.id, home, &dir)
                     .map_err(|e| e.to_string())?;
                 Ok(if changed.is_some() {
-                    format!(
-                        "Restored {} {}.",
-                        spec.name,
-                        Format::pick(codex, "split profiles", "subagents")
+                    Format::pick(
+                        codex,
+                        "Restored Codex split profiles.",
+                        "Restored Claude Code subagents.",
                     )
+                    .into()
                 } else {
                     "Nothing to restore.".into()
                 })
