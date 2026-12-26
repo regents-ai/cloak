@@ -5327,16 +5327,34 @@
       "destinationOwner": "desktop/crates/cloak-desktop-service + cloak-host-runtime (WP-0C/Wave 1-2)",
       "platforms": {
         "macos": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "mac.arm64.4f685bc0b.read_subagent_delegation"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:22:50Z",
+            "osBuild": "macOS 27.2.1 (26B131), arm64, GPUI driver, isolated Codex settings",
+            "artifact": "Cloak-Stable-1226/Next-wave/MacDelegation.sha256 fa4485fa0969a84743f3f209e834847e73d35f37d46ba4829163199363ba3704"
+          }
         },
         "windows": {
           "status": "unverified",
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.4f685bc0b.read_subagent_delegation"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:20:20Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 (emulated), Xvfb, Dev Q, no helpers, Codex settings",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxDelegation.sha256 0b7b1a31eadccc54beb50fc060e53a1ad3a9b3c7468d0b0c18dc1be46f18e9dc"
+          }
         }
       },
       "notes": []
@@ -5585,16 +5603,34 @@
       "destinationOwner": "desktop/crates/cloak-desktop-service + cloak-host-runtime (WP-0C/Wave 1-2)",
       "platforms": {
         "macos": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "mac.arm64.4f685bc0b.restore_subagent_delegation"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:23:20Z",
+            "osBuild": "macOS 27.2.1 (26B131), arm64, GPUI driver, isolated Codex settings",
+            "artifact": "Cloak-Stable-1226/Next-wave/MacDelegation.sha256 fa4485fa0969a84743f3f209e834847e73d35f37d46ba4829163199363ba3704"
+          }
         },
         "windows": {
           "status": "unverified",
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.4f685bc0b.restore_subagent_delegation"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:20:42Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 (emulated), Xvfb, Dev Q, no helpers, Codex settings",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxDelegation.sha256 0b7b1a31eadccc54beb50fc060e53a1ad3a9b3c7468d0b0c18dc1be46f18e9dc"
+          }
         }
       },
       "notes": []
@@ -6031,16 +6067,34 @@
       "destinationOwner": "desktop/crates/cloak-desktop-service + cloak-host-runtime (WP-0C/Wave 1-2)",
       "platforms": {
         "macos": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "mac.arm64.4f685bc0b.write_subagent_delegation"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:22:38Z",
+            "osBuild": "macOS 27.2.1 (26B131), arm64, GPUI driver, isolated Codex settings",
+            "artifact": "Cloak-Stable-1226/Next-wave/MacDelegation.sha256 fa4485fa0969a84743f3f209e834847e73d35f37d46ba4829163199363ba3704"
+          }
         },
         "windows": {
           "status": "unverified",
           "evidence": null
         },
         "linux": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "linux.devq.4f685bc0b.write_subagent_delegation"
+            ],
+            "kind": "desktop-journey",
+            "commit": "4f685bc0bacdb03e1962f6bb17dd7c5f49f9ff7f",
+            "timestamp": "2026-12-26T09:20:01Z",
+            "osBuild": "Ubuntu 24.04.5 x86_64 (emulated), Xvfb, Dev Q, no helpers, Codex settings",
+            "artifact": "Cloak-Stable-1226/Next-wave/LinuxDelegation.sha256 0b7b1a31eadccc54beb50fc060e53a1ad3a9b3c7468d0b0c18dc1be46f18e9dc"
+          }
         }
       },
       "notes": []
