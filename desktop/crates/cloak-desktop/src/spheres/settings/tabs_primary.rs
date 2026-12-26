@@ -12,7 +12,7 @@ use crate::shared_shell::is_headless_cli_probe;
 use crate::shared_shell::tray::native_tray_status;
 use crate::updater::{
     RELEASES_PAGE_URL, UpdateChannel, UpdaterState, cancel_active_update, current_bundle_identity,
-    set_updater_channel, updater_snapshot,
+    updater_snapshot,
 };
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile as SP;
@@ -35,7 +35,9 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    progress::Progress,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -215,7 +217,6 @@ enum PriAct {
     OpenReleaseNotes,
     InstallUpdate,
     SetChannel(UpdateChannel),
-    OpenUrl(&'static str),
     Tray(TrayMenuAction),
     OpenLocalModels,
     SetLocale(DisplayLocale),
@@ -260,37 +261,27 @@ impl WorkspaceWindow {
                 self.sync_native_tray_state(cx);
                 cx.notify();
             }
-            PriAct::DownloadUpdate => {
-                if let UpdaterState::UpdateAvailable(rel) = updater_snapshot(cx).state {
-                    self.trigger_update_download_and_verify(rel, cx);
+            PriAct::DownloadUpdate => match updater_snapshot(cx).state {
+                UpdaterState::UpdateAvailable(rel) => {
+                    self.trigger_update_download_and_verify(rel, cx)
                 }
-            }
-            PriAct::OpenReleaseNotes | PriAct::OpenUrl(_) => {
-                let url = match act {
-                    PriAct::OpenUrl(u) => u.to_owned(),
-                    _ => match updater_snapshot(cx).state {
-                        UpdaterState::UpdateAvailable(rel) => rel
-                            .notes_url
-                            .unwrap_or_else(|| RELEASES_PAGE_URL.to_owned()),
-                        _ => RELEASES_PAGE_URL.to_owned(),
-                    },
-                };
-                let off = self.session.read(cx).offline_session_enforced;
-                let _ = self.open_shared_external_browser_confirm(
-                    ExternalConfirmOrigin::Settings,
-                    &url,
-                    off,
-                    w,
-                    cx,
-                );
+                UpdaterState::Verified(_) => self.save_update_copy(cx),
+                _ => {}
+            },
+            PriAct::OpenReleaseNotes => {
+                let snap = updater_snapshot(cx);
+                let url = snap
+                    .state
+                    .release()
+                    .and_then(|r| r.notes_url.as_deref())
+                    .unwrap_or(RELEASES_PAGE_URL);
+                self.open_update_url(url, w, cx);
             }
             PriAct::InstallUpdate => self.install_verified_update(cx),
             PriAct::SetChannel(next) => {
                 if self.primary_settings_action_allowed(cx) && !updater_snapshot(cx).state.is_busy()
                 {
-                    set_updater_channel(next, cx);
-                    self.sync_native_tray_state(cx);
-                    cx.notify();
+                    self.update_settings_prefs(cx, |prefs| prefs.update_channel = Some(next));
                 }
             }
             PriAct::Tray(a) => self.execute_tray_action(a, w, cx),
@@ -413,6 +404,17 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn open_update_url(&mut self, url: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let off = self.session.read(cx).offline_session_enforced;
+        let _ = self.open_shared_external_browser_confirm(
+            ExternalConfirmOrigin::Settings,
+            url,
+            off,
+            w,
+            cx,
+        );
+    }
+
     fn add_updater_sec(
         &self,
         p: &mut Page<PriAct>,
@@ -438,38 +440,54 @@ impl WorkspaceWindow {
                 .updater_requires_manual_install_current(),
         );
         type BtnSpec = (&'static str, &'static str, BStyle, bool, PriAct);
-        let check_spec: BtnSpec = (
+        let check = (
             "updater-check-now",
-            "Check Now",
+            "Check for Updates",
             BStyle::Def,
             blocked,
             PriAct::CheckUpdate,
         );
-        let cancel_spec = |msg: &'static str| {
+        let download = |style, disabled| {
+            (
+                "updater-download-verify",
+                "Download",
+                style,
+                disabled,
+                PriAct::DownloadUpdate,
+            )
+        };
+        let cancel = |message| {
             vec![(
                 "updater-cancel",
                 "Cancel",
-                BStyle::Ghost,
+                BStyle::Def,
                 false,
-                PriAct::CancelUpdate(msg),
+                PriAct::CancelUpdate(message),
             )]
         };
+        let local_disabled = dis || self.service.is_fixture_mode() || is_headless_cli_probe();
+        let mut percent = None;
         let (title, line, specs): (String, String, Vec<BtnSpec>) = match &snap.state {
             _ if manual => (
                 "Cloak Updates".into(),
                 "Install Linux updates manually.".into(),
-                Vec::new(),
+                vec![],
+            ),
+            _ if snap.install_pending => (
+                "Preparing update…".into(),
+                "Checking the app before installation.".into(),
+                cancel("Installation cancelled."),
             ),
             UpdaterState::Idle => {
-                let (t, d) = if sess.offline_session_enforced {
+                let (title, detail) = if sess.offline_session_enforced {
                     (
-                        "Updates paused under Offline session".into(),
-                        "End Strict Offline Session to check over HTTPS.",
+                        "Updates paused".into(),
+                        "End Strict Offline Session to check for updates.",
                     )
                 } else if !gate.check_allowed {
                     (
                         format!("Updates paused under {prof_name}"),
-                        "Switch Connections to Normal Web to check for updates.",
+                        "Switch to Normal Web to check for updates.",
                     )
                 } else if self.service.is_fixture_mode() || is_headless_cli_probe() {
                     (
@@ -479,17 +497,21 @@ impl WorkspaceWindow {
                 } else {
                     ("Cloak Updates".into(), "")
                 };
-                (t, d.into(), vec![check_spec])
+                (
+                    title,
+                    detail.into(),
+                    vec![check, download(BStyle::Def, true)],
+                )
             }
             UpdaterState::Checking => (
                 "Checking for updates…".into(),
                 String::new(),
-                cancel_spec("Update check cancelled."),
+                cancel("Update check cancelled."),
             ),
             UpdaterState::UpToDate { latest, .. } => (
                 "Cloak is up to date".into(),
                 format!("Latest {} release · {latest}", ch.label()),
-                vec![check_spec],
+                vec![check, download(BStyle::Def, true)],
             ),
             UpdaterState::UpdateAvailable(rel) => {
                 let sz = rel
@@ -498,23 +520,8 @@ impl WorkspaceWindow {
                     .unwrap_or_default();
                 (
                     format!("Cloak {} is available", rel.display_version()),
-                    format!("{} update ready{sz}", ch.label()),
-                    vec![
-                        (
-                            "updater-download-verify",
-                            "Download & Verify",
-                            BStyle::Pri,
-                            blocked,
-                            PriAct::DownloadUpdate,
-                        ),
-                        (
-                            "updater-release-notes",
-                            "Release Notes",
-                            BStyle::Ghost,
-                            dis,
-                            PriAct::OpenReleaseNotes,
-                        ),
-                    ],
+                    format!("{}{sz}", ch.label()),
+                    vec![check, download(BStyle::Pri, blocked)],
                 )
             }
             UpdaterState::Downloading {
@@ -522,119 +529,186 @@ impl WorkspaceWindow {
                 bytes_done,
                 total_bytes,
             } => {
-                let mut progress = format!(
-                    "Downloading v{}… {}",
-                    release.display_version(),
-                    Format::bytes(*bytes_done)
-                );
+                let mut progress = Format::bytes(*bytes_done);
                 if *total_bytes > 0 {
-                    progress.push_str(" / ");
-                    progress.push_str(&Format::bytes(*total_bytes));
+                    let pct = (bytes_done.saturating_mul(100) / total_bytes).min(100);
+                    percent = Some(pct as f32);
+                    progress.push_str(&format!(" of {} · {pct}%", Format::bytes(*total_bytes)));
                 }
                 (
-                    "Downloading update…".into(),
+                    format!("Downloading Cloak {}…", release.display_version()),
                     progress,
-                    cancel_spec("Update download cancelled."),
+                    cancel("Update download cancelled."),
                 )
             }
             UpdaterState::Verifying { release } => (
-                "Verifying update…".into(),
-                format!(
-                    "Verifying signature & SHA-256 for v{}…",
-                    release.display_version()
-                ),
-                cancel_spec("Update verification cancelled."),
+                format!("Verifying Cloak {}…", release.display_version()),
+                "Checking signature and SHA-256…".into(),
+                cancel("Update verification cancelled."),
             ),
-            UpdaterState::Verified {
-                release,
-                path,
-                sha256,
-            } => {
-                let pfx: String = sha256.chars().take(12).collect();
-                let fname = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("installer");
-                let lbl = Format::pick(
-                    id.is_dev,
-                    "Show Verified Installer Path",
-                    "Install / Open Verified Installer",
-                );
+            UpdaterState::Verified(update) => {
+                let install = if id.is_dev {
+                    "Show Path"
+                } else if self.service.platform_capabilities().updater_uses_appcast() {
+                    "Install and Restart"
+                } else {
+                    "Install Update"
+                };
                 (
-                    "Update verified".into(),
-                    format!(
-                        "Verified v{} (sha256:{pfx}…) · staged as {fname}",
-                        release.display_version()
-                    ),
+                    format!("Cloak {} is ready", update.release.display_version()),
+                    String::new(),
                     vec![
+                        check,
+                        download(BStyle::Def, local_disabled),
                         (
                             "updater-install-verified",
-                            lbl,
+                            install,
                             BStyle::Pri,
-                            dis || self.service.is_fixture_mode(),
+                            local_disabled,
                             PriAct::InstallUpdate,
-                        ),
-                        (
-                            "updater-check-again",
-                            "Check Again",
-                            BStyle::Ghost,
-                            blocked,
-                            PriAct::CheckUpdate,
                         ),
                     ],
                 )
             }
-            UpdaterState::Error(m) => ("Update failed".into(), m.clone(), vec![check_spec]),
+            UpdaterState::Error(m) => (
+                "Update failed".into(),
+                m.clone(),
+                vec![check, download(BStyle::Def, true)],
+            ),
         };
-        let ctrls: Vec<AnyElement> = specs
-            .into_iter()
-            .map(|(id, l, st, d, a)| p.b(id, l, st, d, a).into_any_element())
-            .collect();
-        let sub = if line.is_empty() {
-            format!("Installed: {}", id.display_version())
-        } else {
-            format!("Installed: {}\n{line}", id.display_version())
-        };
-        let hero = PageHeader::new(title)
-            .compact()
-            .mark(BrandMark::squircle(
-                LucideIcon::Download,
-                0x8295a9,
-                0x415169,
-                38.,
-            ))
-            .subtitle(sub)
-            .maybe_right((!manual).then(|| {
-                UiSurface::row_wrap()
-                    .gap_1()
-                    .children(ctrls)
-                    .into_any_element()
-            }))
-            .render(p.cx)
-            .px_3()
-            .py_3();
-        let rel_link =
-            Button::new("settings-release-page")
+        let mut actions = UiSurface::row_wrap().gap_2();
+        for (key, label, style, disabled, act) in specs {
+            let mut button = p.b(key, label, style, disabled, act);
+            if matches!(act, PriAct::DownloadUpdate) {
+                if matches!(&snap.state, UpdaterState::Verified(_)) {
+                    button = button.tooltip("Save a verified copy");
+                } else if disabled && !blocked {
+                    button = button.tooltip("No update available");
+                }
+            }
+            actions = actions.child(button);
+        }
+        let mut sub = format!("Installed · {}", id.display_version());
+        if !line.is_empty() {
+            sub.push_str(&format!("\n{line}"));
+        }
+        let mark = BrandMark::squircle(LucideIcon::Download, 0x8295a9, 0x415169, 38.)
+            .relative()
+            .when(
+                matches!(snap.state, UpdaterState::UpToDate { .. }),
+                |mark| {
+                    mark.child(
+                        h_flex()
+                            .absolute()
+                            .bottom(px(-2.))
+                            .right(px(-2.))
+                            .size(px(16.))
+                            .rounded_full()
+                            .justify_center()
+                            .bg(p.cx.theme().success)
+                            .child(
+                                BrandMark::icon(LucideIcon::Check, 11.)
+                                    .text_color(p.cx.theme().success_foreground),
+                            ),
+                    )
+                },
+            );
+        let progress = (snap.state.is_busy() || snap.install_pending).then(|| {
+            Progress::new("updater-progress")
+                .accessibility_label(title.clone())
+                .xsmall()
+                .loading(percent.is_none())
+                .value(percent.unwrap_or_default())
+        });
+        let mut header = PageHeader::new(title).compact().mark(mark).subtitle(sub);
+        if !snap.install_pending
+            && let UpdaterState::Verified(update) = &snap.state
+        {
+            let label = Format::pick(
+                update.has_signed_checksum(),
+                "Checksum Verified",
+                "View Checksum",
+            );
+            let link = Button::new("updater-checksum")
                 .ghost()
-                .w_full()
-                .h_auto()
-                .px_3()
-                .py_2p5()
-                .accessibility_id("settings-release-page")
-                .accessibility_label("Cloak releases on GitHub")
-                .on_click(p.cx.listener(|t, _, w, cx| {
-                    t.run_pri_act(PriAct::OpenUrl(RELEASES_PAGE_URL), w, cx)
-                }))
+                .small()
+                .accessibility_id("updater-checksum")
+                .accessibility_label(label)
+                .on_click(p.cx.listener(|ws, _, w, cx| ws.open_update_checksum(w, cx)))
                 .child(
-                    hrow(8.)
+                    h_flex()
+                        .gap_1()
                         .text_color(p.cx.theme().link)
-                        .child(BrandMark::icon(LucideIcon::ExternalLink, 12.))
-                        .child(div().min_w_0().truncate().text_xs().child(Format::pick(
-                            manual,
-                            "View GitHub Releases",
-                            RELEASES_PAGE_URL,
-                        ))),
+                        .child(BrandMark::icon(LucideIcon::CircleCheck, 13.))
+                        .child(div().underline().child(label)),
                 );
+            let dismiss = Btn::close_icon(
+                "updater-dismiss",
+                "Dismiss update",
+                13.,
+                p.cx.listener(|ws, _, _, cx| ws.dismiss_verified_update(cx)),
+            )
+            .tooltip("Dismiss update");
+            header = header.maybe_right(Some(
+                h_flex()
+                    .gap_1()
+                    .child(link)
+                    .child(dismiss)
+                    .into_any_element(),
+            ));
+        }
+        if !manual
+            && matches!(
+                snap.state,
+                UpdaterState::UpdateAvailable(_) | UpdaterState::Verified(_)
+            )
+            && !snap.install_pending
+        {
+            actions = actions.child(p.b(
+                "updater-release-notes",
+                "Release Notes",
+                BStyle::Ghost,
+                dis,
+                PriAct::OpenReleaseNotes,
+            ));
+        }
+        let hero = col(10.)
+            .px_3()
+            .py_3()
+            .child(header.render(p.cx))
+            .children(progress)
+            .when(!manual, |el| el.child(actions));
+        let source = snap
+            .state
+            .release()
+            .map(|r| r.download_url.as_str())
+            .unwrap_or(RELEASES_PAGE_URL);
+        let destination = source.to_owned();
+        let rel_link = Button::new("settings-release-page")
+            .ghost()
+            .w_full()
+            .h_auto()
+            .px_3()
+            .py_2p5()
+            .accessibility_id("settings-release-page")
+            .accessibility_label(source.to_owned())
+            .disabled(dis)
+            .on_click(p.cx.listener(move |t, _, w, cx| {
+                t.open_update_url(&destination, w, cx);
+            }))
+            .child(
+                hrow(8.)
+                    .text_color(p.cx.theme().link)
+                    .child(BrandMark::icon(LucideIcon::ExternalLink, 12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_xs()
+                            .child(source.to_owned()),
+                    ),
+            );
         p.sec("settings-host-os-section", "", Some(A::Updates));
         p.el(hero);
         p.el(rel_link);
@@ -653,7 +727,11 @@ impl WorkspaceWindow {
                     (UpdateChannel::Stable.label(), UpdateChannel::Stable),
                     (UpdateChannel::Beta.label(), UpdateChannel::Beta),
                 ],
-                (ch, dis || snap.state.is_busy(), true),
+                (
+                    ch,
+                    dis || snap.state.is_busy() || snap.install_pending,
+                    true,
+                ),
                 PriAct::SetChannel,
             );
             let ch_ctrl = h_flex().items_center().gap_2().child(menu).child(info_btn(
@@ -676,7 +754,7 @@ impl WorkspaceWindow {
             p.info_sw(
                 "settings-auto-updates",
                 "Check automatically",
-                "Check for signed releases when the current connection allows it.",
+                "Check when Cloak opens or becomes active, at most every 30 minutes during a session.",
                 gate.auto_check_effective,
                 !gate.check_allowed || dis,
                 |pr, v| pr.auto_check_updates = v,

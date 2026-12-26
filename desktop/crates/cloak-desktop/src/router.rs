@@ -965,24 +965,15 @@ impl WorkspaceWindow {
                 }
             }
             TrayMenuAction::CheckUpdates => {
-                let upd = self.service.readonly_host_snapshot().update_channel;
-                let title = if upd.check_allowed {
-                    "Signed update check ready"
-                } else {
-                    "Update check blocked by privacy profile"
-                };
-                let note = build_redacted_notification(
-                    "cloak.updates.check",
-                    "updates",
-                    title,
-                    &upd.status_summary,
-                    false,
-                );
-                self.host_readonly.update(cx, |h, cx| {
-                    h.last_notification = Some(note);
-                    cx.notify();
-                });
                 self.open_settings_at(SettingsAnchor::Updates, window, cx);
+                if matches!(
+                    crate::updater::updater_snapshot(cx).state,
+                    crate::updater::UpdaterState::Idle
+                        | crate::updater::UpdaterState::UpToDate { .. }
+                        | crate::updater::UpdaterState::Error(_)
+                ) {
+                    self.trigger_live_update_check(cx);
+                }
             }
             TrayMenuAction::Quit => {
                 crate::spheres::chat::saved_work::request_quit(self.service.clone(), cx);

@@ -1624,6 +1624,12 @@ mod macos_native_shell {
     unsafe fn regents_crown_image(image_class: *mut c_void, running: bool) -> *mut c_void {
         #[repr(C)]
         struct NSSize(f64, f64);
+        // Center 44 × 26 pixels of artwork in an 18-point-high Retina image.
+        const WIDTH: usize = 46;
+        const HEIGHT: usize = 36;
+        const SIZE: NSSize = NSSize(WIDTH as f64 / 2.0, HEIGHT as f64 / 2.0);
+        type Bitmap = [[[u8; 4]; WIDTH]; HEIGHT];
+
         #[cfg(target_arch = "aarch64")]
         type ObjcBool = bool;
         #[cfg(not(target_arch = "aarch64"))]
@@ -1664,14 +1670,14 @@ mod macos_native_shell {
                 alloc,
                 selector,
                 ptr::null_mut(),
-                36,
-                36,
+                WIDTH as isize,
+                HEIGHT as isize,
                 8,
                 4,
                 ObjcBool::from(true),
                 ObjcBool::from(false),
                 NSDeviceRGBColorSpace,
-                36 * 4,
+                (WIDTH * 4) as isize,
                 32,
             );
             send_ptr(rep, c"autorelease")
@@ -1680,15 +1686,15 @@ mod macos_native_shell {
         if data.is_null() {
             return ptr::null_mut();
         }
-        let mut pixels = [[[0u8; 4]; 36]; 36];
+        let mut pixels: Bitmap = [[[0; 4]; WIDTH]; HEIGHT];
         let ink = [0, 0, 0, if running { 255 } else { 192 }];
-        draw_regents_crown(1, 8, 6, 7, |x, y| pixels[y][x] = ink);
+        draw_regents_crown(1, 5, 8, 9, |x, y| pixels[y][x] = ink);
         unsafe {
-            data.cast::<[[[u8; 4]; 36]; 36]>().write(pixels);
+            data.cast::<Bitmap>().write(pixels);
             let image = alloc_init(image_class);
             if !image.is_null() {
-                set_size(rep, sel(c"setSize:"), NSSize(18.0, 18.0));
-                set_size(image, sel(c"setSize:"), NSSize(18.0, 18.0));
+                set_size(rep, sel(c"setSize:"), SIZE);
+                set_size(image, sel(c"setSize:"), SIZE);
                 send_void_ptr(image, c"addRepresentation:", rep);
             }
             send_ptr(image, c"autorelease")

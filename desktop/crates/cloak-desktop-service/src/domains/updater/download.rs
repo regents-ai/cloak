@@ -8,7 +8,7 @@ use super::verify::{
 use super::{
     ALLOWED_DOWNLOAD_HOSTS, MACOS_BETA_APPCAST_URL, MACOS_STABLE_APPCAST_URL,
     MAX_UPDATE_ARCHIVE_BYTES, RELEASE_DOWNLOAD_PREFIX, SignatureKind, UpdateChannel, UpdateEvent,
-    UpdateRelease, UpdaterState, WINDOWS_BETA_FEED_URL, WINDOWS_STABLE_FEED_URL,
+    UpdateRelease, UpdaterState, VerifiedUpdate, WINDOWS_BETA_FEED_URL, WINDOWS_STABLE_FEED_URL,
     read_update_archive,
 };
 use crate::domains::host_fs_ops::{TempPathGuard, format_bytes_compact, remove_path_best_effort};
@@ -25,7 +25,7 @@ use cloak_core::trust_bundle::{
 use cloak_platform::{HostOs, PlatformCapabilities};
 use std::fs;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -266,7 +266,7 @@ pub async fn download_and_verify_release(
     cancel: &Arc<AtomicBool>,
     tx: &smol::channel::Sender<UpdateEvent>,
     rt_bridge: &RuntimeBridge,
-) -> Result<(PathBuf, String), String> {
+) -> Result<VerifiedUpdate, String> {
     validate_release_url(&release.download_url)?;
     let _ = require_pinned_mldsa65_public_key(PINNED_MLDSA65_RELEASE_PUBKEY)?;
     if let Some(exp) = release.expected_bytes
@@ -291,14 +291,7 @@ pub async fn download_and_verify_release(
         .map_err(|e| format!("Could not initialize download client: {e}"))?;
 
     // Stage 1 post-quantum check: verify ML-DSA-65 signed SHA256SUMS.txt before archive download.
-    let mldsa_expected_sha256 = fetch_and_verify_mldsa65_sha256(
-        &client,
-        &release.download_url,
-        &filename,
-        release.signature_kind == SignatureKind::SparkleEd25519,
-        cancel,
-    )
-    .await?;
+    let sums = fetch_signed_checksums(&client, release, &filename, cancel).await?;
 
     let size_limit = release
         .expected_bytes
@@ -371,9 +364,9 @@ pub async fn download_and_verify_release(
     let _ = tx.try_send(UpdateEvent::Verifying(release.clone()));
 
     let part_c = part_path.clone();
-    let release = release.clone();
+    let candidate = release.clone();
     let cancel_v = Arc::clone(cancel);
-    let mldsa_sha = mldsa_expected_sha256.clone();
+    let mldsa_sha = sums.as_ref().map(|(digest, _)| digest.clone());
     let actual_sha = rt_bridge
         .handle()
         .spawn_blocking(move || -> Result<String, String> {
@@ -386,7 +379,7 @@ pub async fn download_and_verify_release(
                     return Err("Update verification cancelled.".into());
                 }
                 let digest = sha256_hex(&bytes).to_ascii_lowercase();
-                if let Some(exp) = &release.sha256 {
+                if let Some(exp) = &candidate.sha256 {
                     let norm = exp.trim().to_ascii_lowercase();
                     if norm.len() != 64 || !norm.bytes().all(|b| b.is_ascii_hexdigit()) {
                         return Err("Manifest published malformed SHA-256 — discarded.".into());
@@ -405,7 +398,7 @@ pub async fn download_and_verify_release(
                             .into(),
                     );
                 }
-                verify_release_signature_for_release(&release, &bytes, &filename)?;
+                verify_release_signature_for_release(&candidate, &bytes, &filename)?;
                 Ok(digest)
             };
             let res = verify_inner();
@@ -430,7 +423,12 @@ pub async fn download_and_verify_release(
     guard.disarm();
     #[cfg(windows)]
     let _ = set_owner_only_file_permissions(&final_path);
-    Ok((final_path, actual_sha))
+    Ok(VerifiedUpdate {
+        release: release.clone(),
+        path: final_path,
+        sha256: actual_sha,
+        signed_sums: sums.map(|(_, text)| text),
+    })
 }
 
 async fn fetch_bounded_sidecar(
@@ -456,19 +454,15 @@ async fn fetch_bounded_sidecar(
     .await
 }
 
-async fn fetch_and_verify_mldsa65_sha256(
+async fn fetch_signed_checksums(
     client: &cloak_core::HttpClient,
-    download_url: &str,
+    release: &UpdateRelease,
     filename: &str,
-    mandatory: bool,
     cancel: &Arc<AtomicBool>,
-) -> Result<Option<String>, String> {
-    let base = download_url
-        .rsplit_once('/')
-        .map(|(prefix, _)| prefix)
-        .ok_or_else(|| "Malformed release download URL.".to_owned())?;
-    let sums_url = format!("{base}/SHA256SUMS.txt");
-    let sig_url = format!("{base}/SHA256SUMS.txt.mldsa65.sig");
+) -> Result<Option<(String, Arc<str>)>, String> {
+    let mandatory = release.signature_kind == SignatureKind::SparkleEd25519;
+    let sums_url = release.checksums_url()?;
+    let sig_url = format!("{sums_url}.mldsa65.sig");
     let sums_bytes = match fetch_bounded_sidecar(client, &sums_url, cancel).await? {
         Some(bytes) => bytes,
         None if !mandatory => return Ok(None),
@@ -497,5 +491,5 @@ async fn fetch_and_verify_mldsa65_sha256(
     let expected = map.get(filename).cloned().ok_or_else(|| {
         format!("Update archive {filename} is not listed in ML-DSA-65 signed SHA256SUMS.txt.")
     })?;
-    Ok(Some(expected))
+    Ok(Some((expected, Arc::from(sums_text))))
 }

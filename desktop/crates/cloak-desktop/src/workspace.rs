@@ -502,6 +502,7 @@ impl WorkspaceWindow {
         cx.observe_window_activation(window, |ws, w, cx| {
             if w.is_window_active() {
                 ws.on_window_activated_check_private_unlock(cx);
+                ws.sync_update_preferences(cx);
             } else if matches!(ws.settings_presentation, Presentation::Inline) {
                 ws.cancel_shortcut_recording(cx);
             }
@@ -622,6 +623,7 @@ impl WorkspaceWindow {
             _stream_task: Some(stream_task),
         };
         ws.sync_private_unlock_expiry_timer(snap.private_unlocked_until_unix, cx);
+        ws.sync_update_preferences(cx);
         ws
     }
 
@@ -785,14 +787,6 @@ impl WorkspaceWindow {
             TrayAction::CheckUpdates => {
                 activate(window, cx);
                 self.execute_tray_action(TrayMenuAction::CheckUpdates, window, cx);
-                if matches!(
-                    crate::updater::updater_snapshot(cx).state,
-                    crate::updater::UpdaterState::Idle
-                        | crate::updater::UpdaterState::UpToDate { .. }
-                        | crate::updater::UpdaterState::Error(_)
-                ) {
-                    self.trigger_live_update_check(cx);
-                }
             }
             _ => {}
         }
