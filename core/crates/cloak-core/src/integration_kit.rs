@@ -560,6 +560,33 @@ pub fn strip_0x(raw: &str) -> &str {
 
 pub fn encode_hex_0x(bytes: &[u8]) -> String { format!("0x{}", hex::encode(bytes)) }
 
+/// Validates a 32-byte `0x…` EVM transaction hash and returns `(explorer_label, canonical_https_url)`
+/// for supported EVM chains so UI integrations never trust arbitrary explorer URLs.
+pub fn evm_tx_explorer_url(chain_id: u64, tx_hash: &str) -> Option<(&'static str, String)> {
+    let trimmed = tx_hash.trim();
+    if !is_tx_hash_hex(trimmed) {
+        return None;
+    }
+    let hex_body = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))?
+        .to_ascii_lowercase();
+    let (label, base) = match chain_id {
+        1 => ("Etherscan", "https://etherscan.io/tx/0x"),
+        10 => ("Optimism Explorer", "https://optimistic.etherscan.io/tx/0x"),
+        100 => ("GnosisScan", "https://gnosisscan.io/tx/0x"),
+        137 => ("PolygonScan", "https://polygonscan.com/tx/0x"),
+        8453 => ("BaseScan", "https://basescan.org/tx/0x"),
+        84532 => ("Base Sepolia", "https://sepolia.basescan.org/tx/0x"),
+        42161 => ("ArbiScan", "https://arbiscan.io/tx/0x"),
+        11155111 => ("Sepolia Etherscan", "https://sepolia.etherscan.io/tx/0x"),
+        4217 => ("Tempo Explorer", "https://explore.tempo.xyz/tx/0x"),
+        42431 => ("Tempo Testnet", "https://explore.testnet.tempo.xyz/tx/0x"),
+        _ => return None,
+    };
+    Some((label, format!("{base}{hex_body}")))
+}
+
 pub fn decode_hex_bytes(raw: &str) -> Result<Vec<u8>, String> {
     let t = raw.trim();
     let body = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X"))

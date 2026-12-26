@@ -9,7 +9,7 @@ use crate::visa::{
     timestamp,
 };
 use cloak_core::visa::Command::{self, *};
-use cloak_pack_sdk::path_safety::{end_truncate, middle_truncate, plural};
+use cloak_pack_sdk::path_safety::{end_truncate, middle_truncate, pick, plural};
 use cloak_pack_sdk::view_model::{
     ViewAction, ViewBlock, ViewBtn, ViewControl, ViewMetric, ViewPage, ViewTone,
 };
@@ -86,10 +86,6 @@ pub struct VisaViewInput<'a> {
     pub allow_disconnect: bool,
     pub allow_clear_files: bool,
     pub allow_submit: bool,
-}
-
-fn pick<T>(cond: bool, yes: T, no: T) -> T {
-    if cond { yes } else { no }
 }
 
 impl VisaViewInput<'_> {

@@ -246,11 +246,15 @@ mod enabled {
             "Remove flagged content and scan again."
         };
         let counts = format!(
-            "{} bytes · {} secrets · {} personal details · {} private term matches",
-            p.byte_len,
-            s.secret_count,
-            s.pii_count,
-            s.private_term_hits.len()
+            "{} · {} · {} · {}",
+            cloak_ui_kit::Format::bytes(p.byte_len as u64),
+            cloak_ui_kit::Format::plural(s.secret_count, "secret", "secrets"),
+            cloak_ui_kit::Format::plural(s.pii_count, "personal detail", "personal details"),
+            cloak_ui_kit::Format::plural(
+                s.private_term_hits.len(),
+                "private term match",
+                "private term matches",
+            ),
         );
         let sha = Ui::selectable_mono(
             format!("bio-sha-{id}"),
@@ -315,8 +319,7 @@ mod enabled {
                 ("Project name, internal identifier", 4096),
             ];
             let fields = specs.map(|(ph, cap)| cx.new(|cx| InputCap::capped_input(w, cx, ph, cap)));
-            let areas =
-                [0, 1].map(|_| cx.new(|cx| TextareaState::new(w, cx).rows(4).soft_wrap(true)));
+            let areas = [0, 1].map(|_| InputCap::capped_textarea(w, cx, "", 4, 16_384));
             for (ix, f) in fields.iter().enumerate() {
                 cx.subscribe(f, move |v, _, ev: &InputEvent, cx| {
                     if matches!(ev, InputEvent::Change) {
@@ -935,8 +938,10 @@ mod enabled {
             if let Some(p) = &self.local.bio_preview {
                 let kind = pick(p.wasm_compatible, "WebAssembly", "Native Python");
                 let sub = format!(
-                    "{} cells · {} bytes · {kind} · {}",
-                    p.cell_count, p.byte_len, p.wasm_note
+                    "{} · {} · {kind} · {}",
+                    cloak_ui_kit::Format::plural(p.cell_count, "cell", "cells"),
+                    cloak_ui_kit::Format::bytes(p.byte_len as u64),
+                    p.wasm_note
                 );
                 page = page.section_sub("bio-template-preview", p.title.clone(), sub, cx);
                 page = psel(

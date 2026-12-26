@@ -147,7 +147,6 @@ impl WorkspaceWindow {
         for (i, e) in row.evidence.into_iter().enumerate() {
             let id = format!("evidence-{}-{i}", row.id);
             let ignore = Markets(Change::Ignore(e.thread.clone(), e.message));
-            let thread = e.thread;
             card = card
                 .child(UiSurface::heading_xs(format!(
                     "{}  ·  {}  ·  Match {}",
@@ -163,21 +162,11 @@ impl WorkspaceWindow {
                 ))
                 .child(
                     UiSurface::row_wrap()
-                        .child(Btn::ghost(
+                        .child(Self::quill_source(
                             format!("source-{id}"),
                             "Open chat",
-                            cx.listener(move |this, _, w, cx| {
-                                if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx)
-                                {
-                                    this.navigate_destination(
-                                        CloakDestination::Chat {
-                                            item_id: Some(thread.clone()),
-                                        },
-                                        w,
-                                        cx,
-                                    );
-                                }
-                            }),
+                            e.thread,
+                            cx,
                         ))
                         .child(Self::quill_control(
                             format!("ignore-{id}"),

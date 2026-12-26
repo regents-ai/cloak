@@ -430,7 +430,7 @@ impl WorkspaceWindow {
                 format!(
                     "{} · Block {} · Move {} · {dest}",
                     bookmark_source(note),
-                    note.block,
+                    Format::thousands(note.block as u64),
                     note.position
                 ),
                 destination_total(note, journal),
@@ -488,11 +488,17 @@ impl WorkspaceWindow {
                 .into_any_element(),
             None => self.edit_inputs("tacit-edit", "Enter Address…", cx),
         }]));
-        let mut best = format!("Factory {CREATEX_FACTORY} · {} salts", t.vanity_iterations);
+        let mut best = format!(
+            "Factory {CREATEX_FACTORY} · {}",
+            Format::plural(t.vanity_iterations as usize, "salt", "salts")
+        );
         if let Some(r) = &t.vanity_best {
             best += &format!(
-                "\n{} · {} zero bits · ~{} gas saved\nSalt {}",
-                r.predicted_address, r.leading_zero_bits, r.calldata_gas_saved, r.salt
+                "\n{} · {} · ~{} gas saved\nSalt {}",
+                r.predicted_address,
+                Format::plural(r.leading_zero_bits as usize, "zero bit", "zero bits"),
+                Format::thousands(u64::from(r.calldata_gas_saved)),
+                r.salt
             );
         }
         let mine_btn = self.state_button("tacit-vanity-step", "Mine 512 Salts", locked, mine, cx);

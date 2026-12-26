@@ -14,7 +14,7 @@ use cloak_core::taskmarket::{
 };
 use cloak_core::vault::WalletKind;
 use cloak_pack_sdk::path_safety::{
-    end_truncate, format_bytes, format_usd_micros, middle_truncate, plural,
+    end_truncate, format_bytes, format_usd_micros, middle_truncate, pick, plural,
 };
 use cloak_pack_sdk::view_model::{ViewAction, ViewBlock, ViewPage, ViewRows, ViewTone};
 use std::path::Path;
@@ -157,10 +157,6 @@ pub struct TaskmarketViewInput<'a> {
     pub microvm_verified: bool,
     pub microvm_busy: bool,
     pub microvm_detail: &'a str,
-}
-
-fn pick<T>(cond: bool, yes: T, no: T) -> T {
-    if cond { yes } else { no }
 }
 
 pub fn build_taskmarket_blocks(i: &TaskmarketViewInput<'_>) -> Vec<ViewBlock<TmCmd>> {
@@ -574,6 +570,10 @@ fn push_setup_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>) {
         ],
     );
     if i.has_withdraw_inputs {
+        r.steps(
+            "tm-withdraw-steps",
+            [("1. Public Withdraw", 1u8), ("2. Shield in Private Funds", 0)],
+        );
         r.slot(SLOT_WITHDRAW_BAR);
     }
 }
@@ -1030,6 +1030,17 @@ fn push_operations_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>) {
             ),
             acts,
         );
+        let op_steps = match op.phase {
+            OpPhase::Prepared => [("Prepared", 1u8), ("Approved", 0), ("Submitted", 0), ("Confirmed", 0)],
+            OpPhase::Approved => [("Prepared", 2), ("Approved", 1), ("Submitted", 0), ("Confirmed", 0)],
+            OpPhase::ChallengeRequested
+            | OpPhase::PaymentSigned
+            | OpPhase::Dispatched
+            | OpPhase::Reconciling => [("Prepared", 2), ("Approved", 2), ("Submitted", 1), ("Confirmed", 0)],
+            OpPhase::Completed => [("Prepared", 2), ("Approved", 2), ("Submitted", 2), ("Confirmed", 2)],
+            OpPhase::Failed | OpPhase::Cancelled => [("Prepared", 2), ("Approved", 2), ("Submitted", 3), ("Confirmed", 0)],
+        };
+        r.steps(format!("tm-op-steps-{ix}"), op_steps);
     }
 }
 

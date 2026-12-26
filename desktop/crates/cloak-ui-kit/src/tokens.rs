@@ -580,6 +580,25 @@ impl InputCap {
         )
     }
 
+    pub fn capped_textarea(
+        window: &mut Window,
+        cx: &mut App,
+        placeholder: impl Into<SharedString>,
+        rows: usize,
+        max_chars: usize,
+    ) -> Entity<TextareaState> {
+        let ph: SharedString = placeholder.into();
+        let ent = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(rows)
+                .soft_wrap(true)
+                .placeholder(ph)
+        });
+        let (sub, _) = Self::cap_textarea(&ent, max_chars, window, cx, |_, _| {});
+        sub.detach();
+        ent
+    }
+
     pub fn cap_textarea(
         textarea: &Entity<TextareaState>,
         max_chars: usize,
@@ -706,9 +725,10 @@ impl QrCard {
                 .into_any_element();
         };
         let total = matrix.size + QR_QUIET_MODULES * 2;
-        let cell = (safe_px(target_px, 160.0).min(512.0) / total as f32)
+        let min_cell = if total <= 57 { 3.0 } else { 2.5 };
+        let cell = (safe_px(target_px, 184.0).min(512.0) / total as f32)
             .floor()
-            .max(2.0);
+            .max(min_cell);
         let side = cell * total as f32;
         let qr_canvas = canvas(
             |b, _, _| b,

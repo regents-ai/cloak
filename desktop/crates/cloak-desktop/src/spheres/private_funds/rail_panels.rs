@@ -1765,10 +1765,10 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             let masked = mask_if_shielded(&priv_str, st.privacy_shield_hidden);
             format!(
                 "Block {} · {masked} · {} spendable / {} POI standby / {} in-flight",
-                snap.synced_block,
-                snap.notes_spendable,
-                snap.notes_poi_standby,
-                snap.notes_in_flight
+                Format::thousands(snap.synced_block),
+                Format::thousands(snap.notes_spendable as u64),
+                Format::thousands(snap.notes_poi_standby as u64),
+                Format::thousands(snap.notes_in_flight as u64),
             )
         });
         let pv_m = "Preview only. Sync & Prewarm require a live unlocked wallet.".into();
@@ -1780,12 +1780,12 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                 let c = Format::middle_truncate(&a.pinned_commit, 10);
                 format!(
                     "Circuits ready ({} cached · commit {c})",
-                    a.cached_circuits.len()
+                    Format::thousands(a.cached_circuits.len() as u64)
                 )
             }
             Some(a) => format!(
-                "{} circuit(s) missing; click Prewarm Artifacts.",
-                a.missing_circuits.len()
+                "{} missing; click Prewarm Artifacts.",
+                Format::plural(a.missing_circuits.len(), "circuit", "circuits")
             ),
             None => "Prewarm Groth16 circuit artifacts over Tor before proving.".into(),
         };

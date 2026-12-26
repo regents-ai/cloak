@@ -494,10 +494,14 @@ fn ext_btn(
     d: bool,
     cx: &Context<WorkspaceWindow>,
 ) -> Button {
-    let cb = cx.listener(move |t, _, w, cx| {
-        open_external_url_confirm_dialog(&t.service, t.window_id.clone(), spec.2, u.clone(), w, cx);
-    });
-    Btn::of(spec.0, spec.1, Btn::Ghost, d, cb)
+    let w = cx.entity().read(cx);
+    crate::spheres::shared_integration::external_url_btn(
+        w.service.clone(),
+        w.window_id.clone(),
+        (spec.0, spec.1, Btn::Ghost, spec.2),
+        u,
+        d,
+    )
 }
 
 fn active_wallet_matches(m: &MoneriumUiState) -> bool {

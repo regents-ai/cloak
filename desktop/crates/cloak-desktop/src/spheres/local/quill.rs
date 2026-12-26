@@ -6,6 +6,7 @@ use cloak_platform::chrome::{CloakDestination, LocalSubRoute, QuillSubRoute};
 use cloak_ui_kit::{Btn, FormPageBuilder, Format, NoticeTone, PageHeader, UiSurface};
 use gpui_kit::component::{
     Sizable as _,
+    button::Button,
     input::{Input, InputEvent},
     scroll::{Scrollbar, ScrollbarMode},
 };
@@ -43,7 +44,7 @@ impl WorkspaceWindow {
         kind: Btn,
         action: QuillAction,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Button {
         Btn::view(
             id,
             label,
@@ -271,31 +272,19 @@ impl WorkspaceWindow {
                 .child(UiSurface::divider(cx))
                 .child(self.replay_controls(cx));
         }
+        let (label, kind, action) = if view.open {
+            ("Close journal", Btn::Secondary, QuillAction::Close)
+        } else {
+            ("Open journal", Btn::Primary, QuillAction::Open)
+        };
+        let toggle = Self::quill_control("quill-memory", label, kind, action, cx);
         card = card
             .child(UiSurface::heading_sm("Saved forecasts"))
             .child(UiSurface::quiet(
                 "Only forecasts you save in Chat appear here. Close the journal to hide them.",
                 cx,
             ))
-            .child(UiSurface::row_wrap().child(Self::quill_control(
-                "quill-memory",
-                if view.open {
-                    "Close journal"
-                } else {
-                    "Open journal"
-                },
-                if view.open {
-                    Btn::Secondary
-                } else {
-                    Btn::Primary
-                },
-                if view.open {
-                    QuillAction::Close
-                } else {
-                    QuillAction::Open
-                },
-                cx,
-            )));
+            .child(UiSurface::row_wrap().child(toggle));
         if !view.open {
             return card;
         }
@@ -418,6 +407,26 @@ impl WorkspaceWindow {
         )
     }
 
+    pub(super) fn quill_source(
+        id: String,
+        label: &'static str,
+        thread: String,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let source = CloakDestination::Chat {
+            item_id: Some(thread),
+        };
+        Btn::ghost(
+            id,
+            label,
+            cx.listener(move |this, _, w, cx| {
+                if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
+                    this.navigate_destination(source.clone(), w, cx);
+                }
+            }),
+        )
+    }
+
     fn forecast_row(
         entry: &Prediction,
         pending: Option<uuid::Uuid>,
@@ -426,21 +435,11 @@ impl WorkspaceWindow {
         let key = entry.id;
         let version = entry.version;
         let action = |edit| QuillAction::Edit(key, version, edit);
-        let thread = entry.thread.clone();
-        let mut controls = UiSurface::row_wrap().child(Btn::ghost(
+        let mut controls = UiSurface::row_wrap().child(Self::quill_source(
             format!("quill-source-{key}"),
             "Open source chat",
-            cx.listener(move |this, _, w, cx| {
-                if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
-                    this.navigate_destination(
-                        CloakDestination::Chat {
-                            item_id: Some(thread.clone()),
-                        },
-                        w,
-                        cx,
-                    );
-                }
-            }),
+            entry.thread.clone(),
+            cx,
         ));
         if entry.unread {
             controls = controls.child(Self::quill_control(
@@ -452,21 +451,18 @@ impl WorkspaceWindow {
             ));
         }
         if !entry.invalidated {
-            controls = controls
-                .child(Self::quill_control(
-                    format!("quill-change-{key}"),
-                    "I changed my mind",
+            for (id, label, edit) in [
+                ("change", "I changed my mind", Edit::Reverse),
+                ("invalid", "I didn’t mean that", Edit::Invalidate),
+            ] {
+                controls = controls.child(Self::quill_control(
+                    format!("quill-{id}-{key}"),
+                    label,
                     Btn::Ghost,
-                    action(Edit::Reverse),
-                    cx,
-                ))
-                .child(Self::quill_control(
-                    format!("quill-invalid-{key}"),
-                    "I didn’t mean that",
-                    Btn::Ghost,
-                    action(Edit::Invalidate),
+                    action(edit),
                     cx,
                 ));
+            }
         } else {
             for (yes, label) in [(true, "Correct to Yes"), (false, "Correct to No")] {
                 controls = controls.child(Self::quill_control(

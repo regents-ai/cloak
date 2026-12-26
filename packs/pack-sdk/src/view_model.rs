@@ -167,6 +167,10 @@ pub enum ViewRow<C> {
         id: String,
         text: String,
     },
+    Steps {
+        id: String,
+        steps: Vec<(String, u8)>,
+    },
     Confirm {
         id: String,
         tone: ViewTone,
@@ -418,6 +422,18 @@ impl<C> ViewRows<C> {
         self.0.push(ViewRow::Mono {
             id: id.into(),
             text: text.into(),
+        });
+        self
+    }
+
+    pub fn steps(
+        &mut self,
+        id: impl Into<String>,
+        steps: impl IntoIterator<Item = (impl Into<String>, u8)>,
+    ) -> &mut Self {
+        self.0.push(ViewRow::Steps {
+            id: id.into(),
+            steps: steps.into_iter().map(|(l, s)| (l.into(), s)).collect(),
         });
         self
     }

@@ -10,7 +10,9 @@ use crate::view_dsl::{checkbox, choice_strip, ghost_control, pill, primary_contr
 use cloak_core::poidh::*;
 use cloak_core::vault::is_valid_evm_address;
 use cloak_pack_sdk::json_util::{arr, js, ju};
-use cloak_pack_sdk::path_safety::{end_truncate, format_bytes, middle_truncate, plural};
+use cloak_pack_sdk::path_safety::{
+    end_truncate, format_bytes, format_usd_micros, middle_truncate, pick, plural,
+};
 use cloak_pack_sdk::view_model::{
     ViewAction, ViewBlock, ViewControl, ViewMetric, ViewPage, ViewTone,
 };
@@ -168,10 +170,6 @@ pub struct PoidhViewInput<'a> {
     pub pin_jwt_len: usize,
     pub shield_to_val: &'a str,
     pub shield_eth_val: &'a str,
-}
-
-fn pick<T>(cond: bool, yes: T, no: T) -> T {
-    if cond { yes } else { no }
 }
 
 fn pb(l: &str, dis: bool, cmd: PoidhCmd) -> ViewControl<PoidhCmd> {
@@ -773,9 +771,11 @@ fn build_create(page: &mut ViewPage<PoidhCmd>, i: &PoidhViewInput<'_>) {
     };
     if wei.is_ok()
         && let (Some(q), Ok(a)) = (i.eth_usd, i.create_eth_val.parse::<f64>())
-        && (q.price_usd * a).is_finite()
+        && a.is_finite()
+        && a > 0.0
+        && let Some(micros) = cloak_core::checked_micro_usd_from_f64(q.price_usd * a)
     {
-        prev.push_str(&format!(" · about USD {:.2}", q.price_usd * a));
+        prev.push_str(&format!(" · about {}", format_usd_micros(micros)));
     }
     let amount_wei = wei.unwrap_or_default();
     let tx = if i.create_open {

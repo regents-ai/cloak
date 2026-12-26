@@ -523,6 +523,16 @@ mod view_model_render {
                                 cloak_ui_kit::UiSurface::selectable_mono(id, text, cx)
                                     .into_any_element(),
                             ),
+                            ViewRow::Steps { id, steps } => {
+                                let refs: Vec<(&str, u8)> =
+                                    steps.iter().map(|(l, s)| (l.as_str(), *s)).collect();
+                                Some(
+                                    cloak_ui_kit::UiSurface::padded(
+                                        cloak_ui_kit::UiSurface::step_progress(id, &refs, cx),
+                                    )
+                                    .into_any_element(),
+                                )
+                            }
                             ViewRow::Confirm {
                                 id,
                                 tone,
