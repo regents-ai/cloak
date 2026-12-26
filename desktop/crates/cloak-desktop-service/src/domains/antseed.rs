@@ -1034,7 +1034,10 @@ mod enabled {
             ))
         }
 
-        pub fn antseed_read_desktop_wallet_status(&self) -> AntseedDesktopWalletSnapshot {
+        pub fn antseed_read_desktop_wallet_status(
+            &self,
+            selected: Option<&str>,
+        ) -> AntseedDesktopWalletSnapshot {
             let (locked, net_ok, ro_dir) = {
                 let g = self.lock_inner();
                 (
@@ -1056,18 +1059,20 @@ mod enabled {
             let dir = self.data_dir();
             let mut cloak_evm_wallets = list_base_x402_wallets_readonly(&dir, ro_dir.as_deref());
             let h = self.runtime_bridge().handle();
-            if net_ok && !cloak_evm_wallets.is_empty() {
-                let addrs: Vec<String> = cloak_evm_wallets
-                    .iter()
-                    .map(|w| w.address.clone())
-                    .collect();
-                let bals = h.block_on(fetch_base_usdc_balances_batch(
-                    &addrs,
-                    Duration::from_secs(4),
-                ));
-                for (w, b) in cloak_evm_wallets.iter_mut().zip(bals) {
-                    w.usdc_micro = b;
-                }
+            // Never bundle independent wallet addresses into a balance request.
+            if net_ok
+                && let Some(payer) = cloak_evm_wallets
+                    .iter_mut()
+                    .find(|w| Some(w.kind.as_str()) == selected)
+            {
+                payer.usdc_micro = h
+                    .block_on(fetch_base_usdc_balances_batch(
+                        std::slice::from_ref(&payer.address),
+                        Duration::from_secs(4),
+                    ))
+                    .into_iter()
+                    .next()
+                    .flatten();
             }
             let gw_key = load_antseed_gateway_key_readonly(&dir, ro_dir.as_deref())
                 .ok()

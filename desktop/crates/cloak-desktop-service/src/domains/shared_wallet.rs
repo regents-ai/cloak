@@ -242,7 +242,27 @@ impl DesktopService {
             return Err(STALE.into());
         }
         check()?;
-        let apply = |op| shared_wallet::apply(&dir, version, op, check);
+        // Boundless uses the same payer for Base and Tempo. An archived payer
+        // also disconnects it, even if the subsequent grant cleanup fails.
+        let boundless_payer = after
+            .connections
+            .iter()
+            .find(|c| c.app == "tempo")
+            .and_then(|c| c.account_id);
+        let apply = |op| {
+            let changed = match &op {
+                Change::Connect("tempo", id) => boundless_payer != Some(*id),
+                Change::Disconnect("tempo") => boundless_payer.is_some(),
+                Change::Archive(id) => boundless_payer == Some(*id),
+                _ => false,
+            };
+            shared_wallet::apply(&dir, version, op, check)?;
+            if changed {
+                self.revoke_boundless_session("Boundless payer changed");
+                self.door_gateway_reload_credentials();
+            }
+            Ok::<_, String>(())
+        };
         match &action {
             Action::Create {
                 label,

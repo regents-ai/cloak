@@ -18,12 +18,12 @@ use super::state::{
 };
 use crate::spheres::settings::SettingsAnchor;
 use crate::spheres::shared_integration::{
-    ensure, open_existing_vault, read_opt_input, redacted_error, send_bounded_http, spawn_bg_ui,
-    spawn_tokio_checked, tor_http_client,
+    ensure, read_opt_input, redacted_error, send_bounded_http, spawn_bg_ui, spawn_tokio_checked,
+    tor_http_client,
 };
 use crate::state::gallery;
 use crate::workspace::WorkspaceWindow;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use cloak_core::bridge::{
     ArcBridgeSnapshot, BridgeAsset, BridgeExecutionKind, CrossRailBridgePolicy,
     RelayBasePermitPayload, RelayBridgeQuote, is_valid_relay_request_id,
@@ -282,41 +282,6 @@ fn parse_relay_quote_v2(
     })
 }
 
-fn lookup_bridge_addresses_readonly(
-    data_dir: &Path,
-    origin: BridgeAsset,
-    dest: BridgeAsset,
-) -> (String, String, bool) {
-    let store = open_existing_vault(data_dir).ok().flatten();
-    let [user, recipient] = [origin, dest].map(|asset| {
-        let kinds: &[WalletKind] = match asset {
-            BridgeAsset::ArcUsdc => &[WalletKind::Arc],
-            BridgeAsset::BaseUsdc => &[
-                WalletKind::Venice,
-                WalletKind::Surplus,
-                WalletKind::OpenGradient,
-            ],
-            BridgeAsset::TempoUsdce => &[WalletKind::Tempo],
-            BridgeAsset::EthereumEth => &[WalletKind::Imd, WalletKind::Arkhai],
-        };
-        store.as_ref().and_then(|s| {
-            kinds
-                .iter()
-                .find_map(|&k| match k {
-                    WalletKind::Imd => s.wallet_address_for_kind(k).map(str::to_owned),
-                    _ => s.connected_address(k),
-                })
-                .filter(|a| is_valid_evm_address(a) && !is_zero_evm(a))
-        })
-    });
-    let ready = user.is_some() && recipient.is_some();
-    (
-        user.unwrap_or_else(|| QUOTE_SIM_ADDRESS.into()),
-        recipient.unwrap_or_else(|| QUOTE_SIM_ADDRESS.into()),
-        ready,
-    )
-}
-
 fn parse_circle_iris_fast_fee_bps(iris_val: &Value) -> Option<u64> {
     let entry = match iris_val.as_array() {
         Some(arr) => arr
@@ -334,7 +299,6 @@ fn parse_circle_iris_fast_fee_bps(iris_val: &Value) -> Option<u64> {
 }
 
 async fn fetch_live_bridge_quote(
-    data_dir: PathBuf,
     (origin, dest): (BridgeAsset, BridgeAsset),
     amount_preset: &'static str,
     spend_policy: SpendPolicy,
@@ -362,13 +326,12 @@ async fn fetch_live_bridge_quote(
     let amount_atomic = origin
         .parse_atomic_amount(amount_preset)
         .ok_or_else(|| format!("Invalid bridge amount '{amount_preset}'."))?;
-    let (user_addr, recipient_addr, wallet_ready) =
-        lookup_bridge_addresses_readonly(&data_dir, origin, dest);
+    // Fee previews never need a real account. A transfer must obtain its own reviewed quote.
     let use_permit = origin.is_gasless_origin();
     let body = json!({
-        "user": user_addr,
-        "recipient": recipient_addr,
-        "refundTo": user_addr,
+        "user": QUOTE_SIM_ADDRESS,
+        "recipient": QUOTE_SIM_ADDRESS,
+        "refundTo": QUOTE_SIM_ADDRESS,
         "originChainId": origin.chain_id(),
         "destinationChainId": dest.chain_id(),
         "originCurrency": pinned_relay_currency(origin),
@@ -405,13 +368,13 @@ async fn fetch_live_bridge_quote(
             Format::end_truncate(&msg, 140)
         ));
     }
-    let quote = parse_relay_quote_v2(&payload, origin, dest, &user_addr, &amount_atomic)?;
+    let quote = parse_relay_quote_v2(&payload, origin, dest, QUOTE_SIM_ADDRESS, &amount_atomic)?;
     let policy_violation = CrossRailBridgePolicy::validate(
         SecurityProfile::PrivateCloud,
         &spend_policy,
         origin,
         dest,
-        &recipient_addr,
+        QUOTE_SIM_ADDRESS,
         &quote,
     )
     .err()
@@ -439,7 +402,6 @@ async fn fetch_live_bridge_quote(
         quote,
         circle_cctp_fee_bps,
         policy_violation,
-        wallet_ready,
         via_tor,
         stamp,
     })
@@ -821,7 +783,6 @@ impl WorkspaceWindow {
         let slot = st.bridge_quote.abort.clone();
         cx.notify();
 
-        let data_dir = self.service.data_dir();
         let policy = self.service.door_gateway_spend_policy();
         let tor_proxy = self
             .service
@@ -837,7 +798,6 @@ impl WorkspaceWindow {
                     .is_some_and(|st| st.bridge_quote.gen_id == op_gen)
             },
             fetch_live_bridge_quote(
-                data_dir,
                 (origin, dest),
                 amount_preset,
                 policy,
@@ -868,7 +828,7 @@ impl WorkspaceWindow {
                     Ok(v) => match &v.policy_violation {
                         Some(viol) => format!("Bridge quote blocked by policy: {viol}"),
                         None => format!(
-                            "Live quote: {} (~${} · total fee ${:.2} · ~{}s).",
+                            "Estimate · {} (~${} · total fee ${:.2} · ~{}s).",
                             bridge_amounts(&v.quote),
                             v.quote.amount_out_usd,
                             v.quote.total_fee_usd(),
@@ -1134,7 +1094,7 @@ impl WorkspaceWindow {
             && !tor_stopped;
         let (origin, dest) = (ui.bridge_origin, ui.bridge_dest);
         let circle = CrossRailBridgePolicy::circle_alternative_note(origin, dest)
-            .unwrap_or_else(|| "Self-custodial Relay.link quote with hard $25 fee cap.".into());
+            .unwrap_or_else(|| "Relay fee limit · $25".into());
         let quote = ui.bridge_live_quote.as_ref();
         let same_tx = quote.is_none_or(|q| q.via_tor == ui.token_tor);
         let note = ui
@@ -1199,7 +1159,7 @@ impl WorkspaceWindow {
             }))
             .child(Btn::view(
                 "cloud-bridge-preview-quote",
-                Format::pick(busy, "Fetching…", "Preview Live Quote"),
+                Format::pick(busy, "Fetching…", "Estimate Fees"),
                 Btn::Primary,
                 !allowed || busy,
                 Self::trigger_live_bridge_quote,
@@ -1216,8 +1176,8 @@ impl WorkspaceWindow {
         FormPageBuilder::new("cloud-cross-rail-bridge-wrap")
             .section_sub(
                 "cloud-cross-rail-bridge-group",
-                "Cross-Rail Bridge · Arc / Circle Gateway / CCTP",
-                "Move funds between Base USDC, Arc USDC, Tempo USDC.e, and Ethereum ETH.",
+                "Bridge fees",
+                "Relay estimates fees using a sample address. Your wallet addresses stay on this device.",
                 cx,
             )
             .when_some(blocked_notice, FormPageBuilder::row)
@@ -1255,32 +1215,13 @@ impl WorkspaceWindow {
                 cx,
             )
             .sub(
-                "Amount preset & CCTP / Circle Gateway lifecycle",
+                "Amount",
                 burn_sub,
                 amounts,
                 cx,
             )
             .when_some(live_quote, |f, lq| {
                 let q = &lq.quote;
-                let route_detail = match (&q.base_permit, &q.deposit_address) {
-                    (Some(p), _) => {
-                        let exp = DateTime::<Utc>::from_timestamp(p.valid_before as i64, 0)
-                            .map(|dt| dt.format("%H:%M:%S UTC").to_string())
-                            .unwrap_or_else(|| p.valid_before.to_string());
-                        format!(
-                            "Gasless Base EIP-3009 permit ({}) · expires {exp} · spender {}",
-                            p.api,
-                            Format::middle_truncate(&p.to, 18)
-                        )
-                    }
-                    (_, Some(dep)) => {
-                        format!(
-                            "Deposit address route · to {}",
-                            Format::middle_truncate(dep, 20)
-                        )
-                    }
-                    _ => "Relay.link execution route".into(),
-                };
                 let cctp_note = lq
                     .circle_cctp_fee_bps
                     .map(|bps| format!(" · Circle IRIS CCTP min fee: {bps} bps"))
@@ -1307,29 +1248,12 @@ impl WorkspaceWindow {
                                 cx,
                             )
                         }))
-                        .when(!lq.wallet_ready, |el| {
-                            el.child(PostureBanner::note(
-                                NoticeTone::SecurityOrange,
-                                "Read-only fee estimate (local wallet not created yet)",
-                                "Create self-custodial wallets for both chains before signing \
-                                 a bridge transfer.",
-                                cx,
-                            ))
-                        })
                         .child(UiSurface::heading_xs(format!(
                             "{} (~${})",
                             bridge_amounts(q),
                             q.amount_out_usd
                         )))
-                        .child(UiSurface::quiet(fees, cx))
-                        .child(UiSurface::selectable_mono(
-                            "cloud-bridge-quote-route",
-                            format!(
-                                "{route_detail} · requestId {}",
-                                Format::middle_truncate(&q.request_id, 24)
-                            ),
-                            cx,
-                        )),
+                        .child(UiSurface::quiet(fees, cx)),
                 )
             })
             .row(
@@ -1338,7 +1262,7 @@ impl WorkspaceWindow {
                     .py_2()
                     .gap_1()
                     .child(UiSurface::quiet(
-                        CrossRailBridgePolicy::privacy_notice(origin, dest),
+                        "Actual transfers are public and can link both addresses.",
                         cx,
                     ))
                     .children(note.map(|n| div().text_xs().child(n))),

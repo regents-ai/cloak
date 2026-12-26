@@ -181,7 +181,6 @@ pub struct LiveBridgeQuoteView {
     pub quote: RelayBridgeQuote,
     pub circle_cctp_fee_bps: Option<u64>,
     pub policy_violation: Option<String>,
-    pub wallet_ready: bool,
     pub via_tor: bool,
     pub stamp: CloudPostureStamp,
 }

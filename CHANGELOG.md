@@ -4,6 +4,9 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Changing the Boundless payer ends the previous session for that account.
+- Choose which Antseed account to check. Cloak now requests only that account’s Base USDC balance.
+- Preview bridge fees without sharing either wallet address with the quote service.
 - Find accounts, payments and privacy tools in Money. Work opens the same Coinbase for Agents account. Existing keyboard shortcuts and links still work.
 - Preview a skill edit locally with `cloak_regents_skill_check`. Check for sensitive text and compare changes before requesting a paid evaluation.
 - Qwen4 35B BaseQuant V1 is available on machines with at least 48 GB of RAM.
