@@ -21,7 +21,7 @@ fn stage_a_and_b_offline_resolution_budget_dedup_revocation_and_single_injection
         "Show the change first. Use everyday language.",
         PreferenceScope::OnThisDeviceCloakAgent,
         PreferenceSource::SuggestedFromChat {
-            conversation_label: "Juniper Pottery".into(),
+            conversation_label: "Editing guidelines".into(),
         },
     )
     .unwrap();

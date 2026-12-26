@@ -50,7 +50,7 @@ export function agentPrimaryActionLabel(
   snapshot: Pick<AgentSessionSnapshotDto, "isSampleProject" | "messages"> | null,
 ): string {
   if (snapshot?.isSampleProject && snapshot.messages.length === 0) {
-    return "Check times";
+    return "Check version";
   }
   return "Run";
 }

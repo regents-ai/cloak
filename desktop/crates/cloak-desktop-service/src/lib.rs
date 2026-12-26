@@ -15,7 +15,8 @@ pub mod host_readonly;
 pub mod ipc;
 pub mod ledger;
 pub mod offline_docs;
-pub mod preferences;
+#[cfg(any(test, feature = "fixture-pilot"))]
+mod preferences;
 pub mod runtime_bridge;
 pub mod service;
 
@@ -118,10 +119,6 @@ pub use ledger::{
 pub use offline_docs::{
     GuideHeading, GuideLinkTarget, GuidePageMeta, GuideSearchHit, OfflineGuideCatalog,
     RECOVERY_GUIDE_KEY,
-};
-pub use preferences::{
-    JUNIPER_DEFAULT_CANDIDATE_TEXT, JUNIPER_DEFAULT_REPLY, JUNIPER_PLAIN_LANGUAGE_REPLY,
-    JUNIPER_REVOKED_NOTICE, JuniperAgentRun, JuniperProjectFixture,
 };
 pub use runtime_bridge::RuntimeBridge;
 pub use service::{

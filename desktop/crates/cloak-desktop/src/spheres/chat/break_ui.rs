@@ -58,7 +58,7 @@ mod fixtures {
             format!("Turn #{turn}: Verify `reconciliation_v12.rs` and SHA-256 preconditions.")
         } else {
             format!(
-                "Reply #{turn}: Checked locally (`workshop.md:{}`).",
+                "Reply #{turn}: Checked locally (`README.md:{}`).",
                 (i % 40) + 1
             )
         };

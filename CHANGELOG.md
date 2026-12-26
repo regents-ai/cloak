@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Chat and Local.** Removed the preset project and scripted replies. Chat shows your actual preferences and project changes.
+
 - Quill’s new feather icon uses the 13 squares of the Regents crown. Look for it in the sidebar and in Customize Sidebar.
 - In dark mode, blue buttons such as **+ New** and **Download** now use solid blue with white text. Selected sidebar icons, links, focus rings, sliders and progress bars use a deeper blue. Custom teal and orange tints stay the same.
 - Give a connected agent local tasks or rotate new cloud tasks through models you choose. Restrict OpenRouter to a named host. Review calls stay on the chosen route.

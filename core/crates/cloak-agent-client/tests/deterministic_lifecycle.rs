@@ -550,7 +550,7 @@ async fn milestone_c_sample_project_review_approvals_reconcile_and_zero_spill() 
             return;
         };
 
-        // 1. Built-in ephemeral Juniper Pottery sample project lifecycle + cleanup on clear().
+        // 1. Temporary download page project lifecycle + cleanup on clear().
         let svc = AgentService::new(AgentServiceConfig {
             worker_binary: Some(worker.clone()),
             ..AgentServiceConfig::default()
@@ -559,18 +559,18 @@ async fn milestone_c_sample_project_review_approvals_reconcile_and_zero_spill() 
             .choose_sample_project("qwen4-local", "Qwen4 35B")
             .unwrap();
         assert!(snap0.is_sample_project);
-        assert_eq!(snap0.project_name.as_deref(), Some("Juniper Pottery"));
-        assert_eq!(snap0.sample_files, vec!["index.md", "workshop.md"]);
+        assert_eq!(snap0.project_name.as_deref(), Some("Download page"));
+        assert_eq!(snap0.sample_files, vec!["index.md", "releases.md"]);
         assert!(
             snap0
                 .suggested_prompt
                 .as_deref()
                 .unwrap()
-                .contains("workshop time")
+                .contains("download version")
         );
         let sample_root = PathBuf::from(snap0.project_root.as_ref().unwrap());
         assert!(sample_root.join("index.md").is_file());
-        assert!(sample_root.join("workshop.md").is_file());
+        assert!(sample_root.join("releases.md").is_file());
 
         // Capture read_file metadata for index.md so mock emits an exact unified diff.
         let index_ref = Arc::new(std::sync::Mutex::new((String::new(), String::new())));
@@ -591,7 +591,7 @@ async fn milestone_c_sample_project_review_approvals_reconcile_and_zero_spill() 
                 ),
                 2 => (
                     200,
-                    sse_function_call("j2", "read_file", &json!({"path": "workshop.md"})),
+                    sse_function_call("j2", "read_file", &json!({"path": "releases.md"})),
                     Duration::ZERO,
                 ),
                 3 => {
@@ -599,8 +599,8 @@ async fn milestone_c_sample_project_review_approvals_reconcile_and_zero_spill() 
                     let diff = concat!(
                         "--- a/index.md\n+++ b/index.md\n",
                         "@@ -7,1 +7,1 @@\n",
-                        "-Join our wheel-throwing workshop this Saturday at 10 am at the studio.\n",
-                        "+Join our wheel-throwing workshop this Saturday at 2 pm at the studio.\n",
+                        "-Download version 2.3.0 for Mac, Windows or Linux.\n",
+                        "+Download version 2.3.1 for Mac, Windows or Linux.\n",
                     );
                     (
                         200,
@@ -625,28 +625,20 @@ async fn milestone_c_sample_project_review_approvals_reconcile_and_zero_spill() 
             .await
             .unwrap();
         assert_eq!(review_snap.phase, SessionPhase::Review);
-        assert_eq!(review_snap.sources_read, vec!["index.md", "workshop.md"]);
+        assert_eq!(review_snap.sources_read, vec!["index.md", "releases.md"]);
         assert_eq!(review_snap.source_excerpts.len(), 2);
         assert!(
             review_snap.source_excerpts[1]
                 .content
-                .contains("Saturday at 2 pm")
+                .contains("version 2.3.1")
         );
 
         let prop = review_snap.staged_proposal.clone().unwrap();
         assert_eq!(prop.file_name, "index.md");
         assert_eq!(prop.change_rows.len(), 1);
         assert_eq!(prop.change_rows[0].line_number, 7);
-        assert!(
-            prop.change_rows[0]
-                .current_line
-                .contains("Saturday at 10 am")
-        );
-        assert!(
-            prop.change_rows[0]
-                .proposed_line
-                .contains("Saturday at 2 pm")
-        );
+        assert!(prop.change_rows[0].current_line.contains("version 2.3.0"));
+        assert!(prop.change_rows[0].proposed_line.contains("version 2.3.1"));
         // Verify V3 required op registration matches Rust approval contract.
         assert!(cloak_core::approval_contract::requires_approval_binding_v3(
             &prop.approval_binding.operation_kind
@@ -655,7 +647,7 @@ async fn milestone_c_sample_project_review_approvals_reconcile_and_zero_spill() 
         assert!(
             std::fs::read_to_string(sample_root.join("index.md"))
                 .unwrap()
-                .contains("10 am")
+                .contains("2.3.0")
         );
 
         // 2. Policy epoch drift, posture drift, wrong op ID, and stale external edit are all rejected.
@@ -711,12 +703,12 @@ async fn milestone_c_sample_project_review_approvals_reconcile_and_zero_spill() 
         assert!(
             std::fs::read_to_string(sample_root.join("index.md"))
                 .unwrap()
-                .contains("Saturday at 2 pm")
+                .contains("version 2.3.1")
         );
         assert!(
-            std::fs::read_to_string(sample_root.join("workshop.md"))
+            std::fs::read_to_string(sample_root.join("releases.md"))
                 .unwrap()
-                .contains("kiln unloading")
+                .contains("fixes a startup issue")
         );
 
         // 3. Reconcile interrupted/post-write states cleanly.

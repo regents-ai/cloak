@@ -17,9 +17,7 @@ use cloak_desktop_service::{
     AgentRunState, ConversationThread, GuestCheckState, ProjectGrant, StagedFileEdit,
     StagedFileStatus, StagedPatch, compute_check_binding, is_check_report_stale,
 };
-use cloak_ui_kit::{
-    ActionBar, Btn, Format, NoticeTone, PostureBanner, SHOW_BREAK_UI, SectionTabs, UiSurface,
-};
+use cloak_ui_kit::{ActionBar, Btn, Format, NoticeTone, PostureBanner, SectionTabs, UiSurface};
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -141,7 +139,6 @@ pub(crate) fn render_review_card(
             t.review_state,
             Some(ReviewState::Saved | ReviewState::Undone)
         );
-    let sim = SHOW_BREAK_UI && g.is_some_and(|g| g.disposable_sample) && pend && !conflict;
     let sources = if p.citations.is_empty() {
         "Sources: Granted project files".into()
     } else {
@@ -185,12 +182,7 @@ pub(crate) fn render_review_card(
         el.child(guest_check_section(t, p, g, vc, cx))
     })
     .when(!finished || undo, |el| {
-        el.child(review_action_bar(
-            &ctx,
-            t,
-            (sel, finished, undo, again, sim),
-            cx,
-        ))
+        el.child(review_action_bar(&ctx, t, (sel, finished, undo, again), cx))
     })
 }
 
@@ -305,7 +297,6 @@ enum ReviewAct {
     Discard,
     Undo,
     ReviewAgain,
-    SimEdit,
 }
 
 fn run_review_act(act: ReviewAct, shown: &Arc<ConversationThread>, ctx: &ChatCtx, cx: &mut App) {
@@ -314,15 +305,6 @@ fn run_review_act(act: ReviewAct, shown: &Arc<ConversationThread>, ctx: &ChatCtx
     let result = match act {
         ReviewAct::Apply => s.workspace_apply_staged_patch(shown),
         ReviewAct::Undo => s.workspace_undo_last_apply(shown),
-        ReviewAct::SimEdit => {
-            return ctx.toast(
-                match s.workspace_simulate_external_edit(shown) {
-                    Ok(()) => "Changed index.md in the sample project.".into(),
-                    Err(e) => format!("Could not simulate external edit: {e}"),
-                },
-                cx,
-            );
-        }
         ReviewAct::RunChecks => {
             return ctx.toast_result(s.workspace_request_guest_check_for(shown), None, cx);
         }
@@ -340,7 +322,7 @@ fn run_review_act(act: ReviewAct, shown: &Arc<ConversationThread>, ctx: &ChatCtx
 fn review_action_bar(
     ctx: &ChatCtx,
     t: &Arc<ConversationThread>,
-    (sel, finished, undo, again, sim): (usize, bool, bool, bool, bool),
+    (sel, finished, undo, again): (usize, bool, bool, bool),
     cx: &App,
 ) -> Stateful<Div> {
     let mk = |id: &'static str, lbl: &'static str, kind: Btn, dis: bool, act: ReviewAct| {
@@ -381,14 +363,6 @@ fn review_action_bar(
             false,
             ReviewAct::ReviewAgain,
             again,
-        ),
-        (
-            "chat-review-sim-external-edit",
-            "Simulate external edit",
-            Btn::Ghost,
-            false,
-            ReviewAct::SimEdit,
-            sim,
         ),
     ];
     let mut bar = ActionBar::new("chat-review-actions")

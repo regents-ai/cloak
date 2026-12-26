@@ -3,8 +3,8 @@
 
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{
-    ChatReplayState, DesktopService, JuniperAgentRun, NotificationIntent, ReadOnlyHostSnapshot,
-    ServiceSnapshot, TrayStatusProjection,
+    ChatReplayState, DesktopService, NotificationIntent, ReadOnlyHostSnapshot, ServiceSnapshot,
+    TrayStatusProjection,
 };
 use cloak_preferences::{
     PreferencesDocument, PreferencesPreview, RemovePlanPreview, ShareApplyResult, ShareCheckReport,
@@ -455,14 +455,11 @@ impl ChatStore {
     }
 }
 
-/// Domain store for AI Profile preferences, Juniper Pottery agent check runs,
-/// and optional Connected Apps Onefold sharing state.
+/// AI Profile preferences and optional Connected Apps Onefold sharing state.
 #[derive(Debug, Clone)]
 pub struct PreferencesStore {
     pub doc: PreferencesDocument,
     pub agent_preview: Option<PreferencesPreview>,
-    pub last_juniper_run: Option<JuniperAgentRun>,
-    pub juniper_run_thread_id: Option<String>,
     pub show_preferences_used_details: bool,
     pub show_advanced_onefold: bool,
     pub pending_share_preview: Option<SharePlanPreview>,
@@ -477,8 +474,6 @@ impl PreferencesStore {
         Self {
             doc,
             agent_preview,
-            last_juniper_run: None,
-            juniper_run_thread_id: None,
             show_preferences_used_details: false,
             show_advanced_onefold: false,
             pending_share_preview: None,

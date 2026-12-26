@@ -633,9 +633,9 @@ export function AgentView({
             ].join(" ")}
           >
             <div className="min-w-0 space-y-0.5">
-              <p className="text-[13.5px] font-semibold text-ink">Juniper Pottery</p>
+              <p className="text-[13.5px] font-semibold text-ink">Download page</p>
               <p className="text-[12px] text-sec">
-                Sample project · 2 files (index.md, workshop.md)
+                Try with two temporary files
               </p>
             </div>
             <span className="shrink-0 text-[12.5px] font-medium text-info">Try sample</span>
