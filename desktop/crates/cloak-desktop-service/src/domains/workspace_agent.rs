@@ -6990,43 +6990,67 @@ mod review_regression_tests {
             SecurityProfile::PrivateCloud,
         ))
         .unwrap();
-        // Unlock after SecurityProfileChanged so the test can submit & approve the disclosure.
         svc.lock_inner().meta.locked = false;
         svc.workspace_grant_folder_path(proj.path().to_str().unwrap())
             .unwrap();
-        // Lock the active thread to a cloud route (`venice`) while keeping `selected_route_id`
-        // as `"local"`, simulating a route-locked thread where UI selection differs.
-        {
-            let mut g = svc.lock_inner();
-            let t = g.workspace_agent.active_thread_mut().unwrap();
-            t.selected_route_id = "local".into();
-            t.locked_route = Some(RouteLock {
-                route_id: "venice".into(),
-                model_id: Some("llama-3.3-70b".into()),
-                model_name: "Llama 3.3 70B".into(),
-                privacy_label: "Zero-retention cloud".into(),
-                is_cloud: true,
-            });
-        }
-        let outcome = svc
-            .workspace_submit_turn_checked("Inspect note.txt")
-            .unwrap();
+        // Review starts after worker and provider preparation. Use the resolved request
+        // here so a missing worker or an unconfigured provider cannot mask a route mismatch.
+        let g = svc.lock_inner();
+        let mut thread = g.workspace_agent.active_thread().unwrap().clone();
+        let grant = g.workspace_agent.project_grant(&thread).unwrap();
+        let policy = build_policy_snapshot(&g.meta).unwrap();
+        let mut plan = runtime::CloudAgentPlan {
+            route: runtime::nanocode_cloud_route("boundless_key").unwrap(),
+            model_id: "qwen/qwen3-235b-a22b".into(),
+            transport: "direct".into(),
+            policy_epoch: g.meta.policy_epoch,
+            per_request_cap: 0,
+            tor_proxy: None,
+            settings: Default::default(),
+            api_key: None,
+            wallet: None,
+            sender_bin: None,
+            data_dir: dir.path().into(),
+        };
+        thread.mode = ChatMode::Agent;
+        thread.selected_route_id = "local".into();
+        thread.locked_route = Some(RouteLock {
+            route_id: "boundless_key".into(),
+            model_id: Some(plan.model_id.clone()),
+            model_name: "Qwen3 235B".into(),
+            privacy_label: "Prepaid credits".into(),
+            is_cloud: true,
+        });
+        let prompt = "Inspect note.txt";
+        let review = CloudRequestPreview::for_dispatch(
+            &mut plan,
+            &thread,
+            grant,
+            prompt,
+            &[],
+            &policy,
+            None,
+        )
+        .expect("cloud folder request needs review");
+        assert_eq!(review.route_id, "boundless_key");
+        thread.pending_cloud_prompt = Some(prompt.into());
+        thread.cloud_inspector = Some(review);
         assert!(
-            matches!(outcome, TurnSubmissionOutcome::AwaitingDisclosure { .. }),
-            "expected AwaitingDisclosure for locked cloud Agent turn, got {outcome:?}"
+            g.workspace_agent
+                .cloud_approval_current(&thread, g.meta.policy_epoch)
         );
-        // Approving the disclosure must validate against `effective_route_id()` ("venice"), NOT
-        // fail with a spurious binding mismatch because `selected_route_id` is `"local"`.
-        let resolved = svc.workspace_resolve_cloud_disclosure(true, false).unwrap();
-        let active = resolved.active_thread.unwrap();
         assert!(
-            !matches!(
-                active.run_state,
-                AgentRunState::NeedsReview { ref reason }
-                    if reason.contains("Security policy or folder access changed")
-            ),
-            "disclosure approval must not mis-hash selected_route_id when locked_route is set: {:?}",
-            active.run_state
+            CloudRequestPreview::for_dispatch(
+                &mut plan,
+                &thread,
+                grant,
+                prompt,
+                &[],
+                &policy,
+                thread.cloud_inspector.as_ref(),
+            )
+            .is_none(),
+            "approval for the locked route must resolve without a second review"
         );
     }
 
