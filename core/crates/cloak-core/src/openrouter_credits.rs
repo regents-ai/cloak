@@ -2010,7 +2010,7 @@ pub async fn request_openrouter_credit_quote(
 
 #[derive(Debug, Clone)]
 pub enum OpenRouterSubmitOutcome {
-    Accepted(OpenRouterPurchaseApiData),
+    Accepted(Box<OpenRouterPurchaseApiData>),
     /// HTTP 503 that still identified the purchase (`Location` or `error.metadata.purchase_id`).
     DeferredPoll {
         purchase_id: String,
@@ -2068,7 +2068,7 @@ pub async fn submit_openrouter_tempo_purchase(
 
     if status == 202 || (200..300).contains(&status) {
         return match parse_purchase_api_data(&headers, &bytes) {
-            Ok(data) => OpenRouterSubmitOutcome::Accepted(data),
+            Ok(data) => OpenRouterSubmitOutcome::Accepted(Box::new(data)),
             Err(err) => OpenRouterSubmitOutcome::Uncertain(format!(
                 "OpenRouter accepted the payment (HTTP {status}) but response metadata was incomplete ({err}). \
                  Use Check Status to recover the purchase ID."
@@ -2136,7 +2136,7 @@ pub async fn poll_openrouter_purchase(
 
 #[derive(Debug, Clone)]
 pub enum OpenRouterRecoverOutcome {
-    Recovered(OpenRouterPurchaseApiData),
+    Recovered(Box<OpenRouterPurchaseApiData>),
     /// OpenRouter answered 402 — transfer not seen yet. NEVER pay this challenge!
     NotYetSeen(String),
     /// Server reported 503 with Location / purchase_id.
@@ -2181,7 +2181,7 @@ pub async fn recover_openrouter_possibly_sent(
     };
     if status == 202 || (200..300).contains(&status) {
         return match parse_purchase_api_data(&headers, &bytes) {
-            Ok(data) => OpenRouterRecoverOutcome::Recovered(data),
+            Ok(data) => OpenRouterRecoverOutcome::Recovered(Box::new(data)),
             Err(e) => OpenRouterRecoverOutcome::Error(e),
         };
     }
