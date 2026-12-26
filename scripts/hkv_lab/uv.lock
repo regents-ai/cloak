@@ -60,7 +60,7 @@ mlx = [
 
 [package.metadata]
 requires-dist = [
-    { name = "horizonkv", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'mlx'", git = "https://github.com/ashhart/HKV.git?rev=29b30469a6405ccbc18466fe9efe968bd89a033c" },
+    { name = "horizonkv", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'mlx'", git = "https://github.com/ashhart/HKV.git?rev=d710a7cc35360f8bf12a35a313c41e9d834de11a" },
     { name = "mlx-lm", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'mlx'", git = "https://github.com/ml-explore/mlx-lm.git?rev=bd0c171d51c5791b9640688ae23b915cf3fdf4b5" },
 ]
 provides-extras = ["mlx"]
@@ -135,8 +135,8 @@ wheels = [
 
 [[package]]
 name = "horizonkv"
-version = "0.2.0"
-source = { git = "https://github.com/ashhart/HKV.git?rev=29b30469a6405ccbc18466fe9efe968bd89a033c#29b30469a6405ccbc18466fe9efe968bd89a033c" }
+version = "0.2.1"
+source = { git = "https://github.com/ashhart/HKV.git?rev=d710a7cc35360f8bf12a35a313c41e9d834de11a#d710a7cc35360f8bf12a35a313c41e9d834de11a" }
 dependencies = [
     { name = "datasets" },
     { name = "huggingface-hub" },

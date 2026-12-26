@@ -83,9 +83,11 @@ contains fictional data. Scheduled trials without prerequisites record reasons f
 
 ## Run the optional MLX experiment
 
-Use an idle Apple Silicon Mac with the pinned engine dependencies already provisioned in the
-lab environment. The separate `mlx` extra in [the lockfile](../scripts/hkv_lab/uv.lock) fixes the
-HorizonKV and MLX-LM revisions. No weights are supplied or downloaded. Use only an independently
+Use an idle Apple Silicon Mac. The optional `mlx` extra locks
+[HorizonKV 0.2.1](https://github.com/ashhart/HKV/tree/d710a7cc35360f8bf12a35a313c41e9d834de11a)
+and MLX-LM to the revisions in [the lockfile](../scripts/hkv_lab/uv.lock).
+Prepare the developer environment separately with `uv sync --project scripts/hkv_lab --locked --extra mlx`.
+No model weights are supplied or downloaded. Use only an independently
 verified, read-only copy of `mlx-community/Qwen4-35B-A3B-4bit-text`. Place its lock **outside**
 the model directory. The JSON object must contain exactly these fields.
 
@@ -111,6 +113,12 @@ unencrypted synthetic cache files. An interrupted cleanup is retried on the next
 identified abandoned trials. Reports and their evidence files remain in the chosen directory.
 Use `--evidence` with the matching comparison to inspect corroborated runs. A report alone
 does not establish readiness. Windows, Linux and Intel Macs can run the example and read reports.
+
+The two attention measurements are separate. Add `hot_kv_bytes` and `decode_kv_bytes` once to
+get the active attention cache. Total process memory also includes model weights and other state.
+Cold blocks take more disk space as the context grows. A resume trial verifies the metadata,
+saved arrays and each layer’s data, index and super-box files before reopening the snapshot.
+Use fresh trials for this revision. Reports from an older engine cannot qualify a new run.
 
 Keep the million-token stress run opt-in. Four simultaneous decoders are unsupported by the
 pinned single-batch adapter. A session switch measures serial work. This experiment never

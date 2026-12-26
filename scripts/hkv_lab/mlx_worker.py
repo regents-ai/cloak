@@ -44,7 +44,7 @@ def tokenizer():
 
 
 class Traffic:
-    """Only count the upstream adapter's positional block calls, including its reader threads."""
+    """Count transferred bytes, including partial calls retried by HorizonKV."""
 
     def __init__(self):
         self.read = self.written = 0
@@ -57,16 +57,12 @@ class Traffic:
         data = os.pread(fd, n, offset)
         with self.lock:
             self.read += len(data)
-        if len(data) != n:
-            raise OSError("short block")
         return data
 
     def pwrite(self, fd, data, offset):
         size = os.pwrite(fd, data, offset)
         with self.lock:
             self.written += size
-        if size != len(data):
-            raise OSError("short block")
         return size
 
 
@@ -77,7 +73,12 @@ def checkpoint_files(used, prefix):
     if used:
         info = decode(Path("snapshot/meta.json").read_bytes())
         entries = [Path("snapshot/meta.json"), Path("snapshot/state.npz")]
-        check(info["version"] == 1 and len(info["layers"]) == 40, "invalid_state")
+        check(
+            info["version"] == 2
+            and info["format"] == "horizonkv_qwen4_session"
+            and len(info["layers"]) == 40,
+            "invalid_state",
+        )
         for index, layer in enumerate(info["layers"]):
             check(layer["layer_idx"] == index, "invalid_state")
             if layer["type"] == "linear_arrays":
@@ -86,13 +87,13 @@ def checkpoint_files(used, prefix):
                 layer["type"] == "hkv_full_attn" and layer["offset"] == prefix,
                 "invalid_state",
             )
-            block = Path(layer["disk_path"])
-            check(
-                block.is_absolute() and block.is_relative_to(base / "blocks"),
-                "invalid_state",
+            # v2 snapshots own all three files, independently of the live block directory.
+            block = f"L{index:02d}"
+            check(layer["rel_disk_prefix"] == block, "invalid_state")
+            entries.extend(
+                Path("snapshot", block + ext) for ext in (".idx", ".kv", ".sbox")
             )
-            entries.extend(Path(str(block) + suffix) for suffix in (".idx", ".kv"))
-        check(len(entries) == len(set(entries)) == 22, "invalid_state")
+        check(len(entries) == 32, "invalid_state")
     facts = []
     for path in entries:
         path = base / path
@@ -103,7 +104,11 @@ def checkpoint_files(used, prefix):
             "invalid_state",
         )
         meta = path.stat()
-        check(meta.st_nlink == 1 and meta.st_size > 0, "invalid_state")
+        # Short prefixes may end before the first complete super-box.
+        check(
+            meta.st_nlink == 1 and (meta.st_size > 0 or path.suffix == ".sbox"),
+            "invalid_state",
+        )
         facts.append([str(path.relative_to(base)), meta.st_size, digest(path)])
     return fingerprint(facts)
 
@@ -133,8 +138,7 @@ def generate(model, cache, logits, tok, limit, continuation_only=False):
     ids, times = [], []
     layers = disk_layers(cache)
     visible = None
-    refresh = 0
-    previous = [layer._dec_max_pos for layer in layers]
+    before = [layer._refresh_count for layer in layers]
     for _ in range(limit):
         token = int(mx.argmax(logits[0, -1]).item())
         mx.synchronize()
@@ -150,11 +154,9 @@ def generate(model, cache, logits, tok, limit, continuation_only=False):
         if len(ids) == limit:
             break
         logits = advance(model, cache, [token])
-        positions = [layer._dec_max_pos for layer in layers]
-        if positions and positions != previous:
-            check(all(a > b for a, b in zip(positions, previous)), "invalid_state")
-            refresh += 1
-        previous = positions
+    # Each attention layer refreshes on the same step. Count the step once, outside the timed loop.
+    refreshes = {layer._refresh_count - start for layer, start in zip(layers, before)}
+    check(len(refreshes) <= 1, "invalid_state")
     if continuation_only:
         check(len(ids) == 32, "incomplete_output")
         return ids_hash(ids)
@@ -166,14 +168,14 @@ def generate(model, cache, logits, tok, limit, continuation_only=False):
         "first_visible_us": visible,
         "decode_span_us": times[-1] - times[0],
         "generated_tokens": len(ids),
-        "refresh_count": refresh,
+        "refresh_count": next(iter(refreshes), 0),
         "gap_p95_us": gaps[math.ceil(0.95 * len(gaps)) - 1] if gaps else None,
         "gap_max_us": gaps[-1] if gaps else None,
     }
 
 
 def execute(req, inputs, tok, send, bind, verify):
-    from horizonkv import attach, close_cache, load_session, save_session
+    from horizonkv import attach, cache_stats, close_cache, load_session, save_session
 
     case = req["case"]
     if case["active_decoders"] > 1:
@@ -359,15 +361,12 @@ def execute(req, inputs, tok, send, bind, verify):
             case["workload"] != "sustained" or metrics["refresh_count"] >= 2,
             "missing_metric",
         )
+        # In v0.2.1 gpu_kv_bytes already includes the live decode working set.
+        stats = cache_stats(layers)
         metrics.update(
-            hot_kv_bytes=sum(c.gpu_kv_bytes() for c in layers),
-            decode_kv_bytes=sum(
-                int(v.nbytes)
-                for c in layers
-                for v in (c._dec_k, c._dec_v)
-                if v is not None
-            ),
-            index_ram_bytes=sum(c.host_bytes() for c in layers),
+            hot_kv_bytes=stats["hot_kv_bytes"],
+            decode_kv_bytes=stats["working_set_bytes"],
+            index_ram_bytes=stats["l4_host_bytes"],
             other_state_bytes=sum(
                 state_size(c)
                 for c in flat

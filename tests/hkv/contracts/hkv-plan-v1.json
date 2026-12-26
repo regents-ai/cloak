@@ -1,7 +1,7 @@
 {
   "schema": "cloak-hkv-plan/1",
   "cloak_base": "1ba4894a8450347241a3b9c6c95f843185b6e0f6",
-  "hkv_commit": "29b30469a6405ccbc18466fe9efe968bd89a033c",
+  "hkv_commit": "d710a7cc35360f8bf12a35a313c41e9d834de11a",
   "model_reference": "mlx-community/Qwen4-35B-A3B-4bit-text",
   "model_source": "local_verified_only",
   "source_policy": "synthetic_only",

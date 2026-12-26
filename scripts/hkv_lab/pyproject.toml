@@ -8,7 +8,7 @@ dependencies = []
 [project.optional-dependencies]
 mlx = [
     "mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@bd0c171d51c5791b9640688ae23b915cf3fdf4b5 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "horizonkv @ git+https://github.com/ashhart/HKV.git@29b30469a6405ccbc18466fe9efe968bd89a033c ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "horizonkv @ git+https://github.com/ashhart/HKV.git@d710a7cc35360f8bf12a35a313c41e9d834de11a ; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 [tool.uv]
