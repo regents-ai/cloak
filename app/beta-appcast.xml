@@ -3,6 +3,119 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.12.0-beta.4</title>
+            <pubDate>Sat, 26 Dec 2026 16:30:52 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2682</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.4 for Mac · Build 2682
+
+- On macOS 26 or later, start a local model. Click the microphone in Local → Voice or in the Local Quick Bar.
+- The microphone stays on when you switch apps. Click the wave in the menu bar to stop listening.
+- Ask a follow-up or interrupt a reply. Choose Show conversation for the full transcript.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.4-2682/Regents-Cloak-0.12.0-beta.4-2682.dmg" length="145071676" type="application/octet-stream" sparkle:edSignature="8CLw3z+0cwnrsydAKh3GpwmXbU2+aFM7tDJsK6Qw5Jg/Yj7V8FBi0mj39GUdykxjhGKDxZo5skOaaETlixc9CQ=="/>
+        </item>
+        <item>
+            <title>0.12.0-beta.4</title>
+            <pubDate>Sat, 26 Dec 2026 14:31:34 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2670</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.4 for Mac
+
+- Look for Quill’s new pixel feather and deeper blue controls. Your draft stays put if an attachment needs attention.
+- Choose a wallet for each app in Cloud → Wallets. Back up each shared wallet separately.
+- In Money → Tacit, scan over Tor and prepare a private transfer for review. Cloak won’t broadcast it.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.4-2670/Regents-Cloak-0.12.0-beta.4-2670.dmg" length="144820285" type="application/octet-stream" sparkle:edSignature="TKDPvKD2JZkMlcBi0FmU4mhaYPc+ik2Cw0z8yWbuk8ZIG1Pj1ocAdeTJZM1ExpuNI/kSb39AdWaLN6O04EtnDg=="/>
+        </item>
+        <item>
+            <title>0.12.0-beta.3</title>
+            <pubDate>Sat, 26 Dec 2026 11:25:21 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2643</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.3 for Mac
+
+- From beta 2, open the verified installer and replace Cloak in Applications. Future updates use Install and Restart.
+- Drop a scanned PDF into Quill and review the text on your Mac. Switch providers without losing your draft.
+- Moving from 0.11.12? Review restored notes, spending limits and paused connections in Local and Apps.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.3-2643/Regents-Cloak-0.12.0-beta.3-2643.dmg" length="138661437" type="application/octet-stream" sparkle:edSignature="msMfar3jvevQVKF4EJg99BZ17snFBut1glNbQWRbWC/KI/9PeyHaR8Jh+nvsWui2ayKVVqNBVVTIgrXfFVskBQ=="/>
+        </item>
+        <item>
+            <title>0.12.0-beta.2</title>
+            <pubDate>Fri, 25 Dec 2026 18:46:53 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2623</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.2 for Mac
+
+- Open Quill to chat, review agent requests and compare forecasts without placing an order.
+- Connect coding agents without changing models. Follow their tasks in Chat and stop one worker at a time.
+- Keep typing when you dock a chat. Pick a provider by logo or search by name in Connected Apps.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.2-2623/Regents-Cloak-0.12.0-beta.2-2623.dmg" length="136937490" type="application/octet-stream" sparkle:edSignature="sEMbkf0WGep7nsxagcXewO4tq5RagLW5tk7WJgM/I7Yl2nQEVcNjEhIa2pAyL3fA4D4hJdu8Cwb3hyz0FDp5BA=="/>
+        </item>
+        <item>
+            <title>0.12.0-beta.1</title>
+            <pubDate>Wed, 23 Dec 2026 14:55:30 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2581</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.1 for Mac
+
+- Compare models side by side in Chat. See which connected app made a request in Apps.
+- Pause a local agent in Skycloak, step through its work and review edits before saving.
+- Moving from 0.11.x? Choose Local → Archive → Import chats. Keep the originals until you check the copies.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.1-2581/Regents-Cloak-0.12.0-beta.1-2581.dmg" length="133015571" type="application/octet-stream" sparkle:edSignature="lMU/Yuhwq8f2pRAcXs+XBZHWrjAALAJQ2mx4SuoApVUN5IOyrisshtLPc0xCr+91hb95d+7j81eWLrdgUniZBA=="/>
+        </item>
+        <item>
+            <title>0.11.12</title>
+            <pubDate>Tue, 22 Dec 2026 13:04:10 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1772</sparkle:version>
+            <sparkle:shortVersionString>0.11.12</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.12 for Mac
+
+- Adds Arcium Blackthorn Direct CVM API mode (Intel TDX + Blackwell B300) with DeepSeek V4.1 Flash 1214 by default.
+- Adds ZDR privacy verification for Boundless across Tempo MPP, Base x402, and API key routes.
+- Fixes Antseed Colony Join shell-var & .zip imports with tight picker filtering and adds a universal Back arrow.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.12-1772/Regents-Cloak-0.11.12-1772.dmg" length="123588083" type="application/octet-stream" sparkle:edSignature="QOcK2qcg+Vh9UIZja0vULkNJuv/WTiLpBMF540LgvFwd6KuB2K48kzfBPGv1vuumrc6ccWUhqGfddcMQyitbAA=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.12-1772/Cloak1772-1766.delta" sparkle:deltaFrom="1766" length="15617607" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="93n3xvMlTn/jcobdt2OiY2y6CdT3/EokN8XN69tr7A5tnGlQBzj5QgTomwqbN1Z86w77ur1KLWkhggR9HZhqBA=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.12-1772/Cloak1772-1710.delta" sparkle:deltaFrom="1710" length="29052550" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="T7T3X+6TDONCSQYMIvkjeKSfkgjh6fEeSkEgyxG6ofgzhz4Pl6E77KTJ4h98oTrSz+5LbRDzlJ/1gxf1LIFiAQ=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.12-1772/Cloak1772-1704.delta" sparkle:deltaFrom="1704" length="53732274" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="XI6NnmncDXlEL1L6u8UpWcYkbZpGvWrks7jsxDzFlrbaL7uLV+E8nF5mcFCjghteSk3dofzTFPlzXQEnzSx0AQ=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>0.11.11</title>
             <pubDate>Mon, 21 Dec 2026 21:14:09 -0500</pubDate>
             <link>https://regents.sh/cloak</link>

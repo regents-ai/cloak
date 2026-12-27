@@ -71,7 +71,7 @@ pub fn poidh_mcp_tool_definitions() -> Vec<Value> {
         ),
         S::strict(
             "cloak_poidh_list_bounties",
-            "Discover and filter live POIDH v3 open bounties across Ethereum, Base, and Arbitrum (read-only; rejects retired Degen and legacy v2).",
+            "Find paid work for an agent. Filter open POIDH v3 bounties on Ethereum, Base, and Arbitrum (read-only).",
             &[
                 P::str("query", "Optional text filter across title, requirements, and album."),
                 P::enum_str("network", NETS, None),
