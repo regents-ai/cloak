@@ -439,6 +439,9 @@ impl WorkspaceWindow {
                         ("Tor Required", T::Caution)
                     }
                 }
+                P::AllModesOnly if st.active_rail == PrivateFundsRailId::Coinbase && !all_modes => {
+                    ("Normal Web required", T::Caution)
+                }
                 P::AllModesOnly => ("Normal Web", T::PrivateCloud),
                 P::OfflineDevnetPreview => ("Offline Devnet", T::Neutral),
             }
@@ -481,6 +484,7 @@ impl WorkspaceWindow {
             ensure_window_inputs(w, cx, &this.window_id);
             cx.notify();
         }));
+        let coinbase = active == PrivateFundsRailId::Coinbase;
         let nav = UiSurface::row_wrap()
             .gap_2()
             .when(window.viewport_size().width >= px(900.), |nav| {
@@ -511,7 +515,12 @@ impl WorkspaceWindow {
                         .items_center()
                         .gap_1p5()
                         .child(private_rail_mark(active, 16.0, cx))
-                        .child(UiSurface::heading_sm(active.spec().title)),
+                        .child(UiSurface::heading_sm(active.spec().title))
+                        .when(coinbase, |row| {
+                            row.children(
+                                super::rail_value_card(active).map(|card| card.info_button()),
+                            )
+                        }),
                 )
             })
             .child(StatusPill::privacy(pill_text, pill_tone, cx));
@@ -539,33 +548,40 @@ impl WorkspaceWindow {
             cx,
         );
         let actions = UiSurface::row_wrap()
-            .child(Btn::of(
-                "private-open-boundless-tour",
-                "Base & Tempo Tour",
-                Btn::Ghost,
-                locked,
-                cx.listener(|t, _, w, cx| t.open_boundless_tour_dialog(w, cx)),
-            ))
-            .child(shield)
-            .children(modals.map(|(id, label, modal)| {
-                Btn::of(
-                    id,
-                    label,
+            .when(!coinbase, |row| {
+                row.child(Btn::of(
+                    "private-open-boundless-tour",
+                    "Base & Tempo Tour",
                     Btn::Ghost,
                     locked,
-                    cx.listener(move |this, _: &ClickEvent, w, cx| {
-                        ensure_window_inputs(w, cx, &this.window_id);
-                        let scan = with_window_state(cx, &this.window_id, |s| {
-                            s.focus_modal(modal);
-                            modal == M::HardwareSigner && !s.hw.scanned_once
-                        });
-                        if scan {
-                            this.scan_hardware_devices_live(cx);
-                        }
-                        cx.notify();
+                    cx.listener(|t, _, w, cx| t.open_boundless_tour_dialog(w, cx)),
+                ))
+            })
+            .child(shield)
+            .children(
+                modals
+                    .into_iter()
+                    .filter(|_| !coinbase)
+                    .map(|(id, label, modal)| {
+                        Btn::of(
+                            id,
+                            label,
+                            Btn::Ghost,
+                            locked,
+                            cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                ensure_window_inputs(w, cx, &this.window_id);
+                                let scan = with_window_state(cx, &this.window_id, |s| {
+                                    s.focus_modal(modal);
+                                    modal == M::HardwareSigner && !s.hw.scanned_once
+                                });
+                                if scan {
+                                    this.scan_hardware_devices_live(cx);
+                                }
+                                cx.notify();
+                            }),
+                        )
                     }),
-                )
-            }))
+            )
             .child(Btn::of(
                 "private-lock-wipe",
                 "Lock & Wipe",
@@ -606,7 +622,10 @@ impl WorkspaceWindow {
                 ))
             })
             .child(UiSurface::bar().justify_between().child(nav).child(actions))
-            .child(self.render_posture_banner(st, sess, posture, cx))
+            .when(
+                !coinbase || !posture.network_allowed || posture.requires_hard_teardown,
+                |bar| bar.child(self.render_posture_banner(st, sess, posture, cx)),
+            )
     }
 
     pub(super) fn request_private_funds_unlock(&mut self, cx: &mut Context<Self>) {
@@ -711,6 +730,7 @@ impl WorkspaceWindow {
             ))
         } else if !sess.offline_session_enforced
             && sess.security_profile != SecurityProfile::LocalOnly
+            && st.active_rail != PrivateFundsRailId::Coinbase
             && !sess.tor_available
         {
             let p = st.tor_probe_gen.is_some();
@@ -793,8 +813,7 @@ impl WorkspaceWindow {
             "Install and pin gnosis_vpn-ctl above, then start your worker to list HOPR exit nodes."
                 .into()
         } else if active_rail == PrivateFundsRailId::Coinbase {
-            "Complete Device Login in Terminal (`coinbase env live --login`), then click Sync Balances."
-                .into()
+            "The last sync returned no assets.".into()
         } else if st.wallet_sidecar_ready() {
             "Sync this rail or record a review to see entries here.".into()
         } else {

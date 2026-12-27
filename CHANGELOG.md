@@ -15,6 +15,8 @@ All notable changes to Cloak are documented in this file.
 - The optional HorizonKV lab uses 0.2.1, measures the active cache without double counting and checks saved Qwen trials on restart.
 - Renaming a Quill chat leaves your draft untouched. Search results stay current, and new chats appear even during a search.
 - Independent Surplus API key requests can run in parallel across chats and connected apps. Wallet payments still run one at a time.
+- **Money → Coinbase** shows the selected profile and only the setup step it needs. On Mac, balance and spending limit checks can now find the Coinbase CLI when you open Cloak from Finder.
+
 - **Predictions** now has two tabs, **Coinbase Markets** and **Cloak {Predict}**. Quill Voice forecasts can match a pasted Coinbase event link against a public Kalshi contract on paper. Chainagent supplies optional evidence and manages watches in its own app.
 
 - **Cloak {Predict}** can run the March H100 example with a local model. It shows confirmed Ornn prices, the assumption behind each paper projection and whether Coinbase could verify a related contract. Checking prices works without a Coinbase account.
