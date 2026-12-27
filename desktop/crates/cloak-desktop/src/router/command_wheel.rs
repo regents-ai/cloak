@@ -166,7 +166,7 @@ impl QuickBarOverlayState {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct QuickBarRunView {
     stop_run: Option<(String, u64)>,
     activity_label: Option<String>,
@@ -1604,6 +1604,7 @@ impl WorkspaceWindow {
     ) {
         let run = (qb_tid, expected_gen);
         let task = cx.spawn(async move |weak, cx| {
+            let mut last_view: Option<QuickBarRunView> = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
@@ -1622,7 +1623,11 @@ impl WorkspaceWindow {
                         return false;
                     }
                     let active = this.quick_bar_run_active(&run);
-                    cx.notify();
+                    let view = this.inspect_quick_bar_run(Some(&run));
+                    if !active || last_view.as_ref() != Some(&view) {
+                        last_view = Some(view);
+                        cx.notify();
+                    }
                     active
                 });
                 if !matches!(keep, Ok(true)) {
