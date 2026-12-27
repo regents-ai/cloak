@@ -13,7 +13,7 @@ pub const MANAGED_TENSORFOLD_KIND: &str = "TensorFold (managed)";
 pub const MANAGED_MLX_KIND: &str = "mlx-serve (managed)";
 
 use cloak_core::darkbloom_mcp::{
-    LoopbackHttpLimits, LoopbackHttpResponse, loopback_http_request_raw,
+    LoopbackHttpError, LoopbackHttpLimits, LoopbackHttpResponse, loopback_http_request_raw,
 };
 use cloak_core::local_models_studio::is_strict_loopback_endpoint;
 use cloak_core::storage::{ProcessJobObject, reject_symlink_path};
@@ -106,15 +106,25 @@ pub(crate) struct LoopbackProbe<'a> {
     pub addr: SocketAddr,
     pub cancel: &'a AtomicBool,
     pub deadline: Instant,
+    transport_dead: AtomicBool,
 }
 
 impl LoopbackProbe<'_> {
-    pub(crate) fn managed(addr: SocketAddr, cancel: &AtomicBool) -> LoopbackProbe<'_> {
+    pub(crate) fn with_deadline(
+        addr: SocketAddr,
+        cancel: &AtomicBool,
+        deadline: Instant,
+    ) -> LoopbackProbe<'_> {
         LoopbackProbe {
             addr,
             cancel,
-            deadline: Instant::now() + PROBE_IO_TIMEOUT,
+            deadline,
+            transport_dead: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn managed(addr: SocketAddr, cancel: &AtomicBool) -> LoopbackProbe<'_> {
+        Self::with_deadline(addr, cancel, Instant::now() + PROBE_IO_TIMEOUT)
     }
 
     pub(crate) fn request(
@@ -123,6 +133,9 @@ impl LoopbackProbe<'_> {
         body: Option<&[u8]>,
         max_body: usize,
     ) -> Option<LoopbackHttpResponse> {
+        if self.transport_dead.load(Ordering::Acquire) {
+            return None;
+        }
         let limits = LoopbackHttpLimits {
             max_header_bytes: MAX_HTTP_HEADER_BYTES,
             max_body_bytes: max_body,
@@ -132,7 +145,7 @@ impl LoopbackProbe<'_> {
             deadline: self.deadline.min(Instant::now() + PROBE_IO_TIMEOUT),
         };
         let method = if body.is_some() { "POST" } else { "GET" };
-        loopback_http_request_raw(
+        match loopback_http_request_raw(
             self.addr,
             method,
             path,
@@ -140,8 +153,18 @@ impl LoopbackProbe<'_> {
             body.unwrap_or(&[]),
             limits,
             Some(self.cancel),
-        )
-        .ok()
+        ) {
+            Ok(resp) => Some(resp),
+            Err(
+                LoopbackHttpError::Unreachable
+                | LoopbackHttpError::Timeout
+                | LoopbackHttpError::Cancelled,
+            ) => {
+                self.transport_dead.store(true, Ordering::Release);
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     pub(crate) fn json(&self, path: &str, max_bytes: usize) -> Option<Value> {

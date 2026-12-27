@@ -83,15 +83,38 @@ enum ApprovalScope { Secret(Vec<String>), Sign { key: String, namespace: String 
 struct ActiveApproval { id: String, scopes: HashSet<ApprovalScope>, hosts: Option<Vec<String>>, keys: Option<Vec<String>>, why: Option<String>, start_wall: f64, end_wall: f64, end_mono: f64 }
 impl ActiveApproval { fn seconds_left(&self, w: f64, m: f64) -> f64 { if w < self.start_wall { 0.0 } else { (self.end_wall - w).min(self.end_mono - m).max(0.0) } } }
 
+struct ActiveBrokerGen {
+    running: Arc<AtomicBool>,
+    stop_signal: Arc<transport::StopSignal>,
+}
+
+impl Drop for ActiveBrokerGen {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::SeqCst);
+        self.stop_signal.wake();
+    }
+}
+
 pub struct SecretsBroker {
     pub base_dir: PathBuf,
     pub socket_dir: Option<PathBuf>,
     pub upstream_agent_path: String,
     pub user_ssh_config_path: PathBuf,
     pub user_ssh_known_hosts_path: PathBuf,
-    pub max_audit_bytes: u64, approver: ApproverFn, op_read: OpReadFn, wall_clock: ClockFn, mono_clock: ClockFn,
-    on_state_change: Option<StateChangeFn>, prompt_lock: Mutex<()>, approvals: Mutex<HashMap<String, ActiveApproval>>, audit_lock: Mutex<()>,
-    lifecycle_lock: Mutex<()>, active_gen: Mutex<Option<Arc<AtomicBool>>>, stop_epoch: AtomicU64, revoke_epoch: AtomicU64, running: AtomicBool,
+    pub max_audit_bytes: u64,
+    approver: ApproverFn,
+    op_read: OpReadFn,
+    wall_clock: ClockFn,
+    mono_clock: ClockFn,
+    on_state_change: Option<StateChangeFn>,
+    prompt_lock: Mutex<()>,
+    approvals: Mutex<HashMap<String, ActiveApproval>>,
+    audit_lock: Mutex<()>,
+    lifecycle_lock: Mutex<()>,
+    active_gen: Mutex<Option<ActiveBrokerGen>>,
+    stop_epoch: AtomicU64,
+    revoke_epoch: AtomicU64,
+    running: AtomicBool,
 }
 impl SecretsBroker {
     pub fn default_base_dir(home: &Path) -> PathBuf { home.join(".local").join("share").join("op-broker") }
@@ -134,18 +157,38 @@ impl SecretsBroker {
             if self.running.load(Ordering::SeqCst) { return Ok(()); }
             self.ensure_state_files(starter_host_label).map_err(|e| e.to_string())?;
             if let Some(sdir) = &self.socket_dir { make_owner_only_dir(sdir).map_err(|e| e.to_string())?; }
-            let s_l = transport::bind_socket(&self.secrets_socket_path()).map_err(|e| format!("secrets.sock: {e}"))?;
-            let a_l = transport::bind_socket(&self.agent_socket_path()).map_err(|e| { let _ = fs::remove_file(self.secrets_socket_path()); format!("agent.sock: {e}") })?;
+            let stop_signal = Arc::new(
+                transport::StopSignal::new().map_err(|e| format!("wakeup pipe: {e}"))?,
+            );
+            let s_l = transport::bind_socket(&self.secrets_socket_path())
+                .map_err(|e| format!("secrets.sock: {e}"))?;
+            let a_l = transport::bind_socket(&self.agent_socket_path()).map_err(|e| {
+                let _ = fs::remove_file(self.secrets_socket_path());
+                format!("agent.sock: {e}")
+            })?;
             let gen_running = Arc::new(AtomicBool::new(true));
-            *self.active_gen.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&gen_running));
+            *self.active_gen.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveBrokerGen {
+                running: Arc::clone(&gen_running),
+                stop_signal: Arc::clone(&stop_signal),
+            });
             self.running.store(true, Ordering::SeqCst);
             for (listener, is_agent) in [(s_l, false), (a_l, true)] {
-                let (cb, gen_flag) = (Arc::clone(self), Arc::clone(&gen_running));
+                let (cb, gen_flag, stop_sig) = (
+                    Arc::clone(self),
+                    Arc::clone(&gen_running),
+                    Arc::clone(&stop_signal),
+                );
                 std::thread::spawn(move || {
                     let serve_gen = Arc::clone(&gen_flag);
-                    transport::accept_loop(listener, &gen_flag, move |s| {
+                    transport::accept_loop(listener, &gen_flag, &stop_sig, move |s| {
                         let (b, cg) = (Arc::clone(&cb), Arc::clone(&serve_gen));
-                        std::thread::spawn(move || if is_agent { b.handle_agent_stream(s, &cg) } else { b.handle_secrets_stream(s, &cg) });
+                        std::thread::spawn(move || {
+                            if is_agent {
+                                b.handle_agent_stream(s, &cg)
+                            } else {
+                                b.handle_secrets_stream(s, &cg)
+                            }
+                        });
                     });
                 });
             }
@@ -156,8 +199,14 @@ impl SecretsBroker {
         let was = {
             let _life = self.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
             let was = self.running.swap(false, Ordering::SeqCst);
-            if let Some(gen_flag) = self.active_gen.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                gen_flag.store(false, Ordering::SeqCst);
+            if let Some(gen_state) = self
+                .active_gen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                gen_state.running.store(false, Ordering::SeqCst);
+                gen_state.stop_signal.wake();
             }
             self.stop_epoch.fetch_add(1, Ordering::SeqCst);
             self.revoke_epoch.fetch_add(1, Ordering::SeqCst);
@@ -850,9 +899,65 @@ fn recv_agent_msg_while(r: &mut impl Read, running: &AtomicBool) -> Option<Vec<u
 }
 fn send_agent_msg(w: &mut impl Write, b: &[u8]) -> io::Result<()> { w.write_all(&(b.len() as u32).to_be_bytes())?; w.write_all(b)?; w.flush() }
 
-#[cfg(unix)] mod transport {
-    use std::{fs::{self, Permissions}, io, os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}}, path::Path, sync::atomic::{AtomicBool, Ordering}, time::Duration};
-    pub type BrokerStream = UnixStream; pub type UpstreamAgent = UnixStream;
+#[cfg(unix)]
+mod transport {
+    use std::fs::{self, Permissions};
+    use std::io;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub type BrokerStream = UnixStream;
+    pub type UpstreamAgent = UnixStream;
+
+    pub struct StopSignal {
+        read_fd: OwnedFd,
+        write_fd: Mutex<Option<OwnedFd>>,
+    }
+
+    impl StopSignal {
+        pub fn new() -> io::Result<Self> {
+            let mut fds: [libc::c_int; 2] = [-1, -1];
+            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `pipe()` succeeded and returned two newly allocated file descriptors.
+            let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+            let write_fd = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+            for fd in [read_fd.as_raw_fd(), write_fd.as_raw_fd()] {
+                unsafe {
+                    let fd_flags = libc::fcntl(fd, libc::F_GETFD);
+                    if fd_flags >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC);
+                    }
+                    let fl_flags = libc::fcntl(fd, libc::F_GETFL);
+                    if fl_flags >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFL, fl_flags | libc::O_NONBLOCK);
+                    }
+                }
+            }
+            Ok(Self {
+                read_fd,
+                write_fd: Mutex::new(Some(write_fd)),
+            })
+        }
+
+        fn read_fd(&self) -> RawFd {
+            self.read_fd.as_raw_fd()
+        }
+
+        pub fn wake(&self) {
+            let mut guard = self.write_fd.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(wfd) = guard.take() {
+                let byte = 1u8;
+                let _ = unsafe { libc::write(wfd.as_raw_fd(), (&byte as *const u8).cast(), 1) };
+            }
+        }
+    }
+
     pub fn bind_socket(path: &Path) -> io::Result<UnixListener> {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
         if let Some(p) = parent {
@@ -886,38 +991,138 @@ fn send_agent_msg(w: &mut impl Write, b: &[u8]) -> io::Result<()> { w.write_all(
         l.set_nonblocking(true)?;
         Ok(l)
     }
-    pub fn accept_loop(l: UnixListener, running: &AtomicBool, serve: impl Fn(BrokerStream)) {
+    pub fn accept_loop(
+        l: UnixListener,
+        running: &AtomicBool,
+        stop_signal: &StopSignal,
+        serve: impl Fn(BrokerStream),
+    ) {
         while running.load(Ordering::SeqCst) {
-            match l.accept() {
-                Ok((s, _)) => { let _ = s.set_nonblocking(false); if verify_peer_uid(&s) { serve(s); } }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(60)),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+            loop {
+                if !running.load(Ordering::SeqCst) {
+                    return;
+                }
+                match l.accept() {
+                    Ok((s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        if verify_peer_uid(&s) {
+                            serve(s);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => return,
+                }
+            }
+            if !running.load(Ordering::SeqCst) {
+                return;
+            }
+            let mut fds = [
+                libc::pollfd {
+                    fd: l.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: stop_signal.read_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+            if rc < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            let wake_mask = libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL;
+            if (fds[1].revents & wake_mask) != 0 {
+                break;
+            }
+            if (fds[0].revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+                break;
             }
         }
     }
-    #[cfg(target_os = "linux")] fn verify_peer_uid(s: &UnixStream) -> bool {
-        use std::os::unix::io::AsRawFd;
-        let (mut c, mut len) = (libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX }, std::mem::size_of::<libc::ucred>() as libc::socklen_t);
-        unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut c as *mut libc::ucred).cast(), &mut len) == 0 && c.uid == libc::geteuid() }
+    #[cfg(target_os = "linux")]
+    fn verify_peer_uid(s: &UnixStream) -> bool {
+        let mut c = libc::ucred {
+            pid: 0,
+            uid: u32::MAX,
+            gid: u32::MAX,
+        };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        unsafe {
+            libc::getsockopt(
+                s.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut c as *mut libc::ucred).cast(),
+                &mut len,
+            ) == 0
+                && c.uid == libc::geteuid()
+        }
     }
-    #[cfg(target_os = "macos")] fn verify_peer_uid(s: &UnixStream) -> bool {
-        use std::os::unix::io::AsRawFd;
+    #[cfg(target_os = "macos")]
+    fn verify_peer_uid(s: &UnixStream) -> bool {
         let (mut euid, mut egid) = (0 as libc::uid_t, 0 as libc::gid_t);
-        unsafe { libc::getpeereid(s.as_raw_fd(), &mut euid, &mut egid) == 0 && euid == libc::geteuid() }
+        unsafe {
+            libc::getpeereid(s.as_raw_fd(), &mut euid, &mut egid) == 0 && euid == libc::geteuid()
+        }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))] fn verify_peer_uid(_: &UnixStream) -> bool { true }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn verify_peer_uid(_: &UnixStream) -> bool {
+        true
+    }
     pub fn is_hung_up(s: &UnixStream) -> bool {
-        #[cfg(any(target_os = "linux", target_os = "macos"))] { use std::os::unix::io::AsRawFd; let mut b = 0u8; let n = unsafe { libc::recv(s.as_raw_fd(), (&mut b as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) }; n == 0 || (n < 0 && !matches!(io::Error::last_os_error().raw_os_error(), Some(e) if e == libc::EAGAIN || e == libc::EWOULDBLOCK)) }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))] { s.peer_addr().is_err() }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let mut b = 0u8;
+            let n = unsafe {
+                libc::recv(
+                    s.as_raw_fd(),
+                    (&mut b as *mut u8).cast(),
+                    1,
+                    libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                )
+            };
+            n == 0
+                || (n < 0
+                    && !matches!(
+                        io::Error::last_os_error().raw_os_error(),
+                        Some(e) if e == libc::EAGAIN || e == libc::EWOULDBLOCK
+                    ))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            s.peer_addr().is_err()
+        }
     }
     pub fn connect_upstream(path: &str) -> Option<UpstreamAgent> { UnixStream::connect(path).ok() }
 }
-#[cfg(windows)] mod transport {
-    use std::{fs::{self, File, OpenOptions}, io, mem::MaybeUninit, path::Path, sync::atomic::{AtomicBool, Ordering}, time::Duration};
+#[cfg(windows)]
+mod transport {
+    use std::fs::{self, File, OpenOptions};
+    use std::io;
+    use std::mem::MaybeUninit;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
     use socket2::{Domain, SockAddr, Socket, Type};
     use crate::storage::set_owner_only_file_permissions;
-    pub type BrokerStream = Socket; pub type UpstreamAgent = File;
+    pub type BrokerStream = Socket;
+    pub type UpstreamAgent = File;
+
+    pub struct StopSignal;
+
+    impl StopSignal {
+        pub fn new() -> io::Result<Self> {
+            Ok(Self)
+        }
+        pub fn wake(&self) {}
+    }
+
     pub fn bind_socket(path: &Path) -> io::Result<Socket> {
         if let Some(parent) = path.parent() && !parent.as_os_str().is_empty() {
             if fs::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -944,9 +1149,23 @@ fn send_agent_msg(w: &mut impl Write, b: &[u8]) -> io::Result<()> { w.write_all(
         }
         Ok(sock)
     }
-    pub fn accept_loop(l: Socket, running: &AtomicBool, serve: impl Fn(BrokerStream)) {
+    pub fn accept_loop(
+        l: Socket,
+        running: &AtomicBool,
+        _stop_signal: &StopSignal,
+        serve: impl Fn(BrokerStream),
+    ) {
         while running.load(Ordering::SeqCst) {
-            match l.accept() { Ok((s, _)) => { let _ = s.set_nonblocking(false); serve(s); } Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(60)), Err(_) => break }
+            match l.accept() {
+                Ok((s, _)) => {
+                    let _ = s.set_nonblocking(false);
+                    serve(s);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(60))
+                }
+                Err(_) => break,
+            }
         }
     }
     pub fn is_hung_up(s: &Socket) -> bool {

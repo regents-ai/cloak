@@ -9,7 +9,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
 
 use chrono::Utc;
 use cloak_core::encrypted_kv_cache::{
@@ -30,7 +29,8 @@ use cloak_core::privacy_shield::PrivacyShield;
 use cloak_core::rag::{LocalFolderRagIndex, RagError};
 use cloak_core::secrets_broker::{
     AGENT_INSTRUCTIONS_SNIPPET, ApproverFn, SecretsBroker, SecretsBrokerApprovalSnapshot,
-    SecretsBrokerAuditEntry, SecretsBrokerKnownHost, SecretsBrokerPolicy, resolve_op_path,
+    SecretsBrokerAuditEntry, SecretsBrokerKnownHost, SecretsBrokerPolicy, StateChangeFn,
+    resolve_op_path,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::{
@@ -41,6 +41,7 @@ use cloak_platform::OwnerPresenceAuth;
 use rand::RngCore;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
@@ -54,6 +55,7 @@ use crate::domains::model_share::{
 use crate::domains::secrets_broker_ops::{
     self, BrokerTunnelHandle, BrokerTunnelState, SecretsBrokerPolicyUpdate,
 };
+use crate::domains::types::{DrainOutcome, ServiceEventKind};
 use crate::domains::workspace_agent::catalog::LocalPickerModel;
 use crate::domains::workspace_agent::runtime::{
     ImportedModelInspection, imported_model_labels, inspect_imported_model,
@@ -114,6 +116,8 @@ struct ServiceKvSlot {
     inference_policy: Mutex<Option<LocalInferencePolicy>>,
     import_lock: Mutex<()>,
     secrets_broker: Mutex<Option<SecretsBrokerSlot>>,
+    broker_watchdog_active: AtomicBool,
+    broker_watchdog_notify: Arc<Notify>,
 }
 
 fn lock_slot<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -144,6 +148,8 @@ fn kv_slot_for_service(svc: &DesktopService) -> Arc<ServiceKvSlot> {
             inference_policy: Mutex::new(None),
             import_lock: Mutex::new(()),
             secrets_broker: Mutex::new(None),
+            broker_watchdog_active: AtomicBool::new(false),
+            broker_watchdog_notify: Arc::new(Notify::new()),
         })
     })
 }
@@ -708,8 +714,12 @@ fn verify_broker_owner_presence(
     }
 }
 
-fn broker_for_data_dir(data_dir: &Path, approver: ApproverFn) -> SecretsBroker {
-    let mut broker = SecretsBroker::new(&user_home_dir(), approver, None);
+fn broker_for_data_dir(
+    data_dir: &Path,
+    approver: ApproverFn,
+    on_state_change: Option<StateChangeFn>,
+) -> SecretsBroker {
+    let mut broker = SecretsBroker::new(&user_home_dir(), approver, on_state_change);
     broker.base_dir = data_dir.join("op-broker");
     broker.socket_dir = broker_socket_dir_for_data_dir(data_dir);
     broker
@@ -739,52 +749,124 @@ fn broker_allowed(meta: &crate::ledger::ServiceMeta, require_remote: bool) -> bo
     )
 }
 
-fn spawn_broker_lifecycle_watchdog(
+struct BrokerWatchdogGuard {
     svc_weak: Weak<Mutex<ServiceInner>>,
-    broker_weak: Weak<SecretsBroker>,
-    tunnel_weak: Weak<BrokerTunnelHandle>,
-) {
-    let _ = std::thread::Builder::new()
-        .name("cloak-broker-watchdog".into())
-        .spawn(move || {
-            loop {
-                std::thread::sleep(Duration::from_millis(100));
-                let (broker, tunnel) = (broker_weak.upgrade(), tunnel_weak.upgrade());
-                if !broker.as_ref().is_some_and(|b| b.is_running())
-                    && !tunnel.as_ref().is_some_and(|t| t.is_active())
+    slot_weak: Weak<ServiceKvSlot>,
+    armed: bool,
+}
+
+impl Drop for BrokerWatchdogGuard {
+    fn drop(&mut self) {
+        let Some(slot) = self.slot_weak.upgrade() else {
+            return;
+        };
+        if self.armed {
+            slot.broker_watchdog_active.store(false, Ordering::Release);
+        }
+        if self.svc_weak.strong_count() == 0 {
+            if let Some((b, t)) = broker_handles(&slot) {
+                t.stop();
+                b.stop();
+            }
+            SERVICE_KV_SLOTS.prune();
+        }
+    }
+}
+
+fn broker_handles(slot: &ServiceKvSlot) -> Option<(Arc<SecretsBroker>, Arc<BrokerTunnelHandle>)> {
+    lock_slot(&slot.secrets_broker)
+        .as_ref()
+        .map(|live| (Arc::clone(&live.broker), Arc::clone(&live.tunnel)))
+}
+
+fn ensure_broker_lifecycle_watchdog(svc: &DesktopService, slot: &Arc<ServiceKvSlot>) {
+    let claim = |s: &ServiceKvSlot| {
+        s.broker_watchdog_active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    };
+    if !claim(slot) {
+        slot.broker_watchdog_notify.notify_one();
+        return;
+    }
+    let sub = svc.subscribe(8);
+    let wakeup_rx = lock_slot(&sub).wakeup_receiver();
+    let (svc_weak, slot_weak) = (Arc::downgrade(&svc.inner), Arc::downgrade(slot));
+    let notify = Arc::clone(&slot.broker_watchdog_notify);
+    svc.runtime_bridge().handle().spawn(async move {
+        let mut guard = BrokerWatchdogGuard {
+            svc_weak: Weak::clone(&svc_weak),
+            slot_weak: Weak::clone(&slot_weak),
+            armed: true,
+        };
+        let mut check_posture = true;
+        while let Some(slot) = slot_weak.upgrade() {
+            let handles = broker_handles(&slot);
+            if !handles
+                .as_ref()
+                .is_some_and(|(b, t)| b.is_running() || t.is_active())
+            {
+                slot.broker_watchdog_active.store(false, Ordering::Release);
+                if broker_handles(&slot).is_some_and(|(b, t)| b.is_running() || t.is_active())
+                    && claim(&slot)
                 {
-                    break;
+                    check_posture = true;
+                    continue;
                 }
+                guard.armed = false;
+                break;
+            }
+            if check_posture && let Some((ref broker, ref tunnel)) = handles {
                 let (allow_broker, allow_remote) = svc_weak
                     .upgrade()
                     .map(|arc| {
                         let g = lock_slot(&arc);
+                        let ok = !g.door_gateway.is_hard_suspended();
                         (
-                            broker_allowed(&g.meta, false),
-                            broker_allowed(&g.meta, true),
+                            ok && broker_allowed(&g.meta, false),
+                            ok && broker_allowed(&g.meta, true),
                         )
                     })
                     .unwrap_or((false, false));
-                if !allow_remote
-                    && let Some(t) = tunnel.as_ref()
-                    && t.is_active()
-                {
-                    t.stop();
+                if !allow_remote && tunnel.is_active() {
+                    tunnel.stop();
                 }
                 if !allow_broker {
-                    if let Some(t) = tunnel.as_ref() {
-                        t.stop();
-                    }
-                    if let Some(b) = broker.as_ref() {
-                        b.stop();
-                    }
-                    if svc_weak.strong_count() == 0 {
-                        SERVICE_KV_SLOTS.prune();
-                    }
+                    tunnel.stop();
+                    broker.stop();
                     break;
                 }
             }
-        });
+            drop(handles);
+            drop(slot);
+            check_posture = tokio::select! {
+                res = wakeup_rx.recv() => res.is_err() || {
+                    while wakeup_rx.try_recv().is_ok() {}
+                    let mut s = lock_slot(&sub);
+                    match s.drain_events() {
+                        DrainOutcome::Events(evs) => evs.iter().any(|e| matches!(
+                            e.kind,
+                            ServiceEventKind::LifecycleChanged { .. }
+                                | ServiceEventKind::SnapshotResync { .. }
+                        )),
+                        DrainOutcome::ResyncNeeded { .. } => {
+                            s.apply_snapshot_resync(u64::MAX);
+                            let _ = s.drain_events();
+                            true
+                        }
+                    }
+                },
+                _ = notify.notified() => true,
+            };
+        }
+        drop(wakeup_rx);
+        drop(sub);
+        if let Some(arc) = svc_weak.upgrade() {
+            lock_slot(&arc)
+                .subscribers
+                .retain(|s| Arc::strong_count(s) > 1);
+        }
+    });
 }
 
 fn broker_policy(broker: &SecretsBroker) -> (SecretsBrokerPolicy, bool) {
@@ -2316,7 +2398,8 @@ impl DesktopService {
             return live.snapshot();
         }
         let data_dir = self.data_dir();
-        let stopped = broker_for_data_dir(&data_dir, Arc::new(|_, _| (false, "stopped".into())));
+        let stopped =
+            broker_for_data_dir(&data_dir, Arc::new(|_, _| (false, "stopped".into())), None);
         let remote_host =
             secrets_broker_ops::load_remote_host_readonly(&data_dir.join("secrets-broker.json"));
         snapshot_from_broker(&stopped, remote_host, BrokerTunnelState::stopped(), None)
@@ -2342,8 +2425,14 @@ impl DesktopService {
             let approver: ApproverFn = Arc::new(move |reason, _| {
                 verify_broker_owner_presence(&svc_weak, &auth, principal, &device_id, reason)
             });
+            let state_notify = Arc::clone(&slot.broker_watchdog_notify);
+            let on_state_change: StateChangeFn = Arc::new(move || state_notify.notify_one());
             *guard = Some(SecretsBrokerSlot {
-                broker: Arc::new(broker_for_data_dir(&data_dir, approver)),
+                broker: Arc::new(broker_for_data_dir(
+                    &data_dir,
+                    approver,
+                    Some(on_state_change),
+                )),
                 tunnel: Arc::new(BrokerTunnelHandle::new(&data_dir)),
                 last_error: None,
             });
@@ -2409,11 +2498,8 @@ impl DesktopService {
             }
             return Err(stop_msg.into());
         }
-        spawn_broker_lifecycle_watchdog(
-            Arc::downgrade(&self.inner),
-            Arc::downgrade(&live.broker),
-            Arc::downgrade(&live.tunnel),
-        );
+        let slot = kv_slot_for_service(self);
+        ensure_broker_lifecycle_watchdog(self, &slot);
         Ok(())
     }
 
@@ -2437,11 +2523,15 @@ impl DesktopService {
     }
 
     pub fn secrets_broker_stop(&self) -> SecretsBrokerRuntimeSnapshot {
-        self.broker_snapshot_after(|live| {
+        let snap = self.broker_snapshot_after(|live| {
             live.tunnel.stop();
             live.broker.stop();
             live.last_error = None;
-        })
+        });
+        kv_slot_for_service(self)
+            .broker_watchdog_notify
+            .notify_one();
+        snap
     }
 
     pub fn secrets_broker_revoke_all(&self) -> SecretsBrokerRuntimeSnapshot {
@@ -2577,9 +2667,13 @@ impl DesktopService {
     }
 
     pub fn secrets_broker_stop_tunnel(&self) -> SecretsBrokerRuntimeSnapshot {
-        self.broker_snapshot_after(|live| {
+        let snap = self.broker_snapshot_after(|live| {
             live.tunnel.stop();
-        })
+        });
+        kv_slot_for_service(self)
+            .broker_watchdog_notify
+            .notify_one();
+        snap
     }
 
     pub fn secrets_broker_add_known_host(
