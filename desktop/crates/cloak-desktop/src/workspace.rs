@@ -1103,11 +1103,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn sphere_rail_icon(sphere: CloakSphere, color: Hsla) -> AnyElement {
         let (icon, sz) = match sphere {
-            CloakSphere::Chat => {
-                const FINE_POINT: [usize; 13] = [2, 3, 4, 6, 7, 9, 11, 13, 14, 16, 17, 18, 20];
-                // Keep a one-point gap between squares at both 1× and 2×.
-                return BrandMark::product_mark(FINE_POINT, 18.5, color).into_any_element();
-            }
+            CloakSphere::Chat => (LucideIcon::Feather, 19.),
             CloakSphere::Local => (LucideIcon::Laptop, 21.),
             CloakSphere::Cloud => (LucideIcon::Cloud, 20.),
             CloakSphere::Apps => (LucideIcon::Plug, 18.),

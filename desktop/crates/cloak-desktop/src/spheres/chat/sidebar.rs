@@ -275,6 +275,8 @@ fn render_row(
                 }
                 c.saved_work.update(cx, |e, cx| e.sync(w, cx));
                 let next = c.service.workspace_select_thread(&tid).active_thread_id;
+                // A clicked row already matches. Refresh results for its draft without erasing the query.
+                c.ui_set(cx, |u| u.search.clear());
                 finish_switch(c, next, fw, w, cx);
             },
         )
