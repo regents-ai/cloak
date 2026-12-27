@@ -140,10 +140,13 @@ impl Appearance {
             set_c!(sep => title_bar_border, border, window_border, input, sidebar_border, table_row_border);
             set_c!(acc => primary, ring, caret, slider_bar, progress_bar,
                 sidebar_primary, list_active_border, list_highlight_foreground, table_active_border);
-            set_c!(card => secondary, button_secondary, group_box, list_even, list_head, tab, table_even, table_head, table_foot);
-            set_c!(hov => button_hover, secondary_hover, button_secondary_hover, list_hover, table_hover);
+            set_c!(card => secondary, group_box, list_even, list_head, tab, table_even, table_head, table_foot);
+            set_c!(hov => secondary_hover, list_hover, table_hover);
             set_c!(ctrl_track => muted);
-            set_c!(prs => button_active, secondary_active, button_secondary_active);
+            c.secondary_active = prs;
+            c.button_secondary = layer(if dark { 0.11 } else { 0.075 });
+            set_c!(layer(if dark { 0.17 } else { 0.12 }) => button_hover, button_secondary_hover);
+            set_c!(layer(if dark { 0.22 } else { 0.17 }) => button_active, button_secondary_active);
             set_c!(over => primary_foreground, sidebar_primary_foreground);
             set_c!(ah => primary_hover, link_hover);
             set_c!(ap => primary_active, link_active);

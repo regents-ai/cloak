@@ -260,8 +260,8 @@ fn rail_item_button(
                 el.child(
                     div()
                         .absolute()
-                        .top(px(-1.))
-                        .right(px(-3.))
+                        .top(px(-3.))
+                        .right(px(-5.))
                         .size(px(7.))
                         .rounded_full()
                         .bg(tokens.accent),
@@ -1087,11 +1087,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn sphere_rail_icon(sphere: CloakSphere, color: Hsla) -> AnyElement {
         let (icon, sz) = match sphere {
-            CloakSphere::Chat => {
-                const FINE_POINT: [usize; 13] = [2, 3, 4, 6, 7, 9, 11, 13, 14, 16, 17, 18, 20];
-                // Keep a one-point gap between squares at both 1× and 2×.
-                return BrandMark::product_mark(FINE_POINT, 18.5, color).into_any_element();
-            }
+            CloakSphere::Chat => return BrandMark::quill(color).into_any_element(),
             CloakSphere::Local => (LucideIcon::Laptop, 21.),
             CloakSphere::Cloud => (LucideIcon::Cloud, 20.),
             CloakSphere::Apps => (LucideIcon::Plug, 18.),
@@ -1935,6 +1931,7 @@ impl WorkspaceWindow {
         let profile_pill = Button::new("rail-security-profile-pill")
             .xsmall()
             .h_auto()
+            .min_h(px(24.))
             .max_w_full()
             .px(px(pill_px))
             .py(px(3.))
@@ -1942,7 +1939,7 @@ impl WorkspaceWindow {
             .accessibility_id("rail-security-profile-pill")
             .accessibility_label(format!("Security Profile: {profile_lbl}"))
             .tooltip("Connection settings")
-            .custom(neutral_pill_variant(muted_fg, cx))
+            .secondary()
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_workspace_setting(SettingsAnchor::Connections, window, cx);
             }))
@@ -2024,7 +2021,9 @@ impl WorkspaceWindow {
                 .child(
                     Button::new("return-breadcrumb-go")
                         .xsmall()
-                        .ghost()
+                        .h_6()
+                        .px_2()
+                        .secondary()
                         .accessibility_label(text.clone())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.follow_return_link(window, cx);
@@ -2091,6 +2090,8 @@ impl WorkspaceWindow {
         };
         let b = Button::new("topbar-network-traffic-sigil")
             .xsmall()
+            .h_6()
+            .aria_expanded(self.traffic_inspector_open)
             .disabled(self.session.read(cx).locked)
             .rounded(px(999.))
             .accessibility_id("topbar-network-traffic-sigil")
@@ -2124,6 +2125,7 @@ impl WorkspaceWindow {
                                 .text_color(port_col)
                                 .child(port_text),
                         )
+                        .child(BrandMark::icon(LucideIcon::ChevronDown, 11.))
                     }),
             );
         if self.traffic_inspector_open {
@@ -2134,7 +2136,7 @@ impl WorkspaceWindow {
                     .hover(cx.theme().primary.opacity(0.22)),
             )
         } else {
-            b.custom(neutral_pill_variant(cx.theme().foreground, cx))
+            b.secondary()
         }
     }
 
@@ -2663,6 +2665,8 @@ impl WorkspaceWindow {
                         el.child(
                             Button::new("topbar-rail-peek")
                                 .xsmall()
+                                .size(px(24.))
+                                .p_0()
                                 .ghost()
                                 .track_focus(&self.rail_peek_focus)
                                 .aria_expanded(self.rail_peek_open)
@@ -2688,6 +2692,8 @@ impl WorkspaceWindow {
                         el.child(
                             Button::new("topbar-nav-back")
                                 .xsmall()
+                                .size(px(24.))
+                                .p_0()
                                 .ghost()
                                 .accessibility_id("topbar-nav-back")
                                 .accessibility_label(tip.clone())
@@ -3163,15 +3169,6 @@ fn is_terminal_review_state(st: &str) -> bool {
     )
 }
 
-fn neutral_pill_variant(fg: Hsla, cx: &App) -> ButtonCustomVariant {
-    let f = cx.theme().foreground;
-    ButtonCustomVariant::new(cx)
-        .color(f.opacity(0.30))
-        .foreground(fg)
-        .hover(f.opacity(0.11))
-        .active(f.opacity(0.15))
-}
-
 fn topbar_toggle_btn(
     (id, a11y_label, text): (&'static str, &'static str, &'static str),
     icon: AnyElement,
@@ -3188,8 +3185,16 @@ fn topbar_toggle_btn(
             b.size(px(28.)).p_0().rounded(px(7.)).tooltip(a11y_label)
         })
         .child(icon)
-        .when(!symbol, |b| b.child(div().text_xs().child(text)));
-    if active { b.primary() } else { b.ghost() }
+        .when(!symbol, |b| {
+            b.h_6().px_2().child(div().text_xs().child(text))
+        });
+    if active {
+        b.primary()
+    } else if symbol {
+        b.ghost()
+    } else {
+        b.secondary()
+    }
 }
 
 fn sigil_posture(

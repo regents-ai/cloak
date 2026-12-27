@@ -465,7 +465,7 @@ impl WorkspaceWindow {
                 move |t, _, cx| t.dismiss_rewriter_download_notice(&pin_d, cx),
                 p.cx,
             )
-            .ghost()
+            .secondary()
         });
         let title = if view.installed {
             format!("{} · Installed", pin.label)
@@ -903,7 +903,7 @@ impl WorkspaceWindow {
                 |t, _, cx| t.rescan_runtime_packs_on_disk(cx),
                 cx,
             )
-            .ghost();
+            .secondary();
         let footer = ActionBar::new("settings-packs-footer")
             .leading(muted(
                 10.,
@@ -1617,7 +1617,7 @@ impl WorkspaceWindow {
                                 },
                                 p.cx,
                             )
-                            .ghost()
+                            .secondary()
                         }))
                 }));
         let wheel_el = v_flex()

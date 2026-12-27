@@ -97,7 +97,9 @@ fn rail_nav_button(
 ) -> Button {
     Button::new(id)
         .xsmall()
-        .ghost()
+        .secondary()
+        .h_6()
+        .px_2()
         .accessibility_label(label)
         .child(
             h_flex()

@@ -259,7 +259,7 @@ impl<'a, 'b, A: Copy + 'static> Page<'a, 'b, A> {
         match st {
             BStyle::Def => b,
             BStyle::Pri => b.primary(),
-            BStyle::Ghost => b.ghost(),
+            BStyle::Ghost => b.secondary(),
             BStyle::Danger => b.danger(),
         }
     }
@@ -844,8 +844,9 @@ impl WorkspaceWindow {
             .map_or("", |(l, _)| *l);
         let owner = cx.weak_entity();
         Button::new(id)
-            .ghost()
             .xsmall()
+            .h_6()
+            .px_2()
             .disabled(dis)
             .accessibility_id(id)
             .accessibility_label(a11y)
@@ -942,7 +943,7 @@ impl WorkspaceWindow {
                 },
                 cx,
             )
-            .ghost();
+            .secondary();
         [tog.into_any_element(), rst.into_any_element()]
     }
 

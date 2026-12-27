@@ -1353,7 +1353,7 @@ fn render_proposal_row(
     let p = &entry.row;
     let cost = p.cost_micro_usd.map(Format::usd_micros).unwrap_or_else(|| {
         if p.wallet_proposal_id.is_some() {
-            "See details".into()
+            "Cost not listed".into()
         } else {
             "No spend".into()
         }

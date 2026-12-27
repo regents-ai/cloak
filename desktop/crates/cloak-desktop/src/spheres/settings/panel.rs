@@ -353,9 +353,7 @@ impl WorkspaceWindow {
                     .selected(sel)
                     .tooltip(meta.subtitle);
                 if tab == SettingsSubRoute::Shortcuts && shortcuts_new && !sel {
-                    row = row
-                        .live_dot(NoticeTone::InfoBlue)
-                        .trailing(StatusPill::label("New", NoticeTone::InfoBlue, cx));
+                    row = row.trailing(StatusPill::label("New", NoticeTone::InfoBlue, cx));
                 }
                 items.push(row.render(cx).into_any_element());
             }

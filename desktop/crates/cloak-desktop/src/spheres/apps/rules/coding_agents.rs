@@ -315,7 +315,6 @@ impl WorkspaceWindow {
         let p_tip = matches!(primary_kind, ToolPrimary::Wire | ToolPrimary::CloudConnect)
             .then_some(cfg_tip)
             .flatten();
-        let reveal_on_focus = primary_kind == ToolPrimary::Wire && !tool.unsaved && !sym_blocked;
         let primary_label = format!("{p_lbl} {}", tool.name);
         let primary_btn = Btn::view(
             p_id,
@@ -326,12 +325,7 @@ impl WorkspaceWindow {
             cx,
         )
         .accessibility_label(primary_label)
-        .when_some(p_tip, |b, msg| b.tooltip(msg))
-        .when(reveal_on_focus && !exp && !busy_this, |b| {
-            b.opacity(0.)
-                .group_hover("coding-agent", |s| s.opacity(1.))
-                .focus(|s| s.opacity(1.))
-        });
+        .when_some(p_tip, |b, msg| b.tooltip(msg));
         let ctrl = UiSurface::row_wrap()
             .gap_1p5()
             .when(pill_lbl == "Configured", |row| {
@@ -410,7 +404,6 @@ impl WorkspaceWindow {
                     cx,
                 )
                 .id(format!("coding-agent-{tid}"))
-                .group("coding-agent")
                 .role(Role::Group)
                 .aria_label(format!("{} · {pill_lbl}", tool.name)),
             )

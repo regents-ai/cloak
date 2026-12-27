@@ -583,6 +583,7 @@ impl WorkspaceWindow {
             (button, active == Some(key))
         } else {
             let button = Button::new("cloud-providers-menu-toggle")
+                .aria_expanded(ui.providers_menu_open)
                 .accessibility_label(if active.is_some() {
                     format!("Provider: {label}")
                 } else {
@@ -593,7 +594,7 @@ impl WorkspaceWindow {
                 }));
             (button, active.is_some() || ui.providers_menu_open)
         };
-        let button = button.xsmall().child(
+        let button = button.xsmall().h_6().px_2().child(
             h_flex()
                 .items_center()
                 .gap_1p5()
@@ -613,7 +614,7 @@ impl WorkspaceWindow {
                     .active(accent.opacity(0.28)),
             )
         } else {
-            button.ghost()
+            button.secondary()
         }
     }
 

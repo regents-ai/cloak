@@ -850,7 +850,9 @@ fn render_bench_receipt_row(
     let export_dis = read_only || !r.is_live;
     let more = Button::new(format!("bench-more-{rid}"))
         .xsmall()
-        .ghost()
+        .secondary()
+        .h_6()
+        .px_2()
         .label("More")
         .track_focus(&focus)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, w, _| {

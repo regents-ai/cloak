@@ -21,8 +21,9 @@ use cloak_core::state::ActivityEntryDto;
 use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner,
-    Row, SearchInput, SectionTabs, StatusPill, ThemeTokens, UiSurface, VirtualList,
+    BrandMark, BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, LucideIcon, NoticeTone,
+    PageHeader, PostureBanner, Row, SearchInput, SectionTabs, StatusPill, ThemeTokens, UiSurface,
+    VirtualList,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -147,6 +148,12 @@ fn render_act_row(r: &LiveActivityRow, ix: usize, cx: &mut Context<WorkspaceWind
         .gap_2()
         .items_center()
         .child(StatusPill::label(r.outcome, tone, cx))
+        .when(r.request_id.is_some(), |el| {
+            el.child(
+                BrandMark::icon(LucideIcon::ChevronRight, 14.)
+                    .text_color(cx.theme().muted_foreground),
+            )
+        })
         .when(r.request_id.is_none(), |el| {
             let ts = UiSurface::quiet(r.timestamp_label.clone(), cx);
             el.child(ts.font_features(ThemeTokens::tabular_nums()))

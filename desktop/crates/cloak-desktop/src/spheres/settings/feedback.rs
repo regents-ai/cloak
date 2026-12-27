@@ -496,7 +496,7 @@ impl WorkspaceWindow {
                     },
                     cx,
                 )
-                .ghost();
+                .secondary();
             panel = panel.child(
                 hrow(8.)
                     .child(

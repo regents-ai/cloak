@@ -557,7 +557,7 @@ impl WorkspaceWindow {
                 },
                 cx,
             )
-            .ghost();
+            .secondary();
         let actions = ActionBar::new(format!("{pfx}-ext-actions"))
             .secondary(copy)
             .maybe_primary(open)

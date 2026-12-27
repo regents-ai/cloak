@@ -184,11 +184,13 @@ pub(crate) fn marked_btn(
         .child(lbl.clone());
     let b = Button::new(id)
         .xsmall()
+        .h_6()
+        .px_2()
         .disabled(disabled)
         .accessibility_label(lbl)
         .on_click(on_click)
         .child(h_flex().items_center().gap_1p5().child(mark).child(txt));
-    if active { b.primary() } else { b.ghost() }
+    if active { b.primary() } else { b.secondary() }
 }
 
 pub(crate) fn chat_activity_label(

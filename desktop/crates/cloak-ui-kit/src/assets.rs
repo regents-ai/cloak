@@ -388,13 +388,36 @@ impl BrandMark {
         Self::blocks(&cells.map(|i| (i % 5, i / 5)), 5, size_px, color)
     }
 
+    /// Spine uses a sixth row for the fine point at the lower left.
+    pub fn quill(color: Hsla) -> Div {
+        const SPINE: [usize; 13] = [4, 9, 10, 11, 14, 15, 16, 19, 20, 21, 25, 26, 30];
+        // Keep the existing 19-point alignment in Customize Sidebar.
+        centered_box(19., 19.).child(Self::block_grid(
+            &SPINE.map(|i| (i % 6, i / 6)),
+            [6, 6],
+            2.,
+            3.,
+            color,
+        ))
+    }
+
     fn blocks(cells: &[(usize, usize)], rows: u8, size_px: f32, color: Hsla) -> Div {
         let block = (safe_px(size_px, 16.0) / 5.8).max(2.0);
         let pitch = block + (block * 0.2).max(0.8);
+        Self::block_grid(cells, [5, rows], block, pitch, color)
+    }
+
+    fn block_grid(
+        cells: &[(usize, usize)],
+        [columns, rows]: [u8; 2],
+        block: f32,
+        pitch: f32,
+        color: Hsla,
+    ) -> Div {
         let radius = px((block * 0.18).max(0.5));
         div()
             .relative()
-            .w(px(pitch * 4.0 + block))
+            .w(px(pitch * f32::from(columns - 1) + block))
             .h(px(pitch * f32::from(rows - 1) + block))
             .flex_shrink_0()
             .children(cells.iter().map(|&(c, r)| {

@@ -438,6 +438,10 @@ impl WorkspaceWindow {
                     }),
             )
             .child(right)
+            .child(
+                BrandMark::icon(LucideIcon::ChevronRight, 14.)
+                    .text_color(cx.theme().muted_foreground),
+            )
             .into_any_element()
     }
 }

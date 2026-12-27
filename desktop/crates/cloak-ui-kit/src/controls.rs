@@ -185,11 +185,17 @@ impl Btn {
         kind: Self,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Button {
-        let b = Self::interactive(id, on_click).xsmall().wrap_safe();
+        // Keep text actions visible at rest. Navigation rows and icon tools
+        // use the borderless button directly inside their own surfaces.
+        let b = Self::interactive(id, on_click)
+            .xsmall()
+            .h_6()
+            .px_2()
+            .wrap_safe();
         match kind {
             Self::Primary => b.primary(),
             Self::Secondary => b.small().outline(),
-            Self::Ghost => b.ghost(),
+            Self::Ghost => b.secondary(),
             Self::Danger => b.danger(),
         }
     }
@@ -611,16 +617,14 @@ impl UiSurface {
     ) -> Div {
         let t = ThemeTokens::of(cx);
         Self::row_wrap()
-            .gap_1()
+            .gap_3()
             .children(pairs.into_iter().map(|(k, v)| {
                 h_flex()
                     .max_w_full()
                     .min_w_0()
-                    .px_2()
                     .py_0p5()
                     .gap_1()
                     .items_center()
-                    .card_chrome(ThemeTokens::RADIUS_INPUT, t.card_surface, t.border_subtle)
                     .child(Self::quiet_trunc(k, cx))
                     .child(
                         trunc(v)
@@ -1431,7 +1435,7 @@ impl StatusPill {
         let t = cx.theme();
         let ink = match tone {
             NoticeTone::Neutral | NoticeTone::LiveGreen => t.muted_foreground,
-            NoticeTone::InfoBlue => t.link,
+            NoticeTone::InfoBlue => t.foreground,
             NoticeTone::SecurityOrange => t.warning,
             NoticeTone::ErrorRed => t.danger,
         };
@@ -1450,31 +1454,15 @@ impl StatusPill {
     }
 
     pub fn privacy(label: impl Into<SharedString>, tone: PrivacyBadgeTone, cx: &App) -> Div {
-        let dark = cx.theme().is_dark();
-        let accent: Hsla = tone.accent_color(cx).into();
-        let (bg_a, bd_a) = if tone == PrivacyBadgeTone::Neutral {
-            (if dark { 0.16 } else { 0.12 }, 0.22)
-        } else if dark {
-            (0.14, 0.28)
-        } else {
-            (0.10, 0.24)
-        };
         h_flex()
-            .flex_shrink_0()
             .wrap_safe()
-            .px_2()
-            .py_0p5()
             .gap_1()
             .items_center()
-            .rounded_full()
-            .bg(accent.opacity(bg_a))
-            .border_1()
-            .border_color(accent.opacity(bd_a))
             .text_xs()
-            .text_color(cx.theme().foreground)
+            .text_color(cx.theme().muted_foreground)
             .whitespace_nowrap()
-            .truncate()
-            .child(format!("{} {}", tone.shape_marker(), label.into()))
+            .child(Self::dot(tone.notice_tone(), 6., cx))
+            .child(trunc(format!("{} {}", tone.shape_marker(), label.into())))
     }
 }
 
@@ -1916,8 +1904,10 @@ impl CopySecretButton {
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Button {
         Btn::interactive(id, on_click)
-            .ghost()
+            .secondary()
             .xsmall()
+            .h_6()
+            .px_2()
             .wrap_safe()
             .disabled(disabled)
             .accessibility_label(a11y)
@@ -1961,6 +1951,9 @@ impl CopySecretButton {
             tooltip.into(),
             Self::clip_cb(text),
         )
+        .ghost()
+        .p_0()
+        .size(px(24.))
         .child(BrandMark::icon(LucideIcon::Copy, 13.))
     }
 

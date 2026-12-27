@@ -18,7 +18,7 @@ use crate::state::AppSession;
 use cloak_ui_kit::{
     ActionBar, BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, EmptyState,
     Format, LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PostureBanner, Row, SectionTabs,
-    SidebarShell, StatusPill, ThemeTokens, UiSurface, VirtualList,
+    SidebarShell, StatusPill, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -411,7 +411,6 @@ impl WorkWorkbenchView {
         window: &mut Window,
         cx: &mut Cx,
     ) -> impl IntoElement {
-        let tokens = ThemeTokens::of(cx);
         let position =
             SectionTabs::tab_position("work-compact-tabs", self.active_tab as usize, window, cx);
         let tabs = WORK_TAB_SPECS.iter().enumerate().map(|(ix, spec)| {
@@ -429,20 +428,17 @@ impl WorkWorkbenchView {
                             .id(format!("work-clive-dot-{}", spec.slug)),
                     )
                 });
-            let mut b = Btn::interactive(
+            let b = Btn::interactive(
                 format!("work-ctab-{ix}"),
                 cx.listener(move |this, _, w, cx| this.select_tab(tab, w, cx)),
             )
-            .ghost()
             .xsmall()
+            .h_6()
+            .px_1()
             .aria_selected(selected)
             .accessibility_label(work_tab_ax_label(spec.label, is_live))
             .child(inner);
-            b = if selected {
-                b.bg(tokens.nav_active_bg).text_color(tokens.nav_active_fg)
-            } else {
-                b.text_color(tokens.nav_muted_fg)
-            };
+            let b = if selected { b.primary() } else { b.secondary() };
             h_flex()
                 .flex_shrink_0()
                 .items_center()

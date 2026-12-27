@@ -199,7 +199,7 @@ impl WorkspaceWindow {
                         }
                     }),
                 )
-                .ghost()
+                .secondary()
                 .small()
                 .h(px(38.))
                 .when(!all, |b| b.w(px(43.)))
@@ -214,7 +214,7 @@ impl WorkspaceWindow {
                 .border_color(if active {
                     colors.accent
                 } else {
-                    colors.accent.opacity(0.)
+                    colors.border_subtle
                 })
                 .when(active || expanded, |b| b.bg(colors.accent.opacity(0.09)))
                 .child(cloud_provider_mark(key, 21., cx))

@@ -2099,7 +2099,7 @@ impl WorkspaceWindow {
             },
             cx,
         )
-        .ghost()
+        .secondary()
     }
 }
 

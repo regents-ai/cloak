@@ -1969,14 +1969,24 @@ fn compact_icon_btn(
     (tight, dis, pri): (bool, bool, bool),
     f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
-    let b = Button::new(id).xsmall().disabled(dis).on_click(f).map(|b| {
-        if tight {
-            b.icon(icon).tooltip(tip).accessibility_label(lbl)
-        } else {
-            b.label(lbl).tooltip(tip)
-        }
-    });
-    if pri { b.primary() } else { b.ghost() }
+    let b = Button::new(id)
+        .xsmall()
+        .h_6()
+        .px_2()
+        .disabled(dis)
+        .on_click(f)
+        .map(|b| {
+            if tight {
+                b.p_0()
+                    .size(px(24.))
+                    .icon(icon)
+                    .tooltip(tip)
+                    .accessibility_label(lbl)
+            } else {
+                b.label(lbl).tooltip(tip)
+            }
+        });
+    if pri { b.primary() } else { b.secondary() }
 }
 
 fn render_reasoning_effort_popover(
@@ -1995,7 +2005,9 @@ fn render_reasoning_effort_popover(
     };
     let trig = Button::new("chat-composer-effort-pill")
         .xsmall()
-        .ghost()
+        .h_6()
+        .px_2()
+        .secondary()
         .disabled(dis || tid.is_empty())
         .accessibility_label(format!("Reasoning effort: {}", eff.label()))
         .tooltip(format!(
@@ -2022,25 +2034,30 @@ fn render_reasoning_effort_popover(
                 .min_w_0()
                 .items_start()
                 .child(div().text_xs().font_medium().child(lvl.label()))
-                .child(UiSurface::quiet(lvl.detail(), cx));
+                .child(UiSurface::quiet(lvl.detail(), cx).whitespace_normal());
             let inner = h_between(8.)
                 .child(left)
-                .when(sel, |r| r.child(BrandMark::icon(LucideIcon::CircleCheck, 13.).text_color(cx.theme().primary)));
-            let b = Button::new(format!("chat-effort-opt-{}", lvl.wire_value()))
-                .xsmall()
+                .when(sel, |r| r.child(BrandMark::icon(LucideIcon::CircleCheck, 15.).text_color(cx.theme().foreground)));
+            Button::new(format!("chat-effort-opt-{}", lvl.wire_value()))
+                .small()
+                .h_auto()
+                .py_1p5()
                 .w_full()
+                .secondary()
+                .aria_selected(sel)
+                .accessibility_label(format!("{} · {}", lvl.label(), lvl.detail()))
+                .when(sel, |b| b.bg(cx.theme().accent).border_1().border_color(cx.theme().ring))
                 .child(inner)
                 .on_click(move |_, _, cx| {
                     if !tc.is_empty() {
                         let _ = cc.service.workspace_set_reasoning_effort(&tc, lvl);
                         cc.notify(cx);
                     }
-                });
-            if sel { b.primary() } else { b.ghost() }
+                })
         });
         v_flex()
             .id("chat-effort-popover-body")
-            .w((w.viewport_size().width - px(32.)).min(px(260.)))
+            .w((w.viewport_size().width - px(32.)).min(px(306.)))
             .gap_1()
             .child(UiSurface::heading_xs("Reasoning Effort"))
             .child(UiSurface::quiet(
@@ -2090,7 +2107,9 @@ fn render_composer_footer_bar(
     let ctx_d = ctx.clone();
     let meter = Button::new("chat-composer-context-meter")
         .xsmall()
-        .ghost()
+        .h_6()
+        .px_2()
+        .secondary()
         .accessibility_label(usage.tooltip_text())
         .tooltip(usage.tooltip_text())
         .on_click(move |_, _, cx| ctx_d.ui_set(cx, |u| u.details_open = true))
@@ -2108,7 +2127,6 @@ fn render_composer_footer_bar(
     let left = UiSurface::row_wrap()
         .gap_1()
         .child(mpill)
-        .child(UiSurface::quiet("·", cx))
         .child(render_reasoning_effort_popover(
             t,
             tight,

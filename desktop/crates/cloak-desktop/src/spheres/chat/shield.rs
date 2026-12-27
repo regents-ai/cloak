@@ -120,7 +120,9 @@ pub(super) fn render_shield_mcp_popover(
     };
     let trig = Button::new("chat-composer-shield-mcp-btn")
         .xsmall()
-        .ghost()
+        .h_6()
+        .px_2()
+        .secondary()
         .accessibility_label(trig_txt.clone())
         .tooltip("Privacy posture, PII mask status, and active MCP tools")
         .child(

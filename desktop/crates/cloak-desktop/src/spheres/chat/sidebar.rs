@@ -286,6 +286,7 @@ fn render_row(
                 finish_switch(c, next, fw, w, cx);
             },
         )
+        .ghost()
         .flex_1();
     let ctx_c = ctx.clone();
     let (id, name, input) = (t.id.clone(), t.title.clone(), rename_inp.clone());

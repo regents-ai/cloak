@@ -755,34 +755,24 @@ impl WorkspaceWindow {
         } else {
             format!("{mode_label} · Downloads paused")
         };
-        let header = PageHeader::new("Local Models")
-            .subtitle(format!(
-                "{} · {} GB RAM · {} · {} installed",
-                hw.gpu_backend,
-                ram,
-                hw.os_label,
-                Format::plural(installed_count, "model", "models"),
-            ))
-            .posture(posture_label, posture_tone)
-            .right(Btn::v_win(
-                "models-import-from-disk",
-                "Import…",
-                Btn::active_kind(!online_ok || installed_count == 0),
-                sess.locked
-                    || break_mode != BreakUiMode::Normal
-                    || ui.studio_inspecting
-                    || ui.studio_importing,
-                |this, w, cx| {
-                    let mlx = local_ui_entity(&this.window_id, cx)
-                        .read(cx)
-                        .studio_format_mlx;
-                    this.navigate_local_page(LocalPage::Studio, cx);
-                    this.select_models_studio_tab(StudioToolTab::StudioInspector, cx);
-                    this.prompt_and_inspect_local_model(mlx, w, cx);
-                },
-                cx,
-            ))
-            .render(cx);
+        let import_btn = Btn::v_win(
+            "models-import-from-disk",
+            "Import…",
+            Btn::active_kind(!online_ok || installed_count == 0),
+            sess.locked
+                || break_mode != BreakUiMode::Normal
+                || ui.studio_inspecting
+                || ui.studio_importing,
+            |this, w, cx| {
+                let mlx = local_ui_entity(&this.window_id, cx)
+                    .read(cx)
+                    .studio_format_mlx;
+                this.navigate_local_page(LocalPage::Studio, cx);
+                this.select_models_studio_tab(StudioToolTab::StudioInspector, cx);
+                this.prompt_and_inspect_local_model(mlx, w, cx);
+            },
+            cx,
+        );
         let reveal_btn = Btn::of(
             "models-reveal-overrides",
             "Show Model Overrides",
@@ -798,6 +788,17 @@ impl WorkspaceWindow {
                 );
             }),
         );
+        let header = PageHeader::new("Local Models")
+            .subtitle(format!(
+                "{} · {} GB RAM · {} · {} installed",
+                hw.gpu_backend,
+                ram,
+                hw.os_label,
+                Format::plural(installed_count, "model", "models"),
+            ))
+            .posture(posture_label, posture_tone)
+            .right(UiSurface::row_wrap().child(import_btn).child(reveal_btn))
+            .render(cx);
         let cat_tabs = UiSurface::bar()
             .id("local-models-category-tabs")
             .gap_1p5()
@@ -924,7 +925,6 @@ impl WorkspaceWindow {
 
         UiSurface::scroll_pane("local-models-page")
             .child(header)
-            .child(reveal_btn)
             .children(override_el)
             .children(return_bar)
             .children(mode_bar)
@@ -3681,7 +3681,9 @@ fn render_model_source_row(
         .trigger(
             Button::new(format!("{id}-src-btn"))
                 .xsmall()
-                .ghost()
+                .secondary()
+                .h_6()
+                .px_2()
                 .label(src_lbl)
                 .accessibility_label(format!("Source and hashes for {}", m.display_name)),
         )
