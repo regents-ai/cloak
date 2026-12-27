@@ -27,8 +27,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::spheres::shared_integration::{
-    ApprovalArea, PRIVATE_FUNDS_TOR_BADGE, integration_posture_banner, session_online_unlocked,
-    spawn_bg_fenced,
+    ApprovalArea, PRIVATE_FUNDS_TOR_BADGE, session_online_unlocked, spawn_bg_fenced,
 };
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
@@ -624,7 +623,7 @@ impl WorkspaceWindow {
             .child(UiSurface::bar().justify_between().child(nav).child(actions))
             .when(
                 !coinbase || !posture.network_allowed || posture.requires_hard_teardown,
-                |bar| bar.child(self.render_posture_banner(st, sess, posture, cx)),
+                |bar| bar.child(self.private_funds_status(st, sess, posture, cx)),
             )
     }
 
@@ -703,7 +702,7 @@ impl WorkspaceWindow {
         );
     }
 
-    fn render_posture_banner(
+    fn private_funds_status(
         &self,
         st: &PrivateFundsUiState,
         sess: &AppSession,
@@ -755,26 +754,17 @@ impl WorkspaceWindow {
                 "Offline preview available"
             };
             PostureBanner::new(NoticeTone::Neutral, title)
-                .body(posture.detail.clone())
-                .maybe_action(action.map(IntoElement::into_any_element))
-                .render(cx)
         } else {
-            integration_posture_banner(
-                if posture.uses_private_funds_tor {
-                    PRIVATE_FUNDS_TOR_BADGE
-                } else {
-                    (
-                        posture.short_human_status(),
-                        cloak_ui_kit::PrivacyBadgeTone::Neutral,
-                    )
-                },
-                tone,
-                posture.headline.clone(),
-                posture.detail.clone(),
-                action,
-                cx,
-            )
-        };
+            let (badge, badge_tone) = if posture.uses_private_funds_tor {
+                PRIVATE_FUNDS_TOR_BADGE
+            } else {
+                (posture.short_human_status(), PrivacyBadgeTone::Neutral)
+            };
+            PostureBanner::new(tone, posture.headline.clone()).privacy_badge(badge, badge_tone)
+        }
+        .body(posture.detail.clone())
+        .maybe_action(action.map(IntoElement::into_any_element))
+        .render(cx);
         UiSurface::col()
             .gap_1p5()
             .child(banner)

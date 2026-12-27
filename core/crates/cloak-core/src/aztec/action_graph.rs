@@ -26,16 +26,32 @@ pub enum AztecNetwork {
 
 impl AztecNetwork {
     pub const fn wire_name(self) -> &'static str {
-        match self { Self::Testnet => "aztec-testnet", Self::Sandbox => "aztec-sandbox", Self::Mainnet => "aztec-mainnet" }
+        match self {
+            Self::Testnet => "aztec-testnet",
+            Self::Sandbox => "aztec-sandbox",
+            Self::Mainnet => "aztec-mainnet",
+        }
     }
     pub const fn helper_network_arg(self) -> &'static str {
-        match self { Self::Testnet => "testnet", Self::Sandbox => "sandbox", Self::Mainnet => "mainnet" }
+        match self {
+            Self::Testnet => "testnet",
+            Self::Sandbox => "sandbox",
+            Self::Mainnet => "mainnet",
+        }
     }
     pub const fn label(self) -> &'static str {
-        match self { Self::Testnet => "Testnet Alpha", Self::Sandbox => "Local Sandbox", Self::Mainnet => "Mainnet (Locked)" }
+        match self {
+            Self::Testnet => "Testnet Alpha",
+            Self::Sandbox => "Local Sandbox",
+            Self::Mainnet => "Mainnet (Locked)",
+        }
     }
-    pub const fn is_mainnet_allowed(self) -> bool { !matches!(self, Self::Mainnet) || AZTEC_MAINNET_AUDITED }
-    pub const fn is_preview(self) -> bool { matches!(self, Self::Testnet | Self::Sandbox) }
+    pub const fn is_mainnet_allowed(self) -> bool {
+        !matches!(self, Self::Mainnet) || AZTEC_MAINNET_AUDITED
+    }
+    pub const fn is_preview(self) -> bool {
+        matches!(self, Self::Testnet | Self::Sandbox)
+    }
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "aztec-testnet" | "testnet" => Some(Self::Testnet),
@@ -144,50 +160,147 @@ pub struct AztecActionGraph {
     pub nodes: Vec<AztecActionNode>,
 }
 
-type PhaseSpec = (AztecWorkspacePhase, &'static str, &'static str, AztecActionId, &'static str, &'static str, &'static str, bool);
+type PhaseSpec = (
+    AztecWorkspacePhase,
+    &'static str,
+    &'static str,
+    AztecActionId,
+    &'static str,
+    &'static str,
+    &'static str,
+    bool,
+);
 
 fn resolve_phase(s: &AztecActionGraphInput, helper_ready: bool, network_ready: bool) -> PhaseSpec {
     use AztecActionId as A;
     use AztecWorkspacePhase as P;
     if !s.network.is_mainnet_allowed() {
-        (P::OfflineBlocked, "Mainnet Locked", "warning", A::EnableNetwork, "Switch to Testnet Alpha or Local Sandbox",
-         "Aztec mainnet L2 signing is locked off until security audit completes.", "Switch to Testnet Alpha", true)
+        (
+            P::OfflineBlocked,
+            "Mainnet Locked",
+            "warning",
+            A::EnableNetwork,
+            "Switch to Testnet Alpha or Local Sandbox",
+            "Aztec mainnet L2 signing is locked off until security audit completes.",
+            "Switch to Testnet Alpha",
+            true,
+        )
     } else if s.pack_busy {
-        (P::RuntimeInstalling, "Installing Aztec Pack", "neutral", A::InstallRuntimePack, "Wait for Aztec runtime pack download",
-         "Downloading and verifying SHA-256 pins for anon_funds_aztec.", "Installing…", true)
+        (
+            P::RuntimeInstalling,
+            "Installing Aztec Pack",
+            "neutral",
+            A::InstallRuntimePack,
+            "Wait for Aztec runtime pack download",
+            "Downloading and verifying SHA-256 pins for anon_funds_aztec.",
+            "Installing…",
+            true,
+        )
     } else if !helper_ready {
-        (P::RuntimeMissing, "Runtime Pack Required", "warning", A::InstallRuntimePack, "Install Aztec Private Runtime Pack",
-         "Install the verified Aztec runtime pack over Tor before creating or unlocking an account.",
-         "Install Runtime Pack", true)
+        (
+            P::RuntimeMissing,
+            "Runtime Pack Required",
+            "warning",
+            A::InstallRuntimePack,
+            "Install Aztec Private Runtime Pack",
+            "Install the verified Aztec runtime pack over Tor before creating or unlocking an account.",
+            "Install Runtime Pack",
+            true,
+        )
     } else if !network_ready {
-        (P::OfflineBlocked, "Network / Tor Required", "warning", A::EnableNetwork, "Enable Tor or switch to Local Sandbox",
-         "Testnet Alpha requires Private Cloud / Anon Cloud with an active Tor circuit (clearnet fallback blocked).",
-         "Check Tor Posture", true)
+        (
+            P::OfflineBlocked,
+            "Network / Tor Required",
+            "warning",
+            A::EnableNetwork,
+            "Enable Tor or switch to Local Sandbox",
+            "Testnet Alpha requires Private Cloud / Anon Cloud with an active Tor circuit (clearnet fallback blocked).",
+            "Check Tor Posture",
+            true,
+        )
     } else if !s.has_wallet {
-        (P::AccountNeeded, "No Aztec Account Yet", "neutral", A::CreateOrRestoreAccount, "Create or Restore an Aztec Account",
-         "Create a local encrypted SQLCipher Aztec account or restore an encrypted .cloakaztec backup.", "Create Aztec Account", true)
+        (
+            P::AccountNeeded,
+            "No Aztec Account Yet",
+            "neutral",
+            A::CreateOrRestoreAccount,
+            "Create or Restore an Aztec Account",
+            "Create a local encrypted SQLCipher Aztec account or restore an encrypted .cloakaztec backup.",
+            "Create Aztec Account",
+            true,
+        )
     } else if !s.account_open {
-        (P::AccountLocked, "Account Locked", "neutral", A::UnlockAccount, "Unlock Aztec Account",
-         "Start the sandboxed helper and unlock your encrypted SQLCipher account.", "Unlock Account", true)
+        (
+            P::AccountLocked,
+            "Account Locked",
+            "neutral",
+            A::UnlockAccount,
+            "Unlock Aztec Account",
+            "Start the sandboxed helper and unlock your encrypted SQLCipher account.",
+            "Unlock Account",
+            true,
+        )
     } else if s.needs_reconcile {
-        (P::ReconcileRequired, "Reconciliation Required", "warning", A::ReconcilePendingTx, "Reconcile Unknown Transaction Outcome",
-         "A prior submission ended with an unknown outcome. Reconcile before initiating new spends.", "Reconcile Now", true)
+        (
+            P::ReconcileRequired,
+            "Reconciliation Required",
+            "warning",
+            A::ReconcilePendingTx,
+            "Reconcile Unknown Transaction Outcome",
+            "A prior submission ended with an unknown outcome. Reconcile before initiating new spends.",
+            "Reconcile Now",
+            true,
+        )
     } else if s.p256_local_key_missing {
-        (P::KeyRepairNeeded, "Local Signing Key Missing", "warning", A::RepairLocalKey, "Restore .cloakaztec Backup",
-         "Local hardware/keychain signing key is missing. Restore an encrypted .cloakaztec backup.", "Restore Backup", true)
+        (
+            P::KeyRepairNeeded,
+            "Local Signing Key Missing",
+            "warning",
+            A::RepairLocalKey,
+            "Restore .cloakaztec Backup",
+            "Local hardware/keychain signing key is missing. Restore an encrypted .cloakaztec backup.",
+            "Restore Backup",
+            true,
+        )
     } else if s.pending_claim_count > 0 {
-        (P::BridgeClaimReady, "Bridge Deposit Ready to Claim", "accent", A::ClaimBridgeDeposit, "Claim Pending L1→L2 Bridge Deposit",
-         "Claim your prepared L1→L2 bridge deposit into shielded L2 notes.", "Claim Deposit", true)
+        (
+            P::BridgeClaimReady,
+            "Bridge Deposit Ready to Claim",
+            "accent",
+            A::ClaimBridgeDeposit,
+            "Claim Pending L1→L2 Bridge Deposit",
+            "Claim your prepared L1→L2 bridge deposit into shielded L2 notes.",
+            "Claim Deposit",
+            true,
+        )
     } else if s.funded_token_count == 0 {
-        (P::FundingNeeded, "Account Unfunded", "neutral", A::FundPrivateDai, "Fund Private Oxide DAI or Sync",
-         "Sync notes or prepare an L1→L2 bridge / Revolut zkTLS handoff to fund shielded notes.", "Sync Balances", false)
+        (
+            P::FundingNeeded,
+            "Account Unfunded",
+            "neutral",
+            A::FundPrivateDai,
+            "Fund Private Oxide DAI or Sync",
+            "Sync notes or prepare an L1→L2 bridge / Revolut zkTLS handoff to fund shielded notes.",
+            "Sync Balances",
+            false,
+        )
     } else {
-        (P::ReadyToTransact, "Ready for Shielded Transfers", "success", A::SendShielded, "Send Shielded Transfer",
-         "Your Aztec account is synced and funded. Send privately or inspect zk.money links.", "Send Privately", true)
+        (
+            P::ReadyToTransact,
+            "Ready for Shielded Transfers",
+            "success",
+            A::SendShielded,
+            "Send Shielded Transfer",
+            "Your Aztec account is synced and funded. Send privately or inspect zk.money links.",
+            "Send Privately",
+            true,
+        )
     }
 }
 
-fn vec_if(cond: bool, msg: &str) -> Vec<String> { if cond { vec![msg.into()] } else { Vec::new() } }
+fn vec_if(cond: bool, msg: &str) -> Vec<String> {
+    if cond { vec![msg.into()] } else { Vec::new() }
+}
 
 impl AztecActionGraph {
     pub fn evaluate(s: &AztecActionGraphInput) -> Self {
@@ -200,67 +313,158 @@ impl AztecActionGraph {
         let (phase, phase_title, phase_tone, rec_id, rec_title, rec_summary, rec_cta, human_req) =
             resolve_phase(s, helper_ready, network_ready);
 
-        let helper_blk = vec_if(!helper_ready, "Install anon_funds_aztec runtime pack first.");
+        let helper_blk = vec_if(
+            !helper_ready,
+            "Install anon_funds_aztec runtime pack first.",
+        );
         let mut open_blk = helper_blk.clone();
-        if !s.account_open { open_blk.push("Create or unlock your Aztec account first.".into()); }
+        if !s.account_open {
+            open_blk.push("Create or unlock your Aztec account first.".into());
+        }
         let mut sync_blk = open_blk.clone();
-        if !network_ready { sync_blk.push("Enable Tor or use Local Sandbox.".into()); }
+        if !network_ready {
+            sync_blk.push("Enable Tor or use Local Sandbox.".into());
+        }
         let mut send_blk = open_blk.clone();
         for (cond, msg) in [
-            (!network_ready, "Active Tor circuit (or Local Sandbox) is required."),
-            (s.needs_reconcile, "Reconcile pending unknown-outcome transaction first."),
-            (s.funded_token_count == 0, "No funded shielded token balance synced yet."),
+            (
+                !network_ready,
+                "Active Tor circuit (or Local Sandbox) is required.",
+            ),
+            (
+                s.needs_reconcile,
+                "Reconcile pending unknown-outcome transaction first.",
+            ),
+            (
+                s.funded_token_count == 0,
+                "No funded shielded token balance synced yet.",
+            ),
         ] {
-            if cond { send_blk.push(msg.into()); }
+            if cond {
+                send_blk.push(msg.into());
+            }
         }
 
         use AztecActionId as A;
         let specs = [
-            (A::InstallRuntimePack, "Runtime", "Verify & Install Aztec Pack",
-             vec_if(s.offline_session_enforced && !helper_ready, "Offline Session blocks downloading optional packs."),
-             "Download SHA-256-pinned anon_funds_aztec in Settings → Runtime Packs.", false, helper_ready),
-            (A::CreateOrRestoreAccount, "Custody", "Create or Restore Account", helper_blk,
-             "Run Create Account or Restore .cloakaztec in Private → Aztec.", false, s.has_wallet),
-            (A::SyncBalances, "Wallet", "Sync Shielded Notes", sync_blk,
-             "Click Sync Notes to refresh shielded balances through Cloak's Tor broker.", false, s.funded_token_count > 0),
-            (A::SendShielded, "Wallet", "Send Shielded Transfer", send_blk,
-             "Prepare transfer, review destination & fee, and authorize with owner presence.", false, false),
-            (A::InspectZkMoneyLink, "zk.money", "Inspect wallet.zk.money Link", Vec::new(),
-             "Decode any wallet.zk.money/request# or /paylink# URL offline with zero keys.", true, false),
-            (A::VerifyOxideEnclave, "zk.money", "Verify Oxide Nitro Enclave (PCR0)",
-             vec_if(
-                 !s.online || !s.tor_available || s.offline_session_enforced,
-                 "Requires online Tor posture for L1 TeeRegistry eth_call.",
-             ),
-             "Verify on-chain TeeRegistry.PCR0_HASH() and DAI portal capacity over Tor.", false, s.oxide_verified),
-            (A::ExportEncryptedBackup, "Custody", "Export Encrypted .cloakaztec Backup", open_blk,
-             "Export a passphrase-protected (>= 12 chars) 0600 .cloakaztec backup.", false, false),
-            (A::RevolutZkTlsHandoff, "Companion", "Revolut → zkTLS Mobile Handoff",
-             vec_if(!network_ready, "Requires Tor-routed online posture and paired Regents Mobile."),
-             "Create a banking-PII-scrubbed handoff QR and verify cryptographic zkTLS proof before settling.", false, false),
+            (
+                A::InstallRuntimePack,
+                "Runtime",
+                "Verify & Install Aztec Pack",
+                vec_if(
+                    s.offline_session_enforced && !helper_ready,
+                    "Offline Session blocks downloading optional packs.",
+                ),
+                "Download SHA-256-pinned anon_funds_aztec in Settings → Runtime Packs.",
+                false,
+                helper_ready,
+            ),
+            (
+                A::CreateOrRestoreAccount,
+                "Custody",
+                "Create or Restore Account",
+                helper_blk,
+                "Run Create Account or Restore .cloakaztec in Private → Aztec.",
+                false,
+                s.has_wallet,
+            ),
+            (
+                A::SyncBalances,
+                "Wallet",
+                "Sync Shielded Notes",
+                sync_blk,
+                "Click Sync Notes to refresh shielded balances through Cloak's Tor broker.",
+                false,
+                s.funded_token_count > 0,
+            ),
+            (
+                A::SendShielded,
+                "Wallet",
+                "Send Shielded Transfer",
+                send_blk,
+                "Prepare transfer, review destination & fee, and authorize with owner presence.",
+                false,
+                false,
+            ),
+            (
+                A::InspectZkMoneyLink,
+                "zk.money",
+                "Inspect wallet.zk.money Link",
+                Vec::new(),
+                "Decode any wallet.zk.money/request# or /paylink# URL offline with zero keys.",
+                true,
+                false,
+            ),
+            (
+                A::VerifyOxideEnclave,
+                "zk.money",
+                "Verify Oxide Nitro Enclave (PCR0)",
+                vec_if(
+                    !s.online || !s.tor_available || s.offline_session_enforced,
+                    "Requires online Tor posture for L1 TeeRegistry eth_call.",
+                ),
+                "Verify on-chain TeeRegistry.PCR0_HASH() and DAI portal capacity over Tor.",
+                false,
+                s.oxide_verified,
+            ),
+            (
+                A::ExportEncryptedBackup,
+                "Custody",
+                "Export Encrypted .cloakaztec Backup",
+                open_blk,
+                "Export a passphrase-protected (>= 12 chars) 0600 .cloakaztec backup.",
+                false,
+                false,
+            ),
+            (
+                A::RevolutZkTlsHandoff,
+                "Companion",
+                "Revolut → zkTLS Mobile Handoff",
+                vec_if(
+                    !network_ready,
+                    "Requires Tor-routed online posture and paired Regents Mobile.",
+                ),
+                "Create a banking-PII-scrubbed handoff QR and verify cryptographic zkTLS proof before settling.",
+                false,
+                false,
+            ),
         ];
-        let nodes = specs.into_iter().map(|(id, surface, title, blockers, hint, agent, complete)| {
-            let state = if s.busy && id == rec_id { AztecActionState::Busy }
-                else if !blockers.is_empty() { AztecActionState::Blocked }
-                else if complete { AztecActionState::Complete }
-                else if id == rec_id { AztecActionState::Recommended }
-                else { AztecActionState::Ready };
-            AztecActionNode {
-                id,
-                surface: surface.into(),
-                title: title.into(),
-                state,
-                agent_can_drive: agent,
-                blockers,
-                unblock_hint: hint.into(),
-            }
-        }).collect();
+        let nodes = specs
+            .into_iter()
+            .map(|(id, surface, title, blockers, hint, agent, complete)| {
+                let state = if s.busy && id == rec_id {
+                    AztecActionState::Busy
+                } else if !blockers.is_empty() {
+                    AztecActionState::Blocked
+                } else if complete {
+                    AztecActionState::Complete
+                } else if id == rec_id {
+                    AztecActionState::Recommended
+                } else {
+                    AztecActionState::Ready
+                };
+                AztecActionNode {
+                    id,
+                    surface: surface.into(),
+                    title: title.into(),
+                    state,
+                    agent_can_drive: agent,
+                    blockers,
+                    unblock_hint: hint.into(),
+                }
+            })
+            .collect();
 
         Self {
-            phase, phase_title: phase_title.into(), phase_tone: phase_tone.into(),
-            recommended_action_id: rec_id, recommended_title: rec_title.into(),
-            recommended_summary: rec_summary.into(), recommended_cta: rec_cta.into(),
-            requires_human_in_cloak: human_req, nodes,
+            phase,
+            phase_title: phase_title.into(),
+            phase_tone: phase_tone.into(),
+            recommended_action_id: rec_id,
+            recommended_title: rec_title.into(),
+            recommended_summary: rec_summary.into(),
+            recommended_cta: rec_cta.into(),
+            requires_human_in_cloak: human_req,
+            nodes,
         }
     }
 
@@ -316,11 +520,21 @@ pub struct AztecPersistedStatusSummary {
     pub updated_at: Option<String>,
 }
 
-pub fn default_aztec_status_path(data_dir: &Path) -> PathBuf { data_dir.join("aztec").join("status.json") }
+pub fn default_aztec_status_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("aztec").join("status.json")
+}
 /// Strictly side-effect-free read of non-secret Aztec workspace readiness summary.
 pub fn load_aztec_status_read_only(data_dir: &Path) -> AztecPersistedStatusSummary {
-    TypedStore::new(default_aztec_status_path(data_dir)).load_read_only().unwrap_or_default()
+    TypedStore::new(default_aztec_status_path(data_dir))
+        .load_read_only()
+        .unwrap_or_default()
 }
-pub fn save_aztec_status_summary(data_dir: &Path, summary: AztecPersistedStatusSummary) -> std::io::Result<()> {
-    TypedStore::new(default_aztec_status_path(data_dir)).mutate(|slot| { *slot = summary; Ok(()) })
+pub fn save_aztec_status_summary(
+    data_dir: &Path,
+    summary: AztecPersistedStatusSummary,
+) -> std::io::Result<()> {
+    TypedStore::new(default_aztec_status_path(data_dir)).mutate(|slot| {
+        *slot = summary;
+        Ok(())
+    })
 }

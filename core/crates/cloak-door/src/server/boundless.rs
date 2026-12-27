@@ -15,7 +15,9 @@ use cloak_core::boundless::{self as protocol, Approved, Envelope, Quote};
 use cloak_core::spend_guard::{
     AppLimits, BoundlessProof, BoundlessReservationContext, SpendReceiptStatus, VerifiedTransfer,
 };
-use cloak_core::surplus::{BOUNDLESS_X402_API_ORIGIN, BOUNDLESS_X402_CHAT_PATH, SURPLUS_BASE_NETWORK};
+use cloak_core::surplus::{
+    BOUNDLESS_X402_API_ORIGIN, BOUNDLESS_X402_CHAT_PATH, SURPLUS_BASE_NETWORK,
+};
 use serde::Deserialize;
 
 mod recovery;
@@ -37,11 +39,20 @@ pub struct BoundlessTaskSession {
     pub expires_at_unix: i64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BoundlessApprovalChoice { Cancel, ApproveOnce, ApproveTaskSession { cap_micro_usd: u64 } }
+pub enum BoundlessApprovalChoice {
+    Cancel,
+    ApproveOnce,
+    ApproveTaskSession { cap_micro_usd: u64 },
+}
 #[derive(Clone, PartialEq, Eq)]
 pub enum BoundlessReviewStep {
     SendForQuote,
-    Pay { upfront: u64, estimate: Option<u64>, expires: u64, recipient: String },
+    Pay {
+        upfront: u64,
+        estimate: Option<u64>,
+        expires: u64,
+        recipient: String,
+    },
 }
 #[derive(Clone, PartialEq, Eq)]
 pub struct BoundlessReview {
@@ -56,25 +67,52 @@ pub struct BoundlessReview {
     pub step: BoundlessReviewStep,
 }
 pub(super) struct Checkout {
-    cloud: Arc<CompositeUpstreamAdapter>, changes: watch::Sender<()>,
-    review: Mutex<Option<(Arc<BoundlessReview>, oneshot::Sender<BoundlessApprovalChoice>)>>,
-    task_sessions: Mutex<Vec<BoundlessTaskSession>>, session: watch::Sender<()>,
-    busy: tokio::sync::Mutex<()>, reconciling: tokio::sync::Mutex<()>,
+    cloud: Arc<CompositeUpstreamAdapter>,
+    changes: watch::Sender<()>,
+    review: Mutex<
+        Option<(
+            Arc<BoundlessReview>,
+            oneshot::Sender<BoundlessApprovalChoice>,
+        )>,
+    >,
+    task_sessions: Mutex<Vec<BoundlessTaskSession>>,
+    session: watch::Sender<()>,
+    busy: tokio::sync::Mutex<()>,
+    reconciling: tokio::sync::Mutex<()>,
 }
 pub(super) struct Reviewed {
-    approval: Approved, session: watch::Receiver<()>, from_block: u64, sender: Arc<SenderSidecarClient>,
-    cfg: CloakConfig, caller: Option<(Uuid, ConnectedAppPolicy)>, identity: String, task_session_app: Option<Uuid>,
+    approval: Approved,
+    session: watch::Receiver<()>,
+    from_block: u64,
+    sender: Arc<SenderSidecarClient>,
+    cfg: CloakConfig,
+    caller: Option<(Uuid, ConnectedAppPolicy)>,
+    identity: String,
+    task_session_app: Option<Uuid>,
 }
-impl Reviewed { pub(super) fn amount(&self) -> u64 { self.approval.approval.amount_micro_usd } }
+impl Reviewed {
+    pub(super) fn amount(&self) -> u64 {
+        self.approval.approval.amount_micro_usd
+    }
+}
 
-fn stopped(message: impl Into<String>) -> DoorFailure { DoorFailure::payment_required("boundless_review", message) }
-fn review_cancelled() -> DoorFailure { stopped("Review cancelled. No payment sent.") }
-fn chat_url() -> String { format!("{BOUNDLESS_X402_API_ORIGIN}{BOUNDLESS_X402_CHAT_PATH}") }
+fn stopped(message: impl Into<String>) -> DoorFailure {
+    DoorFailure::payment_required("boundless_review", message)
+}
+fn review_cancelled() -> DoorFailure {
+    stopped("Review cancelled. No payment sent.")
+}
+fn chat_url() -> String {
+    format!("{BOUNDLESS_X402_API_ORIGIN}{BOUNDLESS_X402_CHAT_PATH}")
+}
 fn via_tor(cfg: &CloakConfig) -> bool {
-    cfg.firewall_snapshot.token_tor || cfg.effective_security_profile() == cloak_core::SecurityProfile::AnonCloud
+    cfg.firewall_snapshot.token_tor
+        || cfg.effective_security_profile() == cloak_core::SecurityProfile::AnonCloud
 }
 fn check_route(cfg: &CloakConfig) -> Result<(), DoorFailure> {
-    if cfg.offline_session_enforced { return Err(stopped("Cloak is offline.")); }
+    if cfg.offline_session_enforced {
+        return Err(stopped("Cloak is offline."));
+    }
     if let Some(reason) = cfg.effective_security_profile().route_refusal(ROUTE) {
         return Err(DoorFailure::security_profile_blocked(reason));
     }
@@ -107,19 +145,29 @@ async fn race_session_cancel<T>(
 
 impl Checkout {
     async fn confirm(
-        &self, view: BoundlessReview, wait: Duration, session: &mut watch::Receiver<()>,
+        &self,
+        view: BoundlessReview,
+        wait: Duration,
+        session: &mut watch::Receiver<()>,
     ) -> Result<BoundlessApprovalChoice, DoorFailure> {
         struct Pending<'a>(&'a Checkout, Uuid);
         impl Drop for Pending<'_> {
             fn drop(&mut self) {
-                if let Ok(mut slot) = self.0.review.lock() { slot.take_if(|(r, _)| r.id == self.1); }
+                if let Ok(mut slot) = self.0.review.lock() {
+                    slot.take_if(|(r, _)| r.id == self.1);
+                }
                 self.0.changes.send_replace(());
             }
         }
         let (id, (tx, rx)) = (view.id, oneshot::channel());
         {
-            let mut cur = self.review.lock().map_err(|_| DoorFailure::boundless_unavailable())?;
-            if cur.as_ref().is_some_and(|(_, a)| !a.is_closed()) { return Err(stopped("Finish the current Boundless review first.")); }
+            let mut cur = self
+                .review
+                .lock()
+                .map_err(|_| DoorFailure::boundless_unavailable())?;
+            if cur.as_ref().is_some_and(|(_, a)| !a.is_closed()) {
+                return Err(stopped("Finish the current Boundless review first."));
+            }
             *cur = Some((Arc::new(view), tx));
         }
         let _pending = Pending(self, id);
@@ -130,7 +178,9 @@ impl Checkout {
             answer = tokio::time::timeout(wait, rx) => answer,
         };
         match answer {
-            Ok(Ok(BoundlessApprovalChoice::Cancel)) | Ok(Err(_)) => Err(stopped("Request cancelled. No payment sent.")),
+            Ok(Ok(BoundlessApprovalChoice::Cancel)) | Ok(Err(_)) => {
+                Err(stopped("Request cancelled. No payment sent."))
+            }
             Ok(Ok(choice)) => Ok(choice),
             Err(_) => Err(stopped("Review expired. No payment sent.")),
         }
@@ -140,32 +190,71 @@ impl Checkout {
 impl DoorState {
     pub fn with_boundless(mut self, cloud: Arc<CompositeUpstreamAdapter>) -> Self {
         self.boundless = Some(Arc::new(Checkout {
-            cloud, changes: self.changes.clone(), review: Mutex::new(None),
-            task_sessions: Mutex::new(Vec::new()), session: watch::channel(()).0,
-            busy: tokio::sync::Mutex::new(()), reconciling: tokio::sync::Mutex::new(()),
+            cloud,
+            changes: self.changes.clone(),
+            review: Mutex::new(None),
+            task_sessions: Mutex::new(Vec::new()),
+            session: watch::channel(()).0,
+            busy: tokio::sync::Mutex::new(()),
+            reconciling: tokio::sync::Mutex::new(()),
         }));
         self
     }
-    fn checkout(&self) -> Result<&Checkout, DoorFailure> { self.boundless.as_deref().ok_or_else(DoorFailure::boundless_unavailable) }
+    fn checkout(&self) -> Result<&Checkout, DoorFailure> {
+        self.boundless
+            .as_deref()
+            .ok_or_else(DoorFailure::boundless_unavailable)
+    }
     pub fn boundless_review(&self) -> Option<Arc<BoundlessReview>> {
-        self.boundless.as_ref()?.review.lock().ok()?.as_ref().filter(|(_, r)| !r.is_closed()).map(|(v, _)| Arc::clone(v))
+        self.boundless
+            .as_ref()?
+            .review
+            .lock()
+            .ok()?
+            .as_ref()
+            .filter(|(_, r)| !r.is_closed())
+            .map(|(v, _)| Arc::clone(v))
     }
     pub fn answer_boundless_review(&self, id: Uuid, approved: bool) -> bool {
-        let choice = if approved { BoundlessApprovalChoice::ApproveOnce } else { BoundlessApprovalChoice::Cancel };
+        let choice = if approved {
+            BoundlessApprovalChoice::ApproveOnce
+        } else {
+            BoundlessApprovalChoice::Cancel
+        };
         self.answer_boundless_review_choice(id, choice)
     }
-    pub fn answer_boundless_review_choice(&self, id: Uuid, choice: BoundlessApprovalChoice) -> bool {
-        let Ok(mut slot) = self.checkout().ok().and_then(|c| c.review.lock().ok()).ok_or(()) else { return false };
-        slot.take_if(|(r, _)| r.id == id).is_some_and(|(_, a)| a.send(choice).is_ok())
+    pub fn answer_boundless_review_choice(
+        &self,
+        id: Uuid,
+        choice: BoundlessApprovalChoice,
+    ) -> bool {
+        let Ok(mut slot) = self
+            .checkout()
+            .ok()
+            .and_then(|c| c.review.lock().ok())
+            .ok_or(())
+        else {
+            return false;
+        };
+        slot.take_if(|(r, _)| r.id == id)
+            .is_some_and(|(_, a)| a.send(choice).is_ok())
     }
     pub fn boundless_task_sessions(&self) -> Vec<BoundlessTaskSession> {
-        let Some(mut list) = self.boundless.as_ref().and_then(|c| c.task_sessions.lock().ok()) else { return Vec::new() };
+        let Some(mut list) = self
+            .boundless
+            .as_ref()
+            .and_then(|c| c.task_sessions.lock().ok())
+        else {
+            return Vec::new();
+        };
         let now = Utc::now().timestamp();
         list.retain(|s| s.expires_at_unix > now && s.spent_micro_usd < s.cap_micro_usd);
         list.clone()
     }
     pub fn revoke_boundless_task_session(&self, app_id: Uuid) {
-        if let Some(c) = &self.boundless && let Ok(mut list) = c.task_sessions.lock() {
+        if let Some(c) = &self.boundless
+            && let Ok(mut list) = c.task_sessions.lock()
+        {
             list.retain(|s| s.app_id != app_id);
             self.changes.send_replace(());
         }
@@ -173,8 +262,12 @@ impl DoorState {
     pub fn cancel_boundless_review(&self) {
         if let Some(c) = &self.boundless {
             c.session.send_replace(());
-            if let Ok(mut slot) = c.review.lock() { slot.take(); }
-            if let Ok(mut list) = c.task_sessions.lock() { list.clear(); }
+            if let Ok(mut slot) = c.review.lock() {
+                slot.take();
+            }
+            if let Ok(mut list) = c.task_sessions.lock() {
+                list.clear();
+            }
             self.changes.send_replace(());
         }
     }
@@ -186,15 +279,26 @@ impl DoorState {
         let cfg = self.config();
         check_route(&cfg)?;
         match route {
-            DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey | DoorRoute::Tempo => self.models(route).await,
+            DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey | DoorRoute::Tempo => {
+                self.models(route).await
+            }
             _ => Err(stopped("Choose a Boundless payment method.")),
         }
     }
-    fn current(&self, cfg: &CloakConfig, caller: &Option<(Uuid, ConnectedAppPolicy)>, payer: &str) -> Result<(), DoorFailure> {
+    fn current(
+        &self,
+        cfg: &CloakConfig,
+        caller: &Option<(Uuid, ConnectedAppPolicy)>,
+        payer: &str,
+    ) -> Result<(), DoorFailure> {
         check_route(cfg)?;
         if let Some((id, policy)) = caller {
-            if let Some(err) = self.refusal_before_send(*id, ROUTE) { return Err(err); }
-            if self.app_policy(*id).as_ref() != Some(policy) { return Err(stopped("App permissions changed.")); }
+            if let Some(err) = self.refusal_before_send(*id, ROUTE) {
+                return Err(err);
+            }
+            if self.app_policy(*id).as_ref() != Some(policy) {
+                return Err(stopped("App permissions changed."));
+            }
         }
         if &self.config() != cfg || self.checkout()?.cloud.boundless_payer()? != payer {
             return Err(stopped("Wallet or settings changed. Review again."));
@@ -202,97 +306,203 @@ impl DoorState {
         Ok(())
     }
     pub(super) async fn review_boundless(
-        &self, raw: &[u8], model: &str, attempt: String,
-        app: Option<&AdmittedApp>, price: Option<Pricing>, cap: Option<u64>,
+        &self,
+        raw: &[u8],
+        model: &str,
+        attempt: String,
+        app: Option<&AdmittedApp>,
+        price: Option<Pricing>,
+        cap: Option<u64>,
     ) -> Result<Reviewed, DoorFailure> {
         let checkout = self.checkout()?;
         let mut session = checkout.session.subscribe();
-        let _busy = checkout.busy.try_lock().map_err(|_| stopped("Another Boundless request is in review."))?;
+        let _busy = checkout
+            .busy
+            .try_lock()
+            .map_err(|_| stopped("Another Boundless request is in review."))?;
         let cfg = self.config();
         check_route(&cfg)?;
-        let caller = app.map(|a| {
-            let p = self.app_policy(a.id).ok_or_else(DoorFailure::boundless_unavailable)?;
-            if a.agent || p.local_only || p.route.unwrap_or(cfg.default_route) != ROUTE
-                || p.model_override.as_deref().is_some_and(|m| !m.is_empty() && m != model)
-            { return Err(stopped("Choose the permitted Boundless model.")); }
-            Ok((a.id, p))
-        }).transpose()?;
+        let caller = app
+            .map(|a| {
+                let p = self
+                    .app_policy(a.id)
+                    .ok_or_else(DoorFailure::boundless_unavailable)?;
+                if a.agent
+                    || p.local_only
+                    || p.route.unwrap_or(cfg.default_route) != ROUTE
+                    || p.model_override
+                        .as_deref()
+                        .is_some_and(|m| !m.is_empty() && m != model)
+                {
+                    return Err(stopped("Choose the permitted Boundless model."));
+                }
+                Ok((a.id, p))
+            })
+            .transpose()?;
         let wallet = checkout.cloud.boundless_payer()?;
         self.current(&cfg, &caller, &wallet)?;
-        if self.all_spend_receipts().iter().any(|r| r.blocks_boundless_for(&wallet))
-        { return Err(stopped("Checking your last Boundless payment.")); }
+        if self
+            .all_spend_receipts()
+            .iter()
+            .any(|r| r.blocks_boundless_for(&wallet))
+        {
+            return Err(stopped("Checking your last Boundless payment."));
+        }
         let (via_tor, cap) = (via_tor(&cfg), cap.unwrap_or(MAX_UPFRONT).min(MAX_UPFRONT));
         let env = Envelope {
-            attempt_id: attempt, caller: app.map_or_else(|| "chat".to_owned(), |a| a.id.to_string()),
-            model: model.into(), payer: wallet.clone(), network: SURPLUS_BASE_NETWORK.into(),
+            attempt_id: attempt,
+            caller: app.map_or_else(|| "chat".to_owned(), |a| a.id.to_string()),
+            model: model.into(),
+            payer: wallet.clone(),
+            network: SURPLUS_BASE_NETWORK.into(),
             transport: if via_tor { "tor" } else { "direct" }.into(),
             policy_revision: cloak_core::jcs::sha256_prefixed_jcs(&(&cfg.spend_policy, &caller))
                 .map_err(|_| DoorFailure::invalid("Invalid spending settings."))?,
-            cap_micro_usd: cap, agent: app.is_some_and(|a| a.agent),
+            cap_micro_usd: cap,
+            agent: app.is_some_and(|a| a.agent),
         };
-        let body = std::str::from_utf8(raw).map_err(|_| DoorFailure::invalid("Expected a text request."))?;
+        let body = std::str::from_utf8(raw)
+            .map_err(|_| DoorFailure::invalid("Expected a text request."))?;
         let request = env.prepare(body.to_owned()).map_err(DoorFailure::invalid)?;
-        let json: Value = serde_json::from_slice(raw).map_err(|_| DoorFailure::invalid("Invalid request."))?;
-        let messages: Vec<_> = json["messages"].as_array().into_iter().flatten()
-            .map(|m| (m["role"].as_str().unwrap_or_default().to_owned(), m["content"].as_str().unwrap_or_default().to_owned())).collect();
+        let json: Value =
+            serde_json::from_slice(raw).map_err(|_| DoorFailure::invalid("Invalid request."))?;
+        let messages: Vec<_> = json["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| {
+                (
+                    m["role"].as_str().unwrap_or_default().to_owned(),
+                    m["content"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect();
         let bytes: usize = messages.iter().map(|(_, t)| t.len()).sum();
-        let output = json["max_tokens"].as_u64().or_else(|| json["max_completion_tokens"].as_u64()).unwrap_or_default();
+        let output = json["max_tokens"]
+            .as_u64()
+            .or_else(|| json["max_completion_tokens"].as_u64())
+            .unwrap_or_default();
         let mut review = BoundlessReview {
-            id: Uuid::new_v4(), app_id: app.map(|a| a.id), app_name: app.map(|a| a.name.clone()),
-            model: model.into(), messages, payer: wallet.clone(), via_tor, cap_micro_usd: cap, step: BoundlessReviewStep::SendForQuote,
+            id: Uuid::new_v4(),
+            app_id: app.map(|a| a.id),
+            app_name: app.map(|a| a.name.clone()),
+            model: model.into(),
+            messages,
+            payer: wallet.clone(),
+            via_tor,
+            cap_micro_usd: cap,
+            step: BoundlessReviewStep::SendForQuote,
         };
         let now = Utc::now().timestamp();
-        let active_session = app.and_then(|a| checkout.task_sessions.lock().ok()?.iter().find(|s| {
-            s.app_id == a.id && s.model == model && s.payer.eq_ignore_ascii_case(&wallet)
-                && s.expires_at_unix > now && s.spent_micro_usd < s.cap_micro_usd
-        }).cloned());
-        if active_session.is_none() { checkout.confirm(review.clone(), QUOTE_LIFETIME, &mut session).await?; }
+        let active_session = app.and_then(|a| {
+            checkout
+                .task_sessions
+                .lock()
+                .ok()?
+                .iter()
+                .find(|s| {
+                    s.app_id == a.id
+                        && s.model == model
+                        && s.payer.eq_ignore_ascii_case(&wallet)
+                        && s.expires_at_unix > now
+                        && s.spent_micro_usd < s.cap_micro_usd
+                })
+                .cloned()
+        });
+        if active_session.is_none() {
+            checkout
+                .confirm(review.clone(), QUOTE_LIFETIME, &mut session)
+                .await?;
+        }
         let sender = checkout.cloud.provider_sender(via_tor).await?;
         self.current(&cfg, &caller, &wallet)?;
         let identity = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let (status, headers, response) = race_session(&mut session, async {
-            sender.provider_whole("boundless_x402", &identity, "POST", &chat_url(), request_headers(None), Some(raw))
-                .await.map_err(|_| stopped("Couldn’t get a quote. No payment sent."))
-        }, review_cancelled()).await?;
+        let (status, headers, response) = race_session(
+            &mut session,
+            async {
+                sender
+                    .provider_whole(
+                        "boundless_x402",
+                        &identity,
+                        "POST",
+                        &chat_url(),
+                        request_headers(None),
+                        Some(raw),
+                    )
+                    .await
+                    .map_err(|_| stopped("Couldn’t get a quote. No payment sent."))
+            },
+            review_cancelled(),
+        )
+        .await?;
         if status != 402 {
-            let mut err = stopped(format!("Boundless returned HTTP {status}. No payment sent."));
+            let mut err = stopped(format!(
+                "Boundless returned HTTP {status}. No payment sent."
+            ));
             err.retry_after = headers.get("retry-after").and_then(|v| v.parse().ok());
             return Err(err);
         }
         let mut quote = Quote {
-            envelope: env, body: request.body, request_hash: request.request_hash,
-            required: headers.get("payment-required").cloned().ok_or_else(DoorFailure::invalid_upstream)?,
-            challenge_body: String::from_utf8(response).map_err(|_| DoorFailure::invalid_upstream())?,
-            reservation_id: Uuid::new_v4().to_string(), reserved_micro_usd: cap,
+            envelope: env,
+            body: request.body,
+            request_hash: request.request_hash,
+            required: headers
+                .get("payment-required")
+                .cloned()
+                .ok_or_else(DoorFailure::invalid_upstream)?,
+            challenge_body: String::from_utf8(response)
+                .map_err(|_| DoorFailure::invalid_upstream())?,
+            reservation_id: Uuid::new_v4().to_string(),
+            reserved_micro_usd: cap,
         };
         let amount = quote.review().map_err(stopped)?.amount_micro_usd;
         quote.reserved_micro_usd = amount;
         let approval = quote.review().map_err(stopped)?;
         #[derive(Deserialize)]
-        struct Funds { block: u64, balance: u64 }
+        struct Funds {
+            block: u64,
+            balance: u64,
+        }
         self.current(&cfg, &caller, &wallet)?;
         let bal = sender.boundless_read(json!({"kind": "balance", "payer": wallet}));
         let funds: Funds = race_session(&mut session, bal, review_cancelled()).await?;
-        if funds.balance < amount { return Err(stopped("Insufficient USDC on Base.")); }
+        if funds.balance < amount {
+            return Err(stopped("Insufficient USDC on Base."));
+        }
         self.current(&cfg, &caller, &wallet)?;
-        let covered = active_session.as_ref().is_some_and(|s| s.spent_micro_usd.saturating_add(amount) <= s.cap_micro_usd);
+        let covered = active_session
+            .as_ref()
+            .is_some_and(|s| s.spent_micro_usd.saturating_add(amount) <= s.cap_micro_usd);
         let mut task_session_app = covered.then(|| app.map(|a| a.id)).flatten();
         if !covered {
             review.id = Uuid::new_v4();
             review.step = BoundlessReviewStep::Pay {
-                upfront: amount, estimate: price.and_then(|p| p.boundless_estimate(bytes, output, amount)),
-                expires: approval.valid_before, recipient: approval.pay_to.clone(),
+                upfront: amount,
+                estimate: price.and_then(|p| p.boundless_estimate(bytes, output, amount)),
+                expires: approval.valid_before,
+                recipient: approval.pay_to.clone(),
             };
-            let rem = approval.valid_before.saturating_sub(Utc::now().timestamp() as u64);
-            let choice = checkout.confirm(review, Duration::from_secs(rem), &mut session).await?;
-            if let (BoundlessApprovalChoice::ApproveTaskSession { cap_micro_usd }, Some(admitted)) = (choice, app)
-                && cap_micro_usd >= amount && cap_micro_usd <= MAX_UPFRONT
+            let rem = approval
+                .valid_before
+                .saturating_sub(Utc::now().timestamp() as u64);
+            let choice = checkout
+                .confirm(review, Duration::from_secs(rem), &mut session)
+                .await?;
+            if let (BoundlessApprovalChoice::ApproveTaskSession { cap_micro_usd }, Some(admitted)) =
+                (choice, app)
+                && cap_micro_usd >= amount
+                && cap_micro_usd <= MAX_UPFRONT
             {
                 if let Ok(mut list) = checkout.task_sessions.lock() {
                     list.retain(|s| s.app_id != admitted.id);
                     list.push(BoundlessTaskSession {
-                        app_id: admitted.id, app_name: admitted.name.clone(), model: model.into(), payer: wallet.clone(),
-                        cap_micro_usd, spent_micro_usd: 0, expires_at_unix: Utc::now().timestamp().saturating_add(TASK_SESSION_SECS),
+                        app_id: admitted.id,
+                        app_name: admitted.name.clone(),
+                        model: model.into(),
+                        payer: wallet.clone(),
+                        cap_micro_usd,
+                        spent_micro_usd: 0,
+                        expires_at_unix: Utc::now().timestamp().saturating_add(TASK_SESSION_SECS),
                     });
                     task_session_app = Some(admitted.id);
                 }
@@ -300,42 +510,87 @@ impl DoorState {
             }
         }
         Ok(Reviewed {
-            session, approval: Approved { quote, approval }, from_block: funds.block,
-            sender, cfg, caller, identity, task_session_app,
+            session,
+            approval: Approved { quote, approval },
+            from_block: funds.block,
+            sender,
+            cfg,
+            caller,
+            identity,
+            task_session_app,
         })
     }
-    pub(super) async fn submit_boundless(&self, payment: Reviewed) -> Result<response::PaidResponse, DoorFailure> {
-        let Reviewed { mut session, approval, sender, from_block, cfg, caller, identity, task_session_app } = payment;
+    pub(super) async fn submit_boundless(
+        &self,
+        payment: Reviewed,
+    ) -> Result<response::PaidResponse, DoorFailure> {
+        let Reviewed {
+            mut session,
+            approval,
+            sender,
+            from_block,
+            cfg,
+            caller,
+            identity,
+            task_session_app,
+        } = payment;
         let (raw, model, payer, cap_micro_usd, amount) = (
-            approval.quote.body.clone(), approval.quote.envelope.model.clone(),
+            approval.quote.body.clone(),
+            approval.quote.envelope.model.clone(),
             approval.quote.envelope.payer.clone(),
-            approval.quote.envelope.cap_micro_usd, approval.approval.amount_micro_usd,
+            approval.quote.envelope.cap_micro_usd,
+            approval.approval.amount_micro_usd,
         );
         let checkout = self.checkout()?;
-        let busy = checkout.busy.try_lock().map_err(|_| stopped("Another Boundless request is in progress."))?;
+        let busy = checkout
+            .busy
+            .try_lock()
+            .map_err(|_| stopped("Another Boundless request is in progress."))?;
         self.current(&cfg, &caller, &payer)?;
         let app = caller.as_ref().map(|(id, _)| *id);
-        let caps = caller.as_ref().map(|(_, p)| AppLimits {
-            daily: p.daily_limit_micro_usd, monthly: p.monthly_limit_micro_usd, per_call: p.per_request_limit_micro_usd,
-        }).unwrap_or_default();
-        let id = self.try_lock_inner()?.spend_ledger
-            .reserve_boundless(&approval, app, caps, &cfg.spend_policy, from_block).map_err(stopped)?;
+        let caps = caller
+            .as_ref()
+            .map(|(_, p)| AppLimits {
+                daily: p.daily_limit_micro_usd,
+                monthly: p.monthly_limit_micro_usd,
+                per_call: p.per_request_limit_micro_usd,
+            })
+            .unwrap_or_default();
+        let id = self
+            .try_lock_inner()?
+            .spend_ledger
+            .reserve_boundless(&approval, app, caps, &cfg.spend_policy, from_block)
+            .map_err(stopped)?;
         self.changes.send_replace(());
         let check_task_session = |commit: bool| -> Result<(), DoorFailure> {
-            let Some(app_id) = task_session_app else { return Ok(()); };
-            let mut list = checkout.task_sessions.lock().map_err(|_| DoorFailure::boundless_unavailable())?;
+            let Some(app_id) = task_session_app else {
+                return Ok(());
+            };
+            let mut list = checkout
+                .task_sessions
+                .lock()
+                .map_err(|_| DoorFailure::boundless_unavailable())?;
             let now = Utc::now().timestamp();
             let Some(s) = list.iter_mut().find(|s| {
-                s.app_id == app_id && s.model == model && s.payer.eq_ignore_ascii_case(&payer)
-                    && s.expires_at_unix > now && s.spent_micro_usd.saturating_add(amount) <= s.cap_micro_usd
+                s.app_id == app_id
+                    && s.model == model
+                    && s.payer.eq_ignore_ascii_case(&payer)
+                    && s.expires_at_unix > now
+                    && s.spent_micro_usd.saturating_add(amount) <= s.cap_micro_usd
             }) else {
-                return Err(stopped("Boundless task session expired, was revoked, or exceeded its cap. Review again."));
+                return Err(stopped(
+                    "Boundless task session expired, was revoked, or exceeded its cap. Review again.",
+                ));
             };
-            if commit { s.spent_micro_usd = s.spent_micro_usd.saturating_add(amount); }
+            if commit {
+                s.spent_micro_usd = s.spent_micro_usd.saturating_add(amount);
+            }
             Ok(())
         };
         let sign = || {
-            if session.has_changed().unwrap_or(true) { return Err(review_cancelled()); }
+            if session.has_changed().unwrap_or(true) {
+                return Err(review_cancelled());
+            }
             self.current(&cfg, &caller, &payer)?;
             check_task_session(false)?;
             // Durably mark PossiblySent BEFORE creating signed payment bytes.
@@ -344,15 +599,32 @@ impl DoorState {
         };
         let signature = match sign() {
             Ok(sig) => sig,
-            Err(error) => { self.record(id, BoundlessProof::NotSigned)?; return Err(error); }
+            Err(error) => {
+                self.record(id, BoundlessProof::NotSigned)?;
+                return Err(error);
+            }
         };
         let _ = check_task_session(true);
         drop(busy);
-        let response = match race_session(&mut session, async {
-            sender.provider_stream(
-                "boundless_x402", &identity, "POST", &chat_url(), request_headers(Some(&signature)), Some(raw.as_bytes()),
-            ).await.map_err(|_| response::uncertain())
-        }, response::uncertain()).await {
+        let response = match race_session(
+            &mut session,
+            async {
+                sender
+                    .provider_stream(
+                        "boundless_x402",
+                        &identity,
+                        "POST",
+                        &chat_url(),
+                        request_headers(Some(&signature)),
+                        Some(raw.as_bytes()),
+                    )
+                    .await
+                    .map_err(|_| response::uncertain())
+            },
+            response::uncertain(),
+        )
+        .await
+        {
             Ok(resp) => resp,
             Err(err) => {
                 if let Err(rec_err) = self.record(id, BoundlessProof::NeedsReconciliation) {
@@ -361,7 +633,14 @@ impl DoorState {
                 return Err(err);
             }
         };
-        match response::PaidResponse::new(self.clone(), sender, id, cap_micro_usd, response, session) {
+        match response::PaidResponse::new(
+            self.clone(),
+            sender,
+            id,
+            cap_micro_usd,
+            response,
+            session,
+        ) {
             Ok(paid) => Ok(paid),
             Err(err) => {
                 if let Err(rec_err) = self.record(id, BoundlessProof::NeedsReconciliation) {
@@ -411,7 +690,9 @@ impl DoorState {
             .try_lock()
             .map_err(|_| stopped("Another Boundless request is in progress."))?;
         if *cancel.borrow() {
-            return Err(DoorFailure::cancelled("Nanocode Boundless run was stopped."));
+            return Err(DoorFailure::cancelled(
+                "Nanocode Boundless run was stopped.",
+            ));
         }
         let cfg = self.config();
         check_route(&cfg)?;
@@ -428,7 +709,9 @@ impl DoorState {
         self.current(&cfg, &None, &wallet)?;
 
         let has_blocking = || {
-            self.all_spend_receipts().iter().any(|r| r.blocks_boundless_for(&wallet))
+            self.all_spend_receipts()
+                .iter()
+                .any(|r| r.blocks_boundless_for(&wallet))
         };
         if has_blocking() {
             let can_quick_check = self.all_spend_receipts().iter().any(|r| {
@@ -457,7 +740,8 @@ impl DoorState {
         let cap = req.cap_micro_usd.min(MAX_UPFRONT);
         // Fit an unspecified worker output length before requesting a quote. The
         // exact upfront quote is still checked against the approved ceiling.
-        let pricing = self.cached_models(DoorRoute::BoundlessX402)
+        let pricing = self
+            .cached_models(DoorRoute::BoundlessX402)
             .and_then(|list| Pricing::for_request(&list, &req.model, None));
         let (body, _) = hold::plan(req.raw_body, pricing, Some(cap));
         let body_json = normalize_boundless_x402_body(&body, &req.model, false, 4096, true)?;
@@ -496,7 +780,9 @@ impl DoorState {
         )
         .await?;
         if status != 402 {
-            let mut err = stopped(format!("Boundless returned HTTP {status}. No payment sent."));
+            let mut err = stopped(format!(
+                "Boundless returned HTTP {status}. No payment sent."
+            ));
             err.retry_after = headers.get("retry-after").and_then(|v| v.parse().ok());
             return Err(err);
         }
@@ -510,7 +796,8 @@ impl DoorState {
                 .or_else(|| headers.get("x-payment-required"))
                 .cloned()
                 .ok_or_else(DoorFailure::invalid_upstream)?,
-            challenge_body: String::from_utf8(response).map_err(|_| DoorFailure::invalid_upstream())?,
+            challenge_body: String::from_utf8(response)
+                .map_err(|_| DoorFailure::invalid_upstream())?,
             reservation_id: reservation_uuid.to_string(),
             reserved_micro_usd: cap,
         };
@@ -583,7 +870,10 @@ impl DoorState {
 
         if let Err(err_msg) = hooks.on_reserved(id, &binding, &request_hash, amount) {
             self.record(id, BoundlessProof::NotSigned)?;
-            return Err(DoorFailure::unavailable("boundless_ledger_persist_failed", err_msg));
+            return Err(DoorFailure::unavailable(
+                "boundless_ledger_persist_failed",
+                err_msg,
+            ));
         }
 
         let cancel_before_sign = |reason: String| -> Result<(), DoorFailure> {
@@ -595,7 +885,9 @@ impl DoorState {
 
         if *cancel.borrow() || session.has_changed().unwrap_or(true) {
             cancel_before_sign("Stopped before signing.".into())?;
-            return Err(DoorFailure::cancelled("Nanocode Boundless run was stopped."));
+            return Err(DoorFailure::cancelled(
+                "Nanocode Boundless run was stopped.",
+            ));
         }
         if let Err(err) = self.current(&cfg, &None, &wallet) {
             cancel_before_sign(err.message.clone())?;
@@ -620,7 +912,10 @@ impl DoorState {
                         .with_detail(cancel_err.message),
                 );
             }
-            return Err(DoorFailure::unavailable("boundless_ledger_persist_failed", msg));
+            return Err(DoorFailure::unavailable(
+                "boundless_ledger_persist_failed",
+                msg,
+            ));
         }
 
         let signature = match checkout.cloud.sign_boundless(approved) {
@@ -722,9 +1017,7 @@ impl DoorState {
             .and_then(|p| p.debit);
         let debit_finalized = observed.as_ref().is_some_and(|d| d.finalized);
         let verified_debit_tx = observed.map(|d| d.transaction);
-        if debit_finalized
-            && let Some(ref tx_hash) = verified_debit_tx
-        {
+        if debit_finalized && let Some(ref tx_hash) = verified_debit_tx {
             hooks
                 .on_verified_debit(id, tx_hash, amount)
                 .map_err(|e| DoorFailure::unavailable("boundless_ledger_persist_failed", e))?;
@@ -742,7 +1035,11 @@ impl DoorState {
         })
     }
     pub async fn boundless_chat(
-        &self, body: &[u8], model: &str, attempt: String, map: RedactionMap,
+        &self,
+        body: &[u8],
+        model: &str,
+        attempt: String,
+        map: RedactionMap,
     ) -> Result<mpsc::Receiver<StreamEvent>, DoorFailure> {
         let list = self.boundless_models().await?;
         if !ordered_ids(&list).is_some_and(|ids| ids.iter().any(|entry| entry == model)) {
@@ -750,11 +1047,23 @@ impl DoorState {
         }
         let policy = self.config().spend_policy;
         let cap = policy.enabled.then_some(policy.per_call_limit_micro_usd);
-        let pay = self.review_boundless(body, model, attempt, None, Pricing::in_list(&list, model), cap).await?;
+        let pay = self
+            .review_boundless(
+                body,
+                model,
+                attempt,
+                None,
+                Pricing::in_list(&list, model),
+                cap,
+            )
+            .await?;
         self.submit_boundless(pay).await?.stream(model, Some(map))
     }
     fn record(&self, id: Uuid, event: BoundlessProof) -> Result<(), DoorFailure> {
-        self.try_lock_inner()?.spend_ledger.record_boundless(id, event).map_err(stopped)?;
+        self.try_lock_inner()?
+            .spend_ledger
+            .record_boundless(id, event)
+            .map_err(stopped)?;
         self.changes.send_replace(());
         Ok(())
     }
@@ -762,6 +1071,9 @@ impl DoorState {
 
 fn request_headers(signature: Option<&str>) -> std::collections::BTreeMap<String, String> {
     let mut headers = cloak_core::build_boundless_x402_headers(signature);
-    headers.insert("accept".into(), "text/event-stream, application/json".into());
+    headers.insert(
+        "accept".into(),
+        "text/event-stream, application/json".into(),
+    );
     headers
 }

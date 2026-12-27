@@ -120,25 +120,37 @@ pub fn describe_action(tool: &Value, arguments: &Value, availability: &str) -> V
     let required = domain_required_scopes(name, arguments, false);
     let mut action = describe(tool, required, availability);
     action["assignableRead"] = json!(crate::delegate_mcp::assignment::can_assign(name, arguments));
-    if matches!(name, super::shared_wallet::LIST | super::shared_wallet::PROPOSE) {
+    if matches!(
+        name,
+        super::shared_wallet::LIST | super::shared_wallet::PROPOSE
+    ) {
         let proposal = name == super::shared_wallet::PROPOSE;
         action["access"] = json!("checkWalletGrantAtUse");
         action["walletPermission"] = json!(if proposal { "propose" } else { "receive" });
-        action["output"] = json!(if proposal { "Unsigned draft ID" } else { "Shared Base addresses" });
+        action["output"] = json!(if proposal {
+            "Unsigned draft ID"
+        } else {
+            "Shared Base addresses"
+        });
         action["cost"] = json!("On device. No spending.");
         action["reviewIn"] = json!(["Wallets"]);
-        action["verify"] = json!("Unlock Private and check this app's account permission in Wallets.");
+        action["verify"] =
+            json!("Unlock Private and check this app's account permission in Wallets.");
     }
     if name == super::starfish::TOOL {
         action["output"] = json!("Private Inbox draft ID only. No wallet access.");
         action["cost"] = json!("On device. No spending.");
-        action["disclosure"]["saved"] = json!("Action, asset, amount and full address when supplied.");
+        action["disclosure"]["saved"] =
+            json!("Action, asset, amount and full address when supplied.");
         action["verify"] = json!("Review the draft in Private Inbox before approving separately.");
         action["reviewIn"] = json!(["Private Inbox", "Starfish"]);
     }
     if matches!(name, "cloak_assign" | "cloak_delegate") {
         let assignment = name == "cloak_assign";
-        let cloud = matches!(arguments["target"].as_str().map(str::trim), Some("cloud" | "waterfall"));
+        let cloud = matches!(
+            arguments["target"].as_str().map(str::trim),
+            Some("cloud" | "waterfall")
+        );
         let control = assignment && required.is_empty();
         action["output"] = json!(if control {
             "Task state, pacing while active and recorded activity IDs"

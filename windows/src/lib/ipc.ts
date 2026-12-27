@@ -62,7 +62,30 @@ export const cloakIpc = {
     getLocalModelsEnhanced: r0<T.LocalModelsEnhancedDto>(), checkLocalModelUpdates: r0<T.ModelUpdateInfoDto[]>(), openUserModelOverrides: r0<T.UserModelOverridesReportDto>(),
     listPinnedModelArtifacts: r0<T.PinnedArtifactStoreDto>(), verifyPhala: r0<T.PhalaCheckResultDto>(), getModelShareStatus: r0<T.ModelShareStatusDto>(), listCrossSeedRoots: r0<T.DiscoveredModelRootDto[]>(),
     getHermesStatus: r0<T.HermesInstallationStatusDto>(), getHermesRemoteMcpStatus: r0<T.HermesRemoteMcpStatusDto>(),
-    fetchAntscanMarketplace: r0<{ status?: string; updatedAt?: number; totals?: { activePeers?: number; activeOfferings?: number; uniqueServices?: number; sellerCount?: number }; offerings?: Array<{ id: string; peerId?: string; sellerName?: string; provider?: string; service: string; serviceDisplayName?: string | null; inputUsdPerMillion?: number; outputUsdPerMillion?: number; cachedInputUsdPerMillion?: number | null; hasPricedUnits?: boolean; currentLoad?: number; maxConcurrency?: number }> }>(),
+    fetchAntscanMarketplace: r0<{
+      status?: string;
+      updatedAt?: number;
+      totals?: {
+        activePeers?: number;
+        activeOfferings?: number;
+        uniqueServices?: number;
+        sellerCount?: number;
+      };
+      offerings?: Array<{
+        id: string;
+        peerId?: string;
+        sellerName?: string;
+        provider?: string;
+        service: string;
+        serviceDisplayName?: string | null;
+        inputUsdPerMillion?: number;
+        outputUsdPerMillion?: number;
+        cachedInputUsdPerMillion?: number | null;
+        hasPricedUnits?: boolean;
+        currentLoad?: number;
+        maxConcurrency?: number;
+      }>;
+    }>(),
     getPlatformIsolationPosture: r0<T.PlatformIsolationPostureDto>(),
     getKvCacheStatus: r0<T.EncryptedKvCacheStatusDto>(), shredKvCache: r0<{ shreddedCount: number; status: T.EncryptedKvCacheStatusDto }>(), getRewordingModel: r0<T.RewordingModelDto>(), downloadRewordingModel: r0<T.RewordingModelDto>(),
     getManagedLlamaStatus: r0<T.ManagedLlamaStatusDto>(), stopManagedLlama: r0<T.ManagedLlamaStatusDto>(), startedCommands: r0<string[][]>(), readMemory: r0<T.MemoryDto>(),
@@ -159,7 +182,12 @@ export const cloakIpc = {
   }),
   ...bindSig({
     onAppsChanged: "cloak://apps-changed", onActivityChanged: "cloak://activity-changed", onTorChanged: "cloak://tor-changed", onCoverLogChanged: "cloak://cover-log-changed",
-    onQuickBarHidden: "cloak://quickbar-hidden", onCommandWheelReleased: "cloak://commandwheel-released", onCommandWheelHidden: "cloak://commandwheel-hidden", onPhoneCompanionUpdated: "cloak://phone-companion-updated", onTaskmarketProposal: "taskmarket-proposal", onPearlStateUpdated: "cloak://pearl-state-updated",
+    onQuickBarHidden: "cloak://quickbar-hidden",
+    onCommandWheelReleased: "cloak://commandwheel-released",
+    onCommandWheelHidden: "cloak://commandwheel-hidden",
+    onPhoneCompanionUpdated: "cloak://phone-companion-updated",
+    onTaskmarketProposal: "taskmarket-proposal",
+    onPearlStateUpdated: "cloak://pearl-state-updated",
   }),
   probeConnectedApp: (appId?: string | null, toolId?: string | null): Promise<T.DoorConnectionCheck> => rpc("probe_connected_app", { appId: appId ?? null, toolId: toolId ?? null }),
   setDefaultRoute: (route: T.DoorRoute, smartAutoFailover?: boolean): Promise<T.AppStateSnapshot> => rpc("set_default_route", { route, smartAutoFailover }),
@@ -207,11 +235,60 @@ export const cloakIpc = {
   getPirateFaceHome: bindOpts<{ apiBase?: string | null; viaTor?: boolean }, T.PirateFaceHomeDto>("get_pirateface_home", { apiBase: null, viaTor: false }),
   lookupPirateFaceRepo: bindOpts<{ repoId: string; quant?: string | null; apiBase?: string | null; viaTor?: boolean }, T.PirateFaceLookupDto>("lookup_pirateface_repo", { quant: null, apiBase: null, viaTor: false }),
   startPirateFaceDownload: bindOpts<
-    { repoId: string; quant?: string | null; includePatterns?: string[]; licenseHint?: string | null; expectedRevision?: string | null; expectedInfohash?: string | null; expectedManifestFingerprint?: string | null; apiBase?: string | null; useP2p: boolean; transportMode?: T.DownloadTransportMode | null; allowDht?: boolean; viaTor?: boolean; explicitP2pConsent: boolean },
+    {
+      repoId: string;
+      quant?: string | null;
+      includePatterns?: string[];
+      licenseHint?: string | null;
+      expectedRevision?: string | null;
+      expectedInfohash?: string | null;
+      expectedManifestFingerprint?: string | null;
+      apiBase?: string | null;
+      useP2p: boolean;
+      transportMode?: T.DownloadTransportMode | null;
+      allowDht?: boolean;
+      viaTor?: boolean;
+      explicitP2pConsent: boolean;
+    },
     T.LiveModelShareTransferDto
-  >("start_pirateface_download", { quant: null, includePatterns: [], licenseHint: null, expectedRevision: null, expectedInfohash: null, expectedManifestFingerprint: null, apiBase: null, transportMode: null, allowDht: true, viaTor: false }),
-  startOpenFaceDownload: bindOpts<{ selection: T.OpenFaceSelectionDto; includePatterns?: string[]; useP2p: boolean; transportMode?: T.DownloadTransportMode | null; allowDht?: boolean; viaTor?: boolean; explicitP2pConsent: boolean }, T.LiveModelShareTransferDto>("start_openface_download", { includePatterns: [], transportMode: null, allowDht: true, viaTor: false }),
-  startModelShareSeed: bindOpts<{ installId: string; uploadCapBps?: number | null; allowDht?: boolean; explicitSeedConsent: boolean }, T.LiveModelShareTransferDto>("start_model_share_seed", { uploadCapBps: null, allowDht: true }),
+  >("start_pirateface_download", {
+    quant: null,
+    includePatterns: [],
+    licenseHint: null,
+    expectedRevision: null,
+    expectedInfohash: null,
+    expectedManifestFingerprint: null,
+    apiBase: null,
+    transportMode: null,
+    allowDht: true,
+    viaTor: false,
+  }),
+  startOpenFaceDownload: bindOpts<
+    {
+      selection: T.OpenFaceSelectionDto;
+      includePatterns?: string[];
+      useP2p: boolean;
+      transportMode?: T.DownloadTransportMode | null;
+      allowDht?: boolean;
+      viaTor?: boolean;
+      explicitP2pConsent: boolean;
+    },
+    T.LiveModelShareTransferDto
+  >("start_openface_download", {
+    includePatterns: [],
+    transportMode: null,
+    allowDht: true,
+    viaTor: false,
+  }),
+  startModelShareSeed: bindOpts<
+    {
+      installId: string;
+      uploadCapBps?: number | null;
+      allowDht?: boolean;
+      explicitSeedConsent: boolean;
+    },
+    T.LiveModelShareTransferDto
+  >("start_model_share_seed", { uploadCapBps: null, allowDht: true }),
   exportModelShareHfCache: bindOpts<{ installId: string; hubDir?: string | null; preserveExistingRef?: boolean }, T.HfCacheExportResultDto>("export_model_share_hf_cache", { hubDir: null, preserveExistingRef: false }),
   scanCrossSeedDirs: bindOpts<{ dirs: string[]; minAnchorBytes?: number | null }, T.CrossSeedScanResultDto>("scan_cross_seed_dirs", { minAnchorBytes: null }),
   ingestCrossSeedMatch: bindOpts<{ infohashV2: string; matchedFiles: T.CrossSeedMatchedFileDto[] }, T.CrossSeedIngestResultDto>("ingest_cross_seed_match"),

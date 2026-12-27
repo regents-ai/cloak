@@ -299,7 +299,13 @@ export function ChatView({
   useLayoutEffect(() => { setAttaching(0); setAttachingRecordings(0); return () => { attachmentSession.current++; }; }, [chat.id, route]);
   const [modal, setModal] = useState<null | "projects" | "quickstart">(null), [exportedTraceIds, setExportedTraceIds] = useState<Set<string>>(() => new Set()), [traceBusy, setTraceBusy] = useState(false), [phonePairedName, setPhonePairedName] = useState<string | null>(null);
   const [trioGuideDismissed, setTrioGuideDismissed] = useLocalStorageState("sh.regents.cloak.trioGuideDismissed", false, (r) => r === "true");
-  const [paranoidStatus, setParanoidStatus] = useState<{ pillLabel: string; selectedPosture: string; liveReadiness: string; missingPrerequisite?: string | null; externalCloudAgentCaveat: string } | null>(null);
+  const [paranoidStatus, setParanoidStatus] = useState<{
+    pillLabel: string;
+    selectedPosture: string;
+    liveReadiness: string;
+    missingPrerequisite?: string | null;
+    externalCloudAgentCaveat: string;
+  } | null>(null);
   const [paranoidDetailsOpen, setParanoidDetailsOpen] = useState(false);
   const [consultOpen, setConsultOpen] = useState(false);
   const [consultDraft, setConsultDraft] = useState("");
@@ -939,13 +945,23 @@ export function ChatView({
                     : windowedMessages.map((msg, idx) => { const i = hiddenCount + idx; return msg.failure ? <FailedReply key={msg.id} msg={msg} failure={msg.failure} retryHint={retryHint} retryModel={retryModel} newest={i === messages.length - 1} busy={busy} onRetry={(f) => void retry(msg.id, f)} onDismiss={() => history.dismiss(chat.id, msg.id)} onShowSent={() => setSentFor(msg.sentRequest?.turnId ?? null)} /> : <ChatMessageCard key={msg.id} msg={msg} index={i} canContinueCloud={continueOptions.length > 0} reading={readingId === msg.id} onTryCloud={tryCloud} onShowSent={setSentFor} onToggleRead={handleToggleRead} onAnnounce={onAnnounce} />; })}
                   {chat.pending && !chat.pending.steps && deferredPendingText !== "" && (
                     <article aria-label="Assistant reply" aria-busy="true" className="me-2 sm:me-6 rounded-[9px] border border-hairline bg-card p-3.5 space-y-2">
-                      <div className="min-w-0 truncate text-[11.5px] font-semibold" title={routeModelLabel(chat.pending.route, chat.pending.model)}>
+                      <div
+                        className="min-w-0 truncate text-[11.5px] font-semibold"
+                        title={routeModelLabel(chat.pending.route, chat.pending.model)}
+                      >
                         {routeModelLabel(chat.pending.route, chat.pending.model)}
                       </div>
                       <AnswerText text={deferredPendingText} />
                     </article>
                   )}
-                  {chat.pending && !chat.pending.steps && <PendingTurnRow key={chat.pending.turnId} pending={chat.pending} cloakStarted={cloakStart?.started ?? null} onShowSent={() => setSentFor(chat.pending?.turnId ?? null)} />}
+                  {chat.pending && !chat.pending.steps && (
+                    <PendingTurnRow
+                      key={chat.pending.turnId}
+                      pending={chat.pending}
+                      cloakStarted={cloakStart?.started ?? null}
+                      onShowSent={() => setSentFor(chat.pending?.turnId ?? null)}
+                    />
+                  )}
                   {chat.rewording && !chat.rewording.again && <article aria-label="Your message" aria-busy="true" className="ms-4 sm:ms-10 rounded-[9px] border border-strong bg-subtle p-3.5 space-y-2"><div className="text-[11.5px] font-semibold">You</div><Pane title="Original"><MessageText text={chat.rewording.original} /></Pane><RewritingRow started={chat.rewording.started} onCancel={() => cancelRewrite(chat.rewording?.id)} /></article>}
                   {chat.unsent && (
                     <article aria-label="Your message, not sent" className="ms-4 sm:ms-10 rounded-[9px] border border-strong bg-subtle p-3.5 space-y-3">
@@ -1013,7 +1029,17 @@ export function ChatView({
                   {canUseNotes && !agentChat && <button type="button" aria-pressed={useRag} onClick={() => history.setIncludeNotes((v) => !v)} title="Add matching passages from your Library folders. They are included in the request." className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors ${useRag ? "bg-ok-bg border-ok-border text-ok" : "bg-subtle border-hairline text-sec"}`}><BookOpen aria-hidden="true" className="h-3.5 w-3.5" /><span>Local notes ({formatInt(ragFolders.length)})</span></button>}
                   {!agentChat && torRule !== null && <PrivacyToggle label="Tor" on={torOn} busy={torOn && phase3Status?.torState === "bootstrapping"} tip={torTip} icon={<Waypoints aria-hidden="true" className="h-3.5 w-3.5" />} onToggle={() => void onUpdateRule({ [torRule]: !torOn })} />}
                   {route === "zkapi" && <PrivacyToggle label="Cover Traffic" on tip="Cover Traffic is always on for zkAPI. Bounded background pages over Tor; cannot prove anonymity." icon={<AudioWaveform aria-hidden="true" className="h-3.5 w-3.5" />} />}
-                  {paranoidStatus && <button type="button" aria-expanded={paranoidDetailsOpen} onClick={() => setParanoidDetailsOpen((v) => !v)} className="inline-flex items-center gap-1 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium text-sec cursor-pointer hover:bg-hover"><Shield aria-hidden="true" className="h-3 w-3" />{paranoidStatus.pillLabel}</button>}
+                  {paranoidStatus && (
+                    <button
+                      type="button"
+                      aria-expanded={paranoidDetailsOpen}
+                      onClick={() => setParanoidDetailsOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium text-sec cursor-pointer hover:bg-hover"
+                    >
+                      <Shield aria-hidden="true" className="h-3 w-3" />
+                      {paranoidStatus.pillLabel}
+                    </button>
+                  )}
                   {state.paranoidModeEnabled && route === "local" && !state.offlineSessionEnforced && <button type="button" disabled={!prompt.trim()} onClick={() => { setConsultDraft(prompt); buildConsultationPreview(prompt); }} className="inline-flex items-center gap-1 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium text-ink cursor-pointer hover:bg-hover disabled:opacity-45 disabled:cursor-not-allowed"><Lock aria-hidden="true" className="h-3 w-3" />Consult Remote (Abstract)</button>}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1081,7 +1107,17 @@ export function ChatView({
         onClose={() => setConsultOpen(false)}
       />
       <ContinueDialog source={continuing} options={continueOptions} nearKey={Boolean(credentialsStatus?.hasNearKey)} onAddNearKey={() => { setContinuing(null); onOpenPrivateCloud(); }} onContinue={continueInCloud} onClose={() => setContinuing(null)} />
-      <SentDialog key={sentFor} request={sentShown} signature={sentReply?.nearSignature} surplusReceipt={sentReply?.surplusReceipt} phalaReceipt={sentReply?.phalaReceipt} phalaProof={sentReply?.phalaProof} restoredCount={sentReply?.restoredCount} waiting={sentReply === undefined} onClose={() => setSentFor(null)} />
+      <SentDialog
+        key={sentFor}
+        request={sentShown}
+        signature={sentReply?.nearSignature}
+        surplusReceipt={sentReply?.surplusReceipt}
+        phalaReceipt={sentReply?.phalaReceipt}
+        phalaProof={sentReply?.phalaProof}
+        restoredCount={sentReply?.restoredCount}
+        waiting={sentReply === undefined}
+        onClose={() => setSentFor(null)}
+      />
       {modal === "projects" && <Suspense fallback={null}><ProjectsModal open state={state} ragFolders={ragFolders} onStateUpdated={onStateUpdated} onAnnounce={onAnnounce} onClose={() => setModal(null)} /></Suspense>}
       {modal === "quickstart" && <Suspense fallback={null}><CodingAgentQuickstartModal open state={state} onStateUpdated={onStateUpdated} onOpenConnectedApps={onOpenConnectedApps} onOpenLiveTraffic={onOpenLiveTraffic} onAnnounce={onAnnounce} onClose={() => setModal(null)} /></Suspense>}
     </div>

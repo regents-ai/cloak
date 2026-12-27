@@ -41,7 +41,8 @@ impl AnthropicBridge {
             if !openai_tools.is_empty() { payload.insert("tools".into(), Value::Array(openai_tools)); }
         }
         if let Some(Value::Object(raw_choice)) = root.get("tool_choice") && let Some(choice) = translate_tool_choice(raw_choice) { payload.insert("tool_choice".into(), choice); }
-        let openai_bytes = serde_json::to_vec(&Value::Object(payload)).map_err(|_| DoorFailure::invalid("Could not encode translated request."))?;
+        let openai_bytes = serde_json::to_vec(&Value::Object(payload))
+            .map_err(|_| DoorFailure::invalid("Could not encode translated request."))?;
         Ok(TranslatedAnthropic { openai_bytes, requested_model: model, streaming })
     }
     pub fn count_tokens(bytes: &[u8]) -> Result<u64, DoorFailure> {

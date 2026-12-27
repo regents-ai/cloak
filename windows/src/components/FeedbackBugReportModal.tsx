@@ -11,7 +11,19 @@ const MAX_IMAGES = 4, MAX_IMAGE_BYTES = 4 * 1024 * 1024, MAX_TOTAL_BYTES = 10 * 
 interface AttachedImage { id: string; name: string; size: number; dataUrl: string; isCurrentScreen?: boolean }
 const blobToDataUrl = (blob: Blob) => new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => (typeof r.result === "string" ? res(r.result) : rej(new Error("Could not encode image."))); r.onerror = () => rej(new Error("Could not read image.")); r.readAsDataURL(blob); });
 
-export default function FeedbackBugReportModal({ open, version, currentScreenLabel, onClose, onAnnounce }: { open: boolean; version: string; currentScreenLabel: string; onClose: () => void; onAnnounce: (msg: string) => void }) {
+export default function FeedbackBugReportModal({
+  open,
+  version,
+  currentScreenLabel,
+  onClose,
+  onAnnounce,
+}: {
+  open: boolean;
+  version: string;
+  currentScreenLabel: string;
+  onClose: () => void;
+  onAnnounce: (msg: string) => void;
+}) {
   const [text, setText] = useState(""), [attachments, setAttachments] = useState<AttachedImage[]>([]);
   const [receipt, setReceipt] = useState<{ kind: "feedback" | "screen"; text: string } | null>(null);
   const latest = useRef({ text, attachments }), fileRef = useRef<HTMLInputElement | null>(null);

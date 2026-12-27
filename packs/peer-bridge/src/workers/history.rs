@@ -1,6 +1,8 @@
 //! Retain only control metadata. The project's opt-in channel already owns any saved result.
 use super::*;
-use cloak_core::agent_home::{AgentHomeError, DurableJob, JobJournal, JobState, current_runtime_session_id};
+use cloak_core::agent_home::{
+    AgentHomeError, DurableJob, JobJournal, JobState, current_runtime_session_id,
+};
 
 pub const OPERATION: &str = "peer.worker";
 
@@ -38,7 +40,11 @@ fn redacted(snapshot: &CliWorkerSnapshot) -> Result<DurableJob, String> {
     })
 }
 
-pub(super) fn start(dir: &Path, snapshot: &CliWorkerSnapshot, reserved: bool) -> Result<(), String> {
+pub(super) fn start(
+    dir: &Path,
+    snapshot: &CliWorkerSnapshot,
+    reserved: bool,
+) -> Result<(), String> {
     if !reserved {
         let row = redacted(snapshot)?;
         return JobJournal::open(dir)
@@ -53,27 +59,37 @@ pub(super) fn start(dir: &Path, snapshot: &CliWorkerSnapshot, reserved: bool) ->
 pub(super) fn save(dir: &Path, snapshot: &CliWorkerSnapshot) -> Result<(), String> {
     let row = redacted(snapshot)?;
     JobJournal::open(dir)
-        .and_then(|mut journal| journal.mutate_job(row.job_id, |existing| {
-            let old = existing.checkpoint_json.as_ref();
-            let mut checkpoint = row.checkpoint_json.unwrap_or_default();
-            if existing.op_id != OPERATION {
-                return Err(AgentHomeError::Invalid("Task belongs to another operation.".into()));
-            }
-            if row.state == JobState::Running && (existing.state != JobState::Running
-                || existing.owner_session_id.as_deref() != Some(current_runtime_session_id())
-                || existing.parent_job_id.is_none()
-                || old.is_none_or(|v| v.get("delegation").is_none() || v.get("workerId").is_some()))
-            {
-                return Err(AgentHomeError::Invalid("This worker is no longer queued.".into()));
-            }
-            if let Some(binding) = old.and_then(|v|v.get("delegation")) {
-                checkpoint["delegation"] = binding.clone();
-            }
-            existing.checkpoint_json = Some(checkpoint);
-            existing.updated_at = row.updated_at;
-            existing.state = row.state;
-            Ok(())
-        }))
+        .and_then(|mut journal| {
+            journal.mutate_job(row.job_id, |existing| {
+                let old = existing.checkpoint_json.as_ref();
+                let mut checkpoint = row.checkpoint_json.unwrap_or_default();
+                if existing.op_id != OPERATION {
+                    return Err(AgentHomeError::Invalid(
+                        "Task belongs to another operation.".into(),
+                    ));
+                }
+                if row.state == JobState::Running
+                    && (existing.state != JobState::Running
+                        || existing.owner_session_id.as_deref()
+                            != Some(current_runtime_session_id())
+                        || existing.parent_job_id.is_none()
+                        || old.is_none_or(|v| {
+                            v.get("delegation").is_none() || v.get("workerId").is_some()
+                        }))
+                {
+                    return Err(AgentHomeError::Invalid(
+                        "This worker is no longer queued.".into(),
+                    ));
+                }
+                if let Some(binding) = old.and_then(|v| v.get("delegation")) {
+                    checkpoint["delegation"] = binding.clone();
+                }
+                existing.checkpoint_json = Some(checkpoint);
+                existing.updated_at = row.updated_at;
+                existing.state = row.state;
+                Ok(())
+            })
+        })
         .map(|_| ())
         .map_err(|e| e.to_string())
 }

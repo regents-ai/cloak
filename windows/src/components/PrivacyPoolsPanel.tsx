@@ -33,9 +33,20 @@ const formatOpKind = (kind: string) => OP_META[kind as PrivacyPoolsOpKind]?.btn 
 const formatTorScope = (scope: string | null | undefined) => (!scope ? "Tor protected" : /(isolated|per_tx|circuit)/i.test(scope) ? "Isolated Tor circuit" : humanizeSlug(scope));
 
 export function PrivacyPoolsPanel({
-  network, transportMode, onlineAllowed, sidecarVerified, canSend, ownDepositAddress = null, syncing = false, syncSeq = 0, onSwitchNetwork, onAnnounce,
+  network,
+  transportMode,
+  onlineAllowed,
+  sidecarVerified,
+  canSend,
+  ownDepositAddress = null,
+  syncing = false,
+  syncSeq = 0,
+  onSwitchNetwork,
+  onAnnounce,
 }: {
-  network: ShieldedWalletNetwork; transportMode: TransportMode; onlineAllowed: boolean;
+  network: ShieldedWalletNetwork;
+  transportMode: TransportMode;
+  onlineAllowed: boolean;
   sidecarVerified: boolean; canSend: boolean; ownDepositAddress?: string | null; syncing?: boolean; syncSeq?: number; onSwitchNetwork: (net: ShieldedWalletNetwork) => void; onAnnounce: (msg: string) => void;
 }) {
   const [state, setState] = useState<PrivacyPoolsLiveStateDto | null>(null), [poolStats, setPoolStats] = useState<PoolStatsResponseDto | null>(null);
@@ -108,14 +119,39 @@ export function PrivacyPoolsPanel({
     const refreshLock = refreshLockRef.current;
     return () => { refreshLock.bump(); };
   }, []);
-  useEffect(() => { setPlan(null); setExecuted(null); setForm((f) => ({ ...f, ragequitAck: false })); prepareAct.clearError(); execAct.clearError(); setOpModal((p) => (execAct.busy ? p : null)); void refreshAll(true); }, [network, refreshAll]);
+  useEffect(() => {
+    setPlan(null);
+    setExecuted(null);
+    setForm((f) => ({ ...f, ragequitAck: false }));
+    prepareAct.clearError();
+    execAct.clearError();
+    setOpModal((p) => (execAct.busy ? p : null));
+    void refreshAll(true);
+  }, [network, refreshAll]);
   useEffect(() => { if (syncSeq > 0) void refreshAll(); }, [syncSeq, refreshAll]);
-  useTauriEvent(shieldedWalletIpc.onProgress, (e) => { if (e.kind === "artifact") setArtifactProg({ circuit: e.circuit, done: e.done, total: e.total }); if (e.kind === "step") setStepLabel(e.step); });
+  useTauriEvent(shieldedWalletIpc.onProgress, (e) => {
+    if (e.kind === "artifact")
+      setArtifactProg({ circuit: e.circuit, done: e.done, total: e.total });
+    if (e.kind === "step") setStepLabel(e.step);
+  });
 
   const routes = state?.routes ?? [], routeSymbols = useMemo(() => { const s = Array.from(new Set(routes.map(routeSymbol))); return s.length ? s : ["ETH", "USDC"]; }, [routes]);
   const openOp = (kind: PrivacyPoolsOpKind, o?: { asset?: string; amount?: string; noteCommitment?: string }) => {
-    setOpModal({ kind, ...o }); setForm({ asset: o?.asset ?? routeSymbols[0] ?? "ETH", amount: o?.amount ?? "", recipient: "", preferYield: false, ragequitAck: false, riskAck: false });
-    setEnsPreview(null); setPlan(null); setExecuted(null); setStepLabel(null); prepareAct.clearError(); execAct.clearError();
+    setOpModal({ kind, ...o });
+    setForm({
+      asset: o?.asset ?? routeSymbols[0] ?? "ETH",
+      amount: o?.amount ?? "",
+      recipient: "",
+      preferYield: false,
+      ragequitAck: false,
+      riskAck: false,
+    });
+    setEnsPreview(null);
+    setPlan(null);
+    setExecuted(null);
+    setStepLabel(null);
+    prepareAct.clearError();
+    execAct.clearError();
   };
   const ppHints = useMemo(() => {
     if (!opModal) return [];
@@ -161,13 +197,50 @@ export function PrivacyPoolsPanel({
         badge={<StatusPill tone={state?.perTxTorIsolated && transportMode === "tor" ? "green" : "amber"} icon={<Lock aria-hidden="true" className="h-3 w-3" />}>{transportMode === "tor" ? "Private pool · Tor protected" : "Tor required for isolation"}</StatusPill>}
         subtitle={`${state?.chainName ?? network} · Private pool · Tor protected`}
         actions={<>
-          <RefreshButton busy={panelOp.isBusy("sync")} disabled={!onlineAllowed || !sidecarVerified || panelOp.busy} label="Sync" busyLabel="Syncing…" onClick={() => runOp("sync", () => shieldedWalletIpc.privacyPoolsSync(), "Privacy Pools v2 synced")} />
-          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={!onlineAllowed || !sidecarVerified || panelOp.busy} onClick={() => runOp("prewarm", () => shieldedWalletIpc.privacyPoolsPrewarm(), "Privacy files verified and cached")}><Download aria-hidden="true" className="h-3.5 w-3.5" /><span>{panelOp.isBusy("prewarm") ? (artifactProg ? `Preparing ${artifactProg.done}/${artifactProg.total}…` : "Preparing…") : state?.artifactsReady ? "Verify Privacy Files" : "Prepare Privacy Files"}</span></button>
+          <RefreshButton
+            busy={panelOp.isBusy("sync")}
+            disabled={!onlineAllowed || !sidecarVerified || panelOp.busy}
+            label="Sync"
+            busyLabel="Syncing…"
+            onClick={() =>
+              runOp("sync", () => shieldedWalletIpc.privacyPoolsSync(), "Privacy Pools v2 synced")
+            }
+          />
+          <button
+            type="button"
+            className="cloak-btn-secondary inline-flex items-center gap-1.5"
+            disabled={!onlineAllowed || !sidecarVerified || panelOp.busy}
+            onClick={() =>
+              runOp(
+                "prewarm",
+                () => shieldedWalletIpc.privacyPoolsPrewarm(),
+                "Privacy files verified and cached"
+              )
+            }
+          >
+            <Download aria-hidden="true" className="h-3.5 w-3.5" />
+            <span>
+              {panelOp.isBusy("prewarm")
+                ? artifactProg
+                  ? `Preparing ${artifactProg.done}/${artifactProg.total}…`
+                  : "Preparing…"
+                : state?.artifactsReady
+                  ? "Verify Privacy Files"
+                  : "Prepare Privacy Files"}
+            </span>
+          </button>
         </>}>
         {state && !state.workerAvailable && (
           <AlertBanner tone="warn" title="Privacy Pools helper not ready on this device" actions={syncing || loading || loadingPoolStats ? <span className="inline-flex items-center gap-1.5 text-[12px] text-sec"><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />{syncing ? "Waiting for sync…" : "Refreshing…"}</span> : <><OutsideLink href="https://github.com/regents-ai/cloak/releases" label="Download Cloak" /><RefreshButton busy={loading} onClick={() => void refreshAll()} /></>}>
-            <p className="text-sec">{syncing ? "Waiting for wallet sync to finish before re-checking the Privacy Pools helper…" : (state.workerHint || "Install the Privacy Pools runtime pack (or bubblewrap on Linux) to generate proofs locally.")}</p>
-            {(!state.workerHint || state.workerHint.toLowerCase().includes("bubblewrap") || state.workerHint.toLowerCase().includes("linux")) && (
+            <p className="text-sec">
+              {syncing
+                ? "Waiting for wallet sync to finish before re-checking the Privacy Pools helper…"
+                : state.workerHint ||
+                  "Install the Privacy Pools runtime pack (or bubblewrap on Linux) to generate proofs locally."}
+            </p>
+            {(!state.workerHint ||
+              state.workerHint.toLowerCase().includes("bubblewrap") ||
+              state.workerHint.toLowerCase().includes("linux")) && (
               <div className="pt-1.5"><CopySnippet label="Linux bubblewrap install" value="sudo apt install bubblewrap" onCopied={onAnnounce} /></div>
             )}
           </AlertBanner>
@@ -187,7 +260,11 @@ export function PrivacyPoolsPanel({
           { label: "Synced block", value: state?.syncedBlock ? state.syncedBlock.toLocaleString() : "Not synced" },
           { label: "Pool deposits", value: (state?.aspLeafCount ?? 0).toLocaleString() },
           { label: "Privacy files", value: state?.artifactsReady ? "Ready" : `${cached} / ${cached + (state?.missingCircuits?.length ?? 0)}`, tone: state?.artifactsReady ? "ok" : "warn" },
-          { label: "Safety check", value: state?.verifierCodehashVerified && state?.relayerProcessorVerified ? "Verified" : "Unverified", tone: state?.verifierCodehashVerified ? "ok" : "neutral" },
+          {
+            label: "Safety check",
+            value: state?.verifierCodehashVerified && state?.relayerProcessorVerified ? "Verified" : "Unverified",
+            tone: state?.verifierCodehashVerified ? "ok" : "neutral",
+          },
         ]} />
         <div className="space-y-2">
           <p className="text-[12.5px] font-semibold">Shielded balances</p>
@@ -195,7 +272,28 @@ export function PrivacyPoolsPanel({
             <div className="grid gap-2.5 sm:grid-cols-2">{assetSyms.map((sym) => { const pending = state?.pendingByAsset?.[sym]; return <SubtlePanel key={sym} className="min-w-0 p-3 space-y-1"><p className="text-[11.5px] text-sec [overflow-wrap:anywhere]">{sym} · Spendable</p><p className="text-[18px] font-semibold tabular-nums [overflow-wrap:anywhere]">{formatDecimalString(state?.spendableByAsset?.[sym] ?? "0")} {sym}</p>{pending && pending !== "0" && <div className="flex flex-wrap items-center gap-2 text-[11.5px]"><StatusPill tone="amber" icon={<Clock aria-hidden="true" className="h-3 w-3" />}>Pending review</StatusPill><span className="tabular-nums text-sec [overflow-wrap:anywhere]">+{formatDecimalString(pending)} {sym}</span></div>}</SubtlePanel>; })}</div>
           )}
         </div>
-        {canSend && <div className="flex flex-wrap items-center gap-2 pt-1">{PRIMARY_OPS.map((k) => { const { btn, Icon, primary } = OP_META[k]; const noNotes = (k === "relayed_withdraw" || k === "private_transfer") ? !hasSpendable : false; return <button key={k} type="button" className={`${primary ? "cloak-btn-primary" : "cloak-btn-secondary"} inline-flex items-center gap-1.5`} disabled={!canOperate || noNotes} title={noNotes ? "No ready private notes yet." : undefined} onClick={() => openOp(k)}><Icon aria-hidden="true" className="h-3.5 w-3.5" /><span>{btn}</span></button>; })}</div>}
+        {canSend && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {PRIMARY_OPS.map((k) => {
+              const { btn, Icon, primary } = OP_META[k];
+              const noNotes =
+                k === "relayed_withdraw" || k === "private_transfer" ? !hasSpendable : false;
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  className={`${primary ? "cloak-btn-primary" : "cloak-btn-secondary"} inline-flex items-center gap-1.5`}
+                  disabled={!canOperate || noNotes}
+                  title={noNotes ? "No ready private notes yet." : undefined}
+                  onClick={() => openOp(k)}
+                >
+                  <Icon aria-hidden="true" className="h-3.5 w-3.5" />
+                  <span>{btn}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </SectionCard>
 
       {notes.length > 0 && (
@@ -203,14 +301,37 @@ export function PrivacyPoolsPanel({
           <PaginatedList items={notes} className="divide-y divide-hairline" renderItem={(n) => (
             <li key={n.commitment} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-[12.5px]">
               <div className="space-y-0.5 min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2"><span className="font-semibold tabular-nums [overflow-wrap:anywhere]">{formatDecimalString(n.amountDecimal)} {n.assetSymbol}</span><StatusPill tone={n.spendable ? "green" : n.status === "in_flight" ? "neutral" : "amber"}>{n.spendable ? "Ready" : formatOpStatus(n.status)}</StatusPill></div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold tabular-nums [overflow-wrap:anywhere]">
+                    {formatDecimalString(n.amountDecimal)} {n.assetSymbol}
+                  </span>
+                  <StatusPill
+                    tone={n.spendable ? "green" : n.status === "in_flight" ? "neutral" : "amber"}
+                  >
+                    {n.spendable ? "Ready" : formatOpStatus(n.status)}
+                  </StatusPill>
+                </div>
                 <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-sec">
                   <span className="font-mono-cloak truncate" title={n.commitment}>Commitment {n.commitmentPrefix}{n.depositTxHash ? ` · tx ${shortShieldedAddress(n.depositTxHash)}` : ""}</span>
                   <CopyButton value={n.commitment} label="Copy ID" size="xs" ariaLabel="Copy commitment ID" onAnnounce={onAnnounce} announceMsg="Copied commitment ID" />
                   {n.depositTxHash && <CopyButton value={n.depositTxHash} label="Copy Tx" size="xs" ariaLabel="Copy deposit transaction hash" onAnnounce={onAnnounce} announceMsg="Copied transaction hash" />}
                 </div>
               </div>
-              {n.ragequitEligible && canOperate && <button type="button" className="cloak-btn-secondary shrink-0 text-[11.5px]" onClick={() => openOp("ragequit_public_exit", { asset: n.assetSymbol, amount: n.amountDecimal, noteCommitment: n.commitment })}>Ragequit note</button>}
+              {n.ragequitEligible && canOperate && (
+                <button
+                  type="button"
+                  className="cloak-btn-secondary shrink-0 text-[11.5px]"
+                  onClick={() =>
+                    openOp("ragequit_public_exit", {
+                      asset: n.assetSymbol,
+                      amount: n.amountDecimal,
+                      noteCommitment: n.commitment,
+                    })
+                  }
+                >
+                  Ragequit note
+                </button>
+              )}
             </li>
           )} />
         </SectionCard>
@@ -237,22 +358,147 @@ export function PrivacyPoolsPanel({
 
       {opModal && (() => {
         const { kind: exKind } = classifySettlementStatus(executed?.status);
-        const doneTitle = exKind === "reverted" ? "Reverted on-chain — funds remain in pool" : exKind === "pending" ? `Submitted (${formatOpStatus(executed?.status)}) — awaiting confirmation` : `Confirmed (${formatOpStatus(executed?.status)})`;
+        const doneTitle =
+          exKind === "reverted"
+            ? "Reverted on-chain — funds remain in pool"
+            : exKind === "pending"
+              ? `Submitted (${formatOpStatus(executed?.status)}) — awaiting confirmation`
+              : `Confirmed (${formatOpStatus(executed?.status)})`;
         return (
-        <ShieldedTxStepModal open title={OP_META[opModal.kind].title} subtitle={`${state?.chainName ?? network} · Tor protected`} busy={execAct.busy || prepareAct.busy} onClose={() => setOpModal(null)} step={executed ? "done" : plan ? "review" : "form"}
-          done={{ title: doneTitle, tone: exKind === "reverted" ? "err" : exKind === "pending" ? "warn" : "ok", body: <p className="text-sec">Privacy route: {formatTorScope(executed?.torCircuitScope)}</p>, hashes: executed ? [executed.txHash] : [], onCopyHash: (h) => void shieldedWalletIpc.copySecret(h, true).then(() => onAnnounce("Transaction hash copied")) }}
+        <ShieldedTxStepModal
+          open
+          title={OP_META[opModal.kind].title}
+          subtitle={`${state?.chainName ?? network} · Tor protected`}
+          busy={execAct.busy || prepareAct.busy}
+          onClose={() => setOpModal(null)}
+          step={executed ? "done" : plan ? "review" : "form"}
+          done={{
+            title: doneTitle,
+            tone: exKind === "reverted" ? "err" : exKind === "pending" ? "warn" : "ok",
+            body: (
+              <p className="text-sec">
+                Privacy route: {formatTorScope(executed?.torCircuitScope)}
+              </p>
+            ),
+            hashes: executed ? [executed.txHash] : [],
+            onCopyHash: (h) =>
+              void shieldedWalletIpc
+                .copySecret(h, true)
+                .then(() => onAnnounce("Transaction hash copied")),
+          }}
           review={{
             rows: plan ? [{ label: "Route", value: <span className="font-medium">{plan.routeLabel}</span> }, { label: "Amount", value: <span className="font-semibold">{formatDecimalString(plan.amountDecimal)} {plan.assetSymbol}</span> }, { label: "Recipient", value: plan.recipient ? shortShieldedAddress(plan.recipient) : "", mono: true, show: Boolean(plan.recipient) }, { label: "Fee", value: `${formatDecimalString(plan.feeDecimal)} ${plan.feeSymbol}` }, { label: "Privacy route", value: formatTorScope(plan.torCircuitScope) }, { label: "Expires", value: <span className={planExpired ? "text-err font-semibold" : "text-sec"}>{planExpired ? "Expired — go Back to re-quote" : `In ${formatCountdown(secondsLeft)}`}</span> }] : [],
             extra: plan && <><AlertBanner tone={plan.requiresRagequitAck ? "warn" : "info"}><p className="text-sec">{plan.privacyImpactSummary}</p></AlertBanner>{plan.requiresRagequitAck && <label className="flex items-start gap-2.5 text-[12.5px] cursor-pointer"><input type="checkbox" className="mt-0.5" checked={form.ragequitAck} onChange={(e) => setForm((f) => ({ ...f, ragequitAck: e.target.checked }))} /><span>I understand Ragequit is a <strong>public on-chain exit</strong> back to the original depositor address and permanently links this note publicly.</span></label>}</>,
-            error: execAct.error, status: stepLabel ?? "Proving & broadcasting…", confirmLabel: plan ? OP_META[plan.kind].verb : "Confirm", busyLabel: "Executing…", disabled: planExpired || Boolean(plan?.requiresRagequitAck && !form.ragequitAck), busy: execAct.busy,
+            error: execAct.error,
+            status: stepLabel ?? "Proving & broadcasting…",
+            confirmLabel: plan ? OP_META[plan.kind].verb : "Confirm",
+            busyLabel: "Executing…",
+            disabled: planExpired || Boolean(plan?.requiresRagequitAck && !form.ragequitAck),
+            busy: execAct.busy,
             onBack: () => { setPlan(null); setForm((f) => ({ ...f, ragequitAck: false })); execAct.clearError(); }, onConfirm: () => void execAct.run(),
           }}
           form={{
-            error: prepareAct.error, submitLabel: "Review plan", busyLabel: "Preparing quote…", busy: prepareAct.busy, onSubmit: (e) => { e.preventDefault(); if (!prepareAct.busy) void prepareAct.run(); },
+            error: prepareAct.error,
+            submitLabel: "Review plan",
+            busyLabel: "Preparing quote…",
+            busy: prepareAct.busy,
+            onSubmit: (e) => {
+              e.preventDefault();
+              if (!prepareAct.busy) void prepareAct.run();
+            },
             slot: <>
-              <FormRow label="Asset" htmlFor={`${id}-asset`}><select id={`${id}-asset`} className="cloak-input w-full" value={form.asset} onChange={(e) => setForm((f) => ({ ...f, asset: e.target.value, riskAck: false }))}>{routeSymbols.map((s) => { const m = routes.find((r) => routeSymbol(r) === s); return <option key={s} value={s}>{m ? routeLabel(m) : s}</option>; })}</select></FormRow>
-              <FormRow label={`Amount (${form.asset})`} htmlFor={`${id}-amt`}><input id={`${id}-amt`} type="text" maxLength={32} inputMode="decimal" autoComplete="off" value={form.amount} onChange={(e) => setForm((f) => ({ ...f, amount: e.target.value, riskAck: false }))} placeholder="0.01" className="cloak-input w-full font-mono-cloak tabular-nums" /></FormRow>
-              {OP_META[opModal.kind].needsRcpt && <FormRow label="Recipient address" htmlFor={`${id}-rcpt`} actions={<div className="flex items-center gap-2">{form.recipient.trim().toLowerCase().endsWith(".eth") && <button type="button" disabled={panelOp.isBusy("ens") || !onlineAllowed} className="text-[12px] font-medium underline underline-offset-2 cursor-pointer text-info disabled:opacity-50" onClick={() => { prepareAct.clearError(); void panelOp.run("ens", () => resolveEnsRecipient(form.recipient)); }}>{panelOp.isBusy("ens") ? "Resolving…" : "Resolve .eth"}</button>}{opModal.kind === "relayed_withdraw" && <FreshRecipientButton busy={panelOp.isBusy("alloc")} onAllocate={() => panelOp.run("alloc", async () => { setEnsPreview(null); const e = await shieldedWalletIpc.allocateEphemeralRecipient("ppv2_withdraw"); setForm((f) => ({ ...f, recipient: e.address, riskAck: false })); })} />}</div>}><input id={`${id}-rcpt`} type="text" maxLength={128} autoComplete="off" value={form.recipient} onChange={(e) => { setForm((f) => ({ ...f, recipient: e.target.value, riskAck: false })); setEnsPreview(null); }} placeholder="0x… or name.eth" className="cloak-input w-full font-mono-cloak text-[12.5px]" />{ensPreview && ensPreview.name.toLowerCase() === form.recipient.trim().toLowerCase() && <p className="mt-1 font-mono-cloak text-[11px] text-ok break-all">{ensPreview.name} → {ensPreview.address}</p>}</FormRow>}
+              <FormRow label="Asset" htmlFor={`${id}-asset`}>
+                <select
+                  id={`${id}-asset`}
+                  className="cloak-input w-full"
+                  value={form.asset}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, asset: e.target.value, riskAck: false }))
+                  }
+                >
+                  {routeSymbols.map((s) => {
+                    const m = routes.find((r) => routeSymbol(r) === s);
+                    return (
+                      <option key={s} value={s}>
+                        {m ? routeLabel(m) : s}
+                      </option>
+                    );
+                  })}
+                </select>
+              </FormRow>
+              <FormRow label={`Amount (${form.asset})`} htmlFor={`${id}-amt`}>
+                <input
+                  id={`${id}-amt`}
+                  type="text"
+                  maxLength={32}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  value={form.amount}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, amount: e.target.value, riskAck: false }))
+                  }
+                  placeholder="0.01"
+                  className="cloak-input w-full font-mono-cloak tabular-nums"
+                />
+              </FormRow>
+              {OP_META[opModal.kind].needsRcpt && (
+                <FormRow
+                  label="Recipient address"
+                  htmlFor={`${id}-rcpt`}
+                  actions={
+                    <div className="flex items-center gap-2">
+                      {form.recipient.trim().toLowerCase().endsWith(".eth") && (
+                        <button
+                          type="button"
+                          disabled={panelOp.isBusy("ens") || !onlineAllowed}
+                          className="text-[12px] font-medium underline underline-offset-2 cursor-pointer text-info disabled:opacity-50"
+                          onClick={() => {
+                            prepareAct.clearError();
+                            void panelOp.run("ens", () => resolveEnsRecipient(form.recipient));
+                          }}
+                        >
+                          {panelOp.isBusy("ens") ? "Resolving…" : "Resolve .eth"}
+                        </button>
+                      )}
+                      {opModal.kind === "relayed_withdraw" && (
+                        <FreshRecipientButton
+                          busy={panelOp.isBusy("alloc")}
+                          onAllocate={() =>
+                            panelOp.run("alloc", async () => {
+                              setEnsPreview(null);
+                              const e =
+                                await shieldedWalletIpc.allocateEphemeralRecipient(
+                                  "ppv2_withdraw"
+                                );
+                              setForm((f) => ({ ...f, recipient: e.address, riskAck: false }));
+                            })
+                          }
+                        />
+                      )}
+                    </div>
+                  }
+                >
+                  <input
+                    id={`${id}-rcpt`}
+                    type="text"
+                    maxLength={128}
+                    autoComplete="off"
+                    value={form.recipient}
+                    onChange={(e) => {
+                      setForm((f) => ({ ...f, recipient: e.target.value, riskAck: false }));
+                      setEnsPreview(null);
+                    }}
+                    placeholder="0x… or name.eth"
+                    className="cloak-input w-full font-mono-cloak text-[12.5px]"
+                  />
+                  {ensPreview &&
+                    ensPreview.name.toLowerCase() === form.recipient.trim().toLowerCase() && (
+                      <p className="mt-1 font-mono-cloak text-[11px] text-ok break-all">
+                        {ensPreview.name} → {ensPreview.address}
+                      </p>
+                    )}
+                </FormRow>
+              )}
               {routes.some((r) => r.kind === "yieldShareWrapped" && routeSymbol(r) === form.asset) && <label className="flex items-center gap-2 text-[12.5px] cursor-pointer"><input type="checkbox" checked={form.preferYield} onChange={(e) => setForm((f) => ({ ...f, preferYield: e.target.checked }))} /><span>Prefer yield-wrapped pool route when available</span></label>}
               <PrivacyHintsList hints={ppHints} title="Privacy Guardrails" symbol={form.asset} onSelectAmount={opModal.kind === "ragequit_public_exit" ? undefined : (a) => setForm((f) => ({ ...f, amount: a, riskAck: false }))} />
               <PrivacyExitRiskAck needed={opModal.kind === "relayed_withdraw" && ppNeedsRiskAck} checked={form.riskAck} onChange={(riskAck) => setForm((f) => ({ ...f, riskAck }))} />

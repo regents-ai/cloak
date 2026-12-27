@@ -40,7 +40,10 @@ pub enum SkycloakMode {
 
 impl SkycloakMode {
     pub const fn label(self) -> &'static str {
-        match self { Self::Guide => "Guide", Self::Act => "Act" }
+        match self {
+            Self::Guide => "Guide",
+            Self::Act => "Act",
+        }
     }
 }
 
@@ -54,7 +57,9 @@ pub enum SkycloakError {
     UnresolvedHeldInputs,
     #[error("Observation failed strict reconciliation: {0}")]
     ReconcileRejected(ReconcileRejection),
-    #[error("Semantic action failed ({0}); silent fallback to blind coordinate clicks is forbidden.")]
+    #[error(
+        "Semantic action failed ({0}); silent fallback to blind coordinate clicks is forbidden."
+    )]
     SemanticFallbackForbidden(String),
     #[error("Idempotency key conflict for '{0}': payload digest differs from recorded request.")]
     IdempotencyConflict(String),

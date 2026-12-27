@@ -3,8 +3,8 @@
 //! scoping, live NDJSON `stream-json` progress parsing, concurrency caps, and
 //! unconditional process-group teardown.
 
-use std::collections::{BTreeMap, VecDeque};
 use cloak_core::external_mcp::build_scrubbed_stdio_env;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -813,8 +813,13 @@ struct WorkerProcess(Mutex<Option<Child>>);
 
 impl WorkerProcess {
     fn stop(&self) -> bool {
-        let mut slot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(child) = slot.as_mut() else { return true; };
+        let mut slot = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(child) = slot.as_mut() else {
+            return true;
+        };
         kill_process_tree(child.id());
         let _ = child.kill();
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -824,7 +829,9 @@ impl WorkerProcess {
                     *slot = None;
                     return true;
                 }
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
                 _ => return false,
             }
         }
@@ -1097,7 +1104,9 @@ impl PeerWorkerManager {
         let worker_id = reserved.unwrap_or_else(Uuid::new_v4);
         let environment = if reserved.is_some() {
             Some(build_reserved_worker_env()?)
-        } else { None };
+        } else {
+            None
+        };
         let isolated_wt = if spec.isolate_worktree {
             Some(create_isolated_worktree(
                 data_dir,
@@ -1109,24 +1118,25 @@ impl PeerWorkerManager {
         } else {
             None
         };
-        let ephemeral_settings = if reserved.is_some() || spec.access_mode == WorkerAccessMode::ScopedEdits {
-            let settings = if reserved.is_some() {
-                EphemeralSettingsFile::create_reserved(data_dir, worker_id, spec.access_mode)
-            } else {
-                EphemeralSettingsFile::create_scoped_edits(data_dir, worker_id)
-            };
-            match settings {
-                Ok(f) => Some(f),
-                Err(e) => {
-                    if let Some(ref wt) = isolated_wt {
-                        let _ = remove_worktree(wt);
+        let ephemeral_settings =
+            if reserved.is_some() || spec.access_mode == WorkerAccessMode::ScopedEdits {
+                let settings = if reserved.is_some() {
+                    EphemeralSettingsFile::create_reserved(data_dir, worker_id, spec.access_mode)
+                } else {
+                    EphemeralSettingsFile::create_scoped_edits(data_dir, worker_id)
+                };
+                match settings {
+                    Ok(f) => Some(f),
+                    Err(e) => {
+                        if let Some(ref wt) = isolated_wt {
+                            let _ = remove_worktree(wt);
+                        }
+                        return Err(e);
                     }
-                    return Err(e);
                 }
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
 
         let effective_cwd = isolated_wt
             .as_ref()
@@ -1338,9 +1348,13 @@ impl PeerWorkerManager {
                 );
             })
             .map_err(|e| {
-                let stopped=process.stop();
+                let stopped = process.stop();
                 let mut failed = initial_snap.clone();
-                failed.state = if stopped { CliWorkerState::Failed } else { CliWorkerState::Interrupted };
+                failed.state = if stopped {
+                    CliWorkerState::Failed
+                } else {
+                    CliWorkerState::Interrupted
+                };
                 failed.finished_at = Some(Utc::now());
                 failed.worktree_status = failed
                     .isolated_worktree
@@ -1670,28 +1684,34 @@ fn drive_worker_process(
     let (exit_code, expired, reaped) = ctx.process.wait(ctx.deadline, drained);
     let (streamed_text, result_status, result_error) = if reaped {
         stdout_handle.join().unwrap_or_default()
-    } else { Default::default() };
-    let stderr = if reaped { stderr_handle.join().unwrap_or_default() } else { String::new() };
+    } else {
+        Default::default()
+    };
+    let stderr = if reaped {
+        stderr_handle.join().unwrap_or_default()
+    } else {
+        String::new()
+    };
 
-    let wt_outcome = ctx
-        .worktree
-        .as_ref()
-        .filter(|_|reaped)
-        .map(|wt| match collect_worktree_diff(wt) {
-            Ok(diff) if diff.changed_files == 0 && remove_worktree(wt).is_ok() => {
-                (WorktreeReviewState::Clean, 0, None)
-            }
-            Ok(diff) => (
-                WorktreeReviewState::ReadyForReview,
-                diff.changed_files,
-                Some(diff.diff_stat),
-            ),
-            Err(err) => (
-                WorktreeReviewState::ApplyFailed,
-                0,
-                Some(clean_short_text(&err, 220, "Diff unavailable.")),
-            ),
-        });
+    let wt_outcome =
+        ctx.worktree
+            .as_ref()
+            .filter(|_| reaped)
+            .map(|wt| match collect_worktree_diff(wt) {
+                Ok(diff) if diff.changed_files == 0 && remove_worktree(wt).is_ok() => {
+                    (WorktreeReviewState::Clean, 0, None)
+                }
+                Ok(diff) => (
+                    WorktreeReviewState::ReadyForReview,
+                    diff.changed_files,
+                    Some(diff.diff_stat),
+                ),
+                Err(err) => (
+                    WorktreeReviewState::ApplyFailed,
+                    0,
+                    Some(clean_short_text(&err, 220, "Diff unavailable.")),
+                ),
+            });
 
     let finalized_snap = {
         let mut g = manager
@@ -1721,7 +1741,7 @@ fn drive_worker_process(
                 stderr.trim()
             );
             let final_state = if !reaped {
-                entry.snap.error_summary=Some("Worker exit could not be confirmed.".into());
+                entry.snap.error_summary = Some("Worker exit could not be confirmed.".into());
                 CliWorkerState::Interrupted
             } else if entry.stop_requested {
                 CliWorkerState::Stopped

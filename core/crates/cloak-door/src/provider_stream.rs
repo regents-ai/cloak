@@ -169,7 +169,11 @@ pub fn encode_openai_sse_chunk(model: &str, ev: &StreamEvent) -> Option<String> 
         StreamEvent::Completed { finish_reason, usage, .. } => {
             let mut v = json!({"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish_reason}]});
             if let Some(u) = usage {
-                let mut u_obj = json!({"prompt_tokens":u.prompt_tokens,"completion_tokens":u.completion_tokens,"total_tokens":u.total_tokens});
+                let mut u_obj = json!({
+                    "prompt_tokens": u.prompt_tokens,
+                    "completion_tokens": u.completion_tokens,
+                    "total_tokens": u.total_tokens
+                });
                 if let Some(c) = u.cached_prompt_tokens { u_obj["prompt_tokens_details"] = json!({"cached_tokens": c}); }
                 if let Some(r) = u.reasoning_tokens { u_obj["completion_tokens_details"] = json!({"reasoning_tokens": r}); }
                 v["usage"] = u_obj;

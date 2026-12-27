@@ -223,7 +223,14 @@ export const evaluatePrivacyAuditChecks = (r: PrivacyAuditReportDto, onlineAllow
     ? `Live${r.ethUsdPrice ? ` · ETH $${r.ethUsdPrice}` : ""}${r.usdcUsdPrice ? ` · USDC $${r.usdcUsdPrice}` : ""}${r.oracleAgeSeconds !== null ? ` · ${formatCountdown(r.oracleAgeSeconds)} old` : ""}`
     : (!onlineAllowed ? "Offline — check when online" : "Oracle unavailable or stale");
   return [
-    auditRow("state-encryption", "Encrypted local state & opaque filename", stateOk, `v2 encryption: ${r.stateFileEncryptedV2 ? "yes" : "no"} · permissions: ${r.statePermissionsOctal} · opaque filename: ${r.opaqueStateFilename ? "yes" : "no"}`),
+    auditRow(
+      "state-encryption",
+      "Encrypted local state & opaque filename",
+      stateOk,
+      `v2 encryption: ${r.stateFileEncryptedV2 ? "yes" : "no"} · permissions: ${
+        r.statePermissionsOctal
+      } · opaque filename: ${r.opaqueStateFilename ? "yes" : "no"}`
+    ),
     auditRow("pinned-artifacts", "Pinned ZK prover artifacts", artOk, uncached ? `0/${r.artifactsTotalPinned} cached · pre-warm in Overview before proving` : `${r.artifactsVerifiedCount}/${r.artifactsTotalPinned} verified · ${r.tamperedArtifactPaths.length} tampered`, artOk ? "passed" : uncached ? "pending" : "attention"),
     auditRow("rpc-quorum", "Multi-provider RPC quorum", r.rpcQuorumAgreed && r.rpcQuorumCount > 0, `${formatCount(r.rpcQuorumCount, "provider", "providers")} · ${r.rpcQuorumAgreed ? "consensus agreed" : "consensus mismatch"}`, r.rpcQuorumAgreed && r.rpcQuorumCount > 0 ? "passed" : !onlineAllowed ? "pending" : "attention"),
     auditRow("chainlink-oracle", "Chainlink reference oracle", r.chainlinkLive, oracleDetail, oracleStatus),

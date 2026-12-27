@@ -153,7 +153,15 @@ export function ShieldedWalletView({ rail, onSelectRail, termsAccepted, onStateU
   );
 }
 
-function EvmWalletView({ platform, secretBacking, termsAcceptedAt, onOpenPrivateCloud, onStartTor, onOpenGeneral, onAnnounce: announce }: WalletProps) {
+function EvmWalletView({
+  platform,
+  secretBacking,
+  termsAcceptedAt,
+  onOpenPrivateCloud,
+  onStartTor,
+  onOpenGeneral,
+  onAnnounce: announce,
+}: WalletProps) {
   const statusSeq = useSeqGuard();
   const { active, onAnnounce } = useActiveScope(announce, statusSeq);
   const [status, setStatus] = useState<ShieldedWalletStatusDto | null>(null);
@@ -221,7 +229,14 @@ function EvmWalletView({ platform, secretBacking, termsAcceptedAt, onOpenPrivate
   useTauriEvent(shieldedWalletIpc.onProgress, (e) => {
     if (e.kind === "block") setSyncProg({ block: e.block, target: e.target });
     if (e.kind === "artifact") setArtifactProg({ circuit: e.circuit, done: e.done, total: e.total });
-    if (e.kind === "locked") { setRevealedPhrase(null); setRevealedViewingKey(null); setSyncing(false); setSyncProg(null); setArtifactProg(null); void refreshStatus(false); }
+    if (e.kind === "locked") {
+      setRevealedPhrase(null);
+      setRevealedViewingKey(null);
+      setSyncing(false);
+      setSyncProg(null);
+      setArtifactProg(null);
+      void refreshStatus(false);
+    }
   });
   const unlockAct = useAsyncAction(async () => { const seq = statusSeq.next(); const n = await shieldedWalletIpc.unlock(); if (!statusSeq.isCurrent(seq)) return; applyStatus(n); onAnnounce("Cloak Private Funds unlocked"); }, setErrorMsg);
 
@@ -258,14 +273,18 @@ function EvmWalletView({ platform, secretBacking, termsAcceptedAt, onOpenPrivate
   };
   const handleSync = async () => {
     if (!active.current || syncing || netSwitchRef.current) return;
-    const seq = statusSeq.next(); setSyncing(true); setSyncProg(null);
+    const seq = statusSeq.next();
+    setSyncing(true);
+    setSyncProg(null);
     try {
       await runSafe(async () => {
         const next = await shieldedWalletIpc.sync();
         if (!statusSeq.isCurrent(seq)) return;
-        setStatus(next); await refreshPhase2();
+        setStatus(next);
+        await refreshPhase2();
         if (!statusSeq.isCurrent(seq)) return;
-        setSyncSeq((n) => n + 1); onAnnounce("Cloak Private Funds synced");
+        setSyncSeq((n) => n + 1);
+        onAnnounce("Cloak Private Funds synced");
       });
     } finally {
       if (statusSeq.isCurrent(seq)) { setSyncing(false); setSyncProg(null); }
@@ -380,11 +399,41 @@ function EvmWalletView({ platform, secretBacking, termsAcceptedAt, onOpenPrivate
               actions={<button type="button" title="UTXOs and locked private notes" className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => setNotesOpen(true)}><Layers aria-hidden="true" className="h-3.5 w-3.5" /><span>Notes &amp; Locks</span>{lockedNotes > 0 && <span className="rounded-full bg-warn-bg px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-warn">{formatInt(lockedNotes)} locked</span>}</button>}>
               {status.snapshot?.private.length ? (
                 <div className="grid gap-3 sm:grid-cols-2">{status.snapshot.private.map((b, i) => <div key={b.token} className={`min-w-0 rounded-[8px] border border-hairline p-3.5 space-y-1.5 ${i === 0 ? "bg-subtle" : "bg-card"}`}><p className="text-[11.5px] font-medium text-sec [overflow-wrap:anywhere]">{b.symbol} · Spendable</p><p className="text-[20px] font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere]">{formatShieldedUnits(b.available, b.decimals, b.symbol)}</p>{b.pending !== "0" && <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[12px]" title="Funds awaiting Private Proof of Innocence (POI) check"><Clock aria-hidden="true" className="h-3 w-3 text-warn" /><span className="font-medium text-warn">Pending check</span><span className="tabular-nums text-sec [overflow-wrap:anywhere]">+{formatShieldedUnits(b.pending, b.decimals, b.symbol)}</span></div>}</div>)}</div>
-              ) : <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 p-3.5"><p className="text-[13px] text-sec">{hasPaused ? `Sync paused at block ${formatInt(cpBlock!)}. Resume to reveal private balances.` : "Sync to reveal private balances on this network."}</p>{!syncing && <RefreshButton disabled={!onlineAllowed || !status.sidecarVerified} label={hasPaused ? "Resume sync" : "Sync now"} className="cloak-btn-primary" onClick={() => void handleSync()} />}</SubtlePanel>}
+              ) : (
+                <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+                  <p className="text-[13px] text-sec">
+                    {hasPaused
+                      ? `Sync paused at block ${formatInt(cpBlock!)}. Resume to reveal private balances.`
+                      : "Sync to reveal private balances on this network."}
+                  </p>
+                  {!syncing && (
+                    <RefreshButton
+                      disabled={!onlineAllowed || !status.sidecarVerified}
+                      label={hasPaused ? "Resume sync" : "Sync now"}
+                      className="cloak-btn-primary"
+                      onClick={() => void handleSync()}
+                    />
+                  )}
+                </SubtlePanel>
+              )}
               {status.opened?.canSend && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   {([["deposit", "Shield", ArrowDownLeft, isSynced], ["send", "Private send", Send, false], ["withdraw", "Unshield", ArrowUpRight, false]] as const).map(([kind, label, Icon, primary]) => <button key={kind} type="button" className={`${primary ? "cloak-btn-primary" : "cloak-btn-secondary"} inline-flex items-center gap-1.5`} disabled={!onlineAllowed} onClick={() => setActionModal({ kind })}><Icon aria-hidden="true" className="h-3.5 w-3.5" /><span>{label}</span></button>)}
-                  {status.network === "testChain" && <button type="button" className="cloak-btn-secondary ml-auto" disabled={!onlineAllowed} onClick={() => void runSafe(async () => { setStatus(await shieldedWalletIpc.faucet()); onAnnounce("Added test funds"); })}>Add test funds</button>}
+                  {status.network === "testChain" && (
+                    <button
+                      type="button"
+                      className="cloak-btn-secondary ml-auto"
+                      disabled={!onlineAllowed}
+                      onClick={() =>
+                        void runSafe(async () => {
+                          setStatus(await shieldedWalletIpc.faucet());
+                          onAnnounce("Added test funds");
+                        })
+                      }
+                    >
+                      Add test funds
+                    </button>
+                  )}
                 </div>
               )}
             </SectionCard>
@@ -428,7 +477,20 @@ function EvmWalletView({ platform, secretBacking, termsAcceptedAt, onOpenPrivate
                 </SectionCard>
                 <ShieldedHardwareCustodyCard platform={platform} hasWallet sidecarVerified={status.sidecarVerified} onCopyText={copySecret} onDerived={() => void refreshStatus()} onAnnounce={onAnnounce} />
               </>}
-              {subTab === "privacyPools" && <PrivacyPoolsPanel network={status.network} transportMode={status.transportMode} onlineAllowed={onlineAllowed} sidecarVerified={status.sidecarVerified} canSend={Boolean(status.opened?.canSend)} ownDepositAddress={status.opened?.publicAddress ?? null} syncing={syncing} syncSeq={syncSeq} onSwitchNetwork={handleSelectNet} onAnnounce={onAnnounce} />}
+              {subTab === "privacyPools" && (
+                <PrivacyPoolsPanel
+                  network={status.network}
+                  transportMode={status.transportMode}
+                  onlineAllowed={onlineAllowed}
+                  sidecarVerified={status.sidecarVerified}
+                  canSend={Boolean(status.opened?.canSend)}
+                  ownDepositAddress={status.opened?.publicAddress ?? null}
+                  syncing={syncing}
+                  syncSeq={syncSeq}
+                  onSwitchNetwork={handleSelectNet}
+                  onAnnounce={onAnnounce}
+                />
+              )}
               {subTab === "pool" && <><TechnicalErrorBanner error={phase2Act.error} /><PoolExplorerSection title="Shielded Pool Explorer" data={phase2.pool} loading={phase2Act.busy} canSelectAmount={Boolean(status.opened?.canSend)} onlineAllowed={onlineAllowed} onRefresh={() => void refreshPhase2()} onSyncNow={() => void handleSync()} onSelectAmount={(amt) => setActionModal({ kind: "deposit", initialAmount: amt })} /></>}
               {subTab === "activity" && (
                 <SectionCard title="Activity" subtitle="Exports redact addresses, tx hashes, and memos by default and neutralize CSV spreadsheet formulas." className="p-5 space-y-4"
@@ -458,15 +520,60 @@ function EvmWalletView({ platform, secretBacking, termsAcceptedAt, onOpenPrivate
         {notesOpen && <ShieldedNotesDrawer open data={phase2.notes} loading={phase2Act.busy} onRefresh={() => void refreshPhase2()} onClose={() => setNotesOpen(false)} />}
       </Suspense>
 
-      {modal && modal !== "terms" && <WalletModals key={modal} modal={modal} vaultName={vaultName} dev={dev} entries={phase2.activity?.entries ?? []} onClose={() => setModal(null)} onImported={(n) => { statusSeq.invalidate(); applyStatus(n); }} onForget={() => { const seq = statusSeq.next(); phase2Act.invalidate(); setModal(null); setRevealedPhrase(null); setRevealedViewingKey(null); setStealth(null); setSyncing(false); setSyncProg(null); return runSafe(async () => { const next = await shieldedWalletIpc.forget(); if (!statusSeq.isCurrent(seq)) return; setStatus(next); setPhase2((p) => ({ ...p, pool: null, notes: null, activity: null })); onAnnounce(`Wallet removed from this ${dev}`); }); }} onError={setErrorMsg} onAnnounce={onAnnounce} />}
+      {modal && modal !== "terms" && (
+        <WalletModals
+          key={modal}
+          modal={modal}
+          vaultName={vaultName}
+          dev={dev}
+          entries={phase2.activity?.entries ?? []}
+          onClose={() => setModal(null)}
+          onImported={(n) => {
+            statusSeq.invalidate();
+            applyStatus(n);
+          }}
+          onForget={() => {
+            const seq = statusSeq.next();
+            phase2Act.invalidate();
+            setModal(null);
+            setRevealedPhrase(null);
+            setRevealedViewingKey(null);
+            setStealth(null);
+            setSyncing(false);
+            setSyncProg(null);
+            return runSafe(async () => {
+              const next = await shieldedWalletIpc.forget();
+              if (!statusSeq.isCurrent(seq)) return;
+              setStatus(next);
+              setPhase2((p) => ({ ...p, pool: null, notes: null, activity: null }));
+              onAnnounce(`Wallet removed from this ${dev}`);
+            });
+          }}
+          onError={setErrorMsg}
+          onAnnounce={onAnnounce}
+        />
+      )}
       <AnonFundsTermsModal open={modal === "terms"} platform={platform} acceptedAt={termsAcceptedAt} onClose={() => setModal(null)} />
-      {depositModalKind !== null && <SendToPrivateModal open initialSourceKind={depositModalKind} initialDest={status.opened?.publicAddress} torRunning={status.transportMode === "tor"} securityProfile={status.transportMode === "offline" ? "localOnly" : "privateCloud"} onClose={() => setDepositModalKind(null)} onStartTor={onOpenPrivateCloud} onOpenGeneral={onOpenGeneral} onCompleted={({ rail, network, amount }) => {
-        if (!active.current) return;
-        loadFundedWallets();
-        handleSelectNet(network);
-        if (rail === "ppv2") setSubTab("privacyPools");
-        else setActionModal({ kind: "deposit", initialAmount: amount });
-      }} onAnnounce={onAnnounce} />}
+      {depositModalKind !== null && (
+        <SendToPrivateModal
+          open
+          initialSourceKind={depositModalKind}
+          initialDest={status.opened?.publicAddress}
+          torRunning={status.transportMode === "tor"}
+          securityProfile={status.transportMode === "offline" ? "localOnly" : "privateCloud"}
+          onClose={() => setDepositModalKind(null)}
+          onStartTor={onOpenPrivateCloud}
+          onOpenGeneral={onOpenGeneral}
+          onCompleted={({ rail, network, amount }) => {
+            if (!active.current) return;
+            loadFundedWallets();
+            handleSelectNet(network);
+            if (rail === "ppv2") setSubTab("privacyPools");
+            else setActionModal({ kind: "deposit", initialAmount: amount });
+          }}
+          onAnnounce={onAnnounce}
+        />
+      )}
     </div>
   );
 }

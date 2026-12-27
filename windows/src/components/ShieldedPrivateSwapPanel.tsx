@@ -104,10 +104,26 @@ export function ShieldedPrivateSwapPanel({ chains, activeChainId, transportMode,
       {!isTestnet && <AlertBanner tone="info" title="Preview only on mainnet"><p className="text-sec">Preview only on mainnet until gasless relaying launches, so your public wallet is never exposed. For live private exits today, use Privacy Pools v2 Withdraw.</p></AlertBanner>}
       <SectionCard title="Verified Private Swaps" className="p-5 space-y-4" actions={<StatusPill tone="neutral" icon={<ArrowLeftRight aria-hidden="true" className="h-3 w-3" />}>CoW · Across · CCTP</StatusPill>}
         subtitle="Swap or bridge from your private pool via CoW Protocol, Across, or Circle CCTP. Every quote is independently checked against price feeds, slippage limits, and Tor isolation before signing.">
-        <form onSubmit={(e) => { e.preventDefault(); if (!flow.quoteAct.busy && !flow.execAct.busy) void flow.quoteAct.run(); }} className="space-y-3.5">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!flow.quoteAct.busy && !flow.execAct.busy) void flow.quoteAct.run();
+          }}
+          className="space-y-3.5"
+        >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <SelectRow id={`${id}-src`} label="Source shielded pool" value={flow.sourceChainId} disabled={flow.execAct.busy} onChange={(v) => { flow.setSourceChainId(Number(v) as ShieldedChainId); flow.invalidate(); }} options={flow.sourceChains.map((c) => ({ value: c.chainId, label: `${c.name} (Native RAILGUN)` }))} />
-            <SelectRow id={`${id}-dst`} label="Destination chain" value={f.destChainId} disabled={flow.execAct.busy} onChange={(v) => patch({ destChainId: Number(v) as ShieldedChainId })} options={destChains.map((c) => ({ value: c.chainId, label: `${c.name} (${c.availableRails.map(railBadgeLabel).join(", ")})` }))} />
+            <SelectRow
+              id={`${id}-dst`}
+              label="Destination chain"
+              value={f.destChainId}
+              disabled={flow.execAct.busy}
+              onChange={(v) => patch({ destChainId: Number(v) as ShieldedChainId })}
+              options={destChains.map((c) => ({
+                value: c.chainId,
+                label: `${c.name} (${c.availableRails.map(railBadgeLabel).join(", ")})`,
+              }))}
+            />
             <SelectRow id={`${id}-sell`} label="Sell asset" value={f.sellToken} disabled={flow.execAct.busy} onChange={(v) => patch({ sellToken: v })} options={srcTokens.map((s) => ({ value: s, label: s }))} />
             <SelectRow id={`${id}-buy`} label="Receive asset" value={f.buyToken} disabled={flow.execAct.busy} onChange={(v) => patch({ buyToken: v })} options={dstTokens.map((s) => ({ value: s, label: s }))} />
             <FormRow label={`Amount to swap (${f.sellToken})`} htmlFor={`${id}-amt`}><input id={`${id}-amt`} type="text" inputMode="decimal" autoComplete="off" spellCheck={false} disabled={flow.execAct.busy} value={f.sellAmount} onChange={(e) => patch({ sellAmount: e.target.value })} placeholder="100" className="cloak-input w-full font-mono-cloak tabular-nums" /></FormRow>
@@ -127,8 +143,16 @@ export function ShieldedPrivateSwapPanel({ chains, activeChainId, transportMode,
       <QuoteResults flow={flow} onlineAllowed={onlineAllowed} sidecarVerified={sidecarVerified} previewOnly={!isTestnet} unavailableFallback="Private swap quoting is unavailable in this version of Cloak."
         receipt={(r) => ({ title: `Private swap submitted (${r.status})`, detail: `Tx: ${shortShieldedAddress(r.txHash)}`, status: r.status })}
         review={(q, v) => ({
-          ariaLabel: "Verified swap quote review", titles: { expired: "Quote expired — request a fresh quote", approved: "Independently verified on this PC", blocked: "Quote blocked by safety checks" },
-          approvedDetail: v.oracleDeviationBps != null ? `Price spread ${formatBpsPercent(v.oracleDeviationBps)} · Verified locally` : "Verified locally on this PC",
+          ariaLabel: "Verified swap quote review",
+          titles: {
+            expired: "Quote expired — request a fresh quote",
+            approved: "Independently verified on this PC",
+            blocked: "Quote blocked by safety checks",
+          },
+          approvedDetail:
+            v.oracleDeviationBps != null
+              ? `Price spread ${formatBpsPercent(v.oracleDeviationBps)} · Verified locally`
+              : "Verified locally on this PC",
           confirmLabel: `I verified selling ${formatDecimalString(q.sellAmountDecimal)} ${q.sellTokenSymbol} for at least ${formatDecimalString(q.minBuyAmountDecimal)} ${q.buyTokenSymbol}`, busyLabel: "Submitting…", actionLabel: "Confirm private swap",
           body: <><MetricStrip cols="grid-cols-1 sm:grid-cols-2" items={[{ label: "Sell amount", value: `${formatDecimalString(q.sellAmountDecimal)} ${q.sellTokenSymbol}`, mono: true }, { label: "Route", value: `${railBadgeLabel(q.rail)} · ${chainDisplayName(q.sourceChainId)} → ${chainDisplayName(q.destinationChainId)}` }, { label: "Privacy route", value: transportMode === "tor" && q.isolatedTorCircuitId ? "Isolated Tor circuit" : "Tor off (direct)" }, { label: "Expected output", value: `${formatDecimalString(q.expectedBuyAmountDecimal)} ${q.buyTokenSymbol}`, mono: true }, { label: "Minimum received", value: `${formatDecimalString(q.minBuyAmountDecimal)} ${q.buyTokenSymbol}`, mono: true }, { label: "Estimated fee", value: `${formatDecimalString(q.feeDecimal)} ${q.sellTokenSymbol}`, mono: true }, { label: "Slippage / price impact", value: `${formatBpsPercent(q.slippageBps)} max · ${formatBpsPercent(q.priceImpactBps)} impact`, mono: true }, { label: `Reference rate (${q.chainlinkOracle.pairLabel})`, value: q.chainlinkOracle.referenceRateDecimal, mono: true }, { label: "Rate age", value: `${formatCountdown(Math.max(0, flow.nowUnix - q.chainlinkOracle.updatedAtUnix))} old` }]} /><TechDetailsDisclosure rows={[["Quote SHA-256", q.exactQuoteSha256], ["Chainlink feed", q.chainlinkOracle.feedAddress], ["Tor circuit ID", q.isolatedTorCircuitId || "None (direct)"]]} /><PrivacyHintsList hints={swapHints} title="Privacy hints" /></>,
         })} />
@@ -167,7 +191,13 @@ export function ShieldedFundAiPanel({ chains, activeChainId, transportMode, onli
             </button>
           ))}
         </div>
-        <form onSubmit={(e) => { e.preventDefault(); if (!flow.quoteAct.busy && !flow.execAct.busy) void flow.quoteAct.run(); }} className="space-y-3">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!flow.quoteAct.busy && !flow.execAct.busy) void flow.quoteAct.run();
+          }}
+          className="space-y-3"
+        >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <SelectRow id={`${id}-src`} label="Source shielded pool" value={flow.sourceChainId} disabled={flow.execAct.busy} onChange={(v) => { flow.setSourceChainId(Number(v) as ShieldedChainId); flow.invalidate(); }} options={flow.sourceChains.map((c) => ({ value: c.chainId, label: c.name }))} />
             <SelectRow id={`${id}-tok`} label="Source asset" value={f.token} disabled={flow.execAct.busy} onChange={(token) => { const p = presetsFor(token); patch({ token, amount: p[1] ?? p[0] }); }} options={["USDC", "ETH", "WETH"].map((s) => ({ value: s, label: s }))} />
@@ -182,7 +212,12 @@ export function ShieldedFundAiPanel({ chains, activeChainId, transportMode, onli
       <QuoteResults flow={flow} onlineAllowed={onlineAllowed} sidecarVerified={sidecarVerified} previewOnly={!isTestnet} unavailableFallback="1-click Private AI funding is unavailable in this version of Cloak."
         receipt={(r) => ({ title: `Private AI funding submitted (${r.status})`, detail: `One-time address: ${shortShieldedAddress(r.freshEphemeralAddress)} · Tx: ${shortShieldedAddress(r.txHash)}`, status: r.status })}
         review={(q) => ({
-          ariaLabel: "1-click Private AI funding review", titles: { expired: "Funding quote expired — request a fresh quote", approved: "One-time address & quote verified on this PC", blocked: "Quote blocked by safety checks" },
+          ariaLabel: "1-click Private AI funding review",
+          titles: {
+            expired: "Funding quote expired — request a fresh quote",
+            approved: "One-time address & quote verified on this PC",
+            blocked: "Quote blocked by safety checks",
+          },
           approvedDetail: transportMode === "tor" && q.isolatedTorCircuitId ? "Isolated Tor circuit · Verified locally" : "Tor off (not isolated)",
           confirmLabel: `Fund ${targetTitle(q.target)} with ${formatDecimalString(q.sourceAmountDecimal)} ${q.sourceTokenSymbol} from ${chainDisplayName(q.sourceChainId)} private pool to ${shortShieldedAddress(q.freshEphemeralAddress)}`, busyLabel: "Funding…", actionLabel: "Confirm 1-click AI funding",
           body: <>

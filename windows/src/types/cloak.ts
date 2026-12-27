@@ -106,7 +106,15 @@ export interface AppRulesDto { localOnly: boolean | null; route: DoorRoute | nul
 export interface CreatedAppResponse { app: ConnectedAppDto; oneTimeApiKey: string; }
 export interface ActivityEntryDto { id: string; timestamp: string; appName: string; route: DoorRoute; model: string; status: "allowed" | "scrubbed" | "blocked" | string; secretsBlocked: number; entitiesMasked: number; secretKinds: string[]; costMicroUsd: number; costKnown?: boolean; summary: string; destinationHost: string; privacyMode: string; signatureStatus: string | null; redactedWirePreview: string; promptTokens?: number; completionTokens?: number; cachedPromptTokens?: number; cacheWriteTokens?: number; }
 export interface ScrubPreviewResult { scrubbed: string; secretCount: number; secretKinds: string[]; entityCount: number; }
-export interface ChatAttachment { name: string; text: string; truncated: boolean; kind?: ChatAttachmentKind; detail?: string | null; imageDataBase64?: string | null; imageMimeType?: string | null; }
+export interface ChatAttachment {
+  name: string;
+  text: string;
+  truncated: boolean;
+  kind?: ChatAttachmentKind;
+  detail?: string | null;
+  imageDataBase64?: string | null;
+  imageMimeType?: string | null;
+}
 export interface ChatHistoryMessage { role: "user" | "assistant"; content: string; reworded: string | null; attachments: ChatAttachment[]; }
 export type TurnWording = { kind: "asWritten" } | { kind: "original" } | { kind: "reworded"; text: string };
 export interface ChatTurnRequest { turnId: string; chatId: string; route: DoorRoute; model: string; prompt: string; wording: TurnWording; history: ChatHistoryMessage[]; attachments: ChatAttachment[]; allowScrubAndSend?: boolean; useRag: boolean; continued?: boolean; reviewed?: string; pays?: VenicePays; allowDegradedNeural?: boolean; localServerUrl?: string | null; omitLocalContext?: boolean; }
@@ -148,7 +156,17 @@ export interface ProviderDefinitionDto {
 export interface OpenRouterPkceDto { authUrl: string; callbackUrl: string; state: string; challenge: string; expiresAt: string; }
 export interface ProviderCredentialsStatusDto { hasNearKey: boolean; hasVeniceKey: boolean; hasSurplusKey?: boolean; configuredProviders?: string[]; providerKeyMeta?: Record<string, ProviderKeyMetadataDto>; nearSidecarAvailable: boolean; nearSidecarPath: string | null; senderSidecarAvailable: boolean; torSocksAvailable: boolean; torSocksAddr?: string | null; activeLocalServerUrl: string | null; secretBacking?: SecretBackingDto | null; credentialsLocked?: boolean; credentialsLockedReason?: string | null; }
 export interface SmartPrivateSuggestionDto { preset: SmartPrivatePreset; route: Exclude<DoorRoute, "local">; ready: boolean; }
-export interface NearAttestationResultDto { ok: boolean; model: string; modelServers: number; gpus: number; modelKeyFingerprint: string | null; tlsProtocol: string | null; tlsKeyExchange: string | null; hybridPqc: boolean; summary: string; }
+export interface NearAttestationResultDto {
+  ok: boolean;
+  model: string;
+  modelServers: number;
+  gpus: number;
+  modelKeyFingerprint: string | null;
+  tlsProtocol: string | null;
+  tlsKeyExchange: string | null;
+  hybridPqc: boolean;
+  summary: string;
+}
 export interface PhalaCheckResultDto { ok: boolean; summary: string; proof: PhalaProof | null; }
 export interface VeniceConnectionCheckDto { ok: boolean; modelCount: number; sampleModels: string[]; viaTor: boolean; latencyMs: number; summary: string; }
 export interface VaultWalletDto { id: string; kind: VaultWalletKind; address: string; label: string; createdAt: string; }
@@ -209,7 +227,8 @@ export interface HfRepoInspectionDto {
   repoId: string; commitSha: string; browserUrl: string; gated: boolean; gatedNotice: string | null; license: string | null;
   candidates: HfGgufCandidateDto[]; selectedCandidateId: string | null; selectedArtifact: ModelArtifactDto | null;
   inspectStats: { requestsUsed: number; bytesFetched: number; totalFileSize: number | null } | null;
-  compatibility: CompatibilityVerdictDto; privacyNotice: string;
+  compatibility: CompatibilityVerdictDto;
+  privacyNotice: string;
 }
 export interface HfSearchHitDto { repoId: string; author: string; downloads: number; likes: number; gated: boolean; lastModified: string | null; tags: string[]; browserUrl: string; }
 export interface HfSearchResponseDto { query: string; hits: HfSearchHitDto[]; privacyNotice: string; }
@@ -306,7 +325,57 @@ export interface SurplusTurnReceipt { requestedModel: string | null; actualModel
 export interface SurplusProviderCatalog { providers: Array<{ id: string; name: string; trusted: boolean; zdr: boolean; privacyLevel: string | null }>; }
 export interface SurplusPermit2Status { address: string; usdcBalanceMicroUsd: number; allowanceMicroUsd: number; approved: boolean; }
 export interface SurplusRouteProbeResult { ok: boolean; model: string; latencyMs: number; receipt: SurplusTurnReceipt | null; summary: string; }
-export type AppSettingsPatch = Partial<Pick<AppStateSnapshot, "doorPaused" | "localVoiceAutoSpeak" | "localUseDownloadedVoice" | "responseEffort" | "freeMemory" | "unfilteredLocal" | "doorModel" | "veniceAllTiers" | "venicePays" | "proofFreshness" | "welcomed" | "completedCodingAgentQuickstart" | "quickBarShortcut" | "checkUpdatesAutomatically" | "autoWithdrawBeforeExpiry" | "localUseMemory" | "localSyncHermesMemory" | "localShareMachineInfo" | "localUseAiProfile" | "surplusPrivacyLevel" | "surplusRequireZdr" | "surplusTrustedOnly" | "surplusRouteObjective" | "surplusMinDiscountPct" | "surplusProviderPin" | "surplusMaxTurnMicroUSD" | "surplusPreferPermit2Upto" | "primeTor" | "primeTeamId" | "primeShowGatewayModels" | "openrouterRequireZdr" | "openrouterAllowedHosts" | "openrouterAttribution" | "engyRequireZdr" | "engyAllowedRegions" | "engyRequestToploc" | "chutesE2eeEnabled" | "offlineSessionEnforced" | "orbioTor" | "pearlTor">> & { smartPrivatePreset?: SmartPrivatePreset; acceptWalletTerms?: boolean; acceptAnonFundsTerms?: boolean; clearVeniceUncertainTopUp?: boolean; clearSurplusUncertainPayment?: boolean };
+export type AppSettingsPatch = Partial<
+  Pick<
+    AppStateSnapshot,
+    | "doorPaused"
+    | "localVoiceAutoSpeak"
+    | "localUseDownloadedVoice"
+    | "responseEffort"
+    | "freeMemory"
+    | "unfilteredLocal"
+    | "doorModel"
+    | "veniceAllTiers"
+    | "venicePays"
+    | "proofFreshness"
+    | "welcomed"
+    | "completedCodingAgentQuickstart"
+    | "quickBarShortcut"
+    | "checkUpdatesAutomatically"
+    | "autoWithdrawBeforeExpiry"
+    | "localUseMemory"
+    | "localSyncHermesMemory"
+    | "localShareMachineInfo"
+    | "localUseAiProfile"
+    | "surplusPrivacyLevel"
+    | "surplusRequireZdr"
+    | "surplusTrustedOnly"
+    | "surplusRouteObjective"
+    | "surplusMinDiscountPct"
+    | "surplusProviderPin"
+    | "surplusMaxTurnMicroUSD"
+    | "surplusPreferPermit2Upto"
+    | "primeTor"
+    | "primeTeamId"
+    | "primeShowGatewayModels"
+    | "openrouterRequireZdr"
+    | "openrouterAllowedHosts"
+    | "openrouterAttribution"
+    | "engyRequireZdr"
+    | "engyAllowedRegions"
+    | "engyRequestToploc"
+    | "chutesE2eeEnabled"
+    | "offlineSessionEnforced"
+    | "orbioTor"
+    | "pearlTor"
+  >
+> & {
+  smartPrivatePreset?: SmartPrivatePreset;
+  acceptWalletTerms?: boolean;
+  acceptAnonFundsTerms?: boolean;
+  clearVeniceUncertainTopUp?: boolean;
+  clearSurplusUncertainPayment?: boolean;
+};
 export interface CloudCostEstimate { route: DoorRoute; model: string; approxInputTokens: number; typicalReplyMinTokens: number; typicalReplyMaxTokens: number; fundingSourceLabel: string; availableCapacityNote: string | null; isCapacityWarning: boolean; displayRange: string; }
 export interface CloudActivityExportDto { filename: string; mimeType: string; content: string; }
 export interface PrivateInboxItem extends Timestamped { title: string; content: string; source: "note" | "clipboard" | "file" | "pdf" | "image_ocr" | "audio_transcript"; sourceLabel: string | null; status: PrivateInboxStatus; promotedTo: string[]; }
@@ -394,9 +463,28 @@ export interface TaskmarketWalletBalanceDto { chainId: number; walletAddress: st
 export interface TaskmarketIsolatedWorkspaceDto { taskId: string; workspacePath: string; promptSeed: string; }
 export interface TaskmarketModelRecommendationDto { category: string; modelId: string; adapterId: string | null; rationale: string; fitsHardware: boolean; installed: boolean; missingCapability: string | null; }
 export interface TaskmarketPlaybookEntryDto { id: string; taskId: string; category: string; tags: string[]; harnessId?: string | null; modelId: string; adapterId: string | null; accepted: boolean; rating: number; netRewardMicroUsd: number; bonusMicroUsd: number; cloudSpendMicroUsd: number; feesMicroUsd: number; trueNetProfitMicroUsd: number; computeSecs: number; winningNotes: string; recordedAt: string; }
-export interface TaskmarketSubmissionSummaryDto { submissionId: string | null; workerAddress: string | null; status: string | null; rejectedAt?: string | null; isRejected?: boolean; submittedAt?: string | null; artifactCount: number; artifacts: Array<Record<string, unknown>>; }
+export interface TaskmarketSubmissionSummaryDto {
+  submissionId: string | null;
+  workerAddress: string | null;
+  status: string | null;
+  rejectedAt?: string | null;
+  isRejected?: boolean;
+  submittedAt?: string | null;
+  artifactCount: number;
+  artifacts: Array<Record<string, unknown>>;
+}
 export interface TaskmarketSubmissionListDto { taskId: string; count: number; submissions: TaskmarketSubmissionSummaryDto[]; raw?: unknown; }
-export interface TaskmarketSubmissionArtifactDto { key: string | null; fileName: string | null; mimeType: string | null; sizeBytes: number | null; role: string | null; kind?: string | null; sha256: string | null; keccak256?: string | null; hasSha256: boolean; }
+export interface TaskmarketSubmissionArtifactDto {
+  key: string | null;
+  fileName: string | null;
+  mimeType: string | null;
+  sizeBytes: number | null;
+  role: string | null;
+  kind?: string | null;
+  sha256: string | null;
+  keccak256?: string | null;
+  hasSha256: boolean;
+}
 export interface TaskmarketSubmissionManifestDto { taskId: string; submissionId: string; artifacts: TaskmarketSubmissionArtifactDto[]; allArtifactsHaveSha256: boolean; deliverableHash?: string | null; computedManifestHash?: string | null; hashFunction?: string | null; submitTxHash?: string | null; commitmentVerified?: boolean; verificationLevel?: "localBytesChecked" | "apiManifestMatched" | "chainCommitmentVerified"; raw?: unknown; }
 export interface TaskmarketLegalPolicyLinkDto { key: string; url: string; version?: string | null; sha256?: string | null; }
 export interface TaskmarketLegalStatusDto { accepted: boolean; hasLocalReceipt: boolean; walletAddress: string | null; currentBundleVersion: string | null; currentBundleDigest: string | null; localBundleDigest: string | null; policies: TaskmarketLegalPolicyLinkDto[]; acceptanceAvailable?: boolean; enforcementEnabled?: boolean; bundleStatus?: string | null; acceptanceStatement?: string | null; cachedBundleVersion?: string | null; versionChanged?: boolean; enforcementActivated?: boolean; }
@@ -983,7 +1071,19 @@ export interface VerifiedBep44PointerDto {
 }
 export type ServerlessVerifyDto =
   | ({ kind: "bep44" } & VerifiedBep44PointerDto)
-  | { kind: "nostrNip35"; eventId: string; nostrPubkey: string; createdAt: number; repoType: string; repoId: string; subset: string; revision: string; title?: string | null; trackers: string[]; witnessPointer: VerifiedBep44PointerDto };
+  | {
+      kind: "nostrNip35";
+      eventId: string;
+      nostrPubkey: string;
+      createdAt: number;
+      repoType: string;
+      repoId: string;
+      subset: string;
+      revision: string;
+      title?: string | null;
+      trackers: string[];
+      witnessPointer: VerifiedBep44PointerDto;
+    };
 export interface OpenFaceBrowseResponseDto {
   mirrorUrl: string; total: number; items: OpenFaceAuditedItemDto[]; note: string;
   nextOffset?: number; hasMore?: boolean;

@@ -152,12 +152,35 @@ fn read(path: &Path, powershell: Option<&Path>) -> Result<ChatAttachment, AppErr
     let video = VIDEO_EXTENSIONS.contains(&ext.as_str());
     if video || AUDIO_EXTENSIONS.contains(&ext.as_str()) {
         if File::open(&resolved).and_then(|f| f.metadata()).map_err(|_| unreadable())?.len() > MAX_RECORDING_BYTES { return Err(AppError::InvalidInput(format!("Couldn't read \"{name}\" (over 500 MB)."))); }
-        let heard = tokio::runtime::Handle::current().block_on(read_media_transcript(powershell, path)).map_err(|w| AppError::InvalidInput(format!("Couldn't transcribe \"{name}\". {}", w.words())))?;
+        let heard = tokio::runtime::Handle::current()
+            .block_on(read_media_transcript(powershell, path))
+            .map_err(|w| AppError::InvalidInput(format!("Couldn't transcribe \"{name}\". {}", w.words())))?;
         if heard.phrases.is_empty() { return Err(AppError::InvalidInput(format!("No speech was found in \"{name}\"."))); }
         let (with_hours, length) = (heard.seconds >= 3600.0, length_words(heard.seconds));
         let lines: Vec<String> = heard.phrases.iter().map(|(at, w)| format!("[{}] {w}", timestamp(*at, with_hours))).collect();
-        let (kind, heading, scope, badge) = if video { (ChatAttachmentKind::Video, "Video audio-track transcript", "audio track transcription only", "Audio track") } else { (ChatAttachmentKind::Audio, "Audio transcript", "transcription only", "Transcript") };
-        let (text, truncated) = clamp_text(&format!("{heading}: {name} ({length}, {}, Windows Speech, {scope}; no translation or speaker labels)\n\n{}", heard.locale, lines.join("\n")), MAX_TRANSCRIPT_CHARACTERS);
+        let (kind, heading, scope, badge) = if video {
+            (
+                ChatAttachmentKind::Video,
+                "Video audio-track transcript",
+                "audio track transcription only",
+                "Audio track",
+            )
+        } else {
+            (
+                ChatAttachmentKind::Audio,
+                "Audio transcript",
+                "transcription only",
+                "Transcript",
+            )
+        };
+        let (text, truncated) = clamp_text(
+            &format!(
+                "{heading}: {name} ({length}, {}, Windows Speech, {scope}; no translation or speaker labels)\n\n{}",
+                heard.locale,
+                lines.join("\n")
+            ),
+            MAX_TRANSCRIPT_CHARACTERS,
+        );
         return Ok(text_attachment(name, text, truncated, kind, Some(format!("{length} · {badge}"))));
     }
     let mut bytes = Vec::new();
@@ -169,7 +192,15 @@ fn read(path: &Path, powershell: Option<&Path>) -> Result<ChatAttachment, AppErr
         let seen = read_pictures(powershell, &bytes, None).inspect_err(note_unread).map(|t| t.concat()).unwrap_or_default();
         let (text, truncated) = if seen.is_empty() { (String::new(), false) } else { clamp_text(&format!("Image: {name} ({dims})\nExtracted content (on-device document OCR):\n{seen}"), MAX_CHARACTERS) };
         let badge = if text.is_empty() { "Photo" } else { "Text" };
-        return Ok(ChatAttachment { name, text, truncated, kind: ChatAttachmentKind::Image, detail: Some(format!("{dims} · {badge}")), image_data_base64: Some(b64), image_mime_type: Some(mime) });
+        return Ok(ChatAttachment {
+            name,
+            text,
+            truncated,
+            kind: ChatAttachmentKind::Image,
+            detail: Some(format!("{dims} · {badge}")),
+            image_data_base64: Some(b64),
+            image_mime_type: Some(mime),
+        });
     }
     if ext == "pdf" {
         let pages = read_pdf_pages(&bytes, MAX_CHARACTERS).map_err(|r| AppError::InvalidInput(format!("Couldn't read \"{name}\" ({r}).")))?;

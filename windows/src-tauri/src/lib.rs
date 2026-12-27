@@ -60,6 +60,14 @@ macro_rules! rt_cmds {
     (emit $($n:ident ($($a:ident : $t:ty),*) -> $r:ty, |$app:ident, $rt:ident| $b:expr;)*) => { $(tauri_emit_cmd!($n($($a: $t),*) -> $r, |$app, $rt| $b);)* };
 }
 
+mod chat_request;
+use chat_request::{
+    attachments_stay_local, blocks_before_send, chat_scan_text, cloud_chat_messages,
+    dispatch_local_loopback, local_chat_messages, recent_history, sent_images, validate_local_image_limits,
+};
+#[cfg(test)]
+use chat_request::local_request_body;
+
 mod agent; mod agent_home_policy; mod agent_tasks; mod attachments; mod chat_history; mod clipboard_guard; pub mod contract;
 mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds; mod opengradient;
 mod library; mod local_memory; mod login_item; mod memory; mod near_traces; mod net_telemetry; mod secrets_broker;
@@ -511,7 +519,15 @@ impl CloakRuntime {
                 }
             });
         });
-        door_state.set_context_backend(Arc::new(parity_070::TauriContextBackend::new(Arc::clone(&parity), door_state.clone(), Arc::clone(&rag_index)).with_taskmarket_runtime(Arc::clone(&tor_manager), Arc::clone(&taskmarket_gate)).with_taskmarket_proposal_hook(proposal_hook)));
+        door_state.set_context_backend(Arc::new(
+            parity_070::TauriContextBackend::new(
+                Arc::clone(&parity),
+                door_state.clone(),
+                Arc::clone(&rag_index),
+            )
+            .with_taskmarket_runtime(Arc::clone(&tor_manager), Arc::clone(&taskmarket_gate))
+            .with_taskmarket_proposal_hook(proposal_hook),
+        ));
         let memory_governor = Arc::new(cloak_core::MemoryGovernor::default());
         memory_governor.set_heavy_idle_timeout(door_state.config().free_memory.after());
         if let Some(gib) = detect_system_memory_gib() { memory_governor.set_memory_budget(gib.saturating_mul(1_073_741_824), if gib >= 24 { 2u64 << 30 } else { 1u64 << 30 }, 0, 2u64 << 30); }
@@ -3119,7 +3135,13 @@ async fn answer_chat_turn(
             }
         }
         let local_ctx = if request.omit_local_context { None } else { local_memory::build_local_context_prefix(&runtime.data_dir, &cfg) };
-        let messages = local_chat_messages(local_ctx.as_deref(), turn.rag_context.as_deref(), turn.history, turn.prompt, &request.attachments);
+        let messages = local_chat_messages(
+            local_ctx.as_deref(),
+            turn.rag_context.as_deref(),
+            turn.history,
+            turn.prompt,
+            &request.attachments,
+        );
         let LocalReply { reply, model: used_model, mut guarantees, failure, stopped: local_stopped } =
             unless_stopped(&stopped, dispatch_local_loopback(runtime, &cfg, &request.model, &messages, scrub.secret_count, |p| { let _ = on_reply.send(p.into()); })).await.unwrap_or_else(|| LocalReply::stopped(&request.model));
         append_context_chips(&mut guarantees, 0, citations.as_deref());
@@ -3239,107 +3261,6 @@ fn protected_earlier(body: &[u8]) -> Option<Vec<ReviewMessageDto>> {
 fn masked_kinds(map: &RedactionMap) -> Vec<String> {
     let mut k: Vec<String> = map.aliases().keys().filter_map(|a| a.strip_prefix('[')?.strip_suffix(']')?.rsplit_once('_').map(|(k, _)| k.into())).collect();
     k.sort(); k.dedup(); k
-}
-fn recent_history(history: &[ChatHistoryMessage]) -> &[ChatHistoryMessage] {
-    let mut used = 0;
-    let kept = history.iter().rev().take_while(|m| { used += m.sent().chars().count() + m.attachments.iter().map(|f| f.text.chars().count()).sum::<usize>(); used <= MAX_CHAT_HISTORY_CHARS }).count();
-    &history[history.len() - kept..]
-}
-fn chat_scan_text(prompt: &str, attachments: &[ChatAttachment], notes: Option<&str>, history: &[ChatHistoryMessage]) -> String {
-    std::iter::once(prompt).chain(attachments.iter().map(|f| f.text.as_str())).chain(notes)
-        .chain(history.iter().flat_map(|m| std::iter::once(m.sent()).chain(m.attachments.iter().map(|f| f.text.as_str())))).collect::<Vec<_>>().join("\n\n")
-}
-fn attachments_stay_local(r: &ChatTurnRequest) -> bool { r.route == DoorRoute::Local || (r.attachments.is_empty() && r.history.iter().all(|m| m.attachments.is_empty())) }
-fn sent_images(attachments: &[ChatAttachment]) -> impl Iterator<Item = (&str, &str)> {
-    attachments.iter().filter(|a| a.kind == ChatAttachmentKind::Image).filter_map(|a| Some((a.image_mime_type.as_deref().unwrap_or("image/png"), a.image_data_base64.as_deref()?))).take(4)
-}
-fn validate_local_image_limits(attachments: &[ChatAttachment]) -> Result<(), AppError> {
-    if sent_images(attachments).fold(0usize, |t, (_, b)| t.saturating_add(b.len())) > 8 * 1024 * 1024 { return Err(AppError::InvalidInput("Attached images exceed the 8 MB per-message limit.".into())); }
-    Ok(())
-}
-fn with_attachments(content: &str, attachments: &[ChatAttachment]) -> String {
-    let files: Vec<String> = attachments.iter().filter(|f| !f.text.is_empty()).map(|f| format!("### {}{}\n{}", f.name, if f.truncated { " (truncated)" } else { "" }, f.text)).collect();
-    if files.is_empty() { content.into() } else { format!("[Local Context — use when relevant to answer the user's request]\n## Attached Local Files\n{}\n[/Local Context]\n\nUser message:\n{content}", files.join("\n\n")) }
-}
-fn local_message_content(content: &str, attachments: &[ChatAttachment]) -> Value {
-    let (text, images): (_, Vec<_>) = (with_attachments(content, attachments), sent_images(attachments).collect());
-    if images.is_empty() { return Value::String(text); }
-    let mut parts = vec![json!({ "type": "text", "text": text })];
-    parts.extend(images.into_iter().map(|(mime, b64)| json!({ "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{b64}") } })));
-    Value::Array(parts)
-}
-fn local_chat_messages(local_context: Option<&str>, notes: Option<&str>, history: &[ChatHistoryMessage], prompt: &str, attachments: &[ChatAttachment]) -> Vec<Value> {
-    let mut out = Vec::new();
-    let sys = match (local_context, notes) { (Some(lc), Some(n)) => Some(format!("{lc}\n\n{n}")), (a, b) => a.or(b).map(str::to_string) };
-    if let Some(s) = sys { out.push(json!({ "role": "system", "content": s })); }
-    for m in history {
-        let content = if m.role == ChatRole::User { local_message_content(&m.content, &m.attachments) } else { Value::String(with_attachments(&m.content, &m.attachments)) };
-        out.push(json!({ "role": m.role, "content": content }));
-    }
-    out.push(json!({ "role": "user", "content": local_message_content(prompt, attachments) }));
-    out
-}
-fn blocks_before_send(r: &ChatTurnRequest, block_secrets: bool, secrets: usize) -> bool { r.route != DoorRoute::Local && block_secrets && secrets > 0 && !r.allow_scrub_and_send }
-fn chat_messages(notes: Option<&str>, history: &[ChatHistoryMessage], prompt: &str) -> Vec<Value> {
-    notes.map(|c| json!({ "role": "system", "content": c })).into_iter()
-        .chain(history.iter().map(|m| json!({ "role": m.role, "content": with_attachments(m.sent(), &m.attachments) })))
-        .chain([json!({ "role": "user", "content": prompt })]).collect()
-}
-fn cloud_chat_messages(notes: Option<&str>, history: &[ChatHistoryMessage], prompt: &str, scrub_secrets: bool) -> Vec<Value> {
-    if !scrub_secrets { return chat_messages(notes, history, prompt); }
-    let scrub = |t: &str| PrivacyShield::scrub_secrets(t).0;
-    let cleaned: Vec<_> = history.iter().map(|m| ChatHistoryMessage { role: m.role, content: scrub(m.sent()), reworded: None, attachments: Vec::new() }).collect();
-    chat_messages(notes.map(scrub).as_deref(), &cleaned, &scrub(prompt))
-}
-fn local_request_body(model: &str, messages: &[Value], effort: ResponseEffort, built_in: bool) -> Value {
-    let mut body = json!({ "model": model, "messages": messages, "stream": true });
-    if takes_response_effort(model) {
-        if built_in { body["chat_template_kwargs"] = json!({ "reasoning_effort": effort }); } else { body["reasoning_effort"] = json!(effort); }
-    }
-    body
-}
-async fn dispatch_local_loopback(runtime: &CloakRuntime, cfg: &CloakConfig, requested_model: &str, messages: &[Value], local_secret_count: usize, on_text: impl FnMut(&str)) -> LocalReply {
-    let target = match cfg.local_server_url.as_deref() {
-        Some(url) => is_loopback_url(url).then(|| ("Local server".into(), url.into(), requested_model.into(), false)),
-        None => {
-            let m = runtime.managed_llama.status();
-            m.base_url.filter(|_| m.running).map(|u| (format!("Built-in model ({})", m.gpu_backend.label()), u, m.model_name.unwrap_or_else(|| requested_model.into()), true))
-        }
-    };
-    if let Some((kind, base_url, model, built_in)) = target && let Ok(client) = LocalLoopbackClient::new(&base_url) {
-        let mut _lease = None;
-        if built_in {
-            let st = runtime.managed_llama.status();
-            let mid = st.model_id.as_deref().unwrap_or(&model);
-            let est = find_curated_model(mid, None).map_or(4_294_967_296, |s| (s.memory_gib.max(1.0) * 1_073_741_824.0) as u64);
-            match HeavyLeaseGuard::try_acquire(Arc::clone(&runtime.memory_governor), cloak_core::HeavyModelKind::LocalChat, mid, est) {
-                LeaseOutcome::Admitted(guard, plan) => {
-                    if let Err(reason) = runtime.apply_eviction_plan(&plan.evict_model_reservations, &plan.evict_auxiliary_reservations) {
-                        return LocalReply { reply: reason, model, guarantees: vec![STAYED_LOCAL.into(), kind, "$0.00".into()], failure: Some(ChatTurnFailure::NotSent), stopped: false };
-                    }
-                    _lease = Some(guard);
-                }
-                LeaseOutcome::Denied { reason } | LeaseOutcome::Unavailable(reason) => {
-                    return LocalReply { reply: reason, model, guarantees: vec![STAYED_LOCAL.into(), kind, "$0.00".into()], failure: Some(ChatTurnFailure::NotSent), stopped: false };
-                }
-            }
-        }
-        let body = serde_json::to_vec(&local_request_body(&model, messages, cfg.response_effort, built_in)).unwrap_or_default();
-        let location = if built_in { STAYED_LOCAL } else { "Location unverified" };
-        let guarantees = vec![location.into(), kind.clone(), "$0.00".into()];
-        return match client.stream_chat_completions(&body, on_text).await {
-            Ok(text) => {
-                let ans = Some(text).filter(|t| !t.trim().is_empty());
-                LocalReply { failure: ans.is_none().then_some(ChatTurnFailure::MayHaveSent), reply: ans.unwrap_or_else(|| "The model returned an empty reply. Try again.".into()), model, guarantees, stopped: false }
-            }
-            Err(err) => { session_log::note("model", format!("{kind} could not answer: {err:?}")); LocalReply { reply: "The model couldn't answer. Try again, or check it in Local Models.".into(), model, guarantees, failure: Some(ChatTurnFailure::MayHaveSent), stopped: false } }
-        };
-    }
-    let secret_note = match local_secret_count { 0 => String::new(), 1 => " The secret Cloak found stayed on this PC.".into(), n => format!(" The {n} secrets Cloak found stayed on this PC.") };
-    LocalReply {
-        reply: format!("No model on this PC is running.{secret_note}\n\nStart one in **Local Models**, or choose one there from a server on this PC such as Ollama or LM Studio."),
-        model: requested_model.into(), guarantees: vec![STAYED_LOCAL.into(), "No local server yet".into(), "$0.00".into()], failure: Some(ChatTurnFailure::NotSent), stopped: false,
-    }
 }
 fn truncate_preview(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
@@ -3759,33 +3680,57 @@ async fn open_regents_url(url: String, window: WebviewWindow, runtime: State<'_,
     window.opener().open_url(url, None::<&str>).map_err(|_| "Could not open the browser. Check your default browser and try again.".into())
 }
 #[tauri::command]
-async fn yukon_read(request: cloak_core::yukon::YukonRequest, window: WebviewWindow, runtime: State<'_, Arc<CloakRuntime>>) -> Result<cloak_core::yukon::YukonReply, String> {
-    if window.label() != "main" { return Err("Open Yukon in the main window.".into()); }
+async fn yukon_read(
+    request: cloak_core::yukon::YukonRequest,
+    window: WebviewWindow,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<cloak_core::yukon::YukonReply, String> {
+    if window.label() != "main" {
+        return Err("Open Yukon in the main window.".into());
+    }
     if let cloak_core::yukon::YukonRequest::Cancel { ref request_id } = request {
         cloak_core::yukon::cancel_request(request_id);
         return Ok(cloak_core::yukon::YukonReply::Cancelled);
     }
     let (profile, offline, via_tor, tor) = regents_ctx(&runtime);
-    cloak_core::yukon::run(profile, offline, via_tor, tor.as_deref(), request).await.map_err(|e| e.to_string())
+    cloak_core::yukon::run(profile, offline, via_tor, tor.as_deref(), request)
+        .await
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
-async fn yukon_preflight_scan(request: cloak_core::yukon::YukonPreflightRequest, window: WebviewWindow) -> Result<cloak_core::yukon::YukonPreflightReply, String> {
-    if window.label() != "main" { return Err("Open Yukon in the main window.".into()); }
+async fn yukon_preflight_scan(
+    request: cloak_core::yukon::YukonPreflightRequest,
+    window: WebviewWindow,
+) -> Result<cloak_core::yukon::YukonPreflightReply, String> {
+    if window.label() != "main" {
+        return Err("Open Yukon in the main window.".into());
+    }
     tokio::task::spawn_blocking(move || cloak_core::yukon::preflight_scan(request))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
-async fn yukon_inspect_checkout(request: cloak_core::yukon::YukonCheckoutInspectRequest, window: WebviewWindow) -> Result<cloak_core::yukon::YukonCheckoutInspectReply, String> {
-    if window.label() != "main" { return Err("Open Yukon in the main window.".into()); }
+async fn yukon_inspect_checkout(
+    request: cloak_core::yukon::YukonCheckoutInspectRequest,
+    window: WebviewWindow,
+) -> Result<cloak_core::yukon::YukonCheckoutInspectReply, String> {
+    if window.label() != "main" {
+        return Err("Open Yukon in the main window.".into());
+    }
     tokio::task::spawn_blocking(move || cloak_core::yukon::inspect_checkout(request))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
-async fn yukon_ops(action: String, payload: Value, app: AppHandle, window: WebviewWindow, runtime: State<'_, Arc<CloakRuntime>>) -> Result<Value, String> {
+async fn yukon_ops(
+    action: String,
+    payload: Value,
+    app: AppHandle,
+    window: WebviewWindow,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Value, String> {
     if window.label() != "main" { return Err("Open Yukon in the main window.".into()); }
     if action == "approve" {
         let confirmed = crate::funds::confirm_owner_for(&app, "Confirm it's you to approve this frozen Yukon submission plan.").await
@@ -3812,7 +3757,11 @@ async fn yukon_ops(action: String, payload: Value, app: AppHandle, window: Webvi
 #[tauri::command]
 async fn open_yukon_url(url: String, window: WebviewWindow, runtime: State<'_, Arc<CloakRuntime>>) -> Result<(), String> {
     let cfg = runtime.door_state.config();
-    if window.label() != "main" || cfg.security_profile() != SecurityProfile::PrivateCloud || cfg.offline_session_enforced || !cloak_core::yukon::valid_external_url(&url) {
+    if window.label() != "main"
+        || cfg.security_profile() != SecurityProfile::PrivateCloud
+        || cfg.offline_session_enforced
+        || !cloak_core::yukon::valid_external_url(&url)
+    {
         return Err("This link is unavailable in the current session.".into());
     }
     window.opener().open_url(url, None::<&str>).map_err(|_| "Could not open the browser. Check your default browser and try again.".into())
@@ -4548,18 +4497,42 @@ async fn fetch_antscan_marketplace(runtime: State<'_, Arc<CloakRuntime>>) -> Res
         return Err(AppError::SecurityProfileBlocked("Set Allowed connections to Cloud allowed to browse Antscan offers.".into()));
     }
     let mut resp = if cfg.firewall_snapshot.token_tor {
-        let addr = runtime.tor_manager.socks_addr().ok_or_else(|| AppError::Runtime("Start Tor to browse Antscan over Tor, or turn off Tor for cloud connections.".into()))?;
-        let tor_client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).proxy(reqwest::Proxy::all(format!("socks5h://{addr}")).map_err(|e| AppError::Runtime(e.to_string()))?).timeout(Duration::from_secs(20)).build().map_err(|e| AppError::Runtime(e.to_string()))?;
+        let addr = runtime.tor_manager.socks_addr().ok_or_else(|| {
+            AppError::Runtime(
+                "Start Tor to browse Antscan over Tor, or turn off Tor for cloud connections.".into(),
+            )
+        })?;
+        let tor_client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .proxy(
+                reqwest::Proxy::all(format!("socks5h://{addr}"))
+                    .map_err(|e| AppError::Runtime(e.to_string()))?,
+            )
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
         tor_client.get("https://antscan.co/api/marketplace?limit=5000").send().await
     } else {
         platform_io::http_client_no_redirect().map_err(AppError::Runtime)?.get("https://antscan.co/api/marketplace?limit=5000").timeout(Duration::from_secs(20)).send().await
     }.map_err(|e| AppError::Runtime(format!("Couldn't reach Antscan: {e}")))?;
     if !resp.status().is_success() { return Err(AppError::Runtime(format!("Antscan returned HTTP {}.", resp.status().as_u16()))); }
     const MAX_ANTSCAN_BYTES: usize = 8 * 1024 * 1024;
-    if resp.content_length().is_some_and(|n| n > MAX_ANTSCAN_BYTES as u64) { return Err(AppError::Runtime("Antscan response exceeded 8 MB safety limit.".into())); }
+    if resp
+        .content_length()
+        .is_some_and(|n| n > MAX_ANTSCAN_BYTES as u64)
+    {
+        return Err(AppError::Runtime(
+            "Antscan response exceeded 8 MB safety limit.".into(),
+        ));
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| AppError::Runtime(format!("Couldn't read Antscan response: {e}")))? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_ANTSCAN_BYTES { return Err(AppError::Runtime("Antscan response exceeded 8 MB safety limit.".into())); }
+        if bytes.len().saturating_add(chunk.len()) > MAX_ANTSCAN_BYTES {
+            return Err(AppError::Runtime(
+                "Antscan response exceeded 8 MB safety limit.".into(),
+            ));
+        }
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice::<Value>(&bytes).map_err(|e| AppError::Runtime(format!("Antscan returned unreadable JSON: {e}")))
@@ -5884,7 +5857,12 @@ pub fn run() {
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault, get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
             list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, resolve_model_matrix, refresh_model_matrix, toggle_pin_local_model, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,
             list_pinned_model_artifacts, pin_model_artifact, remove_pinned_model_artifact, set_active_pinned_model_artifact, inspect_local_gguf, inspect_hf_gguf_repo, search_hf_gguf_repos, run_local_model_smoke_check, install_hf_model_artifact,
-            get_model_share_status, show_model_share_install, inspect_local_torrent, browse_openface_catalog, sync_openface_snapshot, find_openface_sha256, get_pirateface_home, lookup_pirateface_repo, start_pirateface_download, start_openface_download, start_model_share_seed, stop_model_share, export_model_share_hf_cache, list_cross_seed_roots, scan_cross_seed_dirs, ingest_cross_seed_match,
+            get_model_share_status, show_model_share_install, inspect_local_torrent,
+            browse_openface_catalog, sync_openface_snapshot, find_openface_sha256,
+            get_pirateface_home, lookup_pirateface_repo, start_pirateface_download,
+            start_openface_download, start_model_share_seed, stop_model_share,
+            export_model_share_hf_cache, list_cross_seed_roots, scan_cross_seed_dirs,
+            ingest_cross_seed_match,
             preview_openface_file,
             get_openface_endangered_slim,
             verify_openface_serverless,

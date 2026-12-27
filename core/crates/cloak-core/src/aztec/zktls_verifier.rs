@@ -21,7 +21,8 @@ use crate::integration_kit::strip_0x;
 use crate::jcs::canonical_jcs_bytes;
 
 /// Official SHA-256 fingerprint of AWS Nitro Enclaves Root CA G1 (`CN=aws.nitro-enclaves, O=Amazon`).
-pub const AWS_NITRO_ROOT_CA_G1_SHA256: &str = "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b";
+pub const AWS_NITRO_ROOT_CA_G1_SHA256: &str =
+    "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b";
 pub const MAX_PROOF_PAYLOAD_BYTES: usize = 256 * 1024;
 pub const MAX_PAST_DRIFT_SECS: i64 = 86_400;
 pub const MAX_FUTURE_DRIFT_SECS: i64 = 300;
@@ -76,11 +77,21 @@ pub struct VerifiedZkTlsProof {
     pub session_binding_digest: String,
 }
 
-fn malformed(m: impl Into<String>) -> ZkTlsVerifyError { ZkTlsVerifyError::MalformedEncoding(m.into()) }
-fn untrusted(m: impl Into<String>) -> ZkTlsVerifyError { ZkTlsVerifyError::UntrustedAnchor(m.into()) }
-fn bad_sig(m: impl Into<String>) -> ZkTlsVerifyError { ZkTlsVerifyError::InvalidSignature(m.into()) }
-fn mismatch(m: impl Into<String>) -> ZkTlsVerifyError { ZkTlsVerifyError::ClaimMismatch(m.into()) }
-fn sha256_prefixed(data: &[u8]) -> String { format!("sha256:{}", hex::encode(Sha256::digest(data))) }
+fn malformed(m: impl Into<String>) -> ZkTlsVerifyError {
+    ZkTlsVerifyError::MalformedEncoding(m.into())
+}
+fn untrusted(m: impl Into<String>) -> ZkTlsVerifyError {
+    ZkTlsVerifyError::UntrustedAnchor(m.into())
+}
+fn bad_sig(m: impl Into<String>) -> ZkTlsVerifyError {
+    ZkTlsVerifyError::InvalidSignature(m.into())
+}
+fn mismatch(m: impl Into<String>) -> ZkTlsVerifyError {
+    ZkTlsVerifyError::ClaimMismatch(m.into())
+}
+fn sha256_prefixed(data: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(data)))
+}
 
 fn verify_ring(
     alg: &'static dyn VerificationAlgorithm,
@@ -89,7 +100,9 @@ fn verify_ring(
     sig: &[u8],
     err: ZkTlsVerifyError,
 ) -> Result<(), ZkTlsVerifyError> {
-    UnparsedPublicKey::new(alg, pubkey).verify(msg, sig).map_err(|_| err)
+    UnparsedPublicKey::new(alg, pubkey)
+        .verify(msg, sig)
+        .map_err(|_| err)
 }
 
 /// Deterministic SHA-256 commitment binding session, intent, nullifier, currency, and amount.
@@ -102,8 +115,11 @@ pub fn compute_zktls_session_binding_digest(
 ) -> [u8; 32] {
     let canonical = format!(
         "cloak-aztec-zktls-v1:{}:{}:{}:{}:{}",
-        session_id.to_ascii_lowercase(), intent_hash.to_ascii_lowercase(),
-        nullifier_hash.to_ascii_lowercase(), fiat_currency.to_ascii_uppercase(), fiat_amount_minor
+        session_id.to_ascii_lowercase(),
+        intent_hash.to_ascii_lowercase(),
+        nullifier_hash.to_ascii_lowercase(),
+        fiat_currency.to_ascii_uppercase(),
+        fiat_amount_minor
     );
     Sha256::digest(canonical.as_bytes()).into()
 }
@@ -117,12 +133,19 @@ fn finish_verified(
 ) -> VerifiedZkTlsProof {
     let hex_binding = binding_hex.unwrap_or_else(|| {
         hex::encode(compute_zktls_session_binding_digest(
-            input.session_id, input.intent_hash, input.nullifier_hash, input.fiat_currency, input.fiat_amount_minor,
+            input.session_id,
+            input.intent_hash,
+            input.nullifier_hash,
+            input.fiat_currency,
+            input.fiat_amount_minor,
         ))
     });
     VerifiedZkTlsProof {
-        scheme: input.scheme, attestation_digest: sha256_prefixed(attestation_bytes),
-        trust_anchor_id, attested_at_unix, session_binding_digest: format!("sha256:{hex_binding}"),
+        scheme: input.scheme,
+        attestation_digest: sha256_prefixed(attestation_bytes),
+        trust_anchor_id,
+        attested_at_unix,
+        session_binding_digest: format!("sha256:{hex_binding}"),
     }
 }
 
@@ -132,17 +155,30 @@ pub fn verify_zktls_proof(
     cfg: &ZkTlsVerifyConfig,
 ) -> Result<VerifiedZkTlsProof, ZkTlsVerifyError> {
     let raw_b64 = input.proof_payload_base64.trim();
-    if raw_b64.is_empty() || raw_b64.len() > MAX_PROOF_PAYLOAD_BYTES { return Err(ZkTlsVerifyError::PayloadSize); }
-    let decoded = B64.decode(raw_b64).map_err(|_| malformed("invalid base64 proofPayloadBase64"))?;
-    if decoded.is_empty() || decoded.len() > MAX_PROOF_PAYLOAD_BYTES { return Err(ZkTlsVerifyError::PayloadSize); }
-    let b64_commit = sha256_prefixed(format!("{}:{raw_b64}", input.session_id.to_ascii_lowercase()).as_bytes());
+    if raw_b64.is_empty() || raw_b64.len() > MAX_PROOF_PAYLOAD_BYTES {
+        return Err(ZkTlsVerifyError::PayloadSize);
+    }
+    let decoded = B64
+        .decode(raw_b64)
+        .map_err(|_| malformed("invalid base64 proofPayloadBase64"))?;
+    if decoded.is_empty() || decoded.len() > MAX_PROOF_PAYLOAD_BYTES {
+        return Err(ZkTlsVerifyError::PayloadSize);
+    }
+    let b64_commit =
+        sha256_prefixed(format!("{}:{raw_b64}", input.session_id.to_ascii_lowercase()).as_bytes());
     let raw_commit = sha256_prefixed(&decoded);
-    if !input.proof_commitment.eq_ignore_ascii_case(&b64_commit) && !input.proof_commitment.eq_ignore_ascii_case(&raw_commit) {
-        return Err(mismatch("proofCommitment does not match SHA-256 of submitted proof payload"));
+    if !input.proof_commitment.eq_ignore_ascii_case(&b64_commit)
+        && !input.proof_commitment.eq_ignore_ascii_case(&raw_commit)
+    {
+        return Err(mismatch(
+            "proofCommitment does not match SHA-256 of submitted proof payload",
+        ));
     }
     match input.scheme {
         AztecZkTlsScheme::PeerTeeNitroV3 => verify_nitro_cose_attestation(input, &decoded, cfg),
-        AztecZkTlsScheme::ZkTlsNotaryV1 | AztecZkTlsScheme::ZkTlsPrimusV1 => verify_notary_signed_attestation(input, &decoded, cfg),
+        AztecZkTlsScheme::ZkTlsNotaryV1 | AztecZkTlsScheme::ZkTlsPrimusV1 => {
+            verify_notary_signed_attestation(input, &decoded, cfg)
+        }
         AztecZkTlsScheme::ZkEmailDkimV1 => verify_dkim_email_proof(input, &decoded, cfg),
     }
 }
@@ -172,21 +208,36 @@ enum Cbor {
 fn decode_cbor(buf: &[u8]) -> Result<Cbor, ZkTlsVerifyError> {
     let mut pos = 0usize;
     let val = parse_cbor(buf, &mut pos, 0)?;
-    if pos != buf.len() { return Err(malformed("trailing CBOR bytes")); }
+    if pos != buf.len() {
+        return Err(malformed("trailing CBOR bytes"));
+    }
     Ok(val)
 }
 
-fn cbor_take_slice<'a>(buf: &'a [u8], pos: &mut usize, arg: u64, what: &str) -> Result<&'a [u8], ZkTlsVerifyError> {
+fn cbor_take_slice<'a>(
+    buf: &'a [u8],
+    pos: &mut usize,
+    arg: u64,
+    what: &str,
+) -> Result<&'a [u8], ZkTlsVerifyError> {
     let len = usize::try_from(arg).map_err(|_| malformed(format!("CBOR {what} length")))?;
-    let end = pos.checked_add(len).ok_or_else(|| malformed(format!("CBOR {what} overflow")))?;
-    let slice = buf.get(*pos..end).ok_or_else(|| malformed(format!("truncated CBOR {what}")))?;
+    let end = pos
+        .checked_add(len)
+        .ok_or_else(|| malformed(format!("CBOR {what} overflow")))?;
+    let slice = buf
+        .get(*pos..end)
+        .ok_or_else(|| malformed(format!("truncated CBOR {what}")))?;
     *pos = end;
     Ok(slice)
 }
 
 fn parse_cbor(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Cbor, ZkTlsVerifyError> {
-    if depth > MAX_CBOR_DEPTH { return Err(malformed("CBOR nesting too deep")); }
-    let head = *buf.get(*pos).ok_or_else(|| malformed("unexpected CBOR EOF"))?;
+    if depth > MAX_CBOR_DEPTH {
+        return Err(malformed("CBOR nesting too deep"));
+    }
+    let head = *buf
+        .get(*pos)
+        .ok_or_else(|| malformed("unexpected CBOR EOF"))?;
     *pos += 1;
     let major = head >> 5;
     let addl = head & 0x1f;
@@ -207,7 +258,11 @@ fn parse_cbor(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Cbor, ZkTlsVe
         return Ok(Cbor::Simple);
     }
     let arg = cbor_read_arg(buf, pos, addl).ok_or_else(|| {
-        malformed(if addl > 27 { "indefinite-length CBOR is not permitted" } else { "truncated CBOR integer" })
+        malformed(if addl > 27 {
+            "indefinite-length CBOR is not permitted"
+        } else {
+            "truncated CBOR integer"
+        })
     })?;
     match major {
         0 => Ok(Cbor::Uint(arg)),
@@ -216,18 +271,36 @@ fn parse_cbor(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Cbor, ZkTlsVe
             .and_then(|v| (-1i64).checked_sub(v))
             .map(Cbor::Neg)
             .ok_or_else(|| malformed("CBOR negative overflow")),
-        2 => Ok(Cbor::Bytes(cbor_take_slice(buf, pos, arg, "bytes")?.to_vec())),
+        2 => Ok(Cbor::Bytes(
+            cbor_take_slice(buf, pos, arg, "bytes")?.to_vec(),
+        )),
         3 => String::from_utf8(cbor_take_slice(buf, pos, arg, "text")?.to_vec())
             .map(Cbor::Text)
             .map_err(|_| malformed("invalid UTF-8 in CBOR")),
         4 => {
-            let len = usize::try_from(arg).ok().filter(|&l| l <= 64).ok_or_else(|| malformed("CBOR array too large"))?;
-            (0..len).map(|_| parse_cbor(buf, pos, depth + 1)).collect::<Result<Vec<_>, _>>().map(Cbor::Array)
+            let len = usize::try_from(arg)
+                .ok()
+                .filter(|&l| l <= 64)
+                .ok_or_else(|| malformed("CBOR array too large"))?;
+            (0..len)
+                .map(|_| parse_cbor(buf, pos, depth + 1))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Cbor::Array)
         }
         5 => {
-            let len = usize::try_from(arg).ok().filter(|&l| l <= 64).ok_or_else(|| malformed("CBOR map too large"))?;
-            (0..len).map(|_| Ok((parse_cbor(buf, pos, depth + 1)?, parse_cbor(buf, pos, depth + 1)?)))
-                .collect::<Result<Vec<_>, _>>().map(Cbor::Map)
+            let len = usize::try_from(arg)
+                .ok()
+                .filter(|&l| l <= 64)
+                .ok_or_else(|| malformed("CBOR map too large"))?;
+            (0..len)
+                .map(|_| {
+                    Ok((
+                        parse_cbor(buf, pos, depth + 1)?,
+                        parse_cbor(buf, pos, depth + 1)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Cbor::Map)
         }
         6 => Ok(Cbor::Tag(arg, Box::new(parse_cbor(buf, pos, depth + 1)?))),
         _ => Err(malformed("unsupported CBOR type")),
@@ -237,28 +310,55 @@ fn parse_cbor(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Cbor, ZkTlsVe
 fn encode_cose_sig_structure(protected: &[u8], payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(32 + protected.len() + payload.len());
     cbor_write_head(&mut out, 4, 4);
-    for (major, slice) in [(3, b"Signature1".as_slice()), (2, protected), (2, &[]), (2, payload)] {
+    for (major, slice) in [
+        (3, b"Signature1".as_slice()),
+        (2, protected),
+        (2, &[]),
+        (2, payload),
+    ] {
         cbor_write_head(&mut out, major, slice.len() as u64);
         out.extend_from_slice(slice);
     }
     out
 }
 
-struct DerElem<'a> { tag: u8, full: &'a [u8], value: &'a [u8] }
+struct DerElem<'a> {
+    tag: u8,
+    full: &'a [u8],
+    value: &'a [u8],
+}
 
 fn read_der(input: &[u8]) -> Result<(DerElem<'_>, &[u8]), ZkTlsVerifyError> {
     let err = || untrusted("malformed DER X.509 certificate");
-    let (&tag, &len_byte) = (input.first().ok_or_else(err)?, input.get(1).ok_or_else(err)?);
+    let (&tag, &len_byte) = (
+        input.first().ok_or_else(err)?,
+        input.get(1).ok_or_else(err)?,
+    );
     let (hdr_len, val_len) = if (len_byte & 0x80) == 0 {
         (2usize, usize::from(len_byte))
     } else {
         let count = usize::from(len_byte & 0x7f);
-        if count == 0 || count > 4 { return Err(err()); }
+        if count == 0 || count > 4 {
+            return Err(err());
+        }
         let slice = input.get(2..2 + count).ok_or_else(err)?;
-        (2 + count, slice.iter().fold(0usize, |l, &b| (l << 8) | usize::from(b)))
+        (
+            2 + count,
+            slice.iter().fold(0usize, |l, &b| (l << 8) | usize::from(b)),
+        )
     };
-    let end = hdr_len.checked_add(val_len).filter(|&e| e <= input.len()).ok_or_else(err)?;
-    Ok((DerElem { tag, full: &input[..end], value: &input[hdr_len..end] }, &input[end..]))
+    let end = hdr_len
+        .checked_add(val_len)
+        .filter(|&e| e <= input.len())
+        .ok_or_else(err)?;
+    Ok((
+        DerElem {
+            tag,
+            full: &input[..end],
+            value: &input[hdr_len..end],
+        },
+        &input[end..],
+    ))
 }
 
 const OID_ECDSA_WITH_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
@@ -288,19 +388,34 @@ struct ParsedX509<'a> {
 }
 
 fn parse_asn1_time(elem: DerElem<'_>) -> Result<i64, ZkTlsVerifyError> {
-    let digits = std::str::from_utf8(elem.value).map_err(|_| untrusted("invalid X.509 time"))?
-        .strip_suffix('Z').ok_or_else(|| untrusted("non-UTC X.509 time"))?;
+    let digits = std::str::from_utf8(elem.value)
+        .map_err(|_| untrusted("invalid X.509 time"))?
+        .strip_suffix('Z')
+        .ok_or_else(|| untrusted("non-UTC X.509 time"))?;
     let (year, rest) = match (elem.tag, digits.len()) {
         (0x17, 12) => {
-            let yy: i32 = digits[0..2].parse().map_err(|_| untrusted("bad UTCTime year"))?;
+            let yy: i32 = digits[0..2]
+                .parse()
+                .map_err(|_| untrusted("bad UTCTime year"))?;
             (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &digits[2..])
         }
-        (0x18, 14) => (digits[0..4].parse().map_err(|_| untrusted("bad GeneralizedTime year"))?, &digits[4..]),
+        (0x18, 14) => (
+            digits[0..4]
+                .parse()
+                .map_err(|_| untrusted("bad GeneralizedTime year"))?,
+            &digits[4..],
+        ),
         _ => return Err(untrusted("unsupported X.509 validity timestamp")),
     };
-    let p = |i: usize| rest[i..i + 2].parse::<u32>().map_err(|_| untrusted("bad X.509 time field"));
-    Utc.with_ymd_and_hms(year, p(0)?, p(2)?, p(4)?, p(6)?, p(8)?).single()
-        .map(|dt| dt.timestamp()).ok_or_else(|| untrusted("invalid X.509 calendar date"))
+    let p = |i: usize| {
+        rest[i..i + 2]
+            .parse::<u32>()
+            .map_err(|_| untrusted("bad X.509 time field"))
+    };
+    Utc.with_ymd_and_hms(year, p(0)?, p(2)?, p(4)?, p(6)?, p(8)?)
+        .single()
+        .map(|dt| dt.timestamp())
+        .ok_or_else(|| untrusted("invalid X.509 calendar date"))
 }
 
 fn parse_x509_extensions(ext_wrapper_value: &[u8]) -> Result<X509Extensions, ZkTlsVerifyError> {
@@ -349,8 +464,11 @@ fn parse_x509_extensions(ext_wrapper_value: &[u8]) -> Result<X509Extensions, ZkT
                     && pl.value.len() <= 2
                     && pl.value[0] < 0x80
                 {
-                    out.path_len_constraint =
-                        Some(pl.value.iter().fold(0usize, |n, &b| (n << 8) | usize::from(b)));
+                    out.path_len_constraint = Some(
+                        pl.value
+                            .iter()
+                            .fold(0usize, |n, &b| (n << 8) | usize::from(b)),
+                    );
                 }
             }
         } else if oid.value == OID_KEY_USAGE {
@@ -369,9 +487,13 @@ fn parse_x509_extensions(ext_wrapper_value: &[u8]) -> Result<X509Extensions, ZkT
 
 fn parse_x509_cert(der: &[u8]) -> Result<ParsedX509<'_>, ZkTlsVerifyError> {
     let (cert_seq, tail) = read_der(der)?;
-    if cert_seq.tag != 0x30 || !tail.is_empty() { return Err(untrusted("invalid X.509 outer SEQUENCE")); }
+    if cert_seq.tag != 0x30 || !tail.is_empty() {
+        return Err(untrusted("invalid X.509 outer SEQUENCE"));
+    }
     let (tbs, rem) = read_der(cert_seq.value)?;
-    if tbs.tag != 0x30 { return Err(untrusted("invalid tbsCertificate")); }
+    if tbs.tag != 0x30 {
+        return Err(untrusted("invalid tbsCertificate"));
+    }
     let (outer_sig_alg, rem) = read_der(rem)?;
     let (sig_bits, sig_tail) = read_der(rem)?;
     if outer_sig_alg.tag != 0x30 || !sig_tail.is_empty() {
@@ -416,10 +538,14 @@ fn parse_x509_cert(der: &[u8]) -> Result<ParsedX509<'_>, ZkTlsVerifyError> {
         ));
     }
     let (pk_bits, _) = read_der(spki_rem)?;
-    if pk_bits.tag != 0x03 || pk_bits.value.first() != Some(&0) { return Err(untrusted("invalid SPKI BIT STRING")); }
+    if pk_bits.tag != 0x03 || pk_bits.value.first() != Some(&0) {
+        return Err(untrusted("invalid SPKI BIT STRING"));
+    }
     let ec_pubkey_uncompressed = &pk_bits.value[1..];
     if ec_pubkey_uncompressed.len() != 97 || ec_pubkey_uncompressed[0] != 0x04 {
-        return Err(untrusted("expected uncompressed P-384 public key in Nitro certificate"));
+        return Err(untrusted(
+            "expected uncompressed P-384 public key in Nitro certificate",
+        ));
     }
     let mut ext = X509Extensions::default();
     while !ext_cur.is_empty() {
@@ -452,55 +578,100 @@ fn verify_nitro_cose_attestation(
         ));
     }
     let cose_bytes: Vec<u8> = if decoded.first() == Some(&b'{') {
-        let obj: Value = serde_json::from_slice(decoded).map_err(|_| malformed("invalid Nitro attestation JSON wrapper"))?;
-        let doc_b64 = obj.get("attestationDocumentBase64").or_else(|| obj.get("attestation_document"))
-            .and_then(Value::as_str).ok_or_else(|| malformed("missing attestationDocumentBase64 in Nitro proof wrapper"))?;
-        B64.decode(doc_b64.trim()).map_err(|_| malformed("invalid base64 attestationDocumentBase64"))?
+        let obj: Value = serde_json::from_slice(decoded)
+            .map_err(|_| malformed("invalid Nitro attestation JSON wrapper"))?;
+        let doc_b64 = obj
+            .get("attestationDocumentBase64")
+            .or_else(|| obj.get("attestation_document"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| malformed("missing attestationDocumentBase64 in Nitro proof wrapper"))?;
+        B64.decode(doc_b64.trim())
+            .map_err(|_| malformed("invalid base64 attestationDocumentBase64"))?
     } else {
         decoded.to_vec()
     };
     let arr = match decode_cbor(&cose_bytes)? {
-        Cbor::Tag(18, inner) => match *inner { Cbor::Array(a) => a, _ => return Err(malformed("COSE_Sign1 must be array")) },
+        Cbor::Tag(18, inner) => match *inner {
+            Cbor::Array(a) => a,
+            _ => return Err(malformed("COSE_Sign1 must be array")),
+        },
         Cbor::Array(a) => a,
         _ => return Err(malformed("expected COSE_Sign1 CBOR")),
     };
-    let [Cbor::Bytes(protected), _, Cbor::Bytes(payload), Cbor::Bytes(signature)] = arr.as_slice() else {
-        return Err(malformed("COSE_Sign1 must have 4 elements with byte protected/payload/signature"));
+    let [
+        Cbor::Bytes(protected),
+        _,
+        Cbor::Bytes(payload),
+        Cbor::Bytes(signature),
+    ] = arr.as_slice()
+    else {
+        return Err(malformed(
+            "COSE_Sign1 must have 4 elements with byte protected/payload/signature",
+        ));
     };
-    let Cbor::Map(prot_map) = decode_cbor(protected)? else { return Err(malformed("COSE protected header must be map")); };
-    if !prot_map.iter().any(|p| matches!(p, (Cbor::Uint(1), Cbor::Neg(-35)))) {
-        return Err(bad_sig("COSE_Sign1 protected header must specify ES384 (alg = -35)"));
+    let Cbor::Map(prot_map) = decode_cbor(protected)? else {
+        return Err(malformed("COSE protected header must be map"));
+    };
+    if !prot_map
+        .iter()
+        .any(|p| matches!(p, (Cbor::Uint(1), Cbor::Neg(-35))))
+    {
+        return Err(bad_sig(
+            "COSE_Sign1 protected header must specify ES384 (alg = -35)",
+        ));
     }
-    let Cbor::Map(doc_map) = decode_cbor(payload)? else { return Err(malformed("Nitro attestation payload must be map")); };
-    let get = |name: &str| doc_map.iter().find_map(|(k, v)| match k { Cbor::Text(t) if t == name => Some(v), _ => None });
+    let Cbor::Map(doc_map) = decode_cbor(payload)? else {
+        return Err(malformed("Nitro attestation payload must be map"));
+    };
+    let get = |name: &str| {
+        doc_map.iter().find_map(|(k, v)| match k {
+            Cbor::Text(t) if t == name => Some(v),
+            _ => None,
+        })
+    };
     let attested_unix = match get("timestamp") {
-        Some(Cbor::Uint(ms)) => i64::try_from(*ms).map_err(|_| ZkTlsVerifyError::TimestampOutOfWindow)? / 1000,
+        Some(Cbor::Uint(ms)) => {
+            i64::try_from(*ms).map_err(|_| ZkTlsVerifyError::TimestampOutOfWindow)? / 1000
+        }
         _ => return Err(malformed("missing Nitro timestamp")),
     };
     check_timestamp_window(attested_unix, input.now)?;
-    let Some(Cbor::Bytes(leaf_der)) = get("certificate").filter(|v| matches!(v, Cbor::Bytes(b) if !b.is_empty())) else {
+    let Some(Cbor::Bytes(leaf_der)) =
+        get("certificate").filter(|v| matches!(v, Cbor::Bytes(b) if !b.is_empty()))
+    else {
         return Err(untrusted("missing Nitro leaf certificate"));
     };
-    let Some(Cbor::Array(ca_items)) =
-        get("cabundle").filter(|v| matches!(v, Cbor::Array(a) if !a.is_empty() && a.len() <= MAX_CERT_CHAIN_LEN))
+    let Some(Cbor::Array(ca_items)) = get("cabundle")
+        .filter(|v| matches!(v, Cbor::Array(a) if !a.is_empty() && a.len() <= MAX_CERT_CHAIN_LEN))
     else {
         return Err(untrusted("missing Nitro cabundle"));
     };
-    let cabundle: Vec<&[u8]> = ca_items.iter()
-        .map(|item| match item { Cbor::Bytes(b) if !b.is_empty() => Ok(b.as_slice()), _ => Err(untrusted("invalid cabundle entry")) })
+    let cabundle: Vec<&[u8]> = ca_items
+        .iter()
+        .map(|item| match item {
+            Cbor::Bytes(b) if !b.is_empty() => Ok(b.as_slice()),
+            _ => Err(untrusted("invalid cabundle entry")),
+        })
         .collect::<Result<_, _>>()?;
     let root_sha256 = hex::encode(Sha256::digest(cabundle[0]));
     if !root_sha256.eq_ignore_ascii_case(AWS_NITRO_ROOT_CA_G1_SHA256) {
-        return Err(untrusted(format!("Nitro root certificate fingerprint mismatch (got {root_sha256})")));
+        return Err(untrusted(format!(
+            "Nitro root certificate fingerprint mismatch (got {root_sha256})"
+        )));
     }
     let now_s = input.now.timestamp();
-    let chain: Vec<ParsedX509<'_>> = cabundle.iter().copied().chain(std::iter::once(leaf_der.as_slice())).map(|raw| {
-        let parsed = parse_x509_cert(raw)?;
-        if now_s < parsed.not_before_unix || now_s > parsed.not_after_unix {
-            return Err(untrusted("Nitro certificate is expired or not yet valid"));
-        }
-        Ok(parsed)
-    }).collect::<Result<_, _>>()?;
+    let chain: Vec<ParsedX509<'_>> = cabundle
+        .iter()
+        .copied()
+        .chain(std::iter::once(leaf_der.as_slice()))
+        .map(|raw| {
+            let parsed = parse_x509_cert(raw)?;
+            if now_s < parsed.not_before_unix || now_s > parsed.not_after_unix {
+                return Err(untrusted("Nitro certificate is expired or not yet valid"));
+            }
+            Ok(parsed)
+        })
+        .collect::<Result<_, _>>()?;
     let root = chain.first().ok_or_else(|| untrusted("empty cert chain"))?;
     if !root.ext.is_ca
         || root.issuer_der != root.subject_der
@@ -531,7 +702,9 @@ fn verify_nitro_cose_attestation(
             }
         }
         if child.issuer_der != issuer.subject_der {
-            return Err(untrusted("Nitro X.509 Issuer DN does not match parent Subject DN"));
+            return Err(untrusted(
+                "Nitro X.509 Issuer DN does not match parent Subject DN",
+            ));
         }
         verify_ring(
             &ECDSA_P384_SHA384_ASN1,
@@ -547,15 +720,21 @@ fn verify_nitro_cose_attestation(
             "Nitro leaf certificate must be a non-CA signing certificate",
         ));
     }
-    verify_ring(&ECDSA_P384_SHA384_FIXED, leaf.ec_pubkey_uncompressed, &encode_cose_sig_structure(protected, payload), signature,
-        bad_sig("Nitro COSE_Sign1 ES384 signature invalid"))?;
+    verify_ring(
+        &ECDSA_P384_SHA384_FIXED,
+        leaf.ec_pubkey_uncompressed,
+        &encode_cose_sig_structure(protected, payload),
+        signature,
+        bad_sig("Nitro COSE_Sign1 ES384 signature invalid"),
+    )?;
     let pcr0 = match get("pcrs") {
         Some(Cbor::Map(pcrs)) => pcrs.iter().find_map(|(k, v)| match (k, v) {
             (Cbor::Uint(0), Cbor::Bytes(b)) => Some(b.as_slice()),
             _ => None,
         }),
         _ => None,
-    }.ok_or_else(|| untrusted("missing Nitro PCR0 measurement"))?;
+    }
+    .ok_or_else(|| untrusted("missing Nitro PCR0 measurement"))?;
     if pcr0.len() != 48 || pcr0.iter().all(|&b| b == 0) {
         return Err(untrusted("Nitro PCR0 is invalid or debug-mode all-zero"));
     }
@@ -565,24 +744,43 @@ fn verify_nitro_cose_attestation(
         .iter()
         .any(|p| strip_0x(p).eq_ignore_ascii_case(&pcr0_hex))
     {
-        return Err(untrusted("Nitro enclave PCR0 is not in the trusted verifier allowlist"));
+        return Err(untrusted(
+            "Nitro enclave PCR0 is not in the trusted verifier allowlist",
+        ));
     }
     let expected_binding = compute_zktls_session_binding_digest(
-        input.session_id, input.intent_hash, input.nullifier_hash, input.fiat_currency, input.fiat_amount_minor,
+        input.session_id,
+        input.intent_hash,
+        input.nullifier_hash,
+        input.fiat_currency,
+        input.fiat_amount_minor,
     );
-    let Some(Cbor::Bytes(user_data)) = get("user_data").filter(|v| matches!(v, Cbor::Bytes(b) if !b.is_empty())) else {
-        return Err(mismatch("Nitro attestation missing user_data session binding"));
+    let Some(Cbor::Bytes(user_data)) =
+        get("user_data").filter(|v| matches!(v, Cbor::Bytes(b) if !b.is_empty()))
+    else {
+        return Err(mismatch(
+            "Nitro attestation missing user_data session binding",
+        ));
     };
     let expected_hex = hex::encode(expected_binding);
     let binding_ok = user_data.as_slice() == expected_binding.as_slice()
         || std::str::from_utf8(user_data).ok().is_some_and(|s| {
             let t = s.trim();
-            t.eq_ignore_ascii_case(&expected_hex) || t.eq_ignore_ascii_case(&format!("sha256:{expected_hex}"))
+            t.eq_ignore_ascii_case(&expected_hex)
+                || t.eq_ignore_ascii_case(&format!("sha256:{expected_hex}"))
         });
     if !binding_ok {
-        return Err(mismatch("Nitro user_data does not match session/intent/nullifier/amount digest"));
+        return Err(mismatch(
+            "Nitro user_data does not match session/intent/nullifier/amount digest",
+        ));
     }
-    Ok(finish_verified(input, &cose_bytes, format!("aws-nitro-g1:pcr0:{}", &pcr0_hex[..16]), attested_unix, Some(expected_hex)))
+    Ok(finish_verified(
+        input,
+        &cose_bytes,
+        format!("aws-nitro-g1:pcr0:{}", &pcr0_hex[..16]),
+        attested_unix,
+        Some(expected_hex),
+    ))
 }
 
 // 2. TLSNotary / Primus Signed Notary Attestation Verifier
@@ -615,12 +813,21 @@ fn verify_notary_signed_attestation(
     cfg: &ZkTlsVerifyConfig,
 ) -> Result<VerifiedZkTlsProof, ZkTlsVerifyError> {
     if cfg.trusted_notary_pubkeys.is_empty() {
-        return Err(ZkTlsVerifyError::MissingTrustConfig("TLSNotary/Primus trusted notary public keys".into()));
+        return Err(ZkTlsVerifyError::MissingTrustConfig(
+            "TLSNotary/Primus trusted notary public keys".into(),
+        ));
     }
-    let env: NotaryProofEnvelope = serde_json::from_slice(decoded).map_err(|_| malformed("invalid notary attestation JSON envelope"))?;
+    let env: NotaryProofEnvelope = serde_json::from_slice(decoded)
+        .map_err(|_| malformed("invalid notary attestation JSON envelope"))?;
     let key_norm = env.notary_pubkey.trim().to_ascii_lowercase();
-    if !cfg.trusted_notary_pubkeys.iter().any(|k| k.trim().eq_ignore_ascii_case(&key_norm)) {
-        return Err(untrusted("notary public key is not in the trusted allowlist"));
+    if !cfg
+        .trusted_notary_pubkeys
+        .iter()
+        .any(|k| k.trim().eq_ignore_ascii_case(&key_norm))
+    {
+        return Err(untrusted(
+            "notary public key is not in the trusted allowlist",
+        ));
     }
     let c = &env.claims;
     check_timestamp_window(c.timestamp_unix, input.now)?;
@@ -630,39 +837,75 @@ fn verify_notary_signed_attestation(
             "notary serverDomain must be revolut.com or a revolut.com subdomain",
         ));
     }
-    if !c.session_id.eq_ignore_ascii_case(input.session_id) || !c.intent_hash.eq_ignore_ascii_case(input.intent_hash)
+    if !c.session_id.eq_ignore_ascii_case(input.session_id)
+        || !c.intent_hash.eq_ignore_ascii_case(input.intent_hash)
         || !c.nullifier_hash.eq_ignore_ascii_case(input.nullifier_hash)
-        || !c.fiat_currency.eq_ignore_ascii_case(input.fiat_currency) || c.fiat_amount_minor != input.fiat_amount_minor
+        || !c.fiat_currency.eq_ignore_ascii_case(input.fiat_currency)
+        || c.fiat_amount_minor != input.fiat_amount_minor
     {
-        return Err(mismatch("notary claims do not match session, intent, nullifier, or fiat amount"));
+        return Err(mismatch(
+            "notary claims do not match session, intent, nullifier, or fiat amount",
+        ));
     }
-    let canonical = canonical_jcs_bytes(c).map_err(|e| malformed(format!("canonical JCS encoding failed: {e}")))?;
-    let sig_bytes = hex::decode(strip_0x(&env.signature_hex)).map_err(|_| malformed("invalid notary signatureHex"))?;
+    let canonical = canonical_jcs_bytes(c)
+        .map_err(|e| malformed(format!("canonical JCS encoding failed: {e}")))?;
+    let sig_bytes = hex::decode(strip_0x(&env.signature_hex))
+        .map_err(|_| malformed("invalid notary signatureHex"))?;
     let (key_prefix, raw_pub_hex) = key_norm.split_once(':').ok_or_else(|| {
         untrusted("notaryPubkey must include explicit algorithm prefix (secp256k1:/p256:/ed25519:)")
     })?;
     let sig_alg = env.signature_algorithm.trim().to_ascii_lowercase();
     if key_prefix != sig_alg {
-        return Err(bad_sig("notaryPubkey prefix does not match signatureAlgorithm"));
+        return Err(bad_sig(
+            "notaryPubkey prefix does not match signatureAlgorithm",
+        ));
     }
     let pub_hex = strip_0x(raw_pub_hex);
     let pub_bytes = hex::decode(pub_hex).map_err(|_| untrusted("invalid notary pubkey hex"))?;
     match sig_alg.as_str() {
         "secp256k1" => {
-            let vk = K256Vk::from_sec1_bytes(&pub_bytes).map_err(|_| untrusted("invalid secp256k1 notary pubkey"))?;
-            let sig = K256Sig::from_slice(&sig_bytes).or_else(|_| K256Sig::from_der(&sig_bytes))
+            let vk = K256Vk::from_sec1_bytes(&pub_bytes)
+                .map_err(|_| untrusted("invalid secp256k1 notary pubkey"))?;
+            let sig = K256Sig::from_slice(&sig_bytes)
+                .or_else(|_| K256Sig::from_der(&sig_bytes))
                 .map_err(|_| bad_sig("invalid secp256k1 signature encoding"))?;
-            vk.verify(&canonical, &sig).map_err(|_| bad_sig("secp256k1 notary signature mismatch"))?;
+            vk.verify(&canonical, &sig)
+                .map_err(|_| bad_sig("secp256k1 notary signature mismatch"))?;
         }
         "p256" => {
-            let alg: &'static dyn VerificationAlgorithm =
-                if sig_bytes.len() == 64 { &ECDSA_P256_SHA256_FIXED } else { &ECDSA_P256_SHA256_ASN1 };
-            verify_ring(alg, &pub_bytes, &canonical, &sig_bytes, bad_sig("P-256 notary signature mismatch"))?;
+            let alg: &'static dyn VerificationAlgorithm = if sig_bytes.len() == 64 {
+                &ECDSA_P256_SHA256_FIXED
+            } else {
+                &ECDSA_P256_SHA256_ASN1
+            };
+            verify_ring(
+                alg,
+                &pub_bytes,
+                &canonical,
+                &sig_bytes,
+                bad_sig("P-256 notary signature mismatch"),
+            )?;
         }
-        "ed25519" => verify_ring(&ED25519, &pub_bytes, &canonical, &sig_bytes, bad_sig("Ed25519 notary signature mismatch"))?,
-        other => return Err(bad_sig(format!("unsupported notary signature algorithm '{other}'"))),
+        "ed25519" => verify_ring(
+            &ED25519,
+            &pub_bytes,
+            &canonical,
+            &sig_bytes,
+            bad_sig("Ed25519 notary signature mismatch"),
+        )?,
+        other => {
+            return Err(bad_sig(format!(
+                "unsupported notary signature algorithm '{other}'"
+            )));
+        }
     }
-    Ok(finish_verified(input, decoded, format!("notary:{}", &pub_hex[..pub_hex.len().min(16)]), c.timestamp_unix, None))
+    Ok(finish_verified(
+        input,
+        decoded,
+        format!("notary:{}", &pub_hex[..pub_hex.len().min(16)]),
+        c.timestamp_unix,
+        None,
+    ))
 }
 
 // 3. zkEmail DKIM Verifier (Revolut email body hash + RSA-SHA256 / Ed25519)
@@ -734,8 +977,14 @@ fn verify_dkim_email_proof(
     if !env.dkim_domain.trim().eq_ignore_ascii_case("revolut.com") {
         return Err(untrusted("DKIM signing domain must be revolut.com"));
     }
-    if !cfg.trusted_dkim_pubkeys.iter().any(|k| k.trim() == env.dkim_pubkey.trim()) {
-        return Err(untrusted("DKIM public key is not in the trusted Revolut key allowlist"));
+    if !cfg
+        .trusted_dkim_pubkeys
+        .iter()
+        .any(|k| k.trim() == env.dkim_pubkey.trim())
+    {
+        return Err(untrusted(
+            "DKIM public key is not in the trusted Revolut key allowlist",
+        ));
     }
 
     // Parse and verify signed RFC 6376 headers (`DKIM-Signature`, `From`, `Date`, `Subject`).

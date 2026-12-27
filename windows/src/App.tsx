@@ -36,7 +36,12 @@ const AgentsPanel = lazy(() => import("./components/AgentsPanel")), RegentsView 
 const LocalWorkView = named(() => import("./views/LocalWorkView"), "LocalWorkView"), FeedbackBugReportModal = lazy(() => import("./components/FeedbackBugReportModal"));
 
 type BrowserPreviewKind = null | "quickbar" | "tripwire" | "permission" | "commandwheel";
-type ActiveOverlay = null | { kind: "agents"; id?: string } | { kind: "preview"; preview: Exclude<BrowserPreviewKind, null> } | { kind: "tour" } | { kind: "bugReport" };
+type ActiveOverlay =
+  | null
+  | { kind: "agents"; id?: string }
+  | { kind: "preview"; preview: Exclude<BrowserPreviewKind, null> }
+  | { kind: "tour" }
+  | { kind: "bugReport" };
 type ThemePref = "system" | "light" | "dark";
 interface TabReqs {
   apps: { tab: AppsViewTab; seq: number } | null;
@@ -106,7 +111,11 @@ function MainShell() {
   const [trustProofsRequestSeq, setTrustProofsRequestSeq] = useState(0), [phonePairRequestSeq, setPhonePairRequestSeq] = useState(0), [chatRequest, setChatRequest] = useState<ChatOpenRequest | null>(null);
   const [tabReqs, setTabReqs] = useState<TabReqs>({ apps: null, local: null, cloud: null, localWork: null, regents: null, settings: null });
   const [privateFundsRail, setPrivateFundsRail] = useState<"evm" | "zcash" | null>(() =>
-    import.meta.env.DEV && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("rail") === "zcash" ? "zcash" : null
+    import.meta.env.DEV &&
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("rail") === "zcash"
+      ? "zcash"
+      : null
   );
   const selectPrivateFundsRail = (rail?: "evm" | "zcash") => {
     setPrivateFundsRail(document.hidden ? null : rail ?? null);
@@ -393,7 +402,17 @@ function MainShell() {
                 {sphere === "apps" ? "Pair agent" : "Agents"}
               </span>
             </button>
-            <NetworkTrafficSigil torRunning={phase3Status?.torState === "running"} torStarting={torBusy || phase3Status?.torState === "bootstrapping"} canStartTor={state.securityProfile !== "localOnly"} onToggleTor={() => void toggleDaemon("tor")} onOpenSecuritySettings={() => navigateTo("settings", { settingsTab: "preferences", settingsFocus: "settings-connections" })} onAnnounce={announce} /></div>
+            <NetworkTrafficSigil
+              torRunning={phase3Status?.torState === "running"}
+              torStarting={torBusy || phase3Status?.torState === "bootstrapping"}
+              canStartTor={state.securityProfile !== "localOnly"}
+              onToggleTor={() => void toggleDaemon("tor")}
+              onOpenSecuritySettings={() =>
+                navigateTo("settings", { settingsTab: "preferences", settingsFocus: "settings-connections" })
+              }
+              onAnnounce={announce}
+            />
+            </div>
         </header>
 
         <main id="main-content" ref={mainRef} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
@@ -410,10 +429,76 @@ function MainShell() {
           {(sphere === "settings" || sphere === "chat") && history.error && <p role="alert" className="mb-3 text-sm">{history.error}</p>}
           <Suspense fallback={<p role="status">Loading…</p>}>
             {sphere === "settings" && <GeneralView state={state} phase3Status={phase3Status} requestedTab={tabReqs.settings} saveChatHistory={history.saving} historyBusy={history.busy} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onUpdateSettings={handleUpdateSettings} onUpdateRule={handleUpdateRule} onChangeSaveChatHistory={async (v: boolean) => { if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted"); }} onSelectProfile={handleSelectProfile} onToggleParanoidMode={handleToggleParanoidMode} onOpenLocalModels={() => navigateTo("local", { localPage: "models", returnTo: { sphere: "settings", label: "Settings" } })} onSelectPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onOpenAppsFirewall={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "settings", label: "Settings" } })} onOpenQuickBar={handleOpenQuickBar} onPreviewTripwire={handlePreviewTripwire} onRestoreDefaults={async () => { await runState(() => cloakIpc.restoreDefaults(), "Settings restored"); await refreshRagFolders(); }} onOpenTour={() => setActiveOverlay({ kind: "tour" })} onOpenFunds={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "settings", label: "Settings" } })} onOpenPrivateFunds={(rail?: "evm" | "zcash") => { selectPrivateFundsRail(rail); navigateTo("privateFunds", { returnTo: { sphere: "settings", label: "Settings" } }); }} onAnnounce={announce} checkUpdates={checkUpdates} onUpdatesChecked={() => setCheckUpdates(false)} trustProofsRequestSeq={trustProofsRequestSeq} phonePairRequestSeq={phonePairRequestSeq} />}
-            {sphere === "apps" && <AppsFirewallView state={state} tools={tools} apps={apps} activity={activity} grants={grants} requestedTab={tabReqs.apps} onRefreshAll={refreshAll} onGrantsChanged={refreshGrants} onApplyPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onUpdateRule={handleUpdateRule} onUpdateSpend={(patch: SpendPolicyPatch) => runState(() => cloakIpc.updateSpendPolicy(patch))} onSetPaused={(doorPaused: boolean) => handleUpdateSettings({ doorPaused }, doorPaused ? "Connected apps paused" : "Connected apps resumed")} onSetDefaultRoute={(route: DoorRoute, smartAutoFailover?: boolean) => runState(() => cloakIpc.setDefaultRoute(route, smartAutoFailover))} onPreviewTripwire={handlePreviewTripwire} onPreviewPermissionHud={handlePreviewPermissionHud} onOpenFunds={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "apps", label: "Connected Apps" } })} onOpenTaskmarket={() => navigateTo("localWork", { localWorkTab: "taskmarket", returnTo: { sphere: "apps", label: "Agent Home" } })} phase3Status={phase3Status} onStartCloak={handleStartCloak} onAnnounce={announce} />}
+            {sphere === "apps" && (
+              <AppsFirewallView
+                state={state}
+                tools={tools}
+                apps={apps}
+                activity={activity}
+                grants={grants}
+                requestedTab={tabReqs.apps}
+                onRefreshAll={refreshAll}
+                onGrantsChanged={refreshGrants}
+                onApplyPreset={(preset: FirewallPreset) =>
+                  runState(
+                    () => cloakIpc.applyFirewallPreset(preset),
+                    `Cloak Firewall set to ${preset}`
+                  )
+                }
+                onUpdateRule={handleUpdateRule}
+                onUpdateSpend={(patch: SpendPolicyPatch) =>
+                  runState(() => cloakIpc.updateSpendPolicy(patch))
+                }
+                onSetPaused={(doorPaused: boolean) =>
+                  handleUpdateSettings(
+                    { doorPaused },
+                    doorPaused ? "Connected apps paused" : "Connected apps resumed"
+                  )
+                }
+                onSetDefaultRoute={(route: DoorRoute, smartAutoFailover?: boolean) =>
+                  runState(() => cloakIpc.setDefaultRoute(route, smartAutoFailover))
+                }
+                onPreviewTripwire={handlePreviewTripwire}
+                onPreviewPermissionHud={handlePreviewPermissionHud}
+                onOpenFunds={() =>
+                  navigateTo("cloud", {
+                    cloudTab: "wallets",
+                    returnTo: { sphere: "apps", label: "Connected Apps" },
+                  })
+                }
+                onOpenTaskmarket={() =>
+                  navigateTo("localWork", {
+                    localWorkTab: "taskmarket",
+                    returnTo: { sphere: "apps", label: "Agent Home" },
+                  })
+                }
+                phase3Status={phase3Status}
+                onStartCloak={handleStartCloak}
+                onAnnounce={announce}
+              />
+            )}
             {sphere === "local" && <LocalWorkspaceView state={state} localServers={localServers} folders={ragFolders} liveGrantCount={liveGrantCount} refreshServers={refreshLocalServers} refreshFolders={refreshRagFolders} requestedPage={tabReqs.local} onStateUpdated={setState} onUpdateSettings={handleUpdateSettings} onOpenInChat={openCompose} onOpenAppsTab={(tab: AppsViewTab) => navigateTo("apps", { appsTab: tab, returnTo: { sphere: "local", localPage: "overview", label: "Local" } })} onOpenLocalChat={() => openChat("local")} onAnnounce={announce} />}
             {sphere === "chat" && <ChatView history={history} state={state} localServers={localServers} ragFolders={ragFolders} credentialsStatus={credentialsStatus} phase3Status={phase3Status} drawerOpen={chatDrawerOpen} drawerOverlay={isNarrowViewport} onToggleDrawer={toggleChatDrawer} onRefreshState={refreshAll} onStateUpdated={setState} onRefreshLocalServers={refreshLocalServers} onUpdateRule={handleUpdateRule} onUpdateSettings={handleUpdateSettings} onToggleParanoidMode={handleToggleParanoidMode} onOpenGeneral={() => goSettings("chat", "Chat")} onOpenConnectedApps={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLiveTraffic={() => navigateTo("apps", { appsTab: "activity", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLocalModels={() => navigateTo("local", { localPage: "models", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPrivateCloud={(tab?: CloudProviderTab) => navigateTo("cloud", { cloudTab: tab ?? "wallets", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPhonePairing={openPhonePairing} onStartAgain={handleStartAgain} onStartCloak={handleStartCloak} onAnnounce={announce} openRequest={chatRequest} onOpenRequestHandled={() => setChatRequest(null)} />}
-            {sphere === "privateFunds" && <ShieldedWalletView platform={state.platform} secretBacking={state.secretBacking} termsAccepted={Boolean(state.anonFundsTermsAccepted)} termsAcceptedAt={state.anonFundsTermsAcceptedAt ?? null} rail={privateFundsRail} onSelectRail={selectPrivateFundsRail} onStateUpdated={setState} onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "zkapi", returnTo: { sphere: "privateFunds", label: "Private Funds" } })} onStartTor={() => void handleStartAgain("tor")} onOpenGeneral={() => goSettings("privateFunds", "Private Funds")} onAnnounce={announce} />}
+            {sphere === "privateFunds" && (
+              <ShieldedWalletView
+                platform={state.platform}
+                secretBacking={state.secretBacking}
+                termsAccepted={Boolean(state.anonFundsTermsAccepted)}
+                termsAcceptedAt={state.anonFundsTermsAcceptedAt ?? null}
+                rail={privateFundsRail}
+                onSelectRail={selectPrivateFundsRail}
+                onStateUpdated={setState}
+                onOpenPrivateCloud={() =>
+                  navigateTo("cloud", {
+                    cloudTab: "zkapi",
+                    returnTo: { sphere: "privateFunds", label: "Private Funds" },
+                  })
+                }
+                onStartTor={() => void handleStartAgain("tor")}
+                onOpenGeneral={() => goSettings("privateFunds", "Private Funds")}
+                onAnnounce={announce}
+              />
+            )}
             {sphere === "localWork" && <LocalWorkView state={state} phase3Status={phase3Status} requestedTab={tabReqs.localWork} chatAvailable={!history.busy} setTab={(localWorkTab: LocalWorkTab) => navigateTo("localWork", { localWorkTab })}
               onOpenGeneral={() => goSettings("localWork", "Local Work")} onOpenFunds={() => navigateTo("privateFunds", { returnTo: { sphere: "localWork", localWorkTab: tabReqs.localWork?.tab, label: "Local Work" } })}
               onOpenApps={() => navigateTo("apps", {
@@ -490,8 +575,26 @@ function MainShell() {
         </div>
       )}
       {(preview === "tripwire" || preview === "permission") && <div className="fixed end-4 bottom-4 z-50 w-[440px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-2rem)]"><Suspense fallback={null}>{preview === "tripwire" ? <TripwireHudWindow onResolvedBrowserPreview={handleTripwireResolved} /> : <PermissionPromptHudWindow onResolvedBrowserPreview={handlePermissionResolved} />}</Suspense></div>}
-      <button type="button" onClick={() => setActiveOverlay({ kind: "bugReport" })} aria-label="Feedback & Bug Report" title="Feedback & Bug Report" className="cloak-icon-btn fixed end-4 bottom-4 z-40 inline-flex h-8 w-8 items-center justify-center rounded-full border border-strong bg-card/95 text-sec shadow-[var(--shadow-float)] backdrop-blur hover:border-ink/30 hover:text-ink cursor-pointer"><Bug aria-hidden="true" className="h-4 w-4" /></button>
-      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.11.0" currentScreenLabel={sphereFullTitle(sphere)} onClose={() => setActiveOverlay(null)} onAnnounce={announce} /></Suspense>}
+      <button
+        type="button"
+        onClick={() => setActiveOverlay({ kind: "bugReport" })}
+        aria-label="Feedback & Bug Report"
+        title="Feedback & Bug Report"
+        className="cloak-icon-btn fixed end-4 bottom-4 z-40 inline-flex h-8 w-8 items-center justify-center rounded-full border border-strong bg-card/95 text-sec shadow-[var(--shadow-float)] backdrop-blur hover:border-ink/30 hover:text-ink cursor-pointer"
+      >
+        <Bug aria-hidden="true" className="h-4 w-4" />
+      </button>
+      {bugReportOpen && (
+        <Suspense fallback={null}>
+          <FeedbackBugReportModal
+            open={bugReportOpen}
+            version="0.11.0"
+            currentScreenLabel={sphereFullTitle(sphere)}
+            onClose={() => setActiveOverlay(null)}
+            onAnnounce={announce}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

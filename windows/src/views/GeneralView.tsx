@@ -259,7 +259,17 @@ export function GeneralView({
                         {paranoidChecks?.coverState === "active" ? <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 text-ok" /> : <AlertCircle aria-hidden="true" className="h-3.5 w-3.5 text-warn" />}
                         Cover traffic
                       </span>
-                      <span className={paranoidChecks?.coverState === "active" ? "text-ok" : "text-sec"}>{paranoidChecks?.coverState === "active" ? "Active" : phase3Status?.torState === "running" ? (paranoidChecks?.coverState ?? "Starting…") : "Waiting for Tor"}</span>
+                      <span
+                        className={
+                          paranoidChecks?.coverState === "active" ? "text-ok" : "text-sec"
+                        }
+                      >
+                        {paranoidChecks?.coverState === "active"
+                          ? "Active"
+                          : phase3Status?.torState === "running"
+                            ? (paranoidChecks?.coverState ?? "Starting…")
+                            : "Waiting for Tor"}
+                      </span>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
                       <span className="inline-flex items-center gap-1.5 font-medium">
@@ -275,8 +285,26 @@ export function GeneralView({
             </div>
           </SectionCard>
 
-          <SectionCard headingId="general-tor-heading" title="Tor" subtitle={state.securityProfile === "localOnly" ? "Turn on Anonymous Cloud (Tor) or Cloud allowed above to use Tor." : "Tor and the local rewriter start automatically when you send a Tor chat."} className="p-5">
-            <DaemonStatusRow label="Tor" state={state.securityProfile === "localOnly" ? undefined : phase3Status?.torState} text={state.securityProfile === "localOnly" ? "Off" : torText} start="Start Tor" stop="Stop Tor" busy={daemonAct.isBusy("tor")} hideToggle={state.securityProfile === "localOnly"} onToggle={() => toggleDaemon("tor")} />
+          <SectionCard
+            headingId="general-tor-heading"
+            title="Tor"
+            subtitle={
+              state.securityProfile === "localOnly"
+                ? "Turn on Anonymous Cloud (Tor) or Cloud allowed above to use Tor."
+                : "Tor and the local rewriter start automatically when you send a Tor chat."
+            }
+            className="p-5"
+          >
+            <DaemonStatusRow
+              label="Tor"
+              state={state.securityProfile === "localOnly" ? undefined : phase3Status?.torState}
+              text={state.securityProfile === "localOnly" ? "Off" : torText}
+              start="Start Tor"
+              stop="Stop Tor"
+              busy={daemonAct.isBusy("tor")}
+              hideToggle={state.securityProfile === "localOnly"}
+              onToggle={() => toggleDaemon("tor")}
+            />
           </SectionCard>
 
           <SectionCard headingId="rule-2-heading" title="Cloak Firewall" className="p-5 space-y-4" actions={state.firewallLevel === "custom" ? (<><StatusPill tone="amber" icon={<SlidersHorizontal aria-hidden="true" className="h-3 w-3" />}>Custom</StatusPill><button type="button" onClick={() => void onSelectPreset("standard")} className="cloak-btn-secondary">Reset</button></>) : undefined}>
@@ -313,7 +341,12 @@ export function GeneralView({
 
       {tab === "status" && (
         <div className="space-y-5">
-          <SectionCard headingId="runtime-status-heading" title="Runtime Status" subtitle="Tor and the local rewriter start automatically when you send a Tor chat." className="p-5 space-y-3">
+          <SectionCard
+            headingId="runtime-status-heading"
+            title="Runtime Status"
+            subtitle="Tor and the local rewriter start automatically when you send a Tor chat."
+            className="p-5 space-y-3"
+          >
             <div className="cloak-subtle divide-y divide-hairline">
               <DaemonStatusRow padded label="Sealed VM" state={phase3Status?.vmState} text={vmText} start="Start Sealed VM" stop="Stop VM" blocked={vmBlocked} busy={daemonAct.isBusy("vm")} hideToggle={state.securityProfile === "localOnly"} onToggle={() => toggleDaemon("vm")} />
               <div className="px-3.5 py-2.5"><KvList rows={[{ label: "Connected Apps door", value: doorStatusLabel, mono: !state.doorPaused && state.door.state === "open", actions: <CopyButton value={doorAddress} label="Copy address" size="sm" onAnnounce={onAnnounce} announceMsg="Copied local server address" /> }, { label: "Memory", value: memory ? (memory.total === null ? "Unknown" : formatBytes(memory.total)) : "Measuring…" }, { label: "Last check", value: lastCheckText(phase3Status?.vmLastCheck ?? null) }]} /></div>

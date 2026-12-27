@@ -89,7 +89,8 @@ pub async fn export_near_trace(
 ) -> Result<NearTracesSnapshotDto, AppError> {
     let (_, path) = trace_file_path(&runtime.data_dir, &chat_id)?;
     let bytes = encode_letta_trajectory_v1(&model, created_ms, &turns)?;
-    make_owner_only_dir(&traces_dir(&runtime.data_dir)).map_err(|_| inv("Couldn't create the Traces folder. Check free space and try again."))?;
+    make_owner_only_dir(&traces_dir(&runtime.data_dir))
+        .map_err(|_| inv("Couldn't create the Traces folder. Check free space and try again."))?;
     write_owner_only_atomically(&path, &bytes).map_err(|_| inv("Couldn't save the trace. Check free space and try again."))?;
     if !runtime.door_state.config().near_share_traces { save_share_flag(&app, &runtime, true)?; }
     Ok(read_traces_snapshot(&runtime))

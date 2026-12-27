@@ -13,7 +13,9 @@ use crate::aztec::action_graph::{
 };
 use crate::aztec::handoff::load_aztec_handoff_journal_read_only;
 use crate::aztec::zkmoney::{ZkMoneyFundingAsset, ZkMoneyFundingQuote, inspect_zkmoney_url};
-use crate::integration_kit::{McpArgs, McpErr, McpProp as P, McpToolSpec as S, build_mcp_tools, mcp_has_tor};
+use crate::integration_kit::{
+    McpArgs, McpErr, McpProp as P, McpToolSpec as S, build_mcp_tools, mcp_has_tor,
+};
 use crate::security_profile::SecurityProfile;
 
 pub const AZTEC_MCP_READ_TOOLS: &[&str] = &["cloak_aztec_status"];
@@ -29,9 +31,15 @@ pub fn aztec_mcp_tool_definitions() -> Vec<Value> {
             "Zero wallet keys, zero decrypted balances, zero bearer secrets."
         ),
         &[
-            P::str("inspectUrl", "Optional wallet.zk.money/request# or /paylink# URL to inspect offline."),
+            P::str(
+                "inspectUrl",
+                "Optional wallet.zk.money/request# or /paylink# URL to inspect offline.",
+            ),
             P::enum_str("fundingAsset", &["DAI", "USDC", "USDT"], None),
-            P::str("fundingAmountDecimal", "Optional positive decimal amount to check against zk.money caps."),
+            P::str(
+                "fundingAmountDecimal",
+                "Optional positive decimal amount to check against zk.money caps.",
+            ),
         ],
         &[],
     )])
@@ -48,7 +56,11 @@ pub fn dispatch_aztec_mcp_tool(
     ctx: &DomainMcpCallContext,
 ) -> Result<Value, McpErr> {
     if name != "cloak_aztec_status" {
-        return Err((404, "unknown_tool", format!("Unknown Aztec MCP tool '{name}'.")));
+        return Err((
+            404,
+            "unknown_tool",
+            format!("Unknown Aztec MCP tool '{name}'."),
+        ));
     }
     if ctx.is_remote {
         return Err((
@@ -60,7 +72,12 @@ pub fn dispatch_aztec_mcp_tool(
     let persisted = load_aztec_status_read_only(data_dir);
     let now_ts = Utc::now().timestamp();
     let pending_handoff_count = load_aztec_handoff_journal_read_only(data_dir)
-        .map(|j| j.sessions.iter().filter(|s| !s.effective_status(now_ts).is_terminal()).count())
+        .map(|j| {
+            j.sessions
+                .iter()
+                .filter(|s| !s.effective_status(now_ts).is_terminal())
+                .count()
+        })
         .unwrap_or(0);
     let helper_present = has_staged_aztec_helper(data_dir);
     let online =
@@ -100,12 +117,18 @@ pub fn dispatch_aztec_mcp_tool(
         })
         .transpose()?;
     let funding_quote = match (
-        a.opt_str_raw("fundingAsset").or_else(|| a.opt_str_raw("funding_asset")),
-        a.opt_str_raw("fundingAmountDecimal").or_else(|| a.opt_str_raw("funding_amount_decimal")),
+        a.opt_str_raw("fundingAsset")
+            .or_else(|| a.opt_str_raw("funding_asset")),
+        a.opt_str_raw("fundingAmountDecimal")
+            .or_else(|| a.opt_str_raw("funding_amount_decimal")),
     ) {
         (Some(asset_raw), Some(amt)) => {
             let asset = ZkMoneyFundingAsset::parse(asset_raw).ok_or_else(|| {
-                (400, "invalid_funding_asset", "fundingAsset must be DAI, USDC, or USDT.".into())
+                (
+                    400,
+                    "invalid_funding_asset",
+                    "fundingAsset must be DAI, USDC, or USDT.".into(),
+                )
             })?;
             Some(
                 ZkMoneyFundingQuote::evaluate(asset, amt, None)

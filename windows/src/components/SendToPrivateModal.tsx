@@ -272,7 +272,20 @@ export function SendToPrivateModal({ open, initialSourceKind = "taskmarket", ini
             {dbVaults.length > 0 && <div className="space-y-1.5 border-t border-hairline pt-2"><p className="text-[11px] font-medium text-sec">Darkbloom Staging Addresses (Step 2 Direct Shield)</p><PaginatedList items={dbVaults} step={4} resetKey={open} as="div" className="space-y-1.5" footerClassName="pt-1" renderItem={renderDbVault} /></div>}
           </div>
         ) : <>
-          {needsGasless && <label className="flex items-start gap-2 rounded-[7px] border border-hairline bg-subtle p-2.5 text-[12px] cursor-pointer"><input type="checkbox" className="mt-0.5" checked={useGaslessEth} onChange={(e) => setUseGaslessEth(e.target.checked)} /><span><strong>Gasless bridge over Tor ($0 Base ETH needed):</strong> Converts Base USDC to Ethereum ETH over Tor without linking your Work and Cloud wallets.</span></label>}
+          {needsGasless && (
+            <label className="flex items-start gap-2 rounded-[7px] border border-hairline bg-subtle p-2.5 text-[12px] cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={useGaslessEth}
+                onChange={(e) => setUseGaslessEth(e.target.checked)}
+              />
+              <span>
+                <strong>Gasless bridge over Tor ($0 Base ETH needed):</strong> Converts Base USDC
+                to Ethereum ETH over Tor without linking your Work and Cloud wallets.
+              </span>
+            </label>
+          )}
           <label className="flex flex-col gap-1 text-[11.5px]"><span className="font-medium text-sec">Staging 0x address (Step 1 · public) {dest ? "(auto-filled)" : ""}</span><input maxLength={64} className="cloak-input w-full font-mono-cloak text-[12px]" placeholder="0x… (auto-fills when Private Funds is unlocked)" value={dest} onChange={(e) => setDest(e.target.value)} /></label>
           <div className="flex flex-wrap items-end gap-2">
             <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11.5px]"><span className="font-medium text-sec">Amount (Base USDC)</span><input maxLength={32} className="cloak-input w-full text-[12px]" placeholder="10.00" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>

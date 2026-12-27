@@ -717,7 +717,11 @@ impl ShieldedWalletManager {
             async move {
                 if wallet.active_child_pid.load(Ordering::Relaxed) == 0 { return; }
                 if jumped { wallet.lock_session(Some(&app), "Locked when this device went to sleep").await; }
-                else if now.saturating_sub(wallet.last_activity_unix.load(Ordering::Relaxed)) >= 3_600 { wallet.lock_session(Some(&app), "Locked after 60 minutes of inactivity").await; }
+                else if now.saturating_sub(wallet.last_activity_unix.load(Ordering::Relaxed)) >= 3_600 {
+                    wallet
+                        .lock_session(Some(&app), "Locked after 60 minutes of inactivity")
+                        .await;
+                }
             }
         });
     }
@@ -1244,7 +1248,15 @@ pub async fn shielded_wallet_call(op: String, payload: Option<Value>, app: AppHa
                 _ => ("privacyPoolsReconcile", false, p.get("opId").and_then(Value::as_str).map_or_else(|| json!({}), |id| json!({ "opId": id }))),
             };
             let need_online = !matches!(op.as_str(), "allocateEphemeralRecipient" | "privacyPoolsPhase2Plan");
-            w.run_live_op(rt, engine_op, need_online, move |l| { let s = progress_sink(app); Ok(l.client.call_op(engine_op, &params, with_prog.then_some(&s as &ProgressSink))?) }).await
+            w.run_live_op(rt, engine_op, need_online, move |l| {
+                let s = progress_sink(app);
+                Ok(l.client.call_op(
+                    engine_op,
+                    &params,
+                    with_prog.then_some(&s as &ProgressSink),
+                )?)
+            })
+            .await
         }
         "clearSignPreview" | "allowanceScan" | "allowanceRevokeBuild" | "allowanceRevokeBroadcast" | "eip1559SignAndBroadcast" | "safeTxPreview" | "safeState" | "safeTxExecute" | "hardwareSignTx" | "defiReadState" | "defiBuildPlan" => {
             if op == "hardwareSignTx" {

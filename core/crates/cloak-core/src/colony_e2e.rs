@@ -26,7 +26,7 @@ use crate::integration_kit::TypedStore;
 use crate::storage::{
     SecretStore, reject_symlink_path, with_file_lock, write_owner_only_atomically,
 };
-use crate::vault::{VaultSigner, VaultEntry};
+use crate::vault::{VaultEntry, VaultSigner};
 
 pub const COLONY_E2E_DOMAIN: &str = "antseed-worker-e2e/v3";
 pub const COLONY_ROUTE_METHOD: &str = "POST";

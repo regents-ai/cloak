@@ -160,7 +160,9 @@ pub fn setup_wallet_in(
     enable_taskmarket: bool,
 ) -> Result<TaskmarketSnapshot, String> {
     match setup {
-        TaskmarketWalletSetup::CreateDedicated(backup) => s_err(ctrl.create_wallet_with_backup(backup))?,
+        TaskmarketWalletSetup::CreateDedicated(backup) => {
+            s_err(ctrl.create_wallet_with_backup(backup))?
+        }
         TaskmarketWalletSetup::ReuseCloak(kind) => {
             let p = data_dir.join("credentials.enc");
             let store = s_err(EncryptedCredentialStore::open(

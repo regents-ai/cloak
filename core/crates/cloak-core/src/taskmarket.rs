@@ -5663,7 +5663,13 @@ enum SharedTaskmarketAction {
     DeabstractSubmission(CleanRoomDeabstractInput),
     ApplyReintegration { session_id: String, approved_manifest_sha256: String },
     RegisterHoldoutSuite { draft_id: Option<String>, task_id: Option<String>, pass_threshold_pct: Option<u8>, checks: Vec<HoldoutCheckItem> },
-    DraftTaskRequest { caller_label: Option<String>, #[serde(default)] private_corpus: Vec<[String; 2]>, #[serde(flatten)] input: DraftTaskRequestInput },
+    DraftTaskRequest {
+        caller_label: Option<String>,
+        #[serde(default)]
+        private_corpus: Vec<[String; 2]>,
+        #[serde(flatten)]
+        input: DraftTaskRequestInput,
+    },
     PrepareCreateTaskFromDraft { draft_id: String, fee_ceiling_micro_usd: Option<u64>, caller_label: Option<String> },
     InspectSubmissionQuarantined { task_id: String, submission_id: String, #[serde(default)] checks: Vec<TaskCheckSpec>, caller_auth: Option<CallerAuth> },
     PrepareLoraFlywheel { category: String, base_model_id: Option<String>, model_weight_bytes: Option<u64>, host_ram_bytes: Option<u64>, resident_chat_bytes: Option<u64> },

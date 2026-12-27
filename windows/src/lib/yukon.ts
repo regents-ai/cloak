@@ -373,7 +373,12 @@ export function evaluateYukonActionGraph(ctx: {
   return [access, trackStep, agentStep, opsStep];
 }
 
-export interface YukonPinnedReceipt { receipt: YukonReceipt; savedAt: string; lastSeenAt: string; missingSince?: string | null; }
+export interface YukonPinnedReceipt {
+  receipt: YukonReceipt;
+  savedAt: string;
+  lastSeenAt: string;
+  missingSince?: string | null;
+}
 export interface YukonTrackState {
   history?: { submissions: YukonReceipt[]; leaderboard: YukonLeaderboard };
   resultsDate?: string; savedReceipt?: YukonPinnedReceipt;

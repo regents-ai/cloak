@@ -630,11 +630,34 @@ impl PinnedArtifactStore {
             max_output_tokens: max_out, input_modalities: modalities, supports_tool_use, supports_json_schema, verified_checks: verified.into_iter().collect(), evidence_note, }) }
 }
 // ---- Compatibility, Split-GGUF, & Honest Resource Estimation ----
-pub fn classify_gguf_compatibility(meta: &GgufMetadata) -> CompatibilityVerdict { let Some(raw_arch) = meta.architecture.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        return CompatibilityVerdict::MetadataIncomplete { reason: "GGUF header did not declare `general.architecture`.".into(), }; }; let arch = raw_arch.to_ascii_lowercase();
-    if SUPPORTED_GGUF_ARCHITECTURES.contains(&arch.as_str()) { CompatibilityVerdict::Supported } else if EXPERIMENTAL_GGUF_ARCHITECTURES.contains(&arch.as_str()) {
-        CompatibilityVerdict::Experimental { reason: format!("Architecture `{raw_arch}` is marked experimental in Cloak's GGUF runner; verify with a Quick Smoke Check."), }
-    } else { CompatibilityVerdict::Unsupported { reason: format!("Architecture `{raw_arch}` is not in Cloak's supported GGUF engine profile."), } } }
+pub fn classify_gguf_compatibility(meta: &GgufMetadata) -> CompatibilityVerdict {
+    let Some(raw_arch) = meta
+        .architecture
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return CompatibilityVerdict::MetadataIncomplete {
+            reason: "GGUF header did not declare `general.architecture`.".into(),
+        };
+    };
+    let arch = raw_arch.to_ascii_lowercase();
+    if SUPPORTED_GGUF_ARCHITECTURES.contains(&arch.as_str()) {
+        CompatibilityVerdict::Supported
+    } else if EXPERIMENTAL_GGUF_ARCHITECTURES.contains(&arch.as_str()) {
+        CompatibilityVerdict::Experimental {
+            reason: format!(
+                "Architecture `{raw_arch}` is marked experimental in Cloak's GGUF runner; verify with a Quick Smoke Check."
+            ),
+        }
+    } else {
+        CompatibilityVerdict::Unsupported {
+            reason: format!(
+                "Architecture `{raw_arch}` is not in Cloak's supported GGUF engine profile."
+            ),
+        }
+    }
+}
 /// Detects split GGUF shard filenames such as `model-Q4_K_M-00001-of-00003.gguf`.
 pub fn detect_split_gguf_shard(filename: &str) -> Option<(String, u32, u32)> { let lower = filename.to_ascii_lowercase(); if !lower.ends_with(".gguf") { return None; }
     let stem = &filename[..filename.len() - 5]; let of_pos = stem.rfind("-of-")?; let total_str = &stem[of_pos + 4..];

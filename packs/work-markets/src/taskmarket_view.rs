@@ -536,8 +536,14 @@ fn push_setup_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>) {
             if b.rpc_error.is_some() {
                 return "Balance unavailable · Check again".to_owned();
             }
-            if cloak_core::taskmarket::network_spec_for_chain(b.chain_id).is_some_and(|n| n.gas_sponsored) {
-                return format!("{} {} · Gas sponsored", format_usd_micros(b.stable_micro_usd), b.stable_symbol);
+            if cloak_core::taskmarket::network_spec_for_chain(b.chain_id)
+                .is_some_and(|n| n.gas_sponsored)
+            {
+                return format!(
+                    "{} {} · Gas sponsored",
+                    format_usd_micros(b.stable_micro_usd),
+                    b.stable_symbol
+                );
             }
             format!(
                 "{} {} · {} wei {}",
@@ -572,7 +578,10 @@ fn push_setup_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>) {
     if i.has_withdraw_inputs {
         r.steps(
             "tm-withdraw-steps",
-            [("1. Public Withdraw", 1u8), ("2. Shield in Private Funds", 0)],
+            [
+                ("1. Public Withdraw", 1u8),
+                ("2. Shield in Private Funds", 0),
+            ],
         );
         r.slot(SLOT_WITHDRAW_BAR);
     }
@@ -1031,14 +1040,39 @@ fn push_operations_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>) {
             acts,
         );
         let op_steps = match op.phase {
-            OpPhase::Prepared => [("Prepared", 1u8), ("Approved", 0), ("Submitted", 0), ("Confirmed", 0)],
-            OpPhase::Approved => [("Prepared", 2), ("Approved", 1), ("Submitted", 0), ("Confirmed", 0)],
+            OpPhase::Prepared => [
+                ("Prepared", 1u8),
+                ("Approved", 0),
+                ("Submitted", 0),
+                ("Confirmed", 0),
+            ],
+            OpPhase::Approved => [
+                ("Prepared", 2),
+                ("Approved", 1),
+                ("Submitted", 0),
+                ("Confirmed", 0),
+            ],
             OpPhase::ChallengeRequested
             | OpPhase::PaymentSigned
             | OpPhase::Dispatched
-            | OpPhase::Reconciling => [("Prepared", 2), ("Approved", 2), ("Submitted", 1), ("Confirmed", 0)],
-            OpPhase::Completed => [("Prepared", 2), ("Approved", 2), ("Submitted", 2), ("Confirmed", 2)],
-            OpPhase::Failed | OpPhase::Cancelled => [("Prepared", 2), ("Approved", 2), ("Submitted", 3), ("Confirmed", 0)],
+            | OpPhase::Reconciling => [
+                ("Prepared", 2),
+                ("Approved", 2),
+                ("Submitted", 1),
+                ("Confirmed", 0),
+            ],
+            OpPhase::Completed => [
+                ("Prepared", 2),
+                ("Approved", 2),
+                ("Submitted", 2),
+                ("Confirmed", 2),
+            ],
+            OpPhase::Failed | OpPhase::Cancelled => [
+                ("Prepared", 2),
+                ("Approved", 2),
+                ("Submitted", 3),
+                ("Confirmed", 0),
+            ],
         };
         r.steps(format!("tm-op-steps-{ix}"), op_steps);
     }

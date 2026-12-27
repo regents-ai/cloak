@@ -1592,7 +1592,6 @@ dependencies = [
  "cloak-agent-client",
  "cloak-core",
  "cloak-door",
- "cloak-dory",
  "cloak-model-share",
  "cloak-pack-p2p-serving",
  "cloak-pack-peer-bridge",

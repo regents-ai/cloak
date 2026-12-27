@@ -195,7 +195,16 @@ export function YukonView({
   const [activity, setActivity] = useState<ActivityEntryDto[]>([]);
   const [stagedOps, setStagedOps] = useState<YukonSubmissionOp[]>([]);
   const [opDrafts, setOpDrafts] = useState<
-    Record<string, { model: string; harness: string; note: string; remoteId: string; resolutionNote: string }>
+    Record<
+      string,
+      {
+        model: string;
+        harness: string;
+        note: string;
+        remoteId: string;
+        resolutionNote: string;
+      }
+    >
   >({});
   const [busyOps, setBusyOps] = useState<Record<string, boolean>>({});
   const [pickingFolder, setPickingFolder] = useState(false);
@@ -364,7 +373,10 @@ export function YukonView({
 
   useEffect(() => {
     if (selectedTrack) void refreshOps(selectedTrack.id);
-    else { opsToken.current += 1; setStagedOps([]); }
+    else {
+      opsToken.current += 1;
+      setStagedOps([]);
+    }
   }, [selectedTrack?.id, subTab]);
 
   const runOpsAction = async (busyKey: string, action: string, payload: Record<string, unknown>, okMsg: string): Promise<boolean> => {
@@ -418,8 +430,17 @@ export function YukonView({
           if (saved) {
             const match = reply.submissions.find((s) => s.id === saved!.receipt.id);
             saved = match
-              ? { ...saved, missingSince: null, lastSeenAt: JSON.stringify(match) === JSON.stringify(saved.receipt) ? reply.fetchedAt : saved.lastSeenAt }
-              : saved.missingSince ? saved : { ...saved, missingSince: reply.fetchedAt };
+              ? {
+                  ...saved,
+                  missingSince: null,
+                  lastSeenAt:
+                    JSON.stringify(match) === JSON.stringify(saved.receipt)
+                      ? reply.fetchedAt
+                      : saved.lastSeenAt,
+                }
+              : saved.missingSince
+                ? saved
+                : { ...saved, missingSince: reply.fetchedAt };
           }
           return { ...cur, history: { submissions: reply.submissions, leaderboard: reply.leaderboard }, resultsDate: reply.fetchedAt, savedReceipt: saved };
         });
@@ -819,7 +840,28 @@ export function YukonView({
                   <select value={agentCli} onChange={(e) => setAgentCli(e.target.value)} aria-label="Preferred coding agent" className="cloak-input w-auto text-[12px]">
                     <option value="claude">Claude Code</option><option value="codex">Codex</option><option value="opencode">OpenCode</option><option value="pi">Pi</option>
                   </select>
-                  <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]" onClick={() => { void copy(buildGuardedAgentCommand({ track: selectedTrack, agent: agentCli, lens, doorPort: state.doorPort, platform: state.platform }), "Guarded command"); setNotice("Copied guarded Cloak Incognito command. Review before running; Cloak never invokes the Yukon CLI."); }}><Copy size={12} />Copy guarded agent command</button>
+                  <button
+                    type="button"
+                    className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]"
+                    onClick={() => {
+                      void copy(
+                        buildGuardedAgentCommand({
+                          track: selectedTrack,
+                          agent: agentCli,
+                          lens,
+                          doorPort: state.doorPort,
+                          platform: state.platform,
+                        }),
+                        "Guarded command"
+                      );
+                      setNotice(
+                        "Copied guarded Cloak Incognito command. Review before running; Cloak never invokes the Yukon CLI."
+                      );
+                    }}
+                  >
+                    <Copy size={12} />
+                    Copy guarded agent command
+                  </button>
                   <CopyButton value={`http://127.0.0.1:${state.doorPort}`} label={`127.0.0.1:${state.doorPort}`} onAnnounce={onAnnounce} announceMsg="Copied local gateway address" className="cloak-btn-secondary font-mono-cloak text-[11.5px]" />
                   <span className="text-[11.5px] text-sec tabular-nums">
                     {observedAttribution.requestCount > 0
@@ -1025,7 +1067,11 @@ export function YukonView({
       {subTab === "settings" && (
         <SectionCard title="Yukon privacy & storage">
           <div className="space-y-3 text-[12.5px]">
-            <p className="text-sec">Cloak never runs the <code className="font-mono-cloak">yukon</code> CLI automatically, because even status checks can upload transcripts. Trace capture, CLI telemetry, and the actual solver model remain <strong>Unknown</strong>.</p>
+            <p className="text-sec">
+              Cloak never runs the <code className="font-mono-cloak">yukon</code> CLI
+              automatically, because even status checks can upload transcripts. Trace capture, CLI
+              telemetry, and the actual solver model remain <strong>Unknown</strong>.
+            </p>
             <Disclosure title="Agent tools (MCP)" subtitle="Available to connected coding agents under your Permission Center grants" open={Boolean(openMap.mcp)} onToggle={() => toggleOpen("mcp")}>
               <p className="text-[12px] text-sec">Connected coding agents can call <code className="font-mono-cloak">cloak_yukon_describe</code>, <code className="font-mono-cloak">cloak_yukon_preflight_scan</code>, <code className="font-mono-cloak">cloak_yukon_inspect_checkout</code>, <code className="font-mono-cloak">cloak_yukon_ledger</code>, <code className="font-mono-cloak">cloak_yukon_stage_candidate</code>, and <code className="font-mono-cloak">cloak_yukon_propose_submission</code> (never direct publish).</p>
             </Disclosure>

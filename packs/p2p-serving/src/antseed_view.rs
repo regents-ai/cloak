@@ -756,8 +756,8 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
     let gw_probe = w.and_then(|x| x.gateway);
     let gw_owned = rt.is_some_and(|x| x.gateway_owned);
     let gw_live = gw_owned || gw_probe.is_some_and(|g| g.reachable);
-    let gw_key_ok = rt.is_some_and(|x| x.gateway_key_configured)
-        || gw_probe.is_some_and(|g| g.key_configured);
+    let gw_key_ok =
+        rt.is_some_and(|x| x.gateway_key_configured) || gw_probe.is_some_and(|g| g.key_configured);
     let gw_hint = rt.and_then(|x| x.gateway_key_hint);
     let credits_val = w
         .and_then(|x| x.deposits_available)
@@ -780,7 +780,11 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
         None,
         None,
         vec![
-            ViewMetric::new("Credits Available", credits_val, "Ready to spend across peers"),
+            ViewMetric::new(
+                "Credits Available",
+                credits_val,
+                "Ready to spend across peers",
+            ),
             ViewMetric::new("Buyer Base Wallet", wallet_val, addr_sub),
             ViewMetric::new(
                 "Reserved in Channels",

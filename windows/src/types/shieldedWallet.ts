@@ -79,7 +79,17 @@ export type PrivateAiFundQuoteResponseDto = Phase2Res<{
 }>;
 export interface PrivateAiFundExecuteRequestDto { quoteId: string; exactQuoteSha256: string; freshEphemeralAddress: string; isolatedTorCircuitId: string; }
 export interface PrivateAiFundExecuteResponseDto extends PrivateSwapExecuteResponseDto { freshEphemeralAddress: string; }
-export interface HardwareDeviceDto { deviceId: string; vendor: string; model: string; transport: string; firmwareVersion: string | null; appVersion: string | null; versionAllowed: boolean; versionVerified?: boolean; blockReason: string | null; }
+export interface HardwareDeviceDto {
+  deviceId: string;
+  vendor: string;
+  model: string;
+  transport: string;
+  firmwareVersion: string | null;
+  appVersion: string | null;
+  versionAllowed: boolean;
+  versionVerified?: boolean;
+  blockReason: string | null;
+}
 export type HardwareDevicesResponseDto = StatusRes<{
   engineSupported: boolean; usbOnly: boolean; bluetoothBlocked: boolean; custodyModel: string; challengeMessage: string; derivationPath: string;
   minimumVersions: Record<"ledgerEthereumApp" | "ledgerNanoSPlus" | "ledgerNanoX" | "ledgerStax" | "ledgerFlex" | "trezorOne" | "trezorModelT" | "trezorSafe3" | "trezorSafe5", string>;
@@ -113,7 +123,10 @@ export interface PrivacyPoolsLiveStateDto {
   notes?: Array<{ commitmentPrefix: string; commitment: string; label: string; assetSymbol: string; amountDecimal: string; status: "asp_screening_pending" | "asp_approved_spendable" | "in_flight" | "spent" | "ragequit_exited" | string; spendable: boolean; ragequitEligible: boolean; depositTxHash?: string | null }>;
   inFlightOps?: Array<{ opId: string; kind: PrivacyPoolsOpKind; status: string; txHash?: string | null }>;
   spendableByAsset?: Record<string, string>; pendingByAsset?: Record<string, string>;
-  aspLeafCount?: number; poolStats?: PoolStatsResponseDto | null; status?: string; reason?: string | null;
+  aspLeafCount?: number;
+  poolStats?: PoolStatsResponseDto | null;
+  status?: string;
+  reason?: string | null;
 }
 export interface PrivacyPoolsPrepareRequestDto { kind: PrivacyPoolsOpKind; assetSymbol: string; amountDecimal: string; recipient?: string | null; noteCommitment?: string | null; preferYieldRoute?: boolean; }
 export interface PrivacyPoolsPreparedPlanDto { opId: string; chainId: number; kind: PrivacyPoolsOpKind; assetSymbol: string; routeLabel: string; amountDecimal: string; recipient?: string | null; feeDecimal: string; feeSymbol: string; expiresAtUnix: number; planSha256: string; privacyImpactSummary: string; torCircuitScope: string; requiresRagequitAck: boolean; }

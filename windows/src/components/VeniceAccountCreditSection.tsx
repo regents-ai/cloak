@@ -25,9 +25,16 @@ const fmtExpiry = (iso: string | null | undefined, now: number): { label: string
 };
 
 export function VeniceAccountCreditSection({ hasVeniceKey, canReachCloud, credit, refreshing, veniceWalletAddress = null, onRefresh }: {
-  hasVeniceKey: boolean; canReachCloud: boolean; credit: VeniceCreditBalanceDto | null; refreshing: boolean; veniceWalletAddress?: string | null; onRefresh: () => void;
+  hasVeniceKey: boolean;
+  canReachCloud: boolean;
+  credit: VeniceCreditBalanceDto | null;
+  refreshing: boolean;
+  veniceWalletAddress?: string | null;
+  onRefresh: () => void;
 }) {
-  const [nowMs, setNowMs] = useState(() => Date.now()), [openDisc, setOpenDisc] = useState<Record<string, boolean>>({}), [limitCount, setLimitCount] = useState(50);
+  const [nowMs, setNowMs] = useState(() => Date.now()),
+    [openDisc, setOpenDisc] = useState<Record<string, boolean>>({}),
+    [limitCount, setLimitCount] = useState(50);
   const [watchAddr, setWatchAddr] = useLocalStorageState(WATCH_KEY, "");
   const [holdings, setHoldings] = useState<VeniceOnChainHoldingsDto | null>(null);
   const checkHoldings = useAsyncAction(async () => {
@@ -37,7 +44,9 @@ export function VeniceAccountCreditSection({ hasVeniceKey, canReachCloud, credit
   });
   usePolling(true, 60_000, () => setNowMs(Date.now()));
   const toggle = (k: string) => setOpenDisc((p) => ({ ...p, [k]: !p[k] }));
-  const countdown = fmtEpoch(credit?.apiKeyNextEpochBegins, nowMs), expiry = fmtExpiry(credit?.apiKeyExpiration, nowMs), rateLimits = credit?.apiKeyRateLimits ?? [];
+  const countdown = fmtEpoch(credit?.apiKeyNextEpochBegins, nowMs),
+    expiry = fmtExpiry(credit?.apiKeyExpiration, nowMs),
+    rateLimits = credit?.apiKeyRateLimits ?? [];
 
   return (
     <SubtlePanel className="rounded-[9px] p-3.5 space-y-3">
@@ -63,8 +72,38 @@ export function VeniceAccountCreditSection({ hasVeniceKey, canReachCloud, credit
         )}
       {rateLimits.length > 0 && (
         <Disclosure title={`Model rate limits (${formatInt(rateLimits.length)})`} open={Boolean(openDisc.limits)} onToggle={() => toggle("limits")}>
-          <div className="max-h-44 overflow-auto"><table className="w-full text-left text-[11.5px] tabular-nums"><thead><tr className="text-muted"><th className="py-1 pr-2 font-medium">Model</th><th className="py-1 px-2 font-medium">RPM</th><th className="py-1 px-2 font-medium">RPD</th><th className="py-1 pl-2 font-medium">TPM</th></tr></thead><tbody>{rateLimits.slice(0, limitCount).map((rl) => <tr key={rl.model} className="border-t border-hairline"><td className="py-1 pr-2 font-mono-cloak max-w-[260px] truncate" title={rl.model}>{rl.model}</td><td className="py-1 px-2">{rl.requestsPerMinute?.toLocaleString() ?? "—"}</td><td className="py-1 px-2">{rl.requestsPerDay?.toLocaleString() ?? "—"}</td><td className="py-1 pl-2">{rl.tokensPerMinute?.toLocaleString() ?? "—"}</td></tr>)}</tbody></table></div>
-          <ShowMoreFooter shown={Math.min(limitCount, rateLimits.length)} total={rateLimits.length} onMore={() => setLimitCount((n) => n + 50)} />
+          <div className="max-h-44 overflow-auto">
+            <table className="w-full text-left text-[11.5px] tabular-nums">
+              <thead>
+                <tr className="text-muted">
+                  <th className="py-1 pr-2 font-medium">Model</th>
+                  <th className="py-1 px-2 font-medium">RPM</th>
+                  <th className="py-1 px-2 font-medium">RPD</th>
+                  <th className="py-1 pl-2 font-medium">TPM</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rateLimits.slice(0, limitCount).map((rl) => (
+                  <tr key={rl.model} className="border-t border-hairline">
+                    <td
+                      className="py-1 pr-2 font-mono-cloak max-w-[260px] truncate"
+                      title={rl.model}
+                    >
+                      {rl.model}
+                    </td>
+                    <td className="py-1 px-2">{rl.requestsPerMinute?.toLocaleString() ?? "—"}</td>
+                    <td className="py-1 px-2">{rl.requestsPerDay?.toLocaleString() ?? "—"}</td>
+                    <td className="py-1 pl-2">{rl.tokensPerMinute?.toLocaleString() ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <ShowMoreFooter
+            shown={Math.min(limitCount, rateLimits.length)}
+            total={rateLimits.length}
+            onMore={() => setLimitCount((n) => n + 50)}
+          />
         </Disclosure>
       )}
       <Disclosure title="How VVV, sVVV & DIEM credits work" open={Boolean(openDisc.info)} onToggle={() => toggle("info")}>

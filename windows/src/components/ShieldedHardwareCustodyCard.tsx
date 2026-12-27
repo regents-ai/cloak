@@ -29,7 +29,11 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
     const resp = await shieldedWalletIpc.hardwareDevices(idx);
     if (!isCurrent()) return;
     setData(resp);
-    setSelectedId((prev) => prev && resp.devices.some((d) => d.deviceId === prev && d.versionAllowed) ? prev : (resp.devices.find((d) => d.versionAllowed)?.deviceId ?? ""));
+    setSelectedId((prev) =>
+      prev && resp.devices.some((d) => d.deviceId === prev && d.versionAllowed)
+        ? prev
+        : (resp.devices.find((d) => d.versionAllowed)?.deviceId ?? "")
+    );
   });
   useEffect(() => { void scanAct.run(accountIndex); }, [accountIndex, scanAct.run]);
 
@@ -61,7 +65,16 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
     <SectionCard headingId={`${id}-heading`} title="Hardware-Derived Custody (Ledger & Trezor)" icon={<Usb aria-hidden="true" className="h-4 w-4 shrink-0" />} className="p-5 space-y-4"
       badge={<StatusPill tone="amber" icon={<ShieldAlert aria-hidden="true" className="h-3 w-3" />}>USB only</StatusPill>}
       subtitle={<>Derive your private <code className="font-mono-cloak">0zk</code> wallet from a one-time USB signature, stored encrypted in {vaultName}.</>}
-      actions={<RefreshButton busy={scanAct.busy} disabled={platform === "linux" || deriveAct.busy} label={platform === "linux" ? "USB Scan (Unavailable on Linux)" : "Scan USB"} busyLabel="Scanning USB…" onClick={() => void scanAct.run(accountIndex)} />}>
+      actions={
+        <RefreshButton
+          busy={scanAct.busy}
+          disabled={platform === "linux" || deriveAct.busy}
+          label={platform === "linux" ? "USB Scan (Unavailable on Linux)" : "Scan USB"}
+          busyLabel="Scanning USB…"
+          onClick={() => void scanAct.run(accountIndex)}
+        />
+      }
+      >
       <div role="note" className="flex items-start gap-2.5 rounded-[8px] px-3.5 py-3 text-[12.5px] cloak-tone-warn">
         <ShieldAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
         <div className="space-y-1"><p className="font-semibold text-warn">Hardware-derived software custody (not on-device 0zk signing)</p><p className="text-sec">{data?.disclosureSummary ?? `Your Ledger or Trezor signs a one-time USB message to derive your private 0zk wallet. Derived keys are stored encrypted in ${vaultName} on this ${dev} — spending proofs are NOT signed on the hardware screen.`}</p></div>
@@ -80,20 +93,80 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
           <button type="button" className="text-[11.5px] underline cursor-pointer text-sec" aria-expanded={showMinVer} onClick={() => setShowMinVer((v) => !v)}>{showMinVer ? "Hide minimum firmware policy" : "Minimum firmware policy"}</button>
         </div>
         {showMinVer && minVer && <SubtlePanel className="text-[11.5px] grid gap-1.5 sm:grid-cols-2 text-sec">{([["Ledger Ethereum App", `≥ ${minVer.ledgerEthereumApp}`], ["Ledger Nano S", "Blocked (EOL)", true], ["Ledger Nano S Plus", `≥ ${minVer.ledgerNanoSPlus}`], ["Ledger Nano X (USB only)", `≥ ${minVer.ledgerNanoX}`], ["Ledger Stax / Flex", `≥ ${minVer.ledgerStax} / ${minVer.ledgerFlex}`], ["Trezor One / Model T", `≥ ${minVer.trezorOne} / ${minVer.trezorModelT}`], ["Trezor Safe 3 / Safe 5", `≥ ${minVer.trezorSafe3} / ${minVer.trezorSafe5}`]] as Array<[string, string, boolean?]>).map(([k, v, err]) => <div key={k}>{k}: {err ? <strong className="text-err">{v}</strong> : <code className="font-mono-cloak">{v}</code>}</div>)}</SubtlePanel>}
-        {!data?.devices.length ? <SubtlePanel className="p-3.5 text-[12.5px] text-sec">{platform === "linux" ? "USB HID hardware wallet scanning is not available on Linux yet." : <>No USB Ledger or Trezor device detected. Connect your hardware wallet directly with a USB cable (Bluetooth/wireless bridges are refused) and click <strong>Scan USB</strong>.</>}</SubtlePanel> : (
+        {!data?.devices.length ? (
+          <SubtlePanel className="p-3.5 text-[12.5px] text-sec">
+            {platform === "linux" ? (
+              "USB HID hardware wallet scanning is not available on Linux yet."
+            ) : (
+              <>
+                No USB Ledger or Trezor device detected. Connect your hardware wallet
+                directly with a USB cable (Bluetooth/wireless bridges are refused)
+                and click <strong>Scan USB</strong>.
+              </>
+            )}
+          </SubtlePanel>
+        ) : (
           <ul role={!hasWallet ? "radiogroup" : undefined} className="space-y-2" aria-label="Detected hardware wallet devices">
             {data.devices.map((d) => {
               const isSel = selectedId === d.deviceId && d.versionAllowed, verOk = d.versionAllowed && d.versionVerified === true;
               return (
-                <li key={d.deviceId} className={`rounded-[8px] p-3 space-y-1.5 ${!d.versionAllowed ? "cloak-tone-err" : isSel ? "bg-active border-[1.5px] border-strong" : "bg-subtle border border-hairline"}`}>
+                <li
+                  key={d.deviceId}
+                  className={`rounded-[8px] p-3 space-y-1.5 ${
+                    !d.versionAllowed
+                      ? "cloak-tone-err"
+                      : isSel
+                      ? "bg-active border-[1.5px] border-strong"
+                      : "bg-subtle border border-hairline"
+                  }`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2 min-w-0">
-                      {!hasWallet && <input type="radio" name={`${id}-device`} id={`${id}-dev-${d.deviceId}`} checked={isSel} disabled={!d.versionAllowed} onChange={() => setSelectedId(d.deviceId)} aria-describedby={d.blockReason ? `${id}-reason-${d.deviceId}` : undefined} />}
-                      <label htmlFor={!hasWallet ? `${id}-dev-${d.deviceId}` : undefined} className={`text-[13px] font-semibold ${!hasWallet && d.versionAllowed ? "cursor-pointer" : ""}`}>{formatHardwareModelName(d.model)}</label>
+                      {!hasWallet && (
+                        <input
+                          type="radio"
+                          name={`${id}-device`}
+                          id={`${id}-dev-${d.deviceId}`}
+                          checked={isSel}
+                          disabled={!d.versionAllowed}
+                          onChange={() => setSelectedId(d.deviceId)}
+                          aria-describedby={
+                            d.blockReason ? `${id}-reason-${d.deviceId}` : undefined
+                          }
+                        />
+                      )}
+                      <label
+                        htmlFor={!hasWallet ? `${id}-dev-${d.deviceId}` : undefined}
+                        className={`text-[13px] font-semibold ${!hasWallet && d.versionAllowed ? "cursor-pointer" : ""}`}
+                      >
+                        {formatHardwareModelName(d.model)}
+                      </label>
                       {d.transport === "usb_hid" ? <span className="text-[11.5px] text-sec">USB</span> : <StatusPill tone="red">{formatHardwareTransport(d.transport)}</StatusPill>}
-                      {verOk && d.firmwareVersion ? <span className="text-[11.5px] font-mono-cloak text-sec">FW v{d.firmwareVersion}{d.appVersion ? ` · ETH v${d.appVersion}` : ""}</span> : d.versionAllowed && <span className="text-[11.5px] text-warn">Version couldn&apos;t be verified automatically — enter below</span>}
+                      {verOk && d.firmwareVersion ? (
+                        <span className="text-[11.5px] font-mono-cloak text-sec">
+                          FW v{d.firmwareVersion}
+                          {d.appVersion ? ` · ETH v${d.appVersion}` : ""}
+                        </span>
+                      ) : (
+                        d.versionAllowed && (
+                          <span className="text-[11.5px] text-warn">
+                            Version couldn&apos;t be verified automatically — enter below
+                          </span>
+                        )
+                      )}
                     </div>
-                    <StatusPill tone={!d.versionAllowed ? "red" : verOk ? "green" : "amber"} icon={verOk ? <CheckCircle2 aria-hidden="true" className="h-3 w-3" /> : <AlertTriangle aria-hidden="true" className="h-3 w-3" />}>{!d.versionAllowed ? "Blocked" : verOk ? "Version verified" : "Unverified"}</StatusPill>
+                    <StatusPill
+                      tone={!d.versionAllowed ? "red" : verOk ? "green" : "amber"}
+                      icon={
+                        verOk ? (
+                          <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
+                        ) : (
+                          <AlertTriangle aria-hidden="true" className="h-3 w-3" />
+                        )
+                      }
+                    >
+                      {!d.versionAllowed ? "Blocked" : verOk ? "Version verified" : "Unverified"}
+                    </StatusPill>
                   </div>
                   {d.blockReason && <p id={`${id}-reason-${d.deviceId}`} className="min-w-0 text-[12px] text-err [overflow-wrap:anywhere]">{d.blockReason}</p>}
                 </li>

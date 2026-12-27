@@ -34,9 +34,24 @@ function runSeq<T>(op: ReturnType<typeof useKeyedAsync>, key: string, guard: Ret
   });
 }
 
-export function LocalModelsView({ state, localServers, onRefreshServers, onStateUpdated, onOpenLocalChat, onOpenSwarm, onAnnounce, embedded = false }: {
-  state: AppStateSnapshot; localServers: DiscoveredLocalServerDto[]; onRefreshServers: () => Promise<DiscoveredLocalServerDto[]>;
-  onStateUpdated: (next: AppStateSnapshot) => void; onOpenLocalChat: () => void; onOpenSwarm?: () => void; onAnnounce: (msg: string) => void; embedded?: boolean;
+export function LocalModelsView({
+  state,
+  localServers,
+  onRefreshServers,
+  onStateUpdated,
+  onOpenLocalChat,
+  onOpenSwarm,
+  onAnnounce,
+  embedded = false,
+}: {
+  state: AppStateSnapshot;
+  localServers: DiscoveredLocalServerDto[];
+  onRefreshServers: () => Promise<DiscoveredLocalServerDto[]>;
+  onStateUpdated: (next: AppStateSnapshot) => void;
+  onOpenLocalChat: () => void;
+  onOpenSwarm?: () => void;
+  onAnnounce: (msg: string) => void;
+  embedded?: boolean;
 }) {
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null), [disc, setDisc] = useState({ candidates: false, advanced: false });
   const [selectedCategory, setSelectedCategory] = useState<LocalModelCategory>("everydayAgentic");
@@ -69,7 +84,10 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
     smarterSlower: sortAvailable(availableAll.filter((m) => resolveLocalModelCategory(m) === "smarterSlower")),
     scientific: sortAvailable(availableAll.filter((m) => resolveLocalModelCategory(m) === "scientific")),
   };
-  const categoryCount = (cat: LocalModelCategory) => cat === "scientific" ? availableByCategory.scientific.length + SCIENTIFIC_CANDIDATES.length : availableByCategory[cat].length;
+  const categoryCount = (cat: LocalModelCategory) =>
+    cat === "scientific"
+      ? availableByCategory.scientific.length + SCIENTIFIC_CANDIDATES.length
+      : availableByCategory[cat].length;
   const activeCategoryMeta = LOCAL_MODEL_CATEGORIES.find((c) => c.id === selectedCategory) ?? LOCAL_MODEL_CATEGORIES[1];
   const visibleAvailable = availableByCategory[selectedCategory];
   const canCheckUpdates = state.securityProfile === "privateCloud" && !state.offlineSessionEnforced;
@@ -237,7 +255,10 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
           )}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-muted">Available to Install ({formatInt(availableAll.length + SCIENTIFIC_CANDIDATES.length)})</p>
+              <p className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-muted">
+                Available to Install (
+                {formatInt(availableAll.length + SCIENTIFIC_CANDIDATES.length)})
+              </p>
               <div className="flex flex-wrap items-center gap-2">
                 {matrixMsg && <span className="text-[11.5px] font-medium text-sec">{matrixMsg}</span>}
                 <RefreshButton busy={catOp.isBusy("matrix")} label="Refresh List" busyLabel="Refreshing…" onClick={refreshMatrixList} className="cloak-btn-secondary py-0.5 px-2 text-[11.5px]" />

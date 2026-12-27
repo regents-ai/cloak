@@ -163,7 +163,12 @@ impl SurplusX402Terms {
                 scheme: desired, network: SURPLUS_BASE_NETWORK.into(), asset: SURPLUS_BASE_USDC.into(), amount_micro_usd: amt, pay_to: dest.into(), max_timeout_seconds: timeout,
                 token_name: SURPLUS_USDC_TOKEN_NAME.into(), token_version: SURPLUS_USDC_TOKEN_VERSION.into(),
                 facilitator_address: facilitator, accepted_json: entry.clone(), resource_json, }); } Err(SurplusError::NoValidBaseUsdcOption) }
-    pub fn enforce_budget(&self, max_turn_micro_usd: u64, spend_policy: Option<&SpendPolicy>) -> Result<(), SurplusError> { if self.amount_micro_usd > max_turn_micro_usd {
+    pub fn enforce_budget(
+        &self,
+        max_turn_micro_usd: u64,
+        spend_policy: Option<&SpendPolicy>,
+    ) -> Result<(), SurplusError> {
+        if self.amount_micro_usd > max_turn_micro_usd {
             return Err(SurplusError::ExceedsTurnCap { requested: format_micro_usd(self.amount_micro_usd), cap: format_micro_usd(max_turn_micro_usd) }); }
         if let Some(p) = spend_policy && p.enabled {
             if !p.allowed_networks.contains(&PaymentNetworkId::Base) { return Err(SurplusError::BlockedBySpendPolicy("Base network is disabled in SpendPolicy".into())); }
@@ -296,28 +301,72 @@ impl SurplusPaymentGuard { pub const EXPIRY_MARGIN_SECONDS: u64 = 30; pub const 
         let window = timeout_seconds.unwrap_or(Self::DEFAULT_TIMEOUT_SECONDS).max(60).saturating_add(Self::EXPIRY_MARGIN_SECONDS);
         Self { address, amount_micro_usd, before_usdc_micro_usd, expires_at_unix: submitted_at_unix.saturating_add(window), checked_unchanged: false, scheme: None, nonce: None } }
     pub fn with_signed_auth(mut self, scheme: impl Into<String>, nonce: impl Into<String>) -> Self { self.scheme = Some(scheme.into()); self.nonce = Some(nonce.into()); self }
-    pub fn evaluate_with_nonce(&self, current_usdc_micro_usd: u64, nonce_settled: Option<bool>, now_unix: u64) -> SurplusPaymentGuardResolution {
-        if nonce_settled == Some(true) { return SurplusPaymentGuardResolution::Settled; }
+    pub fn evaluate_with_nonce(
+        &self,
+        current_usdc_micro_usd: u64,
+        nonce_settled: Option<bool>,
+        now_unix: u64,
+    ) -> SurplusPaymentGuardResolution {
+        if nonce_settled == Some(true) {
+            return SurplusPaymentGuardResolution::Settled;
+        }
         let settled_by_balance = if nonce_settled == Some(false) {
             false
         } else if self.scheme.as_deref() == Some("upto") {
-            self.before_usdc_micro_usd.is_some_and(|b| b > current_usdc_micro_usd)
+            self.before_usdc_micro_usd
+                .is_some_and(|b| b > current_usdc_micro_usd)
         } else {
-            self.before_usdc_micro_usd.is_some_and(|b| b >= current_usdc_micro_usd && b - current_usdc_micro_usd >= self.amount_micro_usd)
+            self.before_usdc_micro_usd.is_some_and(|b| {
+                b >= current_usdc_micro_usd && b - current_usdc_micro_usd >= self.amount_micro_usd
+            })
         };
-        if settled_by_balance { SurplusPaymentGuardResolution::Settled }
-        else if now_unix >= self.expires_at_unix && (nonce_settled == Some(false) || self.before_usdc_micro_usd.is_some()) { SurplusPaymentGuardResolution::ExpiredUnchanged }
-        else { SurplusPaymentGuardResolution::StillPending } }
-    pub fn evaluate(&self, current_usdc_micro_usd: u64, now_unix: u64) -> SurplusPaymentGuardResolution { self.evaluate_with_nonce(current_usdc_micro_usd, None, now_unix) } }
+        if settled_by_balance {
+            SurplusPaymentGuardResolution::Settled
+        } else if now_unix >= self.expires_at_unix
+            && (nonce_settled == Some(false) || self.before_usdc_micro_usd.is_some())
+        {
+            SurplusPaymentGuardResolution::ExpiredUnchanged
+        } else {
+            SurplusPaymentGuardResolution::StillPending
+        }
+    }
+    pub fn evaluate(
+        &self,
+        current_usdc_micro_usd: u64,
+        now_unix: u64,
+    ) -> SurplusPaymentGuardResolution {
+        self.evaluate_with_nonce(current_usdc_micro_usd, None, now_unix)
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SurplusPaymentResponse {
     pub success: bool, pub transaction: Option<String>, pub network: Option<String>, pub payer: Option<String>, pub amount: Option<String>, }
 impl SurplusPaymentResponse {
     pub fn parse_headers(headers: &BTreeMap<String, String>) -> Option<Self> {
-        let raw = header_ci(headers, "payment-response").or_else(|| header_ci(headers, "x-payment-response"))?;
-        let obj = serde_json::from_slice::<JsonValue>(&decode_base64_flexible(raw)?).ok()?.as_object()?.clone();
-        let sf = |k: &str| obj.get(k).and_then(JsonValue::as_str).map(str::to_string); Some(Self { success: obj.get("success").and_then(JsonValue::as_bool).unwrap_or(true),
-            transaction: sf("transaction").or_else(|| sf("txHash")).or_else(|| sf("tx_hash")), network: sf("network"), payer: sf("payer"),
-            amount: match obj.get("amount") { Some(JsonValue::String(s)) => Some(s.clone()), Some(JsonValue::Number(n)) => Some(n.to_string()), _ => None }, }) } }
+        let raw = header_ci(headers, "payment-response")
+            .or_else(|| header_ci(headers, "x-payment-response"))?;
+        let obj = serde_json::from_slice::<JsonValue>(&decode_base64_flexible(raw)?)
+            .ok()?
+            .as_object()?
+            .clone();
+        let sf = |k: &str| obj.get(k).and_then(JsonValue::as_str).map(str::to_string);
+        Some(Self {
+            success: obj
+                .get("success")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true),
+            transaction: sf("transaction")
+                .or_else(|| sf("txHash"))
+                .or_else(|| sf("tx_hash")),
+            network: sf("network"),
+            payer: sf("payer"),
+            amount: match obj.get("amount") {
+                Some(JsonValue::String(s)) => Some(s.clone()),
+                Some(JsonValue::Number(n)) => Some(n.to_string()),
+                _ => None,
+            },
+        })
+    }
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)] #[serde(rename_all = "camelCase")] pub struct SurplusTurnReceipt {
     pub requested_model: Option<String>, pub actual_model: Option<String>, pub provider: Option<String>, pub provider_family: Option<String>,
     pub cost_usd: Option<String>, pub buyer_cost_micro_usd: Option<u64>, pub list_cost_micro_usd: Option<u64>, pub discount_pct: Option<f64>,

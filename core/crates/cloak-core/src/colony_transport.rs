@@ -105,7 +105,10 @@ fn bytes32_word(raw_hex: &str) -> Result<Vec<u8>, String> {
     decode_hex_fixed::<32>(raw_hex, "Channel id").map(|w| w.to_vec())
 }
 
-async fn read_bounded_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
     IntegrationHttp::read_bounded(&mut resp, max_bytes)
         .await
         .map_err(|e| match e {
@@ -124,7 +127,11 @@ pub(crate) async fn json_rpc_call(
 ) -> Result<Value, String> {
     let valid_urls: Vec<String> = rpcs
         .iter()
-        .filter_map(|rpc| IntegrationHttp::validate_https_url(rpc, true).ok().map(String::from))
+        .filter_map(|rpc| {
+            IntegrationHttp::validate_https_url(rpc, true)
+                .ok()
+                .map(String::from)
+        })
         .collect();
     if valid_urls.is_empty() {
         return Err("No RPC endpoint configured".into());
@@ -134,11 +141,20 @@ pub(crate) async fn json_rpc_call(
     let rpc = EvmRpcClient::new(valid_urls, client, None, MAX_RPC_RESPONSE_BYTES)
         .map_err(|e| e.to_string())?;
     let payload = EvmRpcClient::json_rpc_request(1, method, params);
-    let (_, obj) = rpc.post_raw(&payload, "Colony RPC").await.map_err(|e| e.to_string())?;
+    let (_, obj) = rpc
+        .post_raw(&payload, "Colony RPC")
+        .await
+        .map_err(|e| e.to_string())?;
     if let Some(err) = obj.get("error") {
-        return Err(err.get("message").and_then(Value::as_str).unwrap_or("RPC error").to_owned());
+        return Err(err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("RPC error")
+            .to_owned());
     }
-    obj.get("result").cloned().ok_or_else(|| "Missing RPC result".into())
+    obj.get("result")
+        .cloned()
+        .ok_or_else(|| "Missing RPC result".into())
 }
 
 pub async fn rpc_chain_id(rpcs: &[String]) -> Result<u64, String> {
@@ -164,7 +180,13 @@ pub async fn rpc_eth_call(
     block: &str,
 ) -> Result<Vec<u8>, String> {
     let data_hex = encode_hex_0x(data);
-    let val = json_rpc_call(rpcs, "eth_call", json!([{ "to": to, "data": data_hex }, block]), Duration::from_secs(6)).await?;
+    let val = json_rpc_call(
+        rpcs,
+        "eth_call",
+        json!([{ "to": to, "data": data_hex }, block]),
+        Duration::from_secs(6),
+    )
+    .await?;
     decode_hex_result(&val)
 }
 
@@ -605,7 +627,9 @@ pub async fn try_ask_antseed_buyer(
         }
         if status == 429 && low.contains("free_tier_exhausted") {
             return AntseedTryAskOutcome::Failed {
-                detail: "Free Antseed seller rate limit reached. Try another free model or add funds.".into(),
+                detail:
+                    "Free Antseed seller rate limit reached. Try another free model or add funds."
+                        .into(),
             };
         }
         if status == 400

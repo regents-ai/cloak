@@ -259,8 +259,7 @@ pub fn format_committed_install_sub(
 }
 
 pub fn format_seeding_policy_saved_notice(saved: &SeedingPolicyConfig) -> String {
-    let preset =
-        cloak_pack_sdk::path_safety::humanize_debug_enum(&format!("{:?}", saved.preset));
+    let preset = cloak_pack_sdk::path_safety::humanize_debug_enum(&format!("{:?}", saved.preset));
     format!(
         "Saved seeding policy ({preset} · {} KiB/s · {} budget · {}h TTL).",
         (saved.upload_cap_bps / 1024) as u32,

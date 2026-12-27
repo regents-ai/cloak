@@ -68,14 +68,49 @@ const SigIcon = ({ s, className }: { s: NearSignature; className: string }) => s
 
 export function SignatureLine({ signature, answer }: { signature: NearSignature; answer?: string }) {
   const [open, setOpen] = useState(false), [full, setFull] = useState(false);
-  const close = useCallback(() => { setOpen(false); setFull(false); }, []);
-  const color = signatureVerified(signature) ? "text-info" : "text-err", rows = sigPairs(signature), [title, detail] = SIG_COPY[signature.state];
+  const close = useCallback(() => {
+    setOpen(false);
+    setFull(false);
+  }, []);
+  const color = signatureVerified(signature) ? "text-info" : "text-err",
+    rows = sigPairs(signature),
+    [title, detail] = SIG_COPY[signature.state];
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} className={`inline-flex max-w-full items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 -mx-1.5 text-left text-[11.5px] font-medium [overflow-wrap:anywhere] cursor-pointer transition-colors duration-150 hover:bg-hover ${color}`}><SigIcon s={signature} className="h-3.5 w-3.5 shrink-0" />{title}</button>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={
+          `inline-flex max-w-full items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 -mx-1.5 text-left ` +
+          `text-[11.5px] font-medium [overflow-wrap:anywhere] cursor-pointer transition-colors duration-150 hover:bg-hover ${color}`
+        }
+      >
+        <SigIcon s={signature} className="h-3.5 w-3.5 shrink-0" />
+        {title}
+      </button>
       <Modal open={open} title="NEAR response" onClose={close}><div className="space-y-3">
-        <div className="flex items-start gap-2"><span className={color}><SigIcon s={signature} className="mt-0.5 h-4 w-4 shrink-0" /></span><div className="min-w-0 space-y-1 [overflow-wrap:anywhere]"><p className="text-[13px] font-semibold">{title}</p><p className="text-[12.5px] text-sec">{detail}</p></div></div>
-        {answer !== undefined && (!full ? <button type="button" className="cloak-btn-secondary" onClick={() => setFull(true)}>See full response</button> : <div className="space-y-3"><p className="max-h-56 overflow-y-auto overscroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[9px] bg-subtle border border-hairline px-3 py-2.5 text-[12.5px] leading-relaxed select-text">{answer}</p>{rows.length > 0 && kv(rows, true)}</div>)}
+        <div className="flex items-start gap-2">
+          <span className={color}>
+            <SigIcon s={signature} className="mt-0.5 h-4 w-4 shrink-0" />
+          </span>
+          <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+            <p className="text-[13px] font-semibold">{title}</p>
+            <p className="text-[12.5px] text-sec">{detail}</p>
+          </div>
+        </div>
+        {answer !== undefined &&
+          (!full ? (
+            <button type="button" className="cloak-btn-secondary" onClick={() => setFull(true)}>
+              See full response
+            </button>
+          ) : (
+            <div className="space-y-3">
+              <p className="max-h-56 overflow-y-auto overscroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[9px] bg-subtle border border-hairline px-3 py-2.5 text-[12.5px] leading-relaxed select-text">
+                {answer}
+              </p>
+              {rows.length > 0 && kv(rows, true)}
+            </div>
+          ))}
       </div></Modal>
     </>
   );
@@ -90,13 +125,52 @@ export function Elapsed({ since }: { since: number }) {
 }
 
 const PREPARING_DETAIL = "Cloak is preparing the request. Details appear when it starts sending.";
-export function PendingTurnRow({ pending, cloakStarted, onShowSent }: { pending: PendingTurn; cloakStarted: number | null; onShowSent: () => void }) {
+export function PendingTurnRow({
+  pending,
+  cloakStarted,
+  onShowSent,
+}: {
+  pending: PendingTurn;
+  cloakStarted: number | null;
+  onShowSent: () => void;
+}) {
   const [explaining, setExplaining] = useState(false), local = pending.route === "local", sending = pending.sentRequest !== undefined;
   return (
     <div className="flex min-h-8 items-center gap-2 px-1 text-[12.5px] text-sec">
       <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" />
-      <span role="status" className="relative">{cloakStarted !== null ? "Starting Cloak" : local ? "Answering" : sending ? "Sending" : <><button type="button" title={PREPARING_DETAIL} aria-expanded={explaining} onClick={() => setExplaining((v) => !v)} onBlur={() => setExplaining(false)} className="cursor-pointer rounded-[6px] px-1 -mx-1 transition-colors duration-150 hover:bg-hover">Preparing</button>{explaining && <span className="absolute bottom-full left-0 z-10 mb-1.5 w-[min(16rem,calc(100vw-2rem))] rounded-[9px] bg-card border border-strong shadow-[var(--shadow-float)] px-3 py-2 text-[12px] text-ink">{PREPARING_DETAIL}</span>}</>}</span>
-      {cloakStarted !== null ? <Elapsed since={cloakStarted} /> : (local || sending) && <Elapsed since={pending.started} />}{sending && <SentButton onClick={onShowSent} />}
+      <span role="status" className="relative">
+        {cloakStarted !== null ? (
+          "Starting Cloak"
+        ) : local ? (
+          "Answering"
+        ) : sending ? (
+          "Sending"
+        ) : (
+          <>
+            <button
+              type="button"
+              title={PREPARING_DETAIL}
+              aria-expanded={explaining}
+              onClick={() => setExplaining((v) => !v)}
+              onBlur={() => setExplaining(false)}
+              className="cursor-pointer rounded-[6px] px-1 -mx-1 transition-colors duration-150 hover:bg-hover"
+            >
+              Preparing
+            </button>
+            {explaining && (
+              <span className="absolute bottom-full left-0 z-10 mb-1.5 w-[min(16rem,calc(100vw-2rem))] rounded-[9px] bg-card border border-strong shadow-[var(--shadow-float)] px-3 py-2 text-[12px] text-ink">
+                {PREPARING_DETAIL}
+              </span>
+            )}
+          </>
+        )}
+      </span>
+      {cloakStarted !== null ? (
+        <Elapsed since={cloakStarted} />
+      ) : (
+        (local || sending) && <Elapsed since={pending.started} />
+      )}
+      {sending && <SentButton onClick={onShowSent} />}
     </div>
   );
 }
@@ -217,9 +291,35 @@ export function SurplusReceiptLine({ receipt, onAnnounce }: { receipt: SurplusTu
 }
 
 const shortId = (s: string) => (s.length > 14 ? `${s.slice(0, 14)}…` : s);
-export function SentDialog({ request, signature, surplusReceipt, phalaReceipt, phalaProof, restoredCount, waiting, onClose }: { request: SentRequest | undefined; signature: NearSignature | undefined; surplusReceipt?: SurplusTurnReceipt | null; phalaReceipt?: PhalaReceipt | null; phalaProof?: PhalaProof | null; restoredCount?: number; waiting: boolean; onClose: () => void }) {
+export function SentDialog({
+  request,
+  signature,
+  surplusReceipt,
+  phalaReceipt,
+  phalaProof,
+  restoredCount,
+  waiting,
+  onClose,
+}: {
+  request: SentRequest | undefined;
+  signature: NearSignature | undefined;
+  surplusReceipt?: SurplusTurnReceipt | null;
+  phalaReceipt?: PhalaReceipt | null;
+  phalaProof?: PhalaProof | null;
+  restoredCount?: number;
+  waiting: boolean;
+  onClose: () => void;
+}) {
   const [saved, setSaved] = useState<string | null>(null);
-  const exportReceipt = async () => { if (!request) return; try { const d = await cloakIpc.exportChatReceipt(request, signature ?? null, restoredCount ?? null); if (d !== null) setSaved(`Saved (${d}…)`); } catch { setSaved("Export failed"); } };
+  const exportReceipt = async () => {
+    if (!request) return;
+    try {
+      const d = await cloakIpc.exportChatReceipt(request, signature ?? null, restoredCount ?? null);
+      if (d !== null) setSaved(`Saved (${d}…)`);
+    } catch {
+      setSaved("Export failed");
+    }
+  };
   return (
     <Modal open={request !== undefined} title="Sent" subtitle={request?.destination} onClose={onClose} maxWidth="max-w-xl"
       footer={<div className="flex items-center gap-3"><button type="button" className="cloak-btn-secondary" disabled={!isTauriRuntime()} onClick={() => void exportReceipt()}>Export Receipt…</button>{saved && <span className="min-w-0 truncate text-[12px] text-sec">{saved}</span>}<button type="button" className="cloak-btn-primary ml-auto" onClick={onClose}>Done</button></div>}>

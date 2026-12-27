@@ -427,9 +427,13 @@ impl HandoffBridge {
         }
         if self.data_dir.join(STORE_FILE).exists() {
             if self.data_dir.ends_with("conversations") {
-                return Err("Restore your previous phone in Local → Archive, then reopen Companion.".into());
+                return Err(
+                    "Restore your previous phone in Local → Archive, then reopen Companion.".into(),
+                );
             }
-            return Err("The pairing key is missing. Restore the original key before reconnecting.".into());
+            return Err(
+                "The pairing key is missing. Restore the original key before reconnecting.".into(),
+            );
         }
         if !allow_create {
             return Err("Companion key not initialized yet.".into());

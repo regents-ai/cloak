@@ -30,7 +30,6 @@ chrono.workspace = true
 cloak-agent-client.workspace = true
 cloak-core.workspace = true
 cloak-door.workspace = true
-cloak-dory.workspace = true
 cloak-model-share.workspace = true
 cloak-pack-p2p-serving = { workspace = true, optional = true }
 cloak-pack-peer-bridge = { workspace = true, optional = true }

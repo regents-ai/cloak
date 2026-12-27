@@ -58,8 +58,16 @@ pub fn wallet_mcp_tool_definitions() -> Vec<Value> {
                 "ShieldedGrantLedger (zero keys, viewing keys, note secrets, or pool balances)."
             ),
             &[
-                McpProp::int_range("limit", 1, 50, Some("Maximum number of proposals to return (default 20).")),
-                McpProp::bool("includeResolved", "Include already settled or released proposals (default false)."),
+                McpProp::int_range(
+                    "limit",
+                    1,
+                    50,
+                    Some("Maximum number of proposals to return (default 20)."),
+                ),
+                McpProp::bool(
+                    "includeResolved",
+                    "Include already settled or released proposals (default false).",
+                ),
             ],
             &[],
         ),
@@ -71,20 +79,47 @@ pub fn wallet_mcp_tool_definitions() -> Vec<Value> {
                 "reads wallet keys, viewing keys, or note witnesses)."
             ),
             &[
-                McpProp::str("grantId", "UUID of an active owner-created ShieldedAuthorityScope."),
-                McpProp::str("merchantId", "Target merchant or AI provider identifier (1..=128 chars)."),
-                McpProp::str("assetSymbol", "Asset symbol permitted by the scope (e.g. USDC or ETH)."),
-                McpProp::str("amountAtomic", "Positive base-10 integer amount in atomic units (u128)."),
-                McpProp::str("planSha256", "Canonical 16..=128 ASCII hex digest binding the payment plan."),
-                McpProp::str("recipientAddress", "Optional EVM destination checked against host anti-linkability rules."),
+                McpProp::str(
+                    "grantId",
+                    "UUID of an active owner-created ShieldedAuthorityScope.",
+                ),
+                McpProp::str(
+                    "merchantId",
+                    "Target merchant or AI provider identifier (1..=128 chars).",
+                ),
+                McpProp::str(
+                    "assetSymbol",
+                    "Asset symbol permitted by the scope (e.g. USDC or ETH).",
+                ),
+                McpProp::str(
+                    "amountAtomic",
+                    "Positive base-10 integer amount in atomic units (u128).",
+                ),
+                McpProp::str(
+                    "planSha256",
+                    "Canonical 16..=128 ASCII hex digest binding the payment plan.",
+                ),
+                McpProp::str(
+                    "recipientAddress",
+                    "Optional EVM destination checked against host anti-linkability rules.",
+                ),
                 McpProp::enum_str(
                     "requestedReceiptVisibility",
                     VISIBILITY_ENUM,
                     Some("Receipt visibility (public stream is always blocked)."),
                 ),
-                McpProp::str("rationale", "Optional short note validated by Cloak's disclosure guard."),
+                McpProp::str(
+                    "rationale",
+                    "Optional short note validated by Cloak's disclosure guard.",
+                ),
             ],
-            &["grantId", "merchantId", "assetSymbol", "amountAtomic", "planSha256"],
+            &[
+                "grantId",
+                "merchantId",
+                "assetSymbol",
+                "amountAtomic",
+                "planSha256",
+            ],
         ),
         McpToolSpec::no_args(
             "cloak_wallet_privacy_pools_status",
@@ -136,7 +171,9 @@ fn dir_has_matching_file(dir: &Path, pred: impl Fn(&str) -> bool) -> bool {
         return false;
     };
     entries.take(256).flatten().any(|entry| {
-        entry.file_type().is_ok_and(|ft| ft.is_file() && !ft.is_symlink())
+        entry
+            .file_type()
+            .is_ok_and(|ft| ft.is_file() && !ft.is_symlink())
             && entry.file_name().to_str().is_some_and(&pred)
     })
 }
@@ -146,7 +183,11 @@ fn shielded_wallet_dir(data_dir: &Path) -> Result<PathBuf, McpErr> {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             (409, "wallet_history_conflict", e.to_string())
         } else {
-            (500, "wallet_storage_unavailable", "Could not read wallet storage.".into())
+            (
+                500,
+                "wallet_storage_unavailable",
+                "Could not read wallet storage.".into(),
+            )
         }
     })
 }
@@ -250,7 +291,8 @@ pub fn dispatch_wallet_mcp_tool(
             let (active_scopes, pending_proposals, ledger_corrupt) =
                 ShieldedGrantLedger::read_only_counts(&path);
             let blockers: Vec<&'static str> = [
-                ctx.offline_session_enforced.then_some("strict_offline_session"),
+                ctx.offline_session_enforced
+                    .then_some("strict_offline_session"),
                 (eff_profile == SecurityProfile::LocalOnly).then_some("local_only_profile"),
                 ledger_corrupt.then_some("shielded_grant_ledger_corrupt"),
                 (active_scopes == 0).then_some("no_shielded_grant_scope"),
@@ -349,13 +391,23 @@ pub fn dispatch_wallet_mcp_tool(
             let amount_str = a
                 .opt_str_raw("amountAtomic")
                 .map(str::trim)
-                .ok_or_else(|| (400, "invalid_request", "Missing amountAtomic string.".into()))?;
+                .ok_or_else(|| {
+                    (
+                        400,
+                        "invalid_request",
+                        "Missing amountAtomic string.".into(),
+                    )
+                })?;
             let amount_atomic = amount_str
                 .parse::<u128>()
                 .ok()
                 .filter(|&v| v > 0)
                 .ok_or_else(|| {
-                    (400, "invalid_request", "amountAtomic must be a positive base-10 u128 string.".into())
+                    (
+                        400,
+                        "invalid_request",
+                        "amountAtomic must be a positive base-10 u128 string.".into(),
+                    )
                 })?;
             let plan_sha256 = a
                 .opt_str_raw("planSha256")
@@ -363,7 +415,9 @@ pub fn dispatch_wallet_mcp_tool(
                 .to_owned();
             let recipient_address = a.opt_str("recipientAddress").map(str::to_owned);
             let visibility = match a.opt_str_raw("requestedReceiptVisibility") {
-                None | Some("privateLocalEncryptedOnly") => ReceiptVisibilityPolicy::PrivateLocalEncryptedOnly,
+                None | Some("privateLocalEncryptedOnly") => {
+                    ReceiptVisibilityPolicy::PrivateLocalEncryptedOnly
+                }
                 Some("merchantScopedRedacted") => ReceiptVisibilityPolicy::MerchantScopedRedacted,
                 Some(_) => {
                     return Err((
@@ -389,7 +443,11 @@ pub fn dispatch_wallet_mcp_tool(
                     .into_iter()
                     .collect();
             let sym = asset_symbol.to_ascii_uppercase();
-            let decimals = if matches!(sym.as_str(), "USDC" | "USDT") { 1e6 } else { 1e18 };
+            let decimals = if matches!(sym.as_str(), "USDC" | "USDT") {
+                1e6
+            } else {
+                1e18
+            };
             let guard_input = GuardrailInput {
                 action: GuardrailAction::FundAi,
                 token_symbol: sym,
@@ -417,7 +475,15 @@ pub fn dispatch_wallet_mcp_tool(
             };
             let caller = ctx.caller_label.as_deref().unwrap_or(mcp_caller_label(ctx));
             match ShieldedGrantLedger::with_locked(path, |l| {
-                l.propose_or_reserve(grant_id, caller, &req, plan_sha256, Some(&guard_input), false, Utc::now())
+                l.propose_or_reserve(
+                    grant_id,
+                    caller,
+                    &req,
+                    plan_sha256,
+                    Some(&guard_input),
+                    false,
+                    Utc::now(),
+                )
             }) {
                 Ok(Ok(receipt)) => Ok(json!({
                     "ok": true, "domain": "private_funds",
@@ -427,22 +493,23 @@ pub fn dispatch_wallet_mcp_tool(
                 Ok(Err(GrantDecision::Denied { code, reason })) => {
                     Err((403, "private_pay_denied", format!("{code}: {reason}")))
                 }
-                Ok(Err(GrantDecision::Allowed)) => {
-                    Err((500, "internal_error", "Unexpected shielded grant state.".into()))
-                }
+                Ok(Err(GrantDecision::Allowed)) => Err((
+                    500,
+                    "internal_error",
+                    "Unexpected shielded grant state.".into(),
+                )),
                 Err(e) => Err((500, "ledger_lock_failed", e)),
             }
         }
         "cloak_wallet_privacy_pools_status" => {
             let dir = shielded_wallet_dir(data_dir)?;
-            let vault_store_exists = dir_has_matching_file(&dir, |n| {
-                n.starts_with("pp-") && n.ends_with(".state2")
-            }) || dir_has_matching_file(&data_dir.join("wallet"), |n| {
-                n.starts_with("pp-") && n.ends_with(".state2")
-            });
+            let vault_store_exists =
+                dir_has_matching_file(&dir, |n| n.starts_with("pp-") && n.ends_with(".state2"))
+                    || dir_has_matching_file(&data_dir.join("wallet"), |n| {
+                        n.starts_with("pp-") && n.ends_with(".state2")
+                    });
             let grant_journal_exists = has_regular_file(&path);
-            let artifacts_cache_exists =
-                has_non_symlink_dir(&dir.join("pp-artifacts"));
+            let artifacts_cache_exists = has_non_symlink_dir(&dir.join("pp-artifacts"));
             let runtime_pack_exists =
                 has_non_symlink_dir(&data_dir.join("runtime-packs").join("anon_funds_ppv2"));
             let (active_scopes, pending_proposals, ledger_corrupt) =
@@ -476,9 +543,10 @@ pub fn dispatch_wallet_mcp_tool(
             }))
         }
         "cloak_wallet_railgun_status" => {
-            let vault_state_exists = dir_has_matching_file(&shielded_wallet_dir(data_dir)?, |n| {
-                n.ends_with(".state2") && !n.contains('-')
-            }) || dir_has_matching_file(&data_dir.join("railgun"), |n| n.ends_with(".state2"));
+            let vault_state_exists =
+                dir_has_matching_file(&shielded_wallet_dir(data_dir)?, |n| {
+                    n.ends_with(".state2") && !n.contains('-')
+                }) || dir_has_matching_file(&data_dir.join("railgun"), |n| n.ends_with(".state2"));
             let (active_scopes, pending_proposals, ledger_corrupt) =
                 read_only_rail_grant_counts(&path, &["railgun"]);
             Ok(json!({
@@ -518,21 +586,23 @@ pub fn dispatch_wallet_mcp_tool(
                     || n.ends_with(".sqlite3")
                     || n.ends_with(".db")
             };
-            let zcash_vault_exists = dir_has_matching_file(&data_dir.join("zcash"), is_zcash_vault_file)
-                || dir_has_matching_file(
-                    &data_dir.join("Zcash Wallet").join("testnet"),
-                    is_zcash_vault_file,
-                )
-                || dir_has_matching_file(
-                    &data_dir.join("Zcash Wallet").join("mainnet"),
-                    is_zcash_vault_file,
-                );
+            let zcash_vault_exists =
+                dir_has_matching_file(&data_dir.join("zcash"), is_zcash_vault_file)
+                    || dir_has_matching_file(
+                        &data_dir.join("Zcash Wallet").join("testnet"),
+                        is_zcash_vault_file,
+                    )
+                    || dir_has_matching_file(
+                        &data_dir.join("Zcash Wallet").join("mainnet"),
+                        is_zcash_vault_file,
+                    );
             let runtime_pack_exists =
                 has_non_symlink_dir(&data_dir.join("runtime-packs").join("anon_funds_zcash"))
                     || has_non_symlink_dir(&data_dir.join("packs").join("anon_funds_zcash"));
             let (active_scopes, pending_proposals, ledger_corrupt) =
                 read_only_rail_grant_counts(&path, &["zcash", "orchard"]);
-            let tor_policy = tor_policy_posture(eff_profile, ctx.offline_session_enforced, tor_ready);
+            let tor_policy =
+                tor_policy_posture(eff_profile, ctx.offline_session_enforced, tor_ready);
             Ok(json!({
                 "domain": "private_funds",
                 "rail": "zcash_orchard",
@@ -567,6 +637,10 @@ pub fn dispatch_wallet_mcp_tool(
                 "zeroNetworkEgress": true,
             }))
         }
-        _ => Err((404, "unknown_tool", format!("Unknown Private Funds MCP tool '{name}'."))),
+        _ => Err((
+            404,
+            "unknown_tool",
+            format!("Unknown Private Funds MCP tool '{name}'."),
+        )),
     }
 }

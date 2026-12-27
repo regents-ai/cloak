@@ -50,7 +50,11 @@ use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, PrimeMod
 use cloak_door::anthropic::AnthropicBridge;
 use cloak_door::decisions::{DecisionEngine, DecisionRequest};
 use cloak_door::failover::{ProviderHealth, classify_routing_outcome, select_auto_routes};
-use cloak_door::local_server::{ExecutionRequirements, TargetEvidence, check_external_capability_guard, discover_loopback_servers_with_custom, evaluate_target_candidates, is_loopback_url, verify_strict_model_echo};
+use cloak_door::local_server::{
+    ExecutionRequirements, TargetEvidence, check_external_capability_guard,
+    discover_loopback_servers_with_custom, evaluate_target_candidates, is_loopback_url,
+    verify_strict_model_echo,
+};
 use cloak_door::responses::ResponsesBridge;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -1663,7 +1667,9 @@ fn dispatch_runtime(op: &str, params: Value) -> FfiResult {
             val(get_or_open_kv_cache(p.dir.unwrap_or_else(|| EncryptedKvCache::default_dir(&default_data_dir())), p.max_bytes)?.status())
         }
         "kv_cache.shred_all" => {
-            let dir = ffi_params!(default params; dir: Option<PathBuf>).dir.unwrap_or_else(|| EncryptedKvCache::default_dir(&default_data_dir()));
+            let dir = ffi_params!(default params; dir: Option<PathBuf>)
+                .dir
+                .unwrap_or_else(|| EncryptedKvCache::default_dir(&default_data_dir()));
             Ok(json!({ "shredded": get_or_open_kv_cache(dir, None)?.shred_all().map_err(|e| FfiError::failed("kv_cache_error", e))? }))
         }
         _ => Err(FfiError::new("unknown_op", format!("unsupported cloak-ffi op: {op}"))),
@@ -1844,7 +1850,10 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             .ok_or_else(|| FfiError::new("unknown_op", format!("unsupported cloak-ffi op: {op}")));
     }
     match action {
-        "snapshot" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>); val(open_tm_with_ledger(p.data_dir, p.spend_ledger_path)?.snapshot()) }
+        "snapshot" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>);
+            val(open_tm_with_ledger(p.data_dir, p.spend_ledger_path)?.snapshot())
+        }
         "export_wallet_entry" => val(open_tm(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?.export_wallet_vault_entry().map_err(tm_err)?),
         "update_config" => {
             let p = ffi_params!(params.clone(); data_dir: Option<PathBuf>, #[serde(flatten)] patch: TaskmarketConfigPatch);

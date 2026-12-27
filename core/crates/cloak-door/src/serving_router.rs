@@ -21,8 +21,12 @@ pub enum ThermalLevel { Nominal, Fair, Serious, Critical }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct WorkerDescriptor {
-    pub id: String, pub kind: WorkerKind, pub endpoint: String, pub model_ids: Vec<String>,
-    pub max_concurrency: usize, pub state: WorkerState,
+    pub id: String,
+    pub kind: WorkerKind,
+    pub endpoint: String,
+    pub model_ids: Vec<String>,
+    pub max_concurrency: usize,
+    pub state: WorkerState,
 }
 
 #[derive(Debug, Clone)]
@@ -32,7 +36,12 @@ impl WorkerSlot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RouteSelection { pub worker_id: String, pub kind: WorkerKind, pub endpoint: String, pub affinity_hit: bool }
+pub struct RouteSelection {
+    pub worker_id: String,
+    pub kind: WorkerKind,
+    pub endpoint: String,
+    pub affinity_hit: bool,
+}
 
 /// Computes a keyed SHA-256 prefix hash (`model_id || 0x00 || normalized_prefix`) without
 /// storing raw prompt text in the affinity table.
@@ -56,7 +65,15 @@ pub struct AdaptiveConcurrencyController {
 impl AdaptiveConcurrencyController {
     pub fn new(base_max: usize, target_latency_ms: f64) -> Self {
         let base = base_max.max(1);
-        Self { base_max: base, current_limit: base, ewma_latency_ms: 0.0, target_latency_ms: target_latency_ms.max(50.0), memory_pressure: MemoryPressureLevel::Normal, thermal: ThermalLevel::Nominal, foreground_interactive: false }
+        Self {
+            base_max: base,
+            current_limit: base,
+            ewma_latency_ms: 0.0,
+            target_latency_ms: target_latency_ms.max(50.0),
+            memory_pressure: MemoryPressureLevel::Normal,
+            thermal: ThermalLevel::Nominal,
+            foreground_interactive: false,
+        }
     }
     pub fn update_signals(&mut self, memory: MemoryPressureLevel, thermal: ThermalLevel, foreground_interactive: bool) {
         self.memory_pressure = memory; self.thermal = thermal; self.foreground_interactive = foreground_interactive;
@@ -80,7 +97,11 @@ impl AdaptiveConcurrencyController {
     /// Returns effective concurrency cap for a worker kind (`DarkbloomIdle` drains to `0` on
     /// Warning/Critical pressure, Serious/Critical thermals, or active foreground chat).
     pub fn effective_limit(&self, kind: WorkerKind) -> usize {
-        if kind == WorkerKind::DarkbloomIdle && (self.foreground_interactive || self.memory_pressure != MemoryPressureLevel::Normal || self.thermal >= ThermalLevel::Serious) {
+        if kind == WorkerKind::DarkbloomIdle
+            && (self.foreground_interactive
+                || self.memory_pressure != MemoryPressureLevel::Normal
+                || self.thermal >= ThermalLevel::Serious)
+        {
             return 0;
         }
         self.current_limit
@@ -99,11 +120,26 @@ pub struct ServingRouter {
 
 impl ServingRouter {
     pub fn new(base_max_concurrency: usize, affinity_cap: usize, heartbeat_timeout: Duration) -> Self {
-        Self { workers: HashMap::new(), affinity_lru: VecDeque::new(), affinity_cap: affinity_cap.max(8), heartbeat_timeout, concurrency: AdaptiveConcurrencyController::new(base_max_concurrency, 1_500.0) }
+        Self {
+            workers: HashMap::new(),
+            affinity_lru: VecDeque::new(),
+            affinity_cap: affinity_cap.max(8),
+            heartbeat_timeout,
+            concurrency: AdaptiveConcurrencyController::new(base_max_concurrency, 1_500.0),
+        }
     }
     pub fn register_worker(&mut self, mut desc: WorkerDescriptor, now: Instant) {
         desc.state = WorkerState::Healthy;
-        self.workers.insert(desc.id.clone(), WorkerSlot { desc, in_flight: 0, cancelling: 0, last_heartbeat: now, consecutive_failures: 0 });
+        self.workers.insert(
+            desc.id.clone(),
+            WorkerSlot {
+                desc,
+                in_flight: 0,
+                cancelling: 0,
+                last_heartbeat: now,
+                consecutive_failures: 0,
+            },
+        );
     }
     pub fn heartbeat(&mut self, worker_id: &str, now: Instant) -> bool {
         let Some(slot) = self.workers.get_mut(worker_id) else { return false };
@@ -174,7 +210,12 @@ impl ServingRouter {
             .map(|s| s.desc.id.clone())?;
         let slot = self.workers.get_mut(&chosen_id)?;
         slot.in_flight += 1;
-        let sel = RouteSelection { worker_id: chosen_id.clone(), kind: slot.desc.kind, endpoint: slot.desc.endpoint.clone(), affinity_hit: false };
+        let sel = RouteSelection {
+            worker_id: chosen_id.clone(),
+            kind: slot.desc.kind,
+            endpoint: slot.desc.endpoint.clone(),
+            affinity_hit: false,
+        };
         if let Some(key) = prefix_hash {
             self.affinity_lru.retain(|(k, _)| *k != key);
             self.affinity_lru.push_back((key, chosen_id));
@@ -189,7 +230,13 @@ impl ServingRouter {
             slot.in_flight = slot.in_flight.saturating_sub(1);
             if succeeded { slot.consecutive_failures = 0; } else {
                 slot.consecutive_failures += 1;
-                if slot.consecutive_failures >= 3 { slot.desc.state = if slot.busy_count() == 0 { WorkerState::Evicted } else { WorkerState::Draining }; }
+                if slot.consecutive_failures >= 3 {
+                    slot.desc.state = if slot.busy_count() == 0 {
+                        WorkerState::Evicted
+                    } else {
+                        WorkerState::Draining
+                    };
+                }
             }
             if slot.desc.state == WorkerState::Draining && slot.busy_count() == 0 { slot.desc.state = WorkerState::Evicted; }
         }

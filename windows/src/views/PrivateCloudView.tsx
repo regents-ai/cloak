@@ -305,7 +305,15 @@ export function PrivateCloudView({
   const filteredGalleryProviders = useMemo(() => galleryProviders.filter((id) => selectedTags.length === 0 || (taxonomy?.providers.find((p) => p.providerId === id)?.modes ?? []).some((m) => m.runnable && selectedTags.every((t) => m.enforcedTags.includes(t)))), [galleryProviders, selectedTags, taxonomy]);
   const torGate = (show: boolean, message: string) => (show ? <InlineTorBanner message={message} running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} /> : null);
   const termsPrompt = <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 p-3.5 text-[12.5px]"><span className="text-sec">Accept the Beta Wallet Terms in Overview to pay from a wallet.</span><button type="button" className="cloak-btn-primary shrink-0" onClick={() => setSelectedTab("wallets")}>Review Terms…</button></SubtlePanel>;
-  const tokenTorToggle = <ToggleRow title="Route through Tor" description="Hides your IP from the cloud provider, but causes slower requests." disabled={profile !== "privateCloud"} checked={fw.tokenTor} onChange={(tokenTor) => void onUpdateRule({ tokenTor })} />;
+  const tokenTorToggle = (
+    <ToggleRow
+      title="Route through Tor"
+      description="Hides your IP from the cloud provider, but causes slower requests."
+      disabled={profile !== "privateCloud"}
+      checked={fw.tokenTor}
+      onChange={(tokenTor) => void onUpdateRule({ tokenTor })}
+    />
+  );
   const anonNotice = (msg: string) => <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[12px] text-sec"><span>{msg}</span><button type="button" className="cloak-btn-secondary" onClick={onOpenGeneral}>Change…</button></SubtlePanel>;
   const modelVerifyBar = (id: string, model: string, options: Array<[string, string]>, route: "near" | "phala", torBlocked: boolean, torMsg: string, onSelect: (v: string) => void, verify: { busy: boolean; label: string; busyLabel: string; onClick: () => void }, extraRight: ReactNode, selectDisabled = false) => {
     const off = offlineSession ? "Disabled while Offline Session is enabled." : undefined, disabled = offlineSession || profile !== "privateCloud" || torBlocked;
@@ -354,7 +362,19 @@ export function PrivateCloudView({
                     {(balError || someBalUnavailable) && <p role="alert" className="text-[12px] text-warn">{balError ? `Couldn't read wallet balances (${balError}).` : "One or more chain balances couldn't be read — totals may be incomplete."}</p>}
                     <p className="flex min-h-[18px] items-center gap-1.5 text-[12px] text-warn">{balances?.isLowBalance ? <><AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>Running low. Add $5 to $20 to the wallet your chats use.</span></> : balances?.exceedsBetaGuidance ? <><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>Beta: keep wallet balances small ($5 to $20) and keep an encrypted wallet backup.</span></> : null}</p>
                   </section>
-                  {profile === "privateCloud" && state.venicePays === "key" && creds?.hasVeniceKey && <section className="cloak-card p-4"><VeniceAccountCreditSection hasVeniceKey canReachCloud credit={veniceCredit} refreshing={refreshBalAct.busy} onRefresh={() => void refreshBalances()} /></section>}
+                  {profile === "privateCloud" &&
+                    state.venicePays === "key" &&
+                    creds?.hasVeniceKey && (
+                      <section className="cloak-card p-4">
+                        <VeniceAccountCreditSection
+                          hasVeniceKey
+                          canReachCloud
+                          credit={veniceCredit}
+                          refreshing={refreshBalAct.busy}
+                          onRefresh={() => void refreshBalances()}
+                        />
+                      </section>
+                    )}
                   <SectionCard headingId="providers-gallery-heading" title={`Cloud Providers (${selectedTags.length ? `${filteredGalleryProviders.length} of ${galleryProviders.length}` : galleryProviders.length})`} className="p-5 space-y-3" actions={selectedTags.length > 0 ? <button type="button" onClick={() => setSelectedTags([])} className="cloak-btn-secondary text-[11.5px]">Clear filters</button> : undefined}>
                     <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by privacy property">
                       <span className="text-[11.5px] font-medium text-muted mr-1">Filter by type</span>
@@ -415,7 +435,26 @@ export function PrivateCloudView({
               advancedOpen={Boolean(openAdv.near)} onToggleAdvanced={() => toggleAdv("near")}
               advancedContent={<div className="space-y-3">
                 {creds?.nearSidecarPath && <CopyablePathRow label="Helper" path={creds.nearSidecarPath} onAnnounce={onAnnounce} />}
-                {nearProof && <KvList className="space-y-0.5 text-[11.5px]" rows={[{ label: "Model key", value: nearProof.modelKeyFingerprint ?? "Unavailable", mono: true }, { label: "Connection", value: [nearProof.tlsProtocol, nearProof.tlsKeyExchange].filter(Boolean).join(" · ") || "Verified", mono: true }]} />}
+                {nearProof && (
+                  <KvList
+                    className="space-y-0.5 text-[11.5px]"
+                    rows={[
+                      {
+                        label: "Model key",
+                        value: nearProof.modelKeyFingerprint ?? "Unavailable",
+                        mono: true,
+                      },
+                      {
+                        label: "Connection",
+                        value:
+                          [nearProof.tlsProtocol, nearProof.tlsKeyExchange]
+                            .filter(Boolean)
+                            .join(" · ") || "Verified",
+                        mono: true,
+                      },
+                    ]}
+                  />
+                )}
                 <ToggleRow title="Tor for NEAR AI" description={`Hides your IP from NEAR and hardware verification servers (${torRunning ? "Tor connected" : creds?.torSocksAvailable ? "Tor stopped" : "needs Tor"}).`} disabled={profile !== "privateCloud"} checked={fw.nearTor} onChange={(nearTor) => void onUpdateRule({ nearTor })} />
                 <ToggleRow title="Require NEAR response signature" description="Blocks NEAR replies that arrive unsigned. Replies with a bad signature are always blocked." disabled={profile !== "privateCloud"} checked={fw.nearRequireSignature} onChange={(nearRequireSignature) => void onUpdateRule({ nearRequireSignature })} />
                 <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><label htmlFor="near-proof-freshness" className="text-[12.5px] font-medium block">Hardware check</label><p className="text-[11.5px] text-sec">How long a passed check counts before NEAR is checked again.</p></div><select id="near-proof-freshness" value={state.proofFreshness} disabled={profile !== "privateCloud"} onChange={(e) => void onSetProofFreshness(e.target.value as ProofFreshness)} className="cloak-input min-w-[150px]">{PROOF_FRESHNESS_OPTS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</select></div>
@@ -423,7 +462,16 @@ export function PrivateCloudView({
               <ProviderApiKeyForm id="near-api-key-input" label="NEAR AI API key" hasKey={Boolean(creds?.hasNearKey)} onSave={(k) => saveProviderKey("near", k)} onClear={() => saveProviderKey("near", null)} />
               {torGate(profile === "privateCloud" && fw.nearTor, "Tor for NEAR AI is enabled, but Tor is currently stopped.")}
               {modelVerifyBar("near-attest-model", nearModel, [...new Set([nearModel, ...routeModels.near.ids, ...NEAR_CATALOG.map((m) => m.id)])].map((id) => [id, NEAR_CATALOG.find((m) => m.id === id)?.name ?? id]), "near", fw.nearTor && !torRunning, "Start Tor or disable NEAR Tor routing first.", setNearModel, { busy: nearVerifyAct.busy, label: "Verify Now", busyLabel: "Verifying…", onClick: () => void nearVerifyAct.run() }, <button type="button" onClick={() => setModal("traces")} className="cloak-btn-secondary">Traces &amp; Usage…</button>)}
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-muted"><span title="Open-source Dstack TEE (Intel TDX + NVIDIA H100/H200 confidential compute).">Runs inside hardware-isolated enclaves verified before each request.</span><OutsideLink href={CLOUD_PROVIDER_URLS.near} label="NEAR AI Cloud" name="Open NEAR AI Cloud website" /></div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-muted">
+                <span title="Open-source Dstack TEE (Intel TDX + NVIDIA H100/H200 confidential compute).">
+                  Runs inside hardware-isolated enclaves verified before each request.
+                </span>
+                <OutsideLink
+                  href={CLOUD_PROVIDER_URLS.near}
+                  label="NEAR AI Cloud"
+                  name="Open NEAR AI Cloud website"
+                />
+              </div>
               {routeModels.near.error && <p role="alert" className="text-[12px] text-warn [overflow-wrap:anywhere]">Couldn&apos;t refresh live NEAR models: {routeModels.near.error}</p>}
               <StatusNote error={nearVerifyAct.error} />
               {nearProof && (
@@ -489,7 +537,14 @@ export function PrivateCloudView({
               <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-[12.5px] font-medium">Pay with</p><div className="w-[320px] max-w-full"><SegmentedControl<VenicePays> ariaLabel="Pay with" value={state.venicePays} onChange={(pays) => patchSettings({ venicePays: pays }, pays === "wallet" ? "New Venice chats pay from the wallet" : "New Venice chats use your key")} options={[{ value: "wallet", label: "Base USDC (x402)" }, { value: "key", label: "Venice Account (DIEM)" }]} /></div></div>
               {torGate(profile === "privateCloud" && fw.tokenTor, "Tor routing is enabled for Venice, but Tor is currently stopped.")}
               <ProviderApiKeyForm id="venice-api-key-input" label="Venice API key" hasKey={Boolean(creds?.hasVeniceKey)} onSave={(k) => saveProviderKey("venice", k)} onClear={() => saveProviderKey("venice", null)} extra={<RefreshButton busy={veniceTestAct.busy} disabled={profile !== "privateCloud"} label="Test Key" busyLabel="Testing…" onClick={() => void veniceTestAct.run()} />} />
-              <VeniceAccountCreditSection hasVeniceKey={Boolean(creds?.hasVeniceKey)} canReachCloud={profile === "privateCloud"} credit={veniceCredit} refreshing={refreshBalAct.busy} veniceWalletAddress={wallets.find((w) => w.kind === "venice")?.address ?? null} onRefresh={() => void refreshBalances()} />
+              <VeniceAccountCreditSection
+                hasVeniceKey={Boolean(creds?.hasVeniceKey)}
+                canReachCloud={profile === "privateCloud"}
+                credit={veniceCredit}
+                refreshing={refreshBalAct.busy}
+                veniceWalletAddress={wallets.find((w) => w.kind === "venice")?.address ?? null}
+                onRefresh={() => void refreshBalances()}
+              />
               {termsAccepted ? <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2 text-[12px]"><div className="flex flex-wrap items-center gap-2 tabular-nums"><span className="text-sec">Venice wallet credit (Base USDC):</span><span className="font-semibold">{veniceCredit?.walletCreditUsd != null ? dollarsToCents(veniceCredit.walletCreditUsd) : (veniceCredit?.walletCreditStop ?? "Not read")}</span>{veniceCredit?.walletBaseUsdcMicro != null && <span className="text-muted">· Base USDC: {formatMicroUsd(veniceCredit.walletBaseUsdcMicro)}</span>}</div><button type="button" onClick={() => { setVeniceTopUpSeen(true); setModal("veniceTopUp"); }} className="cloak-btn-secondary">Top Up…</button></div> : termsPrompt}
               <StatusNote error={veniceTestAct.error} />
               {veniceCheck && <div className={`rounded-[8px] p-3 space-y-2 text-[12px] ${veniceCheck.ok ? "cloak-tone-ok" : "cloak-tone-warn"}`}><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold">{veniceCheck.summary}</span><div className="flex items-center gap-2 tabular-nums text-[11.5px] text-sec"><span>{veniceCheck.viaTor ? "via Tor" : "Direct"}</span>{veniceCheck.ok && <span>· {plural(veniceCheck.modelCount, "model", "models")} · {formatInt(veniceCheck.latencyMs)}ms</span>}</div></div>{veniceCheck.sampleModels.length > 0 && <div className="flex flex-wrap gap-1.5">{veniceCheck.sampleModels.map((m) => <code key={m} className="font-mono-cloak rounded border border-hairline bg-card px-2 py-0.5 text-[11px]">{m}</code>)}</div>}</div>}
@@ -551,8 +606,10 @@ export function PrivateCloudView({
                   {activeTab === "akashml" && <p className="text-[12px] text-sec">Default chat model: <code className="font-mono-cloak">{state.chatModels.akashml ?? "Configured after catalog check"}</code>. Redirects are blocked so your API key can&apos;t be sent elsewhere.</p>}
                   {activeTab === "malibu" && (
                     <p className="text-[12px] text-sec">
-                      Malibu Client works on Windows, Linux, and macOS with a Malibu API key (<code className="font-mono-cloak">mp_…</code>).
-                      Hosting compute on the Malibu network requires Apple Silicon macOS. Redirects are blocked so your API key can&apos;t be sent elsewhere.
+                      Malibu Client works on Windows, Linux, and macOS
+                      with a Malibu API key (<code className="font-mono-cloak">mp_…</code>).
+                      Hosting compute on the Malibu network requires Apple Silicon macOS.
+                      Redirects are blocked so your API key can&apos;t be sent elsewhere.
                     </p>
                   )}
                   {activeTab === "deepinfra" && <p className="text-[12px] text-sec">Zero-data-retention mode excludes third-party models. Redirects are blocked so your API key can&apos;t be sent elsewhere.</p>}

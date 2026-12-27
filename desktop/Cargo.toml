@@ -23,7 +23,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 cloak-agent-client = { path = "../core/crates/cloak-agent-client" }
 cloak-core = { path = "../core/crates/cloak-core" }
 cloak-door = { path = "../core/crates/cloak-door" }
-cloak-dory = { path = "crates/cloak-dory" }
 cloak-model-share = { path = "../core/crates/cloak-model-share" }
 cloak-pack-p2p-serving = { path = "../packs/p2p-serving" }
 cloak-pack-peer-bridge = { path = "../packs/peer-bridge" }

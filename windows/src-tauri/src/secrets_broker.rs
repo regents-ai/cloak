@@ -2,7 +2,13 @@
 //! Built on `nearai/op-broker` (MIT License): https://github.com/nearai/op-broker.
 use std::{fs, path::{Path, PathBuf}, process::Stdio, sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use cloak_core::{secrets_broker::{self, AGENT_INSTRUCTIONS_SNIPPET, GIT_SSH_SIGN_SCRIPT, OP_REMOTE_SCRIPT, SecretsBroker, SecretsBrokerPolicy}, storage::write_owner_only_atomically};
+use cloak_core::{
+    secrets_broker::{
+        self, AGENT_INSTRUCTIONS_SNIPPET, GIT_SSH_SIGN_SCRIPT, OP_REMOTE_SCRIPT, SecretsBroker,
+        SecretsBrokerPolicy,
+    },
+    storage::write_owner_only_atomically,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, State};
@@ -74,22 +80,62 @@ impl SecretsBrokerManager {
     fn link_local_compat(&self) {
         #[cfg(unix)] {
             let dir = self.home_dir.join(".op-broker"); let _ = cloak_core::storage::make_owner_only_dir(&dir);
-            for (n, tgt) in [("secrets.sock", self.broker.secrets_socket_path()), ("ssh-agent.sock", self.broker.agent_socket_path())] { let l = dir.join(n); let _ = fs::remove_file(&l); let _ = std::os::unix::fs::symlink(tgt, l); }
+            for (n, tgt) in [
+                ("secrets.sock", self.broker.secrets_socket_path()),
+                ("ssh-agent.sock", self.broker.agent_socket_path()),
+            ] {
+                let l = dir.join(n);
+                let _ = fs::remove_file(&l);
+                let _ = std::os::unix::fs::symlink(tgt, l);
+            }
         }
     }
     fn install_local_cli(&self) -> Result<String, AppError> {
-        let bin = self.local_bin_dir(); fs::create_dir_all(&bin).map_err(|e| AppError::Storage(e.to_string()))?;
-        #[cfg(unix)] {
+        let bin = self.local_bin_dir();
+        fs::create_dir_all(&bin).map_err(|e| AppError::Storage(e.to_string()))?;
+        #[cfg(unix)]
+        {
             use std::os::unix::fs::PermissionsExt;
-            for (n, b) in [("op-remote", OP_REMOTE_SCRIPT), ("git-ssh-sign", GIT_SSH_SIGN_SCRIPT)] { let p = bin.join(n); write_owner_only_atomically(&p, b.as_bytes()).map_err(|e| AppError::Storage(e.to_string()))?; let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o755)); }
-            self.link_local_compat(); Ok("Installed op-remote & git-ssh-sign into ~/.local/bin and linked ~/.op-broker sockets for local agents.".into())
+            for (n, b) in [
+                ("op-remote", OP_REMOTE_SCRIPT),
+                ("git-ssh-sign", GIT_SSH_SIGN_SCRIPT),
+            ] {
+                let p = bin.join(n);
+                write_owner_only_atomically(&p, b.as_bytes())
+                    .map_err(|e| AppError::Storage(e.to_string()))?;
+                let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o755));
+            }
+            self.link_local_compat();
+            Ok("Installed op-remote & git-ssh-sign into ~/.local/bin and linked ~/.op-broker sockets for local agents.".into())
         }
-        #[cfg(windows)] {
+        #[cfg(windows)]
+        {
             let base = self.broker.base_dir.to_string_lossy().into_owned();
-            write_owner_only_atomically(&bin.join("op-remote.py"), OP_REMOTE_SCRIPT.as_bytes()).map_err(|e| AppError::Storage(e.to_string()))?;
-            write_owner_only_atomically(&bin.join("op-remote.cmd"), format!("@echo off\r\nset \"OP_BROKER_DIR={base}\"\r\nset \"OP_REMOTE_AGENT_SOCK={base}\\agent.sock\"\r\npython \"%~dp0op-remote.py\" %*\r\n").as_bytes()).map_err(|e| AppError::Storage(e.to_string()))?;
-            write_owner_only_atomically(&bin.join("git-ssh-sign.cmd"), format!("@echo off\r\nset \"SSH_AUTH_SOCK={base}\\agent.sock\"\r\nssh-keygen %*\r\n").as_bytes()).map_err(|e| AppError::Storage(e.to_string()))?;
-            Ok(format!("Installed op-remote.cmd & git-ssh-sign.cmd into {}.", bin.display()))
+            write_owner_only_atomically(&bin.join("op-remote.py"), OP_REMOTE_SCRIPT.as_bytes())
+                .map_err(|e| AppError::Storage(e.to_string()))?;
+            write_owner_only_atomically(
+                &bin.join("op-remote.cmd"),
+                format!(
+                    "@echo off\r\n\
+                     set \"OP_BROKER_DIR={base}\"\r\n\
+                     set \"OP_REMOTE_AGENT_SOCK={base}\\agent.sock\"\r\n\
+                     python \"%~dp0op-remote.py\" %*\r\n"
+                )
+                .as_bytes(),
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+            write_owner_only_atomically(
+                &bin.join("git-ssh-sign.cmd"),
+                format!(
+                    "@echo off\r\nset \"SSH_AUTH_SOCK={base}\\agent.sock\"\r\nssh-keygen %*\r\n"
+                )
+                .as_bytes(),
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+            Ok(format!(
+                "Installed op-remote.cmd & git-ssh-sign.cmd into {}.",
+                bin.display()
+            ))
         }
     }
     fn start_tunnel(&self, rt: &CloakRuntime) -> Result<(), AppError> {
@@ -260,7 +306,19 @@ pub async fn secrets_broker_action(action: String, params: Value, app: AppHandle
                 return Err(AppError::InvalidInput("Enter a valid SSH host alias from ~/.ssh/config.".into()));
             }
             mgr.set_remote_host(&host);
-            let script = format!("set -eu\nmkdir -p \"$HOME/.local/bin\" \"$HOME/.op-broker\"\nchmod 700 \"$HOME/.op-broker\"\nprintf '%s' '{}' | base64 -d > \"$HOME/.local/bin/op-remote\"\nprintf '%s' '{}' | base64 -d > \"$HOME/.local/bin/git-ssh-sign\"\nchmod 755 \"$HOME/.local/bin/op-remote\" \"$HOME/.local/bin/git-ssh-sign\"\nif [ ! -e \"$HOME/.local/bin/op\" ] || [ -L \"$HOME/.local/bin/op\" ]; then ln -sfn op-remote \"$HOME/.local/bin/op\"; fi\necho \"Installed op-remote & git-ssh-sign in $HOME/.local/bin\"\n", B64.encode(OP_REMOTE_SCRIPT), B64.encode(GIT_SSH_SIGN_SCRIPT));
+            let script = format!(
+                "set -eu\n\
+                 mkdir -p \"$HOME/.local/bin\" \"$HOME/.op-broker\"\n\
+                 chmod 700 \"$HOME/.op-broker\"\n\
+                 printf '%s' '{}' | base64 -d > \"$HOME/.local/bin/op-remote\"\n\
+                 printf '%s' '{}' | base64 -d > \"$HOME/.local/bin/git-ssh-sign\"\n\
+                 chmod 755 \"$HOME/.local/bin/op-remote\" \"$HOME/.local/bin/git-ssh-sign\"\n\
+                 if [ ! -e \"$HOME/.local/bin/op\" ] || [ -L \"$HOME/.local/bin/op\" ]; then \
+                 ln -sfn op-remote \"$HOME/.local/bin/op\"; fi\n\
+                 echo \"Installed op-remote & git-ssh-sign in $HOME/.local/bin\"\n",
+                B64.encode(OP_REMOTE_SCRIPT),
+                B64.encode(GIT_SSH_SIGN_SCRIPT)
+            );
             let mut cmd = ssh_cmd(&mgr.broker.upstream_agent_path); cmd.args(SSH_SAFE_OPTS).arg(&host).arg(script);
             let out = tokio::time::timeout(Duration::from_secs(45), cmd.output()).await
                 .map_err(|_| AppError::Runtime(format!("Remote install on {host} timed out after 45s.")))?
@@ -275,7 +333,14 @@ pub async fn secrets_broker_action(action: String, params: Value, app: AppHandle
             if addr != "127.0.0.1" && addr != "localhost" {
                 require_remote_allowed(&runtime.door_state.config(), "Scanning remote SSH host keys")?;
             }
-            if alias.is_empty() || !alias.bytes().enumerate().all(|(i, b)| b.is_ascii_alphanumeric() || (i > 0 && matches!(b, b'.' | b'_' | b'-'))) || addr.is_empty() || addr.starts_with('-') || addr.chars().any(char::is_whitespace) {
+            if alias.is_empty()
+                || !alias.bytes().enumerate().all(|(i, b)| {
+                    b.is_ascii_alphanumeric() || (i > 0 && matches!(b, b'.' | b'_' | b'-'))
+                })
+                || addr.is_empty()
+                || addr.starts_with('-')
+                || addr.chars().any(char::is_whitespace)
+            {
                 return Err(AppError::InvalidInput("Enter a valid host alias (letters/digits/._-) and address.".into()));
             }
             let parsed_port = if port.is_empty() {
@@ -293,7 +358,20 @@ pub async fn secrets_broker_action(action: String, params: Value, app: AppHandle
             let out = tokio::time::timeout(Duration::from_secs(15), cmd.output()).await
                 .map_err(|_| AppError::Runtime(format!("Timed out scanning SSH host key from {addr}.")))?
                 .map_err(|e| AppError::Runtime(format!("Failed to run ssh-keyscan: {e}")))?;
-            let Some((line, fp)) = String::from_utf8_lossy(&out.stdout).lines().find_map(|r| { let p: Vec<&str> = r.split_whitespace().collect(); if p.len() < 3 || p[0].starts_with('#') { return None; } Some((format!("{alias} {} {}", p[1], p[2..].join(" ")), secrets_broker::fingerprint(&B64.decode(p[2]).ok()?))) }) else { return Err(AppError::Runtime(format!("Could not fetch an ssh-ed25519 host key from {addr}."))); };
+            let Some((line, fp)) = String::from_utf8_lossy(&out.stdout).lines().find_map(|r| {
+                let p: Vec<&str> = r.split_whitespace().collect();
+                if p.len() < 3 || p[0].starts_with('#') {
+                    return None;
+                }
+                Some((
+                    format!("{alias} {} {}", p[1], p[2..].join(" ")),
+                    secrets_broker::fingerprint(&B64.decode(p[2]).ok()?),
+                ))
+            }) else {
+                return Err(AppError::Runtime(format!(
+                    "Could not fetch an ssh-ed25519 host key from {addr}."
+                )));
+            };
             mgr.broker.add_known_host_line(&alias, &line, replace).map_err(|e| AppError::Storage(e.to_string()))?; msg = Some(format!("Pinned {alias} ({fp}). Verify this fingerprint against the host."));
         }
         "remove_known_host" => mgr.broker.remove_known_host(&sp("alias")).map_err(|e| AppError::Storage(e.to_string()))?,

@@ -580,7 +580,12 @@ impl PeerBridge {
         if policy_epoch == 0 || !self.is_project_enabled(&spec.project_root)? {
             return Err("Enable Peer Handoffs for this folder first.".into());
         }
-        let linked = self.store.find_active_link(&spec.project_slug, CLI_AGY_LINK_TARGET, policy_epoch, now)?;
+        let linked = self.store.find_active_link(
+            &spec.project_slug,
+            CLI_AGY_LINK_TARGET,
+            policy_epoch,
+            now,
+        )?;
         let edits = spec.access_mode == workers::WorkerAccessMode::ScopedEdits;
         if linked.is_some() && !(edits && reserved.is_some()) {
             let snap = match reserved {
@@ -616,10 +621,7 @@ impl PeerBridge {
             worker_id: reserved,
             resolution_note: None,
         };
-        let saved = self
-            .spawn_store
-            .stage(proposal)
-            ?;
+        let saved = self.spawn_store.stage(proposal)?;
         Ok(SpawnOutcome::Staged(Box::new(saved)))
     }
 
@@ -701,7 +703,9 @@ impl PeerBridge {
             masked_count: claimed.masked_count,
         };
         let start = match claimed.worker_id {
-            Some(id) if id == proposal_id => workers.spawn_reserved_worker(&self.data_dir, spec, id, on_update),
+            Some(id) if id == proposal_id => {
+                workers.spawn_reserved_worker(&self.data_dir, spec, id, on_update)
+            }
             Some(_) => Err("The original worker could not be identified.".into()),
             None => workers.spawn_worker(&self.data_dir, spec, on_update),
         };
@@ -753,7 +757,9 @@ impl PeerBridge {
         let mut ocs_channel = None;
         let mut ocs_seq = None;
 
-        if !req.to_peer.eq_ignore_ascii_case(NANOCODE_PEER_ID) && req.to_peer.parse::<Uuid>().is_err() {
+        if !req.to_peer.eq_ignore_ascii_case(NANOCODE_PEER_ID)
+            && req.to_peer.parse::<Uuid>().is_err()
+        {
             if ocs_adapter::locate_ocs_binary().is_some() {
                 match deliver_via_ocs(
                     req.project_root,
@@ -1023,7 +1029,8 @@ impl PeerBridge {
                 )
                 .map_err(|m| (400, "invalid_spawn_request", m))?;
                 let cb = on_worker_update.unwrap_or_else(|| Arc::new(|_| {}));
-                match self.start_or_stage(spec, policy_epoch, mgr, cb, None)
+                match self
+                    .start_or_stage(spec, policy_epoch, mgr, cb, None)
                     .map_err(|m| (409, "peer_spawn_failed", m))?
                 {
                     SpawnOutcome::Started(snap) => Ok((
@@ -1147,7 +1154,8 @@ impl PeerBridge {
                 Ok((val, false))
             }
             "cloak_peer_read" => {
-                let reader = caller_id.map_or_else(|| format!("peer:{caller_label}"), |id| id.to_string());
+                let reader =
+                    caller_id.map_or_else(|| format!("peer:{caller_label}"), |id| id.to_string());
                 let since = args.get("since").and_then(Value::as_u64);
                 let peek = args.get("peek").and_then(Value::as_bool).unwrap_or(false);
                 let limit = args

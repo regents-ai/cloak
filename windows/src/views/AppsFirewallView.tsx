@@ -52,15 +52,36 @@ const useSummary = (app: ConnectedAppDto) => !app.requests ? "No requests yet" :
 
 export function AppsFirewallView({
   state, tools, apps, activity, grants = [], requestedTab, onRefreshAll, onGrantsChanged, onApplyPreset, onUpdateRule, onUpdateSpend,
-  onSetPaused, onSetDefaultRoute, onPreviewTripwire, onPreviewPermissionHud, onOpenFunds, onOpenTaskmarket, phase3Status, onStartCloak, onAnnounce,
+  onSetPaused,
+  onSetDefaultRoute,
+  onPreviewTripwire,
+  onPreviewPermissionHud,
+  onOpenFunds,
+  onOpenTaskmarket,
+  phase3Status,
+  onStartCloak,
+  onAnnounce,
 }: {
-  state: AppStateSnapshot; tools: DetectedCodingTool[]; apps: ConnectedAppDto[]; activity: ActivityEntryDto[]; grants?: PermissionGrant[];
+  state: AppStateSnapshot;
+  tools: DetectedCodingTool[];
+  apps: ConnectedAppDto[];
+  activity: ActivityEntryDto[];
+  grants?: PermissionGrant[];
   requestedTab?: { tab: AppsViewTab; seq: number } | null;
-  onRefreshAll: () => Promise<void>; onGrantsChanged?: () => void; onApplyPreset: (p: FirewallPreset) => Promise<void>;
-  onUpdateRule: (p: FirewallRulePatch) => Promise<void>; onUpdateSpend: (p: SpendPolicyPatch) => Promise<void>;
-  onSetPaused: (paused: boolean) => Promise<void>; onSetDefaultRoute: (r: DoorRoute, failover?: boolean) => Promise<void>;
-  onPreviewTripwire: () => Promise<void>; onPreviewPermissionHud?: () => Promise<void>;
-  onOpenFunds: () => void; onOpenTaskmarket?: () => void; phase3Status: Phase3RuntimeStatusDto | null; onStartCloak: () => Promise<void>; onAnnounce: (msg: string) => void;
+  onRefreshAll: () => Promise<void>;
+  onGrantsChanged?: () => void;
+  onApplyPreset: (p: FirewallPreset) => Promise<void>;
+  onUpdateRule: (p: FirewallRulePatch) => Promise<void>;
+  onUpdateSpend: (p: SpendPolicyPatch) => Promise<void>;
+  onSetPaused: (paused: boolean) => Promise<void>;
+  onSetDefaultRoute: (r: DoorRoute, failover?: boolean) => Promise<void>;
+  onPreviewTripwire: () => Promise<void>;
+  onPreviewPermissionHud?: () => Promise<void>;
+  onOpenFunds: () => void;
+  onOpenTaskmarket?: () => void;
+  phase3Status: Phase3RuntimeStatusDto | null;
+  onStartCloak: () => Promise<void>;
+  onAnnounce: (msg: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<AppsViewTab>(requestedTab?.tab ?? "apps");
   const [wslOnly, setWslOnly] = useState(false);

@@ -681,7 +681,14 @@ pub fn dispatch_local_ai_mcp_tool(data_dir: &Path, home_dir: &Path, name: &str, 
             let sources: Vec<String> = args.get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect()).unwrap_or_default();
             serde_json::to_value(import_external_agent_sessions(home_dir, &sources, true, true, &[], args.get("maxSessions").and_then(Value::as_u64).unwrap_or(12) as usize)).map_err(|e| e.to_string())
         }
-        "cloak_kv_cache_inspect" => Ok(json!({"kvCache": open_sealed_kv_cache(data_dir)?.status(), "prefixDiagnostic": args.get("currRequest").map(|curr| analyze_prefix_boundary(args.get("prevRequest"), curr, args.get("usage")))})),
+        "cloak_kv_cache_inspect" => Ok(
+            json!({
+                "kvCache": open_sealed_kv_cache(data_dir)?.status(),
+                "prefixDiagnostic": args.get("currRequest").map(|curr| {
+                    analyze_prefix_boundary(args.get("prevRequest"), curr, args.get("usage"))
+                })
+            }),
+        ),
         "cloak_lora_plan_or_propose" => {
             let store = LoraJobStore::new(data_dir);
             match args.get("action").and_then(Value::as_str).unwrap_or("list") {

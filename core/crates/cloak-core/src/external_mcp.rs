@@ -41,9 +41,22 @@ const MAX_TOOL_LIST_PAGES: usize = 16;
 
 const BLOCKED_ENV_PREFIXES: &[&str] = &["DYLD_", "LD_"];
 const BLOCKED_ENV_KEYS: &[&str] = &[
-    "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME",
-    "PERL5OPT", "RUBYOPT", "BASH_ENV", "ENV", "IFS", "PROMPT_COMMAND", "SHELLOPTS",
-    "BASHOPTS", "ZDOTDIR", "JAVA_TOOL_OPTIONS", "RUSTC_WRAPPER",
+    "NODE_OPTIONS",
+    "NODE_EXTRA_CA_CERTS",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PERL5OPT",
+    "RUBYOPT",
+    "BASH_ENV",
+    "ENV",
+    "IFS",
+    "PROMPT_COMMAND",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "ZDOTDIR",
+    "JAVA_TOOL_OPTIONS",
+    "RUSTC_WRAPPER",
 ];
 
 #[derive(Debug, Error)]
@@ -67,13 +80,23 @@ pub enum ExternalMcpError {
 }
 
 impl From<io::Error> for ExternalMcpError {
-    fn from(err: io::Error) -> Self { Self::Storage(err.to_string()) }
+    fn from(err: io::Error) -> Self {
+        Self::Storage(err.to_string())
+    }
 }
 
-fn cfg_err(msg: impl Into<String>) -> ExternalMcpError { ExternalMcpError::InvalidConfig(msg.into()) }
-fn cmd_err(msg: impl Into<String>) -> ExternalMcpError { ExternalMcpError::UnsafeCommand(msg.into()) }
-fn transport_err(msg: impl Into<String>) -> ExternalMcpError { ExternalMcpError::Transport(msg.into()) }
-fn proto_err(msg: impl Into<String>) -> ExternalMcpError { ExternalMcpError::Protocol(msg.into()) }
+fn cfg_err(msg: impl Into<String>) -> ExternalMcpError {
+    ExternalMcpError::InvalidConfig(msg.into())
+}
+fn cmd_err(msg: impl Into<String>) -> ExternalMcpError {
+    ExternalMcpError::UnsafeCommand(msg.into())
+}
+fn transport_err(msg: impl Into<String>) -> ExternalMcpError {
+    ExternalMcpError::Transport(msg.into())
+}
+fn proto_err(msg: impl Into<String>) -> ExternalMcpError {
+    ExternalMcpError::Protocol(msg.into())
+}
 
 /// Per-server approval policy enforced before every external MCP `tools/call`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -98,9 +121,13 @@ impl ExternalMcpPolicyMode {
 
     pub const fn short_note(self) -> &'static str {
         match self {
-            Self::ReadOnly => "Blocks mutating tools automatically; read-only tools run through the firewall.",
+            Self::ReadOnly => {
+                "Blocks mutating tools automatically; read-only tools run through the firewall."
+            }
             Self::AskEachTime => "Requires explicit owner approval before running any tool call.",
-            Self::AutoAllow => "Runs enabled tools automatically through Cloak's secret & prompt-injection firewall.",
+            Self::AutoAllow => {
+                "Runs enabled tools automatically through Cloak's secret & prompt-injection firewall."
+            }
         }
     }
 }
@@ -159,74 +186,148 @@ enum CatalogTransport {
     Http(&'static str, ExternalMcpPolicyMode),
 }
 
-type CatalogRow = (&'static str, &'static str, &'static str, &'static str, CatalogTransport, &'static str);
+type CatalogRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    CatalogTransport,
+    &'static str,
+);
 
 const POPULAR_MCPS: &[CatalogRow] = &[
-    ("zotero", "Zotero", "Zotero",
+    (
+        "zotero",
+        "Zotero",
+        "Zotero",
         "Search citations, annotations, notes, and PDFs in your local Zotero library.",
         CatalogTransport::Stdio("uvx", &["zotero-mcp"]),
-        "Requires Zotero running locally with the Local API enabled in Settings."),
-    ("obsidian", "Obsidian", "Obsidian",
+        "Requires Zotero running locally with the Local API enabled in Settings.",
+    ),
+    (
+        "obsidian",
+        "Obsidian",
+        "Obsidian",
         "Search, read, and organize Markdown notes inside your local Obsidian vault.",
         CatalogTransport::Stdio("npx", &["-y", "mcp-obsidian", "<vault-path>"]),
-        "Replace <vault-path> with the absolute path to your Obsidian vault folder."),
-    ("filesystem", "Filesystem", "Model Context Protocol",
+        "Replace <vault-path> with the absolute path to your Obsidian vault folder.",
+    ),
+    (
+        "filesystem",
+        "Filesystem",
+        "Model Context Protocol",
         "Scoped local directory reading and search inside an explicitly approved folder.",
-        CatalogTransport::Stdio("npx", &["-y", "@modelcontextprotocol/server-filesystem", "<folder-path>"]),
-        "Replace <folder-path> with the folder you want this server to inspect."),
-    ("github", "GitHub", "GitHub",
+        CatalogTransport::Stdio(
+            "npx",
+            &[
+                "-y",
+                "@modelcontextprotocol/server-filesystem",
+                "<folder-path>",
+            ],
+        ),
+        "Replace <folder-path> with the folder you want this server to inspect.",
+    ),
+    (
+        "github",
+        "GitHub",
+        "GitHub",
         "Inspect repositories, issues, pull requests, and code via GitHub MCP.",
-        CatalogTransport::Http("https://api.githubcopilot.com/mcp/", ExternalMcpPolicyMode::ReadOnly),
-        "Provide an Authorization header (Bearer <token>) with minimal read scopes."),
-    ("linear", "Linear", "Linear",
+        CatalogTransport::Http(
+            "https://api.githubcopilot.com/mcp/",
+            ExternalMcpPolicyMode::ReadOnly,
+        ),
+        "Provide an Authorization header (Bearer <token>) with minimal read scopes.",
+    ),
+    (
+        "linear",
+        "Linear",
+        "Linear",
         "Search issues, projects, teams, and cycles in your Linear workspace.",
-        CatalogTransport::Http("https://mcp.linear.app/mcp", ExternalMcpPolicyMode::ReadOnly),
-        "Provide an Authorization header (Bearer <token>) for your Linear workspace."),
-    ("notion", "Notion", "Notion",
+        CatalogTransport::Http(
+            "https://mcp.linear.app/mcp",
+            ExternalMcpPolicyMode::ReadOnly,
+        ),
+        "Provide an Authorization header (Bearer <token>) for your Linear workspace.",
+    ),
+    (
+        "notion",
+        "Notion",
+        "Notion",
         "Search and read pages and databases from your Notion workspace.",
-        CatalogTransport::Http("https://mcp.notion.com/mcp", ExternalMcpPolicyMode::ReadOnly),
-        "Provide a Notion integration token in the Authorization header."),
-    ("figma", "Figma", "Figma",
+        CatalogTransport::Http(
+            "https://mcp.notion.com/mcp",
+            ExternalMcpPolicyMode::ReadOnly,
+        ),
+        "Provide a Notion integration token in the Authorization header.",
+    ),
+    (
+        "figma",
+        "Figma",
+        "Figma",
         "Inspect frames, design tokens, variables, and component specs in Figma.",
         CatalogTransport::Http("https://mcp.figma.com/mcp", ExternalMcpPolicyMode::ReadOnly),
-        "Provide a read-only Figma token in the Authorization header."),
-    ("sentry", "Sentry", "Sentry",
+        "Provide a read-only Figma token in the Authorization header.",
+    ),
+    (
+        "sentry",
+        "Sentry",
+        "Sentry",
         "Query error traces, releases, and issue breadcrumbs from Sentry.",
-        CatalogTransport::Http("https://mcp.sentry.dev/mcp", ExternalMcpPolicyMode::ReadOnly),
-        "Provide a Sentry auth token scoped to issue and project read access."),
-    ("atlassian", "Atlassian", "Atlassian",
+        CatalogTransport::Http(
+            "https://mcp.sentry.dev/mcp",
+            ExternalMcpPolicyMode::ReadOnly,
+        ),
+        "Provide a Sentry auth token scoped to issue and project read access.",
+    ),
+    (
+        "atlassian",
+        "Atlassian",
+        "Atlassian",
         "Search Jira issues and Confluence documentation via Atlassian MCP.",
-        CatalogTransport::Http("https://mcp.atlassian.com/v1/sse", ExternalMcpPolicyMode::AskEachTime),
-        "Provide an Atlassian scoped token; defaults to Ask Each Time for safety."),
+        CatalogTransport::Http(
+            "https://mcp.atlassian.com/v1/sse",
+            ExternalMcpPolicyMode::AskEachTime,
+        ),
+        "Provide an Atlassian scoped token; defaults to Ask Each Time for safety.",
+    ),
 ];
 
 /// Returns Cloak's curated data-driven Popular MCPs catalog.
 pub fn popular_mcp_catalog() -> Vec<PopularMcpTemplate> {
-    POPULAR_MCPS.iter().map(|&(id, name, provider, desc, ref kind, hint)| {
-        let (transport, requires_network, default_policy) = match kind {
-            CatalogTransport::Stdio(cmd, args) => (
-                ExternalMcpTransport::Stdio {
-                    command: (*cmd).into(),
-                    args: args.iter().map(|s| (*s).into()).collect(),
-                    env_keys: Vec::new(),
-                },
-                false,
-                ExternalMcpPolicyMode::ReadOnly,
-            ),
-            CatalogTransport::Http(url, policy) => (
-                ExternalMcpTransport::StreamableHttp {
-                    url: (*url).into(),
-                    header_keys: vec!["Authorization".into()],
-                },
-                true,
-                *policy,
-            ),
-        };
-        PopularMcpTemplate {
-            id: id.into(), name: name.into(), provider: provider.into(), description: desc.into(),
-            transport, requires_network, default_policy, setup_hint: hint.into(),
-        }
-    }).collect()
+    POPULAR_MCPS
+        .iter()
+        .map(|&(id, name, provider, desc, ref kind, hint)| {
+            let (transport, requires_network, default_policy) = match kind {
+                CatalogTransport::Stdio(cmd, args) => (
+                    ExternalMcpTransport::Stdio {
+                        command: (*cmd).into(),
+                        args: args.iter().map(|s| (*s).into()).collect(),
+                        env_keys: Vec::new(),
+                    },
+                    false,
+                    ExternalMcpPolicyMode::ReadOnly,
+                ),
+                CatalogTransport::Http(url, policy) => (
+                    ExternalMcpTransport::StreamableHttp {
+                        url: (*url).into(),
+                        header_keys: vec!["Authorization".into()],
+                    },
+                    true,
+                    *policy,
+                ),
+            };
+            PopularMcpTemplate {
+                id: id.into(),
+                name: name.into(),
+                provider: provider.into(),
+                description: desc.into(),
+                transport,
+                requires_network,
+                default_policy,
+                setup_hint: hint.into(),
+            }
+        })
+        .collect()
 }
 
 /// Discovered MCP tool metadata cached for inspection and agent schemas.
@@ -242,8 +343,12 @@ pub struct ExternalMcpToolInfo {
     pub likely_mutating: bool,
 }
 
-fn default_empty_schema() -> Value { json!({ "type": "object", "properties": {} }) }
-fn default_true() -> bool { true }
+fn default_empty_schema() -> Value {
+    json!({ "type": "object", "properties": {} })
+}
+fn default_true() -> bool {
+    true
+}
 
 /// Persisted external MCP server definition (contains ZERO plaintext secret values).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,8 +384,12 @@ pub struct ExternalMcpServerConfig {
 }
 
 impl ExternalMcpServerConfig {
-    pub fn is_remote(&self) -> bool { self.requires_network || self.transport.is_remote_endpoint() }
-    pub fn is_tool_enabled(&self, tool_name: &str) -> bool { !self.disabled_tools.contains(tool_name) }
+    pub fn is_remote(&self) -> bool {
+        self.requires_network || self.transport.is_remote_endpoint()
+    }
+    pub fn is_tool_enabled(&self, tool_name: &str) -> bool {
+        !self.disabled_tools.contains(tool_name)
+    }
 }
 
 /// Secret env/header values for one external MCP server, zeroized on drop and redacted in `Debug`.
@@ -294,7 +403,9 @@ pub struct ExternalMcpSecretMap {
 }
 
 impl ExternalMcpSecretMap {
-    pub fn is_empty(&self) -> bool { self.env.is_empty() && self.headers.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.env.is_empty() && self.headers.is_empty()
+    }
 }
 
 impl std::fmt::Debug for ExternalMcpSecretMap {
@@ -326,8 +437,11 @@ pub struct ExternalMcpPosture {
 impl Default for ExternalMcpPosture {
     fn default() -> Self {
         Self {
-            profile: SecurityProfile::LocalOnly, offline_enforced: false,
-            paranoid_enabled: false, locked: false, apps_paused: false,
+            profile: SecurityProfile::LocalOnly,
+            offline_enforced: false,
+            paranoid_enabled: false,
+            locked: false,
+            apps_paused: false,
         }
     }
 }
@@ -389,10 +503,15 @@ pub struct ExternalMcpCallResult {
 impl ExternalMcpCallResult {
     pub fn trace_step(&self) -> ExternalMcpTraceStep {
         ExternalMcpTraceStep {
-            server_id: self.server_id.clone(), server_name: self.server_name.clone(),
-            tool_name: self.tool_name.clone(), duration_ms: self.duration_ms,
-            redactions_applied: self.redaction_count, policy_decision: self.policy_decision,
-            verdict: self.verdict.clone(), job_id: self.job_id, is_error: self.is_error,
+            server_id: self.server_id.clone(),
+            server_name: self.server_name.clone(),
+            tool_name: self.tool_name.clone(),
+            duration_ms: self.duration_ms,
+            redactions_applied: self.redaction_count,
+            policy_decision: self.policy_decision,
+            verdict: self.verdict.clone(),
+            job_id: self.job_id,
+            is_error: self.is_error,
         }
     }
 }
@@ -407,7 +526,9 @@ pub struct ExternalMcpImportedEntry {
 /// Sanitizes an external MCP server identifier into a safe slug without `__` separators.
 pub fn sanitize_server_id(raw: &str) -> Result<String, ExternalMcpError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() { return Err(cfg_err("Server ID must not be empty.")); }
+    if trimmed.is_empty() {
+        return Err(cfg_err("Server ID must not be empty."));
+    }
     let (mut slug, mut prev_sep) = (String::with_capacity(trimmed.len().min(48)), false);
     for ch in trimmed.chars() {
         if ch.is_ascii_alphanumeric() {
@@ -417,11 +538,15 @@ pub fn sanitize_server_id(raw: &str) -> Result<String, ExternalMcpError> {
             slug.push('-');
             prev_sep = true;
         }
-        if slug.len() >= 48 { break; }
+        if slug.len() >= 48 {
+            break;
+        }
     }
     let slug = slug.trim_matches('-').to_string();
     if slug.is_empty() || slug.contains("__") {
-        return Err(cfg_err(format!("Server ID '{trimmed}' must contain ASCII letters or digits.")));
+        return Err(cfg_err(format!(
+            "Server ID '{trimmed}' must contain ASCII letters or digits."
+        )));
     }
     Ok(slug)
 }
@@ -433,14 +558,17 @@ pub fn format_external_mcp_tool_name(server_id: &str, tool_name: &str) -> String
 
 /// Parses a namespaced external MCP tool name (`mcp__<server_id>__<tool_name>`).
 pub fn parse_external_mcp_tool_name(namespaced: &str) -> Option<(&str, &str)> {
-    let (server_id, tool_name) = namespaced.strip_prefix(EXTERNAL_MCP_TOOL_PREFIX)?.split_once("__")?;
+    let (server_id, tool_name) = namespaced
+        .strip_prefix(EXTERNAL_MCP_TOOL_PREFIX)?
+        .split_once("__")?;
     (!server_id.is_empty() && !tool_name.is_empty()).then_some((server_id, tool_name))
 }
 
 /// Validates a Streamable HTTP MCP URL (`Ok(true)` for loopback, `Ok(false)` for public remote HTTPS).
 pub fn validate_external_mcp_url(raw: &str) -> Result<bool, ExternalMcpError> {
     let trimmed = raw.trim();
-    let parsed = reqwest::Url::parse(trimmed).map_err(|e| cfg_err(format!("Invalid MCP URL '{trimmed}': {e}")))?;
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| cfg_err(format!("Invalid MCP URL '{trimmed}': {e}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(cfg_err(format!(
             "Unsupported MCP URL scheme '{}'; only https:// (or loopback http://) is allowed.",
@@ -448,15 +576,29 @@ pub fn validate_external_mcp_url(raw: &str) -> Result<bool, ExternalMcpError> {
         )));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(cfg_err("MCP URL must not embed credentials in userinfo; use sealed headers instead."));
+        return Err(cfg_err(
+            "MCP URL must not embed credentials in userinfo; use sealed headers instead.",
+        ));
     }
-    let host = parsed.host_str().ok_or_else(|| cfg_err("MCP URL must include a host."))?;
-    if is_loopback_http_url(trimmed) { return Ok(true); }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| cfg_err("MCP URL must include a host."))?;
+    if is_loopback_http_url(trimmed) {
+        return Ok(true);
+    }
     if !is_https_url(trimmed) {
-        return Err(cfg_err(format!("Remote MCP server '{trimmed}' requires https:// (cleartext http:// is blocked).")));
+        return Err(cfg_err(format!(
+            "Remote MCP server '{trimmed}' requires https:// (cleartext http:// is blocked)."
+        )));
     }
-    if host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(is_non_public_ip) {
-        return Err(cfg_err(format!("Remote MCP server '{trimmed}' targets a private or link-local IP address.")));
+    if host
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(is_non_public_ip)
+    {
+        return Err(cfg_err(format!(
+            "Remote MCP server '{trimmed}' targets a private or link-local IP address."
+        )));
     }
     Ok(false)
 }
@@ -465,23 +607,41 @@ pub fn validate_external_mcp_url(raw: &str) -> Result<bool, ExternalMcpError> {
 pub fn is_blocked_stdio_env_key(key: &str) -> bool {
     let upper = key.trim().to_ascii_uppercase();
     upper.is_empty()
-        || !upper.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        || !upper
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         || BLOCKED_ENV_KEYS.contains(&upper.as_str())
         || BLOCKED_ENV_PREFIXES.iter().any(|p| upper.starts_with(p))
 }
 
 fn check_executable_regular_file(path: &Path) -> Result<(), ExternalMcpError> {
-    let meta = fs::metadata(path).map_err(|e| cmd_err(format!("Could not inspect MCP executable '{}': {e}", path.display())))?;
-    if !meta.is_file() { return Err(cmd_err(format!("MCP executable '{}' is not a regular file.", path.display()))); }
+    let meta = fs::metadata(path).map_err(|e| {
+        cmd_err(format!(
+            "Could not inspect MCP executable '{}': {e}",
+            path.display()
+        ))
+    })?;
+    if !meta.is_file() {
+        return Err(cmd_err(format!(
+            "MCP executable '{}' is not a regular file.",
+            path.display()
+        )));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = meta.permissions().mode();
         if mode & 0o111 == 0 {
-            return Err(cmd_err(format!("MCP executable '{}' does not have execute permissions.", path.display())));
+            return Err(cmd_err(format!(
+                "MCP executable '{}' does not have execute permissions.",
+                path.display()
+            )));
         }
         if mode & 0o002 != 0 {
-            return Err(cmd_err(format!("Refusing world-writable MCP executable '{}'.", path.display())));
+            return Err(cmd_err(format!(
+                "Refusing world-writable MCP executable '{}'.",
+                path.display()
+            )));
         }
     }
     Ok(())
@@ -490,17 +650,26 @@ fn check_executable_regular_file(path: &Path) -> Result<(), ExternalMcpError> {
 fn validate_stdio_command_syntax(command: &str) -> Result<(&str, bool), ExternalMcpError> {
     let trimmed = command.trim();
     if trimmed.is_empty() || trimmed.bytes().any(|b| matches!(b, 0 | b'\n' | b'\r')) {
-        return Err(cmd_err("Stdio MCP command must be a non-empty single-line executable."));
+        return Err(cmd_err(
+            "Stdio MCP command must be a non-empty single-line executable.",
+        ));
     }
     if trimmed.contains('/') || trimmed.contains('\\') {
-        storage::reject_symlink_path(Path::new(trimmed))
-            .map_err(|e| cmd_err(format!("Refused symlink or traversal in MCP command '{trimmed}': {e}")))?;
+        storage::reject_symlink_path(Path::new(trimmed)).map_err(|e| {
+            cmd_err(format!(
+                "Refused symlink or traversal in MCP command '{trimmed}': {e}"
+            ))
+        })?;
         return Ok((trimmed, true));
     }
     if matches!(trimmed, "." | "..")
-        || !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
     {
-        return Err(cmd_err(format!("Invalid executable name '{trimmed}'; pass a bare binary name or an absolute path.")));
+        return Err(cmd_err(format!(
+            "Invalid executable name '{trimmed}'; pass a bare binary name or an absolute path."
+        )));
     }
     Ok((trimmed, false))
 }
@@ -515,7 +684,9 @@ pub fn validate_stdio_command(command: &str) -> Result<PathBuf, ExternalMcpError
     }
     let path_var = std::env::var_os("PATH")
         .ok_or_else(|| cmd_err(format!("Could not locate '{trimmed}': PATH is not set.")))?;
-    for dir in std::env::split_paths(&path_var).filter(|d| d.is_absolute() && !d.as_os_str().is_empty()) {
+    for dir in
+        std::env::split_paths(&path_var).filter(|d| d.is_absolute() && !d.as_os_str().is_empty())
+    {
         let candidate = dir.join(trimmed);
         if candidate.exists() {
             let resolved = fs::canonicalize(&candidate)
@@ -524,24 +695,41 @@ pub fn validate_stdio_command(command: &str) -> Result<PathBuf, ExternalMcpError
             return Ok(resolved);
         }
     }
-    Err(cmd_err(format!("Executable '{trimmed}' was not found on PATH.")))
+    Err(cmd_err(format!(
+        "Executable '{trimmed}' was not found on PATH."
+    )))
 }
 
 /// Validates a server configuration before persisting or connecting.
-pub fn validate_server_config_for_save(config: &ExternalMcpServerConfig) -> Result<(), ExternalMcpError> {
+pub fn validate_server_config_for_save(
+    config: &ExternalMcpServerConfig,
+) -> Result<(), ExternalMcpError> {
     let _ = sanitize_server_id(&config.id)?;
-    if config.name.trim().is_empty() { return Err(cfg_err("Server name must not be empty.")); }
+    if config.name.trim().is_empty() {
+        return Err(cfg_err("Server name must not be empty."));
+    }
     match &config.transport {
-        ExternalMcpTransport::Stdio { command, args, env_keys } => {
+        ExternalMcpTransport::Stdio {
+            command,
+            args,
+            env_keys,
+        } => {
             let _ = validate_stdio_command_syntax(command)?;
-            if args.len() > 64 { return Err(cfg_err("Stdio MCP server exceeds 64 argument limit.")); }
+            if args.len() > 64 {
+                return Err(cfg_err("Stdio MCP server exceeds 64 argument limit."));
+            }
             if let Some(bad) = env_keys.iter().find(|k| is_blocked_stdio_env_key(k)) {
-                return Err(cfg_err(format!("Refused unsafe environment variable '{bad}'.")));
+                return Err(cfg_err(format!(
+                    "Refused unsafe environment variable '{bad}'."
+                )));
             }
         }
         ExternalMcpTransport::StreamableHttp { url, header_keys } => {
             let _ = validate_external_mcp_url(url)?;
-            if let Some(bad) = header_keys.iter().find(|k| HeaderName::from_bytes(k.trim().as_bytes()).is_err()) {
+            if let Some(bad) = header_keys
+                .iter()
+                .find(|k| HeaderName::from_bytes(k.trim().as_bytes()).is_err())
+            {
                 return Err(cfg_err(format!("Invalid HTTP header name '{bad}'.")));
             }
         }
@@ -554,19 +742,35 @@ pub fn evaluate_external_mcp_posture(
     server: &ExternalMcpServerConfig,
     posture: ExternalMcpPosture,
 ) -> ExternalMcpPostureDecision {
-    let block = |reason: &str| ExternalMcpPostureDecision::Blocked { reason: reason.into() };
-    if posture.locked { return block("Unlock Cloak before using external MCP servers."); }
-    if posture.apps_paused { return block("Connected Apps are paused. Resume them to use external MCP tools."); }
+    let block = |reason: &str| ExternalMcpPostureDecision::Blocked {
+        reason: reason.into(),
+    };
+    if posture.locked {
+        return block("Unlock Cloak before using external MCP servers.");
+    }
+    if posture.apps_paused {
+        return block("Connected Apps are paused. Resume them to use external MCP tools.");
+    }
     if let ExternalMcpTransport::StreamableHttp { url, .. } = &server.transport
         && let Err(err) = validate_external_mcp_url(url)
     {
-        return ExternalMcpPostureDecision::Blocked { reason: err.to_string() };
+        return ExternalMcpPostureDecision::Blocked {
+            reason: err.to_string(),
+        };
     }
-    if !server.is_remote() { return ExternalMcpPostureDecision::Allowed { via_tor: false }; }
-    if posture.offline_enforced { return block("Offline Session is active — remote MCP servers are blocked."); }
-    if posture.paranoid_enabled { return block("Paranoid Mode is active — remote MCP servers are blocked."); }
+    if !server.is_remote() {
+        return ExternalMcpPostureDecision::Allowed { via_tor: false };
+    }
+    if posture.offline_enforced {
+        return block("Offline Session is active — remote MCP servers are blocked.");
+    }
+    if posture.paranoid_enabled {
+        return block("Paranoid Mode is active — remote MCP servers are blocked.");
+    }
     match posture.profile {
-        SecurityProfile::LocalOnly => block("Connections are set to Local only — remote MCP servers are blocked."),
+        SecurityProfile::LocalOnly => {
+            block("Connections are set to Local only — remote MCP servers are blocked.")
+        }
         SecurityProfile::AnonCloud => ExternalMcpPostureDecision::Allowed { via_tor: true },
         SecurityProfile::PrivateCloud => ExternalMcpPostureDecision::Allowed { via_tor: false },
     }
@@ -580,7 +784,8 @@ pub fn build_scrubbed_stdio_env(
     let mut env = Vec::new();
     if let Some(raw_path) = std::env::var_os("PATH") {
         let safe_dirs: Vec<PathBuf> = std::env::split_paths(&raw_path)
-            .filter(|p| p.is_absolute() && !p.as_os_str().is_empty()).collect();
+            .filter(|p| p.is_absolute() && !p.as_os_str().is_empty())
+            .collect();
         if let Ok(joined) = std::env::join_paths(safe_dirs) {
             env.push(("PATH".to_owned(), joined.to_string_lossy().into_owned()));
         }
@@ -588,13 +793,31 @@ pub fn build_scrubbed_stdio_env(
     #[cfg(unix)]
     let baseline = ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR"];
     #[cfg(windows)]
-    let baseline = ["SYSTEMROOT", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"];
+    let baseline = [
+        "SYSTEMROOT",
+        "COMSPEC",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+    ];
     for key in baseline {
-        if let Ok(val) = std::env::var(key) && !val.is_empty() { env.push((key.to_owned(), val)); }
+        if let Ok(val) = std::env::var(key)
+            && !val.is_empty()
+        {
+            env.push((key.to_owned(), val));
+        }
     }
     for key in env_keys {
-        if is_blocked_stdio_env_key(key) { return Err(cfg_err(format!("Refused unsafe environment variable '{key}'."))); }
-        if let Some(val) = secrets.get(key) { env.push((key.clone(), val.clone())); }
+        if is_blocked_stdio_env_key(key) {
+            return Err(cfg_err(format!(
+                "Refused unsafe environment variable '{key}'."
+            )));
+        }
+        if let Some(val) = secrets.get(key) {
+            env.push((key.clone(), val.clone()));
+        }
     }
     Ok(env)
 }
@@ -619,54 +842,102 @@ fn collect_str_entries(
 }
 
 /// Losslessly parses standard `{"mcpServers": { ... }}` (or `{"servers": { ... }}`) `mcp.json`.
-pub fn parse_mcp_json_import(raw_json: &str) -> Result<Vec<ExternalMcpImportedEntry>, ExternalMcpError> {
+pub fn parse_mcp_json_import(
+    raw_json: &str,
+) -> Result<Vec<ExternalMcpImportedEntry>, ExternalMcpError> {
     if raw_json.len() > EXTERNAL_MCP_MAX_PAYLOAD_BYTES {
-        return Err(ExternalMcpError::PayloadTooLarge(EXTERNAL_MCP_MAX_PAYLOAD_BYTES));
+        return Err(ExternalMcpError::PayloadTooLarge(
+            EXTERNAL_MCP_MAX_PAYLOAD_BYTES,
+        ));
     }
-    let root: Value = serde_json::from_str(raw_json).map_err(|e| cfg_err(format!("Invalid JSON in mcp.json: {e}")))?;
-    let servers_obj = root.get("mcpServers").or_else(|| root.get("servers")).and_then(Value::as_object)
-        .ok_or_else(|| cfg_err("Expected top-level \"mcpServers\" (or \"servers\") JSON object."))?;
-    if servers_obj.is_empty() { return Err(cfg_err("No MCP servers were found inside \"mcpServers\".")); }
+    let root: Value = serde_json::from_str(raw_json)
+        .map_err(|e| cfg_err(format!("Invalid JSON in mcp.json: {e}")))?;
+    let servers_obj = root
+        .get("mcpServers")
+        .or_else(|| root.get("servers"))
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            cfg_err("Expected top-level \"mcpServers\" (or \"servers\") JSON object.")
+        })?;
+    if servers_obj.is_empty() {
+        return Err(cfg_err("No MCP servers were found inside \"mcpServers\"."));
+    }
     if servers_obj.len() > EXTERNAL_MCP_MAX_SERVERS {
-        return Err(cfg_err(format!("Import exceeds {EXTERNAL_MCP_MAX_SERVERS} server limit.")));
+        return Err(cfg_err(format!(
+            "Import exceeds {EXTERNAL_MCP_MAX_SERVERS} server limit."
+        )));
     }
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
     let mut imported = Vec::with_capacity(servers_obj.len());
     let mut names = BTreeSet::new();
     for (raw_name, entry) in servers_obj {
-        let obj = entry.as_object().ok_or_else(|| cfg_err(format!("Server entry '{raw_name}' must be a JSON object.")))?;
-        let (p, id, mut secrets) = (JsonParams(entry), sanitize_server_id(raw_name)?, ExternalMcpSecretMap::default());
+        let obj = entry
+            .as_object()
+            .ok_or_else(|| cfg_err(format!("Server entry '{raw_name}' must be a JSON object.")))?;
+        let (p, id, mut secrets) = (
+            JsonParams(entry),
+            sanitize_server_id(raw_name)?,
+            ExternalMcpSecretMap::default(),
+        );
         if !names.insert(id.clone()) {
             return Err(cfg_err("Use distinct names for all imported servers."));
         }
         let (transport, requires_network) = if let Some(url) = p.opt_str("url") {
             let is_loopback = validate_external_mcp_url(url)?;
-            let header_keys = collect_str_entries(obj, "headers", &mut secrets.headers, |_| Ok(()))?;
+            let header_keys =
+                collect_str_entries(obj, "headers", &mut secrets.headers, |_| Ok(()))?;
             for value in secrets.headers.values() {
-                HeaderValue::from_str(value.trim()).map_err(|_| cfg_err("Invalid HTTP header value."))?;
+                HeaderValue::from_str(value.trim())
+                    .map_err(|_| cfg_err("Invalid HTTP header value."))?;
             }
-            (ExternalMcpTransport::StreamableHttp { url: url.to_owned(), header_keys }, !is_loopback)
+            (
+                ExternalMcpTransport::StreamableHttp {
+                    url: url.to_owned(),
+                    header_keys,
+                },
+                !is_loopback,
+            )
         } else if let Some(cmd) = p.opt_str("command") {
             let env_keys = collect_str_entries(obj, "env", &mut secrets.env, |ek| {
                 if is_blocked_stdio_env_key(ek) {
-                    return Err(cfg_err(format!("Server '{raw_name}' sets unsafe environment variable '{ek}'.")));
+                    return Err(cfg_err(format!(
+                        "Server '{raw_name}' sets unsafe environment variable '{ek}'."
+                    )));
                 }
                 Ok(())
             })?;
             (
-                ExternalMcpTransport::Stdio { command: cmd.to_owned(), args: p.str_vec("args"), env_keys },
+                ExternalMcpTransport::Stdio {
+                    command: cmd.to_owned(),
+                    args: p.str_vec("args"),
+                    env_keys,
+                },
                 p.bool_or("requiresNetwork", false),
             )
         } else {
-            return Err(cfg_err(format!("Server '{raw_name}' must specify either \"command\" (stdio) or \"url\" (HTTPS).")));
+            return Err(cfg_err(format!(
+                "Server '{raw_name}' must specify either \"command\" (stdio) or \"url\" (HTTPS)."
+            )));
         };
         let config = ExternalMcpServerConfig {
-            id, name: raw_name.trim().to_owned(), provider: "Imported".into(),
-            description: p.opt_str_raw("description").unwrap_or("Imported from mcp.json").to_owned(),
-            transport, enabled: !p.bool_or("disabled", false), requires_network,
-            policy: ExternalMcpPolicyMode::ReadOnly, mask_pii: true,
-            disabled_tools: BTreeSet::new(), cached_tools: Vec::new(),
-            total_calls: 0, redactions_applied: 0, created_at: now.clone(), updated_at: now.clone(),
+            id,
+            name: raw_name.trim().to_owned(),
+            provider: "Imported".into(),
+            description: p
+                .opt_str_raw("description")
+                .unwrap_or("Imported from mcp.json")
+                .to_owned(),
+            transport,
+            enabled: !p.bool_or("disabled", false),
+            requires_network,
+            policy: ExternalMcpPolicyMode::ReadOnly,
+            mask_pii: true,
+            disabled_tools: BTreeSet::new(),
+            cached_tools: Vec::new(),
+            total_calls: 0,
+            redactions_applied: 0,
+            created_at: now.clone(),
+            updated_at: now.clone(),
         };
         validate_server_config_for_save(&config)?;
         imported.push(ExternalMcpImportedEntry { config, secrets });
@@ -678,11 +949,18 @@ pub fn parse_mcp_json_import(raw_json: &str) -> Result<Vec<ExternalMcpImportedEn
 // Side-effect-free config storage + sealed secret storage
 // ---------------------------------------------------------------------------
 
-pub fn external_mcp_store_path(data_dir: &Path) -> PathBuf { data_dir.join(EXTERNAL_MCP_STORE_FILE) }
-pub fn external_mcp_secrets_path(data_dir: &Path) -> PathBuf { data_dir.join(EXTERNAL_MCP_SECRETS_FILE) }
+pub fn external_mcp_store_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(EXTERNAL_MCP_STORE_FILE)
+}
+pub fn external_mcp_secrets_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(EXTERNAL_MCP_SECRETS_FILE)
+}
 
 fn reject_store_and_lock_symlinks(path: &Path) -> Result<(), ExternalMcpError> {
-    let mut name = path.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(|s| s.to_os_string())
+        .unwrap_or_default();
     name.push(".lock");
     storage::reject_symlink_path(path)?;
     storage::reject_symlink_path(&path.with_file_name(name))?;
@@ -690,11 +968,17 @@ fn reject_store_and_lock_symlinks(path: &Path) -> Result<(), ExternalMcpError> {
 }
 
 fn configs_store(data_dir: &Path) -> TypedStore<Vec<ExternalMcpServerConfig>> {
-    TypedStore::with_options(external_mcp_store_path(data_dir), EXTERNAL_MCP_MAX_STORE_BYTES, "external MCP configs")
+    TypedStore::with_options(
+        external_mcp_store_path(data_dir),
+        EXTERNAL_MCP_MAX_STORE_BYTES,
+        "external MCP configs",
+    )
 }
 
 /// Strictly side-effect-free read of saved external MCP server configurations.
-pub fn load_external_mcp_configs_readonly(data_dir: &Path) -> Result<Vec<ExternalMcpServerConfig>, ExternalMcpError> {
+pub fn load_external_mcp_configs_readonly(
+    data_dir: &Path,
+) -> Result<Vec<ExternalMcpServerConfig>, ExternalMcpError> {
     let store = configs_store(data_dir);
     reject_store_and_lock_symlinks(store.path())?;
     Ok(store.load_opt_read_only()?.unwrap_or_default())
@@ -707,20 +991,33 @@ pub fn mutate_external_mcp_configs<R>(
 ) -> Result<R, ExternalMcpError> {
     let store = configs_store(data_dir);
     reject_store_and_lock_symlinks(store.path())?;
-    let (_, out) = store.mutate_typed(|configs| {
-        let (dirty, out) = mutate(configs)?;
-        if dirty && configs.len() > EXTERNAL_MCP_MAX_SERVERS {
-            return Err(cfg_err(format!("Cannot store more than {EXTERNAL_MCP_MAX_SERVERS} external MCP servers.")));
-        }
-        Ok((dirty, out))
-    }, ExternalMcpError::from, ExternalMcpError::from)?;
+    let (_, out) = store.mutate_typed(
+        |configs| {
+            let (dirty, out) = mutate(configs)?;
+            if dirty && configs.len() > EXTERNAL_MCP_MAX_SERVERS {
+                return Err(cfg_err(format!(
+                    "Cannot store more than {EXTERNAL_MCP_MAX_SERVERS} external MCP servers."
+                )));
+            }
+            Ok((dirty, out))
+        },
+        ExternalMcpError::from,
+        ExternalMcpError::from,
+    )?;
     Ok(out)
 }
 
-fn load_all_sealed_secrets(data_dir: &Path, path: &Path) -> Result<BTreeMap<String, ExternalMcpSecretMap>, ExternalMcpError> {
-    if !path.exists() { return Ok(BTreeMap::new()); }
-    Ok(SecretStore::new(data_dir).load_sealed_json(path, EXTERNAL_MCP_SECRETS_AAD)
-        .map_err(|e| ExternalMcpError::Storage(e.to_string()))?.unwrap_or_default())
+fn load_all_sealed_secrets(
+    data_dir: &Path,
+    path: &Path,
+) -> Result<BTreeMap<String, ExternalMcpSecretMap>, ExternalMcpError> {
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    Ok(SecretStore::new(data_dir)
+        .load_sealed_json(path, EXTERNAL_MCP_SECRETS_AAD)
+        .map_err(|e| ExternalMcpError::Storage(e.to_string()))?
+        .unwrap_or_default())
 }
 
 fn mutate_sealed_secrets(
@@ -730,13 +1027,18 @@ fn mutate_sealed_secrets(
 ) -> Result<(), ExternalMcpError> {
     let path = external_mcp_secrets_path(data_dir);
     reject_store_and_lock_symlinks(&path)?;
-    if !create_if_missing && !path.exists() { return Ok(()); }
-    if create_if_missing { storage::make_owner_only_dir(data_dir)?; }
+    if !create_if_missing && !path.exists() {
+        return Ok(());
+    }
+    if create_if_missing {
+        storage::make_owner_only_dir(data_dir)?;
+    }
     storage::with_file_lock::<(), ExternalMcpError>(&path, || {
         storage::reject_symlink_path(&path)?;
         let mut all = load_all_sealed_secrets(data_dir, &path)?;
         if f(&mut all) {
-            SecretStore::new(data_dir).save_sealed_json(&path, &all, EXTERNAL_MCP_SECRETS_AAD)
+            SecretStore::new(data_dir)
+                .save_sealed_json(&path, &all, EXTERNAL_MCP_SECRETS_AAD)
                 .map_err(|e| ExternalMcpError::Storage(e.to_string()))?;
         }
         Ok(())
@@ -765,7 +1067,9 @@ pub fn import_external_mcp_servers(
         let ids: BTreeSet<_> = configs.iter().map(|c| c.id.as_str()).collect();
         for entry in &entries {
             if ids.contains(entry.config.id.as_str()) {
-                return Err(cfg_err("Server name already in use. Rename it before importing."));
+                return Err(cfg_err(
+                    "Server name already in use. Rename it before importing.",
+                ));
             }
         }
         let with_keys = entries.iter().any(|e| !e.secrets.is_empty());
@@ -788,10 +1092,15 @@ pub fn import_external_mcp_servers(
 }
 
 /// Reads sealed secrets for one external MCP server without mutating disk.
-pub fn load_external_mcp_secrets_readonly(data_dir: &Path, server_id: &str) -> Result<ExternalMcpSecretMap, ExternalMcpError> {
+pub fn load_external_mcp_secrets_readonly(
+    data_dir: &Path,
+    server_id: &str,
+) -> Result<ExternalMcpSecretMap, ExternalMcpError> {
     let path = external_mcp_secrets_path(data_dir);
     reject_store_and_lock_symlinks(&path)?;
-    Ok(load_all_sealed_secrets(data_dir, &path)?.remove(server_id).unwrap_or_default())
+    Ok(load_all_sealed_secrets(data_dir, &path)?
+        .remove(server_id)
+        .unwrap_or_default())
 }
 
 /// Saves or updates sealed secrets for `server_id`, merging non-empty values.
@@ -800,17 +1109,26 @@ pub fn save_external_mcp_secrets(
     server_id: &str,
     secrets: &ExternalMcpSecretMap,
 ) -> Result<(), ExternalMcpError> {
-    if secrets.is_empty() { return Ok(()); }
+    if secrets.is_empty() {
+        return Ok(());
+    }
     mutate_sealed_secrets(data_dir, true, |all| {
         let entry = all.entry(server_id.to_owned()).or_default();
-        entry.env.extend(secrets.env.iter().map(|(k, v)| (k.clone(), v.clone())));
-        entry.headers.extend(secrets.headers.iter().map(|(k, v)| (k.clone(), v.clone())));
+        entry
+            .env
+            .extend(secrets.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+        entry
+            .headers
+            .extend(secrets.headers.iter().map(|(k, v)| (k.clone(), v.clone())));
         true
     })
 }
 
 /// Removes all sealed secrets belonging to `server_id`.
-pub fn remove_external_mcp_secrets(data_dir: &Path, server_id: &str) -> Result<(), ExternalMcpError> {
+pub fn remove_external_mcp_secrets(
+    data_dir: &Path,
+    server_id: &str,
+) -> Result<(), ExternalMcpError> {
     mutate_sealed_secrets(data_dir, false, |all| all.remove(server_id).is_some())
 }
 
@@ -818,7 +1136,12 @@ pub fn remove_external_mcp_secrets(data_dir: &Path, server_id: &str) -> Result<(
 // Live Firewalled MCP JSON-RPC 2.0 Client (Stdio + Streamable HTTP)
 // ---------------------------------------------------------------------------
 
-struct StdioSession { child: Child, stdin: ChildStdin, stdout: BufReader<ChildStdout>, job: Option<ProcessJobObject> }
+struct StdioSession {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    job: Option<ProcessJobObject>,
+}
 
 struct StreamableHttpSession {
     url: String,
@@ -828,8 +1151,15 @@ struct StreamableHttpSession {
     session_id: Option<String>,
 }
 
-enum ClientTransport { Stdio(Box<StdioSession>), Http(Box<StreamableHttpSession>) }
-struct CallCtx<'a> { config: &'a ExternalMcpServerConfig, tool: &'a str, started: Instant }
+enum ClientTransport {
+    Stdio(Box<StdioSession>),
+    Http(Box<StreamableHttpSession>),
+}
+struct CallCtx<'a> {
+    config: &'a ExternalMcpServerConfig,
+    tool: &'a str,
+    started: Instant,
+}
 
 struct BlockedCallSpec<'a> {
     decision: ExternalMcpPolicyDecision,
@@ -851,11 +1181,18 @@ struct CallResultBody {
 impl CallCtx<'_> {
     fn finish(&self, body: CallResultBody) -> ExternalMcpCallResult {
         ExternalMcpCallResult {
-            server_id: self.config.id.clone(), server_name: self.config.name.clone(),
-            tool_name: self.tool.to_owned(), policy_decision: body.decision, verdict: body.verdict,
-            redaction_count: body.redaction_count, secret_kinds: body.secret_kinds,
-            is_error: body.is_error, content_text: body.content_text, raw_result: body.raw_result,
-            duration_ms: elapsed_ms(self.started), job_id: None,
+            server_id: self.config.id.clone(),
+            server_name: self.config.name.clone(),
+            tool_name: self.tool.to_owned(),
+            policy_decision: body.decision,
+            verdict: body.verdict,
+            redaction_count: body.redaction_count,
+            secret_kinds: body.secret_kinds,
+            is_error: body.is_error,
+            content_text: body.content_text,
+            raw_result: body.raw_result,
+            duration_ms: elapsed_ms(self.started),
+            job_id: None,
         }
     }
 }
@@ -881,53 +1218,103 @@ impl ExternalMcpClient {
     ) -> Result<Self, ExternalMcpError> {
         let via_tor = match evaluate_external_mcp_posture(config, posture) {
             ExternalMcpPostureDecision::Allowed { via_tor } => via_tor,
-            ExternalMcpPostureDecision::Blocked { reason } => return Err(ExternalMcpError::PostureBlocked(reason)),
+            ExternalMcpPostureDecision::Blocked { reason } => {
+                return Err(ExternalMcpError::PostureBlocked(reason));
+            }
         };
         let transport = match &config.transport {
-            ExternalMcpTransport::Stdio { command, args, env_keys } => {
+            ExternalMcpTransport::Stdio {
+                command,
+                args,
+                env_keys,
+            } => {
                 let resolved = validate_stdio_command(command)?;
                 let mut std_cmd = std::process::Command::new(&resolved);
-                std_cmd.args(args).env_clear().envs(build_scrubbed_stdio_env(env_keys, &secrets.env)?);
+                std_cmd
+                    .args(args)
+                    .env_clear()
+                    .envs(build_scrubbed_stdio_env(env_keys, &secrets.env)?);
                 storage::configure_child_death_signal(&mut std_cmd);
                 let mut cmd = TokioCommand::from(std_cmd);
-                cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-                let mut child = cmd.spawn().map_err(|e| transport_err(format!("Could not launch MCP server '{}': {e}", config.name)))?;
-                let job = child.id().and_then(|pid| ProcessJobObject::attach_pid(pid).ok());
-                let stdin = child.stdin.take().ok_or_else(|| transport_err("MCP server stdin unavailable"))?;
-                let stdout = child.stdout.take().ok_or_else(|| transport_err("MCP server stdout unavailable"))?;
-                ClientTransport::Stdio(Box::new(StdioSession { child, stdin, stdout: BufReader::new(stdout), job }))
+                cmd.stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                let mut child = cmd.spawn().map_err(|e| {
+                    transport_err(format!(
+                        "Could not launch MCP server '{}': {e}",
+                        config.name
+                    ))
+                })?;
+                let job = child
+                    .id()
+                    .and_then(|pid| ProcessJobObject::attach_pid(pid).ok());
+                let stdin = child
+                    .stdin
+                    .take()
+                    .ok_or_else(|| transport_err("MCP server stdin unavailable"))?;
+                let stdout = child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| transport_err("MCP server stdout unavailable"))?;
+                ClientTransport::Stdio(Box::new(StdioSession {
+                    child,
+                    stdin,
+                    stdout: BufReader::new(stdout),
+                    job,
+                }))
             }
             ExternalMcpTransport::StreamableHttp { url, header_keys } => {
                 let (client, tor_resolver) = if validate_external_mcp_url(url)? {
-                    (IntegrationHttp::loopback(Some(Duration::from_secs(10)), timeout, None)
-                        .map_err(|e| transport_err(e.to_string()))?, None)
+                    (
+                        IntegrationHttp::loopback(Some(Duration::from_secs(10)), timeout, None)
+                            .map_err(|e| transport_err(e.to_string()))?,
+                        None,
+                    )
                 } else {
                     let resolver = TorSocksResolver::new(tor_socks_proxy);
                     let c = resolver.build_http_client(
-                        via_tor, timeout, Some("regents-cloak-mcp/1.0"),
+                        via_tor,
+                        timeout,
+                        Some("regents-cloak-mcp/1.0"),
                         "Tor SOCKS5 proxy is unavailable for Anonymous cloud MCP requests.",
-                        ExternalMcpError::PostureBlocked, ExternalMcpError::Transport,
+                        ExternalMcpError::PostureBlocked,
+                        ExternalMcpError::Transport,
                     )?;
                     (c, Some(resolver))
                 };
                 let mut headers = HeaderMap::new();
                 headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-                headers.insert(ACCEPT, HeaderValue::from_static("application/json, text/event-stream"));
+                headers.insert(
+                    ACCEPT,
+                    HeaderValue::from_static("application/json, text/event-stream"),
+                );
                 for key in header_keys {
                     if let Some(val) = secrets.headers.get(key) {
                         let name = HeaderName::from_bytes(key.trim().as_bytes())
                             .map_err(|e| cfg_err(format!("Invalid header '{key}': {e}")))?;
-                        let hv = HeaderValue::from_str(val.trim())
-                            .map_err(|e| cfg_err(format!("Invalid value for header '{key}': {e}")))?;
+                        let hv = HeaderValue::from_str(val.trim()).map_err(|e| {
+                            cfg_err(format!("Invalid value for header '{key}': {e}"))
+                        })?;
                         headers.insert(name, hv);
                     }
                 }
                 ClientTransport::Http(Box::new(StreamableHttpSession {
-                    url: url.trim().to_owned(), client, _tor_resolver: tor_resolver, headers, session_id: None,
+                    url: url.trim().to_owned(),
+                    client,
+                    _tor_resolver: tor_resolver,
+                    headers,
+                    session_id: None,
                 }))
             }
         };
-        let mut client = Self { server_id: config.id.clone(), transport, timeout, next_id: 1, server_info: None };
+        let mut client = Self {
+            server_id: config.id.clone(),
+            transport,
+            timeout,
+            next_id: 1,
+            server_info: None,
+        };
         let init_params = json!({
             "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {},
             "clientInfo": { "name": "regents-cloak", "version": env!("CARGO_PKG_VERSION") }
@@ -938,28 +1325,47 @@ impl ExternalMcpClient {
         Ok(client)
     }
 
-    pub fn server_id(&self) -> &str { &self.server_id }
-    pub fn server_info(&self) -> Option<&Value> { self.server_info.as_ref() }
+    pub fn server_id(&self) -> &str {
+        &self.server_id
+    }
+    pub fn server_info(&self) -> Option<&Value> {
+        self.server_info.as_ref()
+    }
 
     /// Queries `tools/list` (paginated up to `MAX_TOOL_LIST_PAGES`) and classifies each tool.
     pub async fn list_tools(&mut self) -> Result<Vec<ExternalMcpToolInfo>, ExternalMcpError> {
         let (mut out, mut cursor) = (Vec::new(), None::<String>);
         for _ in 0..MAX_TOOL_LIST_PAGES {
-            let resp = self.request_raw("tools/list", cursor.as_ref().map(|c| json!({ "cursor": c }))).await?;
+            let resp = self
+                .request_raw(
+                    "tools/list",
+                    cursor.as_ref().map(|c| json!({ "cursor": c })),
+                )
+                .await?;
             let result = extract_jsonrpc_result(&resp)?;
             if let Some(arr) = result.get("tools").and_then(Value::as_array) {
                 for item in arr {
-                    let Some(name) = JsonParams(item).opt_str("name") else { continue };
+                    let Some(name) = JsonParams(item).opt_str("name") else {
+                        continue;
+                    };
                     out.push(ExternalMcpToolInfo {
                         name: name.to_owned(),
-                        description: JsonParams(item).opt_str("description").unwrap_or("").to_owned(),
-                        input_schema: item.get("inputSchema").cloned().unwrap_or_else(default_empty_schema),
+                        description: JsonParams(item)
+                            .opt_str("description")
+                            .unwrap_or("")
+                            .to_owned(),
+                        input_schema: item
+                            .get("inputSchema")
+                            .cloned()
+                            .unwrap_or_else(default_empty_schema),
                         likely_mutating: MCPFirewallPolicy::is_likely_mutating_tool(name),
                     });
                 }
             }
             cursor = JsonParams(result).opt_str("nextCursor").map(str::to_owned);
-            if cursor.is_none() { break; }
+            if cursor.is_none() {
+                break;
+            }
         }
         Ok(out)
     }
@@ -974,58 +1380,133 @@ impl ExternalMcpClient {
         audit_log_path: Option<&Path>,
     ) -> Result<ExternalMcpCallResult, ExternalMcpError> {
         let norm_tool = tool_name.trim();
-        if norm_tool.is_empty() { return Err(cfg_err("Tool name must not be empty.")); }
-        let ctx = CallCtx { config, tool: norm_tool, started: Instant::now() };
+        if norm_tool.is_empty() {
+            return Err(cfg_err("Tool name must not be empty."));
+        }
+        let ctx = CallCtx {
+            config,
+            tool: norm_tool,
+            started: Instant::now(),
+        };
         if !config.is_tool_enabled(norm_tool) {
-            return Ok(blocked_call_result(&ctx, BlockedCallSpec {
-                decision: ExternalMcpPolicyDecision::BlockedPolicy, verdict: "blocked_policy",
-                secret_kinds: Vec::new(), message: format!("Tool '{norm_tool}' is disabled for server '{}'.", config.name),
-            }));
+            return Ok(blocked_call_result(
+                &ctx,
+                BlockedCallSpec {
+                    decision: ExternalMcpPolicyDecision::BlockedPolicy,
+                    verdict: "blocked_policy",
+                    secret_kinds: Vec::new(),
+                    message: format!(
+                        "Tool '{norm_tool}' is disabled for server '{}'.",
+                        config.name
+                    ),
+                },
+            ));
         }
         if config.policy == ExternalMcpPolicyMode::AskEachTime && !approved_by_owner {
-            return Ok(blocked_call_result(&ctx, BlockedCallSpec {
-                decision: ExternalMcpPolicyDecision::RequiresApproval, verdict: "requires_approval",
-                secret_kinds: Vec::new(),
-                message: format!("Approval required before calling '{norm_tool}' on '{}' (Ask Each Time policy).", config.name),
-            }));
+            return Ok(blocked_call_result(
+                &ctx,
+                BlockedCallSpec {
+                    decision: ExternalMcpPolicyDecision::RequiresApproval,
+                    verdict: "requires_approval",
+                    secret_kinds: Vec::new(),
+                    message: format!(
+                        "Approval required before calling '{norm_tool}' on '{}' (Ask Each Time policy).",
+                        config.name
+                    ),
+                },
+            ));
         }
-        let engine = MCPFirewallEngine::new(MCPFirewallPolicy {
-            block_secrets_in_requests: true, scrub_secrets_in_responses: true,
-            mask_entities_in_requests: config.mask_pii, read_only_mode: config.policy == ExternalMcpPolicyMode::ReadOnly,
-            allowed_tools: Default::default(), denied_tools: config.disabled_tools.iter().map(|s| s.to_lowercase()).collect(),
-            private_terms: Vec::new(), max_message_bytes: EXTERNAL_MCP_MAX_PAYLOAD_BYTES, semantic_firewall_enabled: true,
-        }, &config.id);
+        let engine = MCPFirewallEngine::new(
+            MCPFirewallPolicy {
+                block_secrets_in_requests: true,
+                scrub_secrets_in_responses: true,
+                mask_entities_in_requests: config.mask_pii,
+                read_only_mode: config.policy == ExternalMcpPolicyMode::ReadOnly,
+                allowed_tools: Default::default(),
+                denied_tools: config
+                    .disabled_tools
+                    .iter()
+                    .map(|s| s.to_lowercase())
+                    .collect(),
+                private_terms: Vec::new(),
+                max_message_bytes: EXTERNAL_MCP_MAX_PAYLOAD_BYTES,
+                semantic_firewall_enabled: true,
+            },
+            &config.id,
+        );
         let req_id = self.alloc_id();
-        let req_args = if arguments.is_object() { arguments } else { json!({}) };
-        let raw_req = encode_jsonrpc_frame(Some(req_id), "tools/call", Some(json!({ "name": norm_tool, "arguments": req_args })))?;
-        let (outbound_req, req_audit) = match apply_firewall(engine.inspect_client_message(&raw_req), audit_log_path, &ctx, false) {
+        let req_args = if arguments.is_object() {
+            arguments
+        } else {
+            json!({})
+        };
+        let raw_req = encode_jsonrpc_frame(
+            Some(req_id),
+            "tools/call",
+            Some(json!({ "name": norm_tool, "arguments": req_args })),
+        )?;
+        let (outbound_req, req_audit) = match apply_firewall(
+            engine.inspect_client_message(&raw_req),
+            audit_log_path,
+            &ctx,
+            false,
+        ) {
             Ok(ok) => ok,
             Err(blocked) => return Ok(*blocked),
         };
         let raw_resp = self.exchange_raw_line(&outbound_req, req_id).await?;
-        let (clean_resp, resp_audit) = match apply_firewall(engine.inspect_server_message(&raw_resp), audit_log_path, &ctx, true) {
+        let (clean_resp, resp_audit) = match apply_firewall(
+            engine.inspect_server_message(&raw_resp),
+            audit_log_path,
+            &ctx,
+            true,
+        ) {
             Ok(ok) => ok,
             Err(blocked) => return Ok(*blocked),
         };
-        let parsed: Value = serde_json::from_slice(&clean_resp).map_err(|e| proto_err(format!("Invalid MCP JSON response: {e}")))?;
-        let total_redactions = req_audit.as_ref().map_or(0, |a| a.redaction_count)
+        let parsed: Value = serde_json::from_slice(&clean_resp)
+            .map_err(|e| proto_err(format!("Invalid MCP JSON response: {e}")))?;
+        let total_redactions = req_audit
+            .as_ref()
+            .map_or(0, |a| a.redaction_count)
             .saturating_add(resp_audit.as_ref().map_or(0, |a| a.redaction_count));
-        let secret_kinds = resp_audit.as_ref().map(|a| a.secret_kinds.clone()).unwrap_or_default();
+        let secret_kinds = resp_audit
+            .as_ref()
+            .map(|a| a.secret_kinds.clone())
+            .unwrap_or_default();
         let (decision, verdict) = if total_redactions > 0 {
-            (ExternalMcpPolicyDecision::AllowedRedacted,
-                resp_audit.as_ref().map(|a| a.verdict.clone()).unwrap_or_else(|| "masked_request".into()))
+            (
+                ExternalMcpPolicyDecision::AllowedRedacted,
+                resp_audit
+                    .as_ref()
+                    .map(|a| a.verdict.clone())
+                    .unwrap_or_else(|| "masked_request".into()),
+            )
         } else {
             (ExternalMcpPolicyDecision::Allowed, "allowed".into())
         };
         let (is_error, content_text, raw_result) = if let Some(err_obj) = parsed.get("error") {
-            let msg = err_obj.get("message").and_then(Value::as_str).unwrap_or("MCP server returned an error.");
+            let msg = err_obj
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("MCP server returned an error.");
             (true, msg.to_owned(), Some(parsed))
         } else {
             let res = parsed.get("result").cloned().unwrap_or(Value::Null);
-            (res.get("isError").and_then(Value::as_bool).unwrap_or(false), extract_mcp_content_text(&res), Some(res))
+            (
+                res.get("isError").and_then(Value::as_bool).unwrap_or(false),
+                extract_mcp_content_text(&res),
+                Some(res),
+            )
         };
         Ok(ctx.finish(CallResultBody {
-            decision, verdict, redaction_count: total_redactions, secret_kinds, is_error, content_text, raw_result,
+            decision,
+            verdict,
+            redaction_count: total_redactions,
+            secret_kinds,
+            is_error,
+            content_text,
+            raw_result,
         }))
     }
 
@@ -1035,7 +1516,9 @@ impl ExternalMcpClient {
             let _ = session.stdin.shutdown().await;
             let _ = session.child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(2), session.child.wait()).await;
-            if let Some(job) = session.job.take() { job.terminate_all(); }
+            if let Some(job) = session.job.take() {
+                job.terminate_all();
+            }
         }
     }
 
@@ -1045,31 +1528,52 @@ impl ExternalMcpClient {
         id
     }
 
-    async fn request_raw(&mut self, method: &str, params: Option<Value>) -> Result<Value, ExternalMcpError> {
+    async fn request_raw(
+        &mut self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Value, ExternalMcpError> {
         let id = self.alloc_id();
         let bytes = encode_jsonrpc_frame(Some(id), method, params)?;
         let raw_resp = self.exchange_raw_line(&bytes, id).await?;
-        serde_json::from_slice(&raw_resp).map_err(|e| proto_err(format!("parse {method} response: {e}")))
+        serde_json::from_slice(&raw_resp)
+            .map_err(|e| proto_err(format!("parse {method} response: {e}")))
     }
 
-    async fn notify_raw(&mut self, method: &str, params: Option<Value>) -> Result<(), ExternalMcpError> {
+    async fn notify_raw(
+        &mut self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<(), ExternalMcpError> {
         let bytes = encode_jsonrpc_frame(None, method, params)?;
         match &mut self.transport {
-            ClientTransport::Stdio(session) => tokio::time::timeout(self.timeout, write_stdio_frame(session, &bytes))
-                .await.map_err(|_| ExternalMcpError::Timeout(self.timeout.as_secs()))?,
+            ClientTransport::Stdio(session) => {
+                tokio::time::timeout(self.timeout, write_stdio_frame(session, &bytes))
+                    .await
+                    .map_err(|_| ExternalMcpError::Timeout(self.timeout.as_secs()))?
+            }
             ClientTransport::Http(http) => {
                 let resp = post_http_frame(http, self.timeout, bytes).await?;
                 if !resp.status().is_success() {
-                    return Err(transport_err(format!("MCP server rejected notification with HTTP {}.", resp.status().as_u16())));
+                    return Err(transport_err(format!(
+                        "MCP server rejected notification with HTTP {}.",
+                        resp.status().as_u16()
+                    )));
                 }
                 Ok(())
             }
         }
     }
 
-    async fn exchange_raw_line(&mut self, payload: &[u8], expected_id: u64) -> Result<Vec<u8>, ExternalMcpError> {
+    async fn exchange_raw_line(
+        &mut self,
+        payload: &[u8],
+        expected_id: u64,
+    ) -> Result<Vec<u8>, ExternalMcpError> {
         if payload.len() > EXTERNAL_MCP_MAX_PAYLOAD_BYTES {
-            return Err(ExternalMcpError::PayloadTooLarge(EXTERNAL_MCP_MAX_PAYLOAD_BYTES));
+            return Err(ExternalMcpError::PayloadTooLarge(
+                EXTERNAL_MCP_MAX_PAYLOAD_BYTES,
+            ));
         }
         match &mut self.transport {
             ClientTransport::Stdio(session) => {
@@ -1078,24 +1582,52 @@ impl ExternalMcpClient {
                     write_stdio_frame(session, payload).await?;
                     // Skip server-initiated notifications until the matching response ID arrives.
                     for _ in 0..64 {
-                        let line = read_bounded_line(&mut session.stdout, EXTERNAL_MCP_MAX_PAYLOAD_BYTES).await?;
-                        if matches_response(&line, expected_id)? { return Ok(line); }
+                        let line =
+                            read_bounded_line(&mut session.stdout, EXTERNAL_MCP_MAX_PAYLOAD_BYTES)
+                                .await?;
+                        if matches_response(&line, expected_id)? {
+                            return Ok(line);
+                        }
                     }
-                    Err(proto_err("MCP stdio server did not return a matching JSON-RPC response ID."))
-                }).await.map_err(|_| ExternalMcpError::Timeout(timeout.as_secs()))?
+                    Err(proto_err(
+                        "MCP stdio server did not return a matching JSON-RPC response ID.",
+                    ))
+                })
+                .await
+                .map_err(|_| ExternalMcpError::Timeout(timeout.as_secs()))?
             }
             ClientTransport::Http(http) => {
                 let mut resp = post_http_frame(http, self.timeout, payload.to_vec()).await?;
                 let status = resp.status();
-                let session_id = resp.headers().get("mcp-session-id")
-                    .and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-                let is_sse = resp.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok())
+                let session_id = resp
+                    .headers()
+                    .get("mcp-session-id")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let is_sse = resp
+                    .headers()
+                    .get(CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
                     .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
-                let bytes = IntegrationHttp::read_bounded(&mut resp, EXTERNAL_MCP_MAX_PAYLOAD_BYTES).await.map_err(|err| match err {
-                    BoundedHttpError::Oversized => ExternalMcpError::PayloadTooLarge(EXTERNAL_MCP_MAX_PAYLOAD_BYTES),
-                    BoundedHttpError::Transport => transport_err("Error reading MCP HTTP response"),
-                })?;
-                if !status.is_success() { return Err(transport_err(format!("MCP HTTP server returned status {}.", status.as_u16()))); }
+                let bytes =
+                    IntegrationHttp::read_bounded(&mut resp, EXTERNAL_MCP_MAX_PAYLOAD_BYTES)
+                        .await
+                        .map_err(|err| match err {
+                            BoundedHttpError::Oversized => {
+                                ExternalMcpError::PayloadTooLarge(EXTERNAL_MCP_MAX_PAYLOAD_BYTES)
+                            }
+                            BoundedHttpError::Transport => {
+                                transport_err("Error reading MCP HTTP response")
+                            }
+                        })?;
+                if !status.is_success() {
+                    return Err(transport_err(format!(
+                        "MCP HTTP server returned status {}.",
+                        status.as_u16()
+                    )));
+                }
                 let response = if is_sse {
                     extract_sse_jsonrpc_frame(&bytes, expected_id)?
                 } else if matches_response(&bytes, expected_id)? {
@@ -1103,21 +1635,34 @@ impl ExternalMcpClient {
                 } else {
                     return Err(proto_err("MCP response does not match the request."));
                 };
-                if session_id.is_some() { http.session_id = session_id; }
+                if session_id.is_some() {
+                    http.session_id = session_id;
+                }
                 Ok(response)
             }
         }
     }
 }
 
-fn encode_jsonrpc_frame(id: Option<u64>, method: &str, params: Option<Value>) -> Result<Vec<u8>, ExternalMcpError> {
+fn encode_jsonrpc_frame(
+    id: Option<u64>,
+    method: &str,
+    params: Option<Value>,
+) -> Result<Vec<u8>, ExternalMcpError> {
     let mut frame = json!({ "jsonrpc": "2.0", "method": method });
-    if let Some(i) = id { frame["id"] = json!(i); }
-    if let Some(p) = params { frame["params"] = p; }
+    if let Some(i) = id {
+        frame["id"] = json!(i);
+    }
+    if let Some(p) = params {
+        frame["params"] = p;
+    }
     serde_json::to_vec(&frame).map_err(|e| proto_err(format!("serialize {method}: {e}")))
 }
 
-async fn write_stdio_frame(session: &mut StdioSession, bytes: &[u8]) -> Result<(), ExternalMcpError> {
+async fn write_stdio_frame(
+    session: &mut StdioSession,
+    bytes: &[u8],
+) -> Result<(), ExternalMcpError> {
     let map_io = |e: io::Error| transport_err(e.to_string());
     session.stdin.write_all(bytes).await.map_err(map_io)?;
     session.stdin.write_all(b"\n").await.map_err(map_io)?;
@@ -1130,12 +1675,18 @@ async fn post_http_frame(
     body: Vec<u8>,
 ) -> Result<reqwest::Response, ExternalMcpError> {
     let mut req = http.client.post(&http.url).headers(http.headers.clone());
-    if let Some(sid) = &http.session_id { req = req.header("Mcp-Session-Id", sid); }
-    let resp = tokio::time::timeout(timeout, req.body(body).send()).await
+    if let Some(sid) = &http.session_id {
+        req = req.header("Mcp-Session-Id", sid);
+    }
+    let resp = tokio::time::timeout(timeout, req.body(body).send())
+        .await
         .map_err(|_| ExternalMcpError::Timeout(timeout.as_secs()))?
         .map_err(|e| transport_err(e.to_string()))?;
     if resp.status().is_redirection() {
-        return Err(transport_err(format!("Refused HTTP redirect ({}) from MCP endpoint.", resp.status().as_u16())));
+        return Err(transport_err(format!(
+            "Refused HTTP redirect ({}) from MCP endpoint.",
+            resp.status().as_u16()
+        )));
     }
     Ok(resp)
 }
@@ -1147,21 +1698,36 @@ fn apply_firewall(
     is_response: bool,
 ) -> Result<(Vec<u8>, Option<MCPAuditEntry>), Box<ExternalMcpCallResult>> {
     let (block_prefix, drop_prefix) = if is_response {
-        ("Response blocked by Cloak MCP Firewall", "Response dropped by Cloak MCP Firewall")
+        (
+            "Response blocked by Cloak MCP Firewall",
+            "Response dropped by Cloak MCP Firewall",
+        )
     } else {
-        ("Blocked by Cloak MCP Firewall", "Request dropped by Cloak MCP Firewall")
+        (
+            "Blocked by Cloak MCP Firewall",
+            "Request dropped by Cloak MCP Firewall",
+        )
     };
     let reject = |audit: MCPAuditEntry, message: String| {
         log_audit_opt(audit_log_path, Some(&audit));
-        Err(Box::new(blocked_call_result(ctx, BlockedCallSpec {
-            decision: verdict_to_policy_decision(&audit.verdict),
-            verdict: &audit.verdict, secret_kinds: audit.secret_kinds, message,
-        })))
+        Err(Box::new(blocked_call_result(
+            ctx,
+            BlockedCallSpec {
+                decision: verdict_to_policy_decision(&audit.verdict),
+                verdict: &audit.verdict,
+                secret_kinds: audit.secret_kinds,
+                message,
+            },
+        )))
     };
     match decision {
-        MCPFirewallDecision::Forward { payload, audit } => { log_audit_opt(audit_log_path, audit.as_ref()); Ok((payload, audit)) }
+        MCPFirewallDecision::Forward { payload, audit } => {
+            log_audit_opt(audit_log_path, audit.as_ref());
+            Ok((payload, audit))
+        }
         MCPFirewallDecision::BlockWithResponse { response, audit } => {
-            let msg = jsonrpc_error_message(&response).unwrap_or_else(|| format!("{block_prefix} ({}).", audit.verdict));
+            let msg = jsonrpc_error_message(&response)
+                .unwrap_or_else(|| format!("{block_prefix} ({}).", audit.verdict));
             reject(audit, msg)
         }
         MCPFirewallDecision::Drop { audit } => {
@@ -1171,21 +1737,39 @@ fn apply_firewall(
     }
 }
 
-async fn read_bounded_line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>, max_bytes: usize) -> Result<Vec<u8>, ExternalMcpError> {
+async fn read_bounded_line<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ExternalMcpError> {
     let mut out = Vec::new();
     loop {
-        let buf = reader.fill_buf().await.map_err(|e| transport_err(e.to_string()))?;
+        let buf = reader
+            .fill_buf()
+            .await
+            .map_err(|e| transport_err(e.to_string()))?;
         if buf.is_empty() {
-            return if out.is_empty() { Err(transport_err("MCP stdio server closed stdout unexpectedly.")) } else { Ok(out) };
+            return if out.is_empty() {
+                Err(transport_err(
+                    "MCP stdio server closed stdout unexpectedly.",
+                ))
+            } else {
+                Ok(out)
+            };
         }
         if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-            if out.len().saturating_add(pos) > max_bytes { return Err(ExternalMcpError::PayloadTooLarge(max_bytes)); }
+            if out.len().saturating_add(pos) > max_bytes {
+                return Err(ExternalMcpError::PayloadTooLarge(max_bytes));
+            }
             out.extend_from_slice(&buf[..pos]);
             reader.consume(pos + 1);
-            if out.ends_with(b"\r") { out.pop(); }
+            if out.ends_with(b"\r") {
+                out.pop();
+            }
             return Ok(out);
         }
-        if out.len().saturating_add(buf.len()) > max_bytes { return Err(ExternalMcpError::PayloadTooLarge(max_bytes)); }
+        if out.len().saturating_add(buf.len()) > max_bytes {
+            return Err(ExternalMcpError::PayloadTooLarge(max_bytes));
+        }
         let len = buf.len();
         out.extend_from_slice(buf);
         reader.consume(len);
@@ -1194,8 +1778,12 @@ async fn read_bounded_line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>, max_
 
 // Notifications and other requests can share a stream. Only a response to our own call can resolve it.
 fn matches_response(frame: &[u8], expected_id: u64) -> Result<bool, ExternalMcpError> {
-    let Ok(v) = serde_json::from_slice::<Value>(frame) else { return Ok(false) };
-    if v.get("id").and_then(Value::as_u64) != Some(expected_id) { return Ok(false); }
+    let Ok(v) = serde_json::from_slice::<Value>(frame) else {
+        return Ok(false);
+    };
+    if v.get("id").and_then(Value::as_u64) != Some(expected_id) {
+        return Ok(false);
+    }
     let valid = match (v.get("result"), v.get("error")) {
         (Some(result), None) => result.is_object(),
         (None, Some(error)) => error["code"].is_i64() && error["message"].is_string(),
@@ -1208,14 +1796,19 @@ fn matches_response(frame: &[u8], expected_id: u64) -> Result<bool, ExternalMcpE
 }
 
 fn extract_sse_jsonrpc_frame(bytes: &[u8], expected_id: u64) -> Result<Vec<u8>, ExternalMcpError> {
-    let text = std::str::from_utf8(bytes).map_err(|_| proto_err("Non-UTF8 SSE response from MCP server."))?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| proto_err("Non-UTF8 SSE response from MCP server."))?;
     let mut data = String::new();
     for line in text.lines().chain(std::iter::once("")) {
         if line.is_empty() {
-            if !data.is_empty() && matches_response(data.as_bytes(), expected_id)? { return Ok(data.into_bytes()); }
+            if !data.is_empty() && matches_response(data.as_bytes(), expected_id)? {
+                return Ok(data.into_bytes());
+            }
             data.clear();
         } else if let Some(part) = line.strip_prefix("data:") {
-            if !data.is_empty() { data.push('\n'); }
+            if !data.is_empty() {
+                data.push('\n');
+            }
             data.push_str(part.trim_start());
         }
     }
@@ -1224,23 +1817,41 @@ fn extract_sse_jsonrpc_frame(bytes: &[u8], expected_id: u64) -> Result<Vec<u8>, 
 
 fn extract_jsonrpc_result(resp: &Value) -> Result<&Value, ExternalMcpError> {
     if let Some(err) = resp.get("error") {
-        return Err(proto_err(err.get("message").and_then(Value::as_str).unwrap_or("Unknown JSON-RPC error")));
+        return Err(proto_err(
+            err.get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown JSON-RPC error"),
+        ));
     }
-    resp.get("result").ok_or_else(|| proto_err("JSON-RPC response missing 'result'."))
+    resp.get("result")
+        .ok_or_else(|| proto_err("JSON-RPC response missing 'result'."))
 }
 
 fn extract_mcp_content_text(result: &Value) -> String {
     if let Some(items) = result.get("content").and_then(Value::as_array) {
-        let parts: Vec<String> = items.iter().filter_map(|item| {
-            item.get("text").and_then(Value::as_str).map(str::to_owned).or_else(|| serde_json::to_string(item).ok())
-        }).collect();
-        if !parts.is_empty() { return parts.join("\n"); }
+        let parts: Vec<String> = items
+            .iter()
+            .filter_map(|item| {
+                item.get("text")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| serde_json::to_string(item).ok())
+            })
+            .collect();
+        if !parts.is_empty() {
+            return parts.join("\n");
+        }
     }
     serde_json::to_string_pretty(result).unwrap_or_default()
 }
 
 fn jsonrpc_error_message(raw: &[u8]) -> Option<String> {
-    serde_json::from_slice::<Value>(raw).ok()?.get("error")?.get("message")?.as_str().map(str::to_owned)
+    serde_json::from_slice::<Value>(raw)
+        .ok()?
+        .get("error")?
+        .get("message")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn verdict_to_policy_decision(verdict: &str) -> ExternalMcpPolicyDecision {
@@ -1254,15 +1865,24 @@ fn verdict_to_policy_decision(verdict: &str) -> ExternalMcpPolicyDecision {
 
 fn blocked_call_result(ctx: &CallCtx<'_>, spec: BlockedCallSpec<'_>) -> ExternalMcpCallResult {
     ctx.finish(CallResultBody {
-        decision: spec.decision, verdict: spec.verdict.to_owned(), redaction_count: 0,
-        secret_kinds: spec.secret_kinds, is_error: true, content_text: spec.message, raw_result: None,
+        decision: spec.decision,
+        verdict: spec.verdict.to_owned(),
+        redaction_count: 0,
+        secret_kinds: spec.secret_kinds,
+        is_error: true,
+        content_text: spec.message,
+        raw_result: None,
     })
 }
 
-fn elapsed_ms(started: Instant) -> u64 { started.elapsed().as_millis().min(u64::MAX as u128) as u64 }
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis().min(u64::MAX as u128) as u64
+}
 
 fn log_audit_opt(path: Option<&Path>, entry: Option<&MCPAuditEntry>) {
-    if let (Some(p), Some(e)) = (path, entry) { let _ = MCPAuditLogger::new(p).append(e); }
+    if let (Some(p), Some(e)) = (path, entry) {
+        let _ = MCPAuditLogger::new(p).append(e);
+    }
 }
 
 #[cfg(test)]

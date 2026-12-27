@@ -7,7 +7,17 @@ import { useAsyncAction } from "../lib/hooks";
 import { cloakIpc, plural } from "../lib/ipc";
 import { Modal, SegmentedControl, StatusPill } from "./Controls";
 import { OutsideLink } from "./Feedback";
-import { AlertBanner, CopyableField, InlineConfirmButton, ItemRow, MetricStrip, PaginatedList, StatusNote, SubtlePanel, ToggleRow } from "./primitives";
+import {
+  AlertBanner,
+  CopyableField,
+  InlineConfirmButton,
+  ItemRow,
+  MetricStrip,
+  PaginatedList,
+  StatusNote,
+  SubtlePanel,
+  ToggleRow,
+} from "./primitives";
 
 export function NearTracesModal({ open, chats, onOpenChat, onAnnounce, onClose }: { open: boolean; chats: Chat[]; onOpenChat?: (chatId: string) => void; onAnnounce: (msg: string) => void; onClose: () => void }) {
   const [tab, setTab] = useState<"traces" | "insights">("traces"), [snapshot, setSnapshot] = useState<NearTracesSnapshotDto | null>(null), [confirmDisable, setConfirmDisable] = useState(false);
@@ -87,20 +97,63 @@ export function NearTracesModal({ open, chats, onOpenChat, onAnnounce, onClose }
               <OutsideLink variant="inline" href="https://github.com/TraceCommons/trace-commons" label="Trace Commons" className="font-medium text-ink" />
               <OutsideLink variant="inline" href="https://gateway.near.ai" label="NEAR AI Gateway" className="font-medium text-ink" />
             </div>
-            <PaginatedList items={nearChats} resetKey={open} as="div" className="max-h-[260px] divide-y divide-hairline overflow-y-auto rounded-[8px] border border-hairline bg-subtle" empty={<p className="text-[12.5px] text-sec">No NEAR chats in this session yet.</p>} renderItem={(chat) => {
-              const turns = extractNearTraceTurns(chat), exported = exportedById.get(chat.id.toLowerCase()), title = chatTitle(chat);
-              return (
-                <ItemRow
-                  key={chat.id} className="px-3 py-2" primary={title}
-                  badge={<StatusPill tone={exported ? "green" : "neutral"}>{exported ? "Exported" : "Not exported"}</StatusPill>}
-                  secondary={<span className="tabular-nums text-muted">{plural(turns.length, "turn", "turns")}{exported ? ` · ${formatBytes(exported.bytes)}` : ""}</span>}
-                  actions={<>
-                    <button type="button" disabled={act.busy || !turns.length} className="cloak-btn-secondary" onClick={() => void act.run(() => cloakIpc.exportNearTrace(chat.id, chat.messages[0]?.model ?? "", chat.created, turns), `Exported NEAR trace for "${title}"`)}>{exported ? "Update" : "Export"}</button>
-                    {exported && <InlineConfirmButton label={<Trash2 aria-hidden="true" className="h-3.5 w-3.5" />} confirmLabel="Remove" busy={act.busy} className="cloak-btn-secondary inline-flex items-center justify-center px-2" onConfirm={() => act.run(() => cloakIpc.removeNearTrace(chat.id), "Removed exported trace")} />}
-                  </>}
-                />
-              );
-            }} />
+            <PaginatedList
+              items={nearChats}
+              resetKey={open}
+              as="div"
+              className="max-h-[260px] divide-y divide-hairline overflow-y-auto rounded-[8px] border border-hairline bg-subtle"
+              empty={<p className="text-[12.5px] text-sec">No NEAR chats in this session yet.</p>}
+              renderItem={(chat) => {
+                const turns = extractNearTraceTurns(chat), exported = exportedById.get(chat.id.toLowerCase()), title = chatTitle(chat);
+                return (
+                  <ItemRow
+                    key={chat.id} className="px-3 py-2" primary={title}
+                    badge={<StatusPill tone={exported ? "green" : "neutral"}>{exported ? "Exported" : "Not exported"}</StatusPill>}
+                    secondary={
+                      <span className="tabular-nums text-muted">
+                        {plural(turns.length, "turn", "turns")}
+                        {exported ? ` · ${formatBytes(exported.bytes)}` : ""}
+                      </span>
+                    }
+                    actions={<>
+                      <button
+                        type="button"
+                        disabled={act.busy || !turns.length}
+                        className="cloak-btn-secondary"
+                        onClick={() =>
+                          void act.run(
+                            () =>
+                              cloakIpc.exportNearTrace(
+                                chat.id,
+                                chat.messages[0]?.model ?? "",
+                                chat.created,
+                                turns
+                              ),
+                            `Exported NEAR trace for "${title}"`
+                          )
+                        }
+                      >
+                        {exported ? "Update" : "Export"}
+                      </button>
+                      {exported && (
+                        <InlineConfirmButton
+                          label={<Trash2 aria-hidden="true" className="h-3.5 w-3.5" />}
+                          confirmLabel="Remove"
+                          busy={act.busy}
+                          className="cloak-btn-secondary inline-flex items-center justify-center px-2"
+                          onConfirm={() =>
+                            act.run(
+                              () => cloakIpc.removeNearTrace(chat.id),
+                              "Removed exported trace"
+                            )
+                          }
+                        />
+                      )}
+                    </>}
+                  />
+                );
+              }}
+            />
           </div>
         ) : (
           <div className="space-y-3.5">

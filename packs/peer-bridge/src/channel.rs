@@ -355,9 +355,18 @@ impl ChannelStore {
     }
 
     /// Side-effect-free lookup of the channel record dispatched for `proposal_id`.
-    pub fn message_for_sequence(&self, project_slug: &str, seq:u64) -> Result<Option<PeerMessageRecord>,String> {
-        if !is_safe_project_slug(project_slug) {return Ok(None);}
-        Ok(self.list_messages(project_slug)?.into_iter().find(|m|m.seq==seq && m.project_slug==project_slug))
+    pub fn message_for_sequence(
+        &self,
+        project_slug: &str,
+        seq: u64,
+    ) -> Result<Option<PeerMessageRecord>, String> {
+        if !is_safe_project_slug(project_slug) {
+            return Ok(None);
+        }
+        Ok(self
+            .list_messages(project_slug)?
+            .into_iter()
+            .find(|m| m.seq == seq && m.project_slug == project_slug))
     }
 
     pub fn message_for_proposal(

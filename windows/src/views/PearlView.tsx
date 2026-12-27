@@ -53,7 +53,12 @@ interface PearlReceiptDto {
 interface PearlSnapshotDto {
   state: {
     profile: PearlProfileDto;
-    cachedCatalog?: { residency: PearlResidency; endpointOrigin: string; fetchedAt: string; models: PearlModelDto[] } | null;
+    cachedCatalog?: {
+      residency: PearlResidency;
+      endpointOrigin: string;
+      fetchedAt: string;
+      models: PearlModelDto[];
+    } | null;
     recentReceipts: PearlReceiptDto[];
     quarantinedCorruptPath?: string | null;
   };
@@ -109,11 +114,31 @@ const CAP_FILTERS: ReadonlyArray<[PearlCapability | null, string]> = [
   [null, "All"], ["chat", "Chat"], ["completions", "Completions"], ["vision", "Vision"],
   ["tools", "Tools"], ["reasoning", "Reasoning"], ["structuredJson", "JSON Schema"],
 ];
-const CODING_AGENTS: ReadonlyArray<{ id: string; name: string; summary: string }> = [
-  { id: "opencode", name: "OpenCode", summary: "OpenAI-compatible localhost coding agent" },
-  { id: "aider", name: "Aider", summary: "Terminal pair programmer over 127.0.0.1" },
-  { id: "continue", name: "Continue", summary: "IDE assistant routed via Cloak Door" },
-  { id: "cline", name: "Cline", summary: "Autonomous editor agent with local approval" },
+const CODING_AGENTS: ReadonlyArray<{
+  id: string;
+  name: string;
+  summary: string;
+}> = [
+  {
+    id: "opencode",
+    name: "OpenCode",
+    summary: "OpenAI-compatible localhost coding agent",
+  },
+  {
+    id: "aider",
+    name: "Aider",
+    summary: "Terminal pair programmer over 127.0.0.1",
+  },
+  {
+    id: "continue",
+    name: "Continue",
+    summary: "IDE assistant routed via Cloak Door",
+  },
+  {
+    id: "cline",
+    name: "Cline",
+    summary: "Autonomous editor agent with local approval",
+  },
 ];
 const RISK_LABELS: Record<PearlToolItem["riskTier"], string> = {
   readOnly: "Read-only", mutating: "Mutating", highRisk: "High risk", secretBearing: "Secret detected",
@@ -155,7 +180,12 @@ export function PearlView({
   const [approvalQuery, setApprovalQuery] = useState("");
   const [receiptQuery, setReceiptQuery] = useState("");
   const [candidateDraft, setCandidateDraft] = useState('{"summary": "Ready", "confidence": 0.92}');
-  const [schemaDraft, setSchemaDraft] = useState('{"type":"object","required":["summary","confidence"],"properties":{"summary":{"type":"string","minLength":1},"confidence":{"type":"number","minimum":0,"maximum":1}},"additionalProperties":false}');
+  const [schemaDraft, setSchemaDraft] = useState(
+    '{"type":"object","required":["summary","confidence"],' +
+        '"properties":{"summary":{"type":"string","minLength":1},' +
+        '"confidence":{"type":"number","minimum":0,"maximum":1}},' +
+        '"additionalProperties":false}'
+  );
   const [validation, setValidation] = useState<PearlValidationResult | null>(null);
   const [toolNameDraft, setToolNameDraft] = useState("write_file");
   const [toolArgsDraft, setToolArgsDraft] = useState('{"path":"notes.md","content":"Draft output"}');
@@ -197,14 +227,19 @@ export function PearlView({
     applySnapshot(res, false, false);
   });
 
-  useEffect(() => { void loadAct.run(); }, [state.securityProfile, state.offlineSessionEnforced, state.pearlTor, phase3Status?.torState]);
+  useEffect(() => {
+    void loadAct.run();
+  }, [state.securityProfile, state.offlineSessionEnforced, state.pearlTor, phase3Status?.torState]);
   useEffect(() => {
     let alive = true;
     let unlisten: (() => void) | null = null;
     void cloakIpc.onPearlStateUpdated(() => { if (alive) void loadAct.run(); }).then((fn) => {
-      if (alive) unlisten = fn; else fn();
+      if (alive) unlisten = fn;
+      else fn();
     }).catch(() => {});
-    const onFocus = () => { void loadAct.run(); };
+    const onFocus = () => {
+      void loadAct.run();
+    };
     window.addEventListener("focus", onFocus);
     const dayTimer = window.setInterval(() => {
       const today = new Date().toISOString().slice(0, 10);
@@ -228,7 +263,8 @@ export function PearlView({
   const ownerAuthName = state.platform === "linux" ? "System Auth" : state.platform === "windows" ? "Windows Hello" : "Touch ID";
 
   const saveKeyAct = useAsyncAction(async (nextKey: string | null) => {
-    setError(null); setNotice(null);
+    setError(null);
+    setNotice(null);
     refreshGenRef.current += 1;
     const seq = ++snapshotSeqRef.current;
     await cloakIpc.setProviderApiKey("pearl", nextKey);
@@ -236,14 +272,19 @@ export function PearlView({
     const res = await cloakIpc.pearlAction<PearlSnapshotDto>("load_state");
     if (seq === snapshotSeqRef.current) applySnapshot(res, false, false);
     const msg = nextKey ? "Saved Pearl API key in encrypted credential vault." : "Removed Pearl API key.";
-    setNotice(msg); onAnnounce(msg);
+    setNotice(msg);
+    onAnnounce(msg);
   });
 
   const saveProfileAct = useAsyncAction(async (patch: Partial<PearlProfileDto>) => {
     if (!profile) return;
-    setError(null); setNotice(null);
+    setError(null);
+    setNotice(null);
     const residencyPatch = patch.residency !== undefined || patch.customBaseUrl !== undefined;
-    const limitsPatch = patch.dailySpendCapMicroUsd !== undefined || patch.perRequestCapMicroUsd !== undefined || patch.maxConcurrency !== undefined;
+    const limitsPatch =
+      patch.dailySpendCapMicroUsd !== undefined ||
+      patch.perRequestCapMicroUsd !== undefined ||
+      patch.maxConcurrency !== undefined;
     if (residencyPatch) {
       refreshGenRef.current += 1;
     }
@@ -254,7 +295,8 @@ export function PearlView({
   });
 
   const handleResidencyChange = (next: PearlResidency) => {
-    setError(null); setNotice(null);
+    setError(null);
+    setNotice(null);
     setResidencyDraft(next);
     if (next === "enterpriseCustom") {
       editingCustomRef.current = true;
@@ -281,7 +323,8 @@ export function PearlView({
   };
 
   const refreshModelsAct = useAsyncAction(async () => {
-    setError(null); setNotice(null);
+    setError(null);
+    setNotice(null);
     const myGen = ++refreshGenRef.current;
     const seq = ++snapshotSeqRef.current;
     const res = await cloakIpc.pearlAction<PearlSnapshotDto>("refresh_models");
@@ -292,14 +335,16 @@ export function PearlView({
     const count = res.state.cachedCatalog?.models.length ?? 0;
     const ms = res.latencyMs ? ` in ${res.latencyMs} ms` : "";
     const msg = `Loaded ${count} live Pearl ${count === 1 ? "model" : "models"}${ms}.`;
-    setNotice(msg); onAnnounce(msg);
+    setNotice(msg);
+    onAnnounce(msg);
   });
 
   const validateAct = useAsyncAction(async () => {
     setError(null);
     let parsedSchema: unknown;
     try { parsedSchema = JSON.parse(schemaDraft); } catch {
-      setError("JSON Schema must be valid JSON."); return;
+      setError("JSON Schema must be valid JSON.");
+      return;
     }
     const res = await cloakIpc.pearlAction<PearlValidationResult>("validate_json", { candidate: candidateDraft, schema: parsedSchema });
     setValidation(res);
@@ -308,7 +353,9 @@ export function PearlView({
   const gateAct = useAsyncAction(async () => {
     setError(null);
     const gate = await cloakIpc.pearlAction<{
-      toolName: string; canonicalArgsJson: string; riskTier: PearlToolItem["riskTier"];
+      toolName: string;
+      canonicalArgsJson: string;
+      riskTier: PearlToolItem["riskTier"];
       decision: { decision: string; reason?: string };
     }>("gate_tool_call", { name: toolNameDraft, arguments: toolArgsDraft });
     const status: PearlToolItem["status"] = gate.decision.decision === "autoAllowedReadOnly"
@@ -342,11 +389,16 @@ export function PearlView({
   });
 
   const wireAct = useAsyncAction(async (toolId: string, wired: boolean) => {
-    setError(null); setNotice(null);
+    setError(null);
+    setNotice(null);
     const res = await cloakIpc.pearlAction<PearlSnapshotDto>(wired ? "unwire_agent" : "wire_agent", { toolId });
     applySnapshot(res, false);
     const name = CODING_AGENTS.find((a) => a.id === toolId)?.name ?? toolId;
-    setNotice(wired ? `Disconnected ${name} from Cloak localhost gateway.` : `Wired ${name} to ${res.doorAddress} with an isolated cloak-… pass.`);
+    setNotice(
+      wired
+        ? `Disconnected ${name} from Cloak localhost gateway.`
+        : `Wired ${name} to ${res.doorAddress} with an isolated cloak-… pass.`
+    );
   });
 
   const clearReceiptsAct = useAsyncAction(async () => {
@@ -365,7 +417,13 @@ export function PearlView({
       setError("Enter valid non-negative USD limits (use 0 to disable).");
       return;
     }
-    void saveProfileAct.run({ dailySpendCapMicroUsd: daily, perRequestCapMicroUsd: perReq, maxConcurrency: concurrencyDraft }).catch((e) => setError(errText(e)));
+    void saveProfileAct
+      .run({
+        dailySpendCapMicroUsd: daily,
+        perRequestCapMicroUsd: perReq,
+        maxConcurrency: concurrencyDraft,
+      })
+      .catch((e) => setError(errText(e)));
   };
 
   const exportReceiptsJson = () => {
@@ -374,7 +432,9 @@ export function PearlView({
     const blob = new Blob([JSON.stringify(receipts, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url; a.download = "cloak-pearl-receipts.json"; a.click();
+    a.href = url;
+    a.download = "cloak-pearl-receipts.json";
+    a.click();
     URL.revokeObjectURL(url);
     setNotice(`Exported ${receipts.length} redacted ${receipts.length === 1 ? "receipt" : "receipts"}.`);
   };
@@ -417,7 +477,17 @@ export function PearlView({
   const inFlightReserved = snap?.inFlightReservedMicroUsd ?? 0;
   const cap = profile?.dailySpendCapMicroUsd ?? 25_000_000;
   const progressPct = cap > 0 ? Math.min(100, Math.round((spent / cap) * 100)) : 0;
-  const activeErr = error || loadAct.error || saveKeyAct.error || saveProfileAct.error || refreshModelsAct.error || validateAct.error || gateAct.error || approveToolAct.error || wireAct.error || clearReceiptsAct.error;
+  const activeErr =
+    error ||
+    loadAct.error ||
+    saveKeyAct.error ||
+    saveProfileAct.error ||
+    refreshModelsAct.error ||
+    validateAct.error ||
+    gateAct.error ||
+    approveToolAct.error ||
+    wireAct.error ||
+    clearReceiptsAct.error;
   const err401 = Boolean(activeErr && /\[pearl_unauthorized\]|401/i.test(activeErr));
   const err402 = Boolean(activeErr && /\[pearl_credit_exhausted\]|402/i.test(activeErr));
   const errResidency = Boolean(activeErr && /\[pearl_residency_mismatch\]/i.test(activeErr));
@@ -647,8 +717,18 @@ export function PearlView({
             Previous state was preserved at <code className="font-mono-cloak">{snap.state.quarantinedCorruptPath}</code>.
           </AlertBanner>
         )}
-        {activeErr && <p role="alert" className="flex items-start gap-1.5 text-[12px] text-warn"><AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{activeErr}</span></p>}
-        {notice && !activeErr && <p role="status" className="flex items-start gap-1.5 text-[12px] text-ok"><CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{notice}</span></p>}
+        {activeErr && (
+          <p role="alert" className="flex items-start gap-1.5 text-[12px] text-warn">
+            <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{activeErr}</span>
+          </p>
+        )}
+        {notice && !activeErr && (
+          <p role="status" className="flex items-start gap-1.5 text-[12px] text-ok">
+            <CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{notice}</span>
+          </p>
+        )}
 
         <div className="grid gap-3 md:grid-cols-2">
           <SubtlePanel className="space-y-2.5">
@@ -658,9 +738,20 @@ export function PearlView({
             </div>
             {snap?.hasApiKey && !replacingKey && keyDraft === "" ? (
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" disabled={!allowed || refreshModelsAct.busy || (Boolean(profile?.viaTor) && !torRunning)} onClick={() => void refreshModelsAct.run()} className="cloak-btn-secondary">Test /models</button>
+                <button
+                  type="button"
+                  onClick={() => void refreshModelsAct.run()}
+                  className="cloak-btn-secondary"
+                  disabled={!allowed || refreshModelsAct.busy || (Boolean(profile?.viaTor) && !torRunning)}>Test /models</button>
                 <button type="button" disabled={saveKeyAct.busy} onClick={focusKeyInput} className="cloak-btn-secondary">Replace</button>
-                <button type="button" disabled={saveKeyAct.busy} onClick={() => void saveKeyAct.run(null)} className="cloak-btn-secondary text-warn">Remove Key</button>
+                <button
+                  type="button"
+                  disabled={saveKeyAct.busy}
+                  onClick={() => void saveKeyAct.run(null)}
+                  className="cloak-btn-secondary text-warn"
+                >
+                  Remove Key
+                </button>
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
@@ -698,7 +789,10 @@ export function PearlView({
                 )}
               </div>
             )}
-            <p className="text-[11.5px] text-muted">Prepaid USD credits via Stripe at platform.pearlresearch.ai (hard HTTP 402 stop; zero crypto wallet).</p>
+            <p className="text-[11.5px] text-muted">
+              Prepaid USD credits via Stripe at platform.pearlresearch.ai (hard HTTP 402 stop;
+              zero crypto wallet).
+            </p>
           </SubtlePanel>
 
           <SubtlePanel className="space-y-2.5">
@@ -737,17 +831,37 @@ export function PearlView({
                     type="url"
                     aria-label="Enterprise Custom HTTPS Base URL"
                     value={customUrlDraft}
-                    onChange={(e) => { editingCustomRef.current = true; setCustomUrlDraft(e.target.value); }}
+                    onChange={(e) => {
+                      editingCustomRef.current = true;
+                      setCustomUrlDraft(e.target.value);
+                    }}
                     placeholder="https://inference.example.com/v1"
                     className="cloak-input min-w-[200px] flex-1 font-mono-cloak text-[12px]"
                   />
-                  <button type="button" disabled={saveProfileAct.busy} onClick={applyCustomResidency} className="cloak-btn-primary">Save Custom URL</button>
+                  <button
+                    type="button"
+                    disabled={saveProfileAct.busy}
+                    onClick={applyCustomResidency}
+                    className="cloak-btn-primary"
+                  >
+                    Save Custom URL
+                  </button>
                   {(activeResidency !== "enterpriseCustom" || customUrlDraft.trim() !== (profile?.customBaseUrl ?? "")) && (
-                    <button type="button" disabled={saveProfileAct.busy} onClick={cancelCustomResidencyDraft} className="cloak-btn-secondary">Cancel</button>
+                    <button
+                      type="button"
+                      disabled={saveProfileAct.busy}
+                      onClick={cancelCustomResidencyDraft}
+                      className="cloak-btn-secondary"
+                    >
+                      Cancel
+                    </button>
                   )}
                 </div>
                 {activeResidency !== "enterpriseCustom" && (
-                  <p className="text-[11px] text-muted">Active endpoint remains {RESIDENCY_META[activeResidency].label} until a valid HTTPS URL is saved.</p>
+                  <p className="text-[11px] text-muted">
+                    Active endpoint remains {RESIDENCY_META[activeResidency].label} until a valid
+                    HTTPS URL is saved.
+                  </p>
                 )}
               </div>
             )}
@@ -762,7 +876,13 @@ export function PearlView({
 
       <SectionCard
         title="Dynamic Model Catalog (GET /models)"
-        subtitle={snap?.state.cachedCatalog ? `Origin: ${snap.state.cachedCatalog.endpointOrigin} · Updated ${formatDateTime(snap.state.cachedCatalog.fetchedAt)} · Explicit selection only` : "Zero hardcoded models — save a key and refresh live models."}
+        subtitle={
+          snap?.state.cachedCatalog
+            ? `Origin: ${snap.state.cachedCatalog.endpointOrigin} · Updated ${
+                formatDateTime(snap.state.cachedCatalog.fetchedAt)
+              } · Explicit selection only`
+            : "Zero hardcoded models — save a key and refresh live models."
+        }
       >
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -788,7 +908,11 @@ export function PearlView({
                 type="button"
                 aria-pressed={active}
                 onClick={() => setCapFilter(capKey)}
-                className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-medium cursor-pointer transition-colors ${active ? "bg-cta text-cta-text" : "border border-strong bg-card text-sec hover:bg-hover"}`}
+                className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-medium cursor-pointer transition-colors ${
+                  active
+                    ? "bg-cta text-cta-text"
+                    : "border border-strong bg-card text-sec hover:bg-hover"
+                }`}
               >
                 {label}
               </button>
@@ -796,7 +920,10 @@ export function PearlView({
           })}
         </div>
         {models.length === 0 ? (
-          <p className="text-[12.5px] text-sec">No models cached yet. Save a Pearl API key and select Refresh Models to load the live catalog.</p>
+          <p className="text-[12.5px] text-sec">
+            No models cached yet. Save a Pearl API key and select Refresh Models to load the live
+            catalog.
+          </p>
         ) : filteredModels.length === 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[12.5px] text-sec">
@@ -819,7 +946,14 @@ export function PearlView({
           <div className={filteredModels.length > 5 ? "max-h-[340px] space-y-2 overflow-y-auto pr-1" : "space-y-2"}>
             {filteredModels.map((m) => {
               const selected = profile?.selectedModelId === m.id;
-              const meta = [formatPricing(m.inputUsdPerMtok, m.outputUsdPerMtok), formatCtx(m.contextWindow), m.quantization, ...m.capabilities].filter(Boolean).join(" · ");
+              const meta = [
+                formatPricing(m.inputUsdPerMtok, m.outputUsdPerMtok),
+                formatCtx(m.contextWindow),
+                m.quantization,
+                ...m.capabilities,
+              ]
+                .filter(Boolean)
+                .join(" · ");
               const rowClass = [
                 "flex flex-wrap items-center justify-between gap-2",
                 "[content-visibility:auto] [contain-intrinsic-size:58px]",
@@ -846,24 +980,46 @@ export function PearlView({
         )}
       </SectionCard>
 
-      <SectionCard title="Local JSON Schema Validator (Validated by Cloak)" subtitle="Runs strictly offline on this device ($0) with bounded depth and regex guards.">
+      <SectionCard
+        title="Local JSON Schema Validator (Validated by Cloak)"
+        subtitle="Runs strictly offline on this device ($0) with bounded depth and regex guards."
+      >
         <div className="grid gap-3 md:grid-cols-2">
           <label className="space-y-1 text-[12px]">
             <span className="block font-medium text-sec">JSON Candidate</span>
-            <textarea aria-label="JSON Candidate" rows={4} value={candidateDraft} onChange={(e) => setCandidateDraft(e.target.value)} className="cloak-input w-full font-mono-cloak text-[11.5px]" />
+            <textarea
+              aria-label="JSON Candidate"
+              rows={4}
+              value={candidateDraft}
+              onChange={(e) => setCandidateDraft(e.target.value)}
+              className="cloak-input w-full font-mono-cloak text-[11.5px]"
+            />
           </label>
           <label className="space-y-1 text-[12px]">
             <span className="block font-medium text-sec">JSON Schema</span>
-            <textarea aria-label="JSON Schema" rows={4} value={schemaDraft} onChange={(e) => setSchemaDraft(e.target.value)} className="cloak-input w-full font-mono-cloak text-[11.5px]" />
+            <textarea
+              aria-label="JSON Schema"
+              rows={4}
+              value={schemaDraft}
+              onChange={(e) => setSchemaDraft(e.target.value)}
+              className="cloak-input w-full font-mono-cloak text-[11.5px]"
+            />
           </label>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <button type="button" disabled={validateAct.busy} onClick={() => void validateAct.run()} className="cloak-btn-secondary inline-flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={validateAct.busy}
+            onClick={() => void validateAct.run()}
+            className="cloak-btn-secondary inline-flex items-center gap-1.5"
+          >
             <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />Validate JSON Locally
           </button>
           {validation && (
             <StatusPill tone={validation.valid ? "green" : "red"}>
-              {validation.valid ? `Valid · Validated by ${validation.validatedBy}` : `Invalid (${validation.errors.length}) · Validated by ${validation.validatedBy}`}
+              {validation.valid
+                ? `Valid · Validated by ${validation.validatedBy}`
+                : `Invalid (${validation.errors.length}) · Validated by ${validation.validatedBy}`}
             </StatusPill>
           )}
         </div>
@@ -874,15 +1030,43 @@ export function PearlView({
         )}
       </SectionCard>
 
-      <Disclosure title="Safe Tool-Call Gate & Approval Queue" subtitle={`${approvals.length} queued · Mutating & high-risk calls require ${ownerAuthName}`} open={toolsOpen} onToggle={() => setToolsOpen((o) => !o)}>
+      <Disclosure
+        title="Safe Tool-Call Gate & Approval Queue"
+        subtitle={`${approvals.length} queued · Mutating & high-risk calls require ${ownerAuthName}`}
+        open={toolsOpen}
+        onToggle={() => setToolsOpen((o) => !o)}
+      >
         <div className="space-y-3 pt-2">
           <div className="flex flex-wrap items-center gap-2">
-            <input aria-label="Tool name" value={toolNameDraft} onChange={(e) => setToolNameDraft(e.target.value)} placeholder="Tool name" className="cloak-input w-[160px] font-mono-cloak text-[12px]" />
-            <input aria-label="JSON tool arguments" value={toolArgsDraft} onChange={(e) => setToolArgsDraft(e.target.value)} placeholder="JSON arguments" className="cloak-input min-w-[200px] flex-1 font-mono-cloak text-[12px]" />
-            <button type="button" disabled={gateAct.busy} onClick={() => void gateAct.run()} className="cloak-btn-secondary">Check Gate</button>
+            <input
+              aria-label="Tool name"
+              value={toolNameDraft}
+              onChange={(e) => setToolNameDraft(e.target.value)}
+              placeholder="Tool name"
+              className="cloak-input w-[160px] font-mono-cloak text-[12px]"
+            />
+            <input
+              aria-label="JSON tool arguments"
+              value={toolArgsDraft}
+              onChange={(e) => setToolArgsDraft(e.target.value)}
+              placeholder="JSON arguments"
+              className="cloak-input min-w-[200px] flex-1 font-mono-cloak text-[12px]"
+            />
+            <button
+              type="button"
+              disabled={gateAct.busy}
+              onClick={() => void gateAct.run()}
+              className="cloak-btn-secondary"
+            >
+              Check Gate
+            </button>
           </div>
           {approvals.length === 0 ? (
-            <p className="text-[12px] text-sec">Read-only calls auto-allow; secret-bearing arguments are blocked automatically; mutating and high-risk calls require {ownerAuthName} approval.</p>
+            <p className="text-[12px] text-sec">
+              Read-only calls auto-allow;
+              secret-bearing arguments are blocked automatically;
+              mutating and high-risk calls require {ownerAuthName} approval.
+            </p>
           ) : (
             <div className="space-y-2">
               {approvals.length > 5 && (
@@ -990,7 +1174,10 @@ export function PearlView({
         </div>
       </Disclosure>
 
-      <SectionCard title="Spend Guardrails & Redacted Audit Receipts" subtitle="Local caps are advisory estimates on this device; Pearl enforces prepaid USD credits authoritatively (HTTP 402).">
+      <SectionCard
+        title="Spend Guardrails & Redacted Audit Receipts"
+        subtitle="Local caps are advisory estimates on this device; Pearl enforces prepaid USD credits authoritatively (HTTP 402)."
+      >
         <div className="space-y-2">
           <div className="flex items-center justify-between text-[12.5px]">
             <span className="font-medium">Estimated Today</span>
@@ -1031,22 +1218,71 @@ export function PearlView({
           </label>
           <label className="space-y-1 text-[12px]">
             <span className="block text-sec">Per-Req ($)</span>
-            <input aria-label="Per-request spend cap in USD" value={perReqCapDraft} onChange={(e) => { editingLimitsRef.current = true; setPerReqCapDraft(e.target.value); }} className="cloak-input w-[96px] font-mono-cloak text-[12px]" />
+            <input
+              aria-label="Per-request spend cap in USD"
+              value={perReqCapDraft}
+              onChange={(e) => {
+                editingLimitsRef.current = true;
+                setPerReqCapDraft(e.target.value);
+              }}
+              className="cloak-input w-[96px] font-mono-cloak text-[12px]"
+            />
           </label>
           <label className="space-y-1 text-[12px]">
             <span className="block text-sec">Concurrency (1–16)</span>
-            <input type="number" min={1} max={16} aria-label="Max concurrent Pearl requests" value={concurrencyDraft} onChange={(e) => { editingLimitsRef.current = true; setConcurrencyDraft(Math.max(1, Math.min(16, Number(e.target.value) || 1))); }} className="cloak-input w-[84px] font-mono-cloak text-[12px]" />
+            <input
+              type="number"
+              min={1}
+              max={16}
+              aria-label="Max concurrent Pearl requests"
+              value={concurrencyDraft}
+              onChange={(e) => {
+                editingLimitsRef.current = true;
+                setConcurrencyDraft(Math.max(1, Math.min(16, Number(e.target.value) || 1)));
+              }}
+              className="cloak-input w-[84px] font-mono-cloak text-[12px]"
+            />
           </label>
           <button type="button" disabled={saveProfileAct.busy} onClick={saveLimits} className="cloak-btn-secondary">Save Limits</button>
           <div className="ms-auto flex flex-wrap gap-2">
-            <button type="button" disabled={receipts.length === 0} onClick={exportReceiptsJson} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Download aria-hidden="true" className="h-3.5 w-3.5" />Export Redacted JSON</button>
+            <button
+              type="button"
+              disabled={receipts.length === 0}
+              onClick={exportReceiptsJson}
+              className="cloak-btn-secondary inline-flex items-center gap-1.5"
+            >
+              <Download aria-hidden="true" className="h-3.5 w-3.5" />
+              Export Redacted JSON
+            </button>
             {confirmClearReceipts && receipts.length > 0 ? (
               <>
-                <button type="button" disabled={clearReceiptsAct.busy} onClick={() => void clearReceiptsAct.run()} className="cloak-btn-primary">Confirm Clear</button>
-                <button type="button" disabled={clearReceiptsAct.busy} onClick={() => setConfirmClearReceipts(false)} className="cloak-btn-secondary">Cancel</button>
+                <button
+                  type="button"
+                  disabled={clearReceiptsAct.busy}
+                  onClick={() => void clearReceiptsAct.run()}
+                  className="cloak-btn-primary"
+                >
+                  Confirm Clear
+                </button>
+                <button
+                  type="button"
+                  disabled={clearReceiptsAct.busy}
+                  onClick={() => setConfirmClearReceipts(false)}
+                  className="cloak-btn-secondary"
+                >
+                  Cancel
+                </button>
               </>
             ) : (
-              <button type="button" disabled={receipts.length === 0 || clearReceiptsAct.busy} onClick={() => setConfirmClearReceipts(true)} className="cloak-btn-secondary inline-flex items-center gap-1.5 text-warn"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Clear Receipts</button>
+              <button
+                type="button"
+                disabled={receipts.length === 0 || clearReceiptsAct.busy}
+                onClick={() => setConfirmClearReceipts(true)}
+                className="cloak-btn-secondary inline-flex items-center gap-1.5 text-warn"
+              >
+                <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                Clear Receipts
+              </button>
             )}
           </div>
         </div>

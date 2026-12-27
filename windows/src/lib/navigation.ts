@@ -113,7 +113,14 @@ export const PROVIDER_CATALOG_REGISTRY: readonly ProviderCatalogBinding[] = [
   { catalogId: "deepinfra", doorRoute: "deepinfra", cloudTab: "deepinfra", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
   { catalogId: "akashml", doorRoute: "akashml", cloudTab: "akashml", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
   { catalogId: "malibu", doorRoute: "malibu", cloudTab: "malibu", clientPlatforms: ALL_OS, hostingPlatforms: MAC_ONLY, desktopUiStatus: "active" },
-  { catalogId: "antseed", doorRoute: "antseed", cloudTab: null, clientPlatforms: ALL_OS, hostingPlatforms: MAC_ONLY, desktopUiStatus: "pending_workspace" },
+  {
+    catalogId: "antseed",
+    doorRoute: "antseed",
+    cloudTab: null,
+    clientPlatforms: ALL_OS,
+    hostingPlatforms: MAC_ONLY,
+    desktopUiStatus: "pending_workspace",
+  },
   { catalogId: "chutes", doorRoute: "chutes", cloudTab: "chutes", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
   { catalogId: "phala", doorRoute: "phala", cloudTab: "phala", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
   { catalogId: "pearl", doorRoute: "pearl", cloudTab: "pearl", clientPlatforms: ALL_OS, desktopUiStatus: "active" },
@@ -145,11 +152,33 @@ export const CLOUD_PROVIDER_TABS: ReadonlyArray<{ id: CloudProviderTab; label: s
   { id: "wallets", label: "Overview" },
   ...CLOUD_PROVIDERS.map(([id, label]) => ({ id, label })),
 ];
-export const CLOUD_PROVIDER_GROUPS: ReadonlyArray<{ id: string; label: string; providers: ReadonlyArray<CloudProviderId> }> = [
+export const CLOUD_PROVIDER_GROUPS: ReadonlyArray<{
+  id: string;
+  label: string;
+  providers: ReadonlyArray<CloudProviderId>;
+}> = [
   { id: "anonymous", label: "Anonymous & Unlinkable", providers: ["zkapi"] },
   { id: "attested", label: "Encrypted & Attested", providers: ["near", "phala", "orbio"] },
-  { id: "zdr", label: "Zero-Retention & Oblivious", providers: ["opengradient", "venice", "surplus"] },
-  { id: "direct", label: "Direct & Gateway", providers: ["pearl", "boundless", "engy", "openrouter", "prime_inference", "deepinfra", "chutes", "akashml", "malibu"] },
+  {
+    id: "zdr",
+    label: "Zero-Retention & Oblivious",
+    providers: ["opengradient", "venice", "surplus"],
+  },
+  {
+    id: "direct",
+    label: "Direct & Gateway",
+    providers: [
+      "pearl",
+      "boundless",
+      "engy",
+      "openrouter",
+      "prime_inference",
+      "deepinfra",
+      "chutes",
+      "akashml",
+      "malibu",
+    ],
+  },
 ];
 export const CLOUD_PROVIDER_URLS = Object.fromEntries(CLOUD_PROVIDERS.map(([id, , url]) => [id, url])) as Record<CloudProviderId, string>;
 export const isCloudTabAllowed = (tab: CloudProviderTab, profile: SecurityProfile): boolean =>

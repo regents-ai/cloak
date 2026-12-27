@@ -596,6 +596,7 @@ mod tests {
             address: "0x1a642f0e3c3af545e7acbd38b07251b3990914f1".into(),
             label: "Personal\n".into(),
             wallet_id: None,
+            backed_up_count: None,
             index: 0,
             archived: false,
             default: false,

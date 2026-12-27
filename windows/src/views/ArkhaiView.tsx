@@ -69,7 +69,17 @@ function syncCleanDraft(next: string, lastRef: MutableRefObject<string>, setDraf
   });
 }
 
-function PagedFooter({ total, limit, setLimit, singular }: { total: number; limit: number; setLimit: (fn: (n: number) => number) => void; singular: string }) {
+function PagedFooter({
+  total,
+  limit,
+  setLimit,
+  singular,
+}: {
+  total: number;
+  limit: number;
+  setLimit: (fn: (n: number) => number) => void;
+  singular: string;
+}) {
   if (total <= 20) return null;
   return (
     <div className={row}>
@@ -172,14 +182,29 @@ function Planner({ state, storageKey, chatAvailable, openChat, onAnnounce }: Pro
     loadSnap();
     if (!import.meta.env.DEV || typeof window === "undefined") return () => { cancelled = true; };
     const onPreset = () => {
-      setListingsLimit(20); setDealsLimit(20); setProposalsLimit(20);
+      setListingsLimit(20);
+      setDealsLimit(20);
+      setProposalsLimit(20);
       loadSnap();
       const wTok = epochGateRef.current.begin("wallet");
       const oTok = epochGateRef.current.begin("orderbook");
-      void cloakIpc.arkhaiAction<ArkhaiWalletStatusDto>("wallet_status", { network: "ethereumMainnet" })
-        .then((w) => { if (!cancelled && mountedRef.current && epochGateRef.current.isCurrent("wallet", wTok)) setWalletStatus(w); }).catch(() => {});
-      void cloakIpc.arkhaiAction<LiveOrderbookSnapshotDto>("fetch_live_listings", { registryUrl: DEFAULT_ARKHAI_REGISTRY_URL, defaultHours: 4 })
-        .then((b) => { if (!cancelled && mountedRef.current && epochGateRef.current.isCurrent("orderbook", oTok)) setOrderbook(b); }).catch(() => {});
+      void cloakIpc
+        .arkhaiAction<ArkhaiWalletStatusDto>("wallet_status", { network: "ethereumMainnet" })
+        .then((w) => {
+          if (!cancelled && mountedRef.current && epochGateRef.current.isCurrent("wallet", wTok))
+            setWalletStatus(w);
+        })
+        .catch(() => {});
+      void cloakIpc
+        .arkhaiAction<LiveOrderbookSnapshotDto>("fetch_live_listings", {
+          registryUrl: DEFAULT_ARKHAI_REGISTRY_URL,
+          defaultHours: 4,
+        })
+        .then((b) => {
+          if (!cancelled && mountedRef.current && epochGateRef.current.isCurrent("orderbook", oTok))
+            setOrderbook(b);
+        })
+        .catch(() => {});
     };
     window.addEventListener("cloak-break-ui-preset-changed", onPreset);
     return () => { cancelled = true; window.removeEventListener("cloak-break-ui-preset-changed", onPreset); };
@@ -207,7 +232,11 @@ function Planner({ state, storageKey, chatAvailable, openChat, onAnnounce }: Pro
     const tag = opts?.tag ?? action;
     inFlightRef.current += 1;
     setBusy(true);
-    setBusyTags((prev) => { const n = new Set(prev); n.add(tag); return n; });
+    setBusyTags((prev) => {
+      const n = new Set(prev);
+      n.add(tag);
+      return n;
+    });
     setActionErr("");
     try {
       if (refreshSnap) {
@@ -234,7 +263,12 @@ function Planner({ state, storageKey, chatAvailable, openChat, onAnnounce }: Pro
       inFlightRef.current = Math.max(0, inFlightRef.current - 1);
       if (mountedRef.current) {
         setBusy(inFlightRef.current > 0);
-        setBusyTags((prev) => { if (!prev.has(tag)) return prev; const n = new Set(prev); n.delete(tag); return n; });
+        setBusyTags((prev) => {
+          if (!prev.has(tag)) return prev;
+          const n = new Set(prev);
+          n.delete(tag);
+          return n;
+        });
       }
     }
   }
@@ -451,7 +485,9 @@ function Planner({ state, storageKey, chatAvailable, openChat, onAnnounce }: Pro
     if (!activeWallet) return "Create your Arkhai Wallet in Market before locking live USDC.";
     if (walletStatus && walletStatus.balanceChecked !== false) {
       if (walletStatus.network && walletStatus.network !== dealNet.id) {
-        return `Wallet balances shown are for ${networkMeta(walletStatus.network).label}; switch to ${dealNet.label} and select Refresh Balances before locking.`;
+        return `Wallet balances shown are for ${
+          networkMeta(walletStatus.network).label
+        }; switch to ${dealNet.label} and select Refresh Balances before locking.`;
       }
       if (!walletStatus.hasMinimumGas) {
         return `Insufficient ETH gas on ${dealNet.label} (${walletStatus.ethBalanceDisplay ?? "0 ETH"}).`;
@@ -670,26 +706,62 @@ function Planner({ state, storageKey, chatAvailable, openChat, onAnnounce }: Pro
               {renderInlineNote(registryNote)}
               {orderbook && orderbook.listings.length > 0 && (
                 <div className="space-y-2">
-                  {orderbook.descriptor && <p className="text-[12px] text-sec"><bdi>{cleanDisplay(orderbook.descriptor.name) ?? cleanDisplay(orderbook.descriptor.registryUrl) ?? "SCM Registry"}</bdi> · {plural(orderbook.listings.length, "open listing")}</p>}
+                  {orderbook.descriptor && (
+                    <p className="text-[12px] text-sec">
+                      <bdi>
+                        {cleanDisplay(orderbook.descriptor.name) ??
+                          cleanDisplay(orderbook.descriptor.registryUrl) ??
+                          "SCM Registry"}
+                      </bdi> · {plural(orderbook.listings.length, "open listing")}
+                    </p>
+                  )}
                   {orderbook.listings.slice(0, listingsLimit).map((item) => {
                     const refLabel = cleanDisplay(item.reference) ?? "Provider";
                     return (
                       <SubtlePanel key={item.listingId} className="space-y-1.5">
                         <div className={row}>
-                          <span className="min-w-0 font-semibold line-clamp-2"><bdi>{refLabel}</bdi> · <span className="tabular-nums">{grouped(item.gpuCount)} × {item.gpu}</span></span>
+                          <span className="min-w-0 font-semibold line-clamp-2">
+                            <bdi>{refLabel}</bdi> · <span className="tabular-nums">
+                              {grouped(item.gpuCount)} × {item.gpu}
+                            </span>
+                          </span>
                           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                            <span className="whitespace-nowrap tabular-nums"><StatusPill tone="green">{usd(item.hourlyVmCents)}/hr</StatusPill></span>
+                            <span className="whitespace-nowrap tabular-nums">
+                              <StatusPill tone="green">{usd(item.hourlyVmCents)}/hr</StatusPill>
+                            </span>
                             {item.alkahestSupported && <StatusPill tone="green">Alkahest Escrow</StatusPill>}
                           </div>
                         </div>
                         {item.warnings.length > 0 && <p className="text-[11px] text-amber-500">{item.warnings.join(" · ")}</p>}
                         <div className="flex flex-wrap gap-2">
-                          <button className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={busy} onClick={() => stageDealParams(item.reference, item.gpu, item.gpuCount, Math.min(Number(draft.hours) || 4, item.maxHours), item.hourlyVmCents, item.feesCents)}>Start Escrow</button>
+                          <button
+                            className="cloak-btn-primary inline-flex items-center gap-1.5"
+                            disabled={busy}
+                            onClick={() =>
+                              stageDealParams(
+                                item.reference,
+                                item.gpu,
+                                item.gpuCount,
+                                Math.min(Number(draft.hours) || 4, item.maxHours),
+                                item.hourlyVmCents,
+                                item.feesCents
+                              )
+                            }
+                          >
+                            Start Escrow
+                          </button>
                           <button className="cloak-btn-secondary" onClick={() => {
                             const hrs = Math.min(Number(draft.hours) || 4, item.maxHours);
                             const needCents = item.hourlyVmCents * hrs + item.feesCents;
                             const curCeil = cents(draft.ceiling) ?? 0;
-                            const patch: Partial<Draft> = { quotes: mergeListingQuote(draft.quotes, item.canonicalQuoteLine), hours: String(hrs), ceiling: curCeil < needCents ? (needCents / 100).toFixed(2) : (draft.ceiling.trim() || "20.00") };
+                            const patch: Partial<Draft> = {
+                              quotes: mergeListingQuote(draft.quotes, item.canonicalQuoteLine),
+                              hours: String(hrs),
+                              ceiling:
+                                curCeil < needCents
+                                  ? (needCents / 100).toFixed(2)
+                                  : draft.ceiling.trim() || "20.00",
+                            };
                             if (!draft.quotes.trim()) {
                               if ((gpus as readonly string[]).includes(item.gpu)) patch.gpu = item.gpu as Draft["gpu"];
                               patch.count = String(item.gpuCount);
@@ -800,10 +872,39 @@ function Planner({ state, storageKey, chatAvailable, openChat, onAnnounce }: Pro
                   const act = getDealActionState(d, nowMs);
                   const canDismiss = canDismissDeal(d);
                   const dealPreflightHint = live ? livePreflightFor(d) : null;
-                  const bsTone = (d.broadcastStatus === "confirmed" || d.broadcastStatus === "reclaimed") ? "green"
-                    : (d.broadcastStatus === "reverted" || d.broadcastStatus === "approveReverted" || d.broadcastStatus === "reclaimReverted") ? "red" : "amber";
+                  const bsTone =
+                    d.broadcastStatus === "confirmed" || d.broadcastStatus === "reclaimed"
+                      ? "green"
+                      : d.broadcastStatus === "reverted" ||
+                          d.broadcastStatus === "approveReverted" ||
+                          d.broadcastStatus === "reclaimReverted"
+                        ? "red"
+                        : "amber";
                   const checkBtn = (primary: boolean) => (
-                    <button className={`${primary ? "cloak-btn-primary" : "cloak-btn-secondary"} inline-flex items-center gap-1.5`} disabled={busy} onClick={() => void runAction<{ receipt: { status: string; txHash: string } }>("reconcile_onchain", { dealId: d.dealId }, (r) => setDealNote(d.dealId, { tone: "info", text: `Transaction ${r.receipt.txHash.slice(0, 12)}… is ${r.receipt.status}.` }), true, undefined, { tag: `check:${d.dealId}`, onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }) })}>{busyIcon(`check:${d.dealId}`)}{isBusyTag(`check:${d.dealId}`) ? "Checking…" : "Check Status"}</button>
+                    <button
+                      className={`${primary ? "cloak-btn-primary" : "cloak-btn-secondary"} inline-flex items-center gap-1.5`}
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction<{ receipt: { status: string; txHash: string } }>(
+                          "reconcile_onchain",
+                          { dealId: d.dealId },
+                          (r) =>
+                            setDealNote(d.dealId, {
+                              tone: "info",
+                              text: `Transaction ${r.receipt.txHash.slice(0, 12)}… is ${r.receipt.status}.`,
+                            }),
+                          true,
+                          undefined,
+                          {
+                            tag: `check:${d.dealId}`,
+                            onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }),
+                          }
+                        )
+                      }
+                    >
+                      {busyIcon(`check:${d.dealId}`)}
+                      {isBusyTag(`check:${d.dealId}`) ? "Checking…" : "Check Status"}
+                    </button>
                   );
                   return (
                     <SubtlePanel key={d.dealId} className="space-y-2">
@@ -817,11 +918,31 @@ function Planner({ state, storageKey, chatAvailable, openChat, onAnnounce }: Pro
                           <span className="whitespace-nowrap font-semibold tabular-nums">{usd(d.totalCents)}</span>
                         </div>
                       </div>
-                      <p className="text-[12px] text-sec tabular-nums">{grouped(d.gpuCount)} × {d.gpu} · {plural(d.hours, "hour")}{cleanDisplay(d.reclaimDeadlineUtc) ? ` · Reclaim after ${d.reclaimDeadlineUtc}` : ""}</p>
+                      <p className="text-[12px] text-sec tabular-nums">
+                        {grouped(d.gpuCount)} × {d.gpu} · {plural(d.hours, "hour")}
+                        {cleanDisplay(d.reclaimDeadlineUtc)
+                          ? ` · Reclaim after ${d.reclaimDeadlineUtc}`
+                          : ""}
+                      </p>
                       <div className="flex flex-wrap gap-2 text-[11px] font-mono-cloak text-sec">
-                        {([["Approve Tx", d.approveTxHash, "approve tx hash"], ["Escrow Tx", d.escrowTxHash, "escrow tx hash"], ["UID", d.escrowUid, "escrow UID"], ["Reclaim Tx", d.reclaimTxHash, "reclaim tx hash"]] as const)
+                        {([
+                          ["Approve Tx", d.approveTxHash, "approve tx hash"],
+                          ["Escrow Tx", d.escrowTxHash, "escrow tx hash"],
+                          ["UID", d.escrowUid, "escrow UID"],
+                          ["Reclaim Tx", d.reclaimTxHash, "reclaim tx hash"],
+                        ] as const)
                           .filter(([, h]) => Boolean(h))
-                          .map(([lbl, h, desc]) => <button key={lbl} type="button" title={h!} className="underline decoration-dotted" onClick={() => void copy(h!, desc)}>{lbl}: {shortHash(h!)}</button>)}
+                          .map(([lbl, h, desc]) => (
+                            <button
+                              key={lbl}
+                              type="button"
+                              title={h!}
+                              className="underline decoration-dotted"
+                              onClick={() => void copy(h!, desc)}
+                            >
+                              {lbl}: {shortHash(h!)}
+                            </button>
+                          ))}
                       </div>
                       <details className="text-[11px] text-sec">
                         <summary className="cursor-pointer">Cryptographic details</summary>
@@ -836,68 +957,346 @@ function Planner({ state, storageKey, chatAvailable, openChat, onAnnounce }: Pro
                       )}
                       <div className="flex flex-wrap items-center gap-2">
                         {act.kind === "demandExpired" && (
-                          <button className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void restageExpiredDeal(d)}>Re-stage Fresh Terms</button>
+                          <button
+                            className="cloak-btn-primary inline-flex items-center gap-1.5"
+                            disabled={busy}
+                            onClick={() => void restageExpiredDeal(d)}
+                          >
+                            Re-stage Fresh Terms
+                          </button>
                         )}
                         {(act.kind === "readyToLock" || act.kind === "resumeLock") && !d.stepAApprovedAtUtc && (
-                          <button className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void runAction("approve_step_a", { dealId: d.dealId, expectedDigestA: d.approvalDigestA }, () => setDealNote(d.dealId, { tone: "ok", text: "Compute terms confirmed. Next: approve and lock escrow." }), true, undefined, { tag: `step_a:${d.dealId}`, onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }) })}>{busyIcon(`step_a:${d.dealId}`)}{isBusyTag(`step_a:${d.dealId}`) ? "Confirming…" : "Confirm Terms"}</button>
+                          <button
+                            className="cloak-btn-secondary inline-flex items-center gap-1.5"
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(
+                                "approve_step_a",
+                                { dealId: d.dealId, expectedDigestA: d.approvalDigestA },
+                                () =>
+                                  setDealNote(d.dealId, {
+                                    tone: "ok",
+                                    text: "Compute terms confirmed. Next: approve and lock escrow.",
+                                  }),
+                                true,
+                                undefined,
+                                {
+                                  tag: `step_a:${d.dealId}`,
+                                  onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }),
+                                }
+                              )
+                            }
+                          >
+                            {busyIcon(`step_a:${d.dealId}`)}
+                            {isBusyTag(`step_a:${d.dealId}`) ? "Confirming…" : "Confirm Terms"}
+                          </button>
                         )}
                         {(act.kind === "readyToLock" || act.kind === "resumeLock") && d.stepAApprovedAtUtc && (
                           live ? (
-                            <button className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={busy || Boolean(dealPreflightHint)} onClick={() => void runAction("live_lock_escrow", { dealId: d.dealId, expectedDigestB: d.approvalDigestB }, () => setDealNote(d.dealId, { tone: "ok", text: `Escrow broadcast for ${d.dealId}.` }), true, undefined, { tag: `lock:${d.dealId}`, onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }) })}>{busyIcon(`lock:${d.dealId}`)}{isBusyTag(`lock:${d.dealId}`) ? "Locking…" : (act.kind === "resumeLock" ? "Resume Lock USDC" : "Approve & Lock USDC")}</button>
+                            <button
+                              className="cloak-btn-primary inline-flex items-center gap-1.5"
+                              disabled={busy || Boolean(dealPreflightHint)}
+                              onClick={() =>
+                                void runAction(
+                                  "live_lock_escrow",
+                                  { dealId: d.dealId, expectedDigestB: d.approvalDigestB },
+                                  () =>
+                                    setDealNote(d.dealId, {
+                                      tone: "ok",
+                                      text: `Escrow broadcast for ${d.dealId}.`,
+                                    }),
+                                  true,
+                                  undefined,
+                                  {
+                                    tag: `lock:${d.dealId}`,
+                                    onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }),
+                                  }
+                                )
+                              }
+                            >
+                              {busyIcon(`lock:${d.dealId}`)}
+                              {isBusyTag(`lock:${d.dealId}`)
+                                ? "Locking…"
+                                : act.kind === "resumeLock"
+                                  ? "Resume Lock USDC"
+                                  : "Approve & Lock USDC"}
+                            </button>
                           ) : (
-                            <button className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void runAction("approve_step_b", { dealId: d.dealId, expectedDigestB: d.approvalDigestB, liveBroadcast: false }, () => setDealNote(d.dealId, { tone: "ok", text: `Simulated escrow locked (${d.dealId}). No funds left your wallet.` }), true, undefined, { tag: `lock:${d.dealId}`, onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }) })}>{busyIcon(`lock:${d.dealId}`)}{isBusyTag(`lock:${d.dealId}`) ? "Locking…" : "Approve & Lock Simulation"}</button>
+                            <button
+                              className="cloak-btn-primary inline-flex items-center gap-1.5"
+                              disabled={busy}
+                              onClick={() =>
+                                void runAction(
+                                  "approve_step_b",
+                                  {
+                                    dealId: d.dealId,
+                                    expectedDigestB: d.approvalDigestB,
+                                    liveBroadcast: false,
+                                  },
+                                  () =>
+                                    setDealNote(d.dealId, {
+                                      tone: "ok",
+                                      text: `Simulated escrow locked (${d.dealId}). No funds left your wallet.`,
+                                    }),
+                                  true,
+                                  undefined,
+                                  {
+                                    tag: `lock:${d.dealId}`,
+                                    onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }),
+                                  }
+                                )
+                              }
+                            >
+                              {busyIcon(`lock:${d.dealId}`)}
+                              {isBusyTag(`lock:${d.dealId}`)
+                                ? "Locking…"
+                                : "Approve & Lock Simulation"}
+                            </button>
                           )
                         )}
                         {(act.kind === "awaitingApproveTx" || act.kind === "awaitingEscrowConfirm" || act.kind === "awaitingReclaimConfirm")
                           ? checkBtn(true)
                           : (live && (d.escrowTxHash || d.approveTxHash || d.reclaimTxHash) && checkBtn(false))}
                         {act.kind === "fulfilledSim" && (
-                          <button className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void runAction("settle_or_reclaim", { dealId: d.dealId, action: "settle" }, () => setDealNote(d.dealId, { tone: "ok", text: "Simulated escrow settled." }), true, undefined, { tag: `settle:${d.dealId}`, onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }) })}>{busyIcon(`settle:${d.dealId}`)}{isBusyTag(`settle:${d.dealId}`) ? "Settling…" : "Settle Escrow"}</button>
+                          <button
+                            className="cloak-btn-primary inline-flex items-center gap-1.5"
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(
+                                "settle_or_reclaim",
+                                { dealId: d.dealId, action: "settle" },
+                                () =>
+                                  setDealNote(d.dealId, {
+                                    tone: "ok",
+                                    text: "Simulated escrow settled.",
+                                  }),
+                                true,
+                                undefined,
+                                {
+                                  tag: `settle:${d.dealId}`,
+                                  onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }),
+                                }
+                              )
+                            }
+                          >
+                            {busyIcon(`settle:${d.dealId}`)}
+                            {isBusyTag(`settle:${d.dealId}`) ? "Settling…" : "Settle Escrow"}
+                          </button>
                         )}
                         {act.kind === "fulfilledLive" && <StatusPill tone="green">Hardware Verified · On-Chain</StatusPill>}
                         {act.kind === "disputedWaiting" && <StatusPill tone="amber">Reclaim unlocks {act.remaining}</StatusPill>}
                         {act.kind === "readyToReclaim" && (
                           live ? (
-                            <button className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={busy || !d.escrowUid} onClick={() => void runAction("live_reclaim_escrow", { dealId: d.dealId }, () => setDealNote(d.dealId, { tone: "ok", text: `Reclaim broadcast for ${d.dealId}.` }), true, undefined, { tag: `reclaim:${d.dealId}`, onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }) })}>{busyIcon(`reclaim:${d.dealId}`)}{isBusyTag(`reclaim:${d.dealId}`) ? "Reclaiming…" : "Reclaim USDC"}</button>
+                            <button
+                              className="cloak-btn-primary inline-flex items-center gap-1.5"
+                              disabled={busy || !d.escrowUid}
+                              onClick={() =>
+                                void runAction(
+                                  "live_reclaim_escrow",
+                                  { dealId: d.dealId },
+                                  () =>
+                                    setDealNote(d.dealId, {
+                                      tone: "ok",
+                                      text: `Reclaim broadcast for ${d.dealId}.`,
+                                    }),
+                                  true,
+                                  undefined,
+                                  {
+                                    tag: `reclaim:${d.dealId}`,
+                                    onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }),
+                                  }
+                                )
+                              }
+                            >
+                              {busyIcon(`reclaim:${d.dealId}`)}
+                              {isBusyTag(`reclaim:${d.dealId}`) ? "Reclaiming…" : "Reclaim USDC"}
+                            </button>
                           ) : (
-                            <button className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void runAction("settle_or_reclaim", { dealId: d.dealId, action: "reclaim" }, () => setDealNote(d.dealId, { tone: "ok", text: "Simulated escrow reclaimed." }), true, undefined, { tag: `reclaim:${d.dealId}`, onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }) })}>{busyIcon(`reclaim:${d.dealId}`)}{isBusyTag(`reclaim:${d.dealId}`) ? "Reclaiming…" : "Reclaim Full Escrow"}</button>
+                            <button
+                              className="cloak-btn-primary inline-flex items-center gap-1.5"
+                              disabled={busy}
+                              onClick={() =>
+                                void runAction(
+                                  "settle_or_reclaim",
+                                  { dealId: d.dealId, action: "reclaim" },
+                                  () =>
+                                    setDealNote(d.dealId, {
+                                      tone: "ok",
+                                      text: "Simulated escrow reclaimed.",
+                                    }),
+                                  true,
+                                  undefined,
+                                  {
+                                    tag: `reclaim:${d.dealId}`,
+                                    onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }),
+                                  }
+                                )
+                              }
+                            >
+                              {busyIcon(`reclaim:${d.dealId}`)}
+                              {isBusyTag(`reclaim:${d.dealId}`)
+                                ? "Reclaiming…"
+                                : "Reclaim Full Escrow"}
+                            </button>
                           )
                         )}
                         {canDismiss && (
-                          <button className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void runAction("dismiss_deal", { dealId: d.dealId }, () => setNotice(`Dismissed staged deal ${d.dealId}.`), true, undefined, { tag: `dismiss:${d.dealId}`, onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }) })}>{busyIcon(`dismiss:${d.dealId}`)}Dismiss</button>
+                          <button
+                            className="cloak-btn-secondary inline-flex items-center gap-1.5"
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(
+                                "dismiss_deal",
+                                { dealId: d.dealId },
+                                () => setNotice(`Dismissed staged deal ${d.dealId}.`),
+                                true,
+                                undefined,
+                                {
+                                  tag: `dismiss:${d.dealId}`,
+                                  onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }),
+                                }
+                              )
+                            }
+                          >
+                            {busyIcon(`dismiss:${d.dealId}`)}Dismiss
+                          </button>
                         )}
-                        <button className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void runAction<EphemeralNodeSpecDto>("ephemeral_node_spec", { dealId: d.dealId, modelId: "Qwen/Qwen3-32B-FP8", engine: "vllm" }, (spec) => setEphemeralSpec({ dealId: d.dealId, spec }), false, undefined, { tag: `node:${d.dealId}` })}>{busyIcon(`node:${d.dealId}`)}{isBusyTag(`node:${d.dealId}`) ? "Preparing…" : "Private Node Setup"}</button>
-                        <button className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void runAction<ShieldedFundingPlanDto>("shielded_funding_plan", { dealId: d.dealId }, (plan) => setFundingPlan({ dealId: d.dealId, plan }), false, undefined, { tag: `fund:${d.dealId}` })}>{busyIcon(`fund:${d.dealId}`)}{isBusyTag(`fund:${d.dealId}`) ? "Planning…" : "Private Funding Plan"}</button>
+                        <button
+                          className="cloak-btn-secondary inline-flex items-center gap-1.5"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction<EphemeralNodeSpecDto>(
+                              "ephemeral_node_spec",
+                              { dealId: d.dealId, modelId: "Qwen/Qwen3-32B-FP8", engine: "vllm" },
+                              (spec) => setEphemeralSpec({ dealId: d.dealId, spec }),
+                              false,
+                              undefined,
+                              { tag: `node:${d.dealId}` }
+                            )
+                          }
+                        >
+                          {busyIcon(`node:${d.dealId}`)}
+                          {isBusyTag(`node:${d.dealId}`) ? "Preparing…" : "Private Node Setup"}
+                        </button>
+                        <button
+                          className="cloak-btn-secondary inline-flex items-center gap-1.5"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction<ShieldedFundingPlanDto>(
+                              "shielded_funding_plan",
+                              { dealId: d.dealId },
+                              (plan) => setFundingPlan({ dealId: d.dealId, plan }),
+                              false,
+                              undefined,
+                              { tag: `fund:${d.dealId}` }
+                            )
+                          }
+                        >
+                          {busyIcon(`fund:${d.dealId}`)}
+                          {isBusyTag(`fund:${d.dealId}`) ? "Planning…" : "Private Funding Plan"}
+                        </button>
                       </div>
                       {renderInlineNote(dealNotes[d.dealId] ?? null)}
-                      {(act.kind === "readyToVerify" || act.kind === "disputedWaiting" || (act.kind === "readyToReclaim" && d.stage === "disputed")) && (
+                      {(act.kind === "readyToVerify" ||
+                        act.kind === "disputedWaiting" ||
+                        (act.kind === "readyToReclaim" && d.stage === "disputed")) && (
                         <div className="space-y-1.5 border-t border-subtle pt-2">
-                          <textarea aria-label={`Hardware probe for ${d.dealId}`} rows={2} className="cloak-input w-full font-mono-cloak text-[11px]"
+                          <textarea
+                            aria-label={`Hardware probe for ${d.dealId}`}
+                            rows={2}
+                            className="cloak-input w-full font-mono-cloak text-[11px]"
                             placeholder="Paste nvidia-smi --query-gpu=name,memory.total,ecc.mode.current --format=csv,noheader"
                             value={probe} onChange={(e) => setProbeByDeal((prev) => ({ ...prev, [d.dealId]: e.target.value }))} />
                           <div className="flex flex-wrap gap-2">
                             <button className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={busy} onClick={() => {
                               if (!probe.trim()) {
-                                setDealNote(d.dealId, { tone: "info", text: `Paste nvidia-smi output above, or select Try Valid ${d.gpu} to test verification.` });
+                                setDealNote(d.dealId, {
+                                  tone: "info",
+                                  text: `Paste nvidia-smi output above, or select Try Valid ${d.gpu} to test verification.`,
+                                });
                                 return;
                               }
-                              void runAction<AlkahestDealDto>("verify_hardware", { dealId: d.dealId, rawText: probe }, (u) => setDealNote(d.dealId, u.hardwareReport?.passed ? { tone: "ok", text: "Hardware verified. Proof and receipt ready to copy." } : { tone: "warn", text: "Hardware mismatch — escrow eligible for reclaim." }), true, undefined, { tag: `verify:${d.dealId}`, onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }) });
+                              void runAction<AlkahestDealDto>(
+                                "verify_hardware",
+                                { dealId: d.dealId, rawText: probe },
+                                (u) =>
+                                  setDealNote(
+                                    d.dealId,
+                                    u.hardwareReport?.passed
+                                      ? {
+                                          tone: "ok",
+                                          text: "Hardware verified. Proof and receipt ready to copy.",
+                                        }
+                                      : {
+                                          tone: "warn",
+                                          text: "Hardware mismatch — escrow eligible for reclaim.",
+                                        }
+                                  ),
+                                true,
+                                undefined,
+                                {
+                                  tag: `verify:${d.dealId}`,
+                                  onErr: (m) => setDealNote(d.dealId, { tone: "err", text: m }),
+                                }
+                              );
                             }}>{busyIcon(`verify:${d.dealId}`)}{isBusyTag(`verify:${d.dealId}`) ? "Verifying…" : "Verify Hardware"}</button>
-                            <button className="cloak-btn-secondary" onClick={() => void copy(guardedHardwareProbeCommand(d.reference, d.dealId), "hardware check command")}>Copy SSH Command</button>
-                            <button className="cloak-btn-secondary" onClick={() => { const s = sampleHardwareProbe(d.gpu, d.gpuCount); setProbeByDeal((prev) => ({ ...prev, [d.dealId]: s.text })); }}>Try Valid {d.gpu}</button>
-                            <button className="cloak-btn-secondary" onClick={() => setProbeByDeal((prev) => ({ ...prev, [d.dealId]: "NVIDIA L40S, 48 GiB, ECC Off" }))}>Try Spoofed GPU</button>
+                            <button
+                              className="cloak-btn-secondary"
+                              onClick={() =>
+                                void copy(
+                                  guardedHardwareProbeCommand(d.reference, d.dealId),
+                                  "hardware check command"
+                                )
+                              }
+                            >
+                              Copy SSH Command
+                            </button>
+                            <button
+                              className="cloak-btn-secondary"
+                              onClick={() => {
+                                const s = sampleHardwareProbe(d.gpu, d.gpuCount);
+                                setProbeByDeal((prev) => ({ ...prev, [d.dealId]: s.text }));
+                              }}
+                            >
+                              Try Valid {d.gpu}
+                            </button>
+                            <button
+                              className="cloak-btn-secondary"
+                              onClick={() =>
+                                setProbeByDeal((prev) => ({
+                                  ...prev,
+                                  [d.dealId]: "NVIDIA L40S, 48 GiB, ECC Off",
+                                }))
+                              }
+                            >
+                              Try Spoofed GPU
+                            </button>
                           </div>
                         </div>
                       )}
                     {d.hardwareReport && (
                       <AlertBanner tone={d.hardwareReport.passed ? "ok" : "err"} title={d.hardwareReport.passed
-                        ? `Hardware Verified: ${d.hardwareReport.deliveredCount} × ${d.hardwareReport.deliveredGpu} (${d.hardwareReport.deliveredVramGb} GB)`
+                        ? `Hardware Verified: ${d.hardwareReport.deliveredCount} × ${
+                            d.hardwareReport.deliveredGpu
+                          } (${d.hardwareReport.deliveredVramGb} GB)`
                         : `Hardware Mismatch: ${d.hardwareReport.failureReasons.join("; ")}`} />
                     )}
                     {d.receipt && (
                       <div className="flex flex-wrap gap-2">
-                        <button className="cloak-btn-secondary" onClick={() => void copy(d.receipt!.shareableMarkdown, "verification proof")}>Copy Proof</button>
-                        <button className="cloak-btn-secondary" onClick={() => void copy(d.receipt!.receiptSha256, "receipt hash")}>Copy Receipt Hash</button>
+                        <button
+                          className="cloak-btn-secondary"
+                          onClick={() =>
+                            void copy(d.receipt!.shareableMarkdown, "verification proof")
+                          }
+                        >
+                          Copy Proof
+                        </button>
+                        <button
+                          className="cloak-btn-secondary"
+                          onClick={() => void copy(d.receipt!.receiptSha256, "receipt hash")}
+                        >
+                          Copy Receipt Hash
+                        </button>
                       </div>
                     )}
                     </SubtlePanel>
@@ -974,16 +1373,55 @@ function Planner({ state, storageKey, chatAvailable, openChat, onAnnounce }: Pro
                   return (
                     <SubtlePanel key={p.proposalId} className="space-y-1.5">
                       <div className={row}>
-                        <span className="min-w-0 font-semibold line-clamp-2"><bdi>{cleanDisplay(p.callerLabel) ?? "Connected Agent"}</bdi> → <bdi>{cleanDisplay(p.reference) ?? "Offer"}</bdi></span>
+                        <span className="min-w-0 font-semibold line-clamp-2">
+                          <bdi>{cleanDisplay(p.callerLabel) ?? "Connected Agent"}</bdi> → <bdi>{cleanDisplay(p.reference) ?? "Offer"}</bdi>
+                        </span>
                         <div className="flex shrink-0 items-center gap-1.5">
                           {expired && <StatusPill tone="amber">Expired</StatusPill>}
                           <span className="whitespace-nowrap font-semibold tabular-nums">{usd(p.totalCents)}</span>
                         </div>
                       </div>
-                      <p className="text-[12px] text-sec tabular-nums line-clamp-2">{grouped(p.gpuCount)} × {p.gpu} · {plural(p.hours, "hour")}{cleanDisplay(p.rationale) ? ` · ${p.rationale}` : ""}</p>
+                      <p className="text-[12px] text-sec tabular-nums line-clamp-2">
+                        {grouped(p.gpuCount)} × {p.gpu} · {plural(p.hours, "hour")}
+                        {cleanDisplay(p.rationale) ? ` · ${p.rationale}` : ""}
+                      </p>
                       <div className="flex flex-wrap gap-2">
-                        {!expired && <button className="cloak-btn-primary" disabled={busy} onClick={() => void runAction("resolve_proposal", { proposalId: p.proposalId, approve: true }, () => { setNotice("Proposal staged in simulation mode in Deals."); show("My deals"); }, true)}>Review & Stage</button>}
-                        <button className="cloak-btn-secondary" disabled={busy} onClick={() => void runAction("resolve_proposal", { proposalId: p.proposalId, approve: false }, () => setNotice(expired ? "Expired proposal dismissed." : "Proposal declined."), true)}>{expired ? "Dismiss Expired" : "Decline"}</button>
+                        {!expired && (
+                          <button
+                            className="cloak-btn-primary"
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(
+                                "resolve_proposal",
+                                { proposalId: p.proposalId, approve: true },
+                                () => {
+                                  setNotice("Proposal staged in simulation mode in Deals.");
+                                  show("My deals");
+                                },
+                                true
+                              )
+                            }
+                          >
+                            Review & Stage
+                          </button>
+                        )}
+                        <button
+                          className="cloak-btn-secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(
+                              "resolve_proposal",
+                              { proposalId: p.proposalId, approve: false },
+                              () =>
+                                setNotice(
+                                  expired ? "Expired proposal dismissed." : "Proposal declined."
+                                ),
+                              true
+                            )
+                          }
+                        >
+                          {expired ? "Dismiss Expired" : "Decline"}
+                        </button>
                       </div>
                     </SubtlePanel>
                   );

@@ -223,7 +223,13 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
   const [dedupe, setDedupe] = useState<WeightDedupeReportDto | null>(null);
   const [confirmDedupe, setConfirmDedupe] = useState(false);
   const [cs, setCs] = useState({ roots: [] as DiscoveredModelRootDto[], customDir: "", scan: null as CrossSeedScanResultDto | null });
-  const [insp, setInsp] = useState({ input: "", torrent: null as LocalTorrentInspectDto | null, sha: null as Sha256ProvenanceResponseDto | null, serverless: null as ServerlessVerifyDto | null, lastSha: "" });
+  const [insp, setInsp] = useState({
+    input: "",
+    torrent: null as LocalTorrentInspectDto | null,
+    sha: null as Sha256ProvenanceResponseDto | null,
+    serverless: null as ServerlessVerifyDto | null,
+    lastSha: "",
+  });
   const [pack, setPack] = useState({ folder: "", repoId: "", revision: "", license: "Apache-2.0" });
   const [pendingP2p, setPendingP2p] = useState<PendingP2pDownload | null>(null);
   const [pendingSeedId, setPendingSeedId] = useState<string | null>(null);
@@ -357,7 +363,12 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
     window.history.replaceState({}, "", url.toString());
   }, [devFixture]);
 
-  useEffect(() => { if (!posture.p2pAllowed) { setPendingP2p(null); setPendingSeedId(null); } }, [posture.p2pAllowed]);
+  useEffect(() => {
+    if (!posture.p2pAllowed) {
+      setPendingP2p(null);
+      setPendingSeedId(null);
+    }
+  }, [posture.p2pAllowed]);
   useEffect(() => { if (pendingSeedId && activeStatus?.seedBlocks?.[pendingSeedId]) setPendingSeedId(null); }, [pendingSeedId, activeStatus]);
   usePolling(devFixture === "live" && ongoing.length > 0, 1500, refreshStatus);
 
@@ -494,7 +505,13 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
         className="p-4 space-y-3"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <StatusPill tone={posture.p2pAllowed ? "green" : "neutral"}>{posture.p2pAllowed ? "Swarm Ready" : (flt.offlineOnly ? "Offline Catalog" : state.securityProfile)}</StatusPill>
+            <StatusPill tone={posture.p2pAllowed ? "green" : "neutral"}>
+              {posture.p2pAllowed
+                ? "Swarm Ready"
+                : flt.offlineOnly
+                  ? "Offline Catalog"
+                  : state.securityProfile}
+            </StatusPill>
             {ongoing.some((t) => canStopPhase(t.phase)) && (
               <button type="button" disabled={op.isBusy("stop")} onClick={() => void runSwarmOp("stop", async () => { await cloakIpc.stopModelShare(null); await refreshStatus(); })} className="cloak-btn-secondary text-err">Stop All</button>
             )}
@@ -619,7 +636,26 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-hairline">
                           <button type="button" onClick={() => openDetail(item)} className="cloak-btn-secondary text-[11px]">Model Card &amp; Files</button>
-                          <button type="button" disabled={busy || Boolean(item.downloadIssue) || !posture.httpsAllowed || opt?.isComplete === false || disk.status === "insufficient"} onClick={() => startOpenFaceDl(item.selection, opt?.includePatterns ?? [], "httpsOnly")} className="cloak-btn-primary text-[11px]">{busy ? "Downloading…" : "Download"}</button>
+                          <button
+                            type="button"
+                            disabled={
+                              busy ||
+                              Boolean(item.downloadIssue) ||
+                              !posture.httpsAllowed ||
+                              opt?.isComplete === false ||
+                              disk.status === "insufficient"
+                            }
+                            onClick={() =>
+                              startOpenFaceDl(
+                                item.selection,
+                                opt?.includePatterns ?? [],
+                                "httpsOnly"
+                              )
+                            }
+                            className="cloak-btn-primary text-[11px]"
+                          >
+                            {busy ? "Downloading…" : "Download"}
+                          </button>
                         </div>
                       </SubtlePanel>
                     );
@@ -711,7 +747,14 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
                         ? <button type="button" onClick={() => void runSwarmOp(`stop:${t.id}`, async () => { await cloakIpc.stopModelShare(t.id); await refreshStatus(); })} className="cloak-btn-secondary text-[11px]">Stop</button>
                         : <button type="button" onClick={() => setDismissed((p) => [...p, t.id])} className="cloak-btn-secondary text-[11px]">Dismiss</button>} />
                     {t.kind !== "seed" && t.totalBytes > 0 && (t.phase === "downloading" || t.phase === "verifying") && <ProgressBar percent={clampPct((t.downloadedBytes / t.totalBytes) * 100)} label={t.repoId} tone="ok" />}
-                    <p className="tabular-nums text-[11px] text-muted">{t.kind !== "seed" && <>↓ {formatBytes(t.downloadedBytes)} / {formatBytes(t.totalBytes)} ({formatSpeedBps(t.downloadSpeedBps)}) · </>}↑ {formatBytes(t.uploadedBytes)} ({formatSpeedBps(t.uploadSpeedBps)}) · {plural(t.livePeers, "peer", "peers")}</p>
+                    <p className="tabular-nums text-[11px] text-muted">
+                      {t.kind !== "seed" && (
+                        <>
+                          ↓ {formatBytes(t.downloadedBytes)} / {formatBytes(t.totalBytes)} (
+                          {formatSpeedBps(t.downloadSpeedBps)}) · </>
+                      )}
+                      ↑ {formatBytes(t.uploadedBytes)} ({formatSpeedBps(t.uploadSpeedBps)}) · {plural(t.livePeers, "peer", "peers")}
+                    </p>
                     {t.error && <p className="text-err text-[11px]">{friendlySwarmError(t.error)}</p>}
                   </SubtlePanel>
                 ))}
@@ -802,17 +845,41 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
               <p className="font-semibold">Offline Cryptographic Verifier</p>
               <p className="text-[11.5px] text-sec">Verify a .torrent file path, magnet: URI, 64-hex file SHA-256, or serverless BEP-44 DHT / Nostr NIP-35 kind:2003 JSON record completely offline.</p>
               <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); runInspect(); }}>
-                <input aria-label="Torrent, magnet, SHA-256, or BEP-44/Nostr JSON" maxLength={65536} value={insp.input} onChange={(e) => { inspectSeq.invalidate(); setInsp({ input: e.target.value, torrent: null, sha: null, serverless: null, lastSha: "" }); }} placeholder="Paste .torrent path, magnet:, 64-hex SHA-256, or BEP-44 / Nostr JSON…" className="cloak-input font-mono-cloak min-w-0 flex-1" />
+                <input
+                  aria-label="Torrent, magnet, SHA-256, or BEP-44/Nostr JSON"
+                  maxLength={65536}
+                  value={insp.input}
+                  onChange={(e) => {
+                    inspectSeq.invalidate();
+                    setInsp({
+                      input: e.target.value,
+                      torrent: null,
+                      sha: null,
+                      serverless: null,
+                      lastSha: "",
+                    });
+                  }}
+                  placeholder="Paste .torrent path, magnet:, 64-hex SHA-256, or BEP-44 / Nostr JSON…"
+                  className="cloak-input font-mono-cloak min-w-0 flex-1"
+                />
                 <button type="submit" disabled={!insp.input.trim() || op.isBusy("inspect")} className="cloak-btn-primary shrink-0">Inspect</button>
               </form>
               {insp.serverless && (
                 <SubtlePanel className="p-2.5 space-y-1 text-[11.5px]">
-                  <p className="font-semibold">{insp.serverless.kind === "nostrNip35" ? `Verified Nostr NIP-35 · ${insp.serverless.repoId}` : "Verified BEP-44 Signed DHT Pointer"}</p>
+                  <p className="font-semibold">
+                    {insp.serverless.kind === "nostrNip35"
+                      ? `Verified Nostr NIP-35 · ${insp.serverless.repoId}`
+                      : "Verified BEP-44 Signed DHT Pointer"}
+                  </p>
                   {(() => {
                     const ptr = insp.serverless.kind === "nostrNip35" ? insp.serverless.witnessPointer : insp.serverless;
                     return (
                       <>
-                        <StatusPill tone={ptr.trustedOfficialWitness ? "green" : "amber"}>{ptr.trustedOfficialWitness ? "Official OpenFace Witness" : "Valid Unpinned Signer"}</StatusPill>
+                        <StatusPill tone={ptr.trustedOfficialWitness ? "green" : "amber"}>
+                          {ptr.trustedOfficialWitness
+                            ? "Official OpenFace Witness"
+                            : "Valid Unpinned Signer"}
+                        </StatusPill>
                         <p className="font-mono-cloak text-[11px] text-muted break-all">v1: {ptr.infohashV1} · v2: {ptr.infohashV2}</p>
                       </>
                     );
@@ -829,7 +896,9 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
                 <SubtlePanel className="p-2.5 text-[11.5px] space-y-1">
                   {insp.sha.openfaceHits.map((h) => <p key={`${h.repoId}:${h.filePath}`}>OpenFace · <strong dir="auto">{h.repoId}</strong> · {h.filePath} ({plural(h.locallyVerifiedWitnesses, "verified signer", "verified signers")})</p>)}
                   {insp.sha.piratefaceHits.map((h) => <p key={`${h.repoId}:${h.path}`}>Pirate Face · <strong dir="auto">{h.repoId}</strong> · {h.path}</p>)}
-                  {insp.sha.openfaceHits.length === 0 && insp.sha.piratefaceHits.length === 0 && <p className="text-sec">No matches found in local snapshot.</p>}
+                  {insp.sha.openfaceHits.length === 0 && insp.sha.piratefaceHits.length === 0 && (
+                    <p className="text-sec">No matches found in local snapshot.</p>
+                  )}
                   {posture.canQueryControlPlane && insp.lastSha && (
                     <button type="button" disabled={op.isBusy("shaOnline")} onClick={() => {
                       const seq = inspectSeq.next();
@@ -941,8 +1010,19 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
       }} body={<p className="text-[12.5px] text-sec">Joining a BitTorrent swarm exposes your IP address to public trackers and peers. Cloak runs the worker inside OS confinement with uploads disabled until every file passes SHA-256 verification. Seeding stays OFF afterward unless you separately enable it.</p>} />
 
       <ConfirmModal open={pendingSeedId !== null} title="Start Read-Only Seeding?" confirmLabel={`Start Seeding (${formatSpeedBps(policy.uploadCapBps)})`} onClose={() => setPendingSeedId(null)} onConfirm={() => {
-        const id = pendingSeedId; setPendingSeedId(null);
-        if (id) void runSwarmOp(`seed:${id}`, async () => { await cloakIpc.startModelShareSeed({ installId: id, uploadCapBps: policy.uploadCapBps, allowDht: true, explicitSeedConsent: true }); await refreshStatus(); setNotice("Started confined read-only seeding."); });
+        const id = pendingSeedId;
+        setPendingSeedId(null);
+        if (id)
+          void runSwarmOp(`seed:${id}`, async () => {
+            await cloakIpc.startModelShareSeed({
+              installId: id,
+              uploadCapBps: policy.uploadCapBps,
+              allowDht: true,
+              explicitSeedConsent: true,
+            });
+            await refreshStatus();
+            setNotice("Started confined read-only seeding.");
+          });
       }} body={<p className="text-[12.5px] text-sec">Public BitTorrent peers can see your IP address. Uploads are capped at {formatSpeedBps(policy.uploadCapBps)} up to {formatBytes(policy.byteBudget)} or {policy.ttlHours} h.</p>} />
 
       <ConfirmModal open={confirmDedupe} title="Apply Copy-on-Write Deduplication?" confirmLabel="Reclaim Disk Space" onClose={() => setConfirmDedupe(false)} onConfirm={() => {

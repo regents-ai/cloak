@@ -30,8 +30,16 @@ interface OutcomeState {
 }
 
 type ReviewPayload =
-  | { kind: "revoke" | "eoa"; tx: ClearSignUnsignedTxDto; preview: ClearSignPreviewResponseDto }
-  | { kind: "safe"; safeTx: SafeTxInputDto; safePreview: SafeTxPreviewResponseDto };
+  | {
+      kind: "revoke" | "eoa";
+      tx: ClearSignUnsignedTxDto;
+      preview: ClearSignPreviewResponseDto;
+    }
+  | {
+      kind: "safe";
+      safeTx: SafeTxInputDto;
+      safePreview: SafeTxPreviewResponseDto;
+    };
 
 interface DefiFieldSpec {
   key: DefiFieldKey;

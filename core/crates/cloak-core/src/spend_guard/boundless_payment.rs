@@ -341,7 +341,14 @@ impl SpendLedger {
             }) {
                 return Err("Check your previous payment in Boundless activity.".into());
             }
-            match s.authorize_inner(&quote, policy, limits, Utc::now(), Some((id, payment)), None) {
+            match s.authorize_inner(
+                &quote,
+                policy,
+                limits,
+                Utc::now(),
+                Some((id, payment)),
+                None,
+            ) {
                 SpendDecision::Approved { reservation_id } => Ok(reservation_id),
                 SpendDecision::Rejected(reason) => Err(reason.to_string()),
                 SpendDecision::IdempotentReplay { .. } => {

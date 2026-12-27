@@ -28,7 +28,12 @@ const MAX_RPC_RESPONSE_BYTES: usize = 1 << 20;
 const MAX_AZTEC_BROKER_BODY_BYTES: usize = 4 * 1024 * 1024;
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const BLOCKED_BROKER_HEADERS: &[&str] = &[
-    "host", "cookie", "authorization", "proxy-authorization", "proxy-connection", "x-forwarded-for",
+    "host",
+    "cookie",
+    "authorization",
+    "proxy-authorization",
+    "proxy-connection",
+    "x-forwarded-for",
 ];
 
 /// Pinned `zk.money` v6 + Oxide L1/L2 constants (`prod-v6` / Aztec `6.0.0`).
@@ -52,8 +57,8 @@ impl ZkMoneyProfile {
 
     pub const TEE_REGISTRY: &'static str = "0x8b705c3519169f29850d156574ec377b686bd9cd";
     pub const NITRO_VALIDATOR: &'static str = "0x13114c5c847a414d20755dbc2ecbe00cc98039df";
-    pub const EXPECTED_PCR0_HEX: &'static str =
-        "4d28e5b10f51d67b1383f1cf738b567fe9e19efa6043d8470a5dad299d2e30c9e76e7493c0df7bb5e9c2cc2156348b73";
+    pub const EXPECTED_PCR0_HEX: &'static str = "4d28e5b10f51d67b1383f1cf738b567fe9e19efa6043d847\
+        0a5dad299d2e30c9e76e7493c0df7bb5e9c2cc2156348b73";
     pub const NAME_REGISTRY: &'static str = "0xa9863b8f573d62377d8987ccb9af6e0000f99d14a";
     pub const ACCOUNT_METADATA_REGISTRY: &'static str =
         "0xda79bae4485c40291363d885aae5b543d2d0efa9";
@@ -74,7 +79,9 @@ impl ZkMoneyProfile {
     pub const MAX_TAG_LENGTH: usize = 31;
 
     pub fn expected_pcr0_hash_hex() -> String {
-        encode_hex_0x(&keccak256(&hex::decode(Self::EXPECTED_PCR0_HEX).unwrap_or_default()))
+        encode_hex_0x(&keccak256(
+            &hex::decode(Self::EXPECTED_PCR0_HEX).unwrap_or_default(),
+        ))
     }
 }
 
@@ -93,7 +100,9 @@ pub fn normalize_zkmoney_tag(input: &str, domain: &str) -> Option<String> {
         && !tag.starts_with('-')
         && !tag.ends_with('-')
         && !tag.contains("--")
-        && tag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     valid.then_some(tag)
 }
 
@@ -104,7 +113,12 @@ pub fn display_zkmoney_handle(bare_tag: &str, domain: &str) -> String {
 /// Computes standard ENS `namehash` (`Keccak-256`).
 pub fn ens_namehash(fqdn: &str) -> [u8; 32] {
     let mut node = [0u8; 32];
-    for label in fqdn.trim().trim_matches('.').to_ascii_lowercase().rsplit('.') {
+    for label in fqdn
+        .trim()
+        .trim_matches('.')
+        .to_ascii_lowercase()
+        .rsplit('.')
+    {
         if label.is_empty() {
             continue;
         }
@@ -162,7 +176,9 @@ pub enum ZkMoneyInspectedLink {
 pub fn sanitize_zkmoney_note(raw: Option<&str>) -> Option<String> {
     let cleaned: String = raw?
         .chars()
-        .filter(|c| !c.is_control() && !matches!(*c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .filter(|c| {
+            !c.is_control() && !matches!(*c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
         .collect();
     let trimmed = cleaned.trim();
     (!trimmed.is_empty()).then(|| trimmed.chars().take(160).collect())
@@ -200,10 +216,14 @@ pub fn inspect_zkmoney_url(raw_url: &str) -> Option<ZkMoneyInspectedLink> {
     if parsed.scheme() != "https" || !matches!(host.as_str(), "wallet.zk.money" | "zk.money") {
         return None;
     }
-    let fragment = parsed.fragment().filter(|f| !f.is_empty() && f.len() <= MAX_FRAGMENT_CHARS)?;
+    let fragment = parsed
+        .fragment()
+        .filter(|f| !f.is_empty() && f.len() <= MAX_FRAGMENT_CHARS)?;
     match parsed.path().trim_end_matches('/') {
         "/request" => decode_request_fragment(fragment).map(ZkMoneyInspectedLink::PaymentRequest),
-        "/paylink" | "/claim" => decode_paylink_fragment(fragment).map(ZkMoneyInspectedLink::Paylink),
+        "/paylink" | "/claim" => {
+            decode_paylink_fragment(fragment).map(ZkMoneyInspectedLink::Paylink)
+        }
         _ => None,
     }
 }
@@ -224,8 +244,12 @@ pub(crate) fn cbor_read_arg(data: &[u8], idx: &mut usize, addl: u8) -> Option<u6
     match addl {
         0..=23 => Some(u64::from(addl)),
         24 => Some(u64::from(take(1, idx)?[0])),
-        25 => Some(u64::from(u16::from_be_bytes(take(2, idx)?.try_into().ok()?))),
-        26 => Some(u64::from(u32::from_be_bytes(take(4, idx)?.try_into().ok()?))),
+        25 => Some(u64::from(u16::from_be_bytes(
+            take(2, idx)?.try_into().ok()?,
+        ))),
+        26 => Some(u64::from(u32::from_be_bytes(
+            take(4, idx)?.try_into().ok()?,
+        ))),
         27 => Some(u64::from_be_bytes(take(8, idx)?.try_into().ok()?)),
         _ => None,
     }
@@ -337,13 +361,17 @@ fn cbor_text(map: &[(u64, CborVal)], key: u64) -> Option<&str> {
 }
 
 fn cbor_bytes32_hex(map: &[(u64, CborVal)], key: u64) -> Option<String> {
-    cbor_bytes(map, key).filter(|b| b.len() == 32).map(encode_hex_0x)
+    cbor_bytes(map, key)
+        .filter(|b| b.len() == 32)
+        .map(encode_hex_0x)
 }
 
 pub fn decode_request_fragment(fragment: &str) -> Option<ZkMoneyPaymentRequest> {
     let raw = B64URL.decode(fragment.trim().trim_end_matches('=')).ok()?;
     let map = decode_cbor_int_map(&raw)?;
-    let format = u8::try_from(cbor_uint(&map, 0)?).ok().filter(|f| (1..=3).contains(f))?;
+    let format = u8::try_from(cbor_uint(&map, 0)?)
+        .ok()
+        .filter(|f| (1..=3).contains(f))?;
     let req_id = cbor_bytes(&map, 1).filter(|b| b.len() == 16 || b.len() == 32)?;
     let requester_tag = normalize_zkmoney_tag(cbor_text(&map, 2)?, ZkMoneyProfile::ENS_DOMAIN)?;
     let amount_atomic = match &map.iter().find(|(k, _)| *k == 3)?.1 {
@@ -396,7 +424,10 @@ pub fn encode_v3_request_link(input: &V3RequestLinkInput<'_>) -> Option<String> 
         (0, CborVal::Uint(3)),
         (1, CborVal::Bytes(uuid::Uuid::new_v4().as_bytes().to_vec())),
         (2, CborVal::Text(bare)),
-        (3, CborVal::Bytes(input.amount_atomic.to_be_bytes().to_vec())),
+        (
+            3,
+            CborVal::Bytes(input.amount_atomic.to_be_bytes().to_vec()),
+        ),
         (4, CborVal::Text(input.token_symbol.trim().to_owned())),
         (5, CborVal::Uint(u64::from(input.token_decimals))),
     ];
@@ -418,7 +449,10 @@ pub fn encode_v3_request_link(input: &V3RequestLinkInput<'_>) -> Option<String> 
         }
     }
     let encoded = B64URL.encode(encode_cbor_int_map(&entries));
-    Some(format!("{}/request#{encoded}", ZkMoneyProfile::PAYLINK_DOMAIN))
+    Some(format!(
+        "{}/request#{encoded}",
+        ZkMoneyProfile::PAYLINK_DOMAIN
+    ))
 }
 
 pub fn decode_paylink_fragment(fragment: &str) -> Option<ZkMoneyPaylinkInspection> {
@@ -506,10 +540,15 @@ impl ZkMoneyFundingQuote {
         }
         let decimals = usize::from(asset.decimals());
         if frac_str.len() > decimals {
-            return Err(format!("{} supports at most {decimals} decimal places.", asset.symbol()));
+            return Err(format!(
+                "{} supports at most {decimals} decimal places.",
+                asset.symbol()
+            ));
         }
         let scale = 10u128.pow(u32::from(asset.decimals()));
-        let whole = whole_str.parse::<u128>().map_err(|_| "Funding amount is too large.".to_owned())?;
+        let whole = whole_str
+            .parse::<u128>()
+            .map_err(|_| "Funding amount is too large.".to_owned())?;
         let frac = if decimals == 0 {
             0
         } else {
@@ -549,7 +588,10 @@ impl ZkMoneyFundingQuote {
             )
         };
         let cap_note = if within_early {
-            format!("Within the ${} early-launch guidance cap.", ZkMoneyProfile::EARLY_LAUNCH_CAP_USD)
+            format!(
+                "Within the ${} early-launch guidance cap.",
+                ZkMoneyProfile::EARLY_LAUNCH_CAP_USD
+            )
         } else {
             format!(
                 "Exceeds the ${} early-launch guidance cap (hard policy ceiling ${}).",
@@ -608,7 +650,10 @@ pub struct ZkMoneyOxideVerification {
     pub portal_global_limit_atomic: Option<String>,
 }
 
-fn build_l1_tor_rpc(tor: &TorSocksResolver, rpc_url_opt: Option<&str>) -> Result<EvmRpcClient, String> {
+fn build_l1_tor_rpc(
+    tor: &TorSocksResolver,
+    rpc_url_opt: Option<&str>,
+) -> Result<EvmRpcClient, String> {
     let url = IntegrationHttp::validate_https_url(
         rpc_url_opt.unwrap_or(ZkMoneyProfile::DEFAULT_MAINNET_L1_RPC_URL),
         false,
@@ -621,7 +666,8 @@ fn build_l1_tor_rpc(tor: &TorSocksResolver, rpc_url_opt: Option<&str>) -> Result
         |e| e,
         |e| format!("Could not initialize Tor HTTP client: {e}"),
     )?;
-    Ok(EvmRpcClient::single(url.as_str(), client, None).with_max_response_bytes(MAX_RPC_RESPONSE_BYTES))
+    Ok(EvmRpcClient::single(url.as_str(), client, None)
+        .with_max_response_bytes(MAX_RPC_RESPONSE_BYTES))
 }
 
 /// Resolves a `yourname.zk.money` handle on Ethereum L1 strictly over Tor.
@@ -639,19 +685,33 @@ pub async fn resolve_zkmoney_handle_tor(
     let rpc = build_l1_tor_rpc(tor, rpc_url_opt)?;
     let owner_call = encode_call_words("ownerOf(bytes32)", &[node]);
     let owner_raw = rpc
-        .eth_call(ZkMoneyProfile::NAME_REGISTRY, &owner_call, None, "L1 ownerOf")
+        .eth_call(
+            ZkMoneyProfile::NAME_REGISTRY,
+            &owner_call,
+            None,
+            "L1 ownerOf",
+        )
         .await
         .map(|(_, b)| b)
         .unwrap_or_default();
     if owner_raw.len() < 32 || owner_raw[12..32].iter().all(|&b| b == 0) {
-        return Ok(ZkMoneyHandleLookup::Available { bare_tag: bare, handle, name_hash_hex });
+        return Ok(ZkMoneyHandleLookup::Available {
+            bare_tag: bare,
+            handle,
+            name_hash_hex,
+        });
     }
     let owner_hex = encode_hex_0x(&owner_raw[12..32]);
     let mut owner_word = [0u8; 32];
     owner_word[12..32].copy_from_slice(&owner_raw[12..32]);
     let rec_call = encode_call_words("getUserRecord(address)", &[owner_word]);
     let rec_raw = match rpc
-        .eth_call(ZkMoneyProfile::ACCOUNT_METADATA_REGISTRY, &rec_call, None, "L1 getUserRecord")
+        .eth_call(
+            ZkMoneyProfile::ACCOUNT_METADATA_REGISTRY,
+            &rec_call,
+            None,
+            "L1 getUserRecord",
+        )
         .await
     {
         Ok((_, b)) if b.len() >= 160 && !b[..32].iter().all(|&x| x == 0) => b,
@@ -664,7 +724,9 @@ pub async fn resolve_zkmoney_handle_tor(
             });
         }
     };
-    let rollup_version = u256_be_to_decimal(&rec_raw[32..64]).parse::<u64>().unwrap_or(0);
+    let rollup_version = u256_be_to_decimal(&rec_raw[32..64])
+        .parse::<u64>()
+        .unwrap_or(0);
     Ok(ZkMoneyHandleLookup::Resolved {
         bare_tag: bare,
         handle,
@@ -709,7 +771,9 @@ pub async fn verify_oxide_enclave_and_portal_tor(
                 .map(|b| u256_be_to_decimal(&b[..32]))
         }
     };
-    let portal_rollup_version = read_u256("rollupVersion()").await.and_then(|s| s.parse().ok());
+    let portal_rollup_version = read_u256("rollupVersion()")
+        .await
+        .and_then(|s| s.parse().ok());
     Ok(ZkMoneyOxideVerification {
         verified_at_unix: Utc::now().timestamp(),
         pcr0_matches_on_chain: on_chain.eq_ignore_ascii_case(&expected),
@@ -810,7 +874,9 @@ pub async fn execute_aztec_broker_http(
     let bytes = IntegrationHttp::read_bounded(&mut resp, MAX_AZTEC_BROKER_BODY_BYTES)
         .await
         .map_err(|e| match e {
-            BoundedHttpError::Oversized => "Aztec broker response exceeded 4 MiB limit.".to_string(),
+            BoundedHttpError::Oversized => {
+                "Aztec broker response exceeded 4 MiB limit.".to_string()
+            }
             BoundedHttpError::Transport => "Failed reading Aztec broker response.".to_string(),
         })?;
     Ok(AztecBrokerHttpOutcome {
