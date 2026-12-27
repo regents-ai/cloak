@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -33,6 +33,7 @@ pub const MAX_IPC_FRAME_BYTES: usize = 64 * 1024;
 pub const IPC_SOCKET_ENV: &str = "CLOAK_IPC_SOCKET";
 pub const IPC_ENDPOINT_FILE: &str = "cloakd.endpoint";
 const IPC_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONCURRENT_IPC_REQUESTS: usize = 16;
 
 /// Non-owning handle upgraded transiently per IPC request so the server task never keeps
 /// `ServiceInner` alive after the last `DesktopService` drops.
@@ -76,7 +77,8 @@ impl LocalIpcServer {
         handle: &tokio::runtime::Handle,
         weak_svc: WeakDesktopService,
     ) -> io::Result<Self> {
-        platform_ipc::start_listener(data_dir, handle, weak_svc, Arc::new(Notify::new()))
+        let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_REQUESTS));
+        platform_ipc::start_listener(data_dir, handle, weak_svc, Arc::new(Notify::new()), permits)
     }
 }
 
@@ -447,6 +449,7 @@ fn json_ok<T: Serialize>(value: T) -> IpcResponse {
 async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     weak_svc: WeakDesktopService,
+    permits: Arc<Semaphore>,
 ) {
     let _ = tokio::time::timeout(IPC_IO_TIMEOUT, async move {
         let mut reader = BufReader::new(stream);
@@ -461,7 +464,22 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 IpcResponse::err("frame_too_large", "IPC request exceeds 64 KiB limit.")
             }
             Ok(_) => match std::str::from_utf8(&line) {
-                Ok(text) => handle_request(&weak_svc, text.trim()),
+                Ok(text) => {
+                    let trimmed = text.trim().to_owned();
+                    match permits.acquire_owned().await {
+                        Ok(permit) => tokio::task::spawn_blocking(move || {
+                            let _permit = permit;
+                            handle_request(&weak_svc, &trimmed)
+                        })
+                        .await
+                        .unwrap_or_else(|_| {
+                            IpcResponse::err("internal_error", "IPC request handler aborted.")
+                        }),
+                        Err(_) => {
+                            IpcResponse::err("shutting_down", "Cloak service is shutting down.")
+                        }
+                    }
+                }
                 Err(_) => IpcResponse::err("invalid_utf8", "IPC request must be valid UTF-8."),
             },
         };
@@ -514,6 +532,7 @@ mod platform_ipc {
         handle: &tokio::runtime::Handle,
         weak_svc: WeakDesktopService,
         shutdown: Arc<Notify>,
+        permits: Arc<Semaphore>,
     ) -> io::Result<LocalIpcServer> {
         let (path, write_descriptor) = socket_path(data_dir);
         let parent = path
@@ -577,7 +596,13 @@ mod platform_ipc {
                     accepted = listener.accept() => {
                         let Ok((stream, _)) = accepted else { continue };
                         let ok = stream.peer_cred().map(|c| c.uid() == owner_uid).unwrap_or(false);
-                        if ok { tokio::spawn(serve_connection(stream, weak_svc.clone())); }
+                        if ok {
+                            tokio::spawn(serve_connection(
+                                stream,
+                                weak_svc.clone(),
+                                Arc::clone(&permits),
+                            ));
+                        }
                     }
                 }
             }
@@ -703,6 +728,7 @@ mod platform_ipc {
         handle: &tokio::runtime::Handle,
         weak_svc: WeakDesktopService,
         shutdown: Arc<Notify>,
+        permits: Arc<Semaphore>,
     ) -> io::Result<LocalIpcServer> {
         let sid = current_user_sid()?;
         let name = format!(
@@ -725,7 +751,11 @@ mod platform_ipc {
                         let Ok(next) = create_pipe(&pipe_name, &sid, false) else { break };
                         let inst = std::mem::replace(&mut waiting, next);
                         if conn.is_ok() {
-                            tokio::spawn(serve_connection(inst, weak_svc.clone()));
+                            tokio::spawn(serve_connection(
+                                inst,
+                                weak_svc.clone(),
+                                Arc::clone(&permits),
+                            ));
                         }
                     }
                 }
@@ -749,6 +779,7 @@ mod platform_ipc {
         _: &tokio::runtime::Handle,
         _: WeakDesktopService,
         _: Arc<Notify>,
+        _: Arc<Semaphore>,
     ) -> io::Result<LocalIpcServer> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,

@@ -42,7 +42,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const GENERIC_SERVER: &str = "Local server";
@@ -143,21 +143,27 @@ fn enrich_provider_evidence(
             }
         }
         "Ollama" => {
-            for ev in evidence.iter_mut().take(12) {
-                if probe.cancel.load(Ordering::Acquire) {
-                    return None;
+            let target_len = evidence.len().min(12);
+            std::thread::scope(|s| {
+                for ev in &mut evidence[..target_len] {
+                    s.spawn(move || {
+                        if probe.cancel.load(Ordering::Acquire) || Instant::now() >= probe.deadline
+                        {
+                            return;
+                        }
+                        if let Ok(body) = serde_json::to_vec(&json!({ "name": ev.exact_model_id }))
+                            && let Some(v) = probe
+                                .request("/api/show", Some(&body), MAX_META_BODY_BYTES)
+                                .as_ref()
+                                .and_then(response_json)
+                        {
+                            apply_ollama_show_metadata(ev, &v);
+                        }
+                    });
                 }
-                if Instant::now() >= probe.deadline {
-                    break;
-                }
-                if let Ok(body) = serde_json::to_vec(&json!({ "name": ev.exact_model_id }))
-                    && let Some(v) = probe
-                        .request("/api/show", Some(&body), MAX_META_BODY_BYTES)
-                        .as_ref()
-                        .and_then(response_json)
-                {
-                    apply_ollama_show_metadata(ev, &v);
-                }
+            });
+            if probe.cancel.load(Ordering::Acquire) {
+                return None;
             }
         }
         "mlx-exl3" => {
@@ -243,11 +249,7 @@ fn probe_single_server(
     if cancel.load(Ordering::Acquire) {
         return None;
     }
-    let probe = LoopbackProbe {
-        addr,
-        cancel,
-        deadline: Instant::now() + SERVER_PROBE_BUDGET,
-    };
+    let probe = LoopbackProbe::with_deadline(addr, cancel, Instant::now() + SERVER_PROBE_BUDGET);
     let resp = probe.request("/v1/models", None, MAX_MODELS_BODY_BYTES)?;
     let Some(root) = response_json(&resp).filter(|v| v["data"].is_array()) else {
         if !(matches!(hint, "mlx-serve" | GENERIC_SERVER)
@@ -702,12 +704,38 @@ fn locate_python_interpreters(data_dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+struct ProbeStop(AtomicBool, Mutex<()>, Condvar);
+
+impl ProbeStop {
+    fn new() -> Self {
+        Self(AtomicBool::new(false), Mutex::new(()), Condvar::new())
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn trigger(&self) {
+        let _g = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        self.0.store(true, Ordering::Release);
+        self.2.notify_all();
+    }
+
+    fn wait_step(&self, step: Duration, cancel: &AtomicBool) {
+        let g = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.is_stopped() && !cancel.load(Ordering::Acquire) {
+            let _ = self.2.wait_timeout(g, step);
+        }
+    }
+}
+
 fn probe_single_python(
     py: &Path,
     cancel: &AtomicBool,
+    stop: &ProbeStop,
     overall: Instant,
 ) -> Option<LoraToolchainReport> {
-    if cancel.load(Ordering::Acquire) || Instant::now() >= overall {
+    if cancel.load(Ordering::Acquire) || stop.is_stopped() || Instant::now() >= overall {
         return None;
     }
     const SCRIPT: &str = "import importlib.util as u,json,sys;\
@@ -731,8 +759,9 @@ fn probe_single_python(
         })
     });
     let deadline = overall.min(Instant::now() + TOOLCHAIN_PROBE_TIMEOUT);
+    let mut step = Duration::from_millis(5);
     let ok = loop {
-        if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+        if cancel.load(Ordering::Acquire) || stop.is_stopped() || Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
             break false;
@@ -740,12 +769,17 @@ fn probe_single_python(
         if let Ok(Some(st)) = child.try_wait() {
             break st.success();
         }
-        std::thread::sleep(Duration::from_millis(40));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !remaining.is_zero() {
+            stop.wait_step(step.min(remaining), cancel);
+            step = (step * 2).min(Duration::from_millis(40));
+        }
     };
+    if !ok {
+        return None;
+    }
     let bytes = reader?.join().ok()?;
-    let v = ok
-        .then(|| serde_json::from_slice::<Value>(&bytes).ok())
-        .flatten()?;
+    let v = serde_json::from_slice::<Value>(&bytes).ok()?;
     let has = |k: &str| v[k].as_bool().unwrap_or(false);
     let (has_unsloth, has_torch, has_mlx_lm) = (has("u"), has("tc"), has("m"));
     Some(LoraToolchainReport {
@@ -820,22 +854,36 @@ pub fn probe_lora_toolchain_blocking(data_dir: &Path, cancel: &AtomicBool) -> Lo
         _ => 1,
     };
     if !cancel.load(Ordering::Acquire) {
-        let deadline = Instant::now() + TOOLCHAIN_PROBE_TOTAL_BUDGET;
-        for py in locate_python_interpreters(data_dir) {
-            if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
-                break;
-            }
-            if let Some(c) = probe_single_python(&py, cancel, deadline)
-                && (rep.python_path.is_none() || rank(&c) > rank(&rep))
-            {
-                rep = LoraToolchainReport {
-                    probed: true,
-                    ram_gib,
-                    sidecar_path: rep.sidecar_path,
-                    ..c
-                };
-                if rep.unsloth_ready {
-                    break;
+        let candidates = locate_python_interpreters(data_dir);
+        if !candidates.is_empty() {
+            let deadline = Instant::now() + TOOLCHAIN_PROBE_TOTAL_BUDGET;
+            let stop = ProbeStop::new();
+            let mut results: Vec<Option<LoraToolchainReport>> = vec![None; candidates.len()];
+            std::thread::scope(|s| {
+                for (py, slot) in candidates.iter().zip(&mut results) {
+                    let stop_ref = &stop;
+                    s.spawn(move || {
+                        if let Some(c) = probe_single_python(py, cancel, stop_ref, deadline) {
+                            let done = c.unsloth_ready;
+                            *slot = Some(c);
+                            if done {
+                                stop_ref.trigger();
+                            }
+                        }
+                    });
+                }
+            });
+            for c in results.into_iter().flatten() {
+                if rep.python_path.is_none() || rank(&c) > rank(&rep) {
+                    rep = LoraToolchainReport {
+                        probed: true,
+                        ram_gib,
+                        sidecar_path: rep.sidecar_path,
+                        ..c
+                    };
+                    if rep.unsloth_ready {
+                        break;
+                    }
                 }
             }
         }
