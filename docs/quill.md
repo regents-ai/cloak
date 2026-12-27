@@ -24,6 +24,29 @@ If the transcript shows only a dot, stop listening and type in **Quill → Chat*
 4. Click the wave in the Mac menu bar to stop listening. In Cloak, you can also click the crown, press Escape or say “Stop listening”.
 5. Choose **Show conversation** to read the full transcript.
 
+### Correct a question
+
+Change your wording before you pause. The transcript updates in place. A clock means Quill is sending the question.
+One check means the model has started responding. Two checks mean the reply is complete. A stop symbol marks an interrupted turn.
+Between questions the microphone stays on, but the local model waits.
+
+### Find a control
+
+In **Local → Voice**, say “Show me the target language.” Then say “Actually, the source language.”
+The ring moves to the other control. This works for supported controls in the active Cloak window.
+It leaves the selection unchanged and needs no access to other apps.
+
+### Guide a running task
+
+With **Local Only** or an enforced offline session, start a Quill project task using the built-in local model.
+Open **Quill → Agents → Agent controls** and choose **Guide by voice** on that task.
+If a task is reading a daily report, try “Read the weekly report instead.” The same project permissions and review steps apply.
+
+Moving the pointer in Cloak, typing or switching apps pauses a guided task. Check the task before choosing **Resume**.
+Ending voice discards any direction still waiting to be sent. Use the task’s **Stop** button to end the task itself.
+
+### Dictate a draft
+
 An empty **Quick Bar** set to **Local** can also start a call. Choose an installed speech language first.
 To dictate a draft for review, hold **Control+Shift+Space**, release to edit and choose **Send** when ready.
 Escape cancels dictation. Earlier versions of macOS support on-device dictation where available.

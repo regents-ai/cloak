@@ -12,6 +12,7 @@ pub(super) fn render_quick_bar_strip(
     let state = win.shell_overlay_state(cx).expect("quick bar state");
     let landing = !state.quick_bar.model.visible;
     let live = state.call.is_some();
+    let guiding = state.call.as_ref().is_some_and(|call| call.task.is_some());
     let capture = state
         .call
         .as_ref()
@@ -99,29 +100,36 @@ pub(super) fn render_quick_bar_strip(
 
     let input_el: AnyElement = match qb.input {
         _ if live => div()
-            .id("voice-transcript")
+            .relative()
             .w_full()
             .min_w_0()
-            .rounded_lg()
-            .px_3()
-            .py_1()
-            .min_h(px(34.))
-            .max_h(px(96.))
-            .overflow_y_scroll()
-            .border_1()
-            .border_color(cx.theme().border)
-            .when_else(
-                qb.model.draft.is_empty(),
-                |v| v.child(UiSurface::quiet(label("Speak…", "Habla…"), cx)),
-                |v| {
-                    v.child(UiSurface::selectable_text(
-                        "voice-words",
-                        qb.model.draft.clone(),
-                        cx,
-                    ))
-                },
+            .child(
+                div()
+                    .id("voice-transcript")
+                    .w_full()
+                    .min_w_0()
+                    .rounded_lg()
+                    .px_3()
+                    .py_1()
+                    .min_h(px(34.))
+                    .max_h(px(96.))
+                    .overflow_y_scroll()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .when_else(
+                        qb.model.draft.is_empty(),
+                        |v| v.child(UiSurface::quiet(label("Speak…", "Habla…"), cx)),
+                        |v| {
+                            v.child(UiSurface::selectable_text(
+                                "voice-words",
+                                qb.model.draft.clone(),
+                                cx,
+                            ))
+                        },
+                    )
+                    .test_support(),
             )
-            .test_support()
+            .children(win.voice_ring("input", cx))
             .into_any_element(),
         Some(ref inp) => Textarea::new(inp)
             .accessibility_id("quick-bar-input")
@@ -131,7 +139,7 @@ pub(super) fn render_quick_bar_strip(
         None => UiSurface::quiet("Quick Bar initializing…", cx).into_any_element(),
     };
     let preparing = state.quick_bar_prepare.is_some();
-    let mut run = win.inspect_quick_bar_run(qb.active_run.as_ref(), qb.active_run_service_gen, cx);
+    let mut run = win.inspect_quick_bar_run(&qb, cx);
     let has_panel = run.activity_label.is_some()
         || run.answer_text.is_some()
         || run.error_text.is_some()
@@ -281,10 +289,15 @@ pub(super) fn render_quick_bar_strip(
                     cx,
                 ))
         });
+    let speaker = state
+        .call
+        .as_ref()
+        .and_then(conversation::VoiceCall::cue_id)
+        .or_else(|| qb.speech_id());
     let speech_active = voice
         .playback_state
         .active_turn()
-        .is_some_and(|turn| qb.speech_id().as_deref() == Some(turn));
+        .is_some_and(|id| speaker.as_deref() == Some(id));
     let speaking = speech_active
         && matches!(
             voice.playback_state,
@@ -327,6 +340,7 @@ pub(super) fn render_quick_bar_strip(
                 level.unwrap_or_default(),
                 pitch,
                 speaking,
+                win.voice_ring("mic", cx),
                 cx,
             )
         })
@@ -340,22 +354,68 @@ pub(super) fn render_quick_bar_strip(
         });
         None
     };
-    let answered = run.answer_text.is_some()
-        && run.activity_label.is_none()
-        && run.error_text.is_none()
-        && !run.cancelled;
+    let mark = |state, prior: Option<usize>, cx: &App| {
+        use TranscriptMark::*;
+        let (id, hint, icon) = match state {
+            Answered => (
+                "voice-answered",
+                label("Answered", "Respondido"),
+                LucideIcon::Check,
+            ),
+            Interrupted => (
+                "voice-interrupted",
+                label("Interrupted", "Interrumpido"),
+                LucideIcon::CircleStop,
+            ),
+            Received => (
+                "voice-sent",
+                label("Received by the model", "Recibido por el modelo"),
+                LucideIcon::Check,
+            ),
+            Sending => (
+                "voice-sending",
+                label("Sending…", "Enviando…"),
+                LucideIcon::Clock,
+            ),
+            Reply => (
+                "voice-reply",
+                label("Reply", "Respuesta"),
+                LucideIcon::MessageSquare,
+            ),
+        };
+        let id = prior.map_or_else(|| ElementId::from(id), |i| ElementId::from((id, i)));
+        let color = if state == Reply {
+            cx.theme().muted_foreground
+        } else {
+            cx.theme().primary
+        };
+        let tick = || BrandMark::icon(icon, 14.).text_color(color);
+        h_flex()
+            .id(id)
+            .flex_shrink_0()
+            .pt_1()
+            .child(tick())
+            .when(state == Answered, |row| {
+                row.child(div().ml(px(-7.)).child(tick()))
+            })
+            .aria_label(hint)
+            .tooltip(UiSurface::hint(hint))
+            .test_support()
+    };
     let sent = qb
         .last_prompt
         .as_ref()
         .filter(|_| has_panel && !in_review)
         .map(|prompt| {
-            let question = qb.question(prompt);
-            let (id, hint) = if answered {
-                ("voice-answered", label("Answered", "Respondido"))
+            let state = if run.answered() {
+                TranscriptMark::Answered
+            } else if run.cancelled || run.error_text.is_some() {
+                TranscriptMark::Interrupted
+            } else if run.received {
+                TranscriptMark::Received
             } else {
-                ("voice-sent", label("Sent", "Enviado"))
+                TranscriptMark::Sending
             };
-            let tick = || BrandMark::icon(LucideIcon::Check, 14.).text_color(cx.theme().primary);
             h_flex()
                 .id("quick-bar-question")
                 .gap_2()
@@ -363,19 +423,10 @@ pub(super) fn render_quick_bar_strip(
                 .items_start()
                 .child(div().flex_1().min_w_0().child(UiSurface::selectable_text(
                     "voice-example-question",
-                    question.to_owned(),
+                    qb.question(prompt).to_owned(),
                     cx,
                 )))
-                .child(
-                    h_flex()
-                        .id(id)
-                        .flex_shrink_0()
-                        .pt_1()
-                        .child(tick())
-                        .when(answered, |row| row.child(div().ml(px(-7.)).child(tick())))
-                        .tooltip(UiSurface::hint(hint))
-                        .test_support(),
-                )
+                .child(mark(state, None, cx))
         });
     let search = qb.searching()
         && !win.on_local_voice_page(cx)
@@ -556,6 +607,8 @@ pub(super) fn render_quick_bar_strip(
                     )
                 } else if live && preparing {
                     ("voice-asking", label("Asking…", "Preguntando…"))
+                } else if guiding {
+                    ("voice-task", label("Guiding task", "Guiando tarea"))
                 } else if level.is_none() {
                     ("voice-starting", label("Starting…", "Iniciando…"))
                 } else {
@@ -618,7 +671,14 @@ pub(super) fn render_quick_bar_strip(
             })
         })
         .children(transcript)
-        .when(!landing, |r| r.child(close));
+        .when(!landing, |r| {
+            r.child(
+                div()
+                    .relative()
+                    .child(close)
+                    .children(win.voice_ring("close", cx)),
+            )
+        });
     let editor = match qb.review.as_ref() {
         Some(editor) => Textarea::new(editor)
             .accessibility_id("quick-bar-draft")
@@ -638,11 +698,11 @@ pub(super) fn render_quick_bar_strip(
             .overflow_y_scroll()
             .track_scroll(&qb.transcript_scroll)
             .children(source)
-            .children(earlier.into_iter().enumerate().map(|(i, (user, text))| {
-                let (icon, content) = if user {
-                    (LucideIcon::Mic, qb.question(&text))
+            .children(earlier.into_iter().enumerate().map(|(i, (state, text))| {
+                let content = if state == TranscriptMark::Reply {
+                    &text
                 } else {
-                    (LucideIcon::MessageSquare, text.as_str())
+                    qb.question(&text)
                 };
                 h_flex()
                     .items_start()
@@ -653,7 +713,7 @@ pub(super) fn render_quick_bar_strip(
                         content,
                         cx,
                     )))
-                    .child(BrandMark::icon(icon, 14.).text_color(cx.theme().muted_foreground))
+                    .child(mark(state, Some(i), cx))
             }))
             .children(sent)
             .children(inline_panel)

@@ -4034,6 +4034,7 @@ async fn execute_ask_async(
                         resolved_url: &resolved_url,
                         model_id: &model_id,
                         is_local_builtin: !endpoint.is_external(),
+                        direct_reply,
                         reasoning_effort,
                     },
                     messages,
@@ -4049,13 +4050,12 @@ async fn execute_ask_async(
                 "stream_options": { "include_usage": true },
             }))
             .map_err(|e| AskFailure::NotSent(e.to_string()))?;
-            // A short structured reply can otherwise spend its full output budget on reasoning.
-            let (policy_body, _) = if direct_reply && !endpoint.is_external() {
-                cloak_core::local_ai_wave2::apply_thinking_budget_to_request(&raw_body, Some(0))
-            } else {
-                service.apply_local_inference_request_policy(&raw_body)
-            };
-            let body = apply_local_reasoning_effort(&policy_body, reasoning_effort);
+            let body = local_ask_body(
+                service,
+                &raw_body,
+                direct_reply && !endpoint.is_external(),
+                reasoning_effort,
+            );
             activity(if has_video_media {
                 format!("Decoding local MP4 video with {model_id}...")
             } else {
@@ -4898,7 +4898,24 @@ async fn execute_ask_async(
     Ok(completion)
 }
 
+// Local voice and other short replies use the same reasoning limit even
+// when a local tool is available. User-configured servers keep their own policy.
+fn local_ask_body(
+    service: &DesktopService,
+    raw: &[u8],
+    direct: bool,
+    effort: ReasoningEffort,
+) -> Vec<u8> {
+    let (body, _) = if direct {
+        cloak_core::local_ai_wave2::apply_thinking_budget_to_request(raw, Some(0))
+    } else {
+        service.apply_local_inference_request_policy(raw)
+    };
+    apply_local_reasoning_effort(&body, effort)
+}
+
 struct LocalMcpEndpoint<'a> {
+    direct_reply: bool,
     resolved_url: &'a str,
     model_id: &'a str,
     is_local_builtin: bool,
@@ -4916,6 +4933,7 @@ async fn run_local_external_mcp_tool_loop(
 ) -> Result<AskCompletion, AskFailure> {
     const MAX_ROUNDS: usize = 6;
     let LocalMcpEndpoint {
+        direct_reply,
         resolved_url,
         model_id,
         is_local_builtin,
@@ -4946,8 +4964,12 @@ async fn run_local_external_mcp_tool_loop(
         }
         let raw_body =
             serde_json::to_vec(&request).map_err(|e| AskFailure::NotSent(e.to_string()))?;
-        let (policy_body, _) = service.apply_local_inference_request_policy(&raw_body);
-        let body = apply_local_reasoning_effort(&policy_body, reasoning_effort);
+        let body = local_ask_body(
+            service,
+            &raw_body,
+            direct_reply && is_local_builtin,
+            reasoning_effort,
+        );
         set_thread_activity(
             target,
             format!(
@@ -7166,9 +7188,12 @@ async fn execute_agent_inner(
         }
         svc
     };
-    let pacing_gate = service
-        .get()
-        .skycloak_register_pacing_gate(&task.thread_id, task.run_gen);
+    let pacing_gate = service.get().skycloak_register_pacing_gate(
+        &task.thread_id,
+        task.run_gen,
+        (task.prepared.is_local_builtin && task.route_id == "local")
+            .then_some((task.policy_epoch, task.asst_msg_id)),
+    );
     agent_service.set_pacing_gate(Some(pacing_gate.clone()));
     #[cfg(feature = "pack-peer-bridge")]
     if let Some(note) = crate::domains::nanocode::delegation::continuation(service.get(), task) {

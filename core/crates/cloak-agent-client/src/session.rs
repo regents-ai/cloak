@@ -1340,8 +1340,12 @@ impl AgentService {
         let mut fatal_err: Option<AgentClientError> = None;
         let mut reset_worker = false;
         let mut cancel_worker = false;
+        let voice_gate = pacing_gate.as_ref().filter(|gate| gate.local_voice_source().is_some());
+        let reviewer = self.profile == WorkerProfile::Consult;
+        let superseded = |revision| voice_gate.is_some_and(|gate| gate.input_changed(revision));
+        let mut prediction_revision = 0;
 
-        loop {
+        'turn: loop {
             let cancel_fut = self.cancel_notify.notified();
             tokio::pin!(cancel_fut);
             cancel_fut.as_mut().enable();
@@ -1417,77 +1421,102 @@ impl AgentService {
                         fatal_err = Some(err);
                         break;
                     }
-                    // A file-free task may only continue after an observed tool request.
-                    // A silent nudge from the model loop is not a new user request.
-                    if model_calls > self.config.max_tool_calls
-                        || (!self.has_folder() && model_calls > tool_calls_executed)
-                    {
-                        fatal_err = Some(AgentClientError::LimitExceeded(
-                            "Model step limit reached.".to_owned(),
-                        ));
-                        reset_worker = true;
-                        break;
-                    }
-                    if let Some(gate) = pacing_gate.as_ref() {
-                        let p_cancel = self.cancel_notify.notified();
-                        tokio::pin!(p_cancel);
-                        p_cancel.as_mut().enable();
-                        let decision = if self.cancel_requested.load(Ordering::Acquire) {
-                            PacingDecision::Stopped("host_cancelled".into())
+                    // A spoken correction can replace only an in-flight local prediction.
+                    // Reuse the worker request and its original step allowance, never replay tools.
+                    let transport_res = loop {
+                        // A file-free task may only continue after an observed tool request.
+                        // A silent nudge from the model loop is not a new user request.
+                        if model_calls > self.config.max_tool_calls
+                            || (!self.has_folder() && model_calls > tool_calls_executed)
+                        {
+                            fatal_err = Some(AgentClientError::LimitExceeded(
+                                "Model step limit reached.".to_owned(),
+                            ));
+                            reset_worker = true;
+                            break 'turn;
+                        }
+                        if let Some(gate) = pacing_gate.as_ref() {
+                            let p_cancel = self.cancel_notify.notified();
+                            tokio::pin!(p_cancel);
+                            p_cancel.as_mut().enable();
+                            let (decision, revision) = if self.cancel_requested.load(Ordering::Acquire) {
+                                (PacingDecision::Stopped("host_cancelled".into()), 0)
+                            } else {
+                                tokio::select! {
+                                    biased;
+                                    () = &mut p_cancel => (PacingDecision::Stopped("host_cancelled".into()), 0),
+                                    d = gate.admit_with_revision(!reviewer) => d,
+                                }
+                            };
+                            prediction_revision = revision;
+                            match decision {
+                                PacingDecision::Proceed => {}
+                                PacingDecision::ProceedWithRedirect(note) => {
+                                    direction = Some(note);
+                                    final_answer = None;
+                                    turn_evidence.record_observation(
+                                        // A user instruction is context, never proof of work.
+                                        (ObservationSourceKind::StepHistory, ToolMutationClass::ReadOnly),
+                                        "skycloak_redirect",
+                                        "Applied task direction.".to_owned(),
+                                        None,
+                                        0,
+                                        true,
+                                    );
+                                }
+                                PacingDecision::Stopped(_) => {
+                                    self.cancel_requested.store(true, Ordering::Release);
+                                    continue 'turn;
+                                }
+                            }
+                        }
+                        let mut request_body = if voice_gate.is_some() && !reviewer {
+                            body.clone()
+                        } else {
+                            std::mem::take(&mut body)
+                        };
+                        if let Some(note) = direction.as_deref() {
+                            inject_redirect_into_responses_body(&mut request_body, note);
+                        }
+                        model_calls = model_calls.saturating_add(1);
+                        self.update_progress(session_gen, ProgressStage::WaitingForModel, None);
+
+                        let req = HostResponsesRequest {
+                            session_id: session_id.clone(),
+                            run_id: run_id.clone(),
+                            pinned_model: pinned_model.clone(),
+                            body: request_body,
+                            deadline: self.config.model_deadline,
+                        };
+                        let t_cancel = self.cancel_notify.notified();
+                        tokio::pin!(t_cancel);
+                        t_cancel.as_mut().enable();
+                        let changed = async {
+                            if let Some(gate) = voice_gate {
+                                gate.wait_for_new_input(prediction_revision).await;
+                            } else {
+                                std::future::pending::<()>().await;
+                            }
+                        };
+                        let response = if self.cancel_requested.load(Ordering::Acquire) {
+                            Err(AgentClientError::Cancelled)
                         } else {
                             tokio::select! {
                                 biased;
-                                () = &mut p_cancel => PacingDecision::Stopped("host_cancelled".into()),
-                                d = gate.admit_prediction(self.profile != WorkerProfile::Consult) => d,
+                                () = &mut t_cancel => Err(AgentClientError::Cancelled),
+                                () = quill_stopped() => Err(AgentClientError::Cancelled),
+                                () = changed => Err(AgentClientError::Cancelled),
+                                res = transport.responses(req) => res,
                             }
                         };
-                        match decision {
-                            PacingDecision::Proceed => {}
-                            PacingDecision::ProceedWithRedirect(note) => {
-                                direction = Some(note);
-                                turn_evidence.record_observation(
-                                    (
-                                        ObservationSourceKind::LiveToolObservation,
-                                        ToolMutationClass::ReadOnly,
-                                    ),
-                                    "skycloak_redirect",
-                                    "Applied task direction.".to_owned(),
-                                    None,
-                                    0,
-                                    true,
-                                );
-                            }
-                            PacingDecision::Stopped(_) => {
+                        if superseded(prediction_revision) {
+                            if reviewer {
                                 self.cancel_requested.store(true, Ordering::Release);
-                                continue;
+                                continue 'turn;
                             }
+                            continue;
                         }
-                    }
-                    if let Some(note) = direction.as_deref() {
-                        inject_redirect_into_responses_body(&mut body, note);
-                    }
-                    model_calls = model_calls.saturating_add(1);
-                    self.update_progress(session_gen, ProgressStage::WaitingForModel, None);
-
-                    let req = HostResponsesRequest {
-                        session_id: session_id.clone(),
-                        run_id: run_id.clone(),
-                        pinned_model: pinned_model.clone(),
-                        body,
-                        deadline: self.config.model_deadline,
-                    };
-                    let t_cancel = self.cancel_notify.notified();
-                    tokio::pin!(t_cancel);
-                    t_cancel.as_mut().enable();
-                    let transport_res = if self.cancel_requested.load(Ordering::Acquire) {
-                        Err(AgentClientError::Cancelled)
-                    } else {
-                        tokio::select! {
-                            biased;
-                            () = &mut t_cancel => Err(AgentClientError::Cancelled),
-                            () = quill_stopped() => Err(AgentClientError::Cancelled),
-                            res = transport.responses(req) => res,
-                        }
+                        break response;
                     };
                     match transport_res {
                         Ok(reply) => {
@@ -1653,7 +1682,12 @@ impl AgentService {
                     let tool_started = Instant::now();
                     let mutation_class = classify_tool_mutation(&matched.name, None);
                     turn_evidence.begin_in_flight_call(call_id.clone());
+                    let mut skipped = superseded(prediction_revision);
                     let outcome = match (matched.name.as_str(), policy) {
+                        _ if skipped => {
+                            turn_evidence.finish_in_flight_call(&call_id);
+                            Err(AgentClientError::Cancelled)
+                        }
                         ("read_file", _) => {
                             let rel_path =
                                 arguments.get("path").and_then(Value::as_str).unwrap_or("");
@@ -1895,17 +1929,24 @@ impl AgentService {
                             };
                             worker_slot = self.turn_worker_slot(session_gen, &run_id).await?;
                             turn_evidence.finish_in_flight_call(&call_id);
-                            turn_evidence.record_observation(
-                                (ObservationSourceKind::LiveToolObservation, mutation_class),
-                                name,
-                                summary.to_owned(),
-                                arguments
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .map(|action| crate::files::sha256_hex(action.as_bytes())),
-                                u64::try_from(tool_started.elapsed().as_millis()).unwrap_or(0),
-                                result.is_ok(),
-                            );
+                            skipped = name == "delegate_subtask"
+                                && matches!(result, Err(AgentClientError::Cancelled))
+                                && superseded(prediction_revision);
+                            // The child journal and checkpoint record a withdrawn review. It
+                            // neither proves completion nor counts as a failed requested action.
+                            if !skipped {
+                                turn_evidence.record_observation(
+                                    (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                    name,
+                                    summary.to_owned(),
+                                    arguments
+                                        .get("name")
+                                        .and_then(Value::as_str)
+                                        .map(|action| crate::files::sha256_hex(action.as_bytes())),
+                                    u64::try_from(tool_started.elapsed().as_millis()).unwrap_or(0),
+                                    result.is_ok(),
+                                );
+                            }
                             result.map(|out| {
                                 if out.pending_request.is_some() {
                                     pending_request = out.pending_request;
@@ -1926,6 +1967,7 @@ impl AgentService {
 
                     drop(worker_slot);
                     let saved = match &outcome {
+                        _ if skipped => record(Some("Skipped after a change of direction.")),
                         Ok((_, receipt)) => record(Some(receipt)),
                         Err(err) => record(Some(&format!("Tool failed ({}).", err.code()))),
                     };
@@ -1939,6 +1981,10 @@ impl AgentService {
                         continue;
                     }
                     let (ok, output) = match outcome {
+                        _ if skipped => {
+                            final_answer = None;
+                            (false, "Direction changed. Recheck the current state before continuing.".into())
+                        }
                         Ok((body, _)) => (true, body),
                         // A model can correct malformed arguments. Never prompt or pay for a
                         // follow-up after an action was denied or its one reviewer failed.
@@ -1986,6 +2032,13 @@ impl AgentService {
                 } => {
                     if !idle {
                         reset_worker = true;
+                    }
+                    // A staged action still needs human review even if the user took over.
+                    if !run_closed_for_review && superseded(prediction_revision) {
+                        final_answer = None;
+                        reset_worker = true;
+                        fatal_err = Some(AgentClientError::Cancelled);
+                        break;
                     }
                     if let Some(text) = answer {
                         final_answer = Some(text);

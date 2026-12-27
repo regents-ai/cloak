@@ -1110,6 +1110,8 @@ impl WorkspaceWindow {
             UiSurface::col().child(bar).child(body)
         });
         UiSurface::card("voice-note-create-card", cx)
+            .relative()
+            .children(self.voice_ring("voice-notes", cx))
             .when_some(title_in.as_ref(), |c, i| {
                 c.child(
                     Input::new(i)
@@ -1618,14 +1620,30 @@ impl WorkspaceWindow {
                     })
                 })
         };
+        let marked = |id: &'static str, button: AnyElement| {
+            div()
+                .relative()
+                .child(button)
+                .children(self.voice_ring(id, cx))
+        };
         let pair_row = UiSurface::row_wrap()
-            .child(language("translate-from", pair.0, true))
+            .child(marked(
+                "translate-from",
+                language("translate-from", pair.0, true).into_any_element(),
+            ))
             .child("→")
-            .child(language("translate-to", pair.1, false));
+            .child(marked(
+                "translate-to",
+                language("translate-to", pair.1, false).into_any_element(),
+            ));
         UiSurface::card("voice-section-translate", cx)
             .child(UiSurface::heading_sm("Translate"))
             .child(pair_row)
-            .child(UiSurface::input_bar("translate-input", input.as_ref(), run))
+            .child(UiSurface::input_bar(
+                "translate-input",
+                input.as_ref(),
+                marked("translate-run", run.into_any_element()),
+            ))
             .when_some(result, |el, text| {
                 el.child(
                     UiSurface::selectable_text("translation", text.clone(), cx).test_text(text),

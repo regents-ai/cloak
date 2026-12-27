@@ -451,7 +451,53 @@ fn compose_dictated_draft(initial_prefix: &str, transcript: &str) -> String {
     }
 }
 
-fn spoken_text_from_markdown(markdown: &str) -> String {
+/// Compare a live transcript to spoken output without changing the user's words.
+pub fn speech_words(text: &str, english: bool) -> String {
+    const DIGITS: [&str; 10] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    ];
+    const TENS: [&str; 9] = [
+        "ten", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    let lower = text.to_lowercase().replace(['’', '‘'], "'");
+    if !english {
+        return lower.unicode_words().collect::<Vec<_>>().join(" ");
+    }
+    let mut words: Vec<_> = lower
+        .unicode_words()
+        .map(|word| {
+            if let Some((a, b)) = word.split_once(',')
+                && (1..=3).contains(&a.len())
+                && !a.starts_with('0')
+                && b.len() == 3
+                && a.bytes().chain(b.bytes()).all(|d| d.is_ascii_digit())
+            {
+                return format!("{a}{b}");
+            }
+            let n = DIGITS
+                .iter()
+                .position(|&d| d == word)
+                .or_else(|| TENS.iter().position(|&n| n == word).map(|i| (i + 1) * 10));
+            n.map_or_else(|| word.to_owned(), |n| n.to_string())
+        })
+        .collect();
+    // “One thousand [and] eight” and “1,008” denote the same integer.
+    if let Some(i @ 1..) = words.iter().position(|s| s == "thousand") {
+        let j = i + 1 + usize::from(words.get(i + 1).is_some_and(|s| s == "and"));
+        if let Ok(high @ 1..=999) = words[i - 1].parse::<u32>()
+            && let Some(low @ 1..=999) = words.get(j).and_then(|s| s.parse::<u32>().ok())
+            && !words
+                .get(j + 1)
+                .is_some_and(|s| matches!(s.as_str(), "hundred" | "thousand" | "million"))
+        {
+            words.splice(i - 1..=j, [(high * 1000 + low).to_string()]);
+        }
+    }
+    words.join(" ")
+}
+
+/// Text shared by playback and its echo comparison, excluding unspoken links and code.
+pub fn spoken_text_from_markdown(markdown: &str) -> String {
     let (mut visible, mut rest) = (String::new(), markdown.trim());
     while let Some((before, hidden)) = rest.split_once("<think>") {
         visible.push_str(before);
@@ -685,10 +731,25 @@ struct DictationDraft {
     pitch_hz: u16,
     offer_mac_mic: bool,
     language: Option<&'static SpeechLanguage>,
+    revision: VoiceRevision,
     finalized_at: Option<Instant>,
     resumed: bool,
     text: String,
     result: Option<Result<(), String>>,
+}
+
+impl DictationDraft {
+    fn ready(&self) -> bool {
+        let grace = Duration::from_millis(if self.resumed { 1250 } else { 480 });
+        self.finalized_at.is_some_and(|at| at.elapsed() >= grace)
+    }
+}
+
+/// One identity for every wording of a sentence in this microphone session.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct VoiceRevision {
+    pub phrase: u64,
+    pub revision: u64,
 }
 
 pub enum VoiceInput {
@@ -704,6 +765,7 @@ pub struct DictationSession {
     updates: watch::Receiver<DictationDraft>,
     prefix: String,
     displayed: String,
+    delivered: Option<VoiceRevision>,
 }
 
 impl DictationSession {
@@ -740,42 +802,54 @@ impl DictationSession {
     /// Take one paragraph without closing the input. The reader appends a final
     /// segment and replaces only the tentative suffix under this same lock.
     pub fn next_voice_input(&mut self) -> Result<Option<VoiceInput>, String> {
-        let Some(mut dc) = self.manager.current_dictation(self.generation) else {
-            return Err(self
-                .updates
-                .borrow()
-                .result
-                .clone()
-                .and_then(Result::err)
-                .unwrap_or_else(|| "Voice ended.".into()));
-        };
+        // Meter updates never need the dictation lock or a copy of the words.
+        {
+            let draft = self.updates.borrow();
+            if let Some(result) = &draft.result {
+                return Err(result
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .unwrap_or_else(|| "Voice ended.".into()));
+            }
+            if draft.text.is_empty() || self.delivered == Some(draft.revision) && !draft.ready() {
+                return Ok(None);
+            }
+        }
+        let mut dc = self
+            .manager
+            .current_dictation(self.generation)
+            .ok_or_else(|| "Voice ended.".to_string())?;
         let Some(updates) = dc.updates.as_ref() else {
             return Ok(None);
         };
         let draft = updates.borrow();
-        if draft.text.is_empty() {
-            return Ok(None);
+        self.delivered = Some(draft.revision);
+        if dc.has_partial || !draft.ready() {
+            return Ok(Some(VoiceInput::Hearing(draft.text.clone())));
         }
-        // A loud sound may be a second clause, but background noise alone
-        // must not keep postponing a completed question.
-        let grace = Duration::from_millis(if draft.resumed { 1250 } else { 480 });
-        if !dc.has_partial && draft.finalized_at.is_some_and(|at| at.elapsed() >= grace) {
-            drop(draft);
-            updates.send_modify(|draft| {
-                draft.text.clear();
-                draft.finalized_at = None;
-                draft.resumed = false;
-            });
-            self.displayed.clear();
-            return Ok(Some(VoiceInput::Question(std::mem::take(
-                &mut dc.finalized_text,
-            ))));
-        }
-        if self.displayed == draft.text {
-            return Ok(None);
-        }
-        self.displayed.clone_from(&draft.text);
-        Ok(Some(VoiceInput::Hearing(draft.text.clone())))
+        drop(draft);
+        updates.send_modify(|draft| {
+            draft.text.clear();
+            draft.finalized_at = None;
+            draft.resumed = false;
+        });
+        Ok(Some(VoiceInput::Question(std::mem::take(
+            &mut dc.finalized_text,
+        ))))
+    }
+
+    /// Include words that arrived between the last UI frame and a manual takeover.
+    pub fn active_phrase(&self) -> Option<u64> {
+        let draft = self.updates.borrow();
+        (!draft.text.is_empty()).then_some(draft.revision.phrase)
+    }
+
+    /// A newer phrase may arrive while local context is being prepared off-thread.
+    pub fn voice_revision(&self) -> Option<VoiceRevision> {
+        let draft = self.updates.borrow();
+        self.delivered
+            .filter(|r| draft.result.is_none() && *r == draft.revision)
     }
 
     fn live_prefix(&self, current: &str) -> Option<String> {
@@ -2328,56 +2402,64 @@ impl DesktopService {
             let svc_stream = svc_bg.clone();
             let stream_ok = tokio::task::spawn_blocking(move || {
                 let Some(out) = stdout else { return false };
-                for line in BufReader::new(out).lines() {
-                    let Ok(line) = line else { return false };
-                    let line = line.trim();
+                let mut reader = BufReader::new(out);
+                let mut buf = String::new();
+                let mut last_meter = None;
+                loop {
+                    buf.clear();
+                    match reader.read_line(&mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(_) => return false,
+                    }
+                    let line = buf.trim();
                     if line.is_empty() {
                         continue;
                     }
-                    let Some(mut dc) = mgr_bg.current_dictation(dict_gen) else {
-                        return false;
-                    };
-                    if live && let Some(code) = line.strip_prefix("LANGUAGE: ") {
-                        if let Some(tx) = &dc.updates {
-                            tx.send_modify(|draft| {
-                                draft.language = SPEECH_LANGUAGES
-                                    .iter()
-                                    .find(|l| l.locale.split('-').next() == Some(code));
-                            });
-                        }
-                        continue;
-                    }
-                    if line == "TRY_BUILTIN" {
-                        if let Some(tx) = &dc.updates {
-                            tx.send_modify(|draft| draft.offer_mac_mic = true);
-                        }
-                        continue;
-                    }
-                    if line == "READY" || line.starts_with("LEVEL:") {
+                    let meter = if line == "READY" || line.starts_with("LEVEL:") {
                         let mut fields = line.split_ascii_whitespace().skip(1);
                         let level = fields
                             .next()
                             .and_then(|n| n.parse::<u8>().ok())
                             .unwrap_or(0)
                             .min(5);
-                        let pitch = fields
-                            .next()
-                            .and_then(|n| n.parse::<u16>().ok())
-                            .unwrap_or(0);
-                        let changed = dc.updates.as_ref().is_some_and(|sender| {
-                            sender.send_if_modified(|draft| {
-                                // A new burst of speech can precede the next partial.
-                                if level >= 4
-                                    && draft.input_level.is_some_and(|old| old < 4)
-                                    && draft.finalized_at.is_some()
-                                {
-                                    draft.resumed = true;
-                                }
-                                // The call samples pitch on its normal tick. Only a level
-                                // change needs to wake other workspace views.
-                                draft.pitch_hz = pitch;
-                                draft.input_level.replace(level) != Some(level)
-                            })
+                        let pitch = fields.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                        if last_meter.replace((level, pitch)) == Some((level, pitch)) {
+                            continue;
+                        }
+                        last_meter
+                    } else {
+                        None
+                    };
+                    let Some(mut dc) = mgr_bg.current_dictation(dict_gen) else {
+                        return false;
+                    };
+                    let session = &mut *dc;
+                    let Some(tx) = &session.updates else {
+                        return false;
+                    };
+                    if live && let Some(code) = line.strip_prefix("LANGUAGE: ") {
+                        let language = SPEECH_LANGUAGES
+                            .iter()
+                            .find(|l| l.locale.split('-').next() == Some(code));
+                        tx.send_modify(|draft| draft.language = language);
+                        continue;
+                    }
+                    if line == "TRY_BUILTIN" {
+                        tx.send_modify(|draft| draft.offer_mac_mic = true);
+                        continue;
+                    }
+                    if let Some((level, pitch)) = meter {
+                        let changed = tx.send_if_modified(|draft| {
+                            // A second clause can start before we have any new words.
+                            if level >= 4
+                                && draft.input_level.is_some_and(|old| old < 4)
+                                && draft.finalized_at.is_some()
+                            {
+                                draft.resumed = true;
+                            }
+                            draft.pitch_hz = pitch;
+                            draft.input_level.replace(level) != Some(level)
                         });
                         drop(dc);
                         if changed {
@@ -2385,37 +2467,63 @@ impl DesktopService {
                         }
                         continue;
                     }
-                    let (is_final, text) = if let Some(text) = line.strip_prefix("FINAL:") {
-                        (true, text.trim())
-                    } else if let Some(text) = line.strip_prefix("PARTIAL:") {
-                        (false, text.trim())
-                    } else {
-                        // Older helpers send one plain transcript in dictation mode.
-                        if live {
-                            continue;
-                        }
-                        (true, line)
+                    let (is_final, text) = match line.split_once(':') {
+                        Some(("FINAL", text)) => (true, text.trim()),
+                        Some(("PARTIAL", text)) => (false, text.trim()),
+                        _ if live => continue,
+                        _ => (true, line), // Older dictation helpers emit plain text.
                     };
-                    let timed_out = dc
+                    // Apple can emit a lone period for silence. It must not interrupt
+                    // playback, replace real words or reset a completed question's pause.
+                    if live && (!text.contains(char::is_alphanumeric) || text.contains('\u{fffd}'))
+                    {
+                        continue;
+                    }
+                    let timed_out = session
                         .deadline
                         .is_some_and(|deadline| Instant::now() >= deadline);
-                    let combined = compose_dictated_draft(&dc.finalized_text, text);
-                    dc.has_partial = !is_final || text.is_empty() || timed_out;
+                    // Some recognizers repeat the entire settled clause before new words.
+                    let prefix = &session.finalized_text;
+                    let combined = if live
+                        && prefix.contains(' ')
+                        && text
+                            .strip_prefix(prefix)
+                            .is_some_and(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+                    {
+                        if text == prefix && !session.has_partial {
+                            continue;
+                        }
+                        text.to_owned()
+                    } else {
+                        compose_dictated_draft(prefix, text)
+                    };
+                    if live {
+                        if combined.len() > MAX_TRANSCRIPT_BYTES {
+                            return false;
+                        }
+                        if !is_final && session.has_partial && tx.borrow().text == combined {
+                            continue;
+                        }
+                    }
+                    session.has_partial = !is_final || text.is_empty() || timed_out;
                     if is_final {
-                        dc.finalized_text.clone_from(&combined);
+                        session.finalized_text.clone_from(&combined);
                     }
-                    if let Some(sender) = &dc.updates {
-                        sender.send_modify(|draft| {
-                            draft.input_level.get_or_insert(0);
-                            if live {
-                                // Apple already heard a pause before emitting FINAL. Leave a
-                                // little room for a second clause. No timer promotes PARTIAL.
-                                draft.finalized_at = is_final.then(Instant::now);
-                                draft.resumed = false;
+                    tx.send_modify(|draft| {
+                        draft.input_level.get_or_insert(0);
+                        if live {
+                            if draft.text.is_empty() {
+                                draft.revision.phrase += 1;
                             }
-                            draft.text = combined;
-                        });
-                    }
+                            if draft.text != combined {
+                                draft.revision.revision += 1;
+                            }
+                            // Only a final starts the pause before a question.
+                            draft.finalized_at = is_final.then(Instant::now);
+                            draft.resumed = false;
+                        }
+                        draft.text = combined;
+                    });
                     drop(dc);
                     svc_stream.get().notify_workspace_updated(None);
                 }
@@ -2459,6 +2567,7 @@ impl DesktopService {
             updates,
             prefix: current_draft.to_owned(),
             displayed: current_draft.to_owned(),
+            delivered: None,
         })
     }
 

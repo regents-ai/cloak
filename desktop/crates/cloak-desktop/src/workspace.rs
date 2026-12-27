@@ -203,6 +203,7 @@ struct RailItemSpec {
     id: &'static str,
     label: &'static str,
     icon: AnyElement,
+    cue: Option<AnyElement>,
     selected: bool,
     compact: bool,
     layout: LayoutTier,
@@ -233,6 +234,7 @@ fn rail_item_button(
         .items_center()
         .justify_center()
         .child(spec.icon)
+        .children(spec.cue)
         .when_some(spec.badge.filter(|(n, _)| *n > 0), |el, (n, col)| {
             el.child(
                 div()
@@ -508,6 +510,7 @@ impl WorkspaceWindow {
                 ws.on_window_activated_check_private_unlock(cx);
                 ws.sync_update_preferences(cx);
             } else {
+                ws.voice_takeover(None, cx);
                 if ws.voice_visible_in_menu(cx) {
                     ws.finish_draft_dictation(cx);
                 } else {
@@ -1867,6 +1870,7 @@ impl WorkspaceWindow {
                 rail_item_button(
                     RailItemSpec {
                         id: sphere.id(),
+                        cue: self.voice_ring(sphere.id(), cx),
                         label: sphere.rail_label(),
                         icon: Self::sphere_rail_icon(sphere, rail_color(selected)),
                         selected,
@@ -1914,6 +1918,7 @@ impl WorkspaceWindow {
             rail_item_button(
                 RailItemSpec {
                     id,
+                    cue: self.voice_ring(id, cx),
                     label,
                     icon,
                     selected,
@@ -2847,6 +2852,9 @@ impl WorkspaceWindow {
         if window.has_active_dialog(cx) {
             return;
         }
+        if self.voice_call(cx) && !ev.is_held && ev.keystroke.key != "escape" {
+            self.voice_takeover(None, cx);
+        }
         if Self::is_explicit_shell_overlay_chord(&ev.keystroke) {
             if !self.is_command_wheel_open(cx) {
                 self.sync_command_wheel_visibility(cx);
@@ -3535,6 +3543,14 @@ impl Render for WorkspaceWindow {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .when(self.voice_call(cx), |root| {
+                root.capture_any_mouse_down(
+                    cx.listener(|this, _, _, cx| this.voice_takeover(None, cx)),
+                )
+                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                    this.voice_takeover(Some(ev.position), cx);
+                }))
+            })
             .capture_key_down(cx.listener(Self::handle_root_capture_key_down))
             .capture_key_up(cx.listener(Self::finish_push_to_talk))
             .on_key_down(cx.listener(Self::handle_root_key_down))

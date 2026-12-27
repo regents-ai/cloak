@@ -5,6 +5,7 @@
 mod conversation;
 mod quick_bar;
 mod voice_crown;
+mod voice_guide;
 
 use crate::shared_shell::from_core_profile;
 use crate::spheres::settings::{PageEntry, PageTarget, cloud_settings_anchor, search_pages};
@@ -113,6 +114,7 @@ pub struct QuickBarOverlayState {
     pub active_run: Option<(String, u64)>,
     pub active_run_service_gen: Option<u64>,
     pub last_prompt: Option<String>,
+    submitted: Option<(u64, cloak_desktop_service::domains::voice::VoiceRevision)>,
     pub attached_selection: Option<String>,
     source: Option<SharedString>,
     review: Option<Entity<TextareaState>>,
@@ -170,15 +172,35 @@ impl QuickBarOverlayState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranscriptMark {
+    Sending,
+    Received,
+    Answered,
+    Interrupted,
+    Reply,
+}
+
 #[derive(Debug, Clone, Default)]
 struct QuickBarRunView {
     stop_run: Option<(String, u64)>,
     activity_label: Option<String>,
     answer_text: Option<String>,
-    earlier: Vec<(bool, String)>,
+    earlier: Vec<(TranscriptMark, String)>,
     error_text: Option<String>,
     footer: Option<String>,
     cancelled: bool,
+    received: bool,
+}
+
+impl QuickBarRunView {
+    fn answered(&self) -> bool {
+        self.received
+            && self.answer_text.is_some()
+            && self.activity_label.is_none()
+            && self.error_text.is_none()
+            && !self.cancelled
+    }
 }
 
 #[derive(Default)]
@@ -208,6 +230,7 @@ impl ShellOverlayWindowState {
         self.quick_bar.offer_mac_mic = false;
         self.quick_bar.review = None;
         self.quick_bar.last_prompt = None;
+        self.quick_bar.submitted = None;
         self.quick_bar.last_sent_thread_id = None;
         self.quick_bar.active_run = None;
         self.quick_bar.active_run_service_gen = None;
@@ -1515,14 +1538,10 @@ impl WorkspaceWindow {
         )
     }
 
-    fn inspect_quick_bar_run(
-        &self,
-        active_run: Option<&(String, u64)>,
-        active_service_gen: Option<u64>,
-        cx: &App,
-    ) -> QuickBarRunView {
+    fn inspect_quick_bar_run(&self, qb: &QuickBarOverlayState, cx: &App) -> QuickBarRunView {
+        let active_run = qb.active_run.as_ref();
         let sess = self.session.read(cx);
-        if sess.locked || active_service_gen != Some(sess.service_generation) {
+        if sess.locked || qb.active_run_service_gen != Some(sess.service_generation) {
             return QuickBarRunView::default();
         }
         let Some((tid, run_gen)) = active_run else {
@@ -1547,13 +1566,24 @@ impl WorkspaceWindow {
             }
             _ => format!("Asking {}…", quick_bar_route_label(&t.selected_route_id)),
         });
-        let answer_text = t
-            .messages
-            .iter()
-            .rev()
-            .take_while(|m| m.role != "user")
-            .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
+        let last = t.messages.iter().rposition(|m| m.role == "user");
+        let question = last.map(|i| &t.messages[i]);
+        let current =
+            question.is_some_and(|m| Some(m.content.as_str()) == qb.last_prompt.as_deref());
+        let answer = last.filter(|_| current).and_then(|i| {
+            t.messages[i + 1..]
+                .iter()
+                .rev()
+                .find(|m| m.role == "assistant")
+        });
+        let answer_text = answer
+            .filter(|m| !m.content.trim().is_empty())
             .map(|m| m.content.clone());
+        // A queued request or a restored draft is not a model acknowledgement.
+        let received = answer.is_some_and(|m| {
+            !m.content.trim().is_empty()
+                && (is_running || !m.streaming && m.completion_status.is_none())
+        });
         let error_text = (!is_running)
             .then(|| match &t.run_state {
                 AgentRunState::NeedsReview { reason } => Some(format!("Needs review · {reason}")),
@@ -1579,29 +1609,44 @@ impl WorkspaceWindow {
         });
         // Use the very same thread that the local model sees. The most recent
         // question and its reply are already rendered with the live controls.
-        let earlier = t
-            .messages
-            .iter()
-            .rposition(|m| m.role == "user")
+        let earlier = last
+            .filter(|_| current)
             .map(|last| {
                 t.messages[..last]
                     .iter()
-                    .filter(|m| {
+                    .enumerate()
+                    .filter(|(_, m)| {
                         matches!(m.role.as_str(), "user" | "assistant")
                             && !m.content.trim().is_empty()
                     })
-                    .map(|m| (m.role == "user", m.content.clone()))
+                    .map(|(i, m)| {
+                        let mark = if m.role == "assistant" {
+                            TranscriptMark::Reply
+                        } else if t.messages.get(i + 1).is_some_and(|next| {
+                            next.role == "assistant"
+                                && !next.streaming
+                                && next.completion_status.is_none()
+                                && !next.content.trim().is_empty()
+                        }) {
+                            TranscriptMark::Answered
+                        } else {
+                            TranscriptMark::Interrupted
+                        };
+                        (mark, m.content.clone())
+                    })
                     .collect()
             })
             .unwrap_or_default();
         QuickBarRunView {
+            received,
             earlier,
             stop_run: active_run.filter(|_| t.can_stop()).cloned(),
             activity_label,
             answer_text,
             error_text,
             footer,
-            cancelled: t.run_state == AgentRunState::Stopped,
+            cancelled: t.run_state == AgentRunState::Stopped
+                || answer.is_some_and(|m| m.completion_status.is_some()),
         }
     }
 
@@ -1758,7 +1803,7 @@ impl WorkspaceWindow {
         {
             return;
         }
-        let run = self.inspect_quick_bar_run(qb.active_run.as_ref(), qb.active_run_service_gen, cx);
+        let run = self.inspect_quick_bar_run(qb, cx);
         if run.activity_label.is_some() || run.cancelled || run.error_text.is_some() {
             return;
         }
@@ -1859,11 +1904,7 @@ impl WorkspaceWindow {
             .shell_overlay_state(cx)
             .expect("shell overlay state")
             .quick_bar;
-        if prefer_answer
-            && let Some(answer) = self
-                .inspect_quick_bar_run(qb.active_run.as_ref(), qb.active_run_service_gen, cx)
-                .answer_text
-        {
+        if prefer_answer && let Some(answer) = self.inspect_quick_bar_run(qb, cx).answer_text {
             let answer = answer.trim();
             let q = qb
                 .last_prompt
@@ -1963,6 +2004,13 @@ impl WorkspaceWindow {
                 return false;
             };
             let generation = state.quick_bar.model.visibility_generation;
+            let revision = state
+                .call
+                .as_ref()
+                .and_then(conversation::VoiceCall::revision);
+            if live && revision.is_none() {
+                return false;
+            }
             let query = if live_prompt.is_empty() {
                 base_prompt.clone()
             } else {
@@ -1978,8 +2026,15 @@ impl WorkspaceWindow {
                     })
                     .await;
                 let _ = weak.update_in(cx, |this, window, cx| {
+                    if this.session.read(cx).service_generation != service_gen {
+                        return;
+                    }
                     let unchanged = ShellOverlayGlobal::mutate(&this.window_id, cx, |st| {
-                        if st.quick_bar.model.visibility_generation != generation {
+                        if st.quick_bar.model.visibility_generation != generation
+                            || st.call.is_some() != live
+                            || st.call.as_ref().and_then(conversation::VoiceCall::revision)
+                                != revision
+                        {
                             return false;
                         }
                         st.quick_bar_prepare = None;
@@ -2076,6 +2131,7 @@ impl WorkspaceWindow {
             st.quick_bar.last_sent_thread_id = Some(new_id.clone());
             st.quick_bar.active_run = run_gen.map(|g| (new_id.clone(), g));
             st.quick_bar.active_run_service_gen = run_gen.map(|_| service_gen);
+            st.quick_bar.submitted = st.call.as_ref().and_then(conversation::VoiceCall::revision);
             st.quick_bar.last_prompt = Some(base_prompt);
             st.quick_bar.transcript_scroll.scroll_to_bottom();
             st.quick_bar.last_status = run_gen.is_none().then(|| {

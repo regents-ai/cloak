@@ -127,6 +127,74 @@ fn audit_skycloak(g: &mut ServiceInner, event: &str, msg: &str) {
     let _ = g.ledger.record_audit("skycloak", 0, event, msg);
 }
 
+/// A listening session may steer only its original, on-device workspace task.
+/// Closing it withdraws any words that the worker has not consumed.
+pub struct VoiceTask(PredictionPacingGate);
+
+fn local_task<'a>(
+    g: &'a ServiceInner,
+    thread: &str,
+    generation: u64,
+) -> Option<&'a PredictionPacingGate> {
+    use super::{external_mcp::LocalAskMcp, workspace_agent::ChatMode};
+    use cloak_core::security_profile::SecurityProfile;
+    let gate = g.skycloak.pacing_gates.get(thread)?;
+    let (epoch, message) = gate.local_voice_source()?;
+    let scope = LocalAskMcp {
+        thread_id: thread,
+        mode: ChatMode::Agent,
+        run: Some((generation, epoch, message)),
+    };
+    let local = g.meta.offline_session_enforced
+        || crate::service::wire_to_profile(&g.meta.security_profile) == SecurityProfile::LocalOnly;
+    let session = g.workspace_agent.agent_sessions.get(thread)?;
+    let grant = g.workspace_agent.grants.get(&session.grant_id)?;
+    let bound = g.workspace_agent.thread_by_id(thread)?;
+    (!g.meta.locked
+        && local
+        && gate.run_gen() == generation
+        && scope.is_current(g)
+        && bound.effective_route_id() == "local"
+        && bound.project_grant_id.as_ref() == Some(&grant.id)
+        && !grant.revoked
+        && grant.generation == session.grant_generation
+        && session.preference_revision == g.preferences.revision_counter
+        && !session.service.has_peer_tool_handler())
+    .then_some(gate)
+}
+
+impl VoiceTask {
+    pub fn is_current(&self, service: &DesktopService) -> bool {
+        service.can_guide_by_voice(self.0.thread_id(), self.0.run_gen())
+    }
+
+    pub fn update(&self, service: &DesktopService, words: Option<&str>) -> bool {
+        let mut g = service.inner.lock().expect("service lock");
+        let accepted = local_task(&g, self.0.thread_id(), self.0.run_gen())
+            .is_some_and(|gate| gate.steer_by_voice(words));
+        if words.is_some() && accepted {
+            broadcast_workspace_update(&mut g, Some(self.0.thread_id().to_owned()));
+        }
+        accepted
+    }
+
+    pub fn take_over(&self) -> bool {
+        self.0.take_over()
+    }
+
+    pub fn pause(&self) {
+        if !self.take_over() {
+            self.0.withdraw_voice();
+        }
+    }
+}
+
+impl Drop for VoiceTask {
+    fn drop(&mut self) {
+        self.0.withdraw_voice();
+    }
+}
+
 impl DesktopService {
     /// Explicit startup-only crash recovery for `lite.sqlite3` pre-call WAL rows.
     /// Read/list operations never mutate WAL rows.
@@ -193,13 +261,31 @@ impl DesktopService {
             .map(PredictionPacingGate::snapshot)
     }
 
+    pub fn can_guide_by_voice(&self, thread: &str, generation: u64) -> bool {
+        local_task(
+            &self.inner.lock().expect("service lock"),
+            thread,
+            generation,
+        )
+        .is_some()
+    }
+
+    pub fn guide_by_voice(&self, thread: &str, generation: u64) -> Option<VoiceTask> {
+        let g = self.inner.lock().expect("service lock");
+        Some(VoiceTask(local_task(&g, thread, generation)?.clone()))
+    }
+
     /// Registers a fresh `before_prediction` pacing gate scoped to `(thread_id, run_gen)`.
     pub(crate) fn skycloak_register_pacing_gate(
         &self,
         thread_id: &str,
         run_gen: u64,
+        voice_source: Option<(u64, u64)>,
     ) -> PredictionPacingGate {
-        let gate = PredictionPacingGate::new(thread_id, run_gen);
+        let mut gate = PredictionPacingGate::new(thread_id, run_gen);
+        if let Some((epoch, message)) = voice_source {
+            gate = gate.with_local_voice_source(epoch, message);
+        }
         let mut g = self.inner.lock().expect("service lock");
         g.skycloak.last_completion_assessment = None;
         if let Some(prev) = g

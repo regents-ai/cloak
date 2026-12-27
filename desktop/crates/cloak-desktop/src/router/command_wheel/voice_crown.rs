@@ -67,6 +67,7 @@ pub(super) fn control(
     level: u8,
     pitch: f32,
     output: bool,
+    ring: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
     let still = cx.reduce_motion();
@@ -125,7 +126,8 @@ pub(super) fn control(
                         .p_0()
                         .when(output, |b| b.bg(rgb(0x8350dc)))
                         .child(glyph),
-                ),
+                )
+                .children(ring.map(|cue| div().absolute().size(px(62.)).child(cue))),
         )
         .into_any_element()
 }

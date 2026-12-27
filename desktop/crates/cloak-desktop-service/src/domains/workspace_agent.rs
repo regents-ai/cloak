@@ -4632,7 +4632,7 @@ impl DesktopService {
             AgentRunState::Preparing | AgentRunState::Running { .. }
         ) || g.workspace_agent.active_cancels.contains_key(thread_id)
         {
-            if saved_turn.is_some() {
+            if saved_turn.is_some() || spoken {
                 return Err(ServiceError::ExecutionBlocked(
                     "A turn is already in progress.".into(),
                 ));

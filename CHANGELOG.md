@@ -4,6 +4,11 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Correct a question as you speak. Quill waits for your pause, marks the words it sent and stays idle between questions.
+- Ask Voice to point out controls in Cloak. Say “Show me the target language” in **Local → Voice** to try it.
+- In **Quill → Agents → Agent controls**, guide a local project task by voice. Move the pointer to pause it.
+- Fixed a Mac audio routing issue that could leave Voice listening to a silent channel.
+
 ## v0.12.0-beta.5 (macOS Beta) — 2026-12-27
 
 - Set up a model from Quick Bar without losing your draft. Return to the same search and comparison.

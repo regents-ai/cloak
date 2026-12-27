@@ -12,6 +12,7 @@ use cloak_ui_kit::{
     ThemeTokens, UiSurface,
 };
 use gpui_kit::component::{Sizable as _, input::Input, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 const fn wal_status_label(status: LiteStepStatus) -> &'static str {
@@ -462,6 +463,24 @@ impl WorkspaceWindow {
                         },
                         cx,
                     ))
+                    .when(
+                        self.voice_available
+                            && !stopped
+                            && self.service.local_conversation_available()
+                            && self.service.can_guide_by_voice(&tid, rgen),
+                        |row| {
+                            row.child(Btn::v_win(
+                                format!("skycloak-voice-{key}"),
+                                "Guide by voice",
+                                Btn::Ghost,
+                                self.is_quick_bar_open(cx),
+                                move |this, window, cx| {
+                                    this.guide_task_by_voice(&tid, rgen, window, cx)
+                                },
+                                cx,
+                            ))
+                        },
+                    )
                     .child(Btn::view(
                         format!("skycloak-pace-stop-{key}"),
                         "Stop",

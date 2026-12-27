@@ -47,12 +47,31 @@ pub struct PacingSnapshot {
     pub waiting_before_prediction: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum VoiceDirection {
+    Idle,
+    Hearing,
+    // Ephemeral. Spoken words never enter the shared pacing snapshot.
+    Queued(String),
+}
+
 #[derive(Debug)]
 struct PacingInner {
+    voice: VoiceDirection,
+    input_revision: u64,
+    parent_revision: u64,
     state: PacingState,
     predictions_admitted: u32,
     pending_redirect: Option<String>,
     waiting_before_prediction: bool,
+}
+
+impl PacingInner {
+    fn interrupt_voice(&mut self) {
+        self.voice = VoiceDirection::Idle;
+        self.input_revision += 1;
+        self.state = PacingState::Paused { reason: "You took control.".into() };
+    }
 }
 
 /// Host-owned cooperative `before_prediction` gate scoped strictly to `(thread_id, run_gen)`.
@@ -61,6 +80,7 @@ pub struct PredictionPacingGate {
     thread_id: String,
     task_label: Option<String>,
     run_gen: u64,
+    local_voice_source: Option<(u64, u64)>,
     inner: Arc<Mutex<PacingInner>>,
     notify: Arc<Notify>,
 }
@@ -69,12 +89,26 @@ impl PredictionPacingGate {
     pub fn new(thread_id: impl Into<String>, run_gen: u64) -> Self {
         Self {
             thread_id: thread_id.into(), run_gen, task_label: None,
+            local_voice_source: None,
             inner: Arc::new(Mutex::new(PacingInner {
+                voice: VoiceDirection::Idle,
+                input_revision: 0,
+                parent_revision: 0,
                 state: PacingState::Running, predictions_admitted: 0,
                 pending_redirect: None, waiting_before_prediction: false,
             })),
             notify: Arc::new(Notify::new()),
         }
+    }
+
+    /// The desktop host supplies this only for a built-in local workspace run.
+    pub fn with_local_voice_source(mut self, policy_epoch: u64, message_id: u64) -> Self {
+        self.local_voice_source = Some((policy_epoch, message_id));
+        self
+    }
+
+    pub const fn local_voice_source(&self) -> Option<(u64, u64)> {
+        self.local_voice_source
     }
 
     pub fn with_task_label(mut self, label: String) -> Self {
@@ -102,13 +136,73 @@ impl PredictionPacingGate {
         let trimmed = instruction.into().trim().to_owned();
         if trimmed.is_empty() { return; }
         self.update_if_active(|g| {
+            g.voice = VoiceDirection::Idle;
             g.pending_redirect = Some(trimmed);
             if matches!(g.state, PacingState::Paused { .. }) { g.state = PacingState::Running; }
         });
     }
 
+    /// Only local tasks explicitly selected for voice use this path. Interim words
+    /// interrupt the old prediction once. They are never passed to the model.
+    pub fn steer_by_voice(&self, words: Option<&str>) -> bool {
+        if self.local_voice_source.is_none() { return false; }
+        let mut accepted = false;
+        self.update_if_active(|g| {
+            if g.pending_redirect.is_some() {
+                return; // Do not overwrite a typed direction.
+            }
+            if g.voice != VoiceDirection::Hearing {
+                g.input_revision += 1;
+            }
+            g.voice = match words {
+                None => VoiceDirection::Hearing,
+                Some(words) => VoiceDirection::Queued(words.to_owned()),
+            };
+            accepted = true;
+        });
+        accepted
+    }
+
+    /// Moving to Resume must not discard a correction made while already paused.
+    pub fn take_over(&self) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(g.state, PacingState::Paused { .. } | PacingState::Stopped { .. }) {
+            return false;
+        }
+        g.interrupt_voice();
+        drop(g);
+        self.notify.notify_waiters();
+        true
+    }
+
+    pub fn withdraw_voice(&self) {
+        self.update_if_active(|g| {
+            if g.voice != VoiceDirection::Idle {
+                g.interrupt_voice();
+            }
+        });
+    }
+
+    pub fn input_changed(&self, revision: u64) -> bool {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).input_revision != revision
+    }
+
+    pub async fn wait_for_new_input(&self, revision: u64) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.input_changed(revision) { return; }
+            notified.await;
+        }
+    }
+
     pub fn stop(&self, reason: impl Into<String>) {
-        if let Ok(mut g) = self.inner.lock() { g.state = PacingState::Stopped { reason: reason.into() }; }
+        if let Ok(mut g) = self.inner.lock() {
+            g.state = PacingState::Stopped { reason: reason.into() };
+            g.pending_redirect = None;
+            g.voice = VoiceDirection::Idle;
+        }
         self.notify.notify_waiters();
     }
 
@@ -140,16 +234,31 @@ impl PredictionPacingGate {
 
     /// A separate reviewer shares the pace, but cannot consume instructions meant for its parent.
     pub async fn admit_prediction(&self, accept_direction: bool) -> PacingDecision {
+        self.admit_with_revision(accept_direction).await.0
+    }
+
+    /// Capture the input revision atomically with the direction this prediction uses.
+    pub async fn admit_with_revision(&self, accept_direction: bool) -> (PacingDecision, u64) {
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             let decision = {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                match g.state.clone() {
+                let decision = match g.state.clone() {
                     PacingState::Stopped { reason } => {
                         g.waiting_before_prediction = false;
                         Some(PacingDecision::Stopped(reason))
+                    }
+                    // A reviewer belongs to the parent's prediction. Never spend the next
+                    // single step or consume a new instruction on an outdated review.
+                    _ if !accept_direction && self.local_voice_source.is_some()
+                        && (g.parent_revision != g.input_revision || g.pending_redirect.is_some()) => {
+                        Some(PacingDecision::Stopped("review_superseded".into()))
+                    }
+                    _ if g.voice == VoiceDirection::Hearing => {
+                        g.waiting_before_prediction = true;
+                        None
                     }
                     PacingState::Running | PacingState::StepOnce => {
                         g.waiting_before_prediction = false;
@@ -157,11 +266,20 @@ impl PredictionPacingGate {
                         if matches!(g.state, PacingState::StepOnce) {
                             g.state = PacingState::Paused { reason: "Paused after single step.".into() };
                         }
-                        let direction = if accept_direction { g.pending_redirect.take() } else { None };
+                        let direction = if accept_direction {
+                            g.parent_revision = g.input_revision;
+                            match std::mem::replace(&mut g.voice, VoiceDirection::Idle) {
+                                VoiceDirection::Queued(note) => Some(note),
+                                _ => g.pending_redirect.take(),
+                            }
+                        } else {
+                            None
+                        };
                         Some(direction.map_or(PacingDecision::Proceed, PacingDecision::ProceedWithRedirect))
                     }
                     PacingState::Paused { .. } => { g.waiting_before_prediction = true; None }
-                }
+                };
+                decision.map(|d| (d, g.input_revision))
             };
             if let Some(d) = decision { return d; }
             notified.await;
