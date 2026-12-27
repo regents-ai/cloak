@@ -1,5 +1,5 @@
-Cloak 0.12.0-beta.4 for Mac · Build 2682
+Cloak 0.12.0-beta.5 for Mac · Build 2696
 
-- On macOS 26 or later, start a local model. Click the microphone in Local → Voice or in the Local Quick Bar.
-- The microphone stays on when you switch apps. Click the wave in the menu bar to stop listening.
-- Ask a follow-up or interrupt a reply. Choose Show conversation for the full transcript.
+- Set up a model from Quick Bar without losing your draft. Return to the same search and comparison.
+- Rename a Quill chat without sending your draft, even during a reply. Search stays active when you open a result.
+- Follow requests in Apps → Live Activity. If the connection port is busy, free the port and choose Retry.

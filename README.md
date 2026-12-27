@@ -11,7 +11,8 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 
 [Download Cloak](https://regents.sh/cloak/download) · [Getting started](https://regents.sh/docs/cloak) · [Connect Claude Code](https://regents.sh/docs/cloak/claude-code) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
-> **Mac Beta · 0.12.0-beta.4 (2682)** On beta 3 or beta 4 build 2670, choose **Cloak → Check for Updates → Download → Install and Restart**.
+> **Mac Beta · 0.12.0-beta.5 (2696)** On beta 3 or 4, choose **Cloak → Check for Updates → Download → Install and Restart**.
+> Beta 5 keeps drafts during model setup. Search Settings for a model or page, or open **Apps → Live Activity** to follow requests.
 > On beta 1 or 2, choose **Settings → Updates → Beta → Check Now → Download & Verify**.
 > Open the verified installer, quit Cloak, replace Cloak in Applications and reopen it.
 > On 0.11.x, choose **Check for Updates**. Keep a backup of your data until you review the upgrade.
@@ -30,6 +31,7 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 **Talk to Quill on macOS 26 or later.** Starting with Mac beta 4 build 2682, open **Local → Voice** with a local model
 running. Click the microphone once, then pause for each spoken answer. You can interrupt or ask a follow-up.
 The microphone stays on when you switch apps. Click the wave in the Mac menu bar to stop listening.
+If the transcript shows only a dot, stop listening and type in **Quill → Chat**.
 
 Live voice needs microphone permission and an installed speech language. To dictate a draft you can review,
 hold **Control+Shift+Space** and release it when you finish speaking. Choose **Send** when ready.

@@ -1,6 +1,8 @@
 # Quill
 
-Select the pixel feather in the sidebar to open **Quill → Chat**. If an attachment needs attention, your draft stays in place. Preview files with matching names before removing one. Press Command+Option+1 on Mac or Ctrl+Alt+1 on Windows and Linux to return to your conversation. You can use Chat and supervise agents with prediction matching turned off.
+Select the feather in the sidebar to open **Quill → Chat**. If an attachment needs attention, your draft stays in place. Preview files with matching names before removing one. Press Command+Option+1 on Mac or Ctrl+Alt+1 on Windows and Linux to return to your conversation. You can use Chat and supervise agents with prediction matching turned off.
+
+In **Quill → Chat**, choose **… → Rename** beside a chat. Press Return to save or Esc to cancel. Your draft stays put. Choose **+ New** to start a chat outside the search results.
 
 | Section | What you can do |
 | --- | --- |
@@ -13,7 +15,8 @@ Select the pixel feather in the sidebar to open **Quill → Chat**. If an attach
 
 ## Talk to Quill
 
-Mac beta 4 adds live local conversations in build 2682. On build 2670, choose **Cloak → Check for Updates** first.
+Live local conversations require Mac beta 4 build 2682 or later. On earlier builds, choose **Cloak → Check for Updates**.
+If the transcript shows only a dot, stop listening and type in **Quill → Chat**.
 
 1. On macOS 26 or later, start a local model and open **Local → Voice**. To try it with the mic off, choose **Play example**.
 2. Click the microphone and allow access if asked. Ask “How many days are in six weeks?” Pause for a spoken answer.
