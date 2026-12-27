@@ -4,6 +4,24 @@
         <title>Cloak</title>
         <item>
             <title>0.12.0-beta.4</title>
+            <pubDate>Sat, 26 Dec 2026 16:30:52 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2682</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.4 for Mac · Build 2682
+
+- On macOS 26 or later, start a local model. Click the microphone in Local → Voice or in the Local Quick Bar.
+- The microphone stays on when you switch apps. Click the wave in the menu bar to stop listening.
+- Ask a follow-up or interrupt a reply. Choose Show conversation for the full transcript.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.4-2682/Regents-Cloak-0.12.0-beta.4-2682.dmg" length="145071676" type="application/octet-stream" sparkle:edSignature="8CLw3z+0cwnrsydAKh3GpwmXbU2+aFM7tDJsK6Qw5Jg/Yj7V8FBi0mj39GUdykxjhGKDxZo5skOaaETlixc9CQ=="/>
+        </item>
+        <item>
+            <title>0.12.0-beta.4</title>
             <pubDate>Sat, 26 Dec 2026 14:31:34 -0800</pubDate>
             <link>https://regents.sh/cloak</link>
             <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
