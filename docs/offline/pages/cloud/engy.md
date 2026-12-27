@@ -2,8 +2,6 @@
 
 Bittensor SN53 verified ZDR inference with per-request region, ZDR, and TOPLOC proof header controls.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **[Engy](https://engy.ai)** (`api.engy.ai/v1`, Bittensor **Subnet 53 / SN53**) focuses on **verified, zero-data-retention inference** across frontier open models—exposing per-request toggles for **certified Zero Data Retention (`x-engy-zdr`)**, **regional routing (`x-engy-region`)**, and **TOPLOC cryptographic verification (`x-engy-proof`)** using straightforward prepaid credits with no TAO wallet setup.
 
 > **How Engy connects Cloak's five pillars:** Engy lives in Cloak's **Private Cloud AI** workspace and works natively with [Chat](/docs/cloak/chat), [Connected Apps (Cloak Incognito)](/docs/cloak/apps), and [Private Data Mask](/docs/cloak/firewall). **Security Settings** (`All modes`) controls access, Tor routing (`settings.engyTor`), and instant cutoff under `Local only`.

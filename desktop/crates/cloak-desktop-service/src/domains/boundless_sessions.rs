@@ -504,6 +504,8 @@ pub struct CloudAgentRoutingSnapshot {
     pub routed_agent_count: usize,
     pub active_session_label: Option<String>,
     pub allowance_label: String,
+    #[serde(default)]
+    pub daily_cap_label: String,
     pub per_call_cap_micro_usd: u64,
     #[serde(default)]
     pub skipped_local_only_apps: Vec<String>,
@@ -1409,12 +1411,18 @@ impl DesktopService {
             let mins = s.remaining_secs.div_ceil(60);
             format!("{} · {rem} left ({mins}m)", s.rail.short_label())
         });
+        let daily_cap_label = match daily_caps.first() {
+            None => "No active cloud apps".to_owned(),
+            _ if daily_caps.len() > 1 => "Varies by app".into(),
+            Some(Some(cap)) => format_micro_usd(*cap),
+            Some(None) => "No daily cap".into(),
+        };
         let allowance_label = if let Some(ref sess) = active_session_label {
             sess.clone()
         } else if daily_caps.len() > 1 {
             "Daily caps vary by app".into()
-        } else if let Some(Some(cap)) = daily_caps.first() {
-            format!("{}/day per app", format_micro_usd(*cap))
+        } else if let Some(Some(_)) = daily_caps.first() {
+            format!("{daily_cap_label}/day per app")
         } else if cfg.spend_policy.enabled {
             format!("Up to {}/req", format_micro_usd(per_call_cap_micro_usd))
         } else {
@@ -1452,6 +1460,7 @@ impl DesktopService {
             routed_agent_count,
             active_session_label,
             allowance_label,
+            daily_cap_label,
             per_call_cap_micro_usd,
             skipped_local_only_apps,
             skipped_paused_apps,

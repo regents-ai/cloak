@@ -130,18 +130,8 @@ pub(crate) fn render_project_rail(
     let files_dis = locked || in_break || target.is_none();
     let active_grant = grant.filter(|g| !g.revoked);
     let c_ctx = ctx.clone();
-    let c1 = ctx.clone();
-    let c2 = ctx.clone();
-    let t2 = target.clone();
-    let connect = marked_btn(
-        "chat-project-rail-connect-folder",
-        BrandMark::icon(LucideIcon::Folder, 13.),
-        Format::pick(active_grant.is_some(), "Change Folder", "Connect Folder"),
-        false,
-        locked || in_break,
-        move |_, w, cx| connect_project_folder(&c1, w, cx),
-    )
-    .tooltip("Grant explicit read/stage access to a local folder (secrets excluded)");
+    let attach_ctx = ctx.clone();
+    let file_target = target.clone();
     let add_file = marked_btn(
         "chat-project-rail-add-file",
         BrandMark::icon(LucideIcon::Paperclip, 13.),
@@ -149,8 +139,8 @@ pub(crate) fn render_project_rail(
         false,
         files_dis,
         move |_, w, cx| {
-            if let Some((s, r)) = t2.clone() {
-                attach_local_file(&c2, s, r, w, cx);
+            if let Some((s, r)) = file_target.clone() {
+                attach_local_file(&attach_ctx, s, r, w, cx);
             }
         },
     )
@@ -165,14 +155,39 @@ pub(crate) fn render_project_rail(
                 set_pane_open(&win_id, true, false, w, cx);
             }
             c_ctx.notify(cx);
-        })
-        .sub_bar(
+        });
+    let mut hdr = h_between(4.).child(UiSurface::heading_xs("Project Files"));
+    if let Some(g) = active_grant {
+        let c = ctx.clone();
+        let change = marked_btn(
+            "chat-project-rail-connect-folder",
+            BrandMark::icon(LucideIcon::Folder, 13.),
+            "Change Folder",
+            false,
+            locked || in_break,
+            move |_, w, cx| connect_project_folder(&c, w, cx),
+        )
+        .tooltip("Choose a folder for this project");
+        drawer = drawer.sub_bar(
             UiSurface::bar()
                 .id("chat-project-rail-actions")
                 .gap_1()
-                .child(connect)
+                .child(change)
                 .child(add_file),
         );
+        let gid = g.id.clone();
+        hdr = hdr.child(
+            ctx.svc_act(
+                "chat-project-rail-revoke",
+                "Disconnect",
+                Btn::Ghost,
+                move |s| s.workspace_revoke_grant(&gid),
+            )
+            .tooltip("Revoke folder access immediately"),
+        );
+    } else {
+        hdr = hdr.child(add_file);
+    }
     if let Some(p) = patch {
         drawer = drawer.child(diff_jump_card(p, fw, &ctx, cx));
     }
@@ -193,19 +208,6 @@ pub(crate) fn render_project_rail(
             inset_box(cx)
                 .child(UiSurface::heading_xs(format!("Files ({})", atts.len())))
                 .children(rows),
-        );
-    }
-    let mut hdr = h_between(4.).child(UiSurface::heading_xs("Project Files"));
-    if let Some(g) = active_grant {
-        let gid = g.id.clone();
-        hdr = hdr.child(
-            ctx.svc_act(
-                "chat-project-rail-revoke",
-                "Disconnect",
-                Btn::Ghost,
-                move |s| s.workspace_revoke_grant(&gid),
-            )
-            .tooltip("Revoke folder access immediately"),
         );
     }
     let mut list = v_flex()

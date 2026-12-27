@@ -2,8 +2,6 @@
 
 Offline EVM wallet creation/import, device-only Keychain/DPAPI/oo7 custody, .cloakvault encrypted recovery, failure modes, and the 30-day zkAPI deposit limit.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 > **Unaudited software (`0.11.5`, tag `v0.11.5`):** Regents Cloak (`0.11.5`) has **not** completed an independent third-party security audit. Treat Cloak's built-in wallets as **small working balances only** (for example, `$5–$50`), not cold storage.
 
 Regents Cloak creates **zero Regents wallet custody** and **zero iCloud or cloud keychain sync**. Every crypto payment and private-wallet rail generates its key material strictly inside your computer's native sealed hardware/OS store (**macOS Data Protection Keychain**, **Windows DPAPI**, or **Linux Freedesktop Secret Service** via `oo7`)—and Cloak `0.10.6` pairs offline EVM wallet creation/import, hardened `.cloakvault` & `.cloakzcash` encrypted backups, Tempo `T14` retired-root-key cleanup, and strictly isolated Zcash vaulting with macOS `LAContext` Touch ID signing (`OwnerAuth`), `memset_s` recovery zeroization, OS-keyring `SecretStore` keys, and a zero-Keychain-prompt 3-boundary **Wallet Backup Boundaries** card in **Settings → General**.

@@ -135,18 +135,27 @@ fn activity_row(ev: ConnectedActivity) -> LiveActivityRow {
     }
 }
 
-fn render_act_row(r: &LiveActivityRow, ix: usize, cx: &mut Context<WorkspaceWindow>) -> AnyElement {
+fn render_act_row(r: &LiveActivityRow, ix: usize, expanded: bool, cx: &mut Context<WorkspaceWindow>) -> AnyElement {
     let tone = match r.outcome {
         "Allowed" | "Scrubbed" => NoticeTone::LiveGreen,
         "Blocked" | "Denied" | "Failed" => NoticeTone::ErrorRed,
         "Revoked" => NoticeTone::SecurityOrange,
         _ => NoticeTone::Neutral,
     };
+    let system = r.seq > 0 && r.source == "system";
     let right = h_flex()
         .flex_shrink_0()
         .gap_2()
         .items_center()
-        .child(StatusPill::label(r.outcome, tone, cx))
+        .when(system, |el| {
+            let seq = r.seq;
+            el.child(Btn::v_ghost(("activity-details", ix), if expanded { "Hide" } else { "Details" },
+                move |t, cx| t.update_apps_ui(cx, |st| st.activity_detail_seq = (!expanded).then_some(seq)), cx)
+                .aria_expanded(expanded)
+                .accessibility_label(format!("Details for {} · #{seq}", r.title))
+                .tooltip(format!("{} · #{seq}", r.title)))
+        })
+        .when(!system, |el| el.child(StatusPill::label(r.outcome, tone, cx)))
         .when(r.request_id.is_none(), |el| {
             let ts = UiSurface::quiet(r.timestamp_label.clone(), cx);
             el.child(ts.font_features(ThemeTokens::tabular_nums()))
@@ -154,12 +163,28 @@ fn render_act_row(r: &LiveActivityRow, ix: usize, cx: &mut Context<WorkspaceWind
     let id_el = r
         .request_id
         .map_or_else(|| ("apps-act-row", ix).into(), ElementId::Uuid);
-    let title = format!("[{}] {}", r.category, Format::end_truncate(&r.title, 60));
-    let sub = format!(
-        "{} · {}",
-        Format::end_truncate(&r.source, 32),
-        Format::end_truncate(&r.detail, 52)
-    );
+    let (title, sub) = if system {
+        let title = r.detail.strip_prefix("Deep link navigated to sphere '")
+            .and_then(|s| s.strip_suffix(")."))
+            .and_then(|s| s.split_once("' (sub="))
+            .map(|(sphere, page)| {
+                let label = |s: &str| {
+                    let mut s = s.replace(['-', '_'], " ");
+                    if let Some(first) = s.get_mut(0..1) { first.make_ascii_uppercase(); }
+                    s
+                };
+                if page == "default" { label(sphere) } else { format!("{} › {}", label(sphere), label(page)) }
+            })
+            .unwrap_or_else(|| r.detail.clone());
+        let sub = if expanded {
+            format!("{} · #{} · {}", r.title, r.seq, r.source)
+        } else {
+            r.category.to_string()
+        };
+        (title, sub)
+    } else {
+        (r.title.clone(), format!("{} · {}", Format::middle_truncate(&r.source, 36), r.detail))
+    };
     let item = VirtualList::row(
         id_el,
         48.0,
@@ -291,7 +316,7 @@ impl WorkspaceWindow {
         let sess = self.session.read(cx);
         let audit = self.service.data_dir().join("permissions/audit.json");
         let key = (
-            sess.cursor_seq,
+            self.service.activity_cursor(sess.service_generation).ok()?,
             recent.first().map(|r| r.id),
             cloak_core::file_stamp(&audit),
         );
@@ -299,11 +324,7 @@ impl WorkspaceWindow {
             return Some(ui.cached_audit_rows.clone());
         }
         let g = sess.service_generation;
-        let snap = self
-            .service
-            .snapshot()
-            .ok()
-            .filter(|s| !s.locked && s.service_generation == g)?;
+        let audit = self.service.ledger_activity(g).ok()?;
         let mut fresh: Vec<_> = self
             .service
             .list_unified_activity(g)
@@ -311,18 +332,20 @@ impl WorkspaceWindow {
             .into_iter()
             .map(activity_row)
             .collect();
-        fresh.extend(snap.recent_audit.into_iter().rev().map(|ev| {
+        fresh.extend(audit.into_iter().rev().map(|(ev, time)| {
             let k = ev.event_kind.as_str();
             let prop = k.contains("proposal") || k.contains("owner") || k.contains("attempt");
             LiveActivityRow {
                 request_id: None,
                 seq: ev.sequence,
                 category: if prop { "Proposals" } else { "Lifecycle" },
-                source: format!("SQLite Ledger · {}", ev.proposal_id),
+                source: ev.proposal_id,
                 title: ev.event_kind,
                 detail: ev.opaque_message,
                 outcome: "Logged",
-                timestamp_label: format!("seq #{}", ev.sequence),
+                timestamp_label: chrono::DateTime::parse_from_rfc3339(&time)
+                    .map(|ts| ts.with_timezone(&chrono::Utc).format("%b %d · %H:%M UTC").to_string())
+                    .unwrap_or_else(|_| format!("#{}", ev.sequence)),
             }
         }));
         let st = self.apps_ui_mut(cx);
@@ -443,22 +466,40 @@ impl WorkspaceWindow {
                     .child(search_field),
             )
             .render(cx);
-        let empty = EmptyState::new(
-            "apps-activity-empty",
-            "No matching activity events",
-            "Clear filters or trigger a Connected App or review action to record events.",
-        );
-        let list = VirtualList::uniform_or_empty(
+        let empty = if q.is_empty() && cat == "All" {
+            EmptyState::new("apps-activity-empty", "No activity yet", "App requests and reviews will appear here.")
+        } else {
+            EmptyState::new("apps-activity-empty", "No matching activity", "Try a different app, tool or action.")
+                .action(Btn::v_win_act("apps-activity-clear", "Clear filters", Btn::Secondary, move |t, w, cx| {
+                    search_state.update(cx, |s, cx| s.set_value("", w, cx));
+                    t.update_apps_ui(cx, |st| st.activity_category_filter = "All");
+                }, cx))
+        };
+        let scroll = window.use_keyed_state("apps-activity-scroll", cx, |_, _| {
+            (cat, q.clone(), gpui_kit::component::VirtualListScrollHandle::new())
+        });
+        if scroll.read(cx).0 != cat || scroll.read(cx).1 != q {
+            scroll.update(cx, |s, _| *s = (cat, q, gpui_kit::component::VirtualListScrollHandle::new()));
+        }
+        let expanded = ui.activity_detail_seq;
+        let list = if count == 0 {
+            empty.render(cx).into_any_element()
+        } else {
+            VirtualList::uniform(
             "apps-activity-virtual",
             cx.entity(),
             (count, 48.0, 560.0),
-            None,
-            empty,
-            move |_, ix, _, cx| render_act_row(&rows[ix], ix, cx),
+            Some(&scroll.read(cx).2),
+            move |_, ix, _, cx| render_act_row(&rows[ix], ix, expanded == Some(rows[ix].seq), cx),
             cx,
-        );
+        )
+            .flex_shrink_1()
+            .min_h_0()
+            .into_any_element()
+        };
         v_flex()
             .id("apps-live-activity-surface")
+            .min_h_0()
             .size_full()
             .min_w_0()
             .gap_3()
@@ -508,19 +549,23 @@ impl WorkspaceWindow {
                         None => "No spend cap".into(),
                     },
                 };
-                let title = format!(
-                    "{} · {}",
-                    Format::end_truncate(&g.app_name, 34),
-                    g.scope.title()
-                );
-                let act = (format!("revoke-perm-{gid}"), "Revoke", Btn::Danger, dis);
-                Row::view_action(
-                    title,
-                    format!("{dur}{uses} · {bud}"),
-                    act,
+                let scope = g.scope.title();
+                let owner = format!("{} · {scope}", g.app_name);
+                let revoke = Btn::view(
+                    format!("revoke-perm-{gid}"),
+                    "Revoke",
+                    Btn::Danger,
+                    dis,
                     move |t, cx| t.trigger_revoke_grant(gid.clone(), cx),
                     cx,
                 )
+                .accessibility_label(format!("Revoke {scope} for {}", g.app_name))
+                .tooltip(owner.clone());
+                div()
+                    .id(format!("grant-owner-{}", g.id))
+                    .tooltip(UiSurface::hint(owner.clone()))
+                    .child(Row::sub(owner, format!("{dur}{uses} · {bud}"), revoke, cx))
+                    .into_any_element()
             })
             .collect();
         let blocked = ContextPermissionScope::ALL

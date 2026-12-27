@@ -10,7 +10,7 @@ use crate::state::CloakSphere;
 use cloak_core::shared_wallet::Account;
 use cloak_core::wallet_access::Access;
 use cloak_desktop_service::domains::shared_wallet::{Action as Mutation, Snapshot};
-use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute as Rail};
+use cloak_platform::chrome::{AppsSubRoute, CloakDestination, PrivateFundsSubRoute as Rail};
 use gpui_kit::component::button::Button;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -417,15 +417,79 @@ impl WorkspaceWindow {
                     disabled: !ui.terms_accepted,
                 };
                 let account = active_account(&snapshot.accounts, c.selected);
+                let private_locked = self.session.read(cx).private_locked();
                 if matches!(c.page, Page::Accounts | Page::Agents | Page::Apps) {
                     if !ui.terms_accepted {
                         page = page.child(self.cloud_wallet_terms(false, cx));
                     }
                     if let Some(account) = account {
                         page = page.child(panel.address(account, c.page, cx));
-                    } else if c.page != Page::Accounts {
-                        page = page.child(UiSurface::quiet(
-                            "Create, import or unarchive an account under Accounts first.",
+                    } else if ui.terms_accepted && c.page != Page::Accounts {
+                        page = page.child(UiSurface::group_rows(
+                            "wallet-prereq-account",
+                            [Row::sub(
+                                "Create or restore an account first",
+                                "Add an account under Accounts before connecting apps or granting \
+                                 agent access.",
+                                Btn::v_primary(
+                                    "wallet-open-accounts-prereq",
+                                    "Open Accounts",
+                                    false,
+                                    |this: &mut Self, cx| {
+                                        this.update_cloud_ui(cx, |ui| {
+                                            let c = &mut ui.wallet_center;
+                                            c.select(c.selected, Page::Accounts);
+                                        });
+                                    },
+                                    cx,
+                                ),
+                                cx,
+                            )],
+                            cx,
+                        ));
+                    }
+                }
+                let grant_account = account.filter(|_| ui.terms_accepted && !private_locked);
+                if c.page == Page::Agents && ui.terms_accepted && account.is_some() {
+                    let next = if private_locked {
+                        Some((
+                            "Unlock Money to grant access",
+                            "Confirm it’s you before sharing this address.",
+                            Btn::v_primary(
+                                "wallet-agents-unlock-private",
+                                "Unlock Money",
+                                false,
+                                Self::request_verified_unlock,
+                                cx,
+                            ),
+                        ))
+                    } else if snapshot.agents.is_empty() {
+                        Some((
+                            "Connect or resume an app",
+                            "Choose which app can request access to this account.",
+                            Btn::v_win_act(
+                                "wallet-agents-open-apps",
+                                "Open Connected Apps",
+                                Btn::Primary,
+                                |v: &mut Self, w, cx| {
+                                    v.navigate_destination(
+                                        CloakDestination::Apps {
+                                            sub: AppsSubRoute::AppsAndRules,
+                                        },
+                                        w,
+                                        cx,
+                                    );
+                                },
+                                cx,
+                            ),
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some((title, hint, action)) = next {
+                        page = page.child(UiSurface::group_rows(
+                            "wallet-agents-prereq",
+                            [Row::sub(title, hint, action, cx)],
                             cx,
                         ));
                     }
@@ -434,7 +498,7 @@ impl WorkspaceWindow {
                     Page::Accounts => page.child(panel.accounts(account, c.offset, cx)),
                     Page::Apps => page.child(panel.connections(account, c.offset, cx)),
                     Page::Agents | Page::Grants | Page::Proposals => {
-                        page.child(panel.agent_access(c.page, account, c.offset, cx))
+                        page.child(panel.agent_access(c.page, grant_account, c.offset, cx))
                     }
                     Page::Recovery => page
                         .child(self.cloud_wallet_terms(ui.terms_accepted, cx))

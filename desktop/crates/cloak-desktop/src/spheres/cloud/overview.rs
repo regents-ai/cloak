@@ -624,7 +624,11 @@ fn bridge_amounts(q: &RelayBridgeQuote) -> String {
 
 const GALLERY_LOGO_PX: f32 = 48.;
 
-pub(super) fn render_privacy_tag_chip(meta: &PrivacyTagMeta, dark: bool) -> Div {
+pub(super) fn render_privacy_tag_chip_labeled(
+    meta: &PrivacyTagMeta,
+    label_override: Option<&str>,
+    dark: bool,
+) -> Div {
     let accent = rgb(tag_accent_hex(meta, dark));
     h_flex()
         .flex_shrink_0()
@@ -644,7 +648,11 @@ pub(super) fn render_privacy_tag_chip(meta: &PrivacyTagMeta, dark: bool) -> Div 
                 .flex_shrink_0()
                 .bg(accent),
         )
-        .child(meta.label.clone())
+        .child(
+            label_override
+                .map(str::to_owned)
+                .unwrap_or_else(|| meta.label.clone()),
+        )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

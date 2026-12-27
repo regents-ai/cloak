@@ -1348,6 +1348,7 @@ impl WorkspaceWindow {
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
         let scroll = ui.rag_scroll.clone();
         let renewal_note = ui.rag_renewal_notice.clone();
+        let media_unavailable = ui.media_unavailable_notice;
         let filter_in = ui.rag_filter_input.clone();
         let raw_q = read_input_raw(&filter_in, cx);
         let grants = self.active_project_grants();
@@ -1517,6 +1518,25 @@ impl WorkspaceWindow {
                     .render(cx),
             )
             .children(archive)
+            .when(media_unavailable, |el| {
+                let dismiss = Btn::v_ghost(
+                    "library-media-unavailable-dismiss",
+                    "Dismiss",
+                    |t, cx| t.update_local_ui(cx, |s| s.media_unavailable_notice = false),
+                    cx,
+                )
+                .accessibility_label("Dismiss availability notice");
+                el.child(
+                    PostureBanner::new(NoticeTone::Neutral, "Local Media Search unavailable")
+                        .body(
+                            "Local Media Search is not available in this build. \
+                             Search approved local folders here instead.",
+                        )
+                        .action(dismiss)
+                        .render(cx)
+                        .id("library-media-unavailable-banner"),
+                )
+            })
             .child(MetricStrip::tuples(metrics, cx))
             .children(err_el)
             .when(!failed.is_empty() && live, |el| {

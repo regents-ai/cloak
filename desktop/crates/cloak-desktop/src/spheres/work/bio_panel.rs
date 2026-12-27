@@ -884,11 +884,16 @@ mod enabled {
                 "research notes",
             );
             let op = Format::plural(data.operations.len(), "operation", "operations");
-            let live_c = format!(
-                "{} of {} LiveVerified",
+            let verified_contracts = format!(
+                "{} of {}",
                 count_contracts(EvidenceState::LiveVerified),
                 COMPILED_SCIENCE_CONTRACTS.len()
             );
+            let ops_sub = if data.operations.is_empty() {
+                "No operations yet".to_owned()
+            } else {
+                op.clone()
+            };
             let ms = [
                 ("Local labs", labs.to_string(), dr.clone()),
                 (
@@ -896,11 +901,7 @@ mod enabled {
                     data.cached_research.len().to_string(),
                     nb.clone(),
                 ),
-                (
-                    "Operations",
-                    data.operations.len().to_string(),
-                    live_c.clone(),
-                ),
+                ("Operations", data.operations.len().to_string(), ops_sub),
             ];
             let summary = format!(
                 "{} · {dr} · {rn} · {nb} · {op}",
@@ -931,7 +932,12 @@ mod enabled {
                 .standalone(MetricStrip::tuples(ms, cx), cx)
                 .bare_section("bio-workspace", cx)
                 .kv("Science Network Gate", gate_s, net, cx)
-                .kv("Contract evidence", "Read-only registry", live_c, cx)
+                .kv(
+                    "Verified contracts",
+                    "Live-verified science contracts (read-only registry)",
+                    verified_contracts,
+                    cx,
+                )
                 .sub("Local workspace", summary, refresh, cx)
                 .sub("marimo notebooks", hub_s, open_nb, cx);
             page = self.bio_runner(page, ro, cx);

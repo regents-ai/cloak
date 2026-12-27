@@ -2,8 +2,6 @@
 
 Hardened OpenRouter integration enforcing allow_fallbacks: false, stripped attribution headers, :zdr filtering, and Safety Retention checks.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **[OpenRouter](https://openrouter.ai/docs/features/zdr)** (`openrouter.ai/api/v1`) gives developers unified access to hundreds of models across global providers through one balance. Regents Cloak supports OpenRouter with **deliberate privacy-hardened defaults**: it disables third-party app attribution headers (`http-referer` and `x-title`), blocks prompt plugins, enforces **`allow_fallbacks: false`** so routes never silently drift onto weaker providers, and highlights `:zdr` routing alongside OpenRouter's **Safety Retention** account caveat.
 
 > **How OpenRouter connects Cloak's five pillars:** OpenRouter plugs into Cloak's **Private Cloud AI** workspace, [Chat](/docs/cloak/chat), and [Connected Apps (Cloak Incognito)](/docs/cloak/apps). Before any prompt crosses the wire, [Private Data Mask](/docs/cloak/firewall) blocks credentials (`0 bytes sent`) and masks identifiers, **Local Rewriter** optionally paraphrases style, and **Security Settings** enforces `All modes` (`privateCloud`) plus optional **Tor** routing (`settings.openRouterTor`).

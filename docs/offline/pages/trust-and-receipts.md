@@ -2,8 +2,6 @@
 
 Four-layer formal verification scope, bounded Observation Receipts v2, property-matched failover, TUF pin updates, and the 5-stage audit roadmap.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 Cloak separates **documented**, **source-observed**, **implemented**, **released**, **active**, and **enforced** claims across every security surface. Inspect the machine-readable manifest anytime at [`/cloak/capabilities.json`](/cloak/capabilities.json) or locally via `cloak capabilities --json`.
 
 ## 1. Four-Layer Formal Verification Scope (`formal/STATUS.md`)

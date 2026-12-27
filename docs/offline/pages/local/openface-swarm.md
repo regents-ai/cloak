@@ -2,8 +2,6 @@
 
 Decentralized HF client, Pirate Face Spotlight, offline catalog snapshots, Tor .onion routing, selective quant downloads, SHA-256 pinning, and confined P2P sharing.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **OpenFace 10x Hub, Model Swarm & Pirate Face** (**Local → Swarm** and **Local → Models → Model Sharing** in Cloak `0.11.5` Stable) provide a decentralized, SHA-256-verified Hugging Face mirror and peer-to-peer weight distribution hub (`ModelSwarmHub`) built directly into Regents Cloak—supporting SQLite FTS5 instant offline catalog search, FastFetch, serverless mirrors, Tor `.onion` transport, selective quantization downloads, Copy-on-Write storage deduplication & Hugging Face cache export, 6 local-only `cloak_swarm_*` MCP tools, and confined P2P swarms.
 
 > **Platform & P2P honesty (`0.11.5` 3-OS Parity):**

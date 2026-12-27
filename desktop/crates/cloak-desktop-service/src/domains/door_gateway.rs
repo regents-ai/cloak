@@ -964,14 +964,10 @@ fn invalid_port_message() -> String {
 fn format_bind_error(port: u16, err: &std::io::Error) -> String {
     match err.kind() {
         ErrorKind::AddrInUse => format!(
-            concat!(
-                "Port {} on 127.0.0.1 is already in use by another app. ",
-                "Stop the other listener or pick a port from {} to {}.",
-            ),
-            port, MIN_DOOR_PORT, MAX_DOOR_PORT,
+            "Another app is using localhost:{port}. Close it and retry, or change the port."
         ),
         ErrorKind::PermissionDenied => format!(
-            "Permission denied binding 127.0.0.1:{port}. Pick a loopback port from {MIN_DOOR_PORT} to {MAX_DOOR_PORT}."
+            "The system denied access to localhost:{port}. Check app permissions, then retry."
         ),
         _ => format!("Could not start CloakDoor on 127.0.0.1:{port}: {err}"),
     }
@@ -2688,11 +2684,10 @@ impl DesktopService {
         rt.build_snapshot(local_ready, label)
     }
 
-    /// Read the bounded Door history under the same lock as the session check.
-    pub fn door_recent_activity(
+    fn activity_session(
         &self,
         expected_generation: u64,
-    ) -> Result<Vec<ActivityEntryDto>, ServiceError> {
+    ) -> Result<std::sync::MutexGuard<'_, ServiceInner>, ServiceError> {
         let g = self.inner.lock().expect("service lock");
         if g.meta.locked {
             return Err(ServiceError::Locked(
@@ -2704,6 +2699,19 @@ impl DesktopService {
                 "The session changed.".into(),
             ));
         }
+        Ok(g)
+    }
+
+    /// Deep links and other ledger writes need not update the session snapshot.
+    pub fn activity_cursor(&self, expected_generation: u64) -> Result<u64, ServiceError> {
+        Ok(self.activity_session(expected_generation)?.ledger.last_audit_seq()?)
+    }
+
+    pub fn door_recent_activity(
+        &self,
+        expected_generation: u64,
+    ) -> Result<Vec<ActivityEntryDto>, ServiceError> {
+        let g = self.activity_session(expected_generation)?;
         let rt = g.door_gateway.get().expect("door gateway initialized");
         Ok(rt.door_state.list_recent_activity())
     }
@@ -2743,6 +2751,14 @@ impl DesktopService {
         });
         rows.truncate(120);
         Ok(rows)
+    }
+
+    pub fn ledger_activity(
+        &self,
+        expected_generation: u64,
+    ) -> Result<Vec<(wallet_clear_sign_core::RedactedEventSummary, String)>, ServiceError> {
+        let g = self.activity_session(expected_generation)?;
+        Ok(g.ledger.map_audit_events(|event, time| (event, time.to_owned()))?)
     }
 
     /// Passive, zero-network read of active provider and per-model cooldowns from Door's

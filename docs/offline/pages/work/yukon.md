@@ -2,8 +2,6 @@
 
 Benchmark charts, read-only O_NOFOLLOW repo inspection, offline Privacy Shield pre-flight, hypothesis ledger, and Cross-Cloak navigation.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **Yukon Research Workbench** (**Work → Yukon** in Cloak `0.11.0` Beta) brings reproducible benchmark analysis, read-only local repository inspection, offline **Privacy Shield** secret scanning, and Cross-Cloak navigation directly into Regents Cloak—without ever auto-executing coding agents or spawning the `yukon` CLI in the background.
 
 > **Strict non-execution & attribution honesty (`0.11.0` Beta):**

@@ -31,7 +31,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SavedPickerState {
+    pub thread_id: String,
+    pub group: &'static str,
+    pub query: String,
+    pub compare_open: bool,
+    pub compare: Vec<(String, String)>,
+    pub svc_gen: u64,
+}
+
+pub(crate) use cloak_desktop_service::domains::workspace_agent::catalog::PearlPickerCatalog;
+
+#[derive(Debug, Clone)]
 struct ChatPref {
     sb_open: bool,
     rail_open: bool,
@@ -39,6 +51,7 @@ struct ChatPref {
     importing: bool,
     import_gen: u64,
     import_svc_gen: u64,
+    saved_picker: Option<SavedPickerState>,
 }
 impl Default for ChatPref {
     fn default() -> Self {
@@ -49,6 +62,7 @@ impl Default for ChatPref {
             importing: false,
             import_gen: 0,
             import_svc_gen: 0,
+            saved_picker: None,
         }
     }
 }
@@ -61,6 +75,36 @@ fn pref_mut<'a>(wid: &str, w: &mut Window, cx: &'a mut App) -> &'a mut ChatPref 
 }
 fn read_pref(wid: &str, cx: &App) -> Option<ChatPref> {
     cx.try_global::<ChatPrefGlobal>().map(|g| g.0.read_for(wid))
+}
+
+pub(crate) fn save_picker_state(wid: &str, saved: SavedPickerState, w: &mut Window, cx: &mut App) {
+    pref_mut(wid, w, cx).saved_picker = Some(saved);
+}
+
+pub(crate) fn take_saved_picker_state(
+    wid: &str,
+    thread_id: &str,
+    svc_gen: u64,
+    cx: &mut App,
+) -> Option<SavedPickerState> {
+    if !cx.has_global::<ChatPrefGlobal>() {
+        return None;
+    }
+    cx.update_global::<ChatPrefGlobal, _>(|g, _| {
+        let entry = g.0.windows.get_mut(wid)?;
+        let saved = entry.saved_picker.take()?;
+        (saved.thread_id == thread_id && saved.svc_gen == svc_gen).then_some(saved)
+    })
+}
+
+pub(crate) fn clear_saved_picker_state(wid: &str, cx: &mut App) {
+    if cx.has_global::<ChatPrefGlobal>() {
+        cx.update_global::<ChatPrefGlobal, _>(|g, _| {
+            if let Some(entry) = g.0.windows.get_mut(wid) {
+                entry.saved_picker = None;
+            }
+        });
+    }
 }
 
 pub(crate) fn load_pane_prefs(wid: &str, w: &mut Window, cx: &mut App) -> (bool, bool) {
@@ -567,48 +611,171 @@ impl ChatCtx {
             Err(e) => self.toast(e.to_string(), cx),
         }
     }
+    fn start_picker_load(&self, cx: &mut App) -> Task<()> {
+        self.service.workspace_refresh_local_models_async();
+        let service = self.service.clone();
+        let ui = self.ui.downgrade();
+        cx.spawn(async move |cx| {
+            let pearl = cx
+                .background_executor()
+                .spawn(async move { service.pearl_picker_catalog() })
+                .await;
+            let _ = ui.update(cx, |u, cx| {
+                if u.s.picker_open {
+                    u.s.picker_pearl = pearl;
+                    u.s.picker_load = None;
+                    cx.notify();
+                }
+            });
+        })
+    }
+
     pub fn toggle_picker(&self, group: &'static str, w: &mut Window, cx: &mut App) {
         if self.ui.read(cx).s.picker_open {
             self.close_picker(w, cx);
             return;
         }
-        let load = {
-            self.service.workspace_refresh_local_models_async();
-            let dir = self.service.data_dir();
-            let ui = self.ui.downgrade();
-            cx.spawn(async move |cx| {
-                use cloak_desktop_service::domains::workspace_agent::catalog::cached_pearl_models;
-                let models = cx
-                    .background_executor()
-                    .spawn(async move { cached_pearl_models(&dir) })
-                    .await;
-                let _ = ui.update(cx, |u, cx| {
-                    if u.s.picker_open {
-                        u.s.picker_pearl = models;
-                        cx.notify();
-                    }
-                });
-            })
-        };
+        let wid = self.parent.read(cx).window_id.clone();
+        clear_saved_picker_state(&wid, cx);
+        self.open_picker(group, None, w, cx);
+    }
+
+    pub fn open_picker(
+        &self,
+        group: &'static str,
+        saved: Option<SavedPickerState>,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let load = self.start_picker_load(cx);
         self.ui.update(cx, |u, cx| {
             u.s.picker_return_focus = w.focused(cx);
             u.picker_group = group;
+            let mut query = String::new();
+            if let Some(saved) = saved {
+                query = saved.query;
+                u.s.picker_compare_open = saved.compare_open;
+                u.s.picker_compare = saved.compare;
+            }
             u.picker_search_input
-                .update(cx, |s, cx| s.set_value("", w, cx));
+                .update(cx, |s, cx| s.set_value(query, w, cx));
             w.focus(&u.picker_search_input.focus_handle(cx), cx);
+            u.s.reset_picker_catalog();
             u.s.picker_load = Some(load);
-            u.s.picker_pearl = None;
             u.s.picker_open = true;
             u.s.show_model_catalog = false;
             u.s.compact_controls_open = false;
             cx.notify();
         });
     }
+
+    pub fn navigate_from_picker(&self, target: CloakDestination, w: &mut Window, cx: &mut App) {
+        let (wid, svc_gen) = {
+            let par = self.parent.read(cx);
+            (
+                par.window_id.clone(),
+                par.session.read(cx).service_generation,
+            )
+        };
+        let saved = {
+            let u = self.ui.read(cx);
+            u.s.picker_open.then(|| SavedPickerState {
+                thread_id: u.active_draft_thread_id.clone(),
+                group: u.picker_group,
+                query: u.picker_search_input.read(cx).value().to_string(),
+                compare_open: u.s.picker_compare_open,
+                compare: u.s.picker_compare.clone(),
+                svc_gen,
+            })
+        };
+        let left_chat = self.parent.update(cx, |ws, cx| {
+            ws.navigate_with_return(
+                "Chat",
+                CloakDestination::Chat { item_id: None },
+                target,
+                w,
+                cx,
+            );
+            ws.active_sphere != crate::state::CloakSphere::Chat
+        });
+        if left_chat && let Some(state) = saved {
+            save_picker_state(&wid, state, w, cx);
+        }
+    }
+
+    #[cfg(feature = "pack-work-markets")]
+    pub fn refresh_pearl_in_place(&self, cx: &mut App) {
+        use crate::spheres::shared_integration::redacted_error;
+        use crate::state::SessionPosture;
+
+        let parent = self.parent.read(cx);
+        let posture = SessionPosture::from_session(parent.session.read(cx));
+        let state = &self.ui.read(cx).s;
+        if !state.picker_open || state.pearl_refresh.busy || !state.picker_pearl.has_api_key {
+            return;
+        }
+        let Some(net) = state
+            .picker_pearl
+            .profile
+            .as_ref()
+            .and_then(|p| parent.pearl_client_for(p, cx))
+        else {
+            return;
+        };
+        let service = self.service.clone();
+        let generation = self.ui.update(cx, |u, cx| {
+            u.s.picker_pearl_notice = None;
+            cx.notify();
+            u.s.pearl_refresh.begin()
+        });
+        let join = self.service.runtime_bridge().spawn(async move {
+            let count = net.fetch_catalog().await?;
+            Ok::<_, anyhow::Error>((count, service.pearl_picker_catalog()))
+        });
+        let abort = join.abort_handle();
+        self.ui
+            .read(cx)
+            .s
+            .pearl_refresh
+            .abort
+            .arm(move || abort.abort());
+        let ui = self.ui.downgrade();
+        let parent = self.parent.downgrade();
+        cx.spawn(async move |cx| {
+            let result = join.await;
+            let current = parent
+                .read_with(cx, |par, cx| {
+                    SessionPosture::from_session(par.session.read(cx)) == posture
+                        && !par.is_any_break_ui_active(cx)
+                })
+                .unwrap_or(false);
+            let _ = ui.update(cx, |u, cx| {
+                if !u.s.pearl_refresh.finish_if(generation) {
+                    return;
+                }
+                if current && u.s.picker_open {
+                    u.s.picker_pearl_notice = Some(match result {
+                        Ok(Ok((n, fresh))) => {
+                            u.s.picker_pearl = fresh;
+                            format!("Refreshed {}.", Format::plural(n, "model", "models"))
+                        }
+                        Ok(Err(e)) => redacted_error(e),
+                        Err(_) => "Refresh interrupted. Try again.".into(),
+                    });
+                }
+                cx.notify();
+            });
+            let _ = parent.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
     pub fn close_picker(&self, w: &mut Window, cx: &mut App) {
+        let wid = self.parent.read(cx).window_id.clone();
+        clear_saved_picker_state(&wid, cx);
         let previous = self.ui.update(cx, |u, cx| {
             u.s.picker_open = false;
-            u.s.picker_load = None;
-            u.s.picker_pearl = None;
+            u.s.reset_picker_catalog();
             cx.notify();
             u.s.picker_return_focus.take()
         });
@@ -920,6 +1087,15 @@ pub(crate) struct ProjectRailCache {
     pub scanning: bool,
     pub error: Option<String>,
 }
+impl ChatSessionUi {
+    fn reset_picker_catalog(&mut self) {
+        self.picker_load = None;
+        self.pearl_refresh.cancel();
+        self.picker_pearl = PearlPickerCatalog::default();
+        self.picker_pearl_notice = None;
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ChatSessionUi {
     pub(super) scroller_thread_key: String,
@@ -931,9 +1107,12 @@ pub(crate) struct ChatSessionUi {
     pub folder_picker_open: bool,
     pub compact_controls_open: bool,
     pub picker_open: bool,
-    picker_load: Option<Task<()>>,
+    pub picker_load: Option<Task<()>>,
     picker_return_focus: Option<FocusHandle>,
-    pub picker_pearl: Option<Arc<[cloak_core::pearl::PearlModelRecord]>>,
+    pub picker_pearl: PearlPickerCatalog,
+    pub pearl_refresh: crate::spheres::shared_integration::AsyncSlot,
+    pub picker_pearl_notice: Option<String>,
+    pub show_review_project_path: bool,
     pub picker_compare_open: bool,
     pub picker_compare: Vec<(String, String)>,
     pub show_model_catalog: bool,
@@ -994,6 +1173,7 @@ pub(crate) struct ChatUiState {
     pub rail: ProjectRailCache,
     pub last_service_generation: u64,
     pub active_draft_thread_id: String,
+    pub review_project_focus: FocusHandle,
     pub s: ChatSessionUi,
 }
 
@@ -1001,6 +1181,19 @@ impl ChatUiState {
     pub fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let scroller = TranscriptScroller::new(cx);
         let diff_state = cx.new(|cx| DiffState::new(Vec::new(), cx));
+        let review_project_focus = cx.focus_handle().tab_stop(true);
+        cx.on_focus(&review_project_focus, w, |ui, w, cx| {
+            if w.last_input_was_keyboard() {
+                ui.s.show_review_project_path = true;
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.on_blur(&review_project_focus, w, |ui, _, cx| {
+            ui.s.show_review_project_path = false;
+            cx.notify();
+        })
+        .detach();
         let mut inp = |ph, cap| cx.new(|cx| InputCap::capped_input(w, cx, ph, cap));
         Self {
             scroller,
@@ -1024,6 +1217,7 @@ impl ChatUiState {
             rail: ProjectRailCache::default(),
             last_service_generation: 0,
             active_draft_thread_id: String::new(),
+            review_project_focus,
             s: ChatSessionUi::default(),
         }
     }
@@ -1034,7 +1228,7 @@ impl ChatUiState {
         }
         self.s.status_toast = None;
         self.s.picker_open = false;
-        self.s.picker_load = None;
+        self.s.reset_picker_catalog();
         self.s.picker_compare_open = false;
         self.s.picker_compare.clear();
         for i in [
@@ -1047,6 +1241,7 @@ impl ChatUiState {
         self.s.folder_picker_open = false;
         self.s.renaming_thread_id = None;
         self.s.before_after_path = None;
+        self.s.show_review_project_path = false;
         self.s.hovered_link = None;
         self.active_draft_thread_id = next_id;
     }
@@ -1067,6 +1262,7 @@ impl ChatUiState {
         };
         self.details_open = false;
         self.details_tab = DetailsTab::Summary;
+        self.s.reset_picker_catalog();
         self.s = ChatSessionUi::default();
         self.diff_state
             .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));

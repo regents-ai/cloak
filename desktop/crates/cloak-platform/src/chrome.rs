@@ -391,8 +391,8 @@ sub_route_enum! {
         Shortcuts => "shortcuts" | ["hotkeys"],
         Notifications => "notifications" | ["alerts"],
         StatusAndProofs => "status-proofs" | ["status", "status-and-proofs", "trust-proofs", "proofs"],
-        Advanced => "advanced" | ["spend", "port"],
-        Developer => "developer" | ["dev", "migration", "chrome", "break-ui"],
+        Advanced => "advanced" | ["spend"],
+        Developer => "developer" | ["dev", "port", "migration", "chrome", "break-ui"],
         Feedback => "feedback" | ["support", "bug"],
     }
 }

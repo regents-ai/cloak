@@ -15,7 +15,7 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{
     ZkApiDepositSnapshot, ZkApiState, format_eth_wei, quote_expires_at_unix_secs,
 };
-use cloak_ui_kit::{Format, UiSurface};
+use cloak_ui_kit::{Btn, Format, UiSurface};
 use gpui_kit::*;
 use std::time::Duration;
 
@@ -127,7 +127,7 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    fn trigger_zkapi_refresh(&mut self, retry: bool, cx: &mut Context<Self>) {
+    pub(super) fn trigger_zkapi_refresh(&mut self, retry: bool, cx: &mut Context<Self>) {
         let action = if retry { "retry" } else { "refresh" };
         let Some((start, gen_id)) = self.begin_zkapi_op(action, cx) else {
             return;
@@ -137,21 +137,25 @@ impl WorkspaceWindow {
             let res = rx
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("zkAPI status check was cancelled.".into()));
+                .unwrap_or_else(|_| Err("Anon Inference status check was cancelled.".into()));
             let _ = this.update(cx, |w, cx| {
                 w.finish_zkapi_op(start, gen_id, cx, |w, live, cx| match res {
                     Ok(snap) => {
                         let msg = if retry {
-                            "Checked zkAPI deposit recovery state over Tor."
+                            "Checked Anon Inference deposit recovery state over Tor."
                         } else if let Some(st) = snap.wallet_state.as_ref() {
                             match st {
-                                ZkApiState::Ready => "Loaded live zkAPI deposit over Tor.",
-                                ZkApiState::None => "No active zkAPI deposit on this wallet.",
-                                ZkApiState::Taken => "zkAPI deposit is withdrawn / closed.",
-                                _ => "Synced live zkAPI wallet status over Tor.",
+                                ZkApiState::Ready => "Loaded live Anon Inference deposit over Tor.",
+                                ZkApiState::None => {
+                                    "No active Anon Inference deposit on this wallet."
+                                }
+                                ZkApiState::Taken => {
+                                    "Anon Inference deposit is withdrawn / closed."
+                                }
+                                _ => "Synced live Anon Inference wallet status over Tor.",
                             }
                         } else {
-                            "Synced zkAPI status over Tor."
+                            "Synced Anon Inference status over Tor."
                         };
                         w.update_cloud_ui(cx, |st| {
                             st.zkapi_status_note = Some(live.note(msg));
@@ -388,7 +392,18 @@ impl WorkspaceWindow {
             can_connect_ops,
         };
 
-        let col = status_rows::append_zkapi_banners(UiSurface::col().gap_3(), &rctx, cx);
+        let setup =
+            (panel.schema.platform_supported && snap.missing_helper_note.is_some()).then(|| {
+                Btn::v_win_act(
+                    "zkapi-probe-open-packs",
+                    "Open Runtime Packs",
+                    Btn::Secondary,
+                    Self::open_cloud_runtime_packs,
+                    cx,
+                )
+                .into_any_element()
+            });
+        let col = status_rows::append_zkapi_banners(UiSurface::col().gap_3(), &rctx, setup, cx);
         let mut rows: Vec<AnyElement> = Vec::with_capacity(9);
         status_rows::push_zkapi_status_rows(&mut rows, &rctx, cx);
         withdraw_review::push_zkapi_withdraw_rows(&mut rows, &rctx, cx);

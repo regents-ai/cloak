@@ -77,17 +77,21 @@ fn active_tx_hash(wallet: &ZkApiWallet) -> Option<&str> {
 pub(super) fn append_zkapi_banners(
     mut col: Div,
     rctx: &ZkApiRenderCtx<'_>,
-    cx: &mut Context<WorkspaceWindow>,
+    setup: Option<AnyElement>,
+    cx: &App,
 ) -> Div {
     let (ui, stamp, snap) = (rctx.ui, rctx.stamp, rctx.snap);
 
     if let Some(missing) = snap.missing_helper_note.as_ref() {
-        col = col.child(PostureBanner::note(
-            NoticeTone::SecurityOrange,
-            "zkAPI payment service not connected",
-            missing.clone(),
-            cx,
-        ));
+        col = col.child(
+            PostureBanner::new(
+                NoticeTone::SecurityOrange,
+                "Anon Inference payment service not connected",
+            )
+            .body(missing.clone())
+            .maybe_action(setup)
+            .render(cx),
+        );
     }
 
     if let Some(exp) = snap.deposit_expires
@@ -100,7 +104,7 @@ pub(super) fn append_zkapi_banners(
                 if snap.client_attached && rctx.tor_ready {
                     " Auto-withdraw is on. Keep Cloak running."
                 } else {
-                    " Auto-withdraw is set On, but cannot run while Tor or the zkAPI payment service is disconnected."
+                    " Auto-withdraw is set On, but cannot run while Tor or the Anon Inference payment service is disconnected."
                 }
             } else {
                 " Automatic withdrawal is off — withdraw manually before expiry."
@@ -108,7 +112,7 @@ pub(super) fn append_zkapi_banners(
             let (tone, title, body) = if expired {
                 (
                     NoticeTone::ErrorRed,
-                    "zkAPI deposit expired",
+                    "Anon Inference deposit expired",
                     format!(
                         "Recorded deposit expiry passed on {date_str}. Check status or withdraw any remaining ETH.{auto_tail}"
                     ),
@@ -121,7 +125,7 @@ pub(super) fn append_zkapi_banners(
                     } else {
                         NoticeTone::SecurityOrange
                     },
-                    "zkAPI deposit expiring soon",
+                    "Anon Inference deposit expiring soon",
                     format!(
                         "Deposit expires {} ({date_str}).{auto_tail}",
                         expiry_countdown_label(exp, rctx.now_unix)
@@ -143,7 +147,7 @@ pub(super) fn append_zkapi_banners(
     if let Some(err) = snap.persistence_error.as_ref() {
         col = col.child(PostureBanner::note(
             NoticeTone::ErrorRed,
-            "Could not save zkAPI deposit setting",
+            "Could not save Anon Inference deposit setting",
             err.clone(),
             cx,
         ));
@@ -151,14 +155,14 @@ pub(super) fn append_zkapi_banners(
     if let Some(err) = ui.zkapi_error_note.as_ref().and_then(|n| n.current(stamp)) {
         col = col.child(PostureBanner::note(
             NoticeTone::ErrorRed,
-            "zkAPI action stopped",
+            "Anon Inference action stopped",
             err.to_owned(),
             cx,
         ));
     } else if let Some(ok) = ui.zkapi_status_note.as_ref().and_then(|n| n.current(stamp)) {
         col = col.child(PostureBanner::note(
             NoticeTone::LiveGreen,
-            "zkAPI deposit status",
+            "Anon Inference deposit status",
             ok.to_owned(),
             cx,
         ));
@@ -219,7 +223,7 @@ pub(super) fn push_zkapi_status_rows(
         Some((exp, date)) => {
             let countdown = expiry_countdown_label(exp, rctx.now_unix);
             let src = if snap.wallet.is_some() {
-                "Observed from live zkAPI deposit"
+                "Observed from live Anon Inference deposit"
             } else {
                 "Persisted deposit expiry record on this device"
             };
@@ -230,7 +234,7 @@ pub(super) fn push_zkapi_status_rows(
         }
         None => (
             "No expiry recorded".into(),
-            "No active zkAPI deposit expiry is recorded on this device yet.".into(),
+            "No active Anon Inference deposit expiry is recorded on this device yet.".into(),
         ),
     };
 
@@ -292,7 +296,7 @@ pub(super) fn push_zkapi_status_rows(
             cx,
         );
         rows.push(Row::sub(
-            "zkAPI funding wallet",
+            "Anon Inference funding wallet",
             format!(
                 "{} · Wallet ETH {eth_bal} · Deposit balance {priv_bal}{verified_suffix}",
                 Format::middle_truncate(&wallet.funding.address, 22),

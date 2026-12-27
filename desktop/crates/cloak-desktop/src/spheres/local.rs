@@ -31,7 +31,7 @@ mod voice;
 mod websites;
 
 pub(crate) use break_ui::WORST_LONG_NAME;
-pub(crate) use catalog::{build_local_model_catalog_with_space, detect_host_hardware};
+pub(crate) use catalog::{build_local_model_catalog_with_space, detect_host_hardware, model_names};
 pub(crate) use content_tools::reject_windows_reparse_points;
 pub(crate) use model_download::ActiveModelDownload;
 pub(crate) use models_swarm::{
@@ -113,6 +113,8 @@ impl WorkspaceWindow {
             local_ui_entity(&self.window_id, cx).update(cx, |s, cx| {
                 let prev = s.active_page;
                 s.active_page = target;
+                s.search_model = None;
+                s.media_unavailable_notice = false;
                 s.page_initialized = true;
                 s.finish_page_change(prev);
                 cx.notify();
@@ -154,8 +156,15 @@ impl WorkspaceWindow {
     }
 
     pub fn apply_local_sub_route(&mut self, sub: Option<&str>, cx: &mut Context<Self>) {
-        if let Some(page) = sub.and_then(resolve_page_from_route_alias) {
+        if let Some(raw) = sub
+            && let Some(page) = resolve_page_from_route_alias(raw)
+        {
+            let hidden_media = !SHOW_BREAK_UI
+                && matches!(raw.trim().to_ascii_lowercase().as_str(), "media" | "photos");
             self.apply_local_page_inner(page, false, cx);
+            if hidden_media {
+                self.update_local_ui(cx, |s| s.media_unavailable_notice = true);
+            }
         }
     }
 
@@ -167,9 +176,13 @@ impl WorkspaceWindow {
         else {
             return false;
         };
+        let hidden_media = !SHOW_BREAK_UI && sub == LocalSubRoute::Media;
         let target = resolve_page_from_route_alias(sub.canonical_slug())
             .unwrap_or_else(|| local_page_for_sub_route(sub));
         self.apply_local_page_inner(target, false, cx);
+        if hidden_media {
+            self.update_local_ui(cx, |s| s.media_unavailable_notice = true);
+        }
         true
     }
 
@@ -346,25 +359,20 @@ impl WorkspaceWindow {
                 )
             })
             .when_some(notice, |el, msg| {
+                let dismiss = Btn::v_ghost(
+                    "local-status-dismiss",
+                    "Dismiss",
+                    |t, cx| t.update_local_ui(cx, |s| s.status_notice = None),
+                    cx,
+                )
+                .accessibility_label("Dismiss status");
                 el.child(
-                    h_flex()
-                        .px_3()
-                        .pt_2()
-                        .gap_2()
-                        .items_start()
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                PostureBanner::new(NoticeTone::Neutral, "Local Status")
-                                    .maybe_body(Some(msg.into()))
-                                    .render(cx),
-                            ),
-                        )
-                        .child(Btn::v_ghost(
-                            "local-status-dismiss",
-                            "Dismiss",
-                            |t, cx| t.update_local_ui(cx, |s| s.status_notice = None),
-                            cx,
-                        )),
+                    div().px_3().pt_2().child(
+                        PostureBanner::new(NoticeTone::Neutral, "Local Status")
+                            .body(msg)
+                            .action(dismiss)
+                            .render(cx),
+                    ),
                 )
             })
             .child(
@@ -609,7 +617,7 @@ const fn local_page_for_sub_route(sub: LocalSubRoute) -> LocalPage {
             if SHOW_BREAK_UI {
                 LocalPage::Media
             } else {
-                LocalPage::Voice
+                LocalPage::Library
             }
         }
         LocalSubRoute::Inbox => LocalPage::Inbox,

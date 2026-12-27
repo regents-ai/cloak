@@ -116,7 +116,8 @@ const TERMS_ROWS: [(&str, &str, &str); 3] = [
     ),
     (
         "Your privacy",
-        "Cloak clears sensitive details when you switch services or leave Money. Use Lock & Wipe to lock Money now.",
+        "Cloak clears open private details when you switch services or leave Money. Use Lock \
+         Money to lock now without deleting wallets.",
         "",
     ),
     (
@@ -537,13 +538,6 @@ impl WorkspaceWindow {
             cx,
         );
         let actions = UiSurface::row_wrap()
-            .child(Btn::of(
-                "private-open-boundless-tour",
-                "Base & Tempo Tour",
-                Btn::Ghost,
-                locked,
-                cx.listener(|t, _, w, cx| t.open_boundless_tour_dialog(w, cx)),
-            ))
             .child(shield)
             .children(modals.map(|(id, label, modal)| {
                 Btn::of(
@@ -564,17 +558,24 @@ impl WorkspaceWindow {
                     }),
                 )
             }))
-            .child(Btn::of(
-                "private-lock-wipe",
-                "Lock & Wipe",
-                Btn::Danger,
-                locked,
-                cx.listener(|this, _, w, cx| {
-                    this.evict_private_funds_qr_slot(cx);
-                    this.clear_rail_secrets("Private Funds Lock & Wipe", cx);
-                    this.lock_and_wipe_private_funds(w, cx);
-                }),
-            ));
+            .child(
+                Btn::of(
+                    "private-lock-wipe",
+                    "Lock Money",
+                    Btn::Secondary,
+                    locked,
+                    cx.listener(|this, _, w, cx| {
+                        this.evict_private_funds_qr_slot(cx);
+                        this.clear_rail_secrets("Private Funds Lock Money", cx);
+                        this.lock_and_wipe_private_funds(w, cx);
+                    }),
+                )
+                .accessibility_label("Lock Money and clear open private details")
+                .tooltip(
+                    "Locks Money and clears open private details from this view. Saved wallets \
+                     are not deleted.",
+                ),
+            );
         UiSurface::col()
             .id("private-shared-toolbar")
             .when(!show_sidebar, |tb| {

@@ -2,8 +2,6 @@
 
 Opt-in Apple Silicon cloud inference (api.malibu.tech/v1) and verified local macprovider-cli hosting with Keychain sealing, dual-axis USDC vs beta points accounting, MemoryGovernor arbitration, and local-only MCP.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **Malibu** connects Apple Silicon inference and local host coordination into one place inside Cloak—giving you both **Cloud AI → Malibu** (`api.malibu.tech/v1`) for OpenAI-compatible inference and **Work → Malibu** (`macprovider-cli`) for running a verified local Apple Silicon provider host under Cloak's security and memory controls.
 
 > **Mandatory Disclosure & Platform Scope:**

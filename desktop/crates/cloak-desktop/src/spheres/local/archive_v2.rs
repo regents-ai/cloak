@@ -81,10 +81,8 @@ impl WorkspaceWindow {
         if let Some(pair) = existing {
             return pair;
         }
-        let (pass, sub_a) =
-            masked_input_with_sub("Archive passphrase (12+ chars for export)", window, cx);
-        let (confirm, sub_b) =
-            masked_input_with_sub("Confirm passphrase (required for export)", window, cx);
+        let (pass, sub_a) = masked_input_with_sub("Enter passphrase", window, cx);
+        let (confirm, sub_b) = masked_input_with_sub("Re-enter for export", window, cx);
         ui_ent.update(cx, |s, _| {
             s.archive_v2_pass_input = Some(pass.clone());
             s.archive_v2_confirm_input = Some(confirm.clone());
@@ -153,13 +151,13 @@ impl WorkspaceWindow {
         );
 
         let pass_hint = if pass_val.is_empty() {
-            "Enter a passphrase to inspect or restore a backup, or 12+ matching characters to export."
+            "Exports require at least 12 matching characters. Leave confirmation blank to inspect or restore."
         } else if pass_val.chars().count() < 12 {
-            "Ready to inspect or restore an existing backup. Use at least 12 characters to export."
+            "Ready to inspect or restore. Use at least 12 characters to export."
         } else if confirm_val.is_empty() || confirm_val != pass_val {
             "Ready to inspect or restore. Enter the same passphrase in both fields to export."
         } else {
-            "Passphrase ready for encrypted AES-256-GCM export or restore."
+            "Passphrase ready for AES-256-GCM export or restore."
         };
 
         let export_folder = if include_folder {
@@ -179,8 +177,28 @@ impl WorkspaceWindow {
             Some(badge.into_any_element()),
             cx,
         )
-        .child(Input::new(&pass_inp).id("archive-v2-passphrase").w_full())
-        .child(Input::new(&confirm_inp).id("archive-v2-confirm").w_full())
+        .child(
+            Ui::col()
+                .gap_1()
+                .child(Ui::heading_xs("Passphrase"))
+                .child(
+                    Input::new(&pass_inp)
+                        .id("archive-v2-passphrase")
+                        .aria_label("Passphrase")
+                        .w_full(),
+                ),
+        )
+        .child(
+            Ui::col()
+                .gap_1()
+                .child(Ui::heading_xs("Confirm passphrase"))
+                .child(
+                    Input::new(&confirm_inp)
+                        .id("archive-v2-confirm")
+                        .aria_label("Confirm passphrase")
+                        .w_full(),
+                ),
+        )
         .child(Ui::quiet(pass_hint, cx));
 
         if !grants.is_empty() {

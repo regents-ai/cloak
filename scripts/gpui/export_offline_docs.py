@@ -96,7 +96,8 @@ def parse_pages_ex(txt: str) -> list[dict[str, str]]:
 
 
 def fill_tokens(markdown: str) -> str:
-    out = markdown
+    # The desktop reader displays the running build in the article header.
+    out = re.sub(r"^> \*\*Updated for Cloak [^\n]*\*\*\n\n", "", markdown, flags=re.M)
     for tok, val in TOKEN_VALUES.items():
         out = out.replace(tok, val)
     # Remove any accidental public-facing jargon if ever present

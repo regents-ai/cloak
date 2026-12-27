@@ -2,8 +2,6 @@
 
 Hardware-verified Intel TDX + NVIDIA GPU enclaves (cloak-near), E2EE v4 over hybrid X25519MLKEM768 TLS, and opt-in local Letta trajectory export.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **[NEAR AI Cloud](https://cloud.near.ai)** (`cloud-api.near.ai/v1`) provides hardware-attested Confidential AI running models inside genuine **Intel TDX** CPU and **NVIDIA H100/B200 GPU Trusted Execution Environments (TEEs)** built on open-source **[Dstack TEE](https://github.com/Dstack-TEE/dstack)** infrastructure. Cloak pairs with NEAR AI by running an independent **native Rust attestation verifier (`cloak-near`)** right on your machine—so prompts only encrypt and leave once hardware quotes, server measurements, NVIDIA GPU verdicts, and response signatures pass local cryptographic verification.
 
 > **How NEAR AI fits into Cloak's unified system:** With **`0 GB` of local model downloads** and just **8 GB RAM**, NEAR AI is the fastest private cloud step-up in [Chat](/docs/cloak/chat) (`⌘2`) and [Connected Apps (Cloak Incognito)](/docs/cloak/apps). Prompts pass through **Private Data Mask** locally, skip the `Qwen 3.5 9B` style rewriter, encrypt end-to-end (**E2EE v4**) to the attested enclave key, and optionally route over isolated **Tor** circuits. You can also export opt-in, local-only **Letta Trajectory v1** `.json` traces compatible with [NEAR AI Gateway](https://gateway.near.ai) and [Trace Commons](https://github.com/TraceCommons/trace-commons).

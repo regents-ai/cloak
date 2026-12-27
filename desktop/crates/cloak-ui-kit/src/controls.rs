@@ -1244,6 +1244,18 @@ impl MeterCard {
 /// Framed virtualized list container and standard/selectable row builders.
 pub struct VirtualList;
 
+// gpui creates a fresh scroll handle whenever an untracked list redraws.
+// Keep it with the list's window unless its caller already owns one.
+#[derive(IntoElement)]
+struct WindowList(SharedString, gpui_kit::component::VirtualList);
+
+impl RenderOnce for WindowList {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = window.use_keyed_state(self.0, cx, |_, _| VirtualListScrollHandle::new());
+        self.1.track_scroll(handle.read(cx))
+    }
+}
+
 impl VirtualList {
     fn build_row(
         id: impl Into<ElementId>,
@@ -1389,9 +1401,12 @@ impl VirtualList {
                 })
                 .collect()
         })
-        .when_some(scroll_handle, |l, h| l.track_scroll(h))
         .size_full();
-        Self::fixed(format!("{id}-frame"), frame_h, list, cx).flex_shrink_0()
+        let content = match scroll_handle {
+            Some(handle) => list.track_scroll(handle).into_any_element(),
+            None => WindowList(format!("{id}-scroll").into(), list).into_any_element(),
+        };
+        Self::fixed(format!("{id}-frame"), frame_h, content, cx).flex_shrink_0()
     }
 
     pub fn uniform_or_empty<V: Render + 'static>(
@@ -1454,6 +1469,7 @@ impl StatusPill {
     }
 
     pub fn privacy(label: impl Into<SharedString>, tone: PrivacyBadgeTone, cx: &App) -> Div {
+        let label: SharedString = label.into();
         let ink = if tone == PrivacyBadgeTone::Caution {
             cx.theme().danger
         } else {
@@ -1465,9 +1481,14 @@ impl StatusPill {
             .items_center()
             .text_xs()
             .text_color(ink)
-            .when(tone == PrivacyBadgeTone::Caution, |r| {
-                r.child(BrandMark::icon(LucideIcon::TriangleAlert, 13.))
-            })
+            .when_some(match tone {
+                PrivacyBadgeTone::LocalOnly => Some(LucideIcon::Lock),
+                PrivacyBadgeTone::AnonymousTor => Some(LucideIcon::Shield),
+                PrivacyBadgeTone::PrivateCloud => Some(LucideIcon::Cloud),
+                PrivacyBadgeTone::Caution => Some(LucideIcon::TriangleAlert),
+                PrivacyBadgeTone::Neutral if label.starts_with("Offline") => Some(LucideIcon::WifiOff),
+                PrivacyBadgeTone::Neutral => None,
+            }, |r, icon| r.child(BrandMark::icon(icon, 13.)))
             .child(trunc(label))
     }
 }

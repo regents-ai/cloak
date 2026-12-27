@@ -67,42 +67,49 @@ pub(crate) fn render_thread_sidebar(
         })
         .collect();
 
-    // Strictly derive active thread save banner/toggle from the selected thread's own `saved` flag.
+    // Keep the active thread's current state at the composer; label the sidebar control
+    // by what it changes.
     let saved = active.map_or(vc.ws.save_history_enabled, |t| t.saved);
     let save_err = active.and_then(|t| t.persistence_error.as_deref()).or(vc
         .ws
         .active_gate_store
         .last_error
         .as_deref());
-    let (lbl, tone) = match (save_err.is_some(), saved) {
-        (true, _) => ("Save failed", NoticeTone::ErrorRed),
-        (false, true) => ("Saved · Encrypted", NoticeTone::LiveGreen),
-        (false, false) => ("Temporary chat", NoticeTone::Neutral),
-    };
     let tid_s = active_id.to_owned();
-    let toggle = ctx.btn(
-        "chat-toggle-save-history",
-        Format::pick(saved, "Turn off", "Save"),
-        Btn::Ghost,
-        vc.ws.paranoid_mode || preview,
-        move |c, w, cx| {
-            if !tid_s.is_empty() {
-                c.saved_work
-                    .update(cx, |e, cx| e.set_saved(&tid_s, !saved, w, cx));
-            }
-            c.notify(cx);
-        },
-    );
-    let def_note = Format::pick(
-        vc.ws.save_history_enabled,
-        "New chats are encrypted",
-        "New chats are temporary",
-    );
+    let toggle_lbl = Format::pick(saved, "Stop saving chat", "Save this chat");
+    let toggle = ctx
+        .btn(
+            "chat-toggle-save-history",
+            toggle_lbl,
+            Btn::Ghost,
+            vc.ws.paranoid_mode || preview || tid_s.is_empty(),
+            move |c, w, cx| {
+                if !tid_s.is_empty() {
+                    c.saved_work
+                        .update(cx, |e, cx| e.set_saved(&tid_s, !saved, w, cx));
+                }
+                c.notify(cx);
+            },
+        )
+        .tooltip(Format::pick(
+            saved,
+            "Make this conversation temporary",
+            "Encrypt and save this conversation on disk",
+        ));
+    let def_note = if vc.ws.paranoid_mode {
+        "Paranoid Mode keeps chats temporary"
+    } else if vc.ws.save_history_enabled {
+        "Default for new chats: encrypted"
+    } else {
+        "Default for new chats: temporary"
+    };
     let footer = UiSurface::col()
         .gap_1()
         .child(
             h_between(4.)
-                .child(StatusPill::label(lbl, tone, cx).flex_1())
+                .when(save_err.is_some(), |r| {
+                    r.child(StatusPill::label("Save failed", NoticeTone::ErrorRed, cx))
+                })
                 .child(toggle),
         )
         .child(UiSurface::quiet(def_note, cx))

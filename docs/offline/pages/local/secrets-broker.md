@@ -2,8 +2,6 @@
 
 Touch ID, Windows Hello, and Polkit approval for 1Password secrets (op-remote) and OpenSSH 8.9+ hostbound SSH keys for local agents and remote Linux cloud VMs (nearai/op-broker).
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **Secrets & SSH Broker** (**Local → Secrets & SSH**, `⌘⌥2` / `Ctrl+Alt+2`, also linked from **Cloud AI → Overview** in **All modes**) lets local coding agents and remote Linux cloud VMs read specific 1Password secrets (`op://Vault/Item/field`), sign Git commits, and run timed SSH sessions **without storing 1Password sessions, `.env` credentials, or private SSH keys on the agent's disk**. Every single request pops an OS-native biometric approval prompt on your computer—**Touch ID / Login Password** on macOS, **Windows Hello** on Windows, or **Polkit / PAM** on Linux—showing your configured **Host label**, the exact secret reference or pinned `user@host`, requesting process, and stated reason before a single byte is released.
 
 > **Credit & Unified Rust Core:** Built on the design, security model, and wire protocol of [`nearai/op-broker` ↗](https://github.com/nearai/op-broker) (MIT License, Copyright (c) 2026 `op-broker` contributors), running on **one shared Rust core (`cloak-core::secrets_broker`)** across macOS (via `cloak-ffi` + SwiftUI), Windows, and Linux (`0.11.0-1188` Mac Beta & `origin/main`).

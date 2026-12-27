@@ -715,27 +715,18 @@ impl WorkspaceWindow {
         }
         let mode = self.break_ui_mode(cx);
         // Agents already includes these requests in its unified list. Wallet review stays in Apps.
-        let has_inbox = !agents && (!items.is_empty() || sess.last_notice.is_some() || sess.locked);
         let compact = pane_width < px(720.).max(window.rem_size() * 48.);
-        let drawer = (compact && has_inbox && self.active_review.is_none()).then(|| {
-            let nav = self.latest_routed_destination(cx).map_or(0, |(s, _)| s);
-            window.use_keyed_state(("apps-compact-inbox", nav), cx, |_, _| false)
-        });
-        let inbox_open = if compact {
-            drawer.as_ref().is_some_and(|o| *o.read(cx))
-        } else {
-            has_inbox && !ui.inbox_rail_collapsed
-        };
-        let (inbox_only, toggle) = (
-            compact && inbox_open,
-            has_inbox && (!compact || drawer.is_some()),
-        );
+        let has_activity = !items.is_empty() || sess.last_notice.is_some() || sess.locked;
+        let toggle = !agents
+            && (!compact || self.active_review.is_none())
+            && (has_activity || ui.inbox_open == Some(true));
+        let inbox_open = toggle && ui.inbox_open.unwrap_or(!compact);
+        let inbox_only = compact && inbox_open;
         let btn_w = if toggle {
             window.rem_size() * 8.
         } else {
             px(0.)
         };
-        let close_d = drawer.clone();
         let tabs = AppsSubTab::ALL
             .into_iter()
             .map(|(t, id, l)| (t, id, l.into(), None));
@@ -746,8 +737,8 @@ impl WorkspaceWindow {
             window,
             cx,
             cx.listener(move |this, tab: &AppsSubTab, w, cx| {
-                if let Some(o) = &close_d {
-                    o.update(cx, |o, _| *o = false);
+                if inbox_only {
+                    this.update_apps_ui(cx, |st| st.inbox_open = None);
                 }
                 this.select_apps_tab(*tab, w, cx);
                 w.focus(&this.window_focus, cx);
@@ -778,14 +769,7 @@ impl WorkspaceWindow {
                         lbl,
                         Btn::Ghost,
                         cx.listener(move |t, _, _, cx| {
-                            if let Some(o) = &drawer {
-                                o.update(cx, |o, _| *o = !*o);
-                                cx.notify();
-                            } else {
-                                t.update_apps_ui(cx, |st| {
-                                    st.inbox_rail_collapsed = !st.inbox_rail_collapsed
-                                });
-                            }
+                            t.update_apps_ui(cx, |st| st.inbox_open = Some(!inbox_open));
                         }),
                     )
                     .aria_expanded(inbox_open),
@@ -969,6 +953,7 @@ impl WorkspaceWindow {
             );
         }
         let dis = sess.locked || sess.os_auth_in_progress;
+        let empty = items.is_empty();
         let rows = items.into_iter().map(|it| {
             let pid = it.proposal_id.clone();
             let title = format!(
@@ -995,7 +980,11 @@ impl WorkspaceWindow {
         cards.push(
             UiSurface::card("agent-home-inbox-card", cx)
                 .child(UiSurface::quiet(
-                    "Redacted references only. Open a review for details.",
+                    if empty {
+                        "No wallet requests to review."
+                    } else {
+                        "Open a request to review details."
+                    },
                     cx,
                 ))
                 .children(rows)

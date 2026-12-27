@@ -36,6 +36,7 @@ struct HelpUiState {
     scroll_handle: ScrollHandle,
     nav_scroll: ScrollHandle,
     toc_scroll: ScrollHandle,
+    toc_open: bool,
     active_anchor: Option<String>,
     hovered_link: Option<SharedString>,
     back: Vec<HelpHistoryMeta>,
@@ -100,7 +101,14 @@ fn split_markdown_sections(md: &str) -> Vec<MarkdownSection> {
                     format!("{base}-{}", *n - 1)
                 }
             });
-            cur = MarkdownSection { anchor, markdown };
+            cur = MarkdownSection {
+                anchor,
+                markdown: if i == 0 && trimmed.starts_with("# ") {
+                    String::new()
+                } else {
+                    markdown
+                },
+            };
             continue;
         }
         if i > 0 {
@@ -233,6 +241,7 @@ impl WorkspaceWindow {
             .as_deref()
             .and_then(|a| self.help_section_index(key, a));
         let st = HelpUiGlobal::state_mut(&self.window_id, cx);
+        st.toc_open = false;
         if self.help_active_key != key || st.active_anchor != norm_anchor {
             if record_history {
                 st.back.push(st.location(&self.help_active_key));
@@ -278,6 +287,7 @@ impl WorkspaceWindow {
         } else {
             st.forward.push(cur);
         }
+        st.toc_open = false;
         st.pending_scroll = Some(meta.scroll);
         st.active_anchor = meta.anchor;
         st.hovered_link = None;
@@ -353,6 +363,7 @@ impl WorkspaceWindow {
         let sess = self.session.read(cx).clone();
         let query = self.help_search_input.read(cx).value().to_string();
         let hits = self.help_catalog.search(&query);
+        let no_hits = hits.is_empty() && !query.trim().is_empty();
         let active_meta = self.help_catalog.page_meta(&self.help_active_key);
         let md = self
             .help_catalog
@@ -383,6 +394,12 @@ impl WorkspaceWindow {
             !st.forward.is_empty(),
         );
         let headings = active_meta.map_or(&[][..], |p| p.headings.as_slice());
+        let headings = if md.starts_with("# ") {
+            headings.get(1..).unwrap_or_default()
+        } else {
+            headings
+        };
+        let toc_open = st.toc_open;
         if let Some(scroll) = st.pending_scroll {
             let selected = headings
                 .iter()
@@ -434,7 +451,16 @@ impl WorkspaceWindow {
                         .min_w_0()
                         .gap_0p5()
                         .child(row)
-                        .child(UiSurface::quiet(snip, cx).w_full().min_w_0().px_2().pb_1())
+                        .child(
+                            gpui_kit::component::label::Label::new(snip)
+                                .highlights(query.trim())
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .w_full()
+                                .min_w_0()
+                                .px_2()
+                                .pb_1(),
+                        )
                         .into_any_element(),
                     None => row.into_any_element(),
                 }
@@ -490,7 +516,10 @@ impl WorkspaceWindow {
         };
         let article_header = PageHeader::new(title)
             .compact()
-            .subtitle("Bundled offline · Zero network")
+            .subtitle(format!(
+                "Cloak {} · Offline guide",
+                crate::updater::current_bundle_identity(cx).display_version()
+            ))
             .right(Btn::pair(
                 hist_btn(false, can_back),
                 hist_btn(true, can_fwd),
@@ -508,7 +537,19 @@ impl WorkspaceWindow {
             .h_full()
             .gap_2()
             .child(article_header)
-            .when(headings.len() > 1, |el| {
+            .when(!headings.is_empty(), |el| {
+                el.child(h_flex().child(Btn::choice(
+                    "help-toc-toggle",
+                    "On this page",
+                    toc_open,
+                    cx.listener(|this, _, _, cx| {
+                        let st = HelpUiGlobal::state_mut(&this.window_id, cx);
+                        st.toc_open = !st.toc_open;
+                        cx.notify();
+                    }),
+                )))
+            })
+            .when(toc_open && !headings.is_empty(), |el| {
                 let toc = headings.iter().map(|h| {
                     let (key, anchor) = (self.help_active_key.clone(), h.anchor.clone());
                     Btn::choice(
@@ -628,7 +669,38 @@ impl WorkspaceWindow {
             .p_3()
             .gap_3()
             .child(nav_col)
-            .child(article_col)
+            .when_else(
+                no_hits,
+                |el| {
+                    el.child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_3()
+                            .p_3()
+                            .child(UiSurface::heading_sm("No guide results"))
+                            .child(Btn::pair(
+                                Btn::ghost(
+                                    "help-clear-search",
+                                    "Clear Search",
+                                    cx.listener(|this, _, w, cx| {
+                                        this.set_help_search_query("", w, cx);
+                                        w.focus(&this.help_search_input.focus_handle(cx), cx);
+                                    }),
+                                ),
+                                Btn::ghost(
+                                    "help-open-local",
+                                    "Local Guide",
+                                    cx.listener(|this, _, w, cx| {
+                                        this.set_help_search_query("", w, cx);
+                                        this.navigate_help_page("cloak/local/models", cx);
+                                    }),
+                                ),
+                            )),
+                    )
+                },
+                |el| el.child(article_col),
+            )
     }
 }
 

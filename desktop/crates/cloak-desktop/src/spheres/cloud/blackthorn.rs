@@ -210,8 +210,7 @@ impl WorkspaceWindow {
         if !direct_cvm && !status.cli_checked && !ui.blackthorn_cli_probe_started && !sess_locked {
             self.refresh_blackthorn_cli_once(cx);
         }
-        let ready = self.provider_readiness(CloudProviderKey::Blackthorn, ui, panel.stamp, cx)
-            == Readiness::Ready;
+        let ready = self.provider_readiness(panel, cx) == Readiness::Ready;
         let mode_disabled = sess_locked || ui.blackthorn_busy() || ui.provider_key.busy;
         let mode_row = Row::sub(
             "Connection Mode",

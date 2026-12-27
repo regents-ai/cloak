@@ -79,7 +79,7 @@ fn opener(
     let target = Arc::downgrade(vm);
     Arc::new(move || {
         let unavailable =
-            || DoorFailure::unavailable("guest_offline", "Restart Anonymous Inference over Tor.");
+            || DoorFailure::unavailable("guest_offline", "Restart Anon Inference over Tor.");
         let guest = target.upgrade().ok_or_else(unavailable)?;
         let stream = connect(&guest).map_err(|_| unavailable())?;
         prepare(stream)
@@ -94,7 +94,7 @@ impl SealedGuest {
     pub(super) fn start(rt: &DoorGatewayRuntime, canceled: &AtomicBool) -> Result<Self, String> {
         let active = || {
             if canceled.load(Ordering::Acquire) || rt.is_readonly_or_closed() {
-                return Err("Anonymous Inference startup canceled.".to_string());
+                return Err("Anon Inference startup canceled.".to_string());
             }
             Ok(())
         };
@@ -103,8 +103,8 @@ impl SealedGuest {
         let tor = resolve_tor_socket_addr(&tor_proxy, "Tor")?;
         let cover = lock_unpoison(&rt.state).policy.cover_traffic;
         let dir = &rt.data_dir;
-        let pack =
-            locate_guest_pack_dir(dir).ok_or("Install the Sealed Linux VM in Local first.")?;
+        let pack = locate_guest_pack_dir(dir)
+            .ok_or("Install the Sealed Linux VM in Runtime Packs first.")?;
         let pins = GuestPackPins::default();
         let boot = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))

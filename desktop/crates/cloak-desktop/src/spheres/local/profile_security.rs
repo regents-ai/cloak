@@ -1400,13 +1400,16 @@ impl WorkspaceWindow {
             cx,
         ))
         .when_some(path_inp, |f, inp| {
-            f.input(
-                "Source folder",
-                format!("Default folder · {def_dir}"),
-                "legacy-chat-import-path-input",
-                &inp,
-                false,
-                cx,
+            let field = gpui_kit::component::input::Input::new(&inp)
+                .id("legacy-chat-import-path-input")
+                .aria_label("Source folder")
+                .w_full();
+            f.row(
+                Row::new("Source folder")
+                    .subtitle(format!("Leave blank to use default folder · {def_dir}"))
+                    .stacked(true)
+                    .trailing(div().flex_1().w_full().min_w_0().child(field))
+                    .render(cx),
             )
         })
         .view_action(
@@ -1606,6 +1609,7 @@ impl WorkspaceWindow {
             |s| {
                 s.pqc_audit_running = true;
                 s.pqc_audit_error = None;
+                s.pqc_audit_notice = None;
             },
             move || match folder {
                 Some(path) => pqc_audit::scan_repo(&path),
@@ -1618,7 +1622,7 @@ impl WorkspaceWindow {
                         Ok(report) => {
                             s.pqc_audit_report = Some(report);
                             s.pqc_audit_error = None;
-                            s.status_notice =
+                            s.pqc_audit_notice =
                                 Some("Offline Post-Quantum Audit complete (0 bytes sent).".into());
                         }
                         Err(err) => s.pqc_audit_error = Some(err.to_string()),
@@ -2159,15 +2163,35 @@ fn render_pqc_report(
     cx: WinCx<'_, '_>,
 ) -> Div {
     let ui = ui_ent.read(cx);
-    let (err, running, show_unused) = (
+    let (err, audit_notice, running, show_unused) = (
         ui.pqc_audit_error.clone(),
+        ui.pqc_audit_notice.clone(),
         ui.pqc_audit_running,
         ui.pqc_show_not_in_use,
     );
     let (live_rep, scroll) = (ui.pqc_audit_report.clone(), ui.pqc_scroll.clone());
-    let mut body = Ui::col().when_some(err, |el, e| {
-        el.child(PostureBanner::note(Tone::ErrorRed, "Scan stopped", e, cx).id("local-pqc-error"))
-    });
+    let mut body = Ui::col()
+        .when_some(err, |el, e| {
+            el.child(
+                PostureBanner::note(Tone::ErrorRed, "Scan stopped", e, cx).id("local-pqc-error"),
+            )
+        })
+        .when_some(audit_notice, |el, msg| {
+            let dismiss = Btn::v_ghost(
+                "local-pqc-audit-notice-dismiss",
+                "Dismiss",
+                |t, cx| t.update_local_ui(cx, |s| s.pqc_audit_notice = None),
+                cx,
+            )
+            .accessibility_label("Dismiss audit result");
+            el.child(
+                PostureBanner::new(Tone::Neutral, "Audit result")
+                    .body(msg)
+                    .action(dismiss)
+                    .render(cx)
+                    .id("local-pqc-audit-notice"),
+            )
+        });
     let Some(rep) = pqc_report_for_mode(live_rep, mode) else {
         let fb = if running {
             Ui::quiet("Scanning locally (offline, read-only)…", cx).into_any_element()

@@ -189,7 +189,7 @@ fn build_action_graph(
         } else {
             (
                 "not_installed", "not_installed", "Darkbloom runtime is not installed",
-                "Click Install Verified Darkbloom in Cloak (downloads & verifies Apple Developer ID Team SLDQ2GJ6TL).",
+                "Click Install Verified Darkbloom in Cloak to download and verify the signed runtime.",
                 if net_ok { "install_runtime" } else { "open_security_settings" },
                 if net_ok { "Cloak -> Work -> Darkbloom -> Install Verified Darkbloom" } else { "Cloak -> Settings -> General" },
             )

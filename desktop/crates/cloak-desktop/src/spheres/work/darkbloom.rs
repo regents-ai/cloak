@@ -521,6 +521,18 @@ impl WorkWorkbenchView {
                 let offline = self.session.read(cx).offline_session_enforced;
                 self.open_global_settings(cloud_settings_anchor(offline), w, cx);
             }
+            DbCmd::LocalServers => {
+                use cloak_platform::chrome::{CloakDestination, LocalSubRoute};
+                self.shell.navigate_with_return(
+                    "Work → Darkbloom",
+                    self.current_nav_destination(),
+                    CloakDestination::Local {
+                        sub: LocalSubRoute::Engines,
+                    },
+                    w,
+                    cx,
+                );
+            }
             DbCmd::LocalModels(_) => {
                 self.shell.open_local_models_with_return(
                     "Work → Darkbloom",

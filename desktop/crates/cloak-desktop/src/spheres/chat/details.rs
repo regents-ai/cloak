@@ -38,7 +38,7 @@ pub(crate) fn render_details_drawer(
         DetailsTab::Summary => summary_tab(t, g, vc, cx),
         DetailsTab::Preferences => prefs_tab(t, cx),
         DetailsTab::ToolsAndCloud => tools_cloud_tab(t, cx),
-        DetailsTab::StorageAndGuest => storage_guest_tab(vc, cx),
+        DetailsTab::StorageAndGuest => storage_guest_tab(t, vc, cx),
     };
     InspectorDrawer::new("chat-details-drawer", "Details & Evidence")
         .width(310.0)
@@ -132,16 +132,15 @@ fn summary_tab(
 ) -> Stateful<Div> {
     let st = Format::pick(t.locked_route.is_some(), "Locked to", "Selected");
     let route = super::route_by_id(vc.route).privacy_label;
-    let lock = format!(
-        "{st} {} ({route})",
-        Format::pick(vc.model.is_empty(), "No model selected", &vc.model)
-    );
+    let lock = if vc.model.is_empty() {
+        format!("Choose a model ({route})")
+    } else {
+        format!("{st} {} ({route})", vc.model)
+    };
     let meta = format!(
-        "Mode: {} · Effort: {} · Policy epoch: {} · Run gen: {}\nHidden model reasoning is never stored or displayed.",
+        "Mode: {} · Effort: {}\nHidden model reasoning is never stored or displayed.",
         t.mode.label(),
         t.reasoning_effort.label(),
-        vc.ws.active_policy_epoch,
-        t.active_run_generation
     );
     let est =
         compute_context_usage_estimate(t, &vc.ws.local_models, &vc.chat_input.read(cx).value(), 0);
@@ -454,7 +453,7 @@ fn receipt_usage(r: &TurnReceipt) -> String {
     )
 }
 
-fn storage_guest_tab(vc: &ChatViewCtx<'_>, cx: &App) -> Stateful<Div> {
+fn storage_guest_tab(t: &ConversationThread, vc: &ChatViewCtx<'_>, cx: &App) -> Stateful<Div> {
     let (gs, eg, wc) = (
         &vc.ws.active_gate_store,
         &vc.ws.execution_guest,
@@ -518,7 +517,9 @@ fn storage_guest_tab(vc: &ChatViewCtx<'_>, cx: &App) -> Stateful<Div> {
         Format::middle_truncate(&wc.model_alias.real_model_id, 28)
     );
     let wc_sub = format!(
-        "without_defaults={} · direct_net={} · subtask_depth={} · tools={}",
+        "Policy epoch: {} · Run gen: {}\nwithout_defaults={} · direct_net={} · subtask_depth={} · tools={}",
+        vc.ws.active_policy_epoch,
+        t.active_run_generation,
         wc.tools_without_defaults,
         wc.direct_network,
         wc.max_subtask_depth,

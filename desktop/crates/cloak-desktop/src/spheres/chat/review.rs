@@ -20,7 +20,8 @@ use cloak_desktop_service::{
 use cloak_ui_kit::{ActionBar, Btn, Format, NoticeTone, PostureBanner, SectionTabs, UiSurface};
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Sizable as _,
+    button::ButtonVariants as _,
     checkbox::Checkbox,
     diff::{Diff, DiffMode},
     h_flex,
@@ -111,11 +112,85 @@ fn review_status_banner(
     PostureBanner::note(tone, title, detail, cx)
 }
 
+fn render_review_project_line(
+    grant: &ProjectGrant,
+    vc: &ChatViewCtx<'_>,
+    w: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    let st = vc.ui.read(cx);
+    let focus = st.review_project_focus.clone();
+    let full_path = grant.root_path.display().to_string();
+    let focused = focus.is_focused(w);
+    let show_path = st.s.show_review_project_path;
+    let display_name = Format::middle_truncate(&grant.name, if vc.tight { 15 } else { 26 });
+    let ui_click = vc.ui.clone();
+    let focus_click = focus.clone();
+    let a11y = format!("Project: {}. Path: {}", grant.name, full_path);
+    let tok = cloak_ui_kit::ThemeTokens::of(cx);
+    let row_btn = Btn::interactive("chat-review-project-btn", move |_, w, cx| {
+        w.focus(&focus_click, cx);
+        ui_click.update(cx, |u, cx| {
+            u.s.show_review_project_path = !u.s.show_review_project_path;
+            cx.notify();
+        });
+    })
+    .ghost()
+    .xsmall()
+    .w_full()
+    .track_focus(&focus)
+    .tooltip(full_path.clone())
+    .accessibility_label(a11y)
+    .aria_expanded(show_path)
+    .child(
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_1p5()
+            .child(UiSurface::quiet("Project", cx).flex_shrink_0())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(cx.theme().foreground)
+                    .truncate()
+                    .child(display_name),
+            ),
+    );
+    v_flex()
+        .id("chat-review-project-line")
+        .w_full()
+        .min_w_0()
+        .gap_1()
+        .px_1p5()
+        .py_1()
+        .rounded(px(cloak_ui_kit::ThemeTokens::RADIUS_INPUT))
+        .bg(tok.canvas)
+        .border_1()
+        .border_color(if focused {
+            cx.theme().primary
+        } else {
+            tok.border_subtle
+        })
+        .child(row_btn)
+        .when(show_path, |el| {
+            el.child(UiSurface::selectable_mono(
+                "chat-review-project-path",
+                full_path,
+                cx,
+            ))
+        })
+}
+
 pub(crate) fn render_review_card(
     t: &Arc<ConversationThread>,
     p: &StagedPatch,
     g: Option<&ProjectGrant>,
     vc: &ChatViewCtx<'_>,
+    w: &Window,
     cx: &App,
 ) -> Stateful<Div> {
     let (ui, ctx, st) = (vc.ui, vc.ctx(), vc.ui.read(cx));
@@ -173,6 +248,9 @@ pub(crate) fn render_review_card(
         Some(toggle.into_any_element()),
         cx,
     )
+    .when_some(g.filter(|g| !g.revoked), |el, grant| {
+        el.child(render_review_project_line(grant, vc, w, cx))
+    })
     .child(review_status_banner(t, p, (sel, conflict, pend, undo), cx))
     .when(show_exact, |el| {
         el.child(exact_diff_panel(ui, &p.candidate_digest, cx))

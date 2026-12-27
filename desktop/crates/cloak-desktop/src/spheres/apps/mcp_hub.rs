@@ -55,6 +55,8 @@ pub struct McpSetupDraft {
     pub policy: ExternalMcpPolicyMode,
     pub mask_pii: bool,
     pub fields: [Entity<InputState>; 6],
+    // The command/URL, credential name and masked value belong to one transport.
+    other_transport: [Entity<InputState>; 3],
 }
 
 fn server_icon(id: &str, net: bool) -> LucideIcon {
@@ -236,31 +238,28 @@ impl WorkspaceWindow {
                     .unwrap_or_else(|| "Authorization".into()),
             ),
         };
-        let phs = [
-            "zotero",
-            "Zotero",
-            Format::pick(
-                is_http,
-                "https://mcp.example.com/mcp",
-                "uvx or /path/to/bin",
-            ),
-            "zotero-mcp",
-            Format::pick(is_http, "Authorization", "API_KEY (optional)"),
-            "Sealed in Cloak vault (optional)",
-        ];
+        let mut input = |i: usize, remote: bool, value: &str| {
+            let hint = match i {
+                0 => "zotero",
+                1 => "Zotero",
+                2 if remote => "https://mcp.example.com/mcp",
+                2 => "uvx or /path/to/bin",
+                3 => "zotero-mcp",
+                4 if remote => "Authorization",
+                4 => "API_KEY (optional)",
+                _ => "Sealed in Cloak vault (optional)",
+            };
+            cx.new(|cx| {
+                let mut input = InputCap::capped_input(w, cx, hint, CAPS[i]);
+                if !value.is_empty() {
+                    input.set_value(value.to_owned(), w, cx);
+                }
+                input.masked(i == 5)
+            })
+        };
         let vals = [cfg.0, cfg.1, cmd, args, key, String::new()];
-        let fields = std::array::from_fn(|i| {
-            let ent = cx.new(|cx| InputCap::capped_input(w, cx, phs[i], CAPS[i]));
-            ent.update(cx, |s, cx| {
-                if !vals[i].is_empty() {
-                    s.set_value(vals[i].clone(), w, cx);
-                }
-                if i == 5 {
-                    s.set_masked(true, w, cx);
-                }
-            });
-            ent
-        });
+        let fields = std::array::from_fn(|i| input(i, is_http, &vals[i]));
+        let other_transport = [2, 4, 5].map(|i| input(i, !is_http, ""));
         let draft = McpSetupDraft {
             is_edit: meta.0,
             title: meta.1,
@@ -271,6 +270,7 @@ impl WorkspaceWindow {
             policy: cfg.3,
             mask_pii: cfg.4,
             fields,
+            other_transport,
         };
         self.clear_mcp_overlays(w, cx);
         self.update_apps_ui(cx, |st| st.mcp_setup_draft = Some(draft));
@@ -368,12 +368,12 @@ impl WorkspaceWindow {
             .apps_ui(cx)
             .map(|st| {
                 (
-                    st.mcp_setup_draft.as_ref().map(|d| d.fields[5].clone()),
+                    st.mcp_setup_draft.as_ref().map(|d| [d.fields[5].clone(), d.other_transport[2].clone()]),
                     st.mcp_import_textarea.clone(),
                 )
             })
             .unwrap_or((None, None));
-        if let Some(inp) = sec {
+        for inp in sec.into_iter().flatten() {
             inp.update(cx, |i, cx| i.set_value("", w, cx));
         }
         if let Some(ta) = ta {
@@ -571,7 +571,7 @@ impl WorkspaceWindow {
         let manual = Btn::pair(
             Btn::v_win(
                 "mcp-hub-add-custom",
-                "+ Add custom MCP",
+                "Add custom server",
                 Btn::Primary,
                 locked,
                 Self::open_mcp_setup_custom,
@@ -632,12 +632,12 @@ impl WorkspaceWindow {
         })
         .children(cfg.map(|s| self.render_mcp_config_sheet(s, locked, busy, window, cx)))
         .child(self.render_connected_servers(snap, locked, busy, cx))
-        .child(self.render_popular_mcps(snap, &catalog, stamp.service_generation, locked, cx))
         .child(UiSurface::group_rows(
             "mcp-hub-manual-bar",
-            [Row::sub("Manual MCP server setup", setup_hint, manual, cx)],
+            [Row::sub("Add a server", setup_hint, manual, cx)],
             cx,
         ))
+        .child(self.render_popular_mcps(snap, &catalog, stamp.service_generation, locked, cx))
     }
 
     fn render_connected_servers(
@@ -780,7 +780,7 @@ impl WorkspaceWindow {
             format!("Configured MCP Servers ({})", snap.servers.len()),
             Some(sub.into()),
             rows,
-            Some("Choose a template below or add a custom server.".into()),
+            Some("No servers connected yet.".into()),
             cx,
         )
     }
@@ -1035,7 +1035,10 @@ impl WorkspaceWindow {
                 d.is_http,
                 |t, http, cx| {
                     t.update_apps_ui(cx, |st| {
-                        if let Some(d) = st.mcp_setup_draft.as_mut() {
+                        if let Some(d) = st.mcp_setup_draft.as_mut().filter(|d| d.is_http != http) {
+                            for (i, input) in [2, 4, 5].into_iter().zip(&mut d.other_transport) {
+                                std::mem::swap(&mut d.fields[i], input);
+                            }
                             d.is_http = http;
                         }
                     })

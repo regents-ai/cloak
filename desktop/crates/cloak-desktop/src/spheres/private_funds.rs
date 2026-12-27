@@ -953,7 +953,10 @@ impl WorkspaceWindow {
         self.refresh_all_stores(cx);
         let (sess, win_id) = (self.session.read(cx).clone(), self.window_id.clone());
         let rail = with_window_state(cx, &win_id, |s| {
-            s.force_volatile_teardown(Some("Locked. Private details cleared."), true);
+            s.force_volatile_teardown(
+                Some("Money locked. Open private details cleared; saved wallets stay intact."),
+                true,
+            );
             s.pending_input_sync = None;
             s.mark_session_synced(&sess);
             s.active_rail

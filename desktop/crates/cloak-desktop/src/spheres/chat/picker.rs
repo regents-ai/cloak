@@ -56,6 +56,8 @@ struct PickerBarCtx<'a> {
     live_cmp: &'a [(String, String)],
     live: &'a PickerLive,
     locked_or_break: bool,
+    #[cfg(feature = "pack-work-markets")]
+    tor_available: bool,
 }
 
 fn spec_bar(
@@ -176,21 +178,106 @@ fn route_models_el(
                     "Set up Blackthorn",
                     Btn::Ghost,
                     !ok || p.locked_or_break,
-                    |c, w, cx| c.deep_link("cloak://cloud/blackthorn", w, cx),
+                    |c, w, cx| {
+                        c.navigate_from_picker(
+                            CloakDestination::Cloud {
+                                sub: CloudSubRoute::Blackthorn,
+                            },
+                            w,
+                            cx,
+                        )
+                    },
                 ));
             }
             bar.into_any_element()
         }
         "pearl" => {
-            let refresh = ctx.nav_btn(
-                "chat-picker-refresh-pearl",
-                "Refresh Pearl Models",
-                CloakDestination::Cloud {
-                    sub: CloudSubRoute::PearlModels,
-                },
-            );
-            spec_bar(specs, blocked, p, ctx, cx)
-                .child(refresh)
+            if ctx.ui.read(cx).s.picker_load.is_some() {
+                return UiSurface::quiet("Loading Pearl models…", cx).into_any_element();
+            }
+            let pearl = &p.live.pearl;
+            let notice = ctx.ui.read(cx).s.picker_pearl_notice.clone();
+            let availability = if !cfg!(feature = "pack-work-markets") {
+                "This build cannot refresh Pearl models."
+            } else {
+                match (pearl.models.is_some(), pearl.has_api_key) {
+                    (true, true) => "Saved models · Refresh to check for updates.",
+                    (true, false) => "Cached models · Add an API key to refresh.",
+                    (false, true) => "Example model · Refresh to see your models.",
+                    (false, false) => "Example model · Add an API key to see your models.",
+                }
+            };
+            let mut bar = spec_bar(specs, blocked, p, ctx, cx);
+            if !pearl.has_api_key && cfg!(feature = "pack-work-markets") {
+                bar = bar.child(
+                    ctx.btn(
+                        "chat-picker-refresh-pearl",
+                        "Set up Pearl",
+                        Btn::Ghost,
+                        p.locked_or_break,
+                        |c, w, cx| {
+                            c.navigate_from_picker(
+                                CloakDestination::Cloud {
+                                    sub: CloudSubRoute::Pearl,
+                                },
+                                w,
+                                cx,
+                            )
+                        },
+                    )
+                    .tooltip("Save a Pearl API key in Cloud → Pearl"),
+                );
+            }
+            #[cfg(feature = "pack-work-markets")]
+            if pearl.has_api_key {
+                let refreshing = ctx.ui.read(cx).s.pearl_refresh.busy;
+                let tor_missing =
+                    pearl.profile.as_ref().is_some_and(|pr| pr.via_tor) && !p.tor_available;
+                let bad_endpoint = pearl
+                    .profile
+                    .as_ref()
+                    .is_none_or(|pr| pr.resolved_base_url().is_err());
+                let dis = refreshing || !ok || p.locked_or_break || tor_missing || bad_endpoint;
+                let tip = if tor_missing {
+                    "Start Tor to refresh Pearl models"
+                } else if bad_endpoint {
+                    "Save a valid Pearl endpoint in Cloud → Pearl"
+                } else {
+                    "Refresh your Pearl account catalog in place"
+                };
+                bar = bar.child(
+                    ctx.btn(
+                        "chat-picker-refresh-pearl",
+                        Format::pick(refreshing, "Refreshing…", "Refresh Pearl Models"),
+                        Btn::Ghost,
+                        dis,
+                        |c, _, cx| c.refresh_pearl_in_place(cx),
+                    )
+                    .tooltip(tip),
+                );
+                if tor_missing || bad_endpoint {
+                    bar = bar.child(ctx.btn(
+                        "chat-picker-manage-pearl",
+                        "Pearl settings",
+                        Btn::Ghost,
+                        p.locked_or_break,
+                        |c, w, cx| {
+                            c.navigate_from_picker(
+                                CloakDestination::Cloud {
+                                    sub: CloudSubRoute::Pearl,
+                                },
+                                w,
+                                cx,
+                            )
+                        },
+                    ));
+                }
+            }
+            UiSurface::col()
+                .gap_1()
+                .child(UiSurface::quiet(availability, cx))
+                .when_some(notice, |col, msg| col.child(UiSurface::quiet(msg, cx)))
+                .child(bar)
                 .into_any_element()
         }
         "fluence" | "offrouter" => {
@@ -215,7 +302,7 @@ fn route_models_el(
                     },
                     Btn::Ghost,
                     !ok || p.locked_or_break,
-                    move |c, w, cx| c.navigate(CloakDestination::Cloud { sub }, w, cx),
+                    move |c, w, cx| c.navigate_from_picker(CloakDestination::Cloud { sub }, w, cx),
                 ))
                 .into_any_element()
         }
@@ -243,12 +330,19 @@ fn route_models_el(
     }
 }
 
-pub(crate) fn render_picker_brand_strip(
+fn render_picker_brand_strip(
     t: &ConversationThread,
     group: &str,
+    matched_routes: Option<&[&'static str]>,
     vc: &ChatViewCtx<'_>,
     cx: &App,
-) -> Stateful<Div> {
+) -> Option<Stateful<Div>> {
+    let routes = ROUTE_CATALOG.iter().filter(|r| match matched_routes {
+        Some(routes) => routes.contains(&r.route_id),
+        None => r.provider_group == group,
+    });
+    // A single route already has its own model row.
+    routes.clone().nth(1)?;
     let ctx = vc.ctx();
     let active = t
         .locked_route
@@ -259,76 +353,81 @@ pub(crate) fn render_picker_brand_strip(
         .local_models
         .iter()
         .find(|m| m.running || (m.installed && m.runnable_on_host));
-    let btns = ROUTE_CATALOG
-        .iter()
-        .filter(|r| r.provider_group == group)
-        .map(|r| {
-            let ok = r.is_allowed(vc.sess.security_profile, vc.sess.offline_session_enforced);
-            let catalog = match r.route_id {
-                "fluence" => Some(CloudProviderKey::Fluence),
-                "offrouter" => Some(CloudProviderKey::OffRouter),
-                _ => None,
-            }
-            .map(|key| live_models_for_provider(&vc.parent.read(cx).window_id, key, vc.sess, cx));
-            let target = if matches!(r.route_id, "tempo" | "boundless_x402" | "boundless_key") {
-                vc.parent
-                    .read(cx)
-                    .boundless_ui
-                    .catalog(r.route_id)
-                    .first()
-                    .map(|m| (m.id.clone(), m.id.clone()))
-            } else if r.route_id == "local" {
-                first_local.map(|m| (m.model_id.clone(), m.display_name.clone()))
-            } else if r.route_id == "blackthorn"
-                && let Some(m) = vc.service.blackthorn_live_models().into_iter().next()
-            {
-                Some(blackthorn_model_choice(&m))
-            } else if let Some(models) = catalog.as_deref().filter(|list| !list.is_empty()) {
-                models
-                    .iter()
-                    .find(|m| t.mode != ChatMode::Agent || m.tools != Some(false))
-                    .map(|m| (format!("{}:{}", r.route_id, m.id), m.display_name.clone()))
-            } else {
-                r.models
-                    .first()
-                    .map(|m| (m.id.to_owned(), m.display_name.to_owned()))
-            };
-            let c = ctx.clone();
-            let rid = r.route_id;
-            let setup_local = rid == "local" && first_local.is_none();
-            let setup_cloud = catalog
-                .filter(|_| target.is_none())
-                .and_then(|_| CloudSubRoute::from_alias(rid));
-            let mark = div()
-                .when(!ok, |d| d.opacity(0.45))
-                .child(chat_route_brand_mark(rid, 14.0, cx));
-            marked_btn(
-                format!("chat-picker-brand-{rid}"),
-                mark,
-                r.display_name,
-                rid == active,
-                !(ok && (setup_local || setup_cloud.is_some() || target.is_some())),
-                move |_, w, cx| {
-                    if setup_local {
-                        open_local_from_chat(LocalSubRoute::Models, &c, w, cx);
-                    } else if let Some(sub) = setup_cloud {
-                        c.navigate(CloakDestination::Cloud { sub }, w, cx);
-                    } else if let Some((mid, nm)) = target.as_ref() {
-                        pick_spec(&c, rid, mid, nm, w, cx);
-                    }
-                },
-            )
-        });
-    UiSurface::bar()
-        .id("chat-picker-brand-strip")
-        .px_2()
-        .py_1p5()
-        .gap_1p5()
-        .rounded(px(8.))
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .children(btns)
+    let btns = routes.map(|r| {
+        let ok = r.is_allowed(vc.sess.security_profile, vc.sess.offline_session_enforced);
+        let catalog = match r.route_id {
+            "fluence" => Some(CloudProviderKey::Fluence),
+            "offrouter" => Some(CloudProviderKey::OffRouter),
+            _ => None,
+        }
+        .map(|key| live_models_for_provider(&vc.parent.read(cx).window_id, key, vc.sess, cx));
+        let target = if matches!(r.route_id, "tempo" | "boundless_x402" | "boundless_key") {
+            vc.parent
+                .read(cx)
+                .boundless_ui
+                .catalog(r.route_id)
+                .first()
+                .map(|m| (m.id.clone(), m.id.clone()))
+        } else if r.route_id == "local" {
+            first_local.map(|m| (m.model_id.clone(), m.display_name.clone()))
+        } else if r.route_id == "blackthorn"
+            && let Some(m) = vc.service.blackthorn_live_models().into_iter().next()
+        {
+            Some(blackthorn_model_choice(&m))
+        } else if let Some(models) = catalog.as_deref().filter(|list| !list.is_empty()) {
+            models
+                .iter()
+                .find(|m| t.mode != ChatMode::Agent || m.tools != Some(false))
+                .map(|m| (format!("{}:{}", r.route_id, m.id), m.display_name.clone()))
+        } else {
+            r.models
+                .first()
+                .map(|m| (m.id.to_owned(), m.display_name.to_owned()))
+        };
+        let c = ctx.clone();
+        let rid = r.route_id;
+        let setup_local = rid == "local" && first_local.is_none();
+        let setup_cloud = catalog
+            .filter(|_| target.is_none())
+            .and_then(|_| CloudSubRoute::from_alias(rid));
+        let mark = div()
+            .when(!ok, |d| d.opacity(0.45))
+            .child(chat_route_brand_mark(rid, 14.0, cx));
+        marked_btn(
+            format!("chat-picker-brand-{rid}"),
+            mark,
+            r.display_name,
+            rid == active,
+            !(ok && (setup_local || setup_cloud.is_some() || target.is_some())),
+            move |_, w, cx| {
+                if setup_local {
+                    c.navigate_from_picker(
+                        CloakDestination::Local {
+                            sub: LocalSubRoute::Models,
+                        },
+                        w,
+                        cx,
+                    );
+                } else if let Some(sub) = setup_cloud {
+                    c.navigate_from_picker(CloakDestination::Cloud { sub }, w, cx);
+                } else if let Some((mid, nm)) = target.as_ref() {
+                    pick_spec(&c, rid, mid, nm, w, cx);
+                }
+            },
+        )
+    });
+    Some(
+        UiSurface::bar()
+            .id("chat-picker-brand-strip")
+            .px_2()
+            .py_1p5()
+            .gap_1p5()
+            .rounded(px(8.))
+            .bg(cx.theme().secondary)
+            .border_1()
+            .border_color(cx.theme().border)
+            .children(btns),
+    )
 }
 
 pub(crate) fn render_two_part_route_picker(
@@ -376,6 +475,8 @@ pub(crate) fn render_two_part_route_picker(
         live_cmp: &live_cmp_keys,
         live: &live,
         locked_or_break,
+        #[cfg(feature = "pack-work-markets")]
+        tor_available: vc.sess.tor_available,
     };
     let has_local = !vc.ws.missing_local_model;
     let esc_inp = search_inp.clone();
@@ -413,6 +514,7 @@ pub(crate) fn render_two_part_route_picker(
         c.close_picker(w, cx);
     });
     let mut cards: Vec<AnyElement> = Vec::new();
+    let mut matched_routes: Vec<&'static str> = Vec::new();
     for (r_ref, specs) in &all_by_route {
         let r = *r_ref;
         if !searching && r.provider_group != grp {
@@ -435,6 +537,7 @@ pub(crate) fn render_two_part_route_picker(
         {
             continue;
         }
+        matched_routes.push(r.route_id);
         let blocked = blocked_reason(
             r,
             vc.sess.security_profile,
@@ -471,7 +574,15 @@ pub(crate) fn render_two_part_route_picker(
                         "Local Models",
                         Btn::Ghost,
                         vc.sess.locked,
-                        |c, w, cx| open_local_from_chat(LocalSubRoute::Models, c, w, cx),
+                        |c, w, cx| {
+                            c.navigate_from_picker(
+                                CloakDestination::Local {
+                                    sub: LocalSubRoute::Models,
+                                },
+                                w,
+                                cx,
+                            )
+                        },
                     ))
                     .when(!offline, |row| {
                         row.child(ctx.btn(
@@ -479,7 +590,15 @@ pub(crate) fn render_two_part_route_picker(
                             "Local Servers",
                             Btn::Ghost,
                             vc.sess.locked,
-                            |c, w, cx| open_local_from_chat(LocalSubRoute::Engines, c, w, cx),
+                            |c, w, cx| {
+                                c.navigate_from_picker(
+                                    CloakDestination::Local {
+                                        sub: LocalSubRoute::Engines,
+                                    },
+                                    w,
+                                    cx,
+                                )
+                            },
                         ))
                     }),
             );
@@ -507,6 +626,13 @@ pub(crate) fn render_two_part_route_picker(
                 .into_any_element(),
         );
     }
+    let brand_strip = render_picker_brand_strip(
+        t,
+        grp,
+        searching.then_some(matched_routes.as_slice()),
+        vc,
+        cx,
+    );
     let cmp_strip = render_compare_strip(
         compare_open,
         &live_cmp_specs,
@@ -516,6 +642,17 @@ pub(crate) fn render_two_part_route_picker(
         &ctx,
         cx,
     );
+    let results = gpui_kit::component::v_flex()
+        .id("chat-picker-results-scroll")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .min_w_0()
+        .gap_1p5()
+        .overflow_y_scroll()
+        .when_some(brand_strip, |c, el| c.child(el))
+        .when_some(cmp_strip, |c, el| c.child(el))
+        .children(cards);
     UiSurface::titled_card(
         "chat-two-part-route-picker",
         "Models & providers",
@@ -523,6 +660,9 @@ pub(crate) fn render_two_part_route_picker(
         Some(done.into_any_element()),
         cx,
     )
+    .flex_1()
+    .min_h_0()
+    .overflow_hidden()
     .capture_key_down(move |ev: &KeyDownEvent, w, cx| {
         let k = &ev.keystroke;
         if k.key == "escape"
@@ -542,19 +682,19 @@ pub(crate) fn render_two_part_route_picker(
     })
     .child(
         UiSurface::bar()
+            .flex_shrink_0()
             .gap_1p5()
             .child(search_box)
             .child(cmp_toggle),
     )
-    .when(!searching, |c| c.child(tabs))
+    .when(!searching, |c| c.child(div().flex_shrink_0().child(tabs)))
     .when(searching, |c| {
-        c.child(UiSurface::quiet(
-            "Searching all provider groups · Esc clears search",
-            cx,
-        ))
+        c.child(
+            UiSurface::quiet("Searching all provider groups · Esc clears search", cx)
+                .flex_shrink_0(),
+        )
     })
-    .when_some(cmp_strip, |c, el| c.child(el))
-    .children(cards)
+    .child(results)
 }
 
 pub(crate) fn render_route_lock_banner(
@@ -769,7 +909,7 @@ impl RenderOnce for MissingModelCard {
             if !self.sess.locked && !self.in_break && !ui_ent.read(cx).local_models_dir_scanned {
                 ws.refresh_local_models_disk_status(cx);
             }
-            let (observed, active_dl, active_dl_name, active_dl_url, blocked_label, status_notice) = {
+            let (observed, active_dl, active_dl_name, active_dl_url, blocked_label, model_notice) = {
                 let ui = ui_ent.read(cx);
                 (
                     ui.observed_model_statuses.clone(),
@@ -780,7 +920,7 @@ impl RenderOnce for MissingModelCard {
                         .and_then(|a| a.spec.files.first())
                         .map(|f| f.download_url(DEFAULT_HUGGINGFACE_BASE_URL)),
                     ui.blocked_download_label.clone(),
-                    ui.status_notice.clone(),
+                    ui.model_download_notice.clone(),
                 )
             };
             let hw = detect_host_hardware();
@@ -808,7 +948,9 @@ impl RenderOnce for MissingModelCard {
             }).map(|r| {
                 let (rec_id, rec_name) = (r.id.clone(), r.display_name.clone());
                 let is_cancelling = rec_active.is_some_and(|a| a.cancelling);
-                let disabled = self.sess.locked || self.in_break || is_cancelling
+                let disk_shortfall = r.disk_shortfall(free).unwrap_or(0);
+                let blocked_disk = !r.installed && rec_active.is_none() && disk_shortfall > 0;
+                let disabled = self.sess.locked || self.in_break || is_cancelling || blocked_disk
                     || (rec_active.is_none() && (r.installed || other_active.is_some()));
                 let label = if is_cancelling {
                     "Cancelling…"
@@ -832,6 +974,12 @@ impl RenderOnce for MissingModelCard {
                     "Cancel active download (verified bytes stay on disk for resume)".into()
                 } else if other_active.is_some() {
                     "Wait for or cancel the active download first".into()
+                } else if blocked_disk {
+                    let need_gb = disk_shortfall.div_ceil(100_000_000) as f64 / 10.0;
+                    format!(
+                        "Not enough free disk space. Free {need_gb:.1} GB more to download."
+                    )
+                    .into()
                 } else {
                     format!("Download {} ({:.1} GB)", r.display_name, r.download_gb).into()
                 };
@@ -957,14 +1105,14 @@ impl RenderOnce for MissingModelCard {
             }
 
             if active_dl.is_none()
-                && let Some(notice) = status_notice.filter(|n| online_ok || n != &blocked_reason)
+                && let Some(notice) = model_notice.filter(|n| online_ok || n != &blocked_reason)
             {
                 let dismiss = Btn::close_icon(
                     "chat-missing-model-notice-dismiss",
-                    "Dismiss status notice",
+                    "Dismiss model notice",
                     12.,
                     cx.listener(|this, _, _, cx| {
-                        this.update_local_ui(cx, |s| s.status_notice = None);
+                        this.update_local_ui(cx, |s| s.model_download_notice = None);
                     }),
                 );
                 card = card.child(
@@ -1051,10 +1199,9 @@ impl RenderOnce for MissingModelCard {
             }
 
             if self.show_details {
-                let avail = if free == 0 {
-                    "Disk space unknown".into()
-                } else {
-                    format!("{:.1} GB free on disk", free as f64 / 1e9)
+                let avail = match free {
+                    None => "Disk space unavailable".into(),
+                    Some(bytes) => format!("{:.1} GB free on disk", bytes as f64 / 1e9),
                 };
                 let detail = match rec.as_ref() {
                     Some(r) => format!(

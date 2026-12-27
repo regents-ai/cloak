@@ -241,7 +241,7 @@ impl OfflineGuideCatalog {
             .split(|c: char| !c.is_alphanumeric())
             .filter(|t| !t.is_empty())
             .collect();
-        const WEIGHTS: [(u32, u32); 5] = [(100, 10), (80, 10), (60, 6), (40, 3), (24, 2)];
+        const WEIGHTS: [(u32, u32); 5] = [(80, 10), (100, 10), (60, 6), (40, 3), (24, 2)];
 
         let mut scored: Vec<GuideSearchHit> = self
             .prepared_entries
@@ -262,7 +262,13 @@ impl OfflineGuideCatalog {
                 ))
             })
             .collect();
-        scored.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.key.cmp(&b.key)));
+        scored.sort_by_cached_key(|hit| {
+            (
+                hit.title.to_lowercase() != query,
+                std::cmp::Reverse(hit.score),
+                hit.key.clone(),
+            )
+        });
         scored
     }
 
@@ -551,12 +557,25 @@ fn match_score(
     phrase_points: u32,
     term_points: u32,
 ) -> u32 {
-    let base = if text.contains(query) {
-        phrase_points
-    } else {
-        0
-    };
-    base + terms.iter().filter(|t| text.contains(**t)).count() as u32 * term_points
+    if whole_match(text, query).is_some() {
+        return phrase_points;
+    }
+    if terms.len() < 2 {
+        return u32::from(text.contains(query));
+    }
+    let words = terms
+        .iter()
+        .filter(|term| whole_match(text, term).is_some())
+        .count();
+    words as u32 * term_points + u32::from(text.contains(query))
+}
+
+fn whole_match(text: &str, query: &str) -> Option<usize> {
+    text.match_indices(query).find_map(|(start, _)| {
+        let inside_word = text[..start].ends_with(char::is_alphanumeric)
+            || text[start + query.len()..].starts_with(char::is_alphanumeric);
+        (!inside_word).then_some(start)
+    })
 }
 
 fn find_best_passage(
@@ -569,24 +588,21 @@ fn find_best_passage(
         let hs = match_score(&s.heading_lower, query, terms, 40, 8);
         if hs > best {
             best = hs;
-            out = (
-                s.anchor.as_ref(),
-                s.lines.first().map(|(r, _)| r).or(s.heading_raw.as_ref()),
-            );
+            out = (s.anchor.as_ref(), s.heading_raw.as_ref());
         }
         for (raw, lower) in &s.lines {
             let sc = match_score(lower, query, terms, 36, 7);
             let total = sc + if sc > 0 && hs > 0 { 4 } else { 0 };
-            if total > best {
+            if total > best || (sc > 0 && total == best && hs == best) {
                 best = total;
                 out = (s.anchor.as_ref(), Some(raw));
             }
         }
     }
-    (out.0.cloned(), out.1.map(|t| clean_snippet(t)))
+    (out.0.cloned(), out.1.map(|t| clean_snippet(t, query)))
 }
 
-fn clean_snippet(raw: &str) -> String {
+fn clean_snippet(raw: &str, query: &str) -> String {
     let mut delinked = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some((prefix, after_open)) = rest.split_once('[') {
@@ -610,10 +626,17 @@ fn clean_snippet(raw: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let clipped: String = collapsed.chars().take(112).collect();
-    if collapsed.chars().count() > 112 {
-        format!("{clipped}…")
-    } else {
-        clipped
+    let lower = collapsed.to_lowercase();
+    let start = whole_match(&lower, query)
+        .or_else(|| lower.find(query))
+        .map_or(0, |i| lower[..i].chars().count().saturating_sub(36));
+    let mut chars = collapsed.chars().skip(start);
+    let mut snippet: String = chars.by_ref().take(112).collect();
+    if start > 0 {
+        snippet.insert(0, '…');
     }
+    if chars.next().is_some() {
+        snippet.push('…');
+    }
+    snippet
 }

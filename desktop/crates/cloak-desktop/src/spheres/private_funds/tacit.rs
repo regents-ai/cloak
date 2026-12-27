@@ -446,37 +446,6 @@ impl WorkspaceWindow {
             .flat_map(|v| v.journal.notes.iter().take(8).map(move |note| (note, v)));
         let ops: &[StarfishOpRecord] = view.map_or(&[], |v| v.journal.operations.as_slice());
         let mut rows = Vec::new();
-        if !locked {
-            const HINT: &str = "Compare a draft offline. Never paste links or recovery words.";
-            let clear = self.state_button(
-                "tacit-pay-clear",
-                "Clear",
-                t.pay_address.is_empty() && t.pay_eth.is_empty(),
-                |s| {
-                    s.tacit.clear_pay();
-                    s.pending_input_sync = Some(PrivateFundsRailId::Tacit);
-                },
-                cx,
-            );
-            rows.push(Row::selectable(
-                "tacit-pay-summary",
-                "Pay review · Ethereum · No funds move",
-                t.pay_summary.as_deref().unwrap_or(HINT).to_owned(),
-                false,
-                clear,
-                cx,
-            ));
-            if let Some(inp) = &st.inputs {
-                rows.push(Row::field_strip([
-                    UiSurface::flex_input("tacit-pay-address", 260., &inp.tacit_address, false)
-                        .into_any_element(),
-                    UiSurface::flex_input("tacit-pay-eth", 140., &inp.tacit_eth, false)
-                        .into_any_element(),
-                ]));
-            } else {
-                rows.push(self.edit_inputs("tacit-pay-edit", "Enter Pay Details…", cx));
-            }
-        }
         let mut metrics = Vec::new();
         let mut pools = Format::pick(
             blocked,
@@ -518,8 +487,44 @@ impl WorkspaceWindow {
         let fetch = Format::pick(t.live_req.is_some(), "Cancel", "Check via Tor");
         let busy =
             locked || preview || t.vault_req.is_some() || t.live_req.is_some() || t.wallet.busy();
+        let exporting = t.history_req.is_some();
+        let (setup_rows, in_setup) = self.starfish_setup_rows(st, busy || exporting, blocked, cx);
+        if !in_setup {
+            rows.extend(self.starfish_tx_rows(st, busy || exporting, cx));
+        }
+        if !locked {
+            const HINT: &str = "Compare a draft offline. Never paste links or recovery words.";
+            let clear = self.state_button(
+                "tacit-pay-clear",
+                "Clear",
+                t.pay_address.is_empty() && t.pay_eth.is_empty(),
+                |s| {
+                    s.tacit.clear_pay();
+                    s.pending_input_sync = Some(PrivateFundsRailId::Tacit);
+                },
+                cx,
+            );
+            rows.push(Row::selectable(
+                "tacit-pay-summary",
+                "Pay review · Ethereum · No funds move",
+                t.pay_summary.as_deref().unwrap_or(HINT).to_owned(),
+                false,
+                clear,
+                cx,
+            ));
+            if let Some(inp) = &st.inputs {
+                rows.push(Row::field_strip([
+                    UiSurface::flex_input("tacit-pay-address", 260., &inp.tacit_address, false)
+                        .into_any_element(),
+                    UiSurface::flex_input("tacit-pay-eth", 140., &inp.tacit_eth, false)
+                        .into_any_element(),
+                ]));
+            } else {
+                rows.push(self.edit_inputs("tacit-pay-edit", "Enter Pay Details…", cx));
+            }
+        }
         rows.push(Row::sub(
-            "Starfish Beta · Ethereum",
+            "Starfish pool status · Ethereum",
             pools,
             tacit_btn(
                 "tacit-live",
@@ -531,7 +536,6 @@ impl WorkspaceWindow {
             ),
             cx,
         ));
-        let exporting = t.history_req.is_some();
         let history = t.history_digest.as_ref().map_or_else(
             || "Save public logs from two Ethereum providers via Tor for offline scanning.".into(),
             |digest| format!("Saved · Compare this SHA-256 in the offline worker\n{digest}"),
@@ -551,7 +555,6 @@ impl WorkspaceWindow {
             ),
             cx,
         ));
-        rows.extend(self.starfish_rows(st, busy || exporting, blocked, cx));
         let count = if view.is_some() {
             archive_summary
         } else if t.vault_req.is_some() {
@@ -724,12 +727,23 @@ impl WorkspaceWindow {
             cx,
         ));
         rows.push(self.rail_runtime_status_row(st, cx));
-        let (tone, title, body) = recovery_advisory(snap);
         FormPageBuilder::new("tacit-panel")
             .gap(12.)
-            .banner(tone, title, Some(body.into()), cx)
+            .when(snap.is_some() || setup_rows.is_empty(), |p| {
+                let (tone, title, body) = recovery_advisory(snap);
+                p.banner(tone, title, Some(body.into()), cx)
+            })
             .when(!metrics.is_empty(), |p| p.metrics(metrics, cx))
-            .bare_section("tacit-core-group", cx)
+            .when(!setup_rows.is_empty(), |p| {
+                p.section_sub(
+                    "tacit-setup-group",
+                    "Starfish Beta · Ethereum",
+                    "For testing only. Open a public archive offline or check Ethereum via Tor.",
+                    cx,
+                )
+                .rows(setup_rows)
+            })
+            .section("tacit-core-group", "Review, pool & history", cx)
             .rows(rows)
             .finish(cx)
     }

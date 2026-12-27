@@ -2,8 +2,6 @@
 
 Direct BYO-key Phala Private AI Gateway (#14 in Cloak's 14-Cloud taxonomy) with gateway attestation proof and verified signed reply receipts (blocks unverified responses).
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **Phala Private AI Gateway** (**Cloud AI → Phala**, #14 in Cloak's 14-Cloud taxonomy) lets you connect your own Phala API key directly through Cloak—verifying the **gateway attestation proof** before sending and checking the **signed reply receipt** before displaying output, completely separate from [Orbio](/docs/cloak/cloud/orbio).
 
 > **Honest verification boundary:** Cloak checks **Phala's dstack KMS gateway attestation proof** (app ID, compose digest, keyset digest, and public source commit) and the **signed response receipt**—it **cannot** independently verify the remote model weights behind the gateway. If receipt verification fails, Cloak hides the reply even though Phala may already have billed your account for the turn.

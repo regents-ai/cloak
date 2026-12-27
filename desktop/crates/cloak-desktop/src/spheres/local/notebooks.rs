@@ -48,10 +48,9 @@ mod enabled {
     use crate::state::{AppSession, CloakSphere, GuardToken};
     use crate::workspace::WorkspaceWindow;
     use cloak_core::notebooks::{
-        MARIMO_SANDBOX_HONESTY_NOTICE, MarimoExportFormat, NotebookDocument,
-        NotebookLibrarySnapshot, NotebookNetworkPolicy, NotebookRuntimeKind, NotebookService,
-        NotebookTrustLevel, PINNED_MARIMO_VERSION, PINNED_PYTHON_VERSION,
-        notebook_template_catalog, trust_allows_runtime,
+        MarimoExportFormat, NotebookDocument, NotebookLibrarySnapshot, NotebookNetworkPolicy,
+        NotebookRuntimeKind, NotebookService, NotebookTrustLevel, PINNED_MARIMO_VERSION,
+        PINNED_PYTHON_VERSION, notebook_template_catalog, trust_allows_runtime,
     };
     use cloak_core::security_profile::SecurityProfile;
     use cloak_desktop_service::DesktopService;
@@ -146,6 +145,7 @@ mod enabled {
         probe_cancel: Option<Arc<AtomicBool>>,
         probe_task: Option<Task<()>>,
         probe: RuntimeProbeSnapshot,
+        show_runtime_details: bool,
 
         install_gen: u64,
         install_phase: MarimoInstallPhase,
@@ -1939,14 +1939,12 @@ mod enabled {
             );
             let heading = UiSurface::row_wrap()
                 .gap_2()
-                .child(UiSurface::heading_xs(
-                    "Managed Loopback marimo Session (127.0.0.1)",
-                ))
+                .child(UiSurface::heading_xs("Local marimo session"))
                 .child(StatusPill::label(pill_lbl, pill_tone, cx));
             let start = act(
                 "nb-session-start-btn",
                 "Start Session",
-                Btn::Primary,
+                Btn::active_kind(can_start),
                 !can_start,
                 Self::start_managed_marimo_session,
             );
@@ -1954,18 +1952,36 @@ mod enabled {
                 Some(ts) => format!("Copy Token (copied {ts})"),
                 None => "Copy Token".to_owned(),
             };
-            let mut bar = ActionBar::new("nb-session-bar")
-                .leading(heading)
-                .secondary(mode_toggle)
+            let show_details = rt.show_runtime_details;
+            let details_btn = Self::nb_btn(
+                "nb-runtime-details-toggle",
+                Format::pick(show_details, "Hide details", "Details"),
+                (Btn::Ghost, false),
+                |w, cx| {
+                    w.update_notebook_rt(cx, |s, cx| {
+                        s.show_runtime_details = !s.show_runtime_details;
+                        cx.notify();
+                    });
+                },
+                cx,
+            );
+            let show_session_controls = rt.probe.marimo_bin.is_some() || mode_locked;
+            let mut bar = ActionBar::new("nb-session-bar").leading(heading);
+            if show_session_controls {
+                bar = bar.secondary(mode_toggle);
+            }
+            bar = bar
                 .secondary(Self::nb_btn(
                     "nb-runtime-recheck-btn",
                     "Recheck Runtime",
                     (Btn::Ghost, !live || rt.probe_busy || install_busy),
                     |w, cx| w.refresh_notebook_runtime_probe(true, cx),
                     cx,
-                ));
-            bar = if is_running {
-                bar.secondary(start)
+                ))
+                .secondary(details_btn);
+            if is_running {
+                bar = bar
+                    .secondary(start)
                     .secondary(act(
                         "nb-session-copy-token-btn",
                         &copy_lbl,
@@ -1979,10 +1995,14 @@ mod enabled {
                         Btn::Primary,
                         locked,
                         Self::open_managed_marimo_session,
-                    ))
-            } else {
-                bar.primary(start)
-            };
+                    ));
+            } else if show_session_controls {
+                bar = if can_start {
+                    bar.primary(start)
+                } else {
+                    bar.secondary(start)
+                };
+            }
             if mode_locked {
                 bar = bar.danger(Self::nb_btn(
                     "nb-session-stop-btn",
@@ -1993,14 +2013,25 @@ mod enabled {
                 ));
             }
 
+            let status_line = if matches!(rt.session_phase, MarimoSessionPhase::Idle) {
+                if needs_install {
+                    None
+                } else if rt.probe.marimo_bin.is_some() {
+                    Some(if sel_doc.is_none() {
+                        "Save or select a notebook below, then click Start Session.".to_owned()
+                    } else {
+                        "Click Start Session to run this notebook in your browser.".to_owned()
+                    })
+                } else {
+                    Some(detail_line)
+                }
+            } else {
+                Some(detail_line)
+            };
             let mut card = UiSurface::card("notebooks-managed-session-card", cx)
                 .child(bar.render(cx))
-                .child(UiSurface::quiet(detail_line, cx))
-                .child(UiSurface::selectable_mono(
-                    "nb-runtime-probe-summary",
-                    runtime_summary,
-                    cx,
-                ))
+                .when_some(status_line, |c, line| c.child(UiSurface::quiet(line, cx)))
+                .child(UiSurface::quiet(runtime_summary, cx))
                 .when_some(rt.session_notice.clone(), |c, note| {
                     c.child(
                         PostureBanner::new(NoticeTone::InfoBlue, "Session Status")
@@ -2029,19 +2060,14 @@ mod enabled {
                     rt.probe.uv_bin.is_some(),
                     rt.probe.python_bin.is_some(),
                 );
+                let install_dis = install_busy || blocked.is_some() || rt.probe_busy || mode_locked;
                 let controls = UiSurface::row_wrap()
                     .child(act(
                         "nb-install-marimo",
                         &format!("Install marimo {PINNED_MARIMO_VERSION}"),
-                        Btn::Primary,
-                        install_busy || blocked.is_some() || rt.probe_busy || mode_locked,
+                        Btn::active_kind(!install_dis),
+                        install_dis,
                         Self::start_marimo_install,
-                    ))
-                    .child(Btn::act(
-                        "nb-copy-install-command",
-                        "Copy Install Command",
-                        Btn::Ghost,
-                        copy(cmd, "Copied the marimo install command."),
                     ))
                     .when(install_busy, |row| {
                         row.child(Self::nb_btn(
@@ -2071,6 +2097,29 @@ mod enabled {
                     source.href(url)
                 };
                 card = card.child(controls).child(source);
+                if show_details {
+                    card = card.child(
+                        UiSurface::rounded("nb-install-command-details", cx)
+                            .p_2()
+                            .gap_1()
+                            .bg(cx.theme().background)
+                            .child(UiSurface::quiet(
+                                "Manual install command (runs locally in your terminal):",
+                                cx,
+                            ))
+                            .child(UiSurface::selectable_mono(
+                                "nb-install-command-text",
+                                cmd.clone(),
+                                cx,
+                            ))
+                            .child(Btn::act(
+                                "nb-copy-install-command",
+                                "Copy Install Command",
+                                Btn::Ghost,
+                                copy(cmd, "Copied the marimo install command."),
+                            )),
+                    );
+                }
                 let phase_banner = match &rt.install_phase {
                     MarimoInstallPhase::Installing { stage } => {
                         Some((NoticeTone::InfoBlue, "Installing marimo", stage.clone()))
@@ -2083,6 +2132,25 @@ mod enabled {
                 if let Some((tone, title, body)) = phase_banner {
                     card = card.child(PostureBanner::new(tone, title).body(body).render(cx));
                 }
+            } else if show_details {
+                let port = rt.probe.configured_port;
+                let path = rt
+                    .probe
+                    .marimo_bin
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "Not detected".into());
+                card = card.child(
+                    UiSurface::rounded("nb-runtime-tech-details", cx)
+                        .p_2()
+                        .gap_1()
+                        .bg(cx.theme().background)
+                        .child(UiSurface::selectable_mono(
+                            "nb-runtime-probe-summary",
+                            format!("marimo binary: {path}\nLoopback port: 127.0.0.1:{port}"),
+                            cx,
+                        )),
+                );
             }
             if live && let Some(note) = &rt.install_notice {
                 let dismiss = Self::nb_btn(
@@ -2398,31 +2466,6 @@ mod enabled {
                 }
             }
             let diff_state = ui_ent.update(cx, |st, cx| st.ensure_notebook_diff(cx));
-            let hdr_actions = ActionBar::new("notebook-header-actions")
-                .secondary(Btn::view(
-                    "notebook-reload-btn",
-                    "Reload Library",
-                    Btn::Ghost,
-                    locked,
-                    |w, cx| w.sync_notebooks_readonly(true, cx),
-                    cx,
-                ))
-                .secondary(Btn::view(
-                    "notebook-create-template-btn",
-                    "Save Template to Library",
-                    Btn::Ghost,
-                    locked,
-                    |w, cx| w.create_notebook_from_selected_template(cx),
-                    cx,
-                ))
-                .primary(Btn::v_primary(
-                    "notebook-launch-external-btn",
-                    "Open in External Browser",
-                    locked,
-                    |w, cx| w.open_notebook_in_external_browser_checked(cx),
-                    cx,
-                ))
-                .render(cx);
             let import_actions = Btn::pair(
                 Btn::of(
                     "notebook-browse-btn",
@@ -2442,6 +2485,74 @@ mod enabled {
             );
 
             let rt_ent = self.notebook_rt(cx);
+            let runtime = rt_ent.read(cx);
+            let sel_doc = ui_ent
+                .read(cx)
+                .selected_notebook_doc()
+                .filter(|_| mode != BreakUiMode::Empty);
+            let needs_doc = sel_doc.is_none();
+            let session_available = sel_doc.is_some_and(|doc| {
+                runtime
+                    .session_phase
+                    .running_port_for(&doc.document_id)
+                    .is_some()
+                    || runtime.probe.external_port_ready
+            });
+            let reload_btn = Btn::view(
+                "notebook-reload-btn",
+                "Reload Library",
+                Btn::Ghost,
+                locked,
+                |w, cx| w.sync_notebooks_readonly(true, cx),
+                cx,
+            );
+            let save_tpl_btn = Btn::view(
+                "notebook-create-template-btn",
+                "Save Template to Library",
+                if needs_doc { Btn::Primary } else { Btn::Ghost },
+                locked,
+                |w, cx| w.create_notebook_from_selected_template(cx),
+                cx,
+            );
+            let open_tip = if needs_doc {
+                "Select or save a notebook and start a session first"
+            } else if !session_available {
+                "Start a marimo session before opening in your browser"
+            } else {
+                "Open the running local marimo session in your browser"
+            };
+            let open_btn = Btn::view(
+                "notebook-launch-external-btn",
+                "Open in External Browser",
+                if session_available {
+                    Btn::Primary
+                } else {
+                    Btn::Ghost
+                },
+                locked || !session_available,
+                |w, cx| w.open_notebook_in_external_browser_checked(cx),
+                cx,
+            )
+            .tooltip(open_tip);
+            let hdr_actions = if session_available {
+                ActionBar::new("notebook-header-actions")
+                    .secondary(reload_btn)
+                    .secondary(save_tpl_btn)
+                    .primary(open_btn)
+                    .render(cx)
+            } else if needs_doc {
+                ActionBar::new("notebook-header-actions")
+                    .secondary(reload_btn)
+                    .secondary(open_btn)
+                    .primary(save_tpl_btn)
+                    .render(cx)
+            } else {
+                ActionBar::new("notebook-header-actions")
+                    .secondary(reload_btn)
+                    .secondary(save_tpl_btn)
+                    .secondary(open_btn)
+                    .render(cx)
+            };
             let (runtime, state) = (rt_ent.read(cx), ui_ent.read(cx));
             let (saved_docs, sel_doc) = match &state.notebook_library_snapshot {
                 Some(lib) if mode != BreakUiMode::Empty => {
@@ -2473,7 +2584,7 @@ mod enabled {
                 "Saved Local Notebooks ({})",
                 Format::plural(saved_docs.len(), "notebook", "notebooks")
             );
-            let saved_sub = "Read-only snapshot from NotebookService; zero fabricated notebooks when disk is empty.";
+            let saved_sub = "Notebooks saved on this device.";
             let active_id = sel_doc.map(|d| d.document_id.as_str());
             let saved_rows: Vec<AnyElement> = saved_docs
                 .iter()
@@ -2574,8 +2685,12 @@ mod enabled {
             )
             .banner(
                 NoticeTone::Neutral,
-                "External Browser Execution Boundary",
-                Some(MARIMO_SANDBOX_HONESTY_NOTICE.into()),
+                "What notebook code can access",
+                Some(
+                    "Local Python code can reach your files and network; package isolation \
+                     separates dependencies only."
+                        .into(),
+                ),
                 cx,
             )
             .standalone(session_card, cx)
@@ -2610,12 +2725,15 @@ mod enabled {
                 cx,
             );
             page = if saved_rows.is_empty() {
-                page.standalone(UiSurface::section_header(saved_title, Some(saved_sub.into()), cx), cx)
+                page.standalone(
+                    UiSurface::section_header(saved_title, Some(saved_sub.into()), cx),
+                    cx,
+                )
                 .standalone(
                     EmptyState::new(
                         "notebooks-saved-empty",
-                        "No saved local notebooks on disk yet",
-                        "Preview a template below and click Save Template to Library, or import an existing .ipynb / .py file.",
+                        "No saved notebooks yet",
+                        "Save a template below or import a local .ipynb or .py file to start.",
                     )
                     .render(cx),
                     cx,
@@ -2643,7 +2761,7 @@ mod enabled {
         .standalone(
             PageHeader::new(diff_title)
                 .compact()
-                .subtitle("Authoritative marimo source & cell-edit diff powered by cloak_core::notebooks.")
+                .subtitle("Review generated notebook code and staged cell edits.")
                 .right(diff_toggle)
                 .render(cx),
             cx,

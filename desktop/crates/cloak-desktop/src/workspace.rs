@@ -2094,10 +2094,10 @@ impl WorkspaceWindow {
             ""
         } else if door.suspended {
             " · locked"
-        } else if door.last_error.is_some() {
-            " · err"
         } else if door.paused {
             " · paused"
+        } else if door.last_error.is_some() {
+            " · can’t start"
         } else {
             " · off"
         };
@@ -3262,7 +3262,7 @@ fn sigil_posture(
                 } else {
                     gray
                 };
-                (LucideIcon::Lock, "Local", hex, false, door.running)
+                (LucideIcon::Lock, "Local only", hex, false, door.running)
             }
             SecurityProfile::AnonCloud => (
                 LucideIcon::Shield,
@@ -3277,7 +3277,7 @@ fn sigil_posture(
             ),
             SecurityProfile::PrivateCloud => (
                 LucideIcon::Radio,
-                "Cloud",
+                "Normal Web",
                 if door.last_error.is_some() {
                     NoticeTone::ErrorRed.border_hex(dark)
                 } else {

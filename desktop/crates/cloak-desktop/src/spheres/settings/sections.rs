@@ -89,6 +89,15 @@ pub(super) struct Sections {
 }
 
 impl WorkspaceWindow {
+    pub(crate) fn open_cloud_runtime_packs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.open_settings_at(SettingsAnchor::RuntimePacks, w, cx) {
+            self.update_settings_ui(cx, |s| {
+                s.expanded_packs |=
+                    1 << (crate::runtime_packs::RuntimePackGroup::PrivateCloudSandbox as u8);
+            });
+        }
+    }
+
     pub(crate) fn open_settings_at(
         &mut self,
         a: SettingsAnchor,

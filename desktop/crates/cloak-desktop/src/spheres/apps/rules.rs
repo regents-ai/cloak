@@ -791,6 +791,21 @@ impl WorkspaceWindow {
                             "Couldn’t start Connected Apps",
                         )
                         .body(e.to_owned())
+                        .action(Btn::pair(
+                            Btn::view(
+                                "apps-retry-server", "Retry", Btn::Secondary,
+                                self.service.has_external_readonly_host() || door.suspended || !door.enabled,
+                                |t, cx| t.apply_door_config_from_ui(
+                                    cloak_desktop_service::domains::door_gateway::DoorGatewayConfig {
+                                        restart: true,
+                                        ..Default::default()
+                                    }, None, cx
+                                ),
+                                cx,
+                            ),
+                            Btn::v_win_act("apps-change-port", "Change port…", Btn::Ghost,
+                                |t, w, cx| { t.open_settings_at(SettingsAnchor::Server, w, cx); }, cx),
+                        ))
                         .padded(cx),
                     )
                 })
@@ -1222,8 +1237,9 @@ impl WorkspaceWindow {
             )
             .child(master_sw);
         let prov_row = self.quick_provider_gallery(ui, route, stamp, can_mut, window, cx);
+        let apps = cloud.routed_agent_count;
         let allow_dis =
-            !can_mut || ui.slot(Slot::Wire).busy || self.service.has_external_readonly_host();
+            apps == 0 || !can_mut || ui.slot(Slot::Wire).busy || self.service.has_external_readonly_host();
         let next_tor = !cloud.token_tor;
         let inp =
             window.use_keyed_state(("qc-custom-cap", stamp.service_generation), cx, |w, cx| {
@@ -1286,6 +1302,11 @@ impl WorkspaceWindow {
                 .disabled(allow_dis),
             );
         let link = format!("{transport} · {}", cloud.allowance_label);
+        let cap_summary = if apps == 0 {
+            cloud.daily_cap_label.clone()
+        } else {
+            format!("{} · Applies to {}", cloud.daily_cap_label, Format::plural(apps, "active cloud app", "active cloud apps"))
+        };
         b = b
             .sub("Cloud Inference Routing", status, hdr_ctrl, cx)
             .when_some(spending::quick_connect_policy_banner(cloud, cx), |b, n| {
@@ -1293,11 +1314,7 @@ impl WorkspaceWindow {
             })
             .row(prov_row)
             .sub("Connection & spending", link, transport_ctrl, cx)
-            .row(
-                Row::new("Daily cap per app")
-                    .trailing(allow_ctrl)
-                    .render(cx),
-            );
+            .sub("Daily cap per app", cap_summary, allow_ctrl, cx);
         if ui.quick_connect_custom_cap_open {
             let cap_in = inp.clone();
             let btn = Btn::v_primary(

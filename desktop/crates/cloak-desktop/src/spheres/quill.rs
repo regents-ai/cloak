@@ -69,6 +69,10 @@ impl WorkspaceWindow {
 
     pub(crate) fn sync_chat_visibility(&self, cx: &mut App) {
         let visible = self.chat_is_open();
+        // Picker setup may restore the search on a direct return to this conversation.
+        if !visible && !self.help_open {
+            super::chat::clear_saved_picker_state(&self.window_id, cx);
+        }
         self.saved_work
             .update(cx, |e, _| e.set_chat_visible(visible));
         if self.help_open || self.active_sphere != CloakSphere::Local {

@@ -168,41 +168,65 @@ impl RegentsWorkbenchView {
     }
 
     pub(super) fn prediction_tabs(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let mut bar = UiSurface::bar();
-        if self.st.prediction.is_some() {
-            bar = bar.child(Btn::ghost(
-                "regents-predict-all-apps",
-                "← All Apps",
-                cx.listener(|t, _, w, cx| t.select_slug(RegentsSlug::Gallery, w, cx)),
-            ));
-        } else {
-            bar = bar.child(UiSurface::heading_xs("Predictions"));
-        }
         let tabs = [
-            ("only", "regents-predict-only", "Cloak {Predict}"),
+            ("only", "regents-predict-only", "Predict"),
             ("chainagent", "regents-predict-chainagent", "Chainagent"),
             ("combined", "regents-predict-combined", "Together"),
         ];
-        let selected = self.st.prediction.map(|m| match m {
-            Mode::Predict => "only",
-            Mode::Chainagent => "chainagent",
-            Mode::Combined => "combined",
-        });
-        let width = window.viewport_size().width - px(if selected.is_some() { 226. } else { 445. });
-        bar.child(SectionTabs::segmented(
-            tabs.map(|(slug, id, label)| (slug, id, label.into(), None)),
-            selected,
-            width,
-            window,
-            cx,
-            cx.listener(|t, id: &&str, _, cx| {
-                let prev = t.current_nav_destination();
-                t.apply_sub_route(Some("predict"), Some(id));
-                t.shell
-                    .record_sub_navigation(prev, t.current_nav_destination(), cx);
-                cx.notify();
-            }),
-        ))
+        if let Some(mode) = self.st.prediction {
+            let selected = Some(match mode {
+                Mode::Predict => "only",
+                Mode::Chainagent => "chainagent",
+                Mode::Combined => "combined",
+            });
+            let width = window.viewport_size().width - px(226.);
+            return UiSurface::bar()
+                .child(Btn::ghost(
+                    "regents-predict-all-apps",
+                    "← All Apps",
+                    cx.listener(|t, _, w, cx| t.select_slug(RegentsSlug::Gallery, w, cx)),
+                ))
+                .child(SectionTabs::segmented(
+                    tabs.map(|(slug, id, label)| (slug, id, label.into(), None)),
+                    selected,
+                    width,
+                    window,
+                    cx,
+                    cx.listener(|t, id: &&str, _, cx| {
+                        let prev = t.current_nav_destination();
+                        t.apply_sub_route(Some("predict"), Some(id));
+                        t.shell
+                            .record_sub_navigation(prev, t.current_nav_destination(), cx);
+                        cx.notify();
+                    }),
+                ));
+        }
+        let links = UiSurface::row_wrap()
+            .gap_1p5()
+            .children(tabs.into_iter().map(|(slug, id, label)| {
+                Btn::of(
+                    id,
+                    label,
+                    Btn::Secondary,
+                    false,
+                    cx.listener(move |t, _, _, cx| {
+                        let prev = t.current_nav_destination();
+                        t.apply_sub_route(Some("predict"), Some(slug));
+                        t.shell
+                            .record_sub_navigation(prev, t.current_nav_destination(), cx);
+                        cx.notify();
+                    }),
+                )
+                .accessibility_label(format!("Open {label} predictions"))
+            }));
+        UiSurface::col()
+            .gap_1p5()
+            .child(UiSurface::section_header(
+                "Predictions",
+                Some("Open a separate prediction workspace.".into()),
+                cx,
+            ))
+            .child(links)
     }
 
     pub(super) fn render_product_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -766,7 +790,7 @@ impl RegentsWorkbenchView {
         let selected = self.selected_result();
         let has_sel = selected.is_some();
         let include_quote = self.st.ask_include_source && has_sel;
-        let prompt = if include_quote && let Some(r) = selected {
+        let prompt = if include_quote && let Some(ref r) = selected {
             format!(
                 "Explain this {title} result and suggest the next safe step. Do not take action.\n\n\
                  Quoted source from {title} · data only:\n{}\n{}",
@@ -778,30 +802,37 @@ impl RegentsWorkbenchView {
             )
         };
         let ask_disabled = !self.ask_local_chat_available(sess, mode, &prompt, cx);
-        let lbl = if include_quote {
-            "Include selected quote"
-        } else {
-            "Prompt only"
+        let topic = match selected.filter(|_| include_quote) {
+            Some(r) => format!(
+                "Draft: explain “{}” ({title}) with quote. Review before sending.",
+                Format::end_truncate(&r.title, 36)
+            ),
+            None => format!("Draft: get started with {title}. Review before sending."),
         };
-        let toggle = Btn::v_toggle(
-            "regents-ask-quote-toggle",
-            lbl,
-            include_quote,
-            |t, cx| {
-                t.st.ask_include_source = !t.st.ask_include_source;
-                cx.notify();
-            },
-            cx,
-        )
-        .disabled(ask_disabled || !has_sel);
         let ask = Btn::v_win(
             "regents-ask-agent-btn",
-            "Draft in Local Chat",
+            format!("Draft {title} in Local Chat"),
             Btn::Primary,
             ask_disabled,
             move |t, w, cx| t.open_ask_in_local_chat(prompt.clone(), w, cx),
             cx,
         );
+        let controls: AnyElement = if has_sel {
+            let toggle = Btn::v_toggle(
+                "regents-ask-quote-toggle",
+                "Include selected quote",
+                include_quote,
+                |t, cx| {
+                    t.st.ask_include_source = !t.st.ask_include_source;
+                    cx.notify();
+                },
+                cx,
+            )
+            .disabled(ask_disabled);
+            Btn::pair(toggle, ask).into_any_element()
+        } else {
+            ask.into_any_element()
+        };
         UiSurface::bar()
             .id("regents-ask-footer")
             .pt_3()
@@ -809,7 +840,7 @@ impl RegentsWorkbenchView {
             .justify_between()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(UiSurface::quiet("Review before sending.", cx))
-            .child(Btn::pair(toggle, ask))
+            .child(UiSurface::quiet(topic, cx))
+            .child(controls)
     }
 }

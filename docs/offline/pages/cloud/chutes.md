@@ -2,8 +2,6 @@
 
 Bittensor SN64 Standard HTTPS inference across macOS, Windows, and Linux; attested E2EE is not yet wired and blocks requests with HTTP 501 chutes_e2ee_not_configured.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **[Chutes](https://chutes.ai)** (`llm.chutes.ai`, Bittensor **Subnet 64 / SN64**) provides serverless decentralized GPU inference over an OpenAI-compatible API. Inside Cloak (`origin/main @ 7233aef9`), **Chutes runs over Standard HTTPS across macOS, Windows, and Linux** (with optional Tor routing). **Attested `ML-KEM-768` E2EE is not wired yet**—if you enable the **Require Attested E2EE** toggle, Cloak intentionally **blocks the request with `HTTP 501 chutes_e2ee_not_configured`** rather than silently downgrading to plaintext HTTPS.
 
 > **Current Availability & E2EE Boundary:** **Chutes Standard HTTPS (`chutes`) works on macOS, Windows, and Linux (`supportedPlatforms: macOS, Windows, Linux`)**. Toggling E2EE ON blocks requests on all three operating systems (`501 chutes_e2ee_not_configured`) until live Chutes E2EE session negotiation ships. If you need locally verified confidential cloud inference today, choose [NEAR AI](/docs/cloak/cloud/near-ai) or [Orbio Incognito](/docs/cloak/cloud/orbio).

@@ -9,7 +9,6 @@ use crate::workspace::WorkspaceWindow;
 use anyhow::{Result, anyhow, ensure};
 use cloak_core::TorSocksResolver;
 use cloak_core::agents::{DetectedCodingTool, LocalToolDetector};
-use cloak_core::app_platform::read_bounded_json;
 use cloak_core::pearl::*;
 use cloak_pack_work_markets::catalog::{MarketRowData, row_from_pearl_receipt};
 use cloak_pack_work_markets::pearl::{
@@ -277,19 +276,8 @@ impl WorkspaceWindow {
         };
         let dir = self.service.data_dir();
         let now = chrono::Utc::now();
-        let mut persisted = match read_bounded_json::<PearlPersistedState>(
-            &pearl_state_path(&dir),
-            4 * 1024 * 1024,
-        ) {
-            Ok(Some(saved)) => saved,
-            Ok(None) => {
-                let seed = self.service.door_route_settings();
-                let mut initial = PearlPersistedState::default();
-                initial.profile.residency = seed.pearl_residency;
-                initial.profile.custom_base_url = seed.pearl_custom_base_url;
-                initial.profile.via_tor = seed.pearl_tor;
-                initial
-            }
+        let mut persisted = match self.service.pearl_state_readonly() {
+            Ok(saved) => saved,
             Err(e) => {
                 self.pearl_ui.local = None;
                 return self.pearl_error(format!("Could not read Pearl settings: {e}"), cx);
@@ -566,12 +554,26 @@ impl WorkspaceWindow {
 
     fn pearl_client(&self, cx: &App) -> Option<PearlNetClient> {
         let (ro, s) = (self.pearl_ui.local.as_ref()?, self.session.read(cx));
-        let p = &ro.persisted.profile;
         if !(available(ro, s) && self.pearl_scope(cx).is_some()) {
             return None;
         }
+        self.pearl_client_for(&ro.persisted.profile, cx)
+    }
+
+    pub(in crate::spheres) fn pearl_client_for(
+        &self,
+        p: &PearlConnectionProfile,
+        cx: &App,
+    ) -> Option<PearlNetClient> {
+        let posture = SessionPosture::from_session(self.session.read(cx));
+        if !posture.is_online()
+            || self.is_any_break_ui_active(cx)
+            || (p.via_tor && !posture.tor_available)
+            || p.resolved_base_url().is_err()
+        {
+            return None;
+        }
         let svc = self.service.clone();
-        let posture = SessionPosture::from_session(s);
         Some(PearlNetClient {
             data_dir: self.service.data_dir(),
             profile: p.clone(),

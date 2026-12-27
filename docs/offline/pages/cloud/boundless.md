@@ -2,8 +2,6 @@
 
 Tempo USDC.e HTTP 402 MPP payment channels with cooperative close, unilateral withdraw, and frontier Claude/open-weight models over Tor.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **[Boundless](https://boundless.network)** (`api.boundless.computer/v1`) gives Cloak users access to frontier inference models—including **Anthropic Claude (`claude-sonnet`, `claude-opus`)** and top reasoning models—settled over **[Tempo](https://tempo.xyz)** `USDC.e` streaming payment channels using the open **HTTP 402 Machine Payments Protocol (`MPP`)**. No credit card, SaaS subscription, or persistent email login is required.
 
 > **How Boundless connects Cloak's five pillars:** Boundless is one of Cloak's flagship frontier coding rails inside [Connected Apps (Cloak Incognito)](/docs/cloak/apps) and [Chat](/docs/cloak/chat). Prompts pass pre-send through [Private Data Mask](/docs/cloak/firewall), rephrase style locally via `Qwen 3.5 9B`, route over per-conversation **Tor** circuits (`vsock:8020` in the Sealed Linux MicroVM, or Direct HTTPS when Tor is turned off), and settle smoothly from an isolated **Tempo `USDC.e`** wallet that you can fund in 1 tap from Base `USDC` or Arc `USDC` via the [Cross-Rail Bridge](/docs/cloak/cloud).

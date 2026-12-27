@@ -2,8 +2,6 @@
 
 Check which private payment features are available, restricted or limited to a test network, and review the Privacy Audit checks.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 The **Money** workspace (`⌘⌥5` on macOS, `Ctrl+Alt+5` on Windows/Linux) is Regents Cloak's multi-protocol private money hub. It unites **Privacy Pools v2** (compliant ZK privacy), **RAILGUN** (`0zk` shielded notes on Test Chain / Sepolia; mainnet compile-locked), offline **EVM & Zcash (`ZEC` testnet)** custody, **USB Hardware Wallets** (`hardware_derived_software`), **Anti-Footgun Guardrails**, and 1-click **Cloud AI & Work Bridges** inside one isolated desktop Rust engine (`wallet/engine`).
 
 > **Do NOT Send Funds to `ERC-5564` Stealth (`st:`) Addresses:** Incoming `ERC-5564` Announcement scanning and stealth-address sweeping are **not implemented yet** in Cloak. Never receive or withdraw funds into an `st:` stealth address—use a fresh regular `0x` ephemeral wallet managed by Cloak instead so funds remain recoverable.

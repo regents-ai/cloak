@@ -79,8 +79,7 @@ fn pack_group_meta(g: RuntimePackGroup) -> (&'static str, &'static str) {
             } else {
                 match ExecutionBackendDescriptor::current().kind {
                     K::MacOsVirtualizationFramework => {
-                        "Optional isolation runtimes for Sealed Agent Box, zkAPI, or Orbio \
-                        (Apple Silicon macOS uses Virtualization.framework)."
+                        "Sealed Linux VM for project checks and Anon Inference, plus the Orbio runtime."
                     }
                     K::LinuxKvmFirecracker => {
                         "Orbio runs on all hosts; Linux x86_64/aarch64 isolated checks use KVM/Firecracker \
@@ -954,7 +953,7 @@ impl WorkspaceWindow {
         true
     }
 
-    fn cover_log(&self, p: &mut Page<SysAct>, dis: bool) -> AnyElement {
+    fn cover_log(&self, p: &mut Page<SysAct>, dis: bool, empty_hint: &'static str) -> AnyElement {
         let entries = self.service.cover_entries();
         let cutoff = chrono::Utc::now() - chrono::Duration::hours(1);
         let recent = entries.iter().any(|e| {
@@ -968,8 +967,7 @@ impl WorkspaceWindow {
             .font_features(ThemeTokens::tabular_nums())
             .text_color(p.cx.theme().muted_foreground);
         body = if entries.is_empty() {
-            body.justify_end()
-                .child("Nothing yet. Turn on Cover traffic while Cloak runs to see each request.")
+            body.justify_center().child(empty_hint)
         } else {
             body.children(entries.iter().rev().map(|e| {
                 let st = e
@@ -1123,7 +1121,18 @@ impl WorkspaceWindow {
                 SysAct::SetCover,
             )
             .small();
-        let cover_log = self.cover_log(&mut p, readonly);
+        let empty_hint = if offline {
+            "Paused during this offline session"
+        } else if sess.security_profile == SP::LocalOnly {
+            "Paused in Local only"
+        } else if !cover_on {
+            "Cover traffic is off"
+        } else if !cover.tor_available {
+            "Waiting for Tor"
+        } else {
+            "No requests yet"
+        };
+        let cover_log = self.cover_log(&mut p, readonly, empty_hint);
         p.sec(
             "settings-group-cover-traffic",
             "Cover Traffic",

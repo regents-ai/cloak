@@ -1,7 +1,7 @@
 //! Render panels for OpenRouter Agent Credit Purchases (`Cloud → OpenRouter`).
 
-use super::super::schema::CloudProviderKey;
-use super::super::state::{CloudPostureStamp, CloudUiState};
+use super::super::detail::ProviderPanel;
+use super::super::state::CloudPostureStamp;
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;
@@ -28,19 +28,28 @@ use super::{AmountChoice, phase_pill, quote_remaining_label, support_summary_tex
 impl WorkspaceWindow {
     pub(in crate::spheres::cloud) fn render_openrouter_panel(
         &self,
-        ui: &CloudUiState,
-        stamp: CloudPostureStamp,
+        panel: ProviderPanel<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (ui, stamp) = (panel.ui, panel.stamp);
         let mut rows = vec![self.cloud_sw(
             "openrouter-zdr-switch",
-            "Require ZDR endpoints (allow_fallbacks: false)",
-            "Disables plugins and fallbacks. Verify Safety Retention is off in your OpenRouter account.",
+            "Require Zero Data Retention",
+            "Requests stop if no zero-retention provider is available. Plugins are disabled. \
+             Turn off Safety Retention in your OpenRouter account.",
             ui.openrouter_require_zdr,
             |st, v| st.openrouter_require_zdr = v,
             cx,
         )];
-        self.append_oauth_rows(&mut rows, CloudProviderKey::OpenRouter, ui, stamp, cx);
+        if self.settings_show_agent_tooltips(cx) {
+            rows.push(Row::kv_sub(
+                "Zero Data Retention request flags",
+                "Sent when Require Zero Data Retention is on.",
+                "provider.zdr=true · allow_fallbacks=false · plugins off",
+                cx,
+            ));
+        }
+        self.append_oauth_rows(&mut rows, panel, cx);
         UiSurface::col()
             .gap_3()
             .child(UiSurface::group_rows("openrouter-panel", rows, cx))

@@ -98,7 +98,9 @@ impl WorkspaceWindow {
         }
         let mut page = FormPageBuilder::new("quill-memory-page").standalone(
             PageHeader::new("Memory")
-                .subtitle("Review, correct or forget forecasts you saved on this device.")
+                .subtitle(
+                    "Review saved forecasts, project memory, and your AI profile on this device.",
+                )
                 .render(cx),
             cx,
         );
@@ -172,12 +174,14 @@ impl WorkspaceWindow {
             ("Open journal", Btn::Primary, QuillAction::Open)
         };
         let toggle = Self::quill_control("quill-memory", label, kind, action, cx);
+        let journal_note = if view.open {
+            "Only forecasts you save in Chat appear here. Close the journal to hide them."
+        } else {
+            "Only forecasts you save in Chat appear here. Open the journal to review or forget them."
+        };
         card = card
             .child(UiSurface::heading_sm("Saved forecasts"))
-            .child(UiSurface::quiet(
-                "Only forecasts you save in Chat appear here. Close the journal to hide them.",
-                cx,
-            ))
+            .child(UiSurface::quiet(journal_note, cx))
             .child(UiSurface::row_wrap().child(toggle));
         if !view.open {
             return card;

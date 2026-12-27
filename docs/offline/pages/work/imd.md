@@ -2,8 +2,6 @@
 
 Run local disclosure checks on public AI briefs before browser handoff, inspect public workers and jobs on api.imd.fun, and connect 6 read/draft cloak_imd_* MCP tools.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **IMD** (**Work → IMD**) lets you draft public AI briefs safely offline, check them against your private files before anything leaves your computer, run **Phase 2C/2D paid checkout** through a dedicated isolated **`WalletKind::Imd`** wallet with bounded Permit2 approvals and `clear_sign` previews, and browse workers and activity smoothly with **native virtualized scrolling** (zero pagination footers).
 
 > **Availability & Honest Scope (`0.11.5` Stable):**

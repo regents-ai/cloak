@@ -36,11 +36,10 @@ const MAX_PLAUSIBLE_QUOTE_MS: i64 = 4_102_444_800_000;
 const MAX_QUOTE_TTL_MS: i64 = 5 * 60 * 1_000;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const MISSING_ZKAPI_HELPER_NOTE: &str = "Install the Sealed Linux VM in Local, then connect Tor. \
+const MISSING_ZKAPI_HELPER_NOTE: &str = "Check the Sealed Linux VM in Runtime Packs and connect to Tor. \
     Start opens or creates your encrypted payment disk on this Mac.";
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-const MISSING_ZKAPI_HELPER_NOTE: &str =
-    "Connect the zkAPI payment service over Tor to use Anonymous Inference.";
+const MISSING_ZKAPI_HELPER_NOTE: &str = "Anon Inference requires a Mac with Apple silicon.";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1294,27 +1293,29 @@ impl DesktopService {
     fn check_zkapi_access(&self) -> Result<Arc<DoorGatewayRuntime>, String> {
         let rt = self.door_rt();
         if self.lock_inner().meta.locked {
-            return Err("Unlock Cloak to inspect or manage your zkAPI deposit.".into());
+            return Err("Unlock Cloak to inspect or manage your Anon Inference deposit.".into());
         }
         if rt.closed.load(Ordering::Acquire) || rt.fixture_mode {
-            return Err("zkAPI is unavailable in this session.".into());
+            return Err("Anon Inference is unavailable in this session.".into());
         }
         let tor_flag = {
             let st = lock_unpoison(&rt.state);
             if st.offline {
-                return Err("Cloak is in Offline Session. Go online with Tor to use zkAPI.".into());
+                return Err(
+                    "Cloak is in Offline Session. Go online with Tor to use Anon Inference.".into(),
+                );
             }
             if !st.security_profile.allows_zkapi() {
                 return Err(
-                    "Switch Allowed connections to Anonymous Cloud or Private Cloud to use zkAPI."
-                        .into(),
+                    "In Connections, select Anon only or Normal Web for Anon Inference.".into(),
                 );
             }
             st.tor_available_flag
         };
         if !tor_flag || rt.discover_tor_proxy().is_none() {
             return Err(
-                "zkAPI requires a live Tor circuit. Start managed Tor in Settings first.".into(),
+                "Anon Inference requires a live Tor circuit. Start managed Tor in Settings first."
+                    .into(),
             );
         }
         rt.sync_guest_transports();
@@ -1342,7 +1343,7 @@ impl DesktopService {
         {
             let mut cache = lock_unpoison(&rt.zkapi_cache);
             if cache.booting.is_some() {
-                return Err("Anonymous Inference is already starting.".into());
+                return Err("Anon Inference is already starting.".into());
             }
             cache.booting = Some(canceled.clone());
         }
@@ -1352,14 +1353,14 @@ impl DesktopService {
             super::sealed_guest::SealedGuest::start(&runtime, &token)
         })
         .await
-        .map_err(|_| "Couldn’t start Anonymous Inference.".to_string())
+        .map_err(|_| "Couldn’t start Anon Inference.".to_string())
         .and_then(|g| g);
         let allowed = before == session() && rt.allow_zkapi_transport(rt.is_session_locked());
         {
             let mut cache = lock_unpoison(&rt.zkapi_cache);
             cache.booting = None;
             if !allowed || canceled.load(Ordering::Acquire) || cache.last_client_ptr.is_some() {
-                return Err("Anonymous Inference startup canceled.".into());
+                return Err("Anon Inference startup canceled.".into());
             }
             cache.guest = Some(Arc::new(guest?));
         }
@@ -1379,7 +1380,7 @@ impl DesktopService {
         let client = self.require_live_zkapi_client()?;
         let rt = self.door_rt();
         let Some((epoch, client_ptr)) = rt.current_zkapi_epoch_for(&client) else {
-            return Err("The zkAPI payment service disconnected before probing.".into());
+            return Err("The Anon Inference payment service disconnected before probing.".into());
         };
         let models_raw = client
             .list_models()
@@ -1399,8 +1400,8 @@ impl DesktopService {
             return Err(read_stop_words(&stop));
         }
         let summary = match model_count {
-            Some(n) => format!("zkAPI payment service connected · {n} model(s) (via Tor)"),
-            None => "zkAPI payment service connected (via Tor)".into(),
+            Some(n) => format!("Anon Inference payment service connected · {n} model(s) (via Tor)"),
+            None => "Anon Inference payment service connected (via Tor)".into(),
         };
         let state_lbl = format!("{:?}", wallet.state());
         let detail = format!(
@@ -1432,7 +1433,9 @@ impl DesktopService {
                     .await
                     .map_err(|e| read_stop_words(&e))?;
                 if !rt.record_wallet_observation_if_current(epoch, client_ptr, wallet) {
-                    return Err("zkAPI session changed before status refresh completed.".into());
+                    return Err(
+                        "Anon Inference session changed before status refresh completed.".into(),
+                    );
                 }
                 rt.notify_ui();
                 if let Some(stop) = follow_stop {

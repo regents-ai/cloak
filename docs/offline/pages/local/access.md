@@ -2,8 +2,6 @@
 
 Connect opt-in Library RAG folders, Portable AI Profile, USER.md/MEMORY.md, Private Inbox, and Permission Center strictly inside offline Local AI.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **Local Access** (**Local → Offline Packs → Local Access** and **Local → Files / Inbox & Profile**) gives your offline Local AI chat rich context from your own folders, PDFs, codebases, personal memory, Apple PIM connectors, and **Portable AI Profile**—while building a **hard code-level wall** between your private files and every external network rail.
 
 > **Zero cloud code path (architectural guarantee):** Everything enabled under **Local Access** (`Folders`, `Portable AI Profile`, `Memory USER.md/MEMORY.md`, `Mac info`, `Apple Foundation Models`, and macOS `Calendar`/`Reminders`/`Contacts`) runs **exclusively inside Local AI chat**. Private Cloud Inference (`NEAR AI`, `Venice`, `Boundless`, `Surplus`, `Orbio`, `OpenGradient`, `Chutes`, `Prime`, `OpenRouter`, `Engy`, `DeepInfra`, `AkashML`, `zkAPI`), the Sealed Linux MicroVM, and **Connected Apps (Cloak Incognito, even on `Local ($0)`)** have **zero code path** to read Local Access sources automatically. When you intentionally share selected local context with an external coding agent via **Context MCP**, every single folder or profile read is gated through **Permission Center** with explicit grants and budgets.

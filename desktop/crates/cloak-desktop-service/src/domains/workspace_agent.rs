@@ -4725,10 +4725,7 @@ impl DesktopService {
         {
             return Ok(reject(
                 &mut g,
-                "No local model is ready yet. Install a curated model in Local Models \
-                 or import a local GGUF file below — Cloak will never silently switch \
-                 to cloud. Your draft was preserved."
-                    .into(),
+                "No local model is ready. Choose one in Local Models.".into(),
                 None,
                 restore_unsent,
             ));

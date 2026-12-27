@@ -2,8 +2,6 @@
 
 Find update controls, connection settings, keyboard shortcuts and notifications in Cloak’s ten Settings panes.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 Settings (`⌘,` on macOS, `Ctrl+,` on Windows/Linux) uses a clean **Rex-style unified settings window** with **Search Settings**, back/forward navigation (`⌘[` / `⌘]`), and **ten focused General panes** plus quick jump links to Local Models, Cloud AI, Private Funds, and Connected Apps. You can customize everything from Liquid Glass translucency, custom color themes, Tor controls, and global keyboard shortcuts to cryptographic hardware proofs, Cover Traffic, KV cache shredding, 1-click stale runtime-pack updates, wallet backup boundary health, and redacted bug reports.
 
 > **How Settings connects Cloak's five pillars:** **Settings** is the control deck for the whole app: **General** anchors your **Allowed connections Security Profile**, **Firewall** presets, **Connections** (Cloak Incognito), **Voice**, and live **Updates** (with the optional menu bar **Blue Update Dot**); **Remote Hosts** bridges **Local AI** across LAN/SSH workstations and mobile companions; **Status & Proofs** inspects **Private Cloud AI** TLS/TEE proofs, **Private Payments** expiry alerts, and formal verification models; and **Developer** surfaces live Cloak Incognito diagnostics (`127.0.0.1:8742`).
@@ -14,8 +12,8 @@ Open **Settings** (`⌘,` / `Ctrl+,`) to inspect every pane:
 
 ### 1. General
 Your primary workspace preferences and master guardrails:
-- **Updates** shows the installed build and lets you check for updates. Mac checks pause in **Local only** and **Anon only**. Windows (`windows-0.11.5` Beta) reflects the saved automatic check preference via `windows/beta-update.json` and explains installation failures. Linux updates (`linux-0.11.5` Beta) remain manual—Settings and tray menus point to instructions for your package on [Cloak releases](https://github.com/regents-ai/cloak/releases).
-- **Mac update channel.** Stable and Beta both offer **0.11.5 (1517)**. Keep your current channel and choose **Cloak → Check for Updates**. Choose **Beta** under **Settings → General → Update Channel** for future previews. After restarting, confirm **1517** in General. If checks are paused, follow the [signed disk image instructions](/docs/cloak/install).
+- **Updates** shows your installed version and available updates in [Settings → General](cloak://settings/general). Checks pause in **Local only** and **Anon only**. To install manually, see [Cloak releases](https://github.com/regents-ai/cloak/releases).
+- **Mac update channel.** Use [Settings → General](cloak://settings/general) to review your channel and choose **Check Now**.
 - **Wallet Backup Boundaries (Zero Keychain Prompts):** Inspects the readiness of all 3 isolated backup domains at a glance — **Operating EVM Wallets** (`.cloakvault`), **Private Funds · EVM** (12-word phrase), and **Private Funds · Zcash** (24-word `.cloakzcash`) — using in-memory state with zero Keychain prompts.
 - **Tor Controls & Menu-Bar Onion Toggle:** Configure bundled Tor directly in **Settings → General** or toggle Tor instantly from the round onion button in the menu bar popover.
 - **Visibility & Startup:** Toggle **Show in Dock**, **Show in Menu Bar**, and **Launch at login** independently.
@@ -76,10 +74,10 @@ Engineered for power users, contributors, and coding-agent debugging:
 
 ### 10. Feedback
 Submit clean, safe bug reports without leaking secrets:
-- **Feedback.** Review the redacted diagnostic report and any screenshots before sending. Draft attachments can total 25 MB (on Windows & Linux `0.11.5` Beta, the attachment limit includes the screen image). **Send** allows four images including the screen image, up to 4 MB each and 10 MB total, and sends up to 8,000 characters while keeping the full draft and any edits you make during Send.
+- **Feedback.** Review your redacted diagnostic report and attached images before sending. You can edit your draft while it sends.
 - **Patchbay Agent Prompt (`agentPrompt`) Copy:** 1-click copy of structured issue prompts formatted for [Patchbay](https://regents.sh/patchbay/cloak) or coding-agent triage, plus direct links to `build@regents.sh`, `@regents_sh`, and `github.com/regents-ai/cloak`.
 
-> **Windows and Linux (`0.11.5` Beta)** use the shared desktop Settings layout. Windows reflects your saved automatic check preference via `windows/beta-update.json` and explains installation failures. On Linux, updates remain manual and Settings + tray menus point to instructions for your installed package.
+
 
 ## Use Cases
 

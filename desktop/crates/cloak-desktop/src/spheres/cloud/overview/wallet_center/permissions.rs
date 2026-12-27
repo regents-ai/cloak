@@ -114,7 +114,7 @@ impl Panel<'_> {
     pub(super) fn agent_access(
         &self,
         page: Page,
-        selected: Option<&Account>,
+        grant_account: Option<&Account>,
         offset: usize,
         cx: &mut Context<WorkspaceWindow>,
     ) -> Div {
@@ -144,29 +144,20 @@ impl Panel<'_> {
             ));
         }
         let start = if offset >= total { 0 } else { offset };
-        let mut body = UiSurface::col().gap_2().child(tabs).child(UiSurface::quiet(
-            "Unlock Private to use agent tools. Access lasts 24 hours. Agents cannot \
-                see keys, sign or transfer funds.",
-            cx,
-        ));
+        let mut body = UiSurface::col().gap_2().child(tabs);
         match page {
             Page::Agents => {
                 body = body.child(UiSurface::quiet(
-                    "Address only shares the selected Base address. Allow proposals also \
-                    accepts unsigned Base USDC drafts for your review.",
+                    "Access lasts 24 hours. Address only shares the selected Base address. \
+                     Allow proposals also accepts unsigned USDC drafts for your review. \
+                     Agents cannot see keys, sign or transfer funds.",
                     cx,
                 ));
-                if total == 0 {
-                    body = body.child(UiSurface::quiet(
-                        "Connect an app or resume a paused app to grant access.",
-                        cx,
-                    ));
-                }
-                for (app_id, name) in s.agents.iter().skip(start).take(PAGE_SIZE) {
-                    let app_id = *app_id;
-                    let app = requester(name, app_id);
-                    let mut buttons = UiSurface::row_wrap();
-                    if let Some(a) = selected {
+                if let Some(a) = grant_account {
+                    for (app_id, name) in s.agents.iter().skip(start).take(PAGE_SIZE) {
+                        let app_id = *app_id;
+                        let app = requester(name, app_id);
+                        let mut buttons = UiSurface::row_wrap();
                         let account_id = a.id;
                         for (access, label, scope) in [
                             (Access::Receive, "Address only", "read this Base address"),
@@ -181,8 +172,8 @@ impl Panel<'_> {
                                 label,
                                 format!(
                                     "Allow {app} to {scope} for 24 hours?\n{}\nThis \
-                                    replaces this app’s permission for this account. \
-                                    Spending is disabled.",
+                                        replaces this app’s permission for this account. \
+                                        Spending is disabled.",
                                     a.address
                                 ),
                                 move || Mutation::Grant {
@@ -193,11 +184,15 @@ impl Panel<'_> {
                                 cx,
                             ));
                         }
+                        body = body.child(Row::sub(app, "Connected app", buttons, cx));
                     }
-                    body = body.child(Row::sub(app, "Connected app", buttons, cx));
                 }
             }
             Page::Grants => {
+                body = body.child(UiSurface::quiet(
+                    "Access lasts 24 hours. Agents cannot see keys, sign or transfer funds.",
+                    cx,
+                ));
                 if total == 0 {
                     body = body.child(UiSurface::quiet("No active permissions.", cx));
                 }

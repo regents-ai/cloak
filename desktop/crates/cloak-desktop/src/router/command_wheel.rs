@@ -7,7 +7,7 @@ mod quick_bar;
 mod voice_crown;
 
 use crate::shared_shell::from_core_profile;
-use crate::spheres::settings::cloud_settings_anchor;
+use crate::spheres::settings::{PageEntry, PageTarget, cloud_settings_anchor, search_pages};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::PermissionDuration;
 use cloak_core::private_inbox::{PrivateInboxSource, PrivateInboxStore};
@@ -148,6 +148,10 @@ impl QuickBarOverlayState {
             .as_deref()
             .and_then(|s| prompt.strip_suffix(&format!("\n\n```\n{s}\n```")))
             .unwrap_or(prompt)
+    }
+
+    fn searching(&self) -> bool {
+        self.model.visible && self.review.is_none() && self.attached_selection.is_none()
     }
 
     fn sample_attached(&self) -> bool {
@@ -1173,7 +1177,12 @@ impl WorkspaceWindow {
         }
         let (profile_wire, offline) = self.live_posture_wire(cx);
         let (hidden, pins) = ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+            let previous = st.quick_bar.model.selected_route.clone();
             st.quick_bar.model.clamp_route(profile_wire, offline);
+            if st.quick_bar.model.selected_route != previous {
+                st.quick_bar_prepare = None;
+                st.quick_bar.last_status = None;
+            }
             (
                 st.wheel.hidden_spheres.clone(),
                 st.wheel.pinned_sphere_apps.clone(),
@@ -1435,11 +1444,28 @@ impl WorkspaceWindow {
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             if st.quick_bar.model.selected_route != route_id {
                 st.quick_bar_prepare = None;
+                st.quick_bar.last_status = None;
                 st.quick_bar.model.selected_route = route_id.to_owned();
             }
         });
         cx.notify();
         true
+    }
+
+    fn open_quick_result(&mut self, entry: &'static PageEntry, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.quick_bar_actions_allowed(cx) || self.voice_call(cx)
+            || self.shell_overlay_state(cx).is_some_and(|st| {
+                st.quick_bar_prepare.is_some() || st.quick_bar.active_run.as_ref().is_some_and(|run| self.quick_bar_run_active(run))
+            })
+        {
+            return;
+        }
+        self.dismiss_quick_bar(w, cx);
+        match &entry.target {
+            PageTarget::Page(dest) => { self.navigate_destination(dest.clone(), w, cx); }
+            PageTarget::Section(anchor) => { self.open_settings_at(*anchor, w, cx); }
+            PageTarget::Model => self.show_model_result(entry.id, w, cx),
+        }
     }
 
     fn resolve_quick_bar_submission(
@@ -2140,7 +2166,7 @@ impl WorkspaceWindow {
         }
         let ent = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Ask Cloak anything…")
+                .placeholder("Search Cloak or ask a question…")
                 .soft_wrap(true)
                 .auto_grow(1, 5)
                 .submit_on_enter(true)
@@ -2162,13 +2188,23 @@ impl WorkspaceWindow {
                     ShellOverlayGlobal::mutate(&this.window_id, cx, |st| {
                         if st.call.is_none() && st.quick_bar.model.draft != val {
                             st.quick_bar_prepare = None;
+                            st.quick_bar.last_status = None;
                             st.quick_bar.model.draft = val;
                         }
                     });
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary, shift } if !secondary && !shift => {
-                    let _ = this.submit_quick_bar_send(window, cx);
+                    // Return opens a local match. Only the explicit Ask action sends search text.
+                    if this.shell_overlay_state(cx).is_some_and(|st| st.quick_bar.searching())
+                        && !this.on_local_voice_page(cx) && !this.voice_call(cx)
+                    {
+                        if let Some(hit) = search_pages(&state.read(cx).value()).first() {
+                            this.open_quick_result(hit, window, cx);
+                        }
+                    } else {
+                        this.submit_quick_bar_send(window, cx);
+                    }
                 }
                 _ => {}
             },

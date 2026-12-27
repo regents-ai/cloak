@@ -2,8 +2,6 @@
 
 Encrypted local threads, 2-part Cloud Provider + Model picker, hover local downloads, startup Suggestions, attachments, Voice Dictation, Pop-Out Windows, and Phone Handoff.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 Open **Quill → Chat** with `⌘⌥1` on Mac or `Ctrl+Alt+1` on Windows and Linux. Check the selected model and where it runs before sending a message.
 
 **Drafts, Local notes, and Ask Again (`0.11.0-beta.1`).** On Windows and Linux `0.11.0-beta.1`, unsent drafts stay with their conversations as you move around the app, leaving Chat no longer turns **Local notes** back on, and **Ask Again** lets you retry a text-only question on an installed built-in model after a local server fails (naming the model before retrying). *(On older Windows or Linux `0.10.7-beta.1`, save unsent text privately before leaving Chat and recheck **Local notes** before sending.)*

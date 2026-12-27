@@ -27,6 +27,7 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     h_flex,
     input::Input,
+    menu::{DropdownMenu as _, PopupMenuItem},
     v_flex, v_virtual_list,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -412,8 +413,23 @@ impl WorkWorkbenchView {
         cx: &mut Cx,
     ) -> impl IntoElement {
         let tokens = ThemeTokens::of(cx);
-        let position =
-            SectionTabs::tab_position("work-compact-tabs", self.active_tab as usize, window, cx);
+        let active_ix = WORK_TAB_SPECS
+            .iter()
+            .position(|spec| spec.id == self.active_tab)
+            .unwrap_or(0);
+        let position = SectionTabs::tab_position("work-compact-tabs", active_ix, window, cx);
+        let menu_items: Vec<(WorkTabId, SharedString, bool)> = WORK_TAB_SPECS
+            .iter()
+            .map(|spec| {
+                let is_live = self.is_work_tab_live_running(spec.id, sess, cx);
+                (
+                    spec.id,
+                    work_tab_ax_label(spec.label, is_live).into(),
+                    self.active_tab == spec.id,
+                )
+            })
+            .collect();
+        let weak = cx.weak_entity();
         let tabs = WORK_TAB_SPECS.iter().enumerate().map(|(ix, spec)| {
             let tab = spec.id;
             let selected = self.active_tab == tab;
@@ -449,17 +465,59 @@ impl WorkWorkbenchView {
                 .child(b)
                 .children(self.render_notify_dot(spec, "work-compact", cx))
         });
+        let overflow = div()
+            .flex_shrink_0()
+            .pl_1()
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("work-compact-tabs-more")
+                    .ghost()
+                    .xsmall()
+                    .accessibility_id("work-compact-tabs-more")
+                    .accessibility_label("All Work tabs")
+                    .tooltip("Show all Work tabs")
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().text_xs().font_medium().child("More"))
+                            .child(BrandMark::icon(LucideIcon::ChevronDown, 12.0)),
+                    )
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        menu_items.iter().fold(menu, |menu, (tab, label, active)| {
+                            let tab = *tab;
+                            let weak = weak.clone();
+                            menu.item(PopupMenuItem::new(label.clone()).checked(*active).on_click(
+                                move |_, w, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.select_tab(tab, w, cx);
+                                    });
+                                },
+                            ))
+                        })
+                    }),
+            );
         h_flex()
-            .id("work-compact-tabs")
-            .track_scroll(&position)
             .w_full()
             .min_w_0()
-            .min_h(rems(2.3))
             .flex_shrink_0()
             .items_center()
             .gap_1()
-            .map(SectionTabs::horizontal_scroll)
-            .children(tabs)
+            .child(
+                h_flex()
+                    .id("work-compact-tabs")
+                    .track_scroll(&position)
+                    .flex_1()
+                    .min_w_0()
+                    .min_h(rems(2.3))
+                    .items_center()
+                    .gap_1()
+                    .pr_2()
+                    .map(SectionTabs::horizontal_scroll)
+                    .children(tabs),
+            )
+            .child(overflow)
     }
 
     fn render_tab_rail(&self, sess: &AppSession, cx: &Cx) -> impl IntoElement {

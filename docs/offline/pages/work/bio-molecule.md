@@ -2,8 +2,6 @@
 
 Literature-only Bio Protocol, honest non-ZK Molecule Labs airlock, first-class marimo Notebooks, and local BioEmu2-MLX with 3D Metal PDB viewing.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 Cloak `0.11.0` Beta introduces a dedicated **Science & Bio** workspace (**Work → Bio & Molecule**, plus first-class **marimo Notebooks** and local **`BioEmu2-MLX`** protein sampling on Apple Silicon)—designed for offline-first computational biology with explicit legal and encryption honesty boundaries.
 
 > **Mandatory honesty disclosures (shown in-app and enforced in `cloak-core::science`):**

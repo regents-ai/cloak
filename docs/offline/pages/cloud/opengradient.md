@@ -2,8 +2,6 @@
 
 Verifiable AI execution over two separated tracks: OpenGradient Private (OHTTP HPKE) and OpenGradient Verified (Base $OPG Permit2 x402 with local RSA-PSS verification).
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **[OpenGradient](https://docs.opengradient.ai)** brings cryptographically verifiable AI execution and decentralized agent infrastructure—powering ecosystems like BitQuant and MemSync—into Regents Cloak through **two distinct, explicitly separated tracks**: **OpenGradient Private (`OHTTP`)** for oblivious HTTP relay routing with your account API key, and **OpenGradient Verified (`$OPG x402`)** for hardware-attested Base `$OPG` Permit2 settlements with local receipt signature verification.
 
 > **How OpenGradient connects Cloak's five pillars:** OpenGradient pairs Cloak's **Private Cloud AI** catalog with local **`RSA-PSS-SHA256` signature verification**, [Private Data Mask](/docs/cloak/firewall) pre-send scrubbing, and **Private Payments** (via Cloak's Base `$OPG` wallet rail or [Privacy Pools v2](/docs/cloak/private/privacy-pools-v2) Base funding). **Security Settings** enforces `All modes` (`privateCloud`) access, optional **Tor** routing (`settings.openGradientTor`), X.509 certificate pinning, and immediate shutdown when you switch to **`Local only`**. Both OpenGradient tracks are directly selectable inside [Chat](/docs/cloak/chat) and [Connected Apps (Cloak Incognito)](/docs/cloak/apps).

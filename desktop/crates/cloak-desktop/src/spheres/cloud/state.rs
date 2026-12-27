@@ -291,6 +291,7 @@ default_struct! {
     pub malibu_selected_model: String = "glm-5.3-flash-uncensored".into(),
     pub malibu_attribution: bool,
     pub malibu_agent_route_note: Option<StampedNote>,
+    pub antseed_details_open: bool,
 
     pub pearl_section: CloudSubRoute = CloudSubRoute::Pearl,
     pub pearl_residency: PearlResidency = PearlResidency::Global,
@@ -639,6 +640,7 @@ impl CloudUiState {
         self.provider_health.clear();
         self.oauth_status.clear();
         self.malibu_agent_route_note = None;
+        self.antseed_details_open = false;
         self.status_notice = None;
         self.selected_item_id = None;
         self.vault_panel_open = false;

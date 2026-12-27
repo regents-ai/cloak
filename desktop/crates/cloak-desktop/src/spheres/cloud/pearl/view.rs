@@ -273,55 +273,43 @@ impl WorkspaceWindow {
                 ),
             ),
         ];
-        type Act = fn(&mut WorkspaceWindow, &mut Cx);
-        let acts: [(&str, &str, bool, Act); 4] = [
-            ("pearl-local", "Refresh", false, Self::load_pearl_state),
-            (
-                "pearl-reset",
-                "Reset Session",
-                sp.session_settled_micro_usd == 0,
-                Self::reset_pearl_session_spend,
-            ),
-            (
-                "pearl-clear",
-                "Clear receipts",
-                tel.total_receipt_count == 0,
-                Self::clear_pearl_ui_receipts,
-            ),
-            (
-                "pearl-edit",
-                Format::pick(b.caps_editing, "Cancel", "Edit Caps"),
-                false,
-                Self::edit_pearl_caps,
-            ),
-        ];
-        let bar = ActionBar::new("pearl-settings-bar").secondaries(acts.map(|(id, l, d, f)| {
-            Btn::of(
-                id,
-                l,
-                Btn::Ghost,
-                d,
-                cx.listener(move |v, _, _, cx| f(v, cx)),
-            )
-            .into_any_element()
-        }));
-        #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
-        let bar = bar.secondary(Btn::ghost(
-            "pearl-add",
-            "Add $0.25 test receipt",
-            cx.listener(|v, _, _, cx| v.record_pearl_preview_usage(250_000, cx)),
-        ));
-        let ep = p.resolved_base_url().unwrap_or_else(|e| e.to_string());
-        page = selectable(
-            page.standalone(MetricStrip::tuples(ms, cx), cx)
-                .bare_section("pearl-settings-group", cx)
-                .action_bar(bar, cx),
-            "pearl-endpoint",
-            "Endpoint",
-            ep,
-            true,
-            cx,
+        let reset_btn = Btn::of(
+            "pearl-reset",
+            "Reset Session",
+            Btn::Ghost,
+            sp.session_settled_micro_usd == 0,
+            cx.listener(|v, _, _, cx| v.reset_pearl_session_spend(cx)),
         );
+        let edit_caps_btn = Btn::of(
+            "pearl-edit",
+            Format::pick(b.caps_editing, "Cancel", "Edit Caps"),
+            Btn::Ghost,
+            false,
+            cx.listener(|v, _, _, cx| v.edit_pearl_caps(cx)),
+        );
+        let refresh_btn = Btn::of(
+            "pearl-local",
+            "Refresh",
+            Btn::Ghost,
+            false,
+            cx.listener(|v, _, _, cx| v.load_pearl_state(cx)),
+        );
+        let ep = p.resolved_base_url().unwrap_or_else(|e| e.to_string());
+        page = page
+            .standalone(MetricStrip::tuples(ms, cx), cx)
+            .section("pearl-limits-group", "Session & spending", cx)
+            .sub(
+                "Session total",
+                "Reset the local counter. Your receipts stay on this device.",
+                reset_btn,
+                cx,
+            )
+            .sub(
+                "Spending limits",
+                "Daily, per session, per request and concurrent requests.",
+                edit_caps_btn,
+                cx,
+            );
         if b.caps_editing {
             let n = b.concurrency_draft;
             let st = |l: &'static str, nx: u8| {
@@ -342,7 +330,7 @@ impl WorkspaceWindow {
                 .child(st("+", n.saturating_add(1)));
             page = page.section_sub(
                 "pearl-caps-editor",
-                "Spend Caps",
+                "Edit Spend Caps",
                 "Set a USD cap to 0 to turn it off.",
                 cx,
             );
@@ -373,7 +361,14 @@ impl WorkspaceWindow {
                     p.banner(NT::ErrorRed, e, None, cx)
                 });
         }
-        page
+        page.bare_section("pearl-settings-group", cx).selectable(
+            "pearl-endpoint",
+            "Endpoint",
+            ep,
+            true,
+            refresh_btn,
+            cx,
+        )
     }
 
     fn pearl_playground(&self, mut page: Fpb, disabled: bool, cx: &mut Cx) -> Fpb {
@@ -652,15 +647,42 @@ impl WorkspaceWindow {
             },
             cx,
         );
+        let total_receipts = summarize_pearl_telemetry(&ro.persisted).total_receipt_count;
+        let clear_btn = Btn::of(
+            "pearl-clear",
+            "Clear receipts",
+            Btn::Ghost,
+            total_receipts == 0,
+            cx.listener(|v, _, _, cx| v.clear_pearl_ui_receipts(cx)),
+        );
+        let receipt_actions = {
+            let bar = Ui::row_wrap().gap_1();
+            #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
+            let bar = bar.child(Btn::ghost(
+                "pearl-add",
+                "Add $0.25 test receipt",
+                cx.listener(|v, _, _, cx| v.record_pearl_preview_usage(250_000, cx)),
+            ));
+            bar.child(clear_btn)
+        };
+        let filter_row = Ui::bar()
+            .px_3()
+            .py_2p5()
+            .justify_between()
+            .child(tabs)
+            .child(receipt_actions);
         let subtitle = Format::plural(rows.len(), "receipt", "receipts");
         page = page
             .section_sub("pearl-receipts", "Receipts", subtitle, cx)
-            .row(tabs)
+            .row(filter_row)
             .when_some(b.inputs.as_ref(), |p, i| {
                 p.row(
-                    Input::new(&i[3])
-                        .id("pearl-receipt-search")
-                        .aria_label("Search Pearl receipts"),
+                    div().w_full().min_w_0().px_3().py_2p5().child(
+                        Input::new(&i[3])
+                            .id("pearl-receipt-search")
+                            .aria_label("Search Pearl receipts")
+                            .w_full(),
+                    ),
                 )
             });
         if rows.is_empty() {
@@ -669,7 +691,7 @@ impl WorkspaceWindow {
                 "No receipts yet.",
                 "No matching receipts.",
             );
-            return page.row(EmptyState::padded_quiet(message, cx));
+            return page.row(div().w_full().px_3().py_3().child(Ui::quiet(message, cx)));
         }
         let selected = b.selected_receipt.clone();
         let details = rows

@@ -3,7 +3,8 @@
 use crate::spheres::local::state::{ensure_local_inputs, local_ui_entity};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::skycloak::{
-    CompletionVerdict, LiteStepStatus, PacingState, SkycloakMode, UncertainCallResolution,
+    CompletionVerdict, CuaDriverProbe, LiteStepStatus, PacingState, SkycloakMode,
+    UncertainCallResolution,
 };
 use cloak_desktop_service::domains::agent_home::connected_task_id;
 use cloak_ui_kit::{
@@ -19,6 +20,19 @@ const fn wal_status_label(status: LiteStepStatus) -> &'static str {
         LiteStepStatus::Committed => "Committed",
         LiteStepStatus::Rejected => "Rejected",
         LiteStepStatus::Uncertain => "Uncertain",
+    }
+}
+
+fn driver_status_text(probe: &CuaDriverProbe) -> String {
+    if !probe.installed {
+        format!(
+            "{} · Optional driver not installed (not required in Guide mode).",
+            probe.accessibility_backend
+        )
+    } else if probe.verified {
+        format!("{} · Verified locally.", probe.accessibility_backend)
+    } else {
+        format!("{} · {}", probe.accessibility_backend, probe.status_summary)
     }
 }
 
@@ -94,41 +108,45 @@ impl WorkspaceWindow {
         let locked = self.session.read(cx).locked;
         let mut snap = self.service.skycloak_snapshot();
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let (busy, notice) = (ui.skycloak_busy, ui.skycloak_notice.clone());
+        let (busy, notice, show_details) = (
+            ui.skycloak_busy,
+            ui.skycloak_notice.clone(),
+            ui.skycloak_show_details,
+        );
         if let Some(focus) = ui.quill_focus_task {
             snap.active_pacing_gates
                 .sort_by_key(|gate| connected_task_id(&gate.thread_id) != Some(focus));
         }
-        let header_actions = ActionBar::new("local-skycloak-header-actions")
-            .danger(Btn::view(
-                "local-skycloak-emergency-stop",
-                "Stop all tasks",
-                Btn::Danger,
-                false,
-                |this, cx| {
-                    let r = this.service.skycloak_emergency_stop("owner_stop_button");
-                    this.clear_quill_view(cx);
-                    let message = if r.has_unresolved_held_inputs {
-                        "Stop requested. Some inputs still need review."
-                    } else {
-                        "Stop requested for all tasks."
-                    };
-                    this.set_skycloak_notice(message.into(), cx);
-                },
-                cx,
-            ))
-            .secondary(Btn::view(
-                "local-skycloak-recheck-driver",
-                "Check driver",
-                Btn::Ghost,
-                locked,
-                |this, cx| {
-                    let u = this.service.skycloak_probe_driver();
-                    this.set_skycloak_notice(u.driver_probe.status_summary, cx);
-                },
-                cx,
-            ))
-            .render(cx);
+        let has_running_tasks = !snap.active_pacing_gates.is_empty();
+        let has_held_inputs = snap.has_unresolved_held_inputs || !snap.held_inputs.is_empty();
+        let in_recovery =
+            snap.admission_open && snap.uncertain_calls.iter().any(|u| u.is_unresolved());
+        let can_stop = has_running_tasks
+            || has_held_inputs
+            || snap.active_lease.is_some()
+            || in_recovery
+            || snap.mode == SkycloakMode::Act;
+        let header_actions = can_stop.then(|| {
+            ActionBar::new("local-skycloak-header-actions")
+                .danger(Btn::view(
+                    "local-skycloak-emergency-stop",
+                    "Stop all tasks",
+                    Btn::Danger,
+                    false,
+                    |this, cx| {
+                        let r = this.service.skycloak_emergency_stop("owner_stop_button");
+                        this.clear_quill_view(cx);
+                        let message = if r.has_unresolved_held_inputs {
+                            "Stop requested. Some inputs still need review."
+                        } else {
+                            "Stop requested for all tasks."
+                        };
+                        this.set_skycloak_notice(message.into(), cx);
+                    },
+                    cx,
+                ))
+                .render(cx)
+        });
         let mode_tone = if !snap.admission_open {
             NoticeTone::SecurityOrange
         } else if snap.mode == SkycloakMode::Act {
@@ -146,8 +164,28 @@ impl WorkspaceWindow {
         } else {
             format!("{} held", snap.held_inputs.len())
         };
-        let mut posture_bar =
-            ActionBar::new("local-skycloak-posture-actions").secondary(Btn::view(
+        let last_action = if let Some(a) = &snap.last_completion_assessment {
+            format!("{} · {}", a.verdict.label(), a.summary)
+        } else if snap.last_emergency_stop.is_some() {
+            "Stop requested".to_owned()
+        } else if snap.idempotency_records > 0 {
+            format!(
+                "{} recorded",
+                Format::plural(snap.idempotency_records, "action", "actions")
+            )
+        } else {
+            "No desktop actions yet".to_owned()
+        };
+        let mode_body = if !snap.admission_open {
+            "Desktop actions are stopped. Resume Guide when ready.".to_owned()
+        } else if snap.mode == SkycloakMode::Guide {
+            "Supervising model steps. Desktop clicks and typing stay off.".to_owned()
+        } else {
+            snap.driver_probe.status_summary.clone()
+        };
+        let details_open = show_details;
+        let mut posture_bar = ActionBar::new("local-skycloak-posture-actions")
+            .secondary(Btn::view(
                 "local-skycloak-mode-guide",
                 "Guide mode (default)",
                 if snap.mode == SkycloakMode::Guide {
@@ -162,6 +200,18 @@ impl WorkspaceWindow {
                         Err(e) => e.to_string(),
                     };
                     this.set_skycloak_notice(msg, cx);
+                },
+                cx,
+            ))
+            .secondary(Btn::view(
+                "local-skycloak-details-toggle",
+                Format::pick(details_open, "Hide details", "Details"),
+                Btn::Ghost,
+                false,
+                |this, cx| {
+                    this.update_local_ui(cx, |st| {
+                        st.skycloak_show_details = !st.skycloak_show_details
+                    });
                 },
                 cx,
             ));
@@ -181,7 +231,16 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        let posture_card = UiSurface::card("local-skycloak-posture-card", cx)
+        let kv_col = |(title, value): (&str, String)| {
+            v_flex()
+                .flex_basis(px(210.))
+                .flex_grow(1.)
+                .min_w_0()
+                .gap_1()
+                .child(UiSurface::heading_xs(title))
+                .child(UiSurface::quiet(value, cx))
+        };
+        let mut posture_card = UiSurface::card("local-skycloak-posture-card", cx)
             .child(UiSurface::section_header(
                 "Desktop access",
                 Some("Guide mode supervises model steps. It doesn’t click or type.".into()),
@@ -196,56 +255,73 @@ impl WorkspaceWindow {
                         Format::pick(snap.admission_open, "Active", "Stopped")
                     ),
                 )
-                .body(snap.driver_probe.status_summary.clone())
+                .body(mode_body)
                 .render(cx),
             )
             .child(
                 UiSurface::row_wrap().gap_3().items_start().children(
-                    [
-                        (
-                            "Session",
-                            format!(
-                                "Epoch {} · Generation {}",
-                                snap.authority_epoch, snap.semantic_generation
-                            ),
-                        ),
-                        (
-                            "Desktop driver",
-                            snap.driver_probe.accessibility_backend.clone(),
-                        ),
-                        ("Keys and buttons", held_val),
-                        (
-                            "Action history",
-                            format!(
-                                "{} observations · {} action records · {} uncertain",
-                                snap.stored_observations,
-                                snap.idempotency_records,
-                                snap.uncertain_controller_actions
-                            ),
-                        ),
-                    ]
-                    .into_iter()
-                    .map(|(title, value)| {
-                        v_flex()
-                            .flex_basis(px(210.))
-                            .flex_grow(1.)
-                            .min_w_0()
-                            .gap_1()
-                            .child(UiSurface::heading_xs(title))
-                            .child(UiSurface::quiet(value, cx))
-                    }),
+                    [("Last action", last_action), ("Keys and buttons", held_val)]
+                        .into_iter()
+                        .map(kv_col),
                 ),
-            )
-            .child(posture_bar.render(cx));
+            );
+        if details_open {
+            posture_card = posture_card.child(
+                UiSurface::rounded("local-skycloak-details", cx)
+                    .p_2()
+                    .gap_2()
+                    .bg(ThemeTokens::of(cx).canvas)
+                    .child(
+                        UiSurface::row_wrap().gap_3().items_start().children(
+                            [
+                                (
+                                    "Session",
+                                    format!(
+                                        "Epoch {} · Generation {}",
+                                        snap.authority_epoch, snap.semantic_generation
+                                    ),
+                                ),
+                                (
+                                    "Action history",
+                                    format!(
+                                        "{} observations · {} action records · {} uncertain",
+                                        snap.stored_observations,
+                                        snap.idempotency_records,
+                                        snap.uncertain_controller_actions
+                                    ),
+                                ),
+                                (
+                                    "Optional desktop driver",
+                                    driver_status_text(&snap.driver_probe),
+                                ),
+                            ]
+                            .into_iter()
+                            .map(kv_col),
+                        ),
+                    )
+                    .child(UiSurface::row_wrap().child(Btn::view(
+                        "local-skycloak-recheck-driver",
+                        "Check driver",
+                        Btn::Ghost,
+                        locked,
+                        |this, cx| {
+                            let u = this.service.skycloak_probe_driver();
+                            this.set_skycloak_notice(driver_status_text(&u.driver_probe), cx);
+                        },
+                        cx,
+                    ))),
+            );
+        }
+        let posture_card = posture_card.child(posture_bar.render(cx));
         let guide_card = self.render_skycloak_guide_card(&snap, locked, window, cx);
         let lite_card = self.render_skycloak_lite_card(&snap, locked, busy, narrow_320, cx);
-        let mut page = FormPageBuilder::new("local-skycloak-wrap").standalone(
-            PageHeader::new("Agent controls")
-                .subtitle("Guide running tasks and check desktop access.")
-                .right(header_actions)
-                .render(cx),
-            cx,
-        );
+        let mut header = PageHeader::new("Agent controls")
+            .subtitle("Guide running tasks and check desktop access.");
+        if let Some(actions) = header_actions {
+            header = header.right(actions);
+        }
+        let mut page =
+            FormPageBuilder::new("local-skycloak-wrap").standalone(header.render(cx), cx);
         if let Some(msg) = notice {
             page = page.banner(NoticeTone::Neutral, "Quill status", Some(msg.into()), cx);
         }

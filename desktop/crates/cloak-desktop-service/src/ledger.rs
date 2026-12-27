@@ -995,17 +995,25 @@ impl HostLedger {
     }
 
     pub fn list_audit_events(&self) -> Result<Vec<RedactedEventSummary>, LedgerError> {
+        self.map_audit_events(|event, _| event)
+    }
+
+    pub(crate) fn map_audit_events<T>(
+        &self,
+        map: impl Fn(RedactedEventSummary, &str) -> T,
+    ) -> Result<Vec<T>, LedgerError> {
         let mut stmt = self.conn.prepare(
-            "SELECT seq, proposal_id, revision, event_kind, opaque_message FROM audit_events ORDER BY seq ASC",
+            "SELECT seq, proposal_id, revision, event_kind, opaque_message, created_at FROM audit_events ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok(project_for_audit(
+            let event = project_for_audit(
                 r.get::<_, i64>(0)? as u64,
                 r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)? as u64,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
-            ))
+            );
+            Ok(map(event, r.get_ref(5)?.as_str()?))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }

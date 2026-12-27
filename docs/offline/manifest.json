@@ -18,7 +18,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "948cfc47eab4148eff0874f60c039e7aa18e346083ebc872b722f058a2f6e38c",
+      "sha256": "61f177b22eea3da1f0aa48a0eae5ef87bc5ec3211c0a0126a02b93892ee7ae38",
       "aliases": [
         "/docs/cloak",
         "cloak",
@@ -38,16 +38,8 @@
           "title": "How Cloak's Five Pillars Work Together"
         },
         {
-          "anchor": "mac-0115-stable-build-1517-desktop-beta-builds",
-          "title": "Mac 0.11.5 Stable (Build 1517) + Desktop Beta Builds"
-        },
-        {
-          "anchor": "earlier-mac-011x-010x-releases",
-          "title": "Earlier Mac 0.11.x / 0.10.x Releases"
-        },
-        {
-          "anchor": "platform-support-feature-availability",
-          "title": "Platform Support & Feature Availability"
+          "anchor": "update-cloak",
+          "title": "Update Cloak"
         },
         {
           "anchor": "where-to-start-pick-your-path",
@@ -91,7 +83,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "057f45ca98893190c4f2d9d995a468bd6ee1a8ff9ff40ea2d1cd27d45a0993ec",
+      "sha256": "83247070045922c621a665f9c1f1b1345e6ba5acf17f3872af393db7e605724f",
       "aliases": [
         "/docs/cloak/install",
         "cloak/install",
@@ -103,36 +95,28 @@
           "title": "Install & first-time setup"
         },
         {
-          "anchor": "published-desktop-support-matrix-scope-boundaries",
-          "title": "Published Desktop Support Matrix & Scope Boundaries"
+          "anchor": "update-this-installation",
+          "title": "Update this installation"
         },
         {
-          "anchor": "install-on-macos-apple-silicon-macos-26",
-          "title": "Install on macOS (Apple silicon, macOS 26+)"
+          "anchor": "install-on-another-computer",
+          "title": "Install on another computer"
         },
         {
-          "anchor": "homebrew",
-          "title": "Homebrew"
+          "anchor": "macos",
+          "title": "macOS"
         },
         {
-          "anchor": "signed-disk-image",
-          "title": "Signed disk image"
+          "anchor": "windows",
+          "title": "Windows"
         },
         {
-          "anchor": "choosing-a-mac-update-channel",
-          "title": "Choosing a Mac update channel"
+          "anchor": "linux",
+          "title": "Linux"
         },
         {
-          "anchor": "developing-side-by-side-cloak-dev-az",
-          "title": "Developing Side-by-Side (`Cloak Dev A`\u2013`Z`)"
-        },
-        {
-          "anchor": "install-on-windows-windows-11-x64",
-          "title": "Install on Windows (Windows 11 x64)"
-        },
-        {
-          "anchor": "install-on-linux-x64-arm64",
-          "title": "Install on Linux (`x64` & `ARM64`)"
+          "anchor": "release-history",
+          "title": "Release history"
         },
         {
           "anchor": "mobile-companions-ios-testflight-android",
@@ -188,7 +172,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "872381d2896a1cf252e499ef90745fe719cc082d901b1fae4810f896a35660d7",
+      "sha256": "86a91a90f14b26f3499077bfd4cdcbc1492eab8dbb016e7c78c985ef30c74ff6",
       "aliases": [
         "/docs/cloak/quick-controls",
         "cloak/quick-controls",
@@ -249,7 +233,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "f0f7b927f53a3d78044437e94fa89b5a3b51150151e3594e80f7fe07ecf75428",
+      "sha256": "d88cb268fd5af1619562b283335a96846b29eda7d4684b6abe1d5f7f6f036320",
       "aliases": [
         "/docs/cloak/chat",
         "cloak/chat",
@@ -329,7 +313,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "0c4b8468334bce41c3e11a26d98028227d242317e75e3c9026f0e485e6f3aeba",
+      "sha256": "652eb2c0121c09084fe5f8bd97367562a859a1bbc9783371e7c9ad05228aeafe",
       "aliases": [
         "/docs/cloak/local/models",
         "cloak/local/models",
@@ -438,7 +422,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "465a7ee8c6e8a5b69fe8cb8194967e8bb1d1c9082d58acdbc12582c0506c4685",
+      "sha256": "c6e1dea6fc69f07af66612a3b385a3f800b39d898438d982fbd95666062041a7",
       "aliases": [
         "/docs/cloak/local/voice-notes",
         "cloak/local/voice-notes",
@@ -495,7 +479,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "41407351c6b286ffa08e19414627ac8fcdbf9d32250763cf87274bd3fd84c5e8",
+      "sha256": "61872b791d23b1fbf315663238d006b6731ef838f8342080b667b98bf2490316",
       "aliases": [
         "/docs/cloak/local/access",
         "cloak/local/access",
@@ -568,7 +552,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "1acee49756a8eb851a21d19d7f21cde1f5d38fa3b01cfbaec153ca2c660299b5",
+      "sha256": "0ba7a47cc0aa0132653d2e27a260d0ee7151c22e8928a6a8a6298dedf6c5ca4b",
       "aliases": [
         "/docs/cloak/local/projects",
         "cloak/local/projects",
@@ -625,7 +609,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "5e8b6601e2e888321b64cf0e74801e691d3f404b27afbb34ca2b4ca093b1e186",
+      "sha256": "9b20dd8e691383684c4f9892bc82593713dbc789aa1b8ad2213757e879fd39dc",
       "aliases": [
         "/docs/cloak/local/offline-data",
         "cloak/local/offline-data",
@@ -682,7 +666,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "cdf92a26c50472ae01f2996a5f86bee5d0c8edc7d5ef42c1a207a6bb0cc428af",
+      "sha256": "d50c1f37a72268662d7c9fa018956a4681ddc5851d25730d0b5ab153a9b64d2f",
       "aliases": [
         "/docs/cloak/local/secrets-broker",
         "cloak/local/secrets-broker",
@@ -747,7 +731,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "d11d62b21ea54c5243a1ce4b236c1eb069d5a57336b56faf67f82ba25794a100",
+      "sha256": "199106c9253e8aa1ecbb642f486da2f605a37a39bdc9059bca151cb749a88186",
       "aliases": [
         "/docs/cloak/local/openface-swarm",
         "cloak/local/openface-swarm",
@@ -788,7 +772,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "7489ff6c0dd36059635366e3388f9c792c76d0e1c7a45bccc91b22dcb1b8afb1",
+      "sha256": "d4382fee1c35f152a914539c6dde080f039c34545cc99883d1992db74f7b528b",
       "aliases": [
         "/docs/cloak/local/benchmarks",
         "cloak/local/benchmarks",
@@ -837,7 +821,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "5c9ba4a804c222f41edebb7d1e440d2e775bad6905fc9e09dac0fb66c31708e0",
+      "sha256": "f422ec43645dad8518eb85e5598fd26bf28673881843ec69926b347383ca538a",
       "aliases": [
         "/docs/cloak/cloud",
         "cloak/cloud",
@@ -910,7 +894,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "5840b6d18aa9cea2ed8505d54682f1fbebd9b8033166f7c587424018f510d4de",
+      "sha256": "7c658112829ad8aafeb1efd6a84c8fde573187a561f0e723ea2772370989148e",
       "aliases": [
         "/docs/cloak/cloud/zkapi",
         "cloak/cloud/zkapi",
@@ -971,7 +955,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "36a9c31bbcee8ddd1fc84f5bc622d9fc0aea24841e85aa58707c976f113b5759",
+      "sha256": "60d1e3c93c54696dc7a4f44062c8763de45555e9ec4db16a3f523726c44d9d08",
       "aliases": [
         "/docs/cloak/cloud/near-ai",
         "cloak/cloud/near-ai",
@@ -1032,7 +1016,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "d0ce335fafff3750966b8e0fc6a94fa2e00bb820c73e7ea07669e86d75b035dd",
+      "sha256": "b91ad3cf1dc3634d91f75cfc7075d3b5246b91b68fc29e48d8082c96dcdbe504",
       "aliases": [
         "/docs/cloak/cloud/boundless",
         "cloak/cloud/boundless",
@@ -1093,7 +1077,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "04a7f7327cb4ca978c1361be4c1d7218ce67551b5cf74f55a7689c5f0f4845d4",
+      "sha256": "af8b6dc568223d976846a2e61fb15185ed83a6cf2edba843ca7ce962b327a985",
       "aliases": [
         "/docs/cloak/cloud/venice",
         "cloak/cloud/venice",
@@ -1154,7 +1138,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "f506657d8a31207b8d862debd5d87b211c40361a59189a97083c4782a1573c4e",
+      "sha256": "e6586204e688156d8360d6750576b0d627c74d37bb4a104587a3ec423a9d19a0",
       "aliases": [
         "/docs/cloak/cloud/surplus",
         "cloak/cloud/surplus",
@@ -1211,7 +1195,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "4b1b86796ae16638dd360b19014d0558b5260ae0003cad3a9bf426494df9221f",
+      "sha256": "3b676a352bce214384f7d77234d94fdb1ace4f6cba98d3c4bcad6e72a2179e5c",
       "aliases": [
         "/docs/cloak/cloud/orbio",
         "cloak/cloud/orbio",
@@ -1284,7 +1268,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "77f5c8e327b71117859323df270dd2f52ccd3d3757b83204098ff22c6b23a397",
+      "sha256": "fe6c9d3ea0ed0e276929633d359459ae4ca69ab68549997fb546d52d8f3189ad",
       "aliases": [
         "/docs/cloak/cloud/opengradient",
         "cloak/cloud/opengradient",
@@ -1361,7 +1345,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "61641ce107302477888867d8af4b55f1fde420884609fd0f3f4440d7005c0b2f",
+      "sha256": "50cd530cb84c3635608cc9d22d9c99d4faf6e47eba5e6f9c0155971516380316",
       "aliases": [
         "/docs/cloak/cloud/chutes",
         "cloak/cloud/chutes",
@@ -1422,7 +1406,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "f32f1bab3284f271e25e9d849daf932691e33ab6e34efc6b0d33576406ad92e0",
+      "sha256": "b4ffae816dc7973872b7cabbf997e5d60c68ee60e96044357efb865a9895e550",
       "aliases": [
         "/docs/cloak/cloud/prime",
         "cloak/cloud/prime",
@@ -1483,7 +1467,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "325266c9c471cf13985601844523ba70b64df65ce95a6c5a2681dcf378cb8b57",
+      "sha256": "0868b627b0aca674cf3fde36a9d8666cd743f735d45096928430a0a43b3ee6ae",
       "aliases": [
         "/docs/cloak/cloud/openrouter",
         "cloak/cloud/openrouter",
@@ -1544,7 +1528,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "b8ea43af44f27f0c6d7ef013d2dd75a4960eb04805d9ef12aea6aeb8e1107815",
+      "sha256": "645085340fb60f950383ae8481d83d5e951f19de4025a15fba409b0cbdcd940e",
       "aliases": [
         "/docs/cloak/cloud/engy",
         "cloak/cloud/engy",
@@ -1605,7 +1589,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "416e20b9d55becaaad343d82bcff6f811c89aa4c8687f59eb28f1d8075064666",
+      "sha256": "eea791744eecf9f18ede75fba9fc75fa4a64734e0c772e0a1159c92df31aa7c7",
       "aliases": [
         "/docs/cloak/cloud/deepinfra",
         "cloak/cloud/deepinfra",
@@ -1666,7 +1650,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "2e5a133cdaa526ff7684fd093e8695cf1a03b369e250ef4c8a16665a4818d61c",
+      "sha256": "36489943001f3dd77c07acc89a74268cb29daf61bd3aa8232e0d69b79f94d265",
       "aliases": [
         "/docs/cloak/cloud/akashml",
         "cloak/cloud/akashml",
@@ -1727,7 +1711,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "dd9209b1cda643cf1ebf0607f10933b727486154085c3149a313b0dc89edd42e",
+      "sha256": "42fa4efc398d0e73c26ed7a52ac3e815a004507ef91e1813084219dbe6cb7e5d",
       "aliases": [
         "/docs/cloak/cloud/phala",
         "cloak/cloud/phala",
@@ -1768,7 +1752,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "4e188b200c2cc6378c29ac63d5d2f6c83c06c52a16194a68d8d573cdd20cd381",
+      "sha256": "a35d539596a7521f9d1e67a36d3d9ee57afda2f75e367d5da32e1fc9426cc7f0",
       "aliases": [
         "/docs/cloak/cloud/pearl",
         "cloak/cloud/pearl",
@@ -1809,7 +1793,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "6e3a92237d574df22cd5f373fc42ca46aed716972c3fdafb40fa1760b53bb071",
+      "sha256": "1cbef0b219aaac2d2c677a9198556025be21c02ac96cf2cbff0f7aa0b05a0801",
       "aliases": [
         "/docs/cloak/apps",
         "cloak/apps",
@@ -1878,7 +1862,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "7d4ad5fb0e1ce179f5a22d5c4c28cf3c67ea74150c7cd057909b246b694f0014",
+      "sha256": "d701c2d8327c78022ee4f7e69250c0da545ba3104e956aecf9c104413e31e8fd",
       "aliases": [
         "/docs/cloak/claude-code",
         "cloak/claude-code",
@@ -1963,7 +1947,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "ffd5f261c0d2d73bcf8ae70293e101dfa556b35f963eeb31c550561b2d5ddf27",
+      "sha256": "2d0b9b51180ed768750945f43c2b6a7495caf9f02f2101ca99beb27f245829b3",
       "aliases": [
         "/docs/cloak/firewall",
         "cloak/firewall",
@@ -2020,7 +2004,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "f2185087fe7911e41a1b0356cf42bc528864da4939252e82011f4502e660a3dc",
+      "sha256": "e6ec3979e81be215162db961778b19ec94e12b414ac761588e5b2fd8b73f554b",
       "aliases": [
         "/docs/cloak/private",
         "cloak/private",
@@ -2085,7 +2069,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "2ad66b540c4138fbbef92b8ffbc1d80708e6de18f5506be44fe70764549ffa08",
+      "sha256": "1648114494b772bf441513ee71df56ca79b5ba3bee371e235c4e7bb7c096536b",
       "aliases": [
         "/docs/cloak/private/railgun",
         "cloak/private/railgun",
@@ -2158,7 +2142,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "1b88fa323964d2a3c7d69b2a3c8d4a4140275d5cdaeec571abba009ae3d925e6",
+      "sha256": "a2f24855b788a64d87ae9c364984c683ca94586d574c2d93be57f8b0b5a2526a",
       "aliases": [
         "/docs/cloak/private/privacy-pools-v2",
         "cloak/private/privacy-pools-v2",
@@ -2235,7 +2219,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "2e3a841bbe1918096d23be29e761cca093ef026aa6d886f92689e1747a018824",
+      "sha256": "fb5743d9885ad55c7617ff1211e2fe634dbeca4d6aaa2492e049e8847436961a",
       "aliases": [
         "/docs/cloak/private/kohaku-pq-ethereum",
         "cloak/private/kohaku-pq-ethereum",
@@ -2353,7 +2337,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "3e101ad59d213853bef107c7bedcf78d58849ea1d9374112e416c7c15543e200",
+      "sha256": "097fae8c8c171f054e4d32f951f1552bd77dd877c857dd1d55c4492c2be4516c",
       "aliases": [
         "/docs/cloak/wallets",
         "cloak/wallets",
@@ -2430,7 +2414,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "ef6287d02cf99d62c4350313a6223e19492f6e94a415ca0af3074acf86d6f34b",
+      "sha256": "cd3384a2915c3f0f529fdfe83a75c43d06fc77de814397333ce1610370857391",
       "aliases": [
         "/docs/cloak/work/darkbloom",
         "cloak/work/darkbloom",
@@ -2491,7 +2475,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "52173605b6b7f174ed6794618870534b0a934ac7f5304f3212acc1c9dd8b80b2",
+      "sha256": "e0f2c2fc9b6947a49ea799b70cb5a8f9f23d6f8badeec9329ed4a9e82c7a989d",
       "aliases": [
         "/docs/cloak/work/taskmarket",
         "cloak/work/taskmarket",
@@ -2556,7 +2540,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "9944ead12da4f1bc91271e1ea891569c9364321c5654f09fd884f100dd98cad1",
+      "sha256": "9133459e7002a8e82ed4701bf1c14b3b92b8882dd21f0ae797e25fc2de546838",
       "aliases": [
         "/docs/cloak/work/antseed",
         "cloak/work/antseed",
@@ -2597,7 +2581,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "6d5e60e1fcc49e8cafb4051753fe4520707890e1765153b757c991c7d15f703a",
+      "sha256": "4a919b8b3ccf918002dde4b24e8664e181923a1a4f080a949c53d12fb87207bc",
       "aliases": [
         "/docs/cloak/work/bio-molecule",
         "cloak/work/bio-molecule",
@@ -2638,7 +2622,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "72ec7483089fdd430f248b65de17cda279cf070ff686c2ce25813717211a03b8",
+      "sha256": "db79832db4cd81cc816ad7f0d72f4529fe540f5c8e393e6ba17ba8414aced212",
       "aliases": [
         "/docs/cloak/work/yukon",
         "cloak/work/yukon",
@@ -2675,7 +2659,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "dcb19c2cfbeabf93b1755b62171b67c9b3e408a8c6d73154b553d11f4a72d1ea",
+      "sha256": "ce2fd65fa91835bd67788e617bf13d5ff659cf2cb951c3d352817e5511dfd3a5",
       "aliases": [
         "/docs/cloak/work/malibu",
         "cloak/work/malibu",
@@ -2777,7 +2761,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "1073cb986ca20981a22d5641d502250f210a4617e840dbaf07fd261210f98963",
+      "sha256": "44b8a096c0ff593a58098a4a81ba1b98356f7190c5d2b0f9e1fad558be6e69be",
       "aliases": [
         "/docs/cloak/work/imd",
         "cloak/work/imd",
@@ -2879,7 +2863,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "566b2f5b7449cf0460a6f8bb08f4377fec137a7f6fbfcac2e6392d324dacfc9d",
+      "sha256": "debef2a3b4f69564c44c650bbe3b2d571e7eeeff5bb1f7acb9073f91a509969c",
       "aliases": [
         "/docs/cloak/settings/security",
         "cloak/settings/security",
@@ -2952,7 +2936,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "29344fe9ba90809bba654e70b5c8d5afc04fa699bb8f18d7cf61a051c44dee26",
+      "sha256": "c54eefaf00a2471862b4147176c07f4db01fd958351fb93690dc0c656ac29efc",
       "aliases": [
         "/docs/cloak/settings",
         "cloak/settings",
@@ -3041,7 +3025,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "0d5358f7b0ec2feb945bb08bd1b0684d8e818f4bdca6dedd27caf9d282d7568a",
+      "sha256": "e86e7c8d3ea0d739eedfde333c546776895eb942fc3543427c9628f88e822e77",
       "aliases": [
         "/docs/cloak/trust-and-receipts",
         "cloak/trust-and-receipts",
@@ -3090,7 +3074,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "29af9f840f814759a9691eb626bd2e96dfd5e599d1f0730f7a000269d42dcb2f",
+      "sha256": "fd217cd414914f2ceecc5d04f95fbc45534b35f7e802cf33227aa303b18633f6",
       "aliases": [
         "/docs/cloak/devices-and-mobile",
         "cloak/devices-and-mobile",
@@ -3135,7 +3119,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "afe64e20b807bb51af467c61552bde42e9b75fbcb93ec9ef27766d0b83568fcd",
+      "sha256": "e275662204934a2bb3547c00cf0532e22b27cfb231c2f60af7ede806885fba48",
       "aliases": [
         "/docs/cloak/reference",
         "cloak/reference",
@@ -3220,7 +3204,7 @@
       "language": "en",
       "applicableVersion": "GPUI",
       "supplement": true,
-      "sha256": "d67510437e2b28dca9ca4869261eb9afae91561a4155a56d2ce25854c9048a2c",
+      "sha256": "7c2b0b86a1834f092079b4448989009656366ea10b3634b622a4071e60a69937",
       "aliases": [
         "/docs/cloak/desktop-workflow",
         "cloak/desktop-workflow",
@@ -3301,6 +3285,10 @@
         {
           "anchor": "onefold-and-offline-packs",
           "title": "Onefold guides and offline packs"
+        },
+        {
+          "anchor": "set-up-gemini-for-delegation",
+          "title": "Set up Gemini for delegation"
         }
       ]
     },

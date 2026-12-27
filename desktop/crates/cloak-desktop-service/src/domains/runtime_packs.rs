@@ -172,11 +172,19 @@ const RUNTIME_PACK_CATALOG: &[RuntimePackSpec] = &[
     ),
     pack(
         "linux_vm",
-        "Execution-Only Linux Guest Pack",
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "Sealed Linux VM"
+        } else {
+            "Execution-Only Linux Guest Pack"
+        },
         RuntimePackGroup::PrivateCloudSandbox,
         312,
         false,
-        "Networkless kernel + initramfs for isolated project checks.",
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "Isolated project checks and the Anon Inference payment service."
+        } else {
+            "Networkless kernel + initramfs for isolated project checks."
+        },
     ),
     pack(
         "orbio_incognito",

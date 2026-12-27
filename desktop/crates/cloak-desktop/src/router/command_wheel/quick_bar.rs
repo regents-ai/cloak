@@ -40,7 +40,16 @@ pub(super) fn render_quick_bar_strip(
     let in_review = qb.review.is_some();
     let allowed = QuickBarModel::allowed_routes(shell_profile, offline);
     let demo = qb.sample_attached();
-    let routes = (!landing && allowed.len() > 1 && !demo && !in_review && !listening).then(|| {
+    let permission = if offline {
+        label("Offline", "Sin conexión")
+    } else if allowed.len() == 1 {
+        label("Local only", "Solo local")
+    } else if allowed.len() == 2 {
+        label("Anonymous cloud allowed", "Nube anónima permitida")
+    } else {
+        label("Cloud allowed", "Nube permitida")
+    };
+    let routes = (!landing && !in_review && !listening).then(|| {
         let owner = cx.entity();
         let route_label = move |route: &str| match (es, route) {
             (true, "near") => "Nube",
@@ -48,12 +57,26 @@ pub(super) fn render_quick_bar_strip(
             _ => quick_bar_route_label(route),
         };
         let name = route_label(effective_route);
+        let tip = format!("{name} · {permission}");
+        let icon = match effective_route {
+            "local" if offline => LucideIcon::WifiOff,
+            "local" => LucideIcon::Lock,
+            "zkapi" => LucideIcon::Shield,
+            _ => LucideIcon::Cloud,
+        };
+        if allowed.len() == 1 || demo {
+            return h_flex().id("quick-bar-local").gap_1()
+                .child(BrandMark::icon(icon, 13.))
+                .child(UiSurface::quiet(name, cx))
+                .aria_label(tip.clone())
+                .tooltip(UiSurface::hint(tip)).into_any_element();
+        }
         Button::new("quick-bar-route")
             .ghost()
             .label(name)
-            .icon(LucideIcon::ChevronDown)
-            .accessibility_label(format!("{} · {name}", label("Ask", "Preguntar")))
-            .tooltip(label("Answer with", "Responder con"))
+            .icon(icon)
+            .accessibility_label(format!("{} · {tip}", label("Ask", "Preguntar")))
+            .tooltip(tip)
             .dropdown_menu(move |menu, window, _| {
                 allowed.iter().copied().fold(menu, |menu, route| {
                     let pick = window.listener_for(&owner, move |this, _, _, cx| {
@@ -68,6 +91,7 @@ pub(super) fn render_quick_bar_strip(
                     )
                 })
             })
+            .into_any_element()
     });
 
     let input_el: AnyElement = match qb.input {
@@ -156,8 +180,8 @@ pub(super) fn render_quick_bar_strip(
                                         language.is_some_and(|lang| lang.locale == "es-ES");
                                     let placeholder = Format::pick(
                                         spanish,
-                                        "Pregunta a Cloak…",
-                                        "Ask Cloak anything…",
+                                        "Buscar en Cloak o preguntar…",
+                                        "Search Cloak or ask a question…",
                                     );
                                     input.update(cx, |s, cx| s.set_placeholder(placeholder, w, cx));
                                     w.focus(&input.read(cx).focus_handle(cx), cx);
@@ -350,6 +374,7 @@ pub(super) fn render_quick_bar_strip(
                         .test_support(),
                 )
         });
+    let search = qb.searching() && !win.on_local_voice_page(cx) && !preparing && !listening && run.stop_run.is_none();
     let earlier = std::mem::take(&mut run.earlier);
     let inline_panel = (has_panel && !in_review).then(|| {
         render_quick_bar_inline_panel(
@@ -379,7 +404,27 @@ pub(super) fn render_quick_bar_strip(
         cx.listener(|this, _, window, cx| this.escape_quick_bar(window, cx)),
     );
     let narrow = window.viewport_size().width < px(660.);
-    let has_content = has_draft || !demo && qb.attached_selection.is_some();
+    let has_content = has_draft || !demo && qb.attached_selection.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let results = (search && has_draft).then(|| {
+        let hits = search_pages(&qb.model.draft);
+        let mut rows = v_flex().id("quick-bar-results").min_w_0().gap_1()
+            .when(hits.is_empty(), |r| r.child(UiSurface::quiet(label("No matches in Cloak", "Sin resultados en Cloak"), cx)));
+        for (i, entry) in hits.into_iter().take(3).enumerate() {
+            let open = cx.listener(move |this, _, w, cx| this.open_quick_result(entry, w, cx));
+            let title = format!("{} · {}", entry.title, entry.sphere_label);
+            let row = Btn::interactive(("quick-result", i), open)
+                .small().ghost().w_full()
+                .accessibility_label(title)
+                .child(h_flex().w_full().min_w_0().gap_2()
+                    .child(BrandMark::icon(entry.squircle.0, 13.))
+                    .child(div().flex_1().min_w_0().truncate().child(entry.title))
+                    .child(UiSurface::quiet(entry.sphere_label, cx))
+                    .when(i == 0, |r| r.child(UiSurface::quiet("↵", cx))));
+            rows = rows.child(row);
+        }
+        rows.child(UiSurface::quiet(label("Draft clears on close. Open in Chat to keep it.",
+            "Al cerrar se borra el borrador. Ábrelo en Chat para conservarlo."), cx))
+    });
     let transcript = live
         .then(|| qb.last_sent_thread_id.clone())
         .flatten()
@@ -459,8 +504,8 @@ pub(super) fn render_quick_bar_strip(
                         }),
                     )
                     .small()
-                    .primary()
-                    .label(label("Choose a local model", "Elegir modelo local")),
+                    .outline()
+                    .label(label("Set up model", "Configurar modelo")),
                 )
             })
             .children(sample)
@@ -501,7 +546,7 @@ pub(super) fn render_quick_bar_strip(
                 ))
             })
             .when(
-                !landing && !listening && !preparing && !missing && (!demo || has_draft),
+                !landing && !listening && !preparing && (!demo || has_draft),
                 |row| {
                     row.child(qb_action_btn(
                         "quick-bar-open-in-chat",
@@ -514,17 +559,19 @@ pub(super) fn render_quick_bar_strip(
                 },
             )
             .when(has_content && !missing && !listening && !preparing, |row| {
-                row.child(
-                    qb_action_btn(
+                let ask = label("Ask", "Preguntar");
+                let button = if search {
+                    Btn::v_win_act(
                         "quick-bar-send",
-                        label("Send", "Enviar"),
-                        LucideIcon::ArrowUp,
-                        false,
-                        WorkspaceWindow::submit_quick_bar_send,
+                        ask,
+                        Btn::Primary,
+                        |this, w, cx| { this.submit_quick_bar_send(w, cx); },
                         cx,
                     )
-                    .primary(),
-                )
+                } else {
+                    qb_action_btn("quick-bar-send", ask, LucideIcon::ArrowUp, false, WorkspaceWindow::submit_quick_bar_send, cx).primary()
+                };
+                row.child(button)
             })
         })
         .children(transcript)
@@ -594,6 +641,7 @@ pub(super) fn render_quick_bar_strip(
                 .child(div().flex_1().min_w_0().child(editor))
                 .child(actions)
         })
+        .children(results)
         .when_some(qb.last_status, |el, msg| {
             el.child(
                 UiSurface::quiet(msg, cx)

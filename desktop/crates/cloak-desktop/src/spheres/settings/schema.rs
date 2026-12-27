@@ -28,7 +28,7 @@ use cloak_ui_kit::{AgentDetailsSpec, BreakUiMode, ElementTier, Format, InputCap}
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, BorrowAppContext as _, Entity, EntityId, FocusHandle, Global, Keystroke,
-    Subscription, Window, WindowId,
+    ScrollHandle, Subscription, Window, WindowId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -156,26 +156,21 @@ pub struct TabMeta {
 }
 
 const TAB_ROWS: &[&str] = &[
-    "settings-tab-general|General|Global privacy profile, updates, display locale, launch, \
-     and wallet boundaries.|settings.general|Single global SecurityProfile + Offline Session authority",
-    "settings-tab-remote-hosts|Remote Hosts|Connect HTTP, HTTPS, or SSH-tunneled inference hosts \
-     across your devices.|settings.remote_hosts|Loopback always allowed; non-loopback requires PrivateCloud & online",
-    "settings-tab-interface|Interface|Appearance, surface material, sidebar layout, and workspace \
-     pane density.|settings.interface|Local presentation preferences only",
-    "settings-tab-themes|Themes|Choose a light palette, a dark palette and an accent for \
-     controls.|settings.themes|Local appearance preferences",
-    "settings-tab-shortcuts|Shortcuts|Record global hotkeys for Quick Bar, Command Wheel, and \
-     pop-out windows.|settings.shortcuts|Global hotkey bindings validated against reserved OS chords",
-    "settings-tab-notifications|Notifications|Redacted OS notification categories, sound, and \
-     alert delivery tests.|settings.notifications|Strictly redacted OS notifications (zero secrets or prompt text)",
-    "settings-tab-status-proofs|Status & Proofs|Live posture, canonical Trust & Proofs verification, \
-     and formal verification catalog.|settings.status_proofs|Dynamic FormalVerificationCatalog + canonical ReceiptBundle SHA-256",
-    "settings-tab-advanced|Advanced|CloakDoor port, spend caps, agent controls, runtime packs, \
-     and diagnostics.|settings.advanced|CloakDoor port, exact micro-USD SpendGuard, categorized runtime packs",
-    "settings-tab-developer|Developer|BreakUI stress fixtures, lossless migration inspector, and \
-     shell chrome controls.|settings.developer|Dev-only BreakUiMode toggle, read-only migrator, cached Chrome handles",
-    "settings-tab-feedback|Feedback|Secret-scrubbed bug reports, redacted diagnostics, and external \
-     support links.|settings.feedback|ScrubEngine secret stripping + ExternalBrowserConfirm gating",
+    "settings-tab-general|General|Connections, updates and startup|settings.general|\
+        Single global SecurityProfile + Offline Session authority",
+    "settings-tab-remote-hosts|Remote Hosts|Connect another device|settings.remote_hosts|\
+        Loopback always allowed; non-loopback requires PrivateCloud & online",
+    "settings-tab-interface|Interface|Layout and spacing|settings.interface|Local presentation preferences only",
+    "settings-tab-themes|Themes|Light, dark and accent colors|settings.themes|Local appearance preferences",
+    "settings-tab-shortcuts|Shortcuts|Keyboard shortcuts|settings.shortcuts|Global hotkey bindings validated against reserved OS chords",
+    "settings-tab-notifications|Notifications|Alerts and sounds|settings.notifications|\
+        Strictly redacted OS notifications (zero secrets or prompt text)",
+    "settings-tab-status-proofs|Status & Proofs|Signatures and privacy checks|settings.status_proofs|\
+        Dynamic FormalVerificationCatalog + canonical ReceiptBundle SHA-256",
+    "settings-tab-advanced|Advanced|Spending, agents and runtime packs|settings.advanced|Spend Guard, cover traffic and runtime packs",
+    "settings-tab-developer|Developer|Connected Apps port and session log|settings.developer|\
+        Connected Apps port, session log, migration and previews",
+    "settings-tab-feedback|Feedback|Report an issue|settings.feedback|ScrubEngine secret stripping + ExternalBrowserConfirm gating",
 ];
 
 pub(super) const SIDEBAR_GROUPS: &[&[SettingsTab]] = &[
@@ -214,17 +209,9 @@ pub(super) fn tab_meta(tab: SettingsTab) -> &'static TabMeta {
     })[tab as usize]
 }
 
-pub type SearchHit = (
-    &'static str,
-    &'static str,
-    &'static str,
-    SettingsAnchor,
-    &'static str,
-);
-
-const SEARCH_ROWS: &[&str] = &[
-    "search.profile|Connections & Security Profile|Choose Normal Web, Anon only, or Local only\
-     |connections|security profile local anon cloud normal web",
+pub(super) const SEARCH_ROWS: &[&str] = &[
+    "search.profile|Connections & Privacy|Choose Normal Web, Anon only, or Local only\
+     |connections|privacy security profile local anon cloud normal web",
     "search.offline|Offline Session|Pause network connections and remote hosts|offline|security network cloud strict",
     "search.tor|Tor|Check proxy status and manage the Connected Apps server|tor|connections privacy onion",
     "search.firewall|Firewall|Inspect the current level and open firewall rules|firewall|rules secrets security",
@@ -261,42 +248,6 @@ const SEARCH_ROWS: &[&str] = &[
     "search.feedback|Feedback, Secret Scrubbing & Support|Scrub secrets locally before copying \
      feedback or diagnostics|feedback|bug patchbay",
 ];
-
-pub fn search_settings(query: &str) -> Vec<&'static SearchHit> {
-    static INDEX: OnceLock<Vec<SearchHit>> = OnceLock::new();
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let terms: Vec<&str> = q.split_whitespace().collect();
-    INDEX
-        .get_or_init(|| {
-            SEARCH_ROWS
-                .iter()
-                .map(|r| {
-                    let p = split_pipe::<5>(r);
-                    (
-                        p[0],
-                        p[1],
-                        p[2],
-                        SettingsAnchor::from_slug(p[3]).expect("slug"),
-                        p[4],
-                    )
-                })
-                .collect()
-        })
-        .iter()
-        .filter(|(_, _, _, a, _)| cloak_ui_kit::SHOW_BREAK_UI || *a != SettingsAnchor::BreakUi)
-        .filter(|(_, t, s, a, kw)| {
-            let title = t.to_ascii_lowercase();
-            let sub = s.to_ascii_lowercase();
-            let tab = tab_meta(a.pane()).title.to_ascii_lowercase();
-            terms.iter().all(|tok| {
-                title.contains(tok) || sub.contains(tok) || tab.contains(tok) || kw.contains(tok)
-            })
-        })
-        .collect()
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -623,6 +574,8 @@ impl SlotState {
 pub struct LockClearedState {
     pub(super) sections: super::sections::Sections,
     pub drafts: [String; 7],
+    pub search_index: usize,
+    pub search_scroll: ScrollHandle,
     pub host_form_error: Option<String>,
     pub(super) live_host_filter: Option<String>,
     pub recording_shortcut_id: Option<String>,
@@ -772,6 +725,10 @@ impl SettingsUiState {
         }
         self.l.drafts[f.idx()] = clamped;
         match f {
+            F::Search => {
+                self.l.search_index = 0;
+                self.l.search_scroll.set_offset(Default::default());
+            }
             F::RemoteHostName | F::RemoteHostAddr => self.l.host_form_error = None,
             F::DoorPort => self.l.door_port_error = None,
             F::DailySpendUsd => self.l.spend_error = None,

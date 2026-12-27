@@ -2,8 +2,6 @@
 
 Ethereum Foundation Kohaku privacy wallets, PQAI devnets, LeanSPHINCS & EIP-8141 Frames (dev-gated), and why agent-native private money + AI belongs in one shell.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 Ethereum is shifting toward **wallet-native privacy** ([Kohaku](https://ethereum.org)) and **post-quantum transaction readiness** (**PQAI devnets**, **LeanSPHINCS**, and **`EIP-8141` Frame Transactions**). At the same time, Regents Cloak is evolving into a new product category: **an agent-native private wallet + local/cloud AI manager in one inspectable application**.
 
 > **Honest Devnet Preview Posture (`0.11.5-1517` Stable & Beta):** Cloak's **PQAI Ethereum** workspace (**`LeanSPHINCS`**, **`EIP-8141` Frame Transactions (`0x06`)**, live **`hegota-devnet-0`** manifest + offline **`EIP-8182`** verifier, and **`LeanPCS` WHIR** targeting Daisugi / Hegota PQAI devnets) is live in public **Mac `0.11.5 (1517)` Stable & Beta** builds for devnet inspection and remains **hard-blocked on Ethereum Mainnet (`1`), Base (`8453`), and Sepolia (`11155111`)** (disposable software devnet keys only; unshipped `cloak-pq-frames` / `cloak-lean-bench` helper binaries remain excluded from production bundles). Production Cloak ships live-capable EVM custody, Privacy Pools v2, and macOS-only `zkAPI` today while preparing cleanly alongside Kohaku and Ethereum PQAI upgrades. *(Do not send funds to `ERC-5564` `st:` stealth addresses—incoming announcement scanning and sweeping are not implemented yet.)*

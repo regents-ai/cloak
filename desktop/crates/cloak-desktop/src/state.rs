@@ -356,6 +356,8 @@ impl AppSession {
             "Paused"
         } else if door.running {
             "Listening"
+        } else if door.last_error.is_some() {
+            "Allowed · couldn’t start"
         } else {
             "Stopped"
         }

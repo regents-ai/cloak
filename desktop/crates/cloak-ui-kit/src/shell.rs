@@ -318,7 +318,7 @@ impl NavRow {
         )
         .flex_1()
         .min_w_0()
-        .when_some(self.tooltip, |b, tip| b.tooltip(tip));
+        .when_some(self.tooltip, |b, tip| b.tooltip(tip).tooltip_placement(gpui_kit::component::Placement::Right));
         h_row(2.).child(btn).children(self.trailing)
     }
 }

@@ -2,8 +2,6 @@
 
 Request paid work or earn USDC on Daydreams Taskmarket with vault-sealed wallets, Margin Guard, Disclosure Firewall, submission quarantine, and 13 cloak_tm_* MCP tools.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 Open **Work → Taskmarket → Earn** to find a [Taskmarket ↗](https://taskmarket.dev) task and read its requirements. Opening a brief leaves the task unclaimed.
 
 ## Top Stories (Human + Agent): Earn USDC While You Hold the Keys

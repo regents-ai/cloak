@@ -2,8 +2,6 @@
 
 Private & TEE tiers via Base USDC HTTP x402 or API key with non-downgrade tier locks and zero silent fallback.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **[Venice](https://venice.ai)** (`api.venice.ai/api/v1`) is built around permissionless, uncensored open-weight inference with flexible privacy-first billing: pay via **Base `USDC` HTTP `x402` (`EIP-3009`)**, a **Venice API key** / **$DIEM** balance, or a **self-custodial card / Stripe Link / Apple Pay** top-up straight into your Base wallet—all without locking yourself into centralized model filters or surveillance subscriptions.
 
 > **Honest Baseline vs. Venice's Official Client:** Venice's own official web app and API already document strong built-in privacy features—including browser-local conversation storage, `Private`/`TEE` open-weight tiers, and E2EE capabilities. Cloak does **not** claim Venice lacks those features. Instead, Cloak's concrete incremental value is unifying Venice with your developer stack: **14-agent Cloak Incognito (`127.0.0.1:8742`)** proxy wiring (keeping raw Venice API keys out of dotfiles), on-device **Secret Tripwire + reversible Private Data Mask** pre-send screening, strict local **`SpendLedger`** USD caps, bundled **Tor exit rotation** (handling Cloudflare edge challenges without leaking your home IP), and direct **Privacy Pools v2 → Venice Base `USDC`** funding via isolated ephemeral wallets.

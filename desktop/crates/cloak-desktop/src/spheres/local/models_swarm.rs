@@ -667,6 +667,20 @@ impl WorkspaceWindow {
         );
     }
 
+    pub(crate) fn show_model_result(
+        &mut self,
+        id: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let models = cloak_platform::chrome::CloakDestination::Local {
+            sub: cloak_platform::chrome::LocalSubRoute::Models,
+        };
+        if self.navigate_destination(models, w, cx) {
+            self.update_local_ui(cx, |ui| ui.search_model = Some(id));
+        }
+    }
+
     /// Pillar 1, Page 1: `Local -> Models`.
     pub(crate) fn render_local_models_page(
         &self,
@@ -707,6 +721,7 @@ impl WorkspaceWindow {
             .as_deref()
             .and_then(|t| t.selected_model_id.clone())
             .or_else(|| ui.selected_model_id.clone());
+        let models_dir = self.local_models_dir();
         let free = agent_snap.missing_model_guidance.available_disk_bytes;
         let mut live_models = build_local_model_catalog_with_space(
             &host.local_models,
@@ -716,9 +731,14 @@ impl WorkspaceWindow {
         );
         append_adopted_local_models(&mut live_models, &agent_snap.local_models);
         let all_models = apply_models_break_ui(live_models, break_mode);
+        let result = ui
+            .search_model
+            .filter(|id| all_models.iter().any(|m| m.id == *id));
         let mut cat_models: Vec<LocalModelEntry> = all_models
             .iter()
-            .filter(|m| model_matches_category(m, active_cat))
+            .filter(|m| {
+                result.map_or_else(|| model_matches_category(m, active_cat), |id| m.id == id)
+            })
             .cloned()
             .collect();
         let is_dl = |m: &LocalModelEntry| {
@@ -747,7 +767,7 @@ impl WorkspaceWindow {
             }
         });
         let recommended = all_models.iter().find(|m| m.recommended_for_host);
-        let models_dir = self.local_models_dir();
+        let rec_in_cat = recommended.is_some_and(|r| cat_models.iter().any(|m| m.id == r.id));
         let installed_count = all_models.iter().filter(|m| m.installed).count();
         let (mode_label, posture_tone) = download_mode(profile, offline);
         let posture_label = if online_ok {
@@ -836,7 +856,7 @@ impl WorkspaceWindow {
                 cx,
             )
         });
-        let rec_card = recommended.map(|rec| {
+        let rec_card = recommended.filter(|_| !rec_in_cat).map(|rec| {
             render_recommended_model_card(rec, ram, free, active_dl.as_ref(), policy, cx)
         });
         let cross_card = active_dl.as_ref().map(|dl| {
@@ -890,6 +910,7 @@ impl WorkspaceWindow {
                     model,
                     (
                         ram,
+                        free,
                         is_best_fit(model),
                         is_model_selected(model, selected_model.as_deref()),
                     ),
@@ -900,7 +921,7 @@ impl WorkspaceWindow {
                     cx,
                 )
             };
-            if cat_models.len() > 12 || break_mode == BreakUiMode::Huge {
+            if break_mode == BreakUiMode::Huge || cat_models.len() > 40 {
                 let (decisions, rows): (Vec<_>, Vec<_>) =
                     cat_models.into_iter().partition(|m| m.is_external_decision);
                 UiSurface::col()
@@ -909,7 +930,7 @@ impl WorkspaceWindow {
                         "models-virtual-list",
                         rows.len(),
                         if narrow_320 { 264.0 } else { 208.0 },
-                        380.0,
+                        520.0,
                         &models_scroll,
                         cx,
                         move |_, ix, _, cx| render_card(&rows[ix], cx),
@@ -917,11 +938,25 @@ impl WorkspaceWindow {
                     .into_any_element()
             } else {
                 UiSurface::col()
+                    .gap_2()
                     .children(cat_models.iter().map(|m| render_card(m, cx)))
                     .into_any_element()
             }
         };
 
+        if result.is_some() {
+            return UiSurface::scroll_pane("local-model-result")
+                .child(header)
+                .child(Btn::v_ghost(
+                    "model-result-all",
+                    "All models",
+                    |t, cx| t.update_local_ui(cx, |ui| ui.search_model = None),
+                    cx,
+                ))
+                .children(mode_bar)
+                .children(cross_card)
+                .child(cat_body);
+        }
         UiSurface::scroll_pane("local-models-page")
             .child(header)
             .child(reveal_btn)
@@ -1656,7 +1691,7 @@ impl WorkspaceWindow {
                     let out = match result {
                         Ok(out) => out,
                         Err(err) => {
-                            s.status_notice = Some(format!("Could not delete {name}: {err}"));
+                            set_model_download_notice(s, format!("Could not delete {name}: {err}"));
                             return;
                         }
                     };
@@ -1668,13 +1703,16 @@ impl WorkspaceWindow {
                     }
                     let files = Format::plural(out.removed_files.len(), "file", "files");
                     let kept = out.preserved_sidecars.len();
-                    s.status_notice = Some(if out.removed_files.is_empty() && !out.removed_dir {
-                        format!("{name} was already absent from disk.")
-                    } else if kept == 0 {
-                        format!("Deleted {name} ({files}).")
-                    } else {
-                        format!("Deleted {name} ({files}, preserved {kept} shared sidecar).")
-                    });
+                    set_model_download_notice(
+                        s,
+                        if out.removed_files.is_empty() && !out.removed_dir {
+                            format!("{name} was already absent from disk.")
+                        } else if kept == 0 {
+                            format!("Deleted {name} ({files}).")
+                        } else {
+                            format!("Deleted {name} ({files}, preserved {kept} shared sidecar).")
+                        },
+                    );
                 });
                 this.refresh_local_models_cache_async(cx);
                 this.refresh_local_models_disk_status(cx);
@@ -1698,7 +1736,7 @@ impl WorkspaceWindow {
             let aborted =
                 s.enforce_policy_teardown(epoch.unwrap_or(s.last_policy_epoch), profile, offline);
             s.blocked_download_label = Some(display_name);
-            s.status_notice = Some(reason);
+            set_model_download_notice(s, reason);
             cx.notify();
             aborted
         });
@@ -1787,11 +1825,14 @@ impl WorkspaceWindow {
         let Some(spec) = pinned_spec else {
             return self.update_local_ui(cx, |s| {
                 s.blocked_download_label = None;
-                s.status_notice = Some(format!(
-                    "{display_name} does not have an active direct-download manifest in \
-                     cloak-core yet (preview only — no network bytes downloaded). Copy the \
-                     Hugging Face URL or import local GGUF / MLX files in Model Studio."
-                ));
+                set_model_download_notice(
+                    s,
+                    format!(
+                        "{display_name} does not have an active direct-download manifest in \
+                         cloak-core yet (preview only — no network bytes downloaded). Copy the \
+                         Hugging Face URL or import local GGUF / MLX files in Model Studio."
+                    ),
+                );
             });
         };
         let sess = self.session.read(cx).clone();
@@ -1813,10 +1854,8 @@ impl WorkspaceWindow {
             .get(&spec.id)
             .is_some_and(|st| st.installed)
         {
-            return self.set_local_status_notice(
-                format!("Files for {display_name} are already present on disk."),
-                cx,
-            );
+            let msg = format!("Files for {display_name} are already present on disk.");
+            return self.update_local_ui(cx, |s| set_model_download_notice(s, msg));
         }
         let req = ModelDownloadRequest::for_curated_spec(
             model_id,
@@ -1843,7 +1882,7 @@ impl WorkspaceWindow {
                 dl.spec.clone(),
                 dl.models_dir.clone(),
             );
-            s.status_notice = Some(format!("Cancelling download for {}…", info.1));
+            set_model_download_notice(s, format!("Cancelling download for {}…", info.1));
             cx.notify();
             Some(info)
         });
@@ -1905,7 +1944,7 @@ impl WorkspaceWindow {
                         cx,
                     ),
                 ModelDownloadStartError::InvalidManifest(reason) => {
-                    self.set_local_status_notice(reason, cx);
+                    self.update_local_ui(cx, |s| set_model_download_notice(s, reason));
                 }
             };
         }
@@ -1927,21 +1966,24 @@ impl WorkspaceWindow {
             Err(ModelDownloadStartError::PolicyBlocked(reason)) => {
                 return self.update_local_ui(cx, |s| {
                     s.blocked_download_label = Some(display_name);
-                    s.status_notice = Some(reason);
+                    set_model_download_notice(s, reason);
                 });
             }
             Err(ModelDownloadStartError::InvalidManifest(reason)) => {
-                return self.set_local_status_notice(reason, cx);
+                return self.update_local_ui(cx, |s| set_model_download_notice(s, reason));
             }
         };
         let disk = (active.models_dir.clone(), active.spec.clone());
         ent.update(cx, |s, cx| {
             s.blocked_download_label = None;
-            s.status_notice = Some(format!(
-                "Connecting to download {display_name} ({} across {})…",
-                Format::bytes(active.total_bytes),
-                Format::plural(active.total_files, "file", "files")
-            ));
+            set_model_download_notice(
+                s,
+                format!(
+                    "Connecting to download {display_name} ({} across {})…",
+                    Format::bytes(active.total_bytes),
+                    Format::plural(active.total_files, "file", "files")
+                ),
+            );
             s.active_download = Some(active);
             cx.notify();
         });
@@ -1968,7 +2010,7 @@ impl WorkspaceWindow {
                             }
                             dl.last_progress = Some(prog);
                             if !dl.cancelling {
-                                s.status_notice = Some(progress_notice);
+                                set_model_download_notice(s, progress_notice);
                             }
                             cx.notify();
                             Some(())
@@ -2029,7 +2071,7 @@ impl WorkspaceWindow {
                             }
                         };
                         record_observed_model_status(&mut s.observed_model_statuses, status);
-                        s.status_notice = Some(notice);
+                        set_model_download_notice(s, notice);
                         cx.notify();
                     });
                     notify_models(&weak_self, should_refresh, cx);
@@ -2042,10 +2084,13 @@ impl WorkspaceWindow {
                                 return None;
                             }
                             let generation = abort_download(s);
-                            s.status_notice = Some(format!(
-                                "Download stopped unexpectedly for {display_name}. \
-                                 Inspecting saved files on disk…"
-                            ));
+                            set_model_download_notice(
+                                s,
+                                format!(
+                                    "Download stopped unexpectedly for {display_name}. \
+                                     Inspecting saved files on disk…"
+                                ),
+                            );
                             cx.notify();
                             Some(generation)
                         })
@@ -3517,6 +3562,11 @@ impl SwarmTask {
     }
 }
 
+fn set_model_download_notice(s: &mut LocalUiState, msg: String) {
+    s.model_download_notice = Some(msg.clone());
+    s.status_notice = Some(msg);
+}
+
 fn abort_download(s: &mut LocalUiState) -> u64 {
     if let Some(mut download) = s.active_download.take() {
         download.cancel_and_abort();
@@ -3573,7 +3623,7 @@ async fn finish_aborted_download_inspect(
                 return false;
             }
             record_observed_model_status(&mut s.observed_model_statuses, status);
-            s.status_notice = Some(notice);
+            set_model_download_notice(s, notice);
             cx.notify();
             true
         })
@@ -3700,13 +3750,14 @@ fn render_model_source_row(
 fn render_recommended_model_card(
     rec: &LocalModelEntry,
     host_ram_gib: u32,
-    free: u64,
+    free: Option<u64>,
     active_dl: Option<&ActiveDownloadView>,
     policy: (SecurityProfile, bool, bool),
     cx: &mut Context<WorkspaceWindow>,
 ) -> Stateful<Div> {
     let rec_active =
         active_dl.filter(|a| a.matches_model(&rec.id, rec.pinned_catalog_id.as_deref()));
+    let shortfall = rec.disk_shortfall(free).unwrap_or(0);
     UiSurface::titled_card(
         "local-models-recommended-card",
         format!("Hardware-Matched Pick · {}", rec.display_name),
@@ -3730,7 +3781,9 @@ fn render_recommended_model_card(
                 .min_w_0()
                 .max_w_full(),
             )
-            .child(model_download_button(rec, rec_active, true, policy, cx)),
+            .child(model_download_button(
+                rec, rec_active, true, shortfall, policy, cx,
+            )),
     )
     .children(model_download_details(rec, rec_active, cx))
     .child(render_model_source_row(
@@ -3899,6 +3952,7 @@ fn model_download_button(
     m: &LocalModelEntry,
     active: Option<&ActiveDownloadView>,
     recommended: bool,
+    disk_shortfall: u64,
     (profile, offline, locked): (SecurityProfile, bool, bool),
     cx: &Context<WorkspaceWindow>,
 ) -> Button {
@@ -3912,6 +3966,7 @@ fn model_download_button(
     let is_pinned = m.pinned_catalog_id.is_some();
     let online_ok = direct_downloads_allowed(profile, offline);
     let blocked_online = !m.installed && active.is_none() && is_pinned && !online_ok;
+    let blocked_disk = !m.installed && active.is_none() && is_pinned && disk_shortfall > 0;
     let label = if m.installed {
         Format::pick(m.is_external_decision, "Staged on disk", "Installed")
     } else if is_cancelling {
@@ -3925,7 +3980,17 @@ fn model_download_button(
     } else {
         "Download"
     };
-    let disabled = m.installed || is_cancelling || locked || blocked_online;
+    let disabled = m.installed || is_cancelling || locked || blocked_online || blocked_disk;
+    let tip = if blocked_online {
+        Some(blocked_download_reason(profile, offline))
+    } else if blocked_disk {
+        Some(format!(
+            "Not enough free disk space. {} to download.",
+            LocalModelEntry::shortfall_label(disk_shortfall)
+        ))
+    } else {
+        None
+    };
     Btn::of(
         id,
         label,
@@ -3935,9 +4000,7 @@ fn model_download_button(
             this.handle_model_download_click(&model_id, &display_name, cx);
         }),
     )
-    .when(blocked_online, |b| {
-        b.tooltip(blocked_download_reason(profile, offline))
-    })
+    .when_some(tip, |b, msg| b.tooltip(msg))
 }
 
 pub(crate) fn model_download_details(
@@ -3971,7 +4034,7 @@ pub(crate) fn model_requirements(model: &LocalModelEntry) -> String {
 
 fn render_model_row_card(
     m: &LocalModelEntry,
-    (host_ram_gib, is_best_fit, is_selected): (u32, bool, bool),
+    (host_ram_gib, free, is_best_fit, is_selected): (u32, Option<u64>, bool, bool),
     active_download: Option<&ActiveDownloadView>,
     policy: (SecurityProfile, bool, bool),
     observed: &BTreeMap<String, cloak_core::models::InstalledModelStatus>,
@@ -3986,6 +4049,8 @@ fn render_model_row_card(
         .and_then(|pid| observed.get(pid))
         .is_some_and(|st| st.installed || st.has_partials || st.installed_bytes > 0);
     let fits = host_ram_gib >= m.min_ram_gib;
+    let disk_fit = m.disk_free_label(free);
+    let disk_shortfall = m.disk_shortfall(free).unwrap_or(0);
     let row_active =
         active_download.filter(|a| a.matches_model(&m.id, m.pinned_catalog_id.as_deref()));
     let can_select = m.installed && m.chat_runnable && !m.is_external_decision;
@@ -4004,7 +4069,8 @@ fn render_model_row_card(
         .or(m.highlight_tag.as_deref())
         .filter(|tag| !m.is_external_decision || !tag.contains("Decision"));
     for tag in [
-        Some(Format::pick(fits, "Fits RAM", "Exceeds host RAM")),
+        Some(m.memory_fit_label(host_ram_gib)),
+        disk_fit.as_deref(),
         m.supports_vision.then_some("Vision"),
         m.supports_tools.then_some("Tools"),
         opt_in_tag.as_deref().filter(|tag| Some(*tag) != highlight),
@@ -4045,7 +4111,7 @@ fn render_model_row_card(
             }),
         )
     } else {
-        model_download_button(m, row_active, false, policy, cx)
+        model_download_button(m, row_active, false, disk_shortfall, policy, cx)
     };
 
     let actions = UiSurface::row_wrap()
@@ -4096,8 +4162,35 @@ fn render_model_row_card(
         .child(primary_action)
         .children(m.more_info("model"));
 
-    UiSurface::card(format!("model-card-{}", m.id), cx)
+    let rec_reason = m.recommended_for_host.then(|| {
+        if !m.installed && disk_shortfall > 0 {
+            format!("Closest fit for your {host_ram_gib} GB RAM (needs more free disk space).")
+        } else if free.is_some() {
+            format!("Matched to your {host_ram_gib} GB RAM and free disk space.")
+        } else {
+            format!("Matched to your {host_ram_gib} GB RAM.")
+        }
+    });
+    let heading_row = UiSurface::row_wrap()
         .gap_1p5()
+        .child(UiSurface::heading_sm(m.display_name.clone()).text_color(cx.theme().foreground))
+        .when(m.recommended_for_host, |row| {
+            row.child(StatusPill::label("Recommended", NoticeTone::LiveGreen, cx))
+        })
+        .when(
+            !m.installed && disk_shortfall > 0 && row_active.is_none(),
+            |row| {
+                row.child(StatusPill::label(
+                    LocalModelEntry::shortfall_label(disk_shortfall),
+                    NoticeTone::SecurityOrange,
+                    cx,
+                ))
+            },
+        );
+
+    UiSurface::card(format!("model-card-{}", m.id), cx)
+        .p_2p5()
+        .gap_1()
         .child(
             UiSurface::bar()
                 .items_start()
@@ -4107,11 +4200,11 @@ fn render_model_row_card(
                         .flex_1()
                         .min_w(px(160.))
                         .gap_0p5()
-                        .child(
-                            UiSurface::heading_sm(m.display_name.clone())
-                                .text_color(cx.theme().foreground),
-                        )
-                        .child(UiSurface::quiet(meta, cx)),
+                        .child(heading_row)
+                        .child(UiSurface::quiet(meta, cx))
+                        .when_some(rec_reason, |col, note| {
+                            col.child(UiSurface::quiet(note, cx))
+                        }),
                 )
                 .child(actions),
         )
@@ -4874,9 +4967,18 @@ impl WorkspaceWindow {
             import_disabled,
         };
         let policy_note = if online_ok {
-            "Local files stay on this device. Hugging Face searches and previews connect directly."
+            "Local files stay on this device. Hugging Face searches and previews connect directly to huggingface.co."
         } else {
-            "Inspect and import local files offline. Hugging Face is paused in this mode."
+            "Inspect and import local files offline. Hugging Face lookups require Normal Web mode."
+        };
+        let hf_conn_pill = if online_ok {
+            StatusPill::privacy(
+                "Direct → huggingface.co",
+                PrivacyBadgeTone::PrivateCloud,
+                cx,
+            )
+        } else {
+            StatusPill::label("Requires Normal Web", NoticeTone::Neutral, cx)
         };
         let format_choice = |id: &'static str, label: &'static str, mlx| {
             Btn::choice(
@@ -4953,14 +5055,17 @@ impl WorkspaceWindow {
                 inspect_disabled || !online_ok,
                 |this, raw, mlx, cx| this.trigger_studio_hf_inspect(raw, None, mlx, cx),
             ))
-            .child(inspect_bar(
-                "studio-hf-search-bar",
-                "studio-hf-search-btn",
-                &ui.studio_hf_search_input,
-                Format::pick(searching, "Searching…", "Search HF"),
-                searching || !online_ok || sess.locked,
-                Self::trigger_studio_hf_search,
-            ))
+            .child(
+                inspect_bar(
+                    "studio-hf-search-bar",
+                    "studio-hf-search-btn",
+                    &ui.studio_hf_search_input,
+                    Format::pick(searching, "Searching…", "Search Hugging Face"),
+                    searching || !online_ok || sess.locked,
+                    Self::trigger_studio_hf_search,
+                )
+                .child(hf_conn_pill),
+            )
             .when_some(ui.studio_error.clone(), |el, msg| {
                 el.child(
                     PostureBanner::new(NoticeTone::ErrorRed, "Model Studio")

@@ -309,12 +309,15 @@ local_ui_state! {
 
     // Transient notices & cross-sphere return link
     pub status_notice: Option<String>,
+    pub model_download_notice: Option<String>,
+    pub media_unavailable_notice: bool,
     pub return_deep_link: Option<(&'static str, &'static str)>,
 
     // Models & Benchmarks
     pub model_category: ModelCategoryTab = ModelCategoryTab::EverydayAgentic,
     pub studio_tab: StudioToolTab = StudioToolTab::StudioInspector,
     pub selected_model_id: Option<String>,
+    pub search_model: Option<&'static str>,
     pub override_gen: u64,
     pub override_notice: Option<String>,
     pub fixture_revealer: Option<fn(&std::process::Command) -> bool>,
@@ -480,6 +483,7 @@ local_ui_state! {
     pub skycloak_gen: u64,
     pub skycloak_busy: bool,
     pub skycloak_notice: Option<String>,
+    pub skycloak_show_details: bool,
 
     // Lazy GPUI InputState entities initialized via `ensure_local_inputs(window, cx)`
     pub capture_input: Option<Entity<InputState>>,
@@ -523,6 +527,7 @@ local_ui_state! {
     pub pqc_audit_running: bool,
     pub pqc_audit_report: Option<PqcAuditReport>,
     pub pqc_audit_error: Option<String>,
+    pub pqc_audit_notice: Option<String>,
     pub pqc_selected_cookbook: Option<String>,
     pub pqc_show_not_in_use: bool,
     pub pqc_show_live_probe: bool,
@@ -715,9 +720,13 @@ impl LocalUiState {
         self.close_quill_journal();
         self.quill_notice = None;
         self.quill_focus_task = None;
+        self.skycloak_show_details = false;
     }
 
     pub fn on_session_locked(&mut self) {
+        self.model_download_notice = None;
+        self.pqc_audit_notice = None;
+        self.media_unavailable_notice = false;
         self.capture_review = None;
         self.capture_input = None;
         self.memory = None;
@@ -830,7 +839,11 @@ impl LocalUiState {
                 _ => None,
             };
             if let Some(notice) = notice {
-                self.status_notice = Some(format!("Privacy mode tightened: {notice}"));
+                let msg = format!("Privacy mode tightened: {notice}");
+                if aborted_model.is_some() {
+                    self.model_download_notice = Some(msg.clone());
+                }
+                self.status_notice = Some(msg);
             }
         }
         self.last_policy_epoch = policy_epoch;
@@ -1091,11 +1104,11 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
         bench_model_input => ("Optional model ID (leave blank to auto-discover via /v1/models)", 256),
         inbox_note_input => ("New note…", 8_192),
         pqc_probe_host_input => ("Public domain (e.g. example.com)", 253),
-        legacy_import_path_input => ("Optional legacy Cloak (0.11.x) data folder (blank uses default OS Cloak path)", 4_096),
+        legacy_import_path_input => ("Folder path", 4_096),
         notebook_import_path_input => ("Local .ipynb or .py file path to import as a read-only marimo notebook...", 4_096),
         studio_local_path_input => ("Absolute path to a local .gguf file or MLX snapshot directory...", 4_096),
         studio_hf_repo_input => ("Hugging Face repo (e.g. Qwen/Qwen3-8B-GGUF or mlx-community/Qwen3-8B-4bit)", 256),
-        studio_hf_search_input => ("Search Hugging Face GGUF / MLX repos (Private cloud only)...", 256),
+        studio_hf_search_input => ("Search Hugging Face GGUF / MLX repos…", 256),
         recipes_brief_input => ("Describe clauses to find with fictional terms (e.g. auto-renewal and 30-day notice)...", 2_048),
         recipes_title_input => ("Recipe title (e.g. Lease Notice Check)", 256),
         recipes_phrases_input => ("1–12 search phrases separated by commas or newlines (e.g. renew, nonrenewal, 30 days)", 1_024),

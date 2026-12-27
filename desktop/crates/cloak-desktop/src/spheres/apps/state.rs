@@ -515,7 +515,7 @@ type ActivityKey = (u64, Option<Uuid>, Option<(std::time::SystemTime, u64)>);
 #[derive(Debug, Clone, Default)]
 pub struct AppsUiState {
     pub active_tab: AppsSubTab,
-    pub inbox_rail_collapsed: bool,
+    pub inbox_open: Option<bool>,
     pub initial_disk_load_started: bool,
     pub lifecycle_bound_window: Option<WindowId>,
     pub last_door_port: u16,
@@ -548,6 +548,7 @@ pub struct AppsUiState {
     pub approval_binding_drawer_open: bool,
     pub activity_category_filter: &'static str,
     pub activity_view_mode: LiveActivityViewMode,
+    pub activity_detail_seq: Option<u64>,
     pub pending_inspect_request_id: Option<Uuid>,
     pub cached_audit_key: Option<ActivityKey>,
     pub cached_audit_rows: Vec<LiveActivityRow>,
@@ -562,7 +563,8 @@ pub struct AppsUiState {
     pub dismissed_preview_ids: BTreeSet<String>,
     pub selected_item_id: Option<String>,
     pub quick_connect_show_all_providers: bool,
-    pub quick_connect_methods: Option<crate::spheres::cloud::CloudProviderKey>,
+    /// None follows the current provider. Some(None) is an explicit collapse.
+    pub quick_connect_methods: Option<Option<crate::spheres::cloud::CloudProviderKey>>,
     pub quick_connect_custom_cap_open: bool,
     pub quick_connect_cap_draft: Option<u32>,
     pub add_local_app_open: bool,

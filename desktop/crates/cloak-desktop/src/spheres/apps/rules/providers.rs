@@ -99,7 +99,7 @@ impl WorkspaceWindow {
             .find(|p| p.door_routes().contains(&route));
         let options = ui
             .quick_connect_methods
-            .or(current)
+            .unwrap_or(current)
             .filter(|p| p.door_routes().len() > 1);
         let mut body = v_flex().min_w_0().gap_2().px_3().py_2p5();
         let toggle = Btn::symbol(
@@ -192,7 +192,7 @@ impl WorkspaceWindow {
                     cx.listener(move |t, _, _, cx| {
                         if grouped {
                             t.update_apps_ui(cx, |st| {
-                                st.quick_connect_methods = (!expanded).then_some(key)
+                                st.quick_connect_methods = Some((!expanded).then_some(key))
                             });
                         } else if !active {
                             t.choose_app_route(key.door_routes()[0], cx);

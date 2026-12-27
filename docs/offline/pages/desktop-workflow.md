@@ -148,3 +148,11 @@ To change whether new conversations are saved, open [General settings](cloak://s
 Review preferences and guides in [AI Profile](cloak://local/profile) before enabling them. Turning off a guide changes what later messages can use. Earlier replies can still reflect that guide.
 
 For offline pack transfer, use [Offline Packs](cloak://local/offline) to check what is present on this device. For a local model, open [Models](cloak://local/models) and look for the import option for that file type.
+
+## Set up Gemini for delegation
+
+1. Install [Google Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) on this computer.
+2. In Terminal, run `agy login` and sign in with Google.
+3. Return to [Agents](cloak://quill/agents) and choose **Refresh**. Under **Peer Bridge**, check that Cloak found the CLI.
+4. Choose the project and review access before allowing a worker. Cloud workers require **Normal Web**.
+5. Use **Copy Astra prompt** to give Astra instructions for delegating work. Copying the prompt grants no access.

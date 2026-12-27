@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Chat and Quick Bar keep drafts during model setup. Settings and Help surface closer matches and support keyboard navigation.
+- Connected Apps refreshes activity as it arrives, explains port conflicts, and keeps permission owners visible.
+- Cloud shows which connection a check uses. Local separates free disk space from memory needs and clarifies notebook setup.
+- Money puts Tacit setup first. Long Visa and Yukon lists stay scrollable through the final row.
 - Independent Surplus API key requests can run in parallel across chats and connected apps. Wallet payments still run one at a time.
 
 ## v0.12.0-beta.4 (macOS Beta) — 2026-12-26

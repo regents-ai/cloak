@@ -1807,26 +1807,28 @@ impl RegentsWorkbenchView {
         let rows =
             self.build_companion_status_rows(sess, online, chrono::Utc::now().timestamp(), cx);
         let az = self.service.aztec_companion_summary();
-        let az_sub = format!(
-            "{} · Tor {} · {}",
-            az.network,
-            az.tor_posture,
+        let status_part = if az.status == "pack_pending" {
+            "Pack not installed".to_owned()
+        } else {
             Format::plural(
                 az.pending_handoff_count,
                 "active handoff",
-                "active handoffs"
+                "active handoffs",
             )
+        };
+        let az_sub = format!(
+            "Aztec {} · Tor {} · {status_part}",
+            az.network.trim_start_matches("aztec-"),
+            az.tor_posture,
         );
-        let badge = if az.revolut_rail_enabled {
-            "Active"
-        } else if az.status == "pack_pending" {
-            "Install Pack"
+        let action_label = if az.status == "pack_pending" {
+            "Set Up Aztec"
         } else {
-            az.status.as_str()
+            "Open Aztec"
         };
         let open_az = Btn::act(
             "regents-open-aztec-zktls",
-            format!("Open Money → Private Money → Aztec ({badge})"),
+            action_label,
             Btn::Ghost,
             cx.listener(|t, _, w, cx| {
                 let dest = CloakDestination::PrivateFunds {
@@ -1835,7 +1837,8 @@ impl RegentsWorkbenchView {
                 t.shell
                     .navigate_with_return("Mobile", t.current_nav_destination(), dest, w, cx);
             }),
-        );
+        )
+        .accessibility_label("Open Aztec Revolut handoff in Money");
         FormPageBuilder::new("regents-phone-companion-card")
             .gap(8.)
             .section_sub(
@@ -1846,7 +1849,7 @@ impl RegentsWorkbenchView {
             )
             .rows(rows)
             .bare_section("aztec-zktls-queue-group", cx)
-            .sub("aztec-zktls Revolut Handoff", az_sub, open_az, cx)
+            .sub("Revolut handoff", az_sub, open_az, cx)
             .finish(cx)
     }
 

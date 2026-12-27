@@ -4,33 +4,65 @@
 //! Resolves canonical provider metadata (`auth_type`, `required_profile`, `tor_support`, `base_url`)
 //! from `cloak_core::ProviderRegistry::bundled()` by stable `route_id` (never positional index).
 
+use cloak_core::app_platform::read_bounded_json;
 use cloak_core::models::{CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, load_curated_catalog};
-use cloak_core::pearl::{PearlModelRecord, PearlPersistedState, pearl_state_path};
+use cloak_core::pearl::{
+    PearlConnectionProfile, PearlModelRecord, PearlPersistedState, pearl_state_path,
+};
 use cloak_core::provider_registry::{ProviderDefinition, ProviderRegistry, TorSupportPolicy};
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::storage::read_bounded_regular_file_if_present;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
-/// Read a bounded catalog without modifying the user's Pearl state.
-pub fn cached_pearl_models(
-    data_dir: &std::path::Path,
-) -> Option<std::sync::Arc<[PearlModelRecord]>> {
-    let bytes = read_bounded_regular_file_if_present(
-        &pearl_state_path(data_dir),
-        4 * 1024 * 1024,
-        "pearl_state.json",
-    )
-    .ok()??;
-    let state: PearlPersistedState = serde_json::from_slice(&bytes).ok()?;
-    let mut cat = state.cached_catalog?;
-    if cat.models.is_empty() {
-        return None;
+#[derive(Clone, Default)]
+pub struct PearlPickerCatalog {
+    pub has_api_key: bool,
+    pub profile: Option<std::sync::Arc<PearlConnectionProfile>>,
+    pub models: Option<std::sync::Arc<[PearlModelRecord]>>,
+}
+
+impl crate::DesktopService {
+    /// Cloud and Chat use the same endpoint and transport, even before the first catalog save.
+    pub fn pearl_state_readonly(&self) -> std::io::Result<PearlPersistedState> {
+        let path = pearl_state_path(&self.data_dir());
+        if let Some(saved) = read_bounded_json(&path, 4 * 1024 * 1024)? {
+            return Ok(saved);
+        }
+        let seed = self.door_route_settings();
+        let mut initial = PearlPersistedState::default();
+        initial.profile.residency = seed.pearl_residency;
+        initial.profile.custom_base_url = seed.pearl_custom_base_url;
+        initial.profile.via_tor = seed.pearl_tor;
+        Ok(initial)
     }
-    let sel = state.profile.selected_model_id.as_deref();
-    cat.models.sort_by_key(|m| sel != Some(m.id.as_str()));
-    cat.models.truncate(24);
-    Some(cat.models.into())
+
+    pub fn pearl_picker_catalog(&self) -> PearlPickerCatalog {
+        let Ok(state) = self.pearl_state_readonly() else {
+            return PearlPickerCatalog::default();
+        };
+        let has_api_key =
+            super::runtime::with_readonly_credential_stores(&self.data_dir(), None, |store| {
+                store
+                    .provider_api_key("pearl")
+                    .filter(|key| !key.trim().is_empty())
+                    .map(|_| ())
+            })
+            .is_ok_and(|key| key.is_some());
+        let models = state
+            .cached_catalog
+            .filter(|cat| !cat.models.is_empty())
+            .map(|mut cat| {
+                let sel = state.profile.selected_model_id.as_deref();
+                cat.models.sort_by_key(|m| sel != Some(m.id.as_str()));
+                cat.models.truncate(24);
+                cat.models.into()
+            });
+        PearlPickerCatalog {
+            has_api_key,
+            profile: Some(state.profile.into()),
+            models,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,7 +174,7 @@ pub struct MissingModelRecommendation {
     pub display_name: String,
     pub quant_label: String,
     pub size_bytes: u64,
-    pub available_disk_bytes: u64,
+    pub available_disk_bytes: Option<u64>,
     pub download_url: String,
     pub sha256_prefix: String,
     pub alternative_models: Vec<String>,
@@ -164,7 +196,7 @@ fn find_spec<'a>(catalog: &'a [CatalogModelSpec], id: &str) -> Option<&'a Catalo
 }
 
 impl MissingModelRecommendation {
-    pub fn tested_default(available_disk_bytes: u64) -> Self {
+    pub fn tested_default(available_disk_bytes: Option<u64>) -> Self {
         const OFFLINE_MSG: &str = concat!(
             "Offline mode is active — downloads are blocked. ",
             "Import a local GGUF or MLX folder from disk instead."
@@ -174,8 +206,9 @@ impl MissingModelRecommendation {
             find_spec(catalog, "qwen3-4b"),
             find_spec(catalog, "smollm2-360m-instruct"),
         );
-        let small_disk = available_disk_bytes > 0
-            && qwen3_4b.is_some_and(|s| available_disk_bytes < s.total_bytes);
+        let small_disk = available_disk_bytes
+            .zip(qwen3_4b)
+            .is_some_and(|(free, model)| free < model.total_bytes);
         let primary = if small_disk {
             smol.or(qwen3_4b)
         } else {

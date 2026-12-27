@@ -49,7 +49,7 @@ pub(super) fn push_zkapi_withdraw_rows(
         "A previous transfer or withdrawal needs status check or recovery. Retry recovery or \
          request a fresh withdrawal quote."
     } else if can_start_withdrawal(snap) {
-        "Returns unspent deposit ETH back to your Cloak zkAPI funding wallet after quote review \
+        "Returns unused ETH to your Anon Inference funding wallet after quote review \
          and owner verification."
     } else {
         "No withdrawable active deposit is currently loaded. Click Refresh Status to check."

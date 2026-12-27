@@ -2,8 +2,6 @@
 
 Prime Inference open-intelligence API with team scoping, prompt caching, and honest Prime Hosted vs Prime Gateway provenance.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **[Prime Intellect](https://docs.primeintellect.ai)** (`api.pinference.ai/api/v1`) brings decentralized open-intelligence infrastructure—created by the team behind the **TOPLOC** verifiable-inference standard and Prime's open compute ecosystem—into Regents Cloak via **Prime Inference**, with transparent provenance distinction between **Prime Hosted** infrastructure and **Prime Gateway** upstream partners.
 
 > **How Prime Intellect connects Cloak's five pillars:** Prime Inference plugs directly into Cloak's **Private Cloud AI** selector, [Chat](/docs/cloak/chat), and [Connected Apps (Cloak Incognito)](/docs/cloak/apps), protected pre-send by [Private Data Mask](/docs/cloak/firewall) and **Local Spend Guardrails**, and gated by **Security Settings** (`All modes` required; disabled when locked to `Local only`).

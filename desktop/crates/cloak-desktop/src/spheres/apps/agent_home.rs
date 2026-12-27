@@ -889,17 +889,29 @@ impl WorkspaceWindow {
                     cx,
                 )
             }));
-        let empty = EmptyState::new(
-            "agent-home-proposals-empty",
-            if selected.is_some() {
-                "Nothing to review here"
-            } else {
-                "No pending proposals"
-            },
-            "Agent requests for approval will appear here.",
-        );
         let prop_list = if props.is_empty() {
-            empty.render(cx).into_any_element()
+            EmptyState::new(
+                "agent-home-proposals-empty",
+                if selected.is_some() {
+                    "No matching requests"
+                } else {
+                    "No pending requests"
+                },
+                "Agent requests for approval will appear here.",
+            )
+            .action(Btn::v_win(
+                "agent-home-open-inbox",
+                "Wallet Review Inbox",
+                Btn::Ghost,
+                !normal,
+                |t: &mut Self, w, cx| {
+                    t.select_sphere(crate::state::CloakSphere::Apps, w, cx);
+                    t.update_apps_ui(cx, |st| st.inbox_open = Some(true));
+                },
+                cx,
+            ))
+            .render(cx)
+            .into_any_element()
         } else if len <= 5 {
             // Keep short queues in the page scroll, including at large text sizes.
             UiSurface::group_box("agent-home-proposals-virtual", cx)
@@ -941,7 +953,7 @@ impl WorkspaceWindow {
         let prop_hdr = PageHeader::new(format!("Requests ({})", Format::thousands(len as u64)))
             .compact()
             .subtitle(format!(
-                "{} awaiting review. Wallet requests open in Apps.",
+                "{} awaiting review",
                 Format::thousands(awaiting as u64)
             ))
             .maybe_right(clear_btn)
@@ -1068,7 +1080,9 @@ impl WorkspaceWindow {
                 b.section("agent-home-active", "Active tasks", cx)
                     .rows(active_rows)
             })
-            .standalone(prop_hdr, cx)
+            .when(len > 0 || selected.is_some(), |b| {
+                b.standalone(prop_hdr, cx)
+            })
             .when(show_filters, |b| b.standalone(chips, cx))
             .when_some(draft_el, |b, el| b.standalone(el, cx))
             .standalone(prop_list, cx);
@@ -1091,6 +1105,15 @@ impl WorkspaceWindow {
                     );
                 },
                 |wid, t: &mut Self, cx| t.review_peer_patch(wid, cx),
+                |t: &mut Self, w, cx| {
+                    t.set_help_search_query("", w, cx);
+                    t.open_help_guide_at(
+                        Some("cloak/desktop-workflow"),
+                        Some("set-up-gemini-for-delegation".into()),
+                        w,
+                        cx,
+                    );
+                },
             ),
             cx,
         )

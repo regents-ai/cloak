@@ -46,6 +46,7 @@ pub enum DbCmd {
     InsightsWin(bool),
     Settings(u8),
     LocalModels(u8),
+    LocalServers,
     Funds,
     OpenAntseed,
     OpenTaskmarket,
@@ -163,10 +164,11 @@ impl DbCmd {
                     "Open Settings".into(),
                 );
             }
+            Self::LocalServers => ("open-servers", "Open Local Servers"),
             Self::LocalModels(i) => {
                 return (
                     format!("darkbloom-open-local-{i}"),
-                    "Open Local → Models".into(),
+                    "Open Local Models".into(),
                 );
             }
             Self::Funds => ("nonhost-open-private-funds", "Open Private Funds"),
@@ -846,6 +848,11 @@ impl DarkbloomViewInput<'_> {
                 )
             })
             .collect();
+        let handoff_detail = if self.dirty_fields.contains(&"Instant Handoff") && self.is_normal {
+            "Save under Unsaved changes at the top, then refresh Local Servers."
+        } else {
+            "Include Darkbloom when Cloak scans for local inference servers."
+        };
         let mut ctrl = vec![
             ViewRow::actions(
                 "Serving Mode",
@@ -855,10 +862,15 @@ impl DarkbloomViewInput<'_> {
             ViewRow::switch(
                 "darkbloom-instant-handoff-switch",
                 "Instant Handoff",
-                "Includes Darkbloom's 127.0.0.1 server in Local -> Models server discovery when saved.",
+                handoff_detail,
                 cfg.darkbloom_local_handoff,
                 self.locked,
                 DbCmd::ToggleBool(0),
+            ),
+            ViewRow::action(
+                "Local Inference Servers",
+                "Check which servers are responding on this computer.",
+                act_g(DbCmd::LocalServers),
             ),
         ];
         if self.is_normal
@@ -948,12 +960,19 @@ impl DarkbloomViewInput<'_> {
             LeaseKind::Unavailable(_) => "Offline",
             LeaseKind::Stale => "Stale",
         };
+        let (lease_detail, lease_badge) = match self.lease.kind {
+            LeaseKind::Unavailable(_) => (
+                "No active lease · Unified memory is available for Cloak local models.".into(),
+                "Available",
+            ),
+            _ => (self.lease.detail.clone(), self.lease.badge),
+        };
         out.push(ViewBlock::section(
             "darkbloom-serve-monitor",
             Some("Live Monitor (Read-Only Telemetry)"),
             Some("Observed from MemoryGovernor and loopback 127.0.0.1.".into()),
             vec![
-                ViewRow::kv("MemoryGovernor Lease", &self.lease.detail, self.lease.badge),
+                ViewRow::kv("MemoryGovernor Lease", lease_detail, lease_badge),
                 ViewRow::kv("Darkbloom Service", d_sum, mv),
                 ViewRow::kv("Active Model & Autopilot", ap_sub, ap_val),
                 ViewRow::action(
@@ -967,51 +986,62 @@ impl DarkbloomViewInput<'_> {
                 ),
                 ViewRow::actions(
                     "Quick Navigation",
-                    "Jump to Models, Hardware, Local → Models, or Settings.",
-                    [
-                        DbCmd::Tab(0, 1),
-                        DbCmd::Tab(0, 3),
-                        DbCmd::LocalModels(0),
-                        DbCmd::Settings(1),
-                    ]
-                    .into_iter()
-                    .map(act_g)
-                    .collect(),
+                    "Jump to Models, Hardware, or Settings.",
+                    [DbCmd::Tab(0, 1), DbCmd::Tab(0, 3), DbCmd::Settings(1)]
+                        .into_iter()
+                        .map(act_g)
+                        .collect(),
                 ),
             ],
         ));
         if running.is_none() {
-            let primary = match self.lease.kind {
-                LeaseKind::Unavailable(3) | LeaseKind::Unavailable(0) => {
-                    act_p(DbCmd::InstallVerified(1), dis || !self.net_ok)
+            let (sb, status_note) = match self.lease.kind {
+                LeaseKind::Stale => (
+                    "Stale / Disconnected",
+                    "Loopback status needs a fresh check.",
+                ),
+                LeaseKind::Unavailable(0) if self.probe_busy => {
+                    ("Checking…", "Checking local Darkbloom service.")
                 }
-                _ => act_p(DbCmd::EnsureDaemon(1), dis),
+                LeaseKind::Unavailable(0) => (
+                    "Not checked yet",
+                    "Check whether Darkbloom is installed and running on this Mac.",
+                ),
+                LeaseKind::Unavailable(1) => (
+                    "Connection rejected",
+                    "Local connection file failed verification.",
+                ),
+                LeaseKind::Unavailable(2) => (
+                    "Stopped",
+                    "Darkbloom is installed, but the local control service is stopped.",
+                ),
+                _ => (
+                    "Not installed",
+                    "Darkbloom is not installed on this Mac. Use the install step above.",
+                ),
             };
-            let sb = match self.lease.kind {
-                LeaseKind::Stale => "Stale / Disconnected",
-                LeaseKind::Unavailable(0) if self.probe_busy => "Checking…",
-                LeaseKind::Unavailable(0) => "Not checked yet",
-                LeaseKind::Unavailable(1) => "Connection rejected",
-                LeaseKind::Unavailable(2) => "Not connected",
-                _ => "Not installed",
-            };
+            let mut setup_actions = Vec::new();
+            if matches!(self.lease.kind, LeaseKind::Unavailable(0)) {
+                setup_actions.push(act_p(DbCmd::InstallVerified(1), dis || !self.net_ok));
+            } else if matches!(
+                self.lease.kind,
+                LeaseKind::Unavailable(1) | LeaseKind::Stale
+            ) {
+                setup_actions.push(act_p(DbCmd::EnsureDaemon(1), dis));
+            }
+            setup_actions.push(act_b(DbCmd::Refresh(1, false), self.refresh_blocked()));
+            setup_actions.push(act_b(DbCmd::Docs(false), !self.links_ok));
             out.push(ViewBlock::section(
                 "darkbloom-setup-group",
-                Some("Setup & Remediation Guide"),
+                Some("Runtime & Verification"),
                 None,
                 vec![
-                    ViewRow::kv("Local Runtime Status", &self.lease.detail, sb),
+                    ViewRow::kv("Local Runtime Status", status_note, sb),
                     ViewRow::actions(
-                        "Signed Runtime & Connect",
-                        concat!(
-                            "Cloak verifies Apple Developer ID Team SLDQ2GJ6TL and SHA-256 ",
-                            "digests before staging into ~/.darkbloom.",
-                        ),
-                        vec![
-                            primary,
-                            act_b(DbCmd::Refresh(1, false), self.refresh_blocked()),
-                            act_b(DbCmd::Docs(false), !self.links_ok),
-                        ],
+                        "Signature Verification & Diagnostics",
+                        "Cloak verifies the signed release and SHA-256 digest before installing. \
+                         Inspect signing details in Hardware or before confirming install.",
+                        setup_actions,
                     ),
                 ],
             ));
@@ -2048,6 +2078,11 @@ impl DarkbloomViewInput<'_> {
             Some("Raw bearer tokens are never read into UI state.".into()),
             vec![
                 ep_row,
+                ViewRow::kv(
+                    "Runtime Signature",
+                    "Verified before staging into ~/.darkbloom.",
+                    "Apple Developer ID Team SLDQ2GJ6TL · SHA-256",
+                ),
                 ViewRow::kv(
                     "Control Auth Token",
                     "Owner-only connection.json (symlinks rejected, process ID checked).",

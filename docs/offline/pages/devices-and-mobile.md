@@ -2,8 +2,6 @@
 
 Pairing vs. scoped grants, ApprovalBindingV3 hardware signing, minimal-info push, honest Tailscale & remote-lockdown state, and Vault Guardian restore rehearsal.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 Cloak's **Your Devices** architecture connects Cloak Desktop (macOS, Windows, Linux) with **Regents Mobile** (iOS & Android) over direct LAN or Tailscale using strict separation between **device identity pairing**, **short-lived scoped grants**, and **exact-effect approvals (`ApprovalBindingV3`)**.
 
 ## 1. Pairing Is Identity — Not Blanket Spending Authority

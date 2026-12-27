@@ -2,8 +2,6 @@
 
 Serve idle Apple silicon memory via EigenLayer Darkbloom (macOS 27+ only, 0% Cloak cut) with --me-first Instant Handoff, Mac QoS, and Tor payout bridging.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 > **macOS only:** **Darkbloom Inference Serving** (`Darkbloom Earn`) runs exclusively on **Apple silicon Macs running macOS 27 or later**. Older macOS versions display **Needs macOS 27**, and Windows and Linux builds keep Darkbloom excluded cleanly.
 
 **[Darkbloom ↗](https://darkbloom.dev)** ([console.darkbloom.dev ↗](https://console.darkbloom.dev), built by Eigen Labs / `Layr-Labs/d-inference`) turns idle Apple Silicon memory into open-weight AI inference—either strictly for your own Mac apps or to earn from idle compute—while Cloak enforces your RAM, battery, thermal, quiet-hour, and offline limits with **`0%` Cloak platform fee**.

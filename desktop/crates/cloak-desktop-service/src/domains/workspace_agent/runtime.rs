@@ -150,13 +150,10 @@ impl ActiveRunCancel {
 }
 
 /// The models folder can live on a different volume from the profile.
-pub(crate) fn probe_available_disk_bytes(data_dir: &Path) -> u64 {
+pub(crate) fn probe_available_disk_bytes(data_dir: &Path) -> Option<u64> {
     let models_dir = default_models_dir(data_dir);
-    let dir = models_dir
-        .ancestors()
-        .find(|p| p.exists())
-        .unwrap_or(Path::new("."));
-    probe_disk_os(dir).unwrap_or(0)
+    let dir = models_dir.ancestors().find(|p| p.exists())?;
+    probe_disk_os(dir)
 }
 
 #[cfg(unix)]
@@ -956,7 +953,7 @@ fn record_payment_persist_audit(service: &DesktopService, event_kind: &str, mess
     }
 }
 
-fn with_readonly_credential_stores<T>(
+pub(super) fn with_readonly_credential_stores<T>(
     workspace_root: &Path,
     readonly_host_dir: Option<&Path>,
     mut f: impl FnMut(&EncryptedCredentialStore) -> Option<T>,

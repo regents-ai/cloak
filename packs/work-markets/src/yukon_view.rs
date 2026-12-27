@@ -142,15 +142,16 @@ pub fn build_yukon_blocks(i: &YukonViewInput<'_>) -> Vec<ViewBlock<YukonCmd>> {
         YukonLoadState::Failed { .. } => ViewTone::SecurityOrange,
         _ => ViewTone::Neutral,
     };
-    let sync = match (i.synced_at, i.online) {
-        (Some(_), true) => "Live synced · Cached offline",
-        (None, false) => "Offline mode · Cache readable",
-        _ => i.load_state.label(),
+    let mut pills = vec![pill(format!("Catalog: {}", i.load_state.label()), tone)];
+    let sync_pill = match (i.synced_at.filter(|s| !s.trim().is_empty()), i.online) {
+        (Some(ts), true) => Some(format!("Synced {ts}")),
+        (Some(ts), false) => Some(format!("Offline · Synced {ts}")),
+        (None, false) => Some("Offline · Cache readable".into()),
+        (None, true) => None,
     };
-    let mut pills = vec![
-        pill(format!("State: {}", i.load_state.label()), tone),
-        pill(sync, ViewTone::Neutral),
-    ];
+    if let Some(sync) = sync_pill {
+        pills.push(pill(sync, ViewTone::Neutral));
+    }
     if let Some(t) = i.selected {
         pills.push(pill(
             format!("Track: {}", end_truncate(&t.title, 28)),
@@ -188,11 +189,11 @@ fn build_challenges(page: &mut ViewPage<YukonCmd>, i: &YukonViewInput<'_>) {
         .map_or_else(
             || {
                 (
-                    i.load_state.label().to_owned(),
+                    "—".to_owned(),
                     pick(
                         i.selected.is_some(),
-                        "Refresh track history for frontier",
-                        "No Yukon catalog loaded yet",
+                        "Refresh track history",
+                        "Load catalog to inspect",
                     )
                     .into(),
                 )
@@ -214,18 +215,22 @@ fn build_challenges(page: &mut ViewPage<YukonCmd>, i: &YukonViewInput<'_>) {
             "Non-dominated Pareto points",
         ),
         Some(_) => ("Scalar track".into(), "Single-objective evaluation"),
-        None => (i.load_state.label().to_owned(), "History not loaded"),
+        None => (
+            "—".into(),
+            pick(i.selected.is_some(), "History not loaded", "Select a track"),
+        ),
+    };
+    let track_sub = if i.tracks.is_empty() {
+        "Refresh to load catalog".to_owned()
+    } else {
+        plural(i.tracks.len(), "track", "tracks")
     };
     page.metrics(
         None,
         None,
         None,
         vec![
-            ViewMetric::new(
-                "Discovery State",
-                i.load_state.label(),
-                plural(i.tracks.len(), "track", "tracks"),
-            ),
+            ViewMetric::new("Tracks", i.tracks.len().to_string(), track_sub),
             ViewMetric::new("Frontier", fv, fs),
             ViewMetric::new("Pareto", pv, ps),
         ],

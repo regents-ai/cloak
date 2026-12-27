@@ -69,21 +69,21 @@ cloud_providers! {
     Phala => [Phala], "Phala",
         "Hardware-attested ACI gateway with signed per-reply receipts & ZDR.";
     Orbio => [OrbioIncognito, OrbioGateway], "Orbio",
-        "Rotating OAuth PKCE serving Attested Incognito TEE & 737-Model Gateway.";
+        "Choose Incognito for attested inference or Gateway for more models.";
     OpenGradient => [OpenGradientPrivate, OpenGradientVerified], "OpenGradient",
         "Oblivious HTTP relay (OHTTP) & Base $OPG Permit2 x402 with RSA-PSS.";
     Venice => [Venice], "Venice",
         "Venice Account DIEM/USD credits or Base USDC x402 with contract ZDR.";
     Surplus => [Surplus], "Surplus",
-        "Base USDC Permit2 x402 & strict :zdr multi-provider inference router.";
+        "Base USDC Permit2 x402 & zero-retention multi-provider inference router.";
     Pearl => [Pearl], "Pearl",
         crate::state::PEARL_DESCRIPTION;
     Boundless => [BoundlessX402, Tempo, BoundlessKey], "Boundless",
-        "Base USDC, Tempo USDC.e or API key. Check the model for zero data retention.";
+        "Base USDC, Tempo USDC.e or API key. Retention varies by model.";
     PrimeInference => [PrimeInference], "Prime",
         "Direct Prime Hosted models and optional Prime Gateway routing.";
     OpenRouter => [OpenRouter], "OpenRouter",
-        "Multi-model router with OAuth PKCE, pinned ZDR, & Tempo MPP credits.";
+        "Multi-model router with OAuth PKCE, Zero Data Retention, & Tempo MPP credits.";
     Engy => [Engy], "Engy (SN53)",
         "Bittensor SN53 direct API with Certified ZDR (HTTP 503) & region pinning.";
     DeepInfra => [DeepInfra], "DeepInfra",
@@ -264,6 +264,28 @@ pub fn build_provider_schemas(
                     mode.caveat = Some(format!("{caveat} Upstream retention varies by model."));
                 }
             }
+            if key == CloudProviderKey::OpenRouter {
+                for mode in &mut modes {
+                    match mode.id.as_str() {
+                        "zdr-pinned" => {
+                            mode.label = "Require Zero Data Retention".into();
+                            mode.caveat = Some(
+                                "Requests stop if no zero-retention provider is available. \
+                                 Turn off Safety Retention in your OpenRouter account."
+                                    .into(),
+                            );
+                        }
+                        "default" => {
+                            mode.caveat = Some(
+                                "Turn on Require Zero Data Retention below to stop requests \
+                                 when no zero-retention provider is available."
+                                    .into(),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
             let models = catalog
                 .models
                 .iter()
@@ -285,11 +307,12 @@ pub fn build_provider_schemas(
                     key.id()
                 ))
             } else if key == CloudProviderKey::Zkapi && !supported {
-                Some("Anonymous Inference requires a Mac with Apple silicon.".into())
+                Some("Anon Inference requires a Mac with Apple silicon.".into())
             } else {
                 None
             };
             let display_name = match key {
+                CloudProviderKey::Zkapi => "Anon Inference".into(),
                 CloudProviderKey::Orbio => "Orbio (Incognito + Gateway)".into(),
                 CloudProviderKey::OpenGradient => "OpenGradient (OHTTP + $OPG x402)".into(),
                 CloudProviderKey::Boundless => "Boundless (Tempo · Base x402 · API key)".into(),

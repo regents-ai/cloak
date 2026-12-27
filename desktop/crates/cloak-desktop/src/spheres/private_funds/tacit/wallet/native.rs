@@ -521,8 +521,8 @@ impl WorkspaceWindow {
                 rows.push(Row::view_action(
                     "Use an existing Ethereum account",
                     concat!(
-                        "The same Ethereum key and signature recover the same Starfish identity. ",
-                        "Choose a separate account to keep identities apart. Test use only."
+                        "Test use only. The same Ethereum key and signature recover the same ",
+                        "Starfish identity. Choose a separate account to keep identities apart."
                     ),
                     ("native-evm", "Choose account…", Btn::Primary, disabled),
                     |w: &mut WorkspaceWindow, cx| w.native_job(JobKind::ListEvm, cx),

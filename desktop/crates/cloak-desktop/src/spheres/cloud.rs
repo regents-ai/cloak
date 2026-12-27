@@ -51,6 +51,10 @@ pub(super) const fn cloud_provider_display_label(key: CloudProviderKey) -> &'sta
     }
 }
 
+pub(super) const fn provider_sub_route(key: CloudProviderKey) -> CloudSubRoute {
+    cloud_sub_route_for_tab(CloudTab::Provider(key))
+}
+
 const fn cloud_sub_route_for_tab(tab: CloudTab) -> CloudSubRoute {
     match tab {
         CloudTab::Overview => CloudSubRoute::Overview,
@@ -151,24 +155,23 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             &[Near, Phala, Orbio, Blackthorn],
         ),
         (
-            "Zero-Retention & Oblivious",
+            "Zero-Retention",
             PrivacyBadgeTone::PrivateCloud,
-            "OHTTP / ZDR",
-            &[
-                OpenGradient,
-                Venice,
-                Surplus,
-                Boundless,
-                Fireworks,
-                Lutheos,
-                Fluence,
-            ],
+            "ZDR",
+            &[Venice, Surplus, Fireworks, Lutheos, Fluence],
+        ),
+        (
+            "Oblivious Forwarding",
+            PrivacyBadgeTone::PrivateCloud,
+            "OHTTP relay",
+            &[OpenGradient],
         ),
         (
             "Direct & Gateway",
             PrivacyBadgeTone::Neutral,
-            "Direct / Gateway",
+            "Retention varies",
             &[
+                Boundless,
                 Pearl,
                 Morph,
                 Dolphin,

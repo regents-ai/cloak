@@ -37,11 +37,12 @@ pub(super) fn render_section<V: 'static>(
     summary: &PeerBridgeSummary,
     (peer_patch, live_epoch): (&PeerPatchState, u64),
     (locked, can_mut, normal, cloud_online): (bool, bool, bool, bool),
-    (on_simple, on_verified, on_copy_prompt, on_review): (
+    (on_simple, on_verified, on_copy_prompt, on_review, on_setup): (
         impl Fn(AgentHomeOp, &mut V, &mut Context<V>) + Clone + 'static,
         impl Fn(VerifiedAgentHomeOp, &mut V, &mut Context<V>) + Clone + 'static,
         impl Fn(String, &mut V, &mut Context<V>) + Clone + 'static,
         impl Fn(Option<Uuid>, &mut V, &mut Context<V>) + Clone + 'static,
+        impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     ),
     cx: &mut Context<V>,
 ) -> FormPageBuilder {
@@ -84,7 +85,13 @@ pub(super) fn render_section<V: 'static>(
     {
         let mut right = UiSurface::row_wrap().gap_1();
         if !summary.agy_installed {
-            right = right.child(StatusPill::label("Not installed", Tone::Neutral, cx));
+            right = right.child(Btn::v_win_act(
+                "ah-peer-agy-setup",
+                "Set up Gemini",
+                Btn::Primary,
+                on_setup,
+                cx,
+            ));
         } else {
             if let Some(w) = summary.agy_weekly_pct {
                 let tone = if w <= 15 {
@@ -149,7 +156,7 @@ pub(super) fn render_section<V: 'static>(
             ));
         }
         let sub = if !summary.agy_installed {
-            "Install `agy` to let Astra delegate sandboxed Gemini subagents through Cloak.".into()
+            "Install Antigravity CLI to run Gemini subagents.".into()
         } else if let Some(ref err) = summary.agy_quota_error {
             err.clone()
         } else if !cloud_online {
@@ -163,7 +170,7 @@ pub(super) fn render_section<V: 'static>(
                 summary.agy_tier_deep, summary.agy_tier_standard, summary.agy_tier_fast
             )
         };
-        rows.push(Row::sub("Gemini CLI (agy)", sub, right, cx));
+        rows.push(Row::sub("Gemini subagents", sub, right, cx));
     }
 
     // Per-project Peer Bridge opt-in + optional 4h PolicyEpoch-pinned Gemini CLI link.

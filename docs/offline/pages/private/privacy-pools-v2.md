@@ -2,8 +2,6 @@
 
 0xbow Privacy Pools v2 ASPs, ZK inclusion proofs, ragequit failsafe, Base ppUSDC yield wrapping, per-tx rotating Tor circuits, and Lean 4 CloakPPv2 theorems.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **[Privacy Pools v2](https://docs.privacypools.com)** (pioneered by **[0xbow](https://0xbow.io)** from Ethereum privacy research) resolves an age-old dilemma in on-chain privacy: how do regular users separate their public wallet history from their ongoing payments **without losing self-custody OR sharing pools with illicit actors?** In Cloak **0.10.6**, Privacy Pools v2 is **live-capable** on **Base (`8453`)**, **Ethereum Mainnet (`1`)**, and **Sepolia (`11155111`)**—hardened with inline `anon_funds_ppv2` pack installation inside Deposit/Withdraw/Transfer, per-transaction rotating Tor circuits, best-fit note selection, inbound note discovery, unified ETH recovery, and Lean 4 formal proofs.
 
 > **Beta Terms, BN254 Advisory & On-Demand Runtime:** Privacy Pools v2 activates only after accepting Cloak's offline **Beta Terms** modal and verifying the on-demand `91 MB` **`anon_funds_ppv2`** runtime pack (`@0xbow/privacy-pools-v2-sdk@1.1.0`, SHA-256 + Apple-notarized). Keeping the Groth16 node worker external preserves `Cloak.app`'s clean production posture (`PROD_EXCLUSION_OK`). Because Privacy Pools v2 uses Groth16 proofs over BN254, Cloak surfaces the December 6, 2026 [Ethereum Foundation BN254 security warning ↗](https://blog.ethereum.org/2026/12/06/bn254-security-warning) directly in the wallet and recommends keeping shielded balances modest.

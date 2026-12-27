@@ -1,10 +1,10 @@
 //! Authoritative model specs, cross-group search, and side-by-side comparison for Chat's picker.
 
-use super::super::state::{h_between, inset_box};
+use super::super::state::{PearlPickerCatalog, h_between, inset_box};
 use super::super::{ChatCtx, ChatViewCtx};
 use super::{blackthorn_model_choice, local_badge};
 use crate::spheres::cloud::{CloudProviderKey, LiveProviderModel, live_models_for_provider};
-use cloak_core::pearl::{PearlCapability, PearlModelRecord};
+use cloak_core::pearl::PearlCapability;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::workspace_agent::catalog::{RouteCatalogDef, route_by_id};
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
@@ -21,7 +21,7 @@ pub(super) struct PickerLive {
         Vec<cloak_desktop_service::domains::door_gateway::BoundlessModel>,
     >,
     pub blackthorn_port: u16,
-    pub pearl: Option<std::sync::Arc<[PearlModelRecord]>>,
+    pub pearl: PearlPickerCatalog,
     pub fluence: std::sync::Arc<[LiveProviderModel]>,
     pub offrouter: std::sync::Arc<[LiveProviderModel]>,
 }
@@ -265,8 +265,9 @@ pub(super) fn route_specs(
                 }
             })
             .collect(),
-        "pearl" if live.pearl.is_some() => live
+        "pearl" if live.pearl.models.is_some() => live
             .pearl
+            .models
             .as_deref()
             .unwrap_or_default()
             .iter()
@@ -283,7 +284,7 @@ pub(super) fn route_specs(
                     (None, Some(o)) => Some(format!("${o:.2} out per 1M")),
                     (None, None) => None,
                 };
-                let mut caps = Vec::new();
+                let mut caps = vec!["Cached".to_owned()];
                 if let Some(c) = m.context_window.filter(|c| *c > 0) {
                     caps.push(fmt_ctx(c));
                 }
@@ -302,16 +303,58 @@ pub(super) fn route_specs(
                         caps.push(l.to_owned());
                     }
                 }
+                let tip = match cost.as_deref() {
+                    Some(c) => format!("Cached Pearl model · {c}"),
+                    None => "Cached Pearl model".to_owned(),
+                };
                 CompareSpec {
                     route: r,
                     model_id: sid,
                     display_name: m.id.clone(),
                     chip_label: cin
                         .map_or_else(|| m.id.clone(), |v| format!("{} · ${v:.2}/1M", m.id)),
-                    chip_tip: None,
+                    chip_tip: Some(tip),
                     selected: sel,
                     visible_collapsed: true,
                     cost,
+                    capabilities: caps,
+                }
+            })
+            .collect(),
+        "pearl" => r
+            .models
+            .iter()
+            .map(|m| {
+                let mut caps = vec!["Example".to_owned()];
+                if m.context_k > 0 {
+                    caps.push(format!("{}K ctx", m.context_k));
+                }
+                caps.push(if m.supports_tools && r.supports_tools {
+                    "Tools".into()
+                } else {
+                    "Text only".into()
+                });
+                let tip = if live.pearl.has_api_key {
+                    "Example entry. Refresh Pearl Models to load available models and rates."
+                } else {
+                    "Example entry. Set up a Pearl API key to load available models and rates."
+                };
+                CompareSpec {
+                    route: r,
+                    model_id: m.id.into(),
+                    display_name: m.display_name.into(),
+                    chip_label: format!("{} · Example", m.display_name),
+                    chip_tip: Some(tip.into()),
+                    selected: is_selected(t, r.route_id, m.id, m.display_name),
+                    visible_collapsed: true,
+                    cost: Some(
+                        if live.pearl.has_api_key {
+                            "Refresh Pearl to load account pricing"
+                        } else {
+                            "Add a Pearl API key to see pricing"
+                        }
+                        .into(),
+                    ),
                     capabilities: caps,
                 }
             })

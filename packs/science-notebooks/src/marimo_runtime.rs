@@ -43,10 +43,8 @@ pub const INSTALL_OFFLINE: &str =
     "Switch out of Local Only or Offline mode in Settings to install marimo.";
 pub const INSTALL_TOR: &str =
     "Start Tor in Settings before installing marimo in Anonymous Cloud mode.";
-pub const INLINE_EXEC_HONESTY_NOTE: &str = "Interactive Python cell execution runs in the local \
-    loopback marimo session opened in your default browser (GPUI is a pure-GPU native interface \
-    with no embedded webview engine). Source inspection, inline cell edits, diff review, and \
-    template creation work directly here.";
+pub const INLINE_EXEC_HONESTY_NOTE: &str = "Inspect code, edit cells, and review diffs on this \
+    device. Running cells opens marimo in your browser.";
 
 const PROXY_ENV_KEYS: &[&str] = &[
     "HTTP_PROXY",
@@ -1007,14 +1005,13 @@ pub fn check_notebook_external_launch_readiness(
                 let has_py = find_local_bin(LocalBin::Python, data_dir).is_some()
                     || find_local_bin(LocalBin::Uv, data_dir).is_some();
                 let note = if has_py {
-                    "Local Python/uv is present, but marimo is not installed"
+                    "Python is installed, but marimo is not installed yet"
                 } else {
-                    "Neither Python 3.12 nor marimo 0.26.1 runtime pack is installed"
+                    "Python and marimo are not installed yet"
                 };
                 return Err(format!(
-                    "External browser not opened: {note}. Install marimo {PINNED_MARIMO_VERSION} \
-                     (e.g. `uv tool install marimo=={PINNED_MARIMO_VERSION}`) and start a managed \
-                     loopback session."
+                    "Browser not opened: {note}. Install marimo {PINNED_MARIMO_VERSION} and start \
+                     a local session first."
                 ));
             };
             Some(bin.display().to_string())
@@ -1063,16 +1060,12 @@ pub fn spawn_managed_marimo_blocking(
             find_local_bin(LocalBin::Uv, data_dir).is_some(),
             find_local_bin(LocalBin::Python, data_dir).is_some(),
         );
-        let cmd_str = marimo_install_command(has_uv, has_py);
         let hint = if has_uv || has_py {
-            cmd_str
+            "Use Install marimo or view the exact command in Details."
         } else {
-            format!("Install Python {PINNED_PYTHON_VERSION} or uv, then `{cmd_str}`")
+            "Install Python or uv first, then install marimo."
         };
-        return Err(format!(
-            "marimo is not installed on this machine (checked Cloak packs, venv, and PATH). \
-             Install it first: {hint}"
-        ));
+        return Err(format!("marimo is not installed on this device. {hint}"));
     };
     let (svc, live) = validate_notebook_launch(data_dir, reviewed, profile, offline, true)?;
     if slots.cancel.load(Ordering::Acquire) {
@@ -2027,21 +2020,19 @@ pub fn format_runtime_probe_summary(
     blocked: Option<&str>,
 ) -> String {
     match (fixture, is_normal, locked, probe_busy, &probe.marimo_bin) {
-        (true, ..) => "Offline fixture mode — live binary & loopback port probing disabled.".into(),
-        (_, false, ..) => {
-            "BreakUI preview mode — live binary & loopback port probing disabled.".into()
-        }
-        (_, _, true, ..) => "Locked — unlock Cloak to check local marimo runtime.".into(),
-        (_, _, _, true, _) => "Checking Cloak packs, venv, and PATH off the UI thread…".into(),
+        (true, ..) => "Preview data mode — local marimo checks are paused.".into(),
+        (_, false, ..) => "Preview layout mode — local marimo checks are paused.".into(),
+        (_, _, true, ..) => "Unlock Cloak to check local marimo availability.".into(),
+        (_, _, _, true, _) => "Checking whether marimo is installed on this device…".into(),
         (_, _, _, false, Some(bin)) => {
             let ext = if probe.external_port_ready {
-                format!(" · HTTP response from 127.0.0.1:{}", probe.configured_port)
+                format!(" · Session ready on 127.0.0.1:{}", probe.configured_port)
             } else {
                 String::new()
             };
             format!(
-                "marimo found: {}{ext} (checked {})",
-                middle_truncate(&bin.display().to_string(), 58),
+                "marimo ready ({}){ext} · checked {}",
+                middle_truncate(&bin.display().to_string(), 48),
                 probe.checked_at_utc
             )
         }
@@ -2051,9 +2042,11 @@ pub fn format_runtime_probe_summary(
             } else {
                 "Python"
             };
-            format!("Cloak will use {tool} to install marimo in an isolated environment.")
+            format!(
+                "marimo isn't installed yet. Cloak can install it in an isolated folder using {tool}."
+            )
         }),
-        _ => "Runtime check queued…".into(),
+        _ => "Checking local marimo availability…".into(),
     }
 }
 
@@ -2064,9 +2057,7 @@ pub fn format_session_phase_summary(
         MarimoSessionPhase::Idle => (
             "Stopped",
             SessionStatusTone::Neutral,
-            "No managed loopback session running. Select a saved Local Python notebook and \
-             click Start Session."
-                .to_owned(),
+            "No session running.".to_owned(),
         ),
         MarimoSessionPhase::Starting { meta, stage } => (
             "Starting…",

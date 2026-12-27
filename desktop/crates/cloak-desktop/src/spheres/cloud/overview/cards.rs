@@ -22,7 +22,7 @@ pub(super) fn provider_card_copy(
     let (desc, warn): (&'static str, Option<&'static str>) = match schema.key {
         CloudProviderKey::Zkapi => (
             "One-time ETH tickets over Tor",
-            (!schema.platform_supported).then_some("Requires macOS Apple Silicon Sealed VM"),
+            (!schema.platform_supported).then_some("Requires a Mac with Apple silicon"),
         ),
         CloudProviderKey::Near => ("Hardware-attested TEE · E2EE v4", None),
         CloudProviderKey::Fireworks => ("Audited Serverless ZDR · Trail of Bits", None),
@@ -33,7 +33,7 @@ pub(super) fn provider_card_copy(
         CloudProviderKey::Dolphin => ("Lighthouse GPUs · OpenRouter ZDR fallback", None),
         CloudProviderKey::Phala => ("Hardware-attested TEE · ZDR", None),
         CloudProviderKey::Orbio => ("Attested Incognito TEE & Gateway", None),
-        CloudProviderKey::OpenGradient => ("OHTTP relay & Base $OPG x402", None),
+        CloudProviderKey::OpenGradient => ("OHTTP forwarding · Base $OPG x402", None),
         CloudProviderKey::Venice => (
             match (ui.venice_pays_with_key, ui.venice_all_tiers) {
                 (true, true) => "DIEM / credits · All tiers",
@@ -46,18 +46,18 @@ pub(super) fn provider_card_copy(
         ),
         CloudProviderKey::Surplus => (
             if ui.surplus_require_zdr {
-                "500+ models · Base USDC · :zdr"
+                "500+ models · Base USDC · Zero retention"
             } else {
                 "500+ models · Base USDC or key"
             },
             None,
         ),
         CloudProviderKey::Pearl => ("Prepaid USD · Global / EU", None),
-        CloudProviderKey::Boundless => ("Base · Tempo · API key · ZDR on eligible models", None),
+        CloudProviderKey::Boundless => ("Base · Tempo · API key · Varies by model", None),
         CloudProviderKey::PrimeInference => ("Prime Hosted & Gateway · API key", None),
         CloudProviderKey::OpenRouter => (
             if ui.openrouter_require_zdr {
-                "ZDR pinned · OAuth or API key"
+                "Zero retention required · OAuth or API key"
             } else {
                 "Multi-host router · OAuth or key"
             },
@@ -121,7 +121,12 @@ pub(super) fn render_card_type_dots<V: 'static>(
     let selected_styles = &ui.selected_model_styles;
     let tags: &[CloudPrivacyTag] = mode
         .filter(|m| !m.enforced_tags.is_empty())
-        .map_or(&[CloudPrivacyTag::Standard], |m| m.enforced_tags.as_slice());
+        .map(|m| m.enforced_tags.as_slice())
+        .unwrap_or(if key == CloudProviderKey::Zkapi {
+            &[]
+        } else {
+            &[CloudPrivacyTag::Standard]
+        });
     let mode_note = mode.map(|m| format!(" ({})", m.label)).unwrap_or_default();
     let has_abliterated = model_styles.contains(&ModelStyleTag::Abliterated);
     h_flex()
@@ -137,26 +142,42 @@ pub(super) fn render_card_type_dots<V: 'static>(
             let meta = taxonomy.tags.iter().find(|t| t.id == tag)?;
             let dimmed = !selected.is_empty() && !selected.contains(&tag);
             let mut color = Hsla::from(rgb(tag_accent_hex(meta, dark)));
-            color.a = if dimmed { 0.28 } else { 0.95 };
-            let a11y = format!(
-                "Filter by {} · {}{mode_note}",
-                meta.label,
-                key.short_label()
-            );
-            let tip = if key == CloudProviderKey::Boundless && tag == CloudPrivacyTag::Zdr {
-                "ZDR at Boundless · Hosts vary".to_owned()
+            color.a = if dimmed { 0.35 } else { 0.95 };
+            let boundless_zdr = key == CloudProviderKey::Boundless && tag == CloudPrivacyTag::Zdr;
+            let short = if boundless_zdr {
+                "Varies"
+            } else {
+                match tag {
+                    CloudPrivacyTag::AnonNet => "Anon",
+                    CloudPrivacyTag::E2ee => "E2EE",
+                    CloudPrivacyTag::Attested => "Attested",
+                    CloudPrivacyTag::Zdr => "ZDR",
+                    CloudPrivacyTag::Standard => "Std",
+                }
+            };
+            let tip = if boundless_zdr {
+                "Retention varies by model · Boundless keeps no prompt logs".to_owned()
             } else {
                 meta.label.clone()
+            };
+            let a11y = format!("Filter by {tip} · {}{mode_note}", key.short_label());
+            let fg = if dimmed {
+                cx.theme().muted_foreground
+            } else {
+                cx.theme().foreground
             };
             let on_tag = on_tag.clone();
             Some(
                 Button::new(format!("provider-tag-{}-{tag:?}", key.id()))
                     .ghost()
                     .xsmall()
-                    .p_0()
-                    .size(px(24.))
+                    .px(px(5.))
+                    .h(px(20.))
                     .active(|s| s.opacity(0.88))
-                    .rounded(px(4.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(color.opacity(if dimmed { 0.2 } else { 0.45 }))
+                    .bg(color.opacity(if dimmed { 0.05 } else { 0.14 }))
                     .accessibility_label(a11y)
                     .tooltip(tip)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -164,12 +185,17 @@ pub(super) fn render_card_type_dots<V: 'static>(
                         on_tag(tag, this, cx);
                     }))
                     .child(
-                        div()
-                            .w(px(12.))
-                            .h(px(5.))
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .bg(color),
+                        h_flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(div().size(px(5.)).rounded_full().flex_shrink_0().bg(color))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .font_medium()
+                                    .text_color(fg)
+                                    .child(short),
+                            ),
                     ),
             )
         }))
@@ -177,15 +203,23 @@ pub(super) fn render_card_type_dots<V: 'static>(
             let style = ModelStyleTag::Abliterated;
             let dimmed = !selected_styles.is_empty() && !selected_styles.contains(&style);
             let mut color = Hsla::from(rgb(style.accent_hex(dark)));
-            color.a = if dimmed { 0.28 } else { 0.95 };
+            color.a = if dimmed { 0.35 } else { 0.95 };
+            let fg = if dimmed {
+                cx.theme().muted_foreground
+            } else {
+                cx.theme().foreground
+            };
             row.child(
                 Button::new(format!("provider-style-{}-Abliterated", key.id()))
                     .ghost()
                     .xsmall()
-                    .p_0()
-                    .size(px(24.))
+                    .px(px(5.))
+                    .h(px(20.))
                     .active(|s| s.opacity(0.88))
-                    .rounded(px(4.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(color.opacity(if dimmed { 0.2 } else { 0.45 }))
+                    .bg(color.opacity(if dimmed { 0.05 } else { 0.14 }))
                     .accessibility_label(format!(
                         "Filter by abliterated models · {}",
                         key.short_label()
@@ -196,12 +230,17 @@ pub(super) fn render_card_type_dots<V: 'static>(
                         on_style(style, this, cx);
                     }))
                     .child(
-                        div()
-                            .w(px(12.))
-                            .h(px(5.))
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .bg(color),
+                        h_flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(div().size(px(5.)).rounded_full().flex_shrink_0().bg(color))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .font_medium()
+                                    .text_color(fg)
+                                    .child("Abliterated"),
+                            ),
                     ),
             )
         })

@@ -2,8 +2,6 @@
 
 Configure per-project folder scoping, Private Words redaction lists, and Connected App project binding.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
-
 **Projects** (**Local → Inbox & Profile → Memory & Projects** and **Settings / Projects**) keeps each client engagement, codebase, or research topic cleanly isolated. Activating a Project switches three things across Cloak at once: which local **folders** are searchable, which **Private Words** Cloak's firewall masks before cloud sends, and which **preferred route & model override** Connected Apps (Cloak Incognito) uses.
 
 > **How Projects links Local AI, Cloak Incognito, and Cloud AI:** Most privacy slip-ups happen when you switch from Repo A to Client B and forget to swap context or redaction lists. In Cloak, picking an active **Project** updates [Local Access](/docs/cloak/local/access) folder scoping inside **Local Chat**, merges that project's **Private Words** directly into **Private Data Mask** across **Chat** and **Cloak Incognito**, and can even pin a dedicated Connected Apps rail (such as forcing Client B strictly onto **`Local ($0)`** while Client A uses **NEAR AI TEE**)—all in one switch.

@@ -476,7 +476,7 @@ pub(crate) fn resolve_page_from_route_alias(alias: &str) -> Option<LocalPage> {
         .find(|spec| spec.deep_link_aliases.contains(&needle.as_str()))
         .map(|spec| spec.id)?;
     if page == LocalPage::Media && !cloak_ui_kit::SHOW_BREAK_UI {
-        return Some(LocalPage::Voice);
+        return Some(LocalPage::Library);
     }
     Some(page)
 }

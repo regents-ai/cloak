@@ -31,8 +31,7 @@ use self::legacy_restore::{
     LegacyRestoreState, render_legacy_restore_banner, sync_legacy_restore_probe,
 };
 use self::picker::{
-    render_missing_model_card, render_picker_brand_strip, render_route_lock_banner,
-    render_two_part_route_picker,
+    render_missing_model_card, render_route_lock_banner, render_two_part_route_picker,
 };
 use self::popout::PopOutCommand;
 use self::project_rail::{
@@ -51,7 +50,7 @@ use self::state::{
     inset_box, load_pane_prefs, marked_btn, render_message_card, render_message_scroller,
     render_running_activity_bar, render_work_trace_section, sent_files, set_pane_open, sr_live,
 };
-pub(crate) use self::state::{is_chat_narrow_320, toggle_chat_narrow_320};
+pub(crate) use self::state::{clear_saved_picker_state, is_chat_narrow_320, toggle_chat_narrow_320};
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
@@ -193,6 +192,8 @@ pub(crate) struct ChatViewCtx<'a> {
     pub ui: &'a Entity<ChatUiState>,
     pub legacy_restore: &'a Entity<LegacyRestoreState>,
     pub chat_input: &'a Entity<TextareaState>,
+    find_input: &'a Entity<InputState>,
+    tight: bool,
     pub saved_work: &'a Entity<SavedWork>,
     pub service: &'a DesktopService,
     pub parent: &'a Entity<WorkspaceWindow>,
@@ -382,49 +383,46 @@ fn compact_header(
     ui: &Entity<ChatUiState>,
     cx: &App,
 ) -> AnyElement {
-    let title = t
-        .map(|t| Format::end_truncate(&t.title, 20))
-        .unwrap_or_else(|| "Chat".into());
-    let has_t = t.is_some();
+    let title = t.map_or("Chat", |thread| thread.title.as_str());
     let panes = [
         (
             "chat-compact-threads",
             "Threads",
+            LucideIcon::PanelLeft,
             flags.0,
-            false,
             CompactPane::Threads,
         ),
         (
             "chat-compact-project",
             "Files",
+            LucideIcon::Folder,
             flags.1,
-            false,
             CompactPane::Project,
         ),
         (
             "chat-compact-details",
             "Details",
-            flags.2 && has_t,
-            !has_t,
+            LucideIcon::Info,
+            flags.2 && t.is_some(),
             CompactPane::Details,
         ),
         (
             "chat-compact-tools",
             "Tools",
+            LucideIcon::SlidersHorizontal,
             flags.3,
-            false,
             CompactPane::Controls,
         ),
     ];
-    let btns = panes.into_iter().map(|(id, lbl, on, dis, p)| {
+    let btns = panes.into_iter().map(|(id, label, icon, on, pane)| {
         let u = ui.clone();
-        Btn::of(
-            id,
-            lbl,
-            if on { Btn::Primary } else { Btn::Ghost },
-            dis,
-            move |_, _, cx| u.update(cx, |s, cx| s.toggle_compact_pane(p, cx)),
-        )
+        let disabled = matches!(pane, CompactPane::Details) && t.is_none();
+        Btn::symbol(id, label, icon, move |_, _, cx| {
+            u.update(cx, |s, cx| s.toggle_compact_pane(pane, cx));
+        })
+        .when(on, |b| b.primary())
+        .aria_expanded(on)
+        .disabled(disabled)
     });
     h_between(4.)
         .id("chat-compact-header")
@@ -437,11 +435,13 @@ fn compact_header(
         .child(
             div()
                 .flex_1()
-                .min_w(rems(7.))
+                .id("chat-compact-title")
+                .min_w_0()
                 .text_xs()
                 .font_semibold()
                 .truncate()
-                .child(title),
+                .tooltip(UiSurface::hint(title.to_owned()))
+                .child(Format::middle_truncate(title, 15)),
         )
         .child(UiSurface::row_wrap().gap_0p5().children(btns))
         .into_any_element()
@@ -526,6 +526,7 @@ impl RenderOnce for ChatSphereSurface {
         );
         let prev_gen = ui.read(cx).last_service_generation;
         if sess.locked || (prev_gen != 0 && prev_gen != sess.service_generation) {
+            clear_saved_picker_state(&win_id, cx);
             shield_cache.update(cx, |c, _| c.clear());
             legacy_restore.update(cx, |c, _| c.reset_for_lock());
             ui.update(cx, |u, cx| {
@@ -535,6 +536,14 @@ impl RenderOnce for ChatSphereSurface {
         } else if prev_gen == 0 {
             ui.update(cx, |u, _| {
                 u.last_service_generation = sess.service_generation
+            });
+        }
+        if !sess.locked
+            && (!sess.security_profile.allows_any_cloud() || sess.offline_session_enforced)
+            && ui.read(cx).s.pearl_refresh.busy
+        {
+            ui.update(cx, |u, _| {
+                u.s.pearl_refresh.cancel();
             });
         }
         if sess.locked {
@@ -580,6 +589,22 @@ impl RenderOnce for ChatSphereSurface {
                 ui.update(cx, |u, cx| u.on_thread_changed(tid, w, cx));
                 self.saved_work
                     .update(cx, |e, cx| e.bind(&ws.active_thread_id, w, cx));
+            }
+            if !ui.read(cx).s.picker_open
+                && let Some(saved) = state::take_saved_picker_state(
+                    &win_id,
+                    &ws.active_thread_id,
+                    sess.service_generation,
+                    cx,
+                )
+            {
+                let restore_ctx = ChatCtx {
+                    service: self.service.clone(),
+                    parent: self.parent.clone(),
+                    ui: ui.clone(),
+                    saved_work: self.saved_work.clone(),
+                };
+                restore_ctx.open_picker(saved.group, Some(saved), w, cx);
             }
             self.sync_search(&ui, &ws, w, cx);
         }
@@ -646,6 +671,8 @@ impl RenderOnce for ChatSphereSurface {
             ui: &ui,
             legacy_restore: &legacy_restore,
             chat_input: &self.chat_input,
+            find_input: &find_inp,
+            tight,
             saved_work: &self.saved_work,
             service: &self.service,
             parent: &self.parent,
@@ -661,16 +688,8 @@ impl RenderOnce for ChatSphereSurface {
         let mk_rail =
             |fw| render_project_rail(active_t, active_g, patch, fw, &vc, cx).into_any_element();
         let mk_det = |t, fw| render_details_drawer(t, active_g, fw, &vc, cx).into_any_element();
-        let mk_wb = |sides| {
-            render_chat_workbench(
-                &data,
-                (active_t, active_g),
-                sides,
-                &find_inp,
-                &vc,
-                tight,
-                cx,
-            )
+        let mk_wb = |sides, w: &Window| {
+            render_chat_workbench(&data, (active_t, active_g), sides, &vc, w, cx)
         };
 
         let (header, split): (AnyElement, AnyElement) = if compact {
@@ -689,7 +708,7 @@ impl RenderOnce for ChatSphereSurface {
                     .child(prefs_hdr)
                     .into_any_element()
             } else {
-                mk_wb((None, None)).into_any_element()
+                mk_wb((None, None), w).into_any_element()
             };
             (
                 compact_header(active_t, (sb_open, rail_open, det_open, ctrl_open), &ui, cx),
@@ -721,7 +740,10 @@ impl RenderOnce for ChatSphereSurface {
                         el.child(div().w_full().min_w_0().px_3().pt_2().child(prefs_hdr))
                     })
                     .into_any_element(),
-                mk_wb((left, right)).flex_1().min_h_0().into_any_element(),
+                mk_wb((left, right), w)
+                    .flex_1()
+                    .min_h_0()
+                    .into_any_element(),
             )
         };
         let find_ui = ui.clone();
@@ -900,10 +922,19 @@ fn render_top_workspace_bar(
     );
     let pop_hk = crate::spheres::settings::shortcut_display_for(&win_id, &db, "pop_out_chat", cx);
     let cloud_ok = !sess.offline_session_enforced && sess.security_profile.allows_any_cloud();
-    let proj_lbl = grant
-        .filter(|g| !g.revoked)
-        .map(|g| format!("Project: {}", Format::end_truncate(&g.name, 16)))
+    let active_grant = grant.filter(|g| !g.revoked);
+    let proj_lbl = active_grant
+        .map(|g| format!("Project: {}", Format::middle_truncate(&g.name, 20)))
         .unwrap_or_else(|| "No Project".into());
+    let proj_tip = active_grant.map_or_else(
+        || "Manage project scopes and memory in Local → Projects".to_owned(),
+        |g| {
+            format!(
+                "{} — Manage project scopes in Local → Projects",
+                g.root_path.display()
+            )
+        },
+    );
     let (usage_lbl, credits_lbl) = toolbar_usage_credits(t, cloud_ok);
     let (wid_sb, ctx_p) = (win_id.clone(), ctx.clone());
     let picker_group = route_by_id(eff).provider_group;
@@ -937,14 +968,20 @@ fn render_top_workspace_bar(
     let left = UiSurface::row_wrap()
         .child(sb_btn)
         .when(grant.is_some() || tools, |el| {
-            el.child(ctx.nav_tip(
-                "chat-toolbar-project-pill",
-                proj_lbl,
-                Dest::Local {
-                    sub: LocalSubRoute::MemoryProjects,
-                },
-                "Manage project scopes and memory in Local → Projects",
-            ))
+            let btn = ctx
+                .nav_btn(
+                    "chat-toolbar-project-pill",
+                    proj_lbl,
+                    Dest::Local {
+                        sub: LocalSubRoute::MemoryProjects,
+                    },
+                )
+                .tooltip(proj_tip);
+            el.child(if compact {
+                div().w_full().min_w_0().child(btn).into_any_element()
+            } else {
+                btn.into_any_element()
+            })
         })
         .child(StatusPill::privacy(ptxt, ptone, cx))
         .children(POSTURE_SPEC.badge(
@@ -1199,12 +1236,10 @@ pub(super) fn build_posture_summary_for(
             };
         (route.privacy_label.to_owned(), tone)
     };
-    let raw = match g {
-        Some(g) if !g.revoked => format!(
-            "{lbl} · {} · Review before saving",
-            Format::end_truncate(&g.name, if narrow { 12 } else { 20 })
-        ),
-        _ => lbl,
+    let raw = if !narrow && g.is_some_and(|g| !g.revoked) {
+        format!("{lbl} · Review before saving")
+    } else {
+        lbl
     };
     (
         Format::end_truncate(&raw, if narrow { 28 } else { 52 }),
@@ -1216,14 +1251,13 @@ fn render_chat_workbench(
     data: &ChatRenderData,
     (t, g): (Option<&ConversationThread>, Option<&ProjectGrant>),
     (left, right): (Option<AnyElement>, Option<AnyElement>),
-    find_inp: &Entity<InputState>,
     vc: &ChatViewCtx<'_>,
-    tight: bool,
+    w: &Window,
     cx: &App,
 ) -> Stateful<Div> {
     let (ctx, u) = (vc.ctx(), vc.ui.read(cx));
     let (picker_open, folder_open, hovered) = (
-        u.s.picker_open,
+        u.s.picker_open && t.is_some(),
         u.s.folder_picker_open,
         u.s.hovered_link.clone(),
     );
@@ -1237,68 +1271,79 @@ fn render_chat_workbench(
         _ => None,
     });
     let reviewing = patch.is_some() || recovery.is_some();
-    let welcome = data.virtual_message_count == 0 && !reviewing;
+    let empty = data.virtual_message_count == 0 && !reviewing;
     let items = collect_guidance_items(
         t,
         GuidanceFlags {
             has_patch: patch.is_some(),
-            welcome,
+            welcome: empty && !t.is_some_and(|tr| tr.run_state.is_active()),
             offer_folder: !folder_open && g.is_none_or(|g| g.revoked),
             folder_open,
             picker_open,
             in_break,
-            tight,
+            tight: vc.tight,
         },
         vc,
         cx,
     );
-    let gid = if folder_open {
-        "chat-folder-guidance"
-    } else if picker_open {
-        "chat-picker-guidance"
-    } else {
-        "chat-guidance"
-    };
     let guidance = v_flex()
-        .id(gid)
+        .id(if folder_open {
+            "chat-folder-guidance"
+        } else {
+            "chat-guidance"
+        })
         .w_full()
         .min_w_0()
         .min_h_0()
         .gap_2p5()
         .overflow_y_scroll()
-        .when(welcome, |el| el.flex_1())
-        .when(!welcome, |el| {
-            let height = if picker_open { 1.0 } else { 0.4 };
-            el.flex_shrink_0().max_h(relative(height))
-        })
-        .children(items);
+        .when(!picker_open && empty, |el| el.flex_1())
+        .when(picker_open || !empty, |el| {
+            el.flex_shrink_0().max_h(relative(0.4))
+        });
     let mut scroll = v_flex()
         .id("chat-transcript-scroll")
         .flex_1()
         .min_h_0()
         .min_w_0()
         .gap_2()
-        .overflow_y_scroll()
-        .child(guidance);
-    if data.virtual_message_count > 0 {
-        scroll = scroll.child(
-            render_virtualized_transcript(data, t, vc, cx).when(reviewing, |el| el.min_h(px(148.))),
-        );
-    }
-    if let Some((tr, rows)) = data.active_thread.as_ref().zip(recovery) {
-        scroll = scroll.child(render_uncertain_recovery_banner(tr, rows, &ctx, cx).flex_shrink_0());
-    } else if let Some((p, tr)) = patch.zip(data.active_thread.as_ref()) {
-        scroll = scroll
-            .child(
-                render_review_card(tr, p, g, vc, cx)
-                    .flex_shrink_0()
-                    .min_h(px(240.)),
-            )
-            .child(render_guest_check_comparison_card(
-                tr, p, g, find_inp, &ctx, cx,
-            ));
-    } else if !in_break && let Some(note) = review::past_proposal(g, vc, cx) {
-        scroll = scroll.child(note.flex_shrink_0());
+        .when_else(
+            picker_open,
+            |el| el.overflow_hidden(),
+            |el| el.overflow_y_scroll(),
+        )
+        .when_some(t.filter(|_| picker_open), |el, tr| {
+            el.child(render_two_part_route_picker(tr, vc, cx))
+        })
+        .when(!items.is_empty(), |el| el.child(guidance.children(items)));
+    if !picker_open {
+        if data.virtual_message_count > 0 {
+            scroll = scroll.child(
+                render_virtualized_transcript(data, t, vc, cx)
+                    .when(reviewing, |el| el.min_h(px(148.))),
+            );
+        }
+        if let Some((tr, rows)) = data.active_thread.as_ref().zip(recovery) {
+            scroll =
+                scroll.child(render_uncertain_recovery_banner(tr, rows, &ctx, cx).flex_shrink_0());
+        } else if let Some((p, tr)) = patch.zip(data.active_thread.as_ref()) {
+            scroll = scroll
+                .child(
+                    render_review_card(tr, p, g, vc, w, cx)
+                        .flex_shrink_0()
+                        .min_h(px(240.)),
+                )
+                .child(render_guest_check_comparison_card(
+                    tr,
+                    p,
+                    g,
+                    vc.find_input,
+                    &ctx,
+                    cx,
+                ));
+        } else if !in_break && let Some(note) = review::past_proposal(g, vc, cx) {
+            scroll = scroll.child(note.flex_shrink_0());
+        }
     }
     let body = v_flex()
         .id("chat-center-column")
@@ -1309,18 +1354,24 @@ fn render_chat_workbench(
         .pb_2()
         .overflow_hidden()
         .child(scroll);
-    let comp = div()
-        .w_full()
-        .min_w_0()
-        .px_3()
-        .pb_3()
-        .child(render_unified_composer(t, g, tight, vc, cx));
-    StreamWorkbench::new("chat-workspace-split")
+    let split = StreamWorkbench::new("chat-workspace-split")
         .left_sidebar(left)
         .right_drawer(right)
         .stream_body(body)
-        .maybe_link_preview("chat-link-hover-preview", "Link", hovered.as_deref(), cx)
-        .composer(comp)
+        .maybe_link_preview("chat-link-hover-preview", "Link", hovered.as_deref(), cx);
+    // The editor keeps the draft while the picker uses the column. Leave Stop reachable.
+    if picker_open && !t.is_some_and(|tr| tr.run_state.is_active()) {
+        return split.render(cx);
+    }
+    split
+        .composer(
+            div()
+                .w_full()
+                .min_w_0()
+                .px_3()
+                .pb_3()
+                .child(render_unified_composer(t, g, vc.tight, vc, cx)),
+        )
         .render(cx)
 }
 
@@ -1399,18 +1450,6 @@ fn collect_guidance_items(
                 Btn::pair(browse, grant),
             )
             .into_any_element(),
-        );
-    }
-    if f.picker_open
-        && let Some(tr) = t
-    {
-        let grp = vc.ui.read(cx).picker_group;
-        items.push(
-            UiSurface::col()
-                .gap_1p5()
-                .child(render_picker_brand_strip(tr, grp, vc, cx))
-                .child(render_two_part_route_picker(tr, vc, cx))
-                .into_any_element(),
         );
     }
     if let Some(el) = t.and_then(|tr| render_route_lock_banner(tr, vc, cx)) {
@@ -1565,10 +1604,16 @@ fn collect_guidance_items(
             cta,
         );
     }
-    if vc.ws.missing_local_model && t.is_none_or(|t| t.selected_route_id == "local") {
+    if !f.picker_open
+        && vc.ws.missing_local_model
+        && t.is_none_or(|t| t.selected_route_id == "local" && !t.run_state.is_active())
+    {
         items.push(render_missing_model_card(vc, cx).into_any_element());
     }
-    if f.welcome && t.is_none_or(|tr| !tr.exclude_personal_context || tr.draft.is_empty()) {
+    if !f.picker_open
+        && f.welcome
+        && t.is_none_or(|tr| !tr.exclude_personal_context || tr.draft.is_empty())
+    {
         items.push(render_empty_welcome_state(vc, t, f, cx).into_any_element());
     }
     items
@@ -2072,9 +2117,10 @@ fn render_unified_composer(
         },
     )
     .disabled(files_dis);
+    let active_folder = g.filter(|g| !g.revoked);
     let fld_b = Btn::symbol(
         "chat-composer-folder-btn",
-        "Choose a folder",
+        Format::pick(active_folder.is_some(), "Change folder", "Choose a folder"),
         LucideIcon::Folder,
         move |_, _, cx| ctx_f.ui_set(cx, |u| u.s.folder_picker_open = !u.s.folder_picker_open),
     );
@@ -2095,14 +2141,19 @@ fn render_unified_composer(
             cx,
         ))
         .children(dictation);
-    if let Some(g) = g.filter(|g| !g.revoked) {
+    if let Some(g) = active_folder {
         let gid = g.id.clone();
-        row = row.child(ctx.svc_act(
-            "chat-composer-revoke-grant",
-            format!("{} ×", Format::end_truncate(&g.name, 18)),
-            Btn::Ghost,
-            move |s| s.workspace_revoke_grant(&gid),
-        ));
+        let label = format!("Remove access to {}", g.name);
+        row = row.child(
+            ctx.svc_act(
+                "chat-composer-revoke-grant",
+                format!("{} ×", Format::middle_truncate(&g.name, 18)),
+                Btn::Ghost,
+                move |s| s.workspace_revoke_grant(&gid),
+            )
+            .accessibility_label(label.clone())
+            .tooltip(label),
+        );
     }
     let editor = if in_break {
         UiSurface::inset_text("Composer disabled in preview mode.", true, cx).into_any_element()

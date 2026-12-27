@@ -93,11 +93,28 @@ impl WorkspaceWindow {
         }
     }
 
-    pub(super) fn starfish_rows(
+    pub(super) fn starfish_setup_rows(
         &self,
         st: &PrivateFundsUiState,
         busy: bool,
         blocked: bool,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, bool) {
+        let panel = &st.tacit.wallet;
+        let hidden = st.privacy_shield_hidden || self.session.read(cx).private_locked();
+        let mut rows = Vec::new();
+        if hidden {
+            return (rows, false);
+        }
+        let busy = busy || self.session.read(cx).apps_paused;
+        let in_setup = self.native_rows(&mut rows, panel, busy, blocked, cx);
+        (rows, in_setup)
+    }
+
+    pub(super) fn starfish_tx_rows(
+        &self,
+        st: &PrivateFundsUiState,
+        busy: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let panel = &st.tacit.wallet;
@@ -107,9 +124,6 @@ impl WorkspaceWindow {
             return rows;
         }
         let busy = busy || self.session.read(cx).apps_paused;
-        if self.native_rows(&mut rows, panel, busy, blocked, cx) {
-            return rows;
-        }
         if let Some(v) = &panel.view {
             let copy = Btn::view(
                 "starfish-receive",

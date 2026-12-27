@@ -130,29 +130,65 @@ pub(crate) struct LocalModelEntry {
 }
 
 impl LocalModelEntry {
-    fn disk_shortfall(&self, free: u64) -> u64 {
-        if self.installed || free == 0 {
-            return 0;
+    pub(crate) fn disk_shortfall(&self, free: Option<u64>) -> Option<u64> {
+        if self.installed {
+            return Some(0);
         }
+        let avail = free?;
         let total = if self.pinned_files.is_empty() {
             (self.download_gb * 1e9).ceil() as u64
         } else {
             self.pinned_files.iter().map(|f| f.size).sum()
         };
-        total
-            .saturating_sub(self.partial_bytes)
-            .saturating_sub(free)
+        Some(
+            total
+                .saturating_sub(self.partial_bytes)
+                .saturating_sub(avail),
+        )
     }
 
-    pub(crate) fn fit_label(&self, ram_gib: u32, free: u64) -> String {
-        let missing = self.disk_shortfall(free);
-        if missing > 0 {
-            let tenths = missing.div_ceil(100_000_000);
-            format!("Free {:.1} GB more", tenths as f64 / 10.0)
-        } else if ram_gib < self.min_ram_gib {
-            "Needs more RAM".into()
+    pub(crate) fn memory_fit_label(&self, ram_gib: u32) -> &'static str {
+        if ram_gib < self.min_ram_gib {
+            "Needs more RAM"
         } else {
-            "Fits in memory".into()
+            "Fits RAM"
+        }
+    }
+
+    pub(crate) fn shortfall_label(missing: u64) -> String {
+        format!(
+            "Free {:.1} GB more",
+            missing.div_ceil(100_000_000) as f64 / 10.0
+        )
+    }
+
+    pub(crate) fn disk_free_label(&self, free: Option<u64>) -> Option<String> {
+        if self.installed {
+            return None;
+        }
+        Some(match free {
+            None => "Disk space unavailable".into(),
+            Some(avail) => format!("{:.1} GB free on disk", avail as f64 / 1e9),
+        })
+    }
+
+    pub(crate) fn disk_fit_label(&self, free: Option<u64>) -> Option<String> {
+        let base = self.disk_free_label(free)?;
+        match (free, self.disk_shortfall(free)) {
+            (Some(avail), Some(missing)) if missing > 0 => Some(format!(
+                "{:.1} GB free · {}",
+                avail as f64 / 1e9,
+                Self::shortfall_label(missing)
+            )),
+            _ => Some(base),
+        }
+    }
+
+    pub(crate) fn fit_label(&self, ram_gib: u32, free: Option<u64>) -> String {
+        let mem = self.memory_fit_label(ram_gib);
+        match self.disk_fit_label(free) {
+            Some(disk) => format!("{mem} · {disk}"),
+            None => mem.to_owned(),
         }
     }
 
@@ -257,7 +293,7 @@ pub(crate) fn detect_host_hardware() -> HostHardwareSummary {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
 struct TestedModelCaps {
     images: bool,
@@ -265,7 +301,7 @@ struct TestedModelCaps {
     decision: bool,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RawTestedModel {
     id: String,
@@ -288,6 +324,19 @@ struct RawTestedModel {
     min_ram_gib: u32,
     capabilities: TestedModelCaps,
     highlight_badge: Option<String>,
+}
+
+fn tested_models() -> &'static [RawTestedModel] {
+    static LIST: std::sync::OnceLock<Vec<RawTestedModel>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| serde_json::from_str(TESTED_LOCAL_MODELS_JSON).unwrap_or_default())
+}
+
+pub(crate) fn model_names() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    tested_models()
+        .iter()
+        .filter(move |raw| is_model_runnable_on_host(&raw.id, &raw.engine, silicon))
+        .map(|raw| (raw.id.as_str(), raw.name.as_str()))
 }
 
 pub(super) fn uses_external_decision_runtime(
@@ -411,14 +460,14 @@ pub(crate) fn build_local_model_catalog(
     observed_statuses: &BTreeMap<String, InstalledModelStatus>,
     hw: &HostHardwareSummary,
 ) -> Vec<LocalModelEntry> {
-    build_local_model_catalog_with_space(host_installed, observed_statuses, hw, 0)
+    build_local_model_catalog_with_space(host_installed, observed_statuses, hw, None)
 }
 
 pub(crate) fn build_local_model_catalog_with_space(
     host_installed: &[ModelInventoryEntry],
     observed_statuses: &BTreeMap<String, InstalledModelStatus>,
     hw: &HostHardwareSummary,
-    free: u64,
+    free: Option<u64>,
 ) -> Vec<LocalModelEntry> {
     let (mut entries, mut seen_keys) = (Vec::new(), BTreeSet::new());
     let curated_list = load_curated_catalog(None).unwrap_or_default();
@@ -427,9 +476,7 @@ pub(crate) fn build_local_model_catalog_with_space(
         .map(|s| (s.manifest_name.as_str(), s))
         .collect();
 
-    for raw in
-        serde_json::from_str::<Vec<RawTestedModel>>(TESTED_LOCAL_MODELS_JSON).unwrap_or_default()
-    {
+    for raw in tested_models().iter().cloned() {
         if !is_model_runnable_on_host(&raw.id, &raw.engine, hw.is_apple_silicon()) {
             continue;
         }
@@ -536,7 +583,7 @@ pub(crate) fn build_local_model_catalog_with_space(
         })
         .min_by_key(|&ix| {
             let m = &entries[ix];
-            let missing = m.disk_shortfall(free);
+            let missing = m.disk_shortfall(free).unwrap_or(0);
             let manual = !m.installed && m.pinned_catalog_id.is_none();
             (missing > 0, manual, missing)
         });

@@ -378,7 +378,7 @@ fn build_overview(page: &mut ViewPage<VisaCmd>, s: &VisaSnapshot, i: &VisaViewIn
     }
     let bsum = i
         .boundless_summary
-        .unwrap_or("Quick links to Cloud, Apps, and Taskmarket");
+        .unwrap_or("Boundless Wallet, Connected Apps, Taskmarket, or copy the Visa MCP prompt.");
     page.rows("visa-bridge", |r| {
         r.ctrls(
             "Desktop Wallet & Local Agents",
