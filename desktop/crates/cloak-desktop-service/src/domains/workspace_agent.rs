@@ -4770,9 +4770,10 @@ impl DesktopService {
 
         if spoken {
             transient_included_prefs.push(
-                "Answer in the speaker’s language. Use plain spoken text, usually one or two \
-                 short sentences. Check calculations. Give exact results with any remainder, \
-                 even if the full answer needs a few extra words."
+                "Answer in the speaker’s language. If they correct themselves, answer only the \
+                 corrected request. Use plain spoken text, usually one or two short sentences. \
+                 Check calculations. Give exact results with any remainder, even if the full \
+                 answer needs a few extra words."
                     .to_owned(),
             );
         }
