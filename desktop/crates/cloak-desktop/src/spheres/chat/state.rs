@@ -886,11 +886,18 @@ impl TranscriptScroller {
 pub(crate) struct SearchCache {
     pub query: String,
     pub revision: u64,
-    pub live_draft: String,
-    pub active_thread_id: String,
-    pub active_popped_out: bool,
+    pub live_draft: Option<(String, SharedString)>,
     pub matched_ids: Option<BTreeSet<String>>,
     pub seq: u64,
+}
+
+impl SearchCache {
+    pub fn clear(&mut self) {
+        *self = Self {
+            seq: self.seq.saturating_add(1),
+            ..Self::default()
+        };
+    }
 }
 #[derive(Default)]
 pub(crate) struct ProjectRailCache {
@@ -1014,10 +1021,10 @@ impl ChatUiState {
             diff_state,
             diff_mode: DiffMode::Unified,
             diff_soft_wrap: true,
-            search_input: inp("Search conversations...", InputCap::NAME),
+            search_input: inp("Search chats", InputCap::NAME),
             picker_search_input: inp("Search models or providers…", InputCap::NAME),
             search: SearchCache::default(),
-            rename_input: inp("Rename conversation...", InputCap::NAME),
+            rename_input: inp("Chat title", InputCap::NAME),
             folder_input: inp("Choose a project folder…", InputCap::PATH),
             excerpt_input: inp("Include an excerpt (optional)", 1_200),
             model_import_input: inp("Choose a .gguf model file or MLX folder…", InputCap::PATH),
@@ -1039,6 +1046,11 @@ impl ChatUiState {
     pub fn on_thread_changed(&mut self, next_id: String, w: &mut Window, cx: &mut Context<Self>) {
         if self.active_draft_thread_id == next_id {
             return;
+        }
+        // Keep the filter when browsing results. A new chat starts outside that list.
+        let results = self.search.matched_ids.as_ref();
+        if !self.search.query.is_empty() && results.is_none_or(|ids| !ids.contains(&next_id)) {
+            self.search_input.update(cx, |s, cx| s.set_value("", w, cx));
         }
         self.s.status_toast = None;
         self.s.picker_open = false;
@@ -1066,10 +1078,7 @@ impl ChatUiState {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.search = SearchCache {
-            seq: self.search.seq.saturating_add(1),
-            ..Default::default()
-        };
+        self.search.clear();
         self.rail = ProjectRailCache {
             scan_gen: self.rail.scan_gen.saturating_add(1),
             ..Default::default()

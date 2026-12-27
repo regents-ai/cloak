@@ -8,6 +8,7 @@ use cloak_desktop_service::{ChatMode, ConversationThread, ThreadSidebarSummary};
 use cloak_ui_kit::{
     Btn, Format, NoticeTone, SearchInput, SidebarShell, StatusPill, ThemeTokens, UiSurface,
 };
+use gpui_kit::base::input::{Enter, Escape};
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -49,10 +50,8 @@ pub(crate) fn render_thread_sidebar(
     let ui = vc.ui.read(cx);
     let q = normalize_search_text(&ui.search_input.read(cx).value());
     let preview = vc.parent.read(cx).is_any_break_ui_active(cx);
-    let cached = (!preview)
-        .then_some(ui.search.matched_ids.as_ref())
-        .flatten();
-    let filtered: Vec<_> = threads
+    let cached = ui.search.matched_ids.as_ref().filter(|_| !preview);
+    let mut rows: Vec<AnyElement> = threads
         .iter()
         .filter(|t| {
             q.is_empty()
@@ -65,7 +64,18 @@ pub(crate) fn render_thread_sidebar(
                     |ids| ids.contains(&t.id),
                 )
         })
+        .map(|t| render_row(t, t.id == active_id, fw, &ctx, cx).into_any_element())
         .collect();
+    if rows.is_empty() {
+        let label = if q.is_empty() {
+            "No chats yet"
+        } else if !preview && cached.is_none() {
+            "Searching…"
+        } else {
+            "No matching chats"
+        };
+        rows.push(UiSurface::quiet(label, cx).p_2().into_any_element());
+    }
 
     // Keep the active thread's current state at the composer; label the sidebar control
     // by what it changes.
@@ -145,31 +155,6 @@ pub(crate) fn render_thread_sidebar(
             },
         );
 
-    let count = filtered.len();
-    let renaming = ui.s.renaming_thread_id.as_deref();
-    let rows: Vec<AnyElement> = if count == 0 {
-        vec![
-            UiSurface::quiet("No matching conversations.", cx)
-                .p_2()
-                .into_any_element(),
-        ]
-    } else {
-        filtered
-            .into_iter()
-            .map(|t| {
-                render_row(
-                    t,
-                    active_id,
-                    renaming == Some(t.id.as_str()),
-                    &ui.rename_input,
-                    fw,
-                    &ctx,
-                    cx,
-                )
-                .into_any_element()
-            })
-            .collect()
-    };
     let new_btn = ctx.btn(
         "chat-sidebar-new",
         "+ New",
@@ -202,7 +187,6 @@ pub(crate) fn render_thread_sidebar(
 fn run_cmd(
     cmd: Cmd,
     (tid, title): (&str, &str),
-    inp: &Entity<gpui_kit::component::input::InputState>,
     fw: bool,
     ctx: &ChatCtx,
     w: &mut Window,
@@ -217,8 +201,12 @@ fn run_cmd(
             ctx.notify(cx);
         }
         Cmd::Rename => {
-            inp.update(cx, |i, cx| i.set_value(title.to_owned(), w, cx));
             ctx.ui_set(cx, |u| u.s.renaming_thread_id = Some(tid.to_owned()));
+            ctx.ui.read(cx).rename_input.clone().update(cx, |i, cx| {
+                i.set_value(title.to_owned(), w, cx);
+                i.focus(w, cx);
+                i.select_all(w, cx);
+            });
         }
         Cmd::Fork => {
             ctx.saved_work.update(cx, |e, cx| e.sync(w, cx));
@@ -247,14 +235,11 @@ fn run_cmd(
 
 fn render_row(
     t: &ThreadSidebarSummary,
-    active_id: &str,
-    renaming: bool,
-    rename_inp: &Entity<gpui_kit::component::input::InputState>,
+    active: bool,
     fw: bool,
     ctx: &ChatCtx,
     cx: &App,
 ) -> Stateful<Div> {
-    let active = t.id == active_id;
     let preview = ctx.parent.read(cx).is_any_break_ui_active(cx);
     let popped = popout::is_thread_popped_out(&t.id, cx);
     let tok = ThemeTokens::of(cx);
@@ -274,7 +259,7 @@ fn render_row(
         Format::pick(t.pinned, "★ ", ""),
         Format::end_truncate(&t.title, 28)
     );
-    let (tid, prev) = (t.id.clone(), active_id.to_owned());
+    let tid = t.id.clone();
     let sel = ctx
         .btn(
             format!("chat-select-{}", t.id),
@@ -282,7 +267,7 @@ fn render_row(
             Btn::Ghost,
             preview,
             move |c, w, cx| {
-                if tid == prev {
+                if active {
                     if fw {
                         c.ui_set(cx, |u| u.sidebar_open = false);
                     }
@@ -295,7 +280,7 @@ fn render_row(
         )
         .flex_1();
     let ctx_c = ctx.clone();
-    let (id, name, input) = (t.id.clone(), t.title.clone(), rename_inp.clone());
+    let (id, name) = (t.id.clone(), t.title.clone());
     let items = [
         (Format::pick(popped, "Focus Window", "Pop Out"), Cmd::PopOut),
         (Format::pick(t.pinned, "Unpin", "Pin"), Cmd::Pin),
@@ -307,15 +292,13 @@ fn render_row(
     ];
     let menu = move |m: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
         items.iter().fold(m, |m, &(label, cmd)| {
-            let (c, id, name, inp) = (ctx_c.clone(), id.clone(), name.clone(), input.clone());
+            let (c, id, name) = (ctx_c.clone(), id.clone(), name.clone());
             let item = PopupMenuItem::new(label)
                 .when(cmd == Cmd::Delete, |item| item.danger())
                 .disabled(preview)
                 .on_click(move |_, w, cx| {
-                    if !c.parent.read(cx).session.read(cx).locked
-                        && !c.parent.read(cx).is_any_break_ui_active(cx)
-                    {
-                        run_cmd(cmd, (&id, &name), &inp, fw, &c, w, cx);
+                    if c.is_live_unlocked_normal(cx) {
+                        run_cmd(cmd, (&id, &name), fw, &c, w, cx);
                     }
                 });
             m.item(item)
@@ -347,23 +330,34 @@ fn render_row(
         .when_some(badge, |card, (label, tone)| {
             card.child(StatusPill::label(label.to_owned(), tone, cx))
         });
-    if renaming {
-        let r_inp = rename_inp.clone();
-        let tid_c = t.id.clone();
-        let save = ctx.act("chat-rename-save", "Save", Btn::Primary, move |c, _, cx| {
-            let _ = c
-                .service
-                .workspace_rename_thread(&tid_c, &r_inp.read(cx).value());
-            c.ui_set(cx, |u| u.s.renaming_thread_id = None);
-            c.notify(cx);
-        });
+    let ui = ctx.ui.read(cx);
+    if ui.s.renaming_thread_id.as_ref() == Some(&t.id) {
+        let commit = ctx.clone();
+        let cancel = ctx.clone();
+        let save = ctx.btn(
+            "chat-rename-save",
+            "Rename",
+            Btn::Primary,
+            ui.rename_input.read(cx).value().trim().is_empty(),
+            |c, _, cx| save_title(c, cx),
+        );
         card = card.child(
             h_flex()
                 .w_full()
                 .min_w_0()
                 .gap_1()
                 .items_center()
-                .child(Input::new(rename_inp).id("chat-rename-input").flex_1())
+                .on_action(move |_: &Enter, _, cx| save_title(&commit, cx))
+                .on_action(move |_: &Escape, _, cx| {
+                    cancel.ui_set(cx, |u| u.s.renaming_thread_id = None);
+                })
+                .child(
+                    Input::new(&ui.rename_input)
+                        .id("chat-rename-input")
+                        .aria_label("Chat title")
+                        .flex_1()
+                        .min_w_0(),
+                )
                 .child(save),
         );
     }
@@ -372,4 +366,16 @@ fn render_row(
         .w_full()
         .min_w_0()
         .child(card.context_menu(menu))
+}
+
+fn save_title(ctx: &ChatCtx, cx: &mut App) {
+    let ui = ctx.ui.read(cx);
+    let title = ui.rename_input.read(cx).value();
+    if let Some(id) = &ui.s.renaming_thread_id
+        && !title.trim().is_empty()
+    {
+        ctx.service.workspace_rename_thread(id, &title);
+        ctx.ui_set(cx, |u| u.s.renaming_thread_id = None);
+        ctx.notify(cx);
+    }
 }

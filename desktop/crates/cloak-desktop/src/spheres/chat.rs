@@ -254,46 +254,39 @@ impl ChatSphereSurface {
         w: &Window,
         cx: &mut App,
     ) {
-        let raw = ui.read(cx).search_input.read(cx).value().to_string();
-        let draft = self.chat_input.read(cx).value().to_string();
-        let popped = !ws.active_thread_id.is_empty()
-            && popout::is_thread_popped_out(&ws.active_thread_id, cx);
+        let query = normalize_search_text(&ui.read(cx).search_input.read(cx).value());
         let s = &ui.read(cx).search;
-        let stale = s.query != raw
-            || s.revision != ws.search_revision
-            || (!raw.trim().is_empty()
-                && (s.live_draft != draft
-                    || s.active_thread_id != ws.active_thread_id
-                    || s.active_popped_out != popped));
-        if !stale {
+        if query.is_empty() {
+            if !s.query.is_empty() {
+                ui.update(cx, |u, _| u.search.clear());
+            }
             return;
         }
-        let empty = normalize_search_text(&raw).is_empty();
+        let id = &ws.active_thread_id;
+        let draft = (!id.is_empty() && !popout::is_thread_popped_out(id, cx))
+            .then(|| (id.clone(), self.chat_input.read(cx).value()));
+        if s.query == query && s.revision == ws.search_revision && s.live_draft == draft {
+            return;
+        }
         let seq = ui.update(cx, |u, _| {
             let s = &mut u.search;
-            s.query = raw.clone();
+            s.clear();
+            s.query = query.clone();
             s.revision = ws.search_revision;
             s.live_draft = draft.clone();
-            s.active_thread_id = ws.active_thread_id.clone();
-            s.active_popped_out = popped;
-            s.seq = s.seq.saturating_add(1);
-            if empty {
-                s.matched_ids = None;
-            }
             s.seq
         });
-        if empty {
-            return;
-        }
-        let (svc, tid) = (self.service.clone(), ws.active_thread_id.clone());
+        let svc = self.service.clone();
         self.spawn_sync(
             ui,
             false,
             w,
             cx,
             move || {
-                let ov = (!tid.is_empty() && !popped).then_some((tid.as_str(), draft.as_str()));
-                svc.workspace_search_thread_ids_with_draft(&raw, ov)
+                let ov = draft
+                    .as_ref()
+                    .map(|(id, text)| (id.as_str(), text.as_ref()));
+                svc.workspace_search_thread_ids_with_draft(&query, ov)
             },
             move |u, ids| {
                 let ok = u.search.seq == seq;
