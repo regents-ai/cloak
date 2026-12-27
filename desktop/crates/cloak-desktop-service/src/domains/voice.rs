@@ -463,9 +463,21 @@ pub fn speech_words(text: &str, english: bool) -> String {
     if !english {
         return lower.unicode_words().collect::<Vec<_>>().join(" ");
     }
-    let mut words: Vec<_> = lower
+    // Apple can render "6 × 7 = 42" as "6x7 equals 42". Preserve both operands
+    // and the operator, including the prefix while the second operand is pending.
+    let spoken = lower
+        .replace(['×', '*'], " times ")
+        .replace('=', " equals ")
+        .replace('+', " plus ");
+    let mut words: Vec<_> = spoken
         .unicode_words()
         .map(|word| {
+            if let Some((a, b)) = word.split_once('x')
+                && !a.is_empty()
+                && a.bytes().chain(b.bytes()).all(|d| d.is_ascii_digit())
+            {
+                return format!("{a} times {b}");
+            }
             if let Some((a, b)) = word.split_once(',')
                 && (1..=3).contains(&a.len())
                 && !a.starts_with('0')
