@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::privacy_shield::{PrivacyShield, RedactionMap};
+use crate::privacy_shield::{CompiledPrivateTerms, PrivacyShield, RedactionMap};
 use crate::storage;
 
 /// Policy governing `MCPFirewallEngine` (Cloak's localhost stdio MCP Privacy Firewall).
@@ -621,9 +621,9 @@ fn walk_value_strings(val: &mut Value, f: &mut impl FnMut(&mut String)) {
 }
 
 fn mask_value_strings(val: &mut Value, map: &mut RedactionMap, private_terms: &[String], count: &mut usize) {
+    let compiled = CompiledPrivateTerms::compile(private_terms);
     walk_value_strings(val, &mut |s| {
-        let (masked, n) = map.mask(s, private_terms);
-        if n > 0 { *s = masked; *count += n; }
+        *count += map.mask_in_place_compiled(s, compiled.as_ref());
     });
 }
 

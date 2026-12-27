@@ -119,23 +119,6 @@ struct GateSessionBucket {
     last_error: Option<String>,
 }
 
-// Read the sealed header only when loading or writing history. UI snapshots must never
-// probe the system keyring, which can launch a process and block the service lock.
-fn sealed_file_stats(path: &Path) -> (u64, Option<SecretBacking>) {
-    use std::io::Read as _;
-
-    let Ok(mut file) = fs::File::open(path) else {
-        return (0, None);
-    };
-    let bytes = file.metadata().map_or(0, |m| m.len());
-    let mut header = [0; 8];
-    let backing = file
-        .read_exact(&mut header)
-        .ok()
-        .and_then(|()| SecretStore::envelope_backing(&header));
-    (bytes, backing)
-}
-
 fn record_bytes(payload: &str) -> usize {
     payload.len().saturating_add(128)
 }
@@ -434,10 +417,10 @@ impl HostGateStore {
         &self,
         path: &Path,
         safe_id: &str,
-    ) -> Result<Option<SealedSessionPayload>, String> {
+    ) -> Result<Option<(SealedSessionPayload, u64, Option<SecretBacking>)>, String> {
         let aad = format!("cloak.gatestore.v1|{safe_id}");
         self.secret_store
-            .load_sealed_json::<SealedSessionPayload>(path, aad.as_bytes())
+            .load_sealed_json_with_stats::<SealedSessionPayload>(path, aad.as_bytes())
             .map_err(|err| format!("Could not decrypt saved chat '{safe_id}': {err}"))
     }
 
@@ -450,7 +433,7 @@ impl HostGateStore {
                 .map_err(|e| e.to_string());
         };
         let saved = self.read_session(&path, &Self::sanitize_session_id(id))?;
-        Ok(saved.is_some_and(|p| {
+        Ok(saved.is_some_and(|(p, _, _)| {
             p.session_id == id
                 && p.last_seq == seq
                 && p.epoch.max(1) == epoch
@@ -459,7 +442,7 @@ impl HostGateStore {
     }
 
     fn replay_session(&mut self, path: &Path, safe_id: &str) -> Result<(), String> {
-        let Some(payload) = self.read_session(path, safe_id)? else {
+        let Some((payload, disk_bytes, backing)) = self.read_session(path, safe_id)? else {
             return Ok(());
         };
         let id = payload.session_id;
@@ -482,7 +465,6 @@ impl HostGateStore {
             prev_seq = record.seq;
             ram_bytes += record_bytes(&record.payload_json);
         }
-        let (disk_bytes, backing) = sealed_file_stats(path);
         let bucket = GateSessionBucket {
             retention: GateSessionRetention::SavedEncrypted,
             writer_token: format!("writer-{id}"),
@@ -765,12 +747,21 @@ impl HostGateStore {
         GateStoreError::Storage(message)
     }
 
-    fn save_json<T: Serialize>(&self, path: &Path, value: &T, aad: &[u8]) -> Result<(), String> {
+    fn save_json_with_stats<T: Serialize>(
+        &self,
+        path: &Path,
+        value: &T,
+        aad: &[u8],
+    ) -> Result<(u64, Option<SecretBacking>), String> {
         fs::create_dir_all(&self.root_dir)
             .map_err(|err| format!("create gate_store dir: {err}"))?;
         self.secret_store
-            .save_sealed_json(path, value, aad)
+            .save_sealed_json_with_stats(path, value, aad)
             .map_err(|err| err.to_string())
+    }
+
+    fn save_json<T: Serialize>(&self, path: &Path, value: &T, aad: &[u8]) -> Result<(), String> {
+        self.save_json_with_stats(path, value, aad).map(|_| ())
     }
 
     pub(crate) fn is_tombstoned(&self, session_id: &str) -> bool {
@@ -913,10 +904,11 @@ impl HostGateStore {
         };
         let path = self.sealed_path(session_id);
         let aad = format!("cloak.gatestore.v1|{safe_id}");
-        self.save_json(&path, &payload, aad.as_bytes())
+        let (disk_bytes, backing) = self
+            .save_json_with_stats(&path, &payload, aad.as_bytes())
             .map_err(|err| self.storage_error(session_id, err))?;
         let bucket = self.bucket_mut(session_id)?;
-        (bucket.disk_bytes, bucket.backing) = sealed_file_stats(&path);
+        (bucket.disk_bytes, bucket.backing) = (disk_bytes, backing);
         bucket.last_error = None;
         Ok(())
     }

@@ -1174,7 +1174,11 @@ fn control_text(resp: &control::Response) -> String {
 }
 
 fn run_serve(args: ServeArgs) -> CliRes {
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().ctx("cloak serve: failed to start async runtime")?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .ctx("cloak serve: failed to start async runtime")?;
     let mut cfg = CloakConfig::load_or_default(&CloakConfig::default_path());
     let configured_port = cfg.door_port;
     let ignored_overrides = args.route.is_some() || args.profile.is_some() || args.local_url.is_some();
@@ -1969,7 +1973,11 @@ fn run_models(action: ModelsAction) -> CliRes {
             cloak_core::check_provisioning_allowed(cfg.security_profile(), cfg.offline_session_enforced, "Model download").map_err(CliErr::fail)?;
             let (dir, spec) = (mdir(models_dir), find_curated_model(&model_id, None).ctx("cloak models pull")?);
             let base = base_url.unwrap_or_else(|| cloak_core::DEFAULT_HUGGINGFACE_BASE_URL.into());
-            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().ctx("cloak models pull")?;
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .ctx("cloak models pull")?;
             let status = rt.block_on(download_model_files_from_base(&dir, &spec, &base, &local_weight_search_roots(&dir), |_| {})).ctx("cloak models pull")?;
             Ok(emit_json_or(json, &status, |s| println!("Pulled {} ({} bytes).", s.spec.id, s.installed_bytes)))
         }
