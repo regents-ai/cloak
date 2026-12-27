@@ -3,6 +3,24 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.12.0-beta.5</title>
+            <pubDate>Sun, 27 Dec 2026 02:28:40 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2696</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.5</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.5 for Mac · Build 2696
+
+- Set up a model from Quick Bar without losing your draft. Return to the same search and comparison.
+- Rename a Quill chat without sending your draft, even during a reply. Search stays active when you open a result.
+- Follow requests in Apps → Live Activity. If the connection port is busy, free the port and choose Retry.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.5-2696/Regents-Cloak-0.12.0-beta.5-2696.dmg" length="145250365" type="application/octet-stream" sparkle:edSignature="4Z9uBokUX3NGAhexUfDJxnjaozYWSMB47GFaTT8xi5zm3eZwv1gYymX6hj/foG78CG29YUPjdnC9/wMP6r05DA=="/>
+        </item>
+        <item>
             <title>0.12.0-beta.4</title>
             <pubDate>Sat, 26 Dec 2026 16:30:52 -0800</pubDate>
             <link>https://regents.sh/cloak</link>
