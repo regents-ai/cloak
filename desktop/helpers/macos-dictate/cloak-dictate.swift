@@ -552,6 +552,10 @@ private func microphone(
           let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module], considering: native),
           let converter = AVAudioConverter(from: native, to: format)
     else { throw InputFailure.noDevice }
+    // Voice processing can leave mono speech unmapped. Use the channel the mic meter reads.
+    if live && converter.channelMap == [-1] {
+        converter.channelMap = [0]
+    }
     try await analyzer.prepareToAnalyze(in: format)
     guard inputOpen() else { return nil }
 

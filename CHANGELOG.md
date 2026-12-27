@@ -8,8 +8,12 @@ All notable changes to Cloak are documented in this file.
 
 ## v0.12.0-beta.4 (macOS Beta) — 2026-12-26
 
-On beta 3 or beta 4 build 2670, choose **Cloak → Check for Updates → Download → Install and Restart**.
+On beta 3 or an earlier beta 4 build, choose **Cloak → Check for Updates → Download → Install and Restart**.
 On beta 1 or 2, open the verified installer, quit Cloak and replace the app in Applications.
+
+### Build 2684 · Live microphone
+
+- Fix a Mac microphone issue that made the sound meter move while the transcript showed only a dot. Open Local → Voice and start a new call.
 
 ### Build 2682 · Voice and search
 

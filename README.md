@@ -11,7 +11,7 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 
 [Download Cloak](https://regents.sh/cloak/download) · [Getting started](https://regents.sh/docs/cloak) · [Connect Claude Code](https://regents.sh/docs/cloak/claude-code) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
-> **Mac Beta · 0.12.0-beta.4 (2682)** On beta 3 or beta 4 build 2670, choose **Cloak → Check for Updates → Download → Install and Restart**.
+> **Mac Beta · 0.12.0-beta.4 (2684)** On beta 3 or an earlier beta 4 build, choose **Cloak → Check for Updates → Download → Install and Restart**.
 > On beta 1 or 2, choose **Settings → Updates → Beta → Check Now → Download & Verify**.
 > Open the verified installer, quit Cloak, replace Cloak in Applications and reopen it.
 > On 0.11.x, choose **Check for Updates**. Keep a backup of your data until you review the upgrade.
@@ -27,8 +27,8 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 | [AppImage][linux-appimage], [DEB][linux-deb], [RPM][linux-rpm] · 0.11.5 beta | Linux x86-64 · Tauri | Type or paste |
 | [DEB][arm-deb], [RPM][arm-rpm] · 0.11.5 beta | Linux ARM64 · Tauri | Type or paste |
 
-**Talk to Quill on macOS 26 or later.** Starting with Mac beta 4 build 2682, open **Local → Voice** with a local model
-running. Click the microphone once, then pause for each spoken answer. You can interrupt or ask a follow-up.
+**Talk to Quill on macOS 26 or later.** If the meter moves but you see only a dot, update to build 2684.
+Start a local model, open **Local → Voice** and click the microphone. Pause for each spoken answer.
 The microphone stays on when you switch apps. Click the wave in the Mac menu bar to stop listening.
 
 Live voice needs microphone permission and an installed speech language. To dictate a draft you can review,
