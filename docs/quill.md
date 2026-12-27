@@ -13,12 +13,13 @@ Select the pixel feather in the sidebar to open **Quill → Chat**. If an attach
 
 ## Talk to Quill
 
-Mac beta 4 adds live local conversations in build 2682. On build 2670, choose **Cloak → Check for Updates** first.
+If you see only a dot while speaking, press **Escape**. Choose **Cloak → Check for Updates** and install Mac beta 4 build 2684.
+Start a new call after Cloak restarts.
 
 1. On macOS 26 or later, start a local model and open **Local → Voice**. To try it with the mic off, choose **Play example**.
 2. Click the microphone and allow access if asked. Ask “How many days are in six weeks?” Pause for a spoken answer.
-3. Ask “How many hours is that?” You can interrupt the reply. Switching apps keeps the microphone on.
-4. Click the wave in the Mac menu bar to stop listening. In Cloak, you can also click the crown, press Escape or say “Stop listening”.
+3. Ask “How many hours is that?” Say **“Stop”** to interrupt the reply. The microphone stays on, even when you switch apps.
+4. To end the call, say **“Stop listening”** or click the wave in the Mac menu bar. In Cloak, click the crown or press **Escape**.
 5. Choose **Show conversation** to read the full transcript.
 
 An empty **Quick Bar** set to **Local** can also start a call. Choose an installed speech language first.
