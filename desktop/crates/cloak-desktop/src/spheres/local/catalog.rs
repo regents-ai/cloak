@@ -332,7 +332,7 @@ fn tested_models() -> &'static [RawTestedModel] {
 }
 
 pub(crate) fn model_names() -> impl Iterator<Item = (&'static str, &'static str)> {
-    let silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let silicon = cloak_platform::PlatformCapabilities::current().apple_silicon_mlx;
     tested_models()
         .iter()
         .filter(move |raw| is_model_runnable_on_host(&raw.id, &raw.engine, silicon))

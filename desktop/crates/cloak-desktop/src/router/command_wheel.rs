@@ -1452,18 +1452,33 @@ impl WorkspaceWindow {
         true
     }
 
-    fn open_quick_result(&mut self, entry: &'static PageEntry, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.quick_bar_actions_allowed(cx) || self.voice_call(cx)
+    fn open_quick_result(
+        &mut self,
+        entry: &'static PageEntry,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.quick_bar_actions_allowed(cx)
+            || self.voice_call(cx)
             || self.shell_overlay_state(cx).is_some_and(|st| {
-                st.quick_bar_prepare.is_some() || st.quick_bar.active_run.as_ref().is_some_and(|run| self.quick_bar_run_active(run))
+                st.quick_bar_prepare.is_some()
+                    || st
+                        .quick_bar
+                        .active_run
+                        .as_ref()
+                        .is_some_and(|run| self.quick_bar_run_active(run))
             })
         {
             return;
         }
         self.dismiss_quick_bar(w, cx);
         match &entry.target {
-            PageTarget::Page(dest) => { self.navigate_destination(dest.clone(), w, cx); }
-            PageTarget::Section(anchor) => { self.open_settings_at(*anchor, w, cx); }
+            PageTarget::Page(dest) => {
+                self.navigate_destination(dest.clone(), w, cx);
+            }
+            PageTarget::Section(anchor) => {
+                self.open_settings_at(*anchor, w, cx);
+            }
             PageTarget::Model => self.show_model_result(entry.id, w, cx),
         }
     }
@@ -2196,8 +2211,11 @@ impl WorkspaceWindow {
                 }
                 InputEvent::PressEnter { secondary, shift } if !secondary && !shift => {
                     // Return opens a local match. Only the explicit Ask action sends search text.
-                    if this.shell_overlay_state(cx).is_some_and(|st| st.quick_bar.searching())
-                        && !this.on_local_voice_page(cx) && !this.voice_call(cx)
+                    if this
+                        .shell_overlay_state(cx)
+                        .is_some_and(|st| st.quick_bar.searching())
+                        && !this.on_local_voice_page(cx)
+                        && !this.voice_call(cx)
                     {
                         if let Some(hit) = search_pages(&state.read(cx).value()).first() {
                             this.open_quick_result(hit, window, cx);

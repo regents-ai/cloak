@@ -135,7 +135,12 @@ fn activity_row(ev: ConnectedActivity) -> LiveActivityRow {
     }
 }
 
-fn render_act_row(r: &LiveActivityRow, ix: usize, expanded: bool, cx: &mut Context<WorkspaceWindow>) -> AnyElement {
+fn render_act_row(
+    r: &LiveActivityRow,
+    ix: usize,
+    expanded: bool,
+    cx: &mut Context<WorkspaceWindow>,
+) -> AnyElement {
     let tone = match r.outcome {
         "Allowed" | "Scrubbed" => NoticeTone::LiveGreen,
         "Blocked" | "Denied" | "Failed" => NoticeTone::ErrorRed,
@@ -149,13 +154,25 @@ fn render_act_row(r: &LiveActivityRow, ix: usize, expanded: bool, cx: &mut Conte
         .items_center()
         .when(system, |el| {
             let seq = r.seq;
-            el.child(Btn::v_ghost(("activity-details", ix), if expanded { "Hide" } else { "Details" },
-                move |t, cx| t.update_apps_ui(cx, |st| st.activity_detail_seq = (!expanded).then_some(seq)), cx)
+            el.child(
+                Btn::v_ghost(
+                    ("activity-details", ix),
+                    if expanded { "Hide" } else { "Details" },
+                    move |t, cx| {
+                        t.update_apps_ui(cx, |st| {
+                            st.activity_detail_seq = (!expanded).then_some(seq)
+                        })
+                    },
+                    cx,
+                )
                 .aria_expanded(expanded)
                 .accessibility_label(format!("Details for {} · #{seq}", r.title))
-                .tooltip(format!("{} · #{seq}", r.title)))
+                .tooltip(format!("{} · #{seq}", r.title)),
+            )
         })
-        .when(!system, |el| el.child(StatusPill::label(r.outcome, tone, cx)))
+        .when(!system, |el| {
+            el.child(StatusPill::label(r.outcome, tone, cx))
+        })
         .when(r.request_id.is_none(), |el| {
             let ts = UiSurface::quiet(r.timestamp_label.clone(), cx);
             el.child(ts.font_features(ThemeTokens::tabular_nums()))
@@ -164,16 +181,24 @@ fn render_act_row(r: &LiveActivityRow, ix: usize, expanded: bool, cx: &mut Conte
         .request_id
         .map_or_else(|| ("apps-act-row", ix).into(), ElementId::Uuid);
     let (title, sub) = if system {
-        let title = r.detail.strip_prefix("Deep link navigated to sphere '")
+        let title = r
+            .detail
+            .strip_prefix("Deep link navigated to sphere '")
             .and_then(|s| s.strip_suffix(")."))
             .and_then(|s| s.split_once("' (sub="))
             .map(|(sphere, page)| {
                 let label = |s: &str| {
                     let mut s = s.replace(['-', '_'], " ");
-                    if let Some(first) = s.get_mut(0..1) { first.make_ascii_uppercase(); }
+                    if let Some(first) = s.get_mut(0..1) {
+                        first.make_ascii_uppercase();
+                    }
                     s
                 };
-                if page == "default" { label(sphere) } else { format!("{} › {}", label(sphere), label(page)) }
+                if page == "default" {
+                    label(sphere)
+                } else {
+                    format!("{} › {}", label(sphere), label(page))
+                }
             })
             .unwrap_or_else(|| r.detail.clone());
         let sub = if expanded {
@@ -183,7 +208,10 @@ fn render_act_row(r: &LiveActivityRow, ix: usize, expanded: bool, cx: &mut Conte
         };
         (title, sub)
     } else {
-        (r.title.clone(), format!("{} · {}", Format::middle_truncate(&r.source, 36), r.detail))
+        (
+            r.title.clone(),
+            format!("{} · {}", Format::middle_truncate(&r.source, 36), r.detail),
+        )
     };
     let item = VirtualList::row(
         id_el,
@@ -344,7 +372,11 @@ impl WorkspaceWindow {
                 detail: ev.opaque_message,
                 outcome: "Logged",
                 timestamp_label: chrono::DateTime::parse_from_rfc3339(&time)
-                    .map(|ts| ts.with_timezone(&chrono::Utc).format("%b %d · %H:%M UTC").to_string())
+                    .map(|ts| {
+                        ts.with_timezone(&chrono::Utc)
+                            .format("%b %d · %H:%M UTC")
+                            .to_string()
+                    })
                     .unwrap_or_else(|_| format!("#{}", ev.sequence)),
             }
         }));
@@ -467,32 +499,54 @@ impl WorkspaceWindow {
             )
             .render(cx);
         let empty = if q.is_empty() && cat == "All" {
-            EmptyState::new("apps-activity-empty", "No activity yet", "App requests and reviews will appear here.")
+            EmptyState::new(
+                "apps-activity-empty",
+                "No activity yet",
+                "App requests and reviews will appear here.",
+            )
         } else {
-            EmptyState::new("apps-activity-empty", "No matching activity", "Try a different app, tool or action.")
-                .action(Btn::v_win_act("apps-activity-clear", "Clear filters", Btn::Secondary, move |t, w, cx| {
+            EmptyState::new(
+                "apps-activity-empty",
+                "No matching activity",
+                "Try a different app, tool or action.",
+            )
+            .action(Btn::v_win_act(
+                "apps-activity-clear",
+                "Clear filters",
+                Btn::Secondary,
+                move |t, w, cx| {
                     search_state.update(cx, |s, cx| s.set_value("", w, cx));
                     t.update_apps_ui(cx, |st| st.activity_category_filter = "All");
-                }, cx))
+                },
+                cx,
+            ))
         };
         let scroll = window.use_keyed_state("apps-activity-scroll", cx, |_, _| {
-            (cat, q.clone(), gpui_kit::component::VirtualListScrollHandle::new())
+            (
+                cat,
+                q.clone(),
+                gpui_kit::component::VirtualListScrollHandle::new(),
+            )
         });
         if scroll.read(cx).0 != cat || scroll.read(cx).1 != q {
-            scroll.update(cx, |s, _| *s = (cat, q, gpui_kit::component::VirtualListScrollHandle::new()));
+            scroll.update(cx, |s, _| {
+                *s = (cat, q, gpui_kit::component::VirtualListScrollHandle::new())
+            });
         }
         let expanded = ui.activity_detail_seq;
         let list = if count == 0 {
             empty.render(cx).into_any_element()
         } else {
             VirtualList::uniform(
-            "apps-activity-virtual",
-            cx.entity(),
-            (count, 48.0, 560.0),
-            Some(&scroll.read(cx).2),
-            move |_, ix, _, cx| render_act_row(&rows[ix], ix, expanded == Some(rows[ix].seq), cx),
-            cx,
-        )
+                "apps-activity-virtual",
+                cx.entity(),
+                (count, 48.0, 560.0),
+                Some(&scroll.read(cx).2),
+                move |_, ix, _, cx| {
+                    render_act_row(&rows[ix], ix, expanded == Some(rows[ix].seq), cx)
+                },
+                cx,
+            )
             .flex_shrink_1()
             .min_h_0()
             .into_any_element()

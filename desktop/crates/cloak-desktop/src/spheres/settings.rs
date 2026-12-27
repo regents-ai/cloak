@@ -3,6 +3,7 @@
 mod appearance;
 mod engine;
 mod feedback;
+mod page_search;
 mod panel;
 pub(crate) use panel::Presentation;
 mod schema;
@@ -14,6 +15,7 @@ mod theme;
 mod verification;
 
 use self::engine::{col, hrow, muted, squircle_nav_row};
+pub(crate) use self::page_search::{PageEntry, PageTarget, search_pages};
 pub(crate) use self::schema::{
     AppIconVisibility, ExternalConfirmOrigin, SettingsGlobal, apply_appearance,
     evict_kv_toggle_state, handle_native_hotkey_while_recording, init_native_hotkeys,
@@ -24,7 +26,6 @@ use self::schema::{
     PaneDensityPref, PersistedSettings, SIDEBAR_GROUPS, SettingsInputField, SettingsTab,
     SettingsUiState, profile_wire_str, tab_meta,
 };
-pub(crate) use self::tabs_primary::{PageEntry, PageTarget, search_pages};
 use crate::state::{AppSession, CloakSphere};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
@@ -800,7 +801,10 @@ impl WorkspaceWindow {
         let has_notice = pending_ext.is_some() || save_error.is_some() || status_banner.is_some();
         let (detail_scroll, detail_rows) = if searching {
             let st = self.settings_entry(cx).0;
-            (st.search_scroll.clone(), self.render_settings_search_results(&query, st.search_index, narrow, cx))
+            (
+                st.search_scroll.clone(),
+                self.render_settings_search_results(&query, st.search_index, narrow, cx),
+            )
         } else {
             (sections.scroll, vec![detail_inner.into_any_element()])
         };
@@ -889,7 +893,9 @@ impl WorkspaceWindow {
             .text_color(cx.theme().foreground)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
-                if k.modifiers.modified() { return; }
+                if k.modifiers.modified() {
+                    return;
+                }
                 let handled = match k.key.as_str() {
                     "escape" => this.clear_settings_search(window, cx),
                     "enter" | "up" | "down" => this.settings_search_key(&k.key, window, cx),
@@ -1030,22 +1036,34 @@ impl WorkspaceWindow {
     }
 
     fn settings_search_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if w.has_active_dialog(cx) { return false; }
+        if w.has_active_dialog(cx) {
+            return false;
+        }
         let st = self.settings_entry(cx).0;
-        let Some(inputs) = &st.inputs else { return false; };
-        if st.recording_shortcut_id.is_some() { return false; }
+        let Some(inputs) = &st.inputs else {
+            return false;
+        };
+        if st.recording_shortcut_id.is_some() {
+            return false;
+        }
         let input = inputs[SettingsInputField::Search.idx()].clone();
         let index = st.search_index;
         if !input.focus_handle(cx).is_focused(w) || input.read(cx).is_composing() {
             return false;
         }
         let hits = search_pages(&input.read(cx).value());
-        if hits.is_empty() { return false; }
-        let i = index.min(hits.len()-1);
+        if hits.is_empty() {
+            return false;
+        }
+        let i = index.min(hits.len() - 1);
         if key == "enter" {
             self.open_settings_hit(hits[i], w, cx);
         } else {
-            let row = if key == "up" { i.saturating_sub(1) } else { (i+1).min(hits.len()-1) };
+            let row = if key == "up" {
+                i.saturating_sub(1)
+            } else {
+                (i + 1).min(hits.len() - 1)
+            };
             self.update_settings_ui(cx, |st| {
                 st.search_index = row;
                 st.search_scroll.scroll_to_item(row);
@@ -1055,7 +1073,9 @@ impl WorkspaceWindow {
     }
 
     fn open_settings_hit(&mut self, hit: &PageEntry, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.clear_settings_search(w, cx) { return; }
+        if !self.clear_settings_search(w, cx) {
+            return;
+        }
         let prev = self.settings_entry(cx).0.active_tab;
         let from = CloakDestination::Settings { sub: prev };
         match &hit.target {
@@ -1071,7 +1091,9 @@ impl WorkspaceWindow {
                 let id = hit.id;
                 self.in_workspace(w, cx, move |ws, w, cx| ws.show_model_result(id, w, cx));
             }
-            PageTarget::Page(dest) => self.navigate_with_return("Settings", from, dest.clone(), w, cx),
+            PageTarget::Page(dest) => {
+                self.navigate_with_return("Settings", from, dest.clone(), w, cx)
+            }
         }
     }
 
@@ -1085,27 +1107,56 @@ impl WorkspaceWindow {
         let hits = search_pages(query);
         if hits.is_empty() {
             let clear = Btn::v_win_act(
-                "settings-search-results-clear", "Clear Search", Btn::Ghost,
-                |t, w, cx| { t.clear_settings_search(w, cx); }, cx,
+                "settings-search-results-clear",
+                "Clear Search",
+                Btn::Ghost,
+                |t, w, cx| {
+                    t.clear_settings_search(w, cx);
+                },
+                cx,
             );
-            return vec![EmptyState::new("settings-search-results-empty", "No matching settings", "Try a provider, Tor or updates.")
+            return vec![
+                EmptyState::new(
+                    "settings-search-results-empty",
+                    "No matching settings",
+                    "Try a provider, Tor or updates.",
+                )
                 .icon(LucideIcon::Search)
                 .centered()
                 .action(clear)
                 .render(cx)
-                .into_any_element()];
+                .into_any_element(),
+            ];
         }
-        hits.into_iter().enumerate().map(|(i, e)| {
-            let click = cx.listener(move |t, _, w, cx| t.open_settings_hit(e, w, cx));
-            let row = squircle_nav_row(
-                format!("settings-search-{}", e.id),
-                (e.title, e.subtitle, e.sphere_label),
-                e.squircle, narrow, click, cx,
-            );
-            div().w_full().max_w(px(704.)).mx_auto().flex_shrink_0().px_3().py_1()
-                .child(div().w_full().rounded_md().when(i == selected, |el| el.bg(cx.theme().primary.opacity(0.13))).child(row))
-                .into_any_element()
-        }).collect()
+        hits.into_iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let click = cx.listener(move |t, _, w, cx| t.open_settings_hit(e, w, cx));
+                let row = squircle_nav_row(
+                    format!("settings-search-{}", e.id),
+                    (e.title, e.subtitle, e.sphere_label),
+                    e.squircle,
+                    narrow,
+                    click,
+                    cx,
+                );
+                div()
+                    .w_full()
+                    .max_w(px(704.))
+                    .mx_auto()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .w_full()
+                            .rounded_md()
+                            .when(i == selected, |el| el.bg(cx.theme().primary.opacity(0.13)))
+                            .child(row),
+                    )
+                    .into_any_element()
+            })
+            .collect()
     }
 
     pub(super) fn update_settings_ui(

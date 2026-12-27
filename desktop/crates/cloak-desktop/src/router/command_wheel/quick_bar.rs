@@ -65,11 +65,14 @@ pub(super) fn render_quick_bar_strip(
             _ => LucideIcon::Cloud,
         };
         if allowed.len() == 1 || demo {
-            return h_flex().id("quick-bar-local").gap_1()
+            return h_flex()
+                .id("quick-bar-local")
+                .gap_1()
                 .child(BrandMark::icon(icon, 13.))
                 .child(UiSurface::quiet(name, cx))
                 .aria_label(tip.clone())
-                .tooltip(UiSurface::hint(tip)).into_any_element();
+                .tooltip(UiSurface::hint(tip))
+                .into_any_element();
         }
         Button::new("quick-bar-route")
             .ghost()
@@ -374,7 +377,11 @@ pub(super) fn render_quick_bar_strip(
                         .test_support(),
                 )
         });
-    let search = qb.searching() && !win.on_local_voice_page(cx) && !preparing && !listening && run.stop_run.is_none();
+    let search = qb.searching()
+        && !win.on_local_voice_page(cx)
+        && !preparing
+        && !listening
+        && run.stop_run.is_none();
     let earlier = std::mem::take(&mut run.earlier);
     let inline_panel = (has_panel && !in_review).then(|| {
         render_quick_bar_inline_panel(
@@ -404,26 +411,52 @@ pub(super) fn render_quick_bar_strip(
         cx.listener(|this, _, window, cx| this.escape_quick_bar(window, cx)),
     );
     let narrow = window.viewport_size().width < px(660.);
-    let has_content = has_draft || !demo && qb.attached_selection.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let has_content = has_draft
+        || !demo
+            && qb
+                .attached_selection
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
     let results = (search && has_draft).then(|| {
         let hits = search_pages(&qb.model.draft);
-        let mut rows = v_flex().id("quick-bar-results").min_w_0().gap_1()
-            .when(hits.is_empty(), |r| r.child(UiSurface::quiet(label("No matches in Cloak", "Sin resultados en Cloak"), cx)));
+        let mut rows =
+            v_flex()
+                .id("quick-bar-results")
+                .min_w_0()
+                .gap_1()
+                .when(hits.is_empty(), |r| {
+                    r.child(UiSurface::quiet(
+                        label("No matches in Cloak", "Sin resultados en Cloak"),
+                        cx,
+                    ))
+                });
         for (i, entry) in hits.into_iter().take(3).enumerate() {
             let open = cx.listener(move |this, _, w, cx| this.open_quick_result(entry, w, cx));
             let title = format!("{} · {}", entry.title, entry.sphere_label);
             let row = Btn::interactive(("quick-result", i), open)
-                .small().ghost().w_full()
+                .small()
+                .ghost()
+                .w_full()
                 .accessibility_label(title)
-                .child(h_flex().w_full().min_w_0().gap_2()
-                    .child(BrandMark::icon(entry.squircle.0, 13.))
-                    .child(div().flex_1().min_w_0().truncate().child(entry.title))
-                    .child(UiSurface::quiet(entry.sphere_label, cx))
-                    .when(i == 0, |r| r.child(UiSurface::quiet("↵", cx))));
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .child(BrandMark::icon(entry.squircle.0, 13.))
+                        .child(div().flex_1().min_w_0().truncate().child(entry.title))
+                        .child(UiSurface::quiet(entry.sphere_label, cx))
+                        .when(i == 0, |r| r.child(UiSurface::quiet("↵", cx))),
+                );
             rows = rows.child(row);
         }
-        rows.child(UiSurface::quiet(label("Draft clears on close. Open in Chat to keep it.",
-            "Al cerrar se borra el borrador. Ábrelo en Chat para conservarlo."), cx))
+        rows.child(UiSurface::quiet(
+            label(
+                "Draft clears on close. Open in Chat to keep it.",
+                "Al cerrar se borra el borrador. Ábrelo en Chat para conservarlo.",
+            ),
+            cx,
+        ))
     });
     let transcript = live
         .then(|| qb.last_sent_thread_id.clone())
@@ -565,11 +598,21 @@ pub(super) fn render_quick_bar_strip(
                         "quick-bar-send",
                         ask,
                         Btn::Primary,
-                        |this, w, cx| { this.submit_quick_bar_send(w, cx); },
+                        |this, w, cx| {
+                            this.submit_quick_bar_send(w, cx);
+                        },
                         cx,
                     )
                 } else {
-                    qb_action_btn("quick-bar-send", ask, LucideIcon::ArrowUp, false, WorkspaceWindow::submit_quick_bar_send, cx).primary()
+                    qb_action_btn(
+                        "quick-bar-send",
+                        ask,
+                        LucideIcon::ArrowUp,
+                        false,
+                        WorkspaceWindow::submit_quick_bar_send,
+                        cx,
+                    )
+                    .primary()
                 };
                 row.child(button)
             })

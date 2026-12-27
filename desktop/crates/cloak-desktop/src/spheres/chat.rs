@@ -50,7 +50,9 @@ use self::state::{
     inset_box, load_pane_prefs, marked_btn, render_message_card, render_message_scroller,
     render_running_activity_bar, render_work_trace_section, sent_files, set_pane_open, sr_live,
 };
-pub(crate) use self::state::{clear_saved_picker_state, is_chat_narrow_320, toggle_chat_narrow_320};
+pub(crate) use self::state::{
+    clear_saved_picker_state, is_chat_narrow_320, toggle_chat_narrow_320,
+};
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;

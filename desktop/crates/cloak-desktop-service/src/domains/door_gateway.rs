@@ -2704,7 +2704,10 @@ impl DesktopService {
 
     /// Deep links and other ledger writes need not update the session snapshot.
     pub fn activity_cursor(&self, expected_generation: u64) -> Result<u64, ServiceError> {
-        Ok(self.activity_session(expected_generation)?.ledger.last_audit_seq()?)
+        Ok(self
+            .activity_session(expected_generation)?
+            .ledger
+            .last_audit_seq()?)
     }
 
     pub fn door_recent_activity(
@@ -2758,7 +2761,8 @@ impl DesktopService {
         expected_generation: u64,
     ) -> Result<Vec<(wallet_clear_sign_core::RedactedEventSummary, String)>, ServiceError> {
         let g = self.activity_session(expected_generation)?;
-        Ok(g.ledger.map_audit_events(|event, time| (event, time.to_owned()))?)
+        Ok(g.ledger
+            .map_audit_events(|event, time| (event, time.to_owned()))?)
     }
 
     /// Passive, zero-network read of active provider and per-model cooldowns from Door's

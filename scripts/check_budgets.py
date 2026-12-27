@@ -37,8 +37,8 @@ BASELINE_TOTAL_LOC = 375_162
 BASELINE_PROD_LOC = 324_016
 # 0.12.0 GPUI unified release split budget (dual-track until legacy app/ + windows/
 # are deleted post-0.12.0 prod confirmation):
-#   - MAX_LEGACY_PROD_LOC stays aligned with origin/main's ratified 0.11.8/0.11.9
-#     legacy freeze (510,000) so legacy creep remains blocked.
+#   - Mac beta 5 transfers 3,000 unused legacy lines to GPUI. The combined
+#     ceiling stays at 838,000 during the transition.
 #   - MAX_DESKTOP_PROD_LOC tracks the full 3-OS native GPUI Rust codebase (`desktop/`)
 #     with working headroom during the 0.12.0 beta assembly (relaxed until 0.12.0
 #     parity & beta stabilization complete). Once legacy `app/` and `windows/` are
@@ -47,8 +47,8 @@ BASELINE_PROD_LOC = 324_016
 # Discipline remains strict: zero LOC gaming / line compression is enforced by
 # scripts/check_cloak_guards.py. Tests, formal specs, and Dev harnesses remain
 # uncapped; MIN_TLA_MODELS and MIN_TLA_CONFIGS remain strict.
-MAX_LEGACY_PROD_LOC = 510_000
-MAX_DESKTOP_PROD_LOC = 328_000
+MAX_LEGACY_PROD_LOC = 507_000
+MAX_DESKTOP_PROD_LOC = 331_000
 MAX_PROD_LOC = 838_000
 
 MIN_TLA_MODELS = 19

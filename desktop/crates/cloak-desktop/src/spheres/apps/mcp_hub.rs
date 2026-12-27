@@ -368,7 +368,9 @@ impl WorkspaceWindow {
             .apps_ui(cx)
             .map(|st| {
                 (
-                    st.mcp_setup_draft.as_ref().map(|d| [d.fields[5].clone(), d.other_transport[2].clone()]),
+                    st.mcp_setup_draft
+                        .as_ref()
+                        .map(|d| [d.fields[5].clone(), d.other_transport[2].clone()]),
                     st.mcp_import_textarea.clone(),
                 )
             })
@@ -637,7 +639,13 @@ impl WorkspaceWindow {
             [Row::sub("Add a server", setup_hint, manual, cx)],
             cx,
         ))
-        .child(self.render_popular_mcps(snap, &catalog, stamp.service_generation, locked, cx))
+        .child(self.render_popular_mcps(
+            snap,
+            &catalog,
+            stamp.service_generation,
+            locked,
+            cx,
+        ))
     }
 
     fn render_connected_servers(

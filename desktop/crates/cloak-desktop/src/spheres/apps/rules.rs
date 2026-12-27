@@ -1238,8 +1238,10 @@ impl WorkspaceWindow {
             .child(master_sw);
         let prov_row = self.quick_provider_gallery(ui, route, stamp, can_mut, window, cx);
         let apps = cloud.routed_agent_count;
-        let allow_dis =
-            apps == 0 || !can_mut || ui.slot(Slot::Wire).busy || self.service.has_external_readonly_host();
+        let allow_dis = apps == 0
+            || !can_mut
+            || ui.slot(Slot::Wire).busy
+            || self.service.has_external_readonly_host();
         let next_tor = !cloud.token_tor;
         let inp =
             window.use_keyed_state(("qc-custom-cap", stamp.service_generation), cx, |w, cx| {
@@ -1305,7 +1307,11 @@ impl WorkspaceWindow {
         let cap_summary = if apps == 0 {
             cloud.daily_cap_label.clone()
         } else {
-            format!("{} · Applies to {}", cloud.daily_cap_label, Format::plural(apps, "active cloud app", "active cloud apps"))
+            format!(
+                "{} · Applies to {}",
+                cloud.daily_cap_label,
+                Format::plural(apps, "active cloud app", "active cloud apps")
+            )
         };
         b = b
             .sub("Cloud Inference Routing", status, hdr_ctrl, cx)

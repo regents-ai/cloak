@@ -1481,14 +1481,19 @@ impl StatusPill {
             .items_center()
             .text_xs()
             .text_color(ink)
-            .when_some(match tone {
-                PrivacyBadgeTone::LocalOnly => Some(LucideIcon::Lock),
-                PrivacyBadgeTone::AnonymousTor => Some(LucideIcon::Shield),
-                PrivacyBadgeTone::PrivateCloud => Some(LucideIcon::Cloud),
-                PrivacyBadgeTone::Caution => Some(LucideIcon::TriangleAlert),
-                PrivacyBadgeTone::Neutral if label.starts_with("Offline") => Some(LucideIcon::WifiOff),
-                PrivacyBadgeTone::Neutral => None,
-            }, |r, icon| r.child(BrandMark::icon(icon, 13.)))
+            .when_some(
+                match tone {
+                    PrivacyBadgeTone::LocalOnly => Some(LucideIcon::Lock),
+                    PrivacyBadgeTone::AnonymousTor => Some(LucideIcon::Shield),
+                    PrivacyBadgeTone::PrivateCloud => Some(LucideIcon::Cloud),
+                    PrivacyBadgeTone::Caution => Some(LucideIcon::TriangleAlert),
+                    PrivacyBadgeTone::Neutral if label.starts_with("Offline") => {
+                        Some(LucideIcon::WifiOff)
+                    }
+                    PrivacyBadgeTone::Neutral => None,
+                },
+                |r, icon| r.child(BrandMark::icon(icon, 13.)),
+            )
             .child(trunc(label))
     }
 }
