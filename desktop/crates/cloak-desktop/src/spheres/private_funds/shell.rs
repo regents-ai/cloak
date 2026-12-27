@@ -17,15 +17,12 @@ use cloak_ui_kit::{
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    input::InputState,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, h_flex, input::InputState, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::spheres::settings::SettingsAnchor;
 use crate::spheres::shared_integration::{
     ApprovalArea, PRIVATE_FUNDS_TOR_BADGE, integration_posture_banner, session_online_unlocked,
     spawn_bg_fenced,
@@ -87,25 +84,6 @@ pub(super) fn choice_bar<T: Copy + PartialEq + 'static>(
         update_window_state(cx, &wid, |s| apply(s, val));
         let _ = weak.update(cx, |_, cx| cx.notify());
     })
-}
-
-fn rail_nav_button(
-    id: &'static str,
-    icon: LucideIcon,
-    text: &'static str,
-    label: &'static str,
-) -> Button {
-    Button::new(id)
-        .xsmall()
-        .ghost()
-        .accessibility_label(label)
-        .child(
-            h_flex()
-                .items_center()
-                .gap_1()
-                .child(BrandMark::icon(icon, 13.0))
-                .child(div().text_xs().font_medium().child(text)),
-        )
 }
 
 const TERMS_ROWS: [(&str, &str, &str); 3] = [
@@ -404,7 +382,7 @@ impl WorkspaceWindow {
         sidebar.render(cx)
     }
 
-    pub(super) fn render_shared_toolbar(
+    pub(super) fn money_workbench(
         &self,
         st: &PrivateFundsUiState,
         sess: &AppSession,
@@ -412,7 +390,7 @@ impl WorkspaceWindow {
         show_sidebar: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> cloak_ui_kit::VaultWorkbench {
         use {PrivacyBadgeTone as T, PrivateTransportPolicy as P};
         let (pill_text, pill_tone) = if sess.offline_session_enforced {
             ("Offline Session", T::LocalOnly)
@@ -469,43 +447,33 @@ impl WorkspaceWindow {
             }
         }
         let (sidebar_open, active) = (!st.sidebar_hidden, st.active_rail);
-        let toggle = rail_nav_button(
+        let toggle = Btn::symbol(
             "private-toggle-sidebar",
-            LucideIcon::PanelLeft,
-            Format::pick(sidebar_open, "Hide sidebar", "Show sidebar"),
             Format::pick(sidebar_open, "Hide Money sidebar", "Show Money sidebar"),
-        )
-        .on_click(cx.listener(|this, _, w, cx| {
-            update_window_state(cx, &this.window_id, |s| s.sidebar_hidden ^= true);
-            ensure_window_inputs(w, cx, &this.window_id);
-            cx.notify();
-        }));
+            LucideIcon::PanelLeft,
+            cx.listener(|this, _, w, cx| {
+                update_window_state(cx, &this.window_id, |s| s.sidebar_hidden ^= true);
+                ensure_window_inputs(w, cx, &this.window_id);
+                cx.notify();
+            }),
+        );
         let nav = UiSurface::row_wrap()
             .gap_2()
             .when(window.viewport_size().width >= px(900.), |nav| {
                 nav.child(toggle)
             })
             .when(active != PrivateFundsRailId::Overview, |row| {
-                row.child(
-                    rail_nav_button(
-                        "private-back-overview",
-                        LucideIcon::ChevronLeft,
-                        if super::is_account(active) {
-                            "Accounts"
-                        } else {
-                            "Private Money"
-                        },
-                        if super::is_account(active) {
-                            "Back to Accounts"
-                        } else {
-                            "Back to Private Money"
-                        },
-                    )
-                    .on_click(cx.listener(|this, _, w, cx| this.return_to_overview(w, cx))),
-                )
-            })
-            .when(active != PrivateFundsRailId::Overview, |row| {
-                row.child(
+                row.child(Btn::symbol(
+                    "private-back-overview",
+                    Format::pick(
+                        super::is_account(active),
+                        "Back to Accounts",
+                        "Back to Private Money",
+                    ),
+                    LucideIcon::ChevronLeft,
+                    cx.listener(|this, _, w, cx| this.return_to_overview(w, cx)),
+                ))
+                .child(
                     h_flex()
                         .items_center()
                         .gap_1p5()
@@ -513,7 +481,8 @@ impl WorkspaceWindow {
                         .child(UiSurface::heading_sm(active.spec().title)),
                 )
             })
-            .child(StatusPill::privacy(pill_text, pill_tone, cx));
+            .child(StatusPill::privacy(pill_text, pill_tone, cx))
+            .children(super::rail_value_card(active).map(|card| card.guide(cx)));
 
         use ActivePrivateModal as M;
         let locked = sess.private_locked();
@@ -521,30 +490,55 @@ impl WorkspaceWindow {
             (
                 "private-open-seed-recovery",
                 "Vault & Seed",
+                LucideIcon::Vault,
                 M::SeedRecovery,
             ),
-            ("private-open-clearsign", "Clear-Sign", M::ClearSign),
-            ("private-open-hardware", "Hardware", M::HardwareSigner),
-            ("private-open-allowances", "Allowances", M::AllowanceManager),
-            ("private-open-audit", "Audit", M::PrivacyAudit),
+            (
+                "private-open-clearsign",
+                "Clear-Sign",
+                LucideIcon::FileCheck,
+                M::ClearSign,
+            ),
+            (
+                "private-open-hardware",
+                "Hardware",
+                LucideIcon::Usb,
+                M::HardwareSigner,
+            ),
+            (
+                "private-open-allowances",
+                "Allowances",
+                LucideIcon::ListChecks,
+                M::AllowanceManager,
+            ),
+            (
+                "private-open-audit",
+                "Audit",
+                LucideIcon::ClipboardList,
+                M::PrivacyAudit,
+            ),
         ];
-        let shield = Btn::v_ghost(
+        let shield = Btn::symbol(
             "private-toggle-shield",
-            Format::pick(st.privacy_shield_hidden, "Show Balances", "Hide Balances"),
-            |this: &mut Self, cx| {
+            Format::pick(st.privacy_shield_hidden, "Show balances", "Hide balances"),
+            if st.privacy_shield_hidden {
+                LucideIcon::Eye
+            } else {
+                LucideIcon::EyeOff
+            },
+            cx.listener(|this, _, _, cx| {
                 this.evict_private_funds_qr_slot(cx);
                 this.pf_update(cx, |s| s.privacy_shield_hidden ^= true);
-            },
-            cx,
+            }),
         );
         let actions = UiSurface::row_wrap()
+            .gap_1()
             .child(shield)
-            .children(modals.map(|(id, label, modal)| {
-                Btn::of(
+            .children(modals.map(|(id, label, icon, modal)| {
+                Btn::symbol(
                     id,
                     label,
-                    Btn::Ghost,
-                    locked,
+                    icon,
                     cx.listener(move |this, _: &ClickEvent, w, cx| {
                         ensure_window_inputs(w, cx, &this.window_id);
                         let scan = with_window_state(cx, &this.window_id, |s| {
@@ -557,6 +551,7 @@ impl WorkspaceWindow {
                         cx.notify();
                     }),
                 )
+                .disabled(locked)
             }))
             .child(
                 Btn::of(
@@ -576,7 +571,7 @@ impl WorkspaceWindow {
                      are not deleted.",
                 ),
             );
-        UiSurface::col()
+        let toolbar = UiSurface::col()
             .id("private-shared-toolbar")
             .when(!show_sidebar, |tb| {
                 let groups = [
@@ -604,8 +599,14 @@ impl WorkspaceWindow {
                     }),
                 ))
             })
-            .child(UiSurface::bar().justify_between().child(nav).child(actions))
-            .child(self.render_posture_banner(st, sess, posture, cx))
+            .child(UiSurface::bar().justify_between().child(nav).child(actions));
+        cloak_ui_kit::VaultWorkbench::new(
+            "private-funds-workbench",
+            "private-funds-main-pane",
+            !show_sidebar,
+        )
+        .top_toolbar(div().px_3().pt_3().child(toolbar))
+        .header(self.render_posture_banner(st, sess, posture, cx))
     }
 
     pub(super) fn request_private_funds_unlock(&mut self, cx: &mut Context<Self>) {
@@ -709,9 +710,17 @@ impl WorkspaceWindow {
                 cx,
             ))
         } else if !sess.offline_session_enforced
-            && sess.security_profile != SecurityProfile::LocalOnly
-            && !sess.tor_available
+            && sess.security_profile == SecurityProfile::LocalOnly
         {
+            Some(Btn::act(
+                "money-review-connections",
+                "Connections…",
+                Btn::Secondary,
+                cx.listener(|this, _, w, cx| {
+                    this.open_settings_at(SettingsAnchor::Connections, w, cx);
+                }),
+            ))
+        } else if !sess.offline_session_enforced && !sess.tor_available {
             let p = st.tor_probe_gen.is_some();
             let dis = p || self.is_any_break_ui_active(cx);
             Some(Btn::v_primary(

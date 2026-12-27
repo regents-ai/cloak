@@ -38,7 +38,7 @@ use cloak_ui_kit::{
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
@@ -683,34 +683,28 @@ impl WorkspaceWindow {
             .children(detail_body);
 
         let detached = !matches!(self.settings_presentation, Presentation::Inline);
-        let arrow =
-            |fwd: bool, dis: bool| {
-                let (id, nm, ic) = if fwd {
-                    ("settings-nav-forward", "Forward", LucideIcon::ChevronRight)
-                } else {
-                    ("settings-nav-back", "Back", LucideIcon::ChevronLeft)
-                };
-                Button::new(id)
-                    .small()
-                    .ghost()
-                    .w(px(30.))
-                    .h(px(24.))
-                    .p_0()
-                    .disabled(dis)
-                    .accessibility_label(nm)
-                    .child(BrandMark::icon(ic, 14.))
-                    .on_click(cx.listener(move |t, _, _, cx| {
-                        t.update_settings_ui(cx, |s| s.step_history(fwd))
-                    }))
+        let arrow = |fwd: bool, dis: bool| {
+            let (id, nm, ic) = if fwd {
+                ("settings-nav-forward", "Forward", LucideIcon::ChevronRight)
+            } else {
+                ("settings-nav-back", "Back", LucideIcon::ChevronLeft)
             };
+            Btn::symbol(
+                id,
+                nm,
+                ic,
+                cx.listener(move |t, _, _, cx| t.update_settings_ui(cx, |s| s.step_history(fwd))),
+            )
+            .disabled(dis)
+        };
         let nav_pill = h_flex()
             .items_center()
             .flex_shrink_0()
-            .rounded_full()
-            .p(px(2.))
+            .rounded(px(ThemeTokens::RADIUS_ROW))
+            .p(px(1.))
             .border_1()
-            .border_color(ThemeTokens::of(cx).divider)
-            .bg(ThemeTokens::of(cx).control_surface)
+            .border_color(ThemeTokens::of(cx).border_subtle)
+            .bg(ThemeTokens::of(cx).card_surface)
             .child(arrow(false, !can_back))
             .child(div().h(px(14.)).w(px(1.)).bg(ThemeTokens::of(cx).divider))
             .child(arrow(true, !can_fwd));
@@ -935,8 +929,7 @@ impl WorkspaceWindow {
             );
         }
         let top = if detached { 60. } else { 12. };
-        let gap = ((f32::from(window.viewport_size().height) - top - 414.) / 3.).clamp(12., 32.);
-        let (nav_items, index) = self.render_tab_nav(active_tab, &query, gap, shortcuts_new, cx);
+        let (nav_items, index) = self.render_tab_nav(active_tab, &query, shortcuts_new, cx);
         let nav = window.use_keyed_state("settings-tab-position", cx, |_, _| {
             (ScrollHandle::new(), std::cell::Cell::new(None))
         });

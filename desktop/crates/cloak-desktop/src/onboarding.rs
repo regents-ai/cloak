@@ -295,13 +295,12 @@ const GALLERY_CARDS: &[GalleryCard] = &[
     },
 ];
 
-const STEPS: &[(&str, &str, &str)] = &[
+const STEPS: &[(&str, &str)] = &[
     (
-        "STEP 1 OF 2",
         "Choose how Cloak connects",
         "Change this anytime in Settings.",
     ),
-    ("STEP 2 OF 2", "Explore Cloak", "Pick anywhere to start."),
+    ("Explore Cloak", "Pick anywhere to start."),
 ];
 const TOTAL_STEPS: usize = STEPS.len();
 
@@ -729,7 +728,7 @@ impl WorkspaceWindow {
             return None;
         }
         let step = self.onboarding.step.min(TOTAL_STEPS - 1);
-        let (eyebrow, step_title, step_sub) = STEPS[step];
+        let (step_title, step_sub) = STEPS[step];
         let body = match step {
             0 => self.render_onboarding_step_modes(door, cx),
             _ => self.render_onboarding_step_gallery(cx),
@@ -751,7 +750,7 @@ impl WorkspaceWindow {
                 .accessibility_label(format!(
                     "Step {} of {TOTAL_STEPS} · {}",
                     index + 1,
-                    STEPS[index].1
+                    STEPS[index].0
                 ))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.onboarding.step = index;
@@ -799,13 +798,10 @@ impl WorkspaceWindow {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .font_semibold()
-                                    .text_color(cx.theme().primary)
-                                    .child(eyebrow),
-                            )
+                            .child(h_flex().child(StatusPill::count(
+                                format!("Step {} of {TOTAL_STEPS}", step + 1),
+                                cx,
+                            )))
                             .child(
                                 div()
                                     .text_lg()
@@ -920,7 +916,9 @@ impl WorkspaceWindow {
                         cx.notify();
                     },
                     cx,
-                );
+                )
+                .accessibility_label(format!("{} · {label}", choice.title))
+                .aria_selected(selected);
                 choice_row(choice.title, choice.badge, choice.summary, button, cx)
                     .when(selected, |row| row.border_color(cx.theme().primary))
             }))

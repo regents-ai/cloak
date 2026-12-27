@@ -21,8 +21,8 @@ use cloak_core::state::ActivityEntryDto;
 use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner,
-    Row, SearchInput, SectionTabs, StatusPill, ThemeTokens, UiSurface, VirtualList,
+    BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, LucideIcon, NoticeTone, PageHeader,
+    PostureBanner, Row, SearchInput, SectionTabs, StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -155,19 +155,22 @@ fn render_act_row(
         .when(system, |el| {
             let seq = r.seq;
             el.child(
-                Btn::v_ghost(
+                Btn::symbol(
                     ("activity-details", ix),
-                    if expanded { "Hide" } else { "Details" },
-                    move |t, cx| {
+                    Format::pick(expanded, "Hide details", "Show details"),
+                    if expanded {
+                        LucideIcon::ChevronUp
+                    } else {
+                        LucideIcon::ChevronDown
+                    },
+                    cx.listener(move |t, _, _, cx| {
                         t.update_apps_ui(cx, |st| {
                             st.activity_detail_seq = (!expanded).then_some(seq)
                         })
-                    },
-                    cx,
+                    }),
                 )
                 .aria_expanded(expanded)
-                .accessibility_label(format!("Details for {} · #{seq}", r.title))
-                .tooltip(format!("{} · #{seq}", r.title)),
+                .accessibility_label(format!("Details for {} · #{seq}", r.title)),
             )
         })
         .when(!system, |el| {
@@ -482,13 +485,9 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        let title = format!(
-            "Live Activity ({})",
-            Format::plural(count, "event", "events")
-        );
-        let sub = format!("Recorded activity on this device · Cloak Door port {door_port}");
-        let header = PageHeader::new(title)
-            .compact()
+        let total = Format::plural(count, "event", "events");
+        let sub = format!("{total} on this device · Port {door_port}");
+        let header = PageHeader::new("Live activity")
             .subtitle(sub)
             .right(
                 UiSurface::row_wrap()

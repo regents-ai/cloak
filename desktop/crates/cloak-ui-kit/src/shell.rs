@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -173,8 +173,8 @@ impl SidebarShell {
         let mut group = v_col(2.).flex_shrink_0();
         if let Some(title) = heading {
             let head = UiSurface::quiet_trunc(title.to_owned(), cx)
-                .text_size(px(11.))
-                .font_semibold();
+                .text_xs()
+                .font_medium();
             let bar = h_between(4.)
                 .px(px(8.))
                 .pt(px(8.))
@@ -246,6 +246,7 @@ builder_struct! {
         opt_into meta: SharedString;
         priv live_dot: Option<(Option<ElementId>, NoticeTone)> = None;
         val pinned: bool = false;
+        val disabled: bool = false;
         opt_el trailing;
         opt_into tooltip: SharedString;
         opt_into a11y: SharedString;
@@ -286,7 +287,13 @@ impl NavRow {
         let tokens = ThemeTokens::of(cx);
         let a11y = self.a11y.unwrap_or_else(|| self.label.clone());
         let inner = h_row(8.)
-            .children(self.icon.map(shrink0))
+            .children(self.icon.map(|icon| {
+                h_flex()
+                    .w(px(20.))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .child(icon)
+            }))
             .child(trunc(self.label).flex_1().text_size(px(12.5)).when_else(
                 self.selected,
                 |d| d.font_semibold(),
@@ -316,6 +323,7 @@ impl NavRow {
             inner,
             tokens,
         )
+        .disabled(self.disabled)
         .flex_1()
         .min_w_0()
         .when_some(self.tooltip, |b, tip| {
@@ -360,14 +368,28 @@ impl NavTreeRow {
             (true, false) => LucideIcon::Folder,
             (false, _) => LucideIcon::FileText,
         };
-        let guides = (0..self.depth.min(6)).map(|_| {
+        let depth = self.depth.min(6);
+        let guides = (0..depth).map(|i| {
             div()
-                .w(px(14.))
-                .h(px(24.))
+                .w(px(10.))
+                .h(px(26.))
                 .flex_shrink_0()
-                .flex()
-                .justify_center()
-                .child(div().w(px(1.)).h_full().bg(tokens.divider))
+                .pl(px(5.))
+                .child(div().h_full().border_l_1().border_color(tokens.divider))
+                .when(i + 1 == depth, |g| {
+                    g.child(
+                        div()
+                            .absolute()
+                            .left(px(5.))
+                            .top_0()
+                            .w(px(9.))
+                            .h(px(14.))
+                            .rounded_bl(px(7.))
+                            .border_l_1()
+                            .border_b_1()
+                            .border_color(tokens.divider),
+                    )
+                })
         });
         let inner = h_row(5.)
             .children(guides)
@@ -383,7 +405,7 @@ impl NavTreeRow {
         let Some(cb) = self.on_click else {
             return h_row(0.)
                 .id(self.id)
-                .h(px(24.))
+                .h(px(26.))
                 .px(px(6.))
                 .rounded(px(ThemeTokens::RADIUS_INPUT))
                 .aria_selected(self.selected)
@@ -435,10 +457,14 @@ impl PageHeader {
             .child(heading)
             .children(self.posture.map(|(l, t)| StatusPill::privacy(l, t, cx)));
         let left = h_flex()
-            .flex_grow_min(120.)
-            .items_start()
-            .gap_2p5()
-            .children(self.mark.map(shrink0))
+            .flex_grow_min(if self.subtitle.is_some() { 224. } else { 144. })
+            .when_else(
+                self.subtitle.is_some(),
+                |r| r.items_start(),
+                |r| r.items_center(),
+            )
+            .gap_2()
+            .children(self.mark.map(|mark| shrink0(mark).pt(px(1.))))
             .child(UiSurface::labeled_stack(title_row, self.subtitle, cx).flex_grow_min(120.));
         h_between(12.)
             .items_start()
@@ -452,6 +478,41 @@ impl PageHeader {
 pub struct SectionTabs;
 
 impl SectionTabs {
+    /// A shared track for standard sections and tabs with their own menus.
+    pub fn track(cx: &App) -> Div {
+        let t = ThemeTokens::of(cx);
+        h_flex()
+            .max_w_full()
+            .min_w_0()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(px(ThemeTokens::RADIUS_ROW))
+            .bg(t.fg.opacity(if t.dark { 0.055 } else { 0.038 }))
+    }
+
+    pub fn tab(button: Button, active: bool, cx: &App) -> Button {
+        let t = ThemeTokens::of(cx);
+        button
+            .ghost()
+            .xsmall()
+            .rounded(px(ThemeTokens::RADIUS_INPUT))
+            .min_h(px(26.))
+            .px(px(9.))
+            .min_w_0()
+            .aria_selected(active)
+            .text_color(if active { t.fg } else { t.nav_muted_fg })
+            .when(active, |b| {
+                b.bg(if t.dark {
+                    white().opacity(0.14)
+                } else {
+                    t.canvas
+                })
+                .border(px(0.5))
+                .border_color(t.fg.opacity(if t.dark { 0.18 } else { 0.10 }))
+                .shadow_sm()
+            })
+    }
+
     pub fn horizontal_scroll(strip: Stateful<Div>) -> Stateful<Div> {
         strip
             .overflow_x_scroll()
@@ -483,14 +544,17 @@ impl SectionTabs {
     }
 
     pub fn segmented<T: Copy + Eq + 'static>(
-        tabs: impl IntoIterator<Item = (T, &'static str, SharedString, Option<LucideIcon>)>,
+        tabs: impl IntoIterator<Item = (T, impl Into<SharedString>, SharedString, Option<LucideIcon>)>,
         selected: Option<T>,
         width: Pixels,
         window: &Window,
         cx: &App,
         select: impl Fn(&T, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
-        let tabs: Vec<_> = tabs.into_iter().collect();
+        let tabs: Vec<_> = tabs
+            .into_iter()
+            .map(|(tab, id, label, icon)| (tab, id.into(), label, icon))
+            .collect();
         if tabs.is_empty() {
             return div().into_any_element();
         }
@@ -512,17 +576,25 @@ impl SectionTabs {
             tot + line.width.ceil() + px(2.)
         });
         let safe_w = px(safe_nonneg_px(f32::from(width), 0.0));
-        let Some(padding) = [10., 6.]
+        // Keep complete names at every width. Drop the symbols before collapsing to a menu.
+        let symbols = tabs.iter().filter(|t| t.3.is_some()).count() as f32;
+        let icon_size = f32::from(size).clamp(12., 18.);
+        let Some((show_icons, padding)) = [(true, 10.), (true, 6.), (false, 8.), (false, 6.)]
             .into_iter()
-            .find(|pad| labels + px(2. * pad * tabs.len() as f32) <= safe_w)
+            .find(|&(icons, pad)| {
+                let extra = if icons {
+                    symbols * (icon_size + 6.)
+                } else {
+                    0.
+                };
+                labels + px(2. * pad * tabs.len() as f32 + extra) <= safe_w
+            })
         else {
-            let (id, label) = tabs
-                .iter()
-                .find(|(tab, ..)| Some(*tab) == selected)
-                .map_or(("section-menu", "Sections".into()), |(_, id, l, _)| {
-                    (*id, l.clone())
-                });
-            return Button::new(id)
+            let (id, label) = tabs.iter().find(|(tab, ..)| Some(*tab) == selected).map_or(
+                ("section-menu".into(), "Sections".into()),
+                |(_, id, l, _)| (id.clone(), l.clone()),
+            );
+            return Button::new(id.clone())
                 .active(|s| s.opacity(0.88))
                 .small()
                 .wrap_safe()
@@ -545,45 +617,29 @@ impl SectionTabs {
                 })
                 .into_any_element();
         };
-        let tokens = ThemeTokens::of(cx);
-        let fg = tokens.fg;
-        let (active_bg, active_border) = if tokens.dark {
-            (white().opacity(0.14), fg.opacity(0.18))
-        } else {
-            (tokens.canvas, fg.opacity(0.10))
-        };
-        h_flex()
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(px(ThemeTokens::RADIUS_ROW))
-            .bg(fg.opacity(0.055))
-            .border(px(0.5))
-            .border_color(fg.opacity(0.08))
-            .children(tabs.into_iter().map(|(tab, id, label, _)| {
+        Self::track(cx)
+            .children(tabs.into_iter().map(|(tab, id, label, icon)| {
                 let active = Some(tab) == selected;
-                Btn::interactive(id, on_tab(tab, active))
-                    .ghost()
-                    .rounded(px(ThemeTokens::RADIUS_INPUT))
-                    .h(size + px(12.))
-                    .px(px(padding))
-                    .min_w_0()
-                    .aria_selected(active)
-                    .accessibility_id(id)
-                    .accessibility_label(label.clone())
-                    .when(active, |b| {
-                        b.bg(active_bg)
-                            .border(px(0.5))
-                            .border_color(active_border)
-                            .shadow_sm()
-                    })
-                    .child(
-                        div()
-                            .text_size(size)
-                            .whitespace_nowrap()
-                            .text_color(if active { fg } else { tokens.nav_muted_fg })
-                            .font_medium()
-                            .child(label),
-                    )
+                Self::tab(
+                    Btn::interactive(id.clone(), on_tab(tab, active)),
+                    active,
+                    cx,
+                )
+                .h(size + px(14.))
+                .px(px(padding))
+                .accessibility_id(id)
+                .accessibility_label(label.clone())
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .text_size(size)
+                        .whitespace_nowrap()
+                        .font_medium()
+                        .when_some(icon.filter(|_| show_icons), |row, icon| {
+                            row.child(BrandMark::icon(icon, icon_size))
+                        })
+                        .child(label),
+                )
             }))
             .into_any_element()
     }
@@ -648,9 +704,14 @@ impl SectionTabs {
         cx: &Context<V>,
     ) -> Div {
         let weak = cx.weak_entity();
-        Self::choices(prefix, items, active, move |val, _, cx| {
+        let buttons = Self::choice_buttons(prefix, items, active, move |val, _, cx| {
             let _ = weak.update(cx, |v, cx| f(v, val, cx));
-        })
+        });
+        Self::track(cx).flex_wrap().children(
+            buttons
+                .zip(items)
+                .map(|(button, (value, _))| Self::tab(button, *value == active, cx)),
+        )
     }
 }
 

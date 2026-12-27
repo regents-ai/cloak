@@ -39,8 +39,8 @@ pub(crate) use models_swarm::{
 };
 pub(crate) use notebooks::{notebook_trust_label, runtime_kind_label};
 pub(crate) use registry::{
-    blocked_download_reason, direct_downloads_allowed, render_inline_mode_switch_bar,
-    render_virtual_rows, render_wrapped_url_row,
+    blocked_download_reason, direct_downloads_allowed, download_settings_button,
+    render_inline_mode_switch_bar, render_virtual_rows, render_wrapped_url_row,
 };
 pub(crate) use state::{CaptureReview, LocalUiState, ensure_local_inputs, local_ui_entity};
 
@@ -311,7 +311,7 @@ impl WorkspaceWindow {
             .when(has_subpages, |el| {
                 let pages = active_pillar.pages.iter().map(|pg| {
                     let spec = page_spec(*pg);
-                    (*pg, spec.element_id, spec.title.into(), None)
+                    (*pg, spec.element_id, spec.title.into(), Some(spec.icon()))
                 });
                 el.child(
                     bar("local-subpage-bar", 7., cx)

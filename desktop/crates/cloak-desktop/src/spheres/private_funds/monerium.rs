@@ -489,22 +489,6 @@ impl<'a, 'b> Rows<'a, 'b> {
     }
 }
 
-fn ext_btn(
-    spec: (&'static str, &'static str, &'static str),
-    u: String,
-    d: bool,
-    cx: &Context<WorkspaceWindow>,
-) -> Button {
-    let w = cx.entity().read(cx);
-    crate::spheres::shared_integration::external_url_btn(
-        w.service.clone(),
-        w.window_id.clone(),
-        (spec.0, spec.1, Btn::Ghost, spec.2),
-        u,
-        d,
-    )
-}
-
 fn active_wallet_matches(m: &MoneriumUiState) -> bool {
     active_wallet_matches_draft(
         m.snapshot
@@ -1406,7 +1390,7 @@ impl WorkspaceWindow {
                 "https://monerium.dev",
             );
             let p_sp = ("monerium-open-portal", "Monerium Portal", "monerium-portal");
-            let b_port = ext_btn(p_sp, portal.into(), !all_modes_open, cx);
+            let b_port = Self::external_url_btn(p_sp, portal, !all_modes_open, cx);
             r.strip([
                 f_in("monerium-cid-in", 220., &inp.client_id),
                 f_in("monerium-email-in", 170., &inp.email),
@@ -1432,7 +1416,7 @@ impl WorkspaceWindow {
         }
         if let Some(ref o) = m.pending_oauth_start {
             let a_sp = ("monerium-open-auth-url", "Open in Browser", "monerium-auth");
-            let b1 = ext_btn(a_sp, o.auth_url.clone(), !all_modes_open, cx);
+            let b1 = Self::external_url_btn(a_sp, o.auth_url.clone(), !all_modes_open, cx);
             let b2 = r.copy("monerium-copy-auth-url", o.auth_url.clone());
             let ttl = format!("PKCE Sign-In URL (redirects to {})", o.redirect_uri);
             let url = o.auth_url.clone();
@@ -1638,16 +1622,18 @@ impl WorkspaceWindow {
             ]);
         }
 
-        let (v_tone, title, body) = posture_banner(t_ok, use_tor, &panel.policy.detail);
-        let tone = map_pack_tone(v_tone);
         let needs_rel = snap.is_some_and(|s| s.journal.intents.iter().any(|i| i.needs_release()));
         let rel = Some(
             "Check storage and reopen Cloak. The original order will not be sent again.".into(),
         );
         let exp = Some("Open the prepared order in Saved SEPA orders and cancel it before preparing a new one.".into());
-        let mut page = FormPageBuilder::new("monerium-panel")
-            .gap(12.)
-            .banner(tone, title, Some(body.into()), cx)
+        let mut page = FormPageBuilder::new("monerium-panel").gap(12.);
+        // The shared Money notice already explains a blocked connection.
+        if t_ok || panel.policy.network_allowed {
+            let (tone, title, body) = posture_banner(t_ok, use_tor, &panel.policy.detail);
+            page = page.banner(map_pack_tone(tone), title, Some(body.into()), cx);
+        }
+        page = page
             .metrics(metrics, cx)
             .bare_section("monerium-core-group", cx)
             .rows(r.v);

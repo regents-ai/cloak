@@ -33,14 +33,10 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
 use cloak_ui_kit::{
     BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, Format, LucideIcon, NoticeTone,
-    PostureBanner, PrivacyBadgeTone, StatusPill, ThemeTokens, UiSurface, WindowStore,
+    PostureBanner, PrivacyBadgeTone, SectionTabs, StatusPill, UiSurface, WindowStore,
 };
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
-    h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -322,6 +318,7 @@ impl WorkspaceWindow {
     pub(crate) fn render_cloud_sphere(
         &self,
         tor_ready: bool,
+        pane_width: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let session = self.session.read(cx);
@@ -485,7 +482,7 @@ impl WorkspaceWindow {
             .when(!tabs.is_empty() && ui.active_tab != CloudTab::Wallets, |el| {
                 let pane = div().flex_1().min_h_0().w_full().min_w_0().overflow_hidden();
                 el.child(if ui.active_tab == CloudTab::Activity {
-                    pane.child(self.render_cloud_activity_tab(&ui, cx))
+                    pane.child(self.render_cloud_activity_tab(&ui, pane_width, cx))
                 } else if let CloudTab::Provider(key) = ui.active_tab
                     && let Some(schema) = schemas.iter().find(|schema| schema.key == key)
                 {
@@ -502,27 +499,25 @@ impl WorkspaceWindow {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let tab_button = |tab, id: &'static str, icon, label: &'static str| {
-            Btn::icon_choice(
+            let ui_active = ui.active_tab;
+            let button = Btn::interactive(
                 id,
-                icon,
-                label,
-                ui.active_tab == tab,
-                cx.listener(move |this, _, _, cx| this.select_cloud_tab(tab, cx)),
+                cx.listener(move |this, _, _, cx| {
+                    if ui_active != tab {
+                        this.select_cloud_tab(tab, cx);
+                    }
+                }),
             )
+            .accessibility_label(label)
+            .child(BrandMark::icon(icon, 13.))
+            .child(div().text_xs().font_medium().child(label));
+            SectionTabs::tab(button, ui.active_tab == tab, cx)
         };
         let row = UiSurface::bar().justify_between().child(
-            h_flex()
+            SectionTabs::track(cx)
                 .id("cloud-tab-strip")
-                .max_w_full()
-                .min_w_0()
                 .flex_wrap()
                 .items_center()
-                .gap_1()
-                .p(px(2.))
-                .rounded(px(ThemeTokens::RADIUS_ROW))
-                .bg(cx.theme().secondary)
-                .border_1()
-                .border_color(cx.theme().border)
                 .child(tab_button(
                     CloudTab::Overview,
                     "cloud-tab-overview",
@@ -596,7 +591,7 @@ impl WorkspaceWindow {
                 }));
             (button, active.is_some() || ui.providers_menu_open)
         };
-        let button = button.xsmall().child(
+        let button = button.child(
             h_flex()
                 .items_center()
                 .gap_1p5()
@@ -606,18 +601,7 @@ impl WorkspaceWindow {
                     row.child(BrandMark::icon(LucideIcon::ChevronDown, 12.0))
                 }),
         );
-        if selected {
-            let accent = cx.theme().primary;
-            button.outline().custom(
-                ButtonCustomVariant::new(cx)
-                    .color(accent)
-                    .foreground(cx.theme().foreground)
-                    .hover(accent.opacity(0.22))
-                    .active(accent.opacity(0.28)),
-            )
-        } else {
-            button.ghost()
-        }
+        SectionTabs::tab(button, selected, cx)
     }
 
     fn render_cloud_providers_menu(

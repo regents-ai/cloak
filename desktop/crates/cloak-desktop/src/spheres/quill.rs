@@ -8,8 +8,8 @@ use cloak_platform::chrome::{
     CloakDestination as Destination, QuillSubRoute as Page, RegentsSubRoute, WorkSubRoute,
 };
 use cloak_ui_kit::{
-    BrandLogo, BrandMark, Btn, FormPageBuilder, Format, MetricItem, MetricStrip, PageHeader,
-    SectionTabs, UiSurface,
+    BrandLogo, BrandMark, Btn, FormPageBuilder, Format, LucideIcon, MetricItem, MetricStrip,
+    PageHeader, SectionTabs, UiSurface,
 };
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, v_flex};
@@ -87,16 +87,35 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tabs = [
-            (None, "quill-chat"),
-            (Some(Page::Today), "quill-today"),
-            (Some(Page::Agents), "quill-agents"),
-            (Some(Page::Memory), "quill-memory-tab"),
-            (Some(Page::Predict), "quill-predict-tab"),
-            (Some(Page::Research), "quill-research-tab"),
+            (None, "quill-chat", LucideIcon::MessageSquare),
+            (Some(Page::Today), "quill-today", LucideIcon::Inbox),
+            (Some(Page::Agents), "quill-agents", LucideIcon::Users),
+            (
+                Some(Page::Controls),
+                "quill-controls-tab",
+                LucideIcon::SlidersHorizontal,
+            ),
+            (Some(Page::Memory), "quill-memory-tab", LucideIcon::Library),
+            (
+                Some(Page::Predict),
+                "quill-predict-tab",
+                LucideIcon::Activity,
+            ),
+            (
+                Some(Page::Research),
+                "quill-research-tab",
+                LucideIcon::Search,
+            ),
         ];
         let nav = SectionTabs::segmented(
-            tabs.into_iter()
-                .map(|(page, id)| (page, id, page.map_or("Chat", Page::label).into(), None)),
+            tabs.into_iter().map(|(page, id, icon)| {
+                (
+                    page,
+                    id,
+                    page.map_or("Chat", Page::label).into(),
+                    Some(icon),
+                )
+            }),
             Some(self.quill_page),
             width - px(32.),
             window,
@@ -110,7 +129,7 @@ impl WorkspaceWindow {
             }),
         );
         let content = match self.quill_page {
-            None => self.render_chat_sphere(cx).into_any_element(),
+            None => self.render_chat_sphere(width, cx).into_any_element(),
             Some(Page::Today) => self.quill_today(cx),
             Some(Page::Agents) => self
                 .render_apps_and_review(window, width, cx)
@@ -256,9 +275,12 @@ impl WorkspaceWindow {
                 ]);
                 MetricStrip::render(
                     [
-                        MetricItem::new("Active tasks", active),
-                        MetricItem::new("Interrupted", interrupted),
-                        MetricItem::new("Done in the last 24h", done.to_string()),
+                        MetricItem::new("Active tasks", active)
+                            .icon(LucideIcon::Activity)
+                            .primary(),
+                        MetricItem::new("Interrupted", interrupted).icon(LucideIcon::TriangleAlert),
+                        MetricItem::new("Done in the last 24h", done.to_string())
+                            .icon(LucideIcon::CircleCheck),
                     ],
                     cx,
                 )

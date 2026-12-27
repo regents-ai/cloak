@@ -1873,8 +1873,7 @@ mod disabled {
     use super::super::state::{BioLocalReadout, Cx, WorkWorkbenchView};
     use crate::state::AppSession;
     use anyhow::Result as BioResult;
-    use cloak_pack_sdk::PACK_MANIFEST_SCHEMA_V1;
-    use cloak_ui_kit::{EmptyState, NoticeTone as NT, PostureBanner, UiSurface as Ui};
+    use cloak_ui_kit::{EmptyState, UiSurface as Ui};
     use gpui_kit::*;
     use std::path::PathBuf;
 
@@ -1946,24 +1945,14 @@ mod disabled {
                     &p.source_excerpt,
                 );
             }
-            let body = format!(
-                "Core Cloak is running without the optional `science-notebooks` pack ({PACK_MANIFEST_SCHEMA_V1}). \
-                 Rebuild with `--features pack-science-notebooks` to use Bio & Molecule and BioEmu2-MLX."
-            );
-            Ui::col()
-                .child(
-                    PostureBanner::new(NT::Neutral, "Optional Pack Not Installed")
-                        .body(body)
-                        .render(cx),
+            Ui::col().child(
+                EmptyState::new(
+                    "bio-pack-disabled",
+                    "Bio & Molecule isn’t included in this build",
+                    "Choose a version of Cloak with Science Notebooks to inspect molecules and run BioEmu2-MLX.",
                 )
-                .child(
-                    EmptyState::new(
-                        "bio-pack-disabled",
-                        "Bio & Molecule Pack Disabled",
-                        "Enable the `pack-science-notebooks` feature to inspect molecules and run BioEmu2-MLX.",
-                    )
-                    .render(cx),
-                )
+                .render(cx),
+            )
         }
     }
 }

@@ -27,8 +27,8 @@ use cloak_core::storage;
 use cloak_desktop_service::{DesktopService, DispatchFaultInjector, PresenceEvidence};
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
-    ActionBar, BreakUiHarness, BreakUiMode, Btn, Format, NoticeTone, PostureBanner, SectionTabs,
-    SidebarShell, UiSurface, WindowStore,
+    ActionBar, BreakUiHarness, BreakUiMode, Btn, Format, LucideIcon, NoticeTone, PostureBanner,
+    SectionTabs, SidebarShell, UiSurface, WindowStore,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, input::Input, v_flex};
@@ -727,9 +727,16 @@ impl WorkspaceWindow {
         } else {
             px(0.)
         };
-        let tabs = AppsSubTab::ALL
-            .into_iter()
-            .map(|(t, id, l)| (t, id, l.into(), None));
+        let tabs = AppsSubTab::ALL.into_iter().map(|(t, id, label)| {
+            let icon = match t {
+                AppsSubTab::AppsAndRules => LucideIcon::Plug,
+                AppsSubTab::McpHub => LucideIcon::Terminal,
+                AppsSubTab::AgentHome => LucideIcon::Users,
+                AppsSubTab::LiveActivity => LucideIcon::Activity,
+                AppsSubTab::Permissions => LucideIcon::ShieldCheck,
+            };
+            (t, id, label.into(), Some(icon))
+        });
         let sections = SectionTabs::segmented(
             tabs,
             (!inbox_only && self.active_review.is_none()).then_some(ui.active_tab),

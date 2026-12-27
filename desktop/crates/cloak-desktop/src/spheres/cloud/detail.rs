@@ -20,9 +20,8 @@ use crate::runtime_packs::{RuntimePackStatus, inspect_single_pack_readonly};
 use crate::spheres::settings::SettingsAnchor;
 pub(super) use crate::spheres::shared_integration::redacted_error;
 use crate::spheres::shared_integration::{
-    copy_ephemeral_secret, ensure, nonempty_json_str, open_existing_vault,
-    open_external_url_confirm_dialog, read_opt_input, readout_row, send_bounded_http,
-    set_opt_input, tor_http_client, with_vault_lock,
+    copy_ephemeral_secret, ensure, nonempty_json_str, open_existing_vault, read_opt_input,
+    readout_row, send_bounded_http, set_opt_input, tor_http_client, with_vault_lock,
 };
 use crate::state::{
     CloakSphere, GuardToken, MissingPack, Readiness, ReadinessChecks, readiness, spawn_guarded,
@@ -2520,22 +2519,11 @@ impl WorkspaceWindow {
             let controls = UiSurface::row_wrap()
                 .gap_1()
                 .when_some(portal.filter(|_| saved_mask.is_none()), |bar, url| {
-                    let open = cx.listener(move |view, _, w, cx| {
-                        crate::spheres::shared_integration::open_external_url_confirm_dialog(
-                            &view.service,
-                            view.window_id.clone(),
-                            "provider-key-portal",
-                            url.into(),
-                            w,
-                            cx,
-                        );
-                    });
-                    bar.child(Btn::of(
-                        "get-provider-key",
-                        "Get API Key…",
-                        Btn::Ghost,
+                    bar.child(Self::external_url_btn(
+                        ("get-provider-key", "Get API Key…", "provider-key-portal"),
+                        url,
                         live_disabled,
-                        open,
+                        cx,
                     ))
                 })
                 .child(Btn::of(
@@ -2863,7 +2851,7 @@ impl WorkspaceWindow {
                 |el| {
                     el.child(
                         PageHeader::new(schema.display_name.clone())
-                            .compact()
+                            .mark(super::cloud_provider_mark(schema.key, 32., cx))
                             .subtitle(schema.subtitle)
                             .right(UiSurface::row_wrap().gap_2().child(cooldown_pill.pill(cx)).children(guide()))
                             .render(cx),
@@ -2979,22 +2967,10 @@ impl WorkspaceWindow {
                     || stamp.effective_profile == SecurityProfile::LocalOnly;
                 let source_ctrl: AnyElement = match policy_url {
                     Some(url) => {
-                        let url_owned = url.to_owned();
-                        Btn::v_win(
-                            format!("cloud-policy-source-{}", schema.key.id()),
-                            "Policy Source ↗",
-                            Btn::Ghost,
+                        Self::external_url_btn(
+                            (format!("cloud-policy-source-{}", schema.key.id()), "Policy Source", "cloud-policy-source"),
+                            url,
                             links_blocked,
-                            move |this, w, cx| {
-                                open_external_url_confirm_dialog(
-                                    &this.service,
-                                    this.window_id.clone(),
-                                    "cloud-policy-source",
-                                    url_owned.clone(),
-                                    w,
-                                    cx,
-                                );
-                            },
                             cx,
                         )
                         .accessibility_label(format!(

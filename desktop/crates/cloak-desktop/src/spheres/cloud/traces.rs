@@ -1,5 +1,4 @@
 use super::state::{CloudPostureStamp, CloudUiState};
-use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 use crate::workspace::WorkspaceWindow;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use cloak_core::app_platform::read_bounded_json;
@@ -261,36 +260,22 @@ impl WorkspaceWindow {
             "Refresh",
         );
         let ext_blocked = stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly;
-        let open_ext = |id: &'static str, label: &'static str, url: &'static str| -> Button {
-            Btn::of(
-                id,
-                label,
-                Btn::Ghost,
-                ext_blocked,
-                cx.listener(move |this, _, window, cx| {
-                    open_external_url_confirm_dialog(
-                        &this.service,
-                        this.window_id.clone(),
-                        id,
-                        url.to_owned(),
-                        window,
-                        cx,
-                    );
-                }),
-            )
-        };
         let bar = UiSurface::row_wrap()
             .child(button("refresh", refresh, Refresh, Btn::Ghost))
             .child(button("folder", "Open Folder", Folder, Btn::Ghost))
-            .child(open_ext(
+            .child(Self::external_link(
                 "near-open-gateway",
-                "NEAR AI Gateway ↗",
+                "NEAR AI Gateway",
                 GATEWAY_URL,
+                ext_blocked,
+                cx,
             ))
-            .child(open_ext(
+            .child(Self::external_link(
                 "near-open-trace-commons",
-                "Trace Commons ↗",
+                "Trace Commons",
                 TRACE_COMMONS_URL,
+                ext_blocked,
+                cx,
             ));
         let mut panel = UiSurface::col()
             .child(UiSurface::quiet(

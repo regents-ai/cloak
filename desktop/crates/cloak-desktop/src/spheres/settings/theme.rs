@@ -96,8 +96,12 @@ impl Appearance {
         let (blk, wht) = (Hsla::from(rgb(0x000000)), Hsla::from(rgb(0xffffff)));
         let ink = if dark { wht } else { blk };
         let layer = |a| bg.blend(ink.opacity(a));
-        let (fg, quiet) = (layer(0.85), layer(if dark { 0.68 } else { 0.66 }));
-        let card = layer(if dark { 0.045 } else { 0.024 });
+        let (fg, quiet) = (layer(0.90), layer(if dark { 0.70 } else { 0.64 }));
+        let card = if dark {
+            layer(0.045)
+        } else {
+            bg.blend(wht.opacity(0.55))
+        };
         let def_l = self.glass && neutral && !dark;
         let sep = if def_l {
             rgb(0xe6e6e6).into()
@@ -112,7 +116,7 @@ impl Appearance {
             bg.blend(acc.opacity(if dark { 0.21 } else { 0.11 }))
         };
         let rail = if self.glass && neutral {
-            pair(0xeeeef0, 0x242426)
+            pair(0xf6f7f9, 0x242427)
         } else {
             layer(0.066)
         };

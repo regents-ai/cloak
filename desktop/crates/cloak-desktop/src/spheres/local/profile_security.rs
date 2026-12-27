@@ -41,9 +41,9 @@ use cloak_desktop_service::{
     },
 };
 use cloak_ui_kit::{
-    ActionBar, BreakUiMode, Btn, EmptyState, FormPageBuilder, Format as Fmt, InputCap, MetricStrip,
-    NoticeTone as Tone, PageHeader, PostureBanner, PrivacyBadgeTone as Badge, Row, StatusPill,
-    UiSurface as Ui, WindowStore,
+    ActionBar, BreakUiMode, Btn, EmptyState, FormPageBuilder, Format as Fmt, InputCap, MetricItem,
+    MetricStrip, NavRow, NoticeTone as Tone, PageHeader, PostureBanner, PrivacyBadgeTone as Badge,
+    Row, StatusPill, UiSurface as Ui, WindowStore,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -1444,15 +1444,17 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn render_local_overview_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use super::registry::page_spec;
+        use LocalPage as Page;
         use cloak_preferences::PreferenceStatus::{Approved, Pending};
-        const JUMPS: &[(&str, LocalPage)] = &[
-            ("Open Models", LocalPage::Models),
-            ("Open Benchmarks", LocalPage::Benchmarks),
-            ("Open Private Inbox", LocalPage::Inbox),
-            ("Open AI Profile", LocalPage::AiProfile),
-            ("Open Backup & Legacy Import", LocalPage::Archive),
-            ("Open Secrets & PQC", LocalPage::SecretsBroker),
-            ("Open Offline Packs", LocalPage::Datasets),
+        const JUMPS: &[LocalPage] = &[
+            Page::Models,
+            Page::Benchmarks,
+            Page::Inbox,
+            Page::AiProfile,
+            Page::Archive,
+            Page::SecretsBroker,
+            Page::Datasets,
         ];
         self.sync_private_inbox_from_disk(false, cx);
         self.sync_snapshots_from_disk(false, cx);
@@ -1522,49 +1524,50 @@ impl WorkspaceWindow {
             }
         }
         let metrics = [
-            (
-                "Local Models",
-                inst_m.to_string(),
-                format!("{cat_len} cataloged"),
-            ),
-            ("AI Profile", pref_n.to_string(), ai_sub),
-            (
-                "Project Grants",
-                grants.to_string(),
-                plural(snap_n, "snapshot", "snapshots"),
-            ),
-            (
-                "Private Inbox",
-                inbox_n.to_string(),
-                format!("{} active", plural(inst_p, "pack", "packs")),
-            ),
+            MetricItem::new("Local models", Fmt::thousands(inst_m as u64))
+                .icon(page_spec(Page::Models).icon())
+                .subtitle(format!("{cat_len} in catalog"))
+                .primary(),
+            MetricItem::new("AI profile", Fmt::thousands(pref_n as u64))
+                .icon(page_spec(Page::AiProfile).icon())
+                .subtitle(ai_sub),
+            MetricItem::new("Project grants", Fmt::thousands(grants as u64))
+                .icon(page_spec(Page::LocalAccess).icon())
+                .subtitle("Active"),
+            MetricItem::new("Private inbox", Fmt::thousands(inbox_n as u64))
+                .icon(page_spec(Page::Inbox).icon())
+                .subtitle("Items to review"),
         ];
-        let jumps = Ui::bar().children(JUMPS.iter().enumerate().map(|(ix, &(lbl, target))| {
-            Ui::bar()
-                .gap_0()
-                .child(Btn::v_ghost(
-                    format!("overview-jump-{ix}"),
-                    lbl,
-                    move |t, cx| t.navigate_local_page(target, cx),
-                    cx,
-                ))
-                .children(
-                    super::registry::page_spec(target)
-                        .value_card()
-                        .map(|c| c.info_button()),
-                )
-        }));
-        let sub = "Unified readiness across all 7 Local pillars on this device.";
+        let rows = JUMPS.iter().enumerate().map(|(ix, &target)| {
+            let spec = page_spec(target);
+            let mut row = NavRow::new(
+                format!("overview-jump-{ix}"),
+                spec.title,
+                cx.listener(move |t, _, _, cx| t.navigate_local_page(target, cx)),
+            )
+            .lucide(spec.icon())
+            .a11y(format!("Open {}", spec.title));
+            row = match target {
+                Page::Datasets => row.meta(format!("{} installed", Fmt::thousands(inst_p as u64))),
+                Page::Archive => row.meta(plural(snap_n, "snapshot", "snapshots")),
+                _ => row,
+            };
+            if let Some(card) = spec.value_card() {
+                row = row.trailing(card.info_button());
+            }
+            row.render(cx).p_1().into_any_element()
+        });
+        let links = Ui::group_rows("local-summary-links", rows.collect::<Vec<_>>(), cx);
         page_form(
             "local-overview-page",
-            "Local Workspace Summary",
-            sub,
+            "On this device",
+            "Manage local models, access, and saved data.",
             None,
             None,
             cx,
         )
-        .standalone(MetricStrip::tuples(metrics, cx), cx)
-        .standalone(jumps, cx)
+        .standalone(MetricStrip::render(metrics, cx), cx)
+        .standalone(links, cx)
         .finish_scroll(cx)
     }
 

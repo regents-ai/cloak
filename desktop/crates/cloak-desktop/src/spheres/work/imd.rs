@@ -1,27 +1,18 @@
 //! Window-local IMD explorer, disclosure review and owner-approved Ethereum requests.
 
-#[cfg(feature = "pack-work-markets")]
 use super::pick;
-#[cfg(feature = "pack-work-markets")]
 use super::schema::WorkTabId;
-#[cfg(feature = "pack-work-markets")]
 use super::shell::app_shell::{
     WindowPanelRegistry, WorkAsyncSlot, WorkNotices, WorkPosture, capped_field,
     render_view_blocks_with_slots, spawn_blocking_guarded, work_subview_visible,
 };
 use super::state::WorkWorkbenchView;
-#[cfg(feature = "pack-work-markets")]
 use crate::shared_shell::ShellHandle;
-#[cfg(feature = "pack-work-markets")]
 use crate::spheres::settings::SettingsAnchor;
-#[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::{default_struct, open_external_url_confirm_dialog};
 use crate::state::AppSession;
-#[cfg(feature = "pack-work-markets")]
 use crate::state::{CancelTask, CloakSphere, GuardToken, spawn_guarded};
-#[cfg(feature = "pack-work-markets")]
 use chrono::{DateTime, Utc};
-#[cfg(feature = "pack-work-markets")]
 use cloak_core::imd::{
     CachedImdSnapshot, ImdController, ImdDraftCheckReply, ImdInspectReply,
     eip712::{
@@ -36,19 +27,16 @@ use cloak_core::imd::{
     },
     wallet::ImdOnChainWalletStatus,
 };
-#[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::{
     DesktopService, ImdPermit2Input, ImdPreflightInput, ImdQuoteInput, ImdServiceSnapshot,
     ImdSpendPolicyInput, ImdSubmitQuoteInput, PresenceEvidence, ServiceError, imd_compare_atomic,
     imd_decimal_to_atomic_string,
 };
-#[cfg(feature = "pack-work-markets")]
 use cloak_pack_work_markets::imd::{
     DEC, ImdOrderFilter as OrdFlt, ImdPreviewSeed, OUTPUTS, adm_text, build_preview_bundle,
     cap_rule, format_imd_amount as amt, imd_shortfalls, order_settled as settled, order_status,
     owned_seats, parse_rate_limit_until, pay_text, payer, pol_ready, quote_secs, seat_sum, watched,
 };
-#[cfg(feature = "pack-work-markets")]
 use cloak_pack_work_markets::imd_view::{
     ImdActFlt as ActFlt, ImdCmd, ImdSeats as Seats, ImdSec as Sec, ImdViewInput, SLOT_BLOCKERS,
     SLOT_BRIEF_AREA, SLOT_EXPLORER_SECTIONS, SLOT_FINDINGS, SLOT_LOOKUP_BAR, SLOT_NOTICES,
@@ -56,38 +44,27 @@ use cloak_pack_work_markets::imd_view::{
     SLOT_QUARANTINE, SLOT_RPC_IN, SLOT_SOURCE_IN, SLOT_SUGGESTIONS, SLOT_UNKNOWN_ACTIONS,
     SLOT_WATCH_FILTER, SLOT_WATCH_LABEL, SLOT_WATCH_TARGETS, SLOT_WATCH_VLIST, build_imd_blocks,
 };
-#[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::{
     BreakUiHarness, BreakUiMode, Btn, CopySecretButton, Format, InputCap, MeterCard, NoticeTone,
     PostureBanner, Row, SearchInput, StatusPill, TextareaCapGuard, VirtualList,
 };
 use cloak_ui_kit::{EmptyState, UiSurface};
-#[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::{
     ActiveTheme as _,
     button::Button,
     input::{InputEvent, InputState, Textarea, TextareaState},
 };
-#[cfg(feature = "pack-work-markets")]
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-#[cfg(feature = "pack-work-markets")]
 use std::collections::BTreeMap;
-#[cfg(feature = "pack-work-markets")]
 use std::ops::Index;
-#[cfg(feature = "pack-work-markets")]
 use std::time::Duration;
-#[cfg(feature = "pack-work-markets")]
 use uuid::Uuid;
 
-#[cfg(feature = "pack-work-markets")]
 type Cx<'a> = Context<'a, ImdPanelView>;
-#[cfg(feature = "pack-work-markets")]
 type Field = Entity<InputState>;
-#[cfg(feature = "pack-work-markets")]
 type Snap = ImdServiceSnapshot;
 
-#[cfg(feature = "pack-work-markets")]
 const PF_IDS: [&str; 12] = [
     "imd-pf-0",
     "imd-pf-1",
@@ -102,7 +79,6 @@ const PF_IDS: [&str; 12] = [
     "imd-pf-10",
     "imd-pf-11",
 ];
-#[cfg(feature = "pack-work-markets")]
 const SPECS: [(&str, usize); 9] = [
     ("#17, 0x…, job ID or explorer.imd.fun link", 256),
     ("0x…, #17, #42", 2_500),
@@ -114,14 +90,12 @@ const SPECS: [(&str, usize); 9] = [
     ("25", 80),
     ("10", 80),
 ];
-#[cfg(feature = "pack-work-markets")]
 const POLICY_FIELDS: [(&str, &str, F); 3] = [
     ("Recipient (payTo)", "imd-recip-in", F::Recip),
     ("Per-request cap in IMD", "imd-per-req-in", F::PerReq),
     ("Cumulative cap in IMD", "imd-cum-in", F::Cum),
 ];
 
-#[cfg(feature = "pack-work-markets")]
 #[derive(Clone, Copy)]
 enum F {
     Lookup,
@@ -135,7 +109,6 @@ enum F {
     Permit,
 }
 
-#[cfg(feature = "pack-work-markets")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lane {
     Local = 0,
@@ -146,7 +119,6 @@ enum Lane {
     Watch = 5,
 }
 
-#[cfg(feature = "pack-work-markets")]
 struct Inputs {
     f: Vec<Field>,
     last_src: String,
@@ -157,7 +129,6 @@ struct Inputs {
     hydrated: Option<ImdTokenSpendPolicy>,
 }
 
-#[cfg(feature = "pack-work-markets")]
 impl Index<F> for Inputs {
     type Output = Field;
     fn index(&self, k: F) -> &Field {
@@ -165,7 +136,6 @@ impl Index<F> for Inputs {
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 impl Inputs {
     fn new(w: &mut Window, cx: &mut Cx) -> Self {
         let ph = "Describe the result you want from the swarm.";
@@ -283,7 +253,6 @@ impl Inputs {
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 default_struct! {
     struct ImdUi {
         section: Sec,
@@ -317,7 +286,6 @@ default_struct! {
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 impl ImdUi {
     fn page(&self) -> Option<&ImdPageView> {
         let r = self.route.as_ref()?;
@@ -366,7 +334,6 @@ impl ImdUi {
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 struct ImdPanelView {
     shell: ShellHandle,
     work_view: WeakEntity<WorkWorkbenchView>,
@@ -384,31 +351,6 @@ struct ImdPanelView {
     ui: ImdUi,
 }
 
-#[cfg(not(feature = "pack-work-markets"))]
-impl WorkWorkbenchView {
-    pub(super) fn render_imd_panel(
-        &self,
-        _s: &AppSession,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        UiSurface::col().child(
-            EmptyState::new(
-                "imd-pack-disabled",
-                "Work Markets pack not installed",
-                "Enable the optional `pack-work-markets` feature to use IMD.",
-            )
-            .render(cx),
-        )
-    }
-}
-
-#[cfg(not(feature = "pack-work-markets"))]
-pub(super) fn refresh_imd_panel(_window_id: &str, _cx: &mut App) {}
-
-#[cfg(not(feature = "pack-work-markets"))]
-pub(super) fn suspend_imd_panel(_window_id: &str, _locked: bool, _cx: &mut App) {}
-
-#[cfg(feature = "pack-work-markets")]
 impl WorkWorkbenchView {
     pub(super) fn render_imd_panel(
         &self,
@@ -430,28 +372,24 @@ impl WorkWorkbenchView {
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 pub(super) fn refresh_imd_panel(window_id: &str, cx: &mut App) {
     if let Some(p) = WindowPanelRegistry::<ImdPanelView>::get(window_id, cx) {
         cx.defer(move |cx| p.update(cx, |v, cx| v.refresh(cx)));
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 pub(super) fn suspend_imd_panel(window_id: &str, locked: bool, cx: &mut App) {
     if let Some(p) = WindowPanelRegistry::<ImdPanelView>::get(window_id, cx) {
         p.update(cx, |v, _| v.suspend(locked));
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 impl Drop for ImdPanelView {
     fn drop(&mut self) {
         self.cancel_all();
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 impl ImdPanelView {
     fn new(work: &WorkWorkbenchView, owner: WeakEntity<WorkWorkbenchView>, cx: &mut Cx) -> Self {
         cx.observe(&work.session, |v, _, cx| v.sync(cx)).detach();
@@ -1855,12 +1793,10 @@ impl ImdPanelView {
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 fn has_q(q: &str, parts: &[&str]) -> bool {
     q.is_empty() || parts.iter().any(|s| s.to_lowercase().contains(q))
 }
 
-#[cfg(feature = "pack-work-markets")]
 fn vrow(
     id: impl Into<ElementId>,
     h: f32,
@@ -1872,7 +1808,6 @@ fn vrow(
     VirtualList::row(id, h, cx.theme().border, ttl, sub, r, cx).into_any_element()
 }
 
-#[cfg(feature = "pack-work-markets")]
 fn vlist(
     id: impl Into<SharedString>,
     ixs: Vec<usize>,
@@ -1901,7 +1836,6 @@ fn vlist(
     )
 }
 
-#[cfg(feature = "pack-work-markets")]
 fn search_box(
     id: &'static str,
     ph: &'static str,
@@ -1918,7 +1852,6 @@ fn search_box(
     )
 }
 
-#[cfg(feature = "pack-work-markets")]
 fn notes_ui(
     spec: (&'static str, &'static str, &'static str),
     lines: &[String],
@@ -1951,13 +1884,11 @@ fn notes_ui(
     )
 }
 
-#[cfg(feature = "pack-work-markets")]
 fn copy_row(id: &str, lbl: &str, text: &str, dis: bool, cx: &App) -> AnyElement {
     let b = CopySecretButton::labeled(format!("{id}-copy"), "Copy", text.to_owned(), dis);
     Row::selectable(id.to_owned(), lbl.to_owned(), text.to_owned(), true, b, cx)
 }
 
-#[cfg(feature = "pack-work-markets")]
 impl Render for ImdPanelView {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         self.mount(w, cx);
@@ -2296,7 +2227,6 @@ impl Render for ImdPanelView {
 }
 
 // Preview data never opens a profile, contacts IMD or asks the OS for wallet access.
-#[cfg(feature = "pack-work-markets")]
 fn preview(mode: BreakUiMode) -> ImdUi {
     let n_rows = match mode {
         BreakUiMode::Normal | BreakUiMode::Empty => 0,

@@ -57,7 +57,18 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 "Chat".to_owned()
             }
         }
-        CloakDestination::Quill { sub } => format!("Quill · {}", sub.label()),
+        _ => match destination_labels(dest) {
+            (Some(parent), page) => format!("{parent} · {page}"),
+            (None, page) => page.to_owned(),
+        },
+    }
+}
+
+/// The location bar only receives page names, never thread titles or item IDs.
+pub(crate) fn destination_labels(dest: &CloakDestination) -> (Option<&'static str>, &'static str) {
+    match dest {
+        CloakDestination::Chat { .. } => (Some("Quill"), "Chat"),
+        CloakDestination::Quill { sub } => (Some("Quill"), sub.label()),
         CloakDestination::Local { sub } => {
             let name = match sub {
                 LocalSubRoute::Overview => "Overview",
@@ -81,7 +92,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 LocalSubRoute::LocalAccess => "Local Access",
                 LocalSubRoute::Skycloak => "Quill",
             };
-            format!("Local · {name}")
+            (Some("Local"), name)
         }
         CloakDestination::Cloud { sub } => {
             let name = match sub {
@@ -118,7 +129,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 CloudSubRoute::Gray => "Gray.ai",
                 CloudSubRoute::Activity => "Activity",
             };
-            format!("Cloud · {name}")
+            (Some("Cloud"), name)
         }
         CloakDestination::Apps { sub } => {
             let name = match sub {
@@ -128,7 +139,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 AppsSubRoute::McpHub => "MCP Hub",
                 AppsSubRoute::Permissions => "Permissions",
             };
-            format!("Connected Apps · {name}")
+            (Some("Connected Apps"), name)
         }
         CloakDestination::PrivateFunds { sub } => {
             let name = match sub {
@@ -148,13 +159,20 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 PrivateFundsSubRoute::Coinbase => "Coinbase for Agents",
                 PrivateFundsSubRoute::HardwareCustody => "Signer & DeFi",
             };
-            format!("Money · {name}")
+            (Some("Money"), name)
         }
         CloakDestination::Work { sub, item_id } => {
             let name = match sub {
                 WorkSubRoute::Overview => "Overview",
                 WorkSubRoute::Darkbloom => "Darkbloom",
-                WorkSubRoute::Antseed => "Antseed",
+                WorkSubRoute::Antseed => match item_id.as_deref() {
+                    Some("colony") => "Antseed · Colony",
+                    Some("network") => "Antseed · Network",
+                    Some("use") => "Antseed · Use",
+                    Some("serve") => "Antseed · Serve",
+                    Some("ants") => "Antseed · ANTS",
+                    _ => "Antseed",
+                },
                 WorkSubRoute::Malibu => "Malibu",
                 WorkSubRoute::Taskmarket => "Taskmarket",
                 WorkSubRoute::Poidh => "POIDH",
@@ -164,22 +182,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 WorkSubRoute::Imd => "IMD",
                 WorkSubRoute::Visa => "Visa",
             };
-            if *sub == WorkSubRoute::Antseed
-                && let Some(sub_tab) = item_id.as_deref()
-            {
-                let sub_label = match sub_tab {
-                    "colony" => Some("Colony"),
-                    "network" => Some("Network"),
-                    "use" => Some("Use"),
-                    "serve" => Some("Serve"),
-                    "ants" => Some("ANTS"),
-                    _ => None,
-                };
-                if let Some(lbl) = sub_label {
-                    return format!("Work · Antseed · {lbl}");
-                }
-            }
-            format!("Work · {name}")
+            (Some("Work"), name)
         }
         CloakDestination::Regents { sub, item_id } => {
             let name = match sub {
@@ -199,7 +202,7 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 RegentsSubRoute::Protocol => "Protocol",
                 RegentsSubRoute::Companion => "Phone Companion",
             };
-            format!("Regents · {name}")
+            (Some("Regents"), name)
         }
         CloakDestination::Settings { sub } => {
             let name = match sub {
@@ -214,10 +217,10 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 SettingsSubRoute::Developer => "Developer",
                 SettingsSubRoute::Feedback => "Feedback",
             };
-            format!("Settings · {name}")
+            (Some("Settings"), name)
         }
-        CloakDestination::Help { .. } => "Cloak Guide".to_owned(),
-        CloakDestination::OAuthCallbackRedacted { .. } => "Settings".to_owned(),
+        CloakDestination::Help { .. } => (None, "Cloak Guide"),
+        CloakDestination::OAuthCallbackRedacted { .. } => (None, "Settings"),
     }
 }
 

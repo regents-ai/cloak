@@ -2997,7 +2997,7 @@ mod disabled {
         SwarmMirrorChoice, SwarmToolsTab, SwarmTransportMode, local_ui_entity,
     };
     use crate::workspace::WorkspaceWindow;
-    use cloak_ui_kit::{BreakUiMode, EmptyState, PageHeader, UiSurface};
+    use cloak_ui_kit::{BreakUiMode, EmptyState, UiSurface};
     use gpui_kit::*;
 
     impl WorkspaceWindow {
@@ -3053,16 +3053,16 @@ mod disabled {
                     &r.source_url,
                 );
             }
-            UiSurface::scroll_pane("local-swarm-page")
-                .child(PageHeader::new("Swarm").subtitle("Optional P2P Serving & Swarm pack surface.").render(cx))
-                .child(UiSurface::card("local-swarm-pack-disabled", cx).child(
+            UiSurface::scroll_pane("local-swarm-page").child(
+                UiSurface::col().id("local-swarm-pack-disabled").child(
                     EmptyState::new(
                         "local-swarm-pack-disabled-empty",
-                        "P2P Serving & Swarm Pack Not Installed",
-                        "Enable the `pack-p2p-serving` feature to browse OpenFace/NostrFace catalogs and transfer models via Swarm.",
+                        "Swarm isn’t included in this build",
+                        "Choose a version of Cloak with P2P Serving to browse OpenFace and NostrFace or share models.",
                     )
                     .render(cx),
-                ))
+                ),
+            )
         }
     }
 }

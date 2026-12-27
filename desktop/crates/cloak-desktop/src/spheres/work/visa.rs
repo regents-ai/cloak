@@ -9,12 +9,12 @@ use super::shell::app_shell::{
     WindowPanelRegistry, WorkAsyncSlot, WorkPosture, render_view_blocks_with_slots,
     work_subview_visible,
 };
+#[cfg(feature = "pack-work-markets")]
 use super::state::WorkWorkbenchView;
 #[cfg(feature = "pack-work-markets")]
 use crate::spheres::settings::SettingsAnchor;
-use crate::state::AppSession;
 #[cfg(feature = "pack-work-markets")]
-use crate::state::{GuardToken, spawn_guarded};
+use crate::state::{AppSession, GuardToken, spawn_guarded};
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::security_profile::SecurityProfile;
 #[cfg(feature = "pack-work-markets")]
@@ -39,10 +39,9 @@ use cloak_pack_work_markets::visa_view::{
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination, CloudSubRoute, WorkSubRoute};
 #[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::{
-    BreakUiHarness, BreakUiMode, Btn, Format, InputCap, NoticeTone as NT, PostureBanner, Row,
-    VirtualList,
+    BreakUiHarness, BreakUiMode, Btn, EmptyState, Format, InputCap, NoticeTone as NT,
+    PostureBanner, Row, UiSurface as Ui, VirtualList,
 };
-use cloak_ui_kit::{EmptyState, UiSurface as Ui};
 #[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -51,10 +50,9 @@ use gpui_kit::component::{
 };
 #[cfg(feature = "pack-work-markets")]
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Entity, PathPromptOptions, Render,
-    Styled as _, WeakEntity, Window, WindowId, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, Styled as _, WeakEntity, Window, WindowId, px,
 };
-use gpui_kit::{Context, IntoElement, ParentElement as _};
 #[cfg(feature = "pack-work-markets")]
 use std::path::PathBuf;
 #[cfg(feature = "pack-work-markets")]
@@ -150,24 +148,6 @@ struct VisaPanelView {
     slot: WorkAsyncSlot,
     busy: Option<Command>,
     ui: VisaUi,
-}
-
-#[cfg(not(feature = "pack-work-markets"))]
-impl WorkWorkbenchView {
-    pub(super) fn render_visa_panel(
-        &self,
-        _s: &AppSession,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        Ui::col().child(
-            EmptyState::new(
-                "visa-pack-disabled",
-                "Work Markets pack not installed",
-                "Enable the optional `pack-work-markets` feature to browse Visa tasks and drafts.",
-            )
-            .render(cx),
-        )
-    }
 }
 
 #[cfg(feature = "pack-work-markets")]

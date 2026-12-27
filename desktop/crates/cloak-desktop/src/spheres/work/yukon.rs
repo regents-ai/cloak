@@ -1,28 +1,18 @@
 //! Work -> Yukon Research Workbench panel backed by `cloak-pack-work-markets`.
 
-#[cfg(feature = "pack-work-markets")]
 mod cache;
 
-#[cfg(feature = "pack-work-markets")]
 use super::pick;
-#[cfg(feature = "pack-work-markets")]
 use super::schema::WorkTabId;
-#[cfg(feature = "pack-work-markets")]
 use super::shell::app_shell::{
     WindowPanelRegistry, WorkAsyncSlot, WorkNotices, WorkPosture, render_view_blocks_with_slots,
     spawn_path_picker, work_subview_visible,
 };
-#[cfg(feature = "pack-work-markets")]
 use super::state::WorkWorkbenchView;
-#[cfg(feature = "pack-work-markets")]
 use crate::shared_shell::ShellHandle;
-#[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::{ApprovalArea, spawn_owner_presence_op};
-#[cfg(feature = "pack-work-markets")]
 use crate::state::{AppSession, CloakSphere, GuardToken, spawn_guarded};
-#[cfg(feature = "pack-work-markets")]
 use chrono::{DateTime, Duration, Utc};
-#[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::domains::yukon::{
     YukonCheckoutInspectReply, YukonCheckoutInspectRequest, YukonError, YukonFetchEvent,
     YukonFetchKind, YukonFrontierPoint, YukonLeaderboard, YukonLedgerEntry, YukonLoadState,
@@ -31,80 +21,49 @@ use cloak_desktop_service::domains::yukon::{
     YukonSubmissionOp, YukonTracePolicyVerdict, YukonTrack, classify_yukon_load_state,
     ingest_catalog_into_cache, ingest_history_into_cache,
 };
-#[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::{DesktopService, PresenceEvidence, ServiceError};
-#[cfg(feature = "pack-work-markets")]
 use cloak_pack_work_markets::yukon::{
     YUKON_INPUT_SPECS as INPUT_SPECS, YUKON_LENS_WIRE as LENS_WIRE, build_preview_cache,
     build_yukon_chat_prompt, chart_range, downsample_indices, norm_axis, op_phase_lbl,
     parse_opt_ms, parse_trial_ms,
 };
-#[cfg(feature = "pack-work-markets")]
 pub(crate) use cloak_pack_work_markets::yukon_view::YukonSubTab;
-#[cfg(feature = "pack-work-markets")]
 use cloak_pack_work_markets::yukon_view::{
     ResearchFocus, SLOT_CHECKOUT_INPUTS, SLOT_FRONTIER_CHART, SLOT_LEDGER_INPUTS, SLOT_NOTICES,
     SLOT_PARETO_CHART, SLOT_PREFLIGHT_INPUTS, SLOT_RECEIPTS_VLIST, SLOT_RESEARCH_SEARCH,
     SLOT_SEARCH, SLOT_TRACKS_VLIST, YukonCmd, YukonViewInput, build_yukon_blocks,
 };
-#[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::Btn::{Ghost, Primary};
-#[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::NoticeTone::{InfoBlue, LiveGreen, Neutral, SecurityOrange};
-#[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::{
     BreakUiHarness, BreakUiMode, Btn, EmptyState, Format, InputCap, MeterCard, PageHeader,
     PrivacyBadgeTone, Row, SearchInput, StatusPill, UiSurface, VirtualList,
 };
-#[cfg(feature = "pack-work-markets")]
 use gpui_kit::base::StyledExt as _;
-#[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-#[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-#[cfg(feature = "pack-work-markets")]
 use gpui_kit::prelude::FluentBuilder as _;
-#[cfg(feature = "pack-work-markets")]
 use gpui_kit::*;
-#[cfg(feature = "pack-work-markets")]
 use std::collections::BTreeSet;
-#[cfg(feature = "pack-work-markets")]
 use std::path::PathBuf;
-#[cfg(feature = "pack-work-markets")]
 use std::rc::Rc;
-#[cfg(feature = "pack-work-markets")]
 use uuid::Uuid;
 
-#[cfg(feature = "pack-work-markets")]
 const IN_SEARCH: usize = 0;
-#[cfg(feature = "pack-work-markets")]
 const IN_RESEARCH: usize = 12;
-#[cfg(feature = "pack-work-markets")]
 const IN_DIR: usize = 1;
-#[cfg(feature = "pack-work-markets")]
 const IN_EDITABLE: usize = 2;
-#[cfg(feature = "pack-work-markets")]
 const IN_HYP: usize = 3;
-#[cfg(feature = "pack-work-markets")]
 const IN_TARGET: usize = 4;
-#[cfg(feature = "pack-work-markets")]
 const IN_BASE: usize = 5;
-#[cfg(feature = "pack-work-markets")]
 const IN_TRIALS: usize = 6;
-#[cfg(feature = "pack-work-markets")]
 const IN_MODEL: usize = 7;
-#[cfg(feature = "pack-work-markets")]
 const IN_HARNESS: usize = 8;
-#[cfg(feature = "pack-work-markets")]
 const IN_NOTE: usize = 9;
-#[cfg(feature = "pack-work-markets")]
 const IN_TRACE_VER: usize = 10;
-#[cfg(feature = "pack-work-markets")]
 const IN_TRACE_JSON: usize = 11;
 
-#[cfg(feature = "pack-work-markets")]
 type Cx<'a> = Context<'a, YukonPanelView>;
-#[cfg(feature = "pack-work-markets")]
 type YukonDs = (
     Vec<YukonTrack>,
     Option<YukonTrack>,
@@ -113,7 +72,6 @@ type YukonDs = (
     YukonLoadState,
 );
 
-#[cfg(feature = "pack-work-markets")]
 #[derive(Default)]
 struct YukonUi {
     research: ResearchFocus,
@@ -135,7 +93,6 @@ struct YukonUi {
     win_id: Option<WindowId>,
 }
 
-#[cfg(feature = "pack-work-markets")]
 pub(crate) struct YukonPanelView {
     window_id: String,
     service: DesktopService,
@@ -156,14 +113,12 @@ pub(crate) struct YukonPanelView {
     _subs: Vec<Subscription>,
 }
 
-#[cfg(feature = "pack-work-markets")]
 impl Drop for YukonPanelView {
     fn drop(&mut self) {
         self.cancel_all();
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 impl YukonPanelView {
     fn new(
         window_id: String,
@@ -1559,7 +1514,6 @@ impl YukonPanelView {
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 impl Render for YukonPanelView {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         self.ensure_mounted(w, cx);
@@ -1712,7 +1666,6 @@ impl Render for YukonPanelView {
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 fn chart_card(id: &'static str, title: &'static str, right: String, cx: &App) -> Stateful<Div> {
     UiSurface::card(id, cx).child(
         PageHeader::new(title)
@@ -1722,7 +1675,6 @@ fn chart_card(id: &'static str, title: &'static str, right: String, cx: &App) ->
     )
 }
 
-#[cfg(feature = "pack-work-markets")]
 fn pt_color(promo: bool, front: bool, cx: &App) -> Hsla {
     match (promo, front) {
         (true, _) => cx.theme().success,
@@ -1731,7 +1683,6 @@ fn pt_color(promo: bool, front: bool, cx: &App) -> Hsla {
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 fn downsample_pts<'a>(
     pts: &[&'a YukonFrontierPoint],
     max: usize,
@@ -1747,7 +1698,6 @@ fn downsample_pts<'a>(
         .collect()
 }
 
-#[cfg(feature = "pack-work-markets")]
 pub(super) fn on_yukon_break_ui_changed(window_id: &str, mode: BreakUiMode, cx: &mut App) {
     if let Some(v) = WindowPanelRegistry::<YukonPanelView>::get(window_id, cx) {
         v.update(cx, |v, cx| {
@@ -1759,7 +1709,6 @@ pub(super) fn on_yukon_break_ui_changed(window_id: &str, mode: BreakUiMode, cx: 
     }
 }
 
-#[cfg(feature = "pack-work-markets")]
 impl WorkWorkbenchView {
     pub(super) fn render_yukon_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (wid, svc, sess, shell, work) = (
@@ -1772,34 +1721,5 @@ impl WorkWorkbenchView {
         WindowPanelRegistry::get_or_insert(&self.window_id, cx, move |cx| {
             YukonPanelView::new(wid, svc, sess, shell, work, cx)
         })
-    }
-}
-
-#[cfg(not(feature = "pack-work-markets"))]
-pub(super) fn on_yukon_break_ui_changed(
-    _window_id: &str,
-    _mode: cloak_ui_kit::BreakUiMode,
-    _cx: &mut gpui_kit::App,
-) {
-}
-
-#[cfg(not(feature = "pack-work-markets"))]
-impl super::state::WorkWorkbenchView {
-    pub(super) fn render_yukon_panel(
-        &self,
-        cx: &mut gpui_kit::Context<Self>,
-    ) -> impl gpui_kit::IntoElement {
-        use cloak_ui_kit::{EmptyState, UiSurface};
-        use gpui_kit::*;
-        UiSurface::col().child(
-            UiSurface::card("yukon-pack-disabled", cx).child(
-                EmptyState::new(
-                    "yukon-pack-disabled-empty",
-                    "Work Markets Pack Not Installed",
-                    "Enable the `pack-work-markets` feature to use Yukon Research Workbench.",
-                )
-                .render(cx),
-            ),
-        )
     }
 }

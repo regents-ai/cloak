@@ -22,7 +22,6 @@ use cloak_ui_kit::{
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 
-use crate::spheres::shared_integration::external_url_btn;
 use crate::workspace::WorkspaceWindow;
 
 use super::models::{PrivateListRow, mask_if_shielded, sanitize_untrusted as clean};
@@ -425,7 +424,7 @@ impl WorkspaceWindow {
                 );
                 setup_rows.push(Row::selectable(
                     format!("vpn-step-cmd-{n}"),
-                    format!("Step {n} · {}", step.label),
+                    step.label.clone(),
                     step.command.clone(),
                     true,
                     copy_btn,
@@ -440,29 +439,19 @@ impl WorkspaceWindow {
                 Refresh,
                 cx,
             );
-            let releases_btn = external_url_btn(
-                self.service.clone(),
-                self.window_id.clone(),
-                (
-                    "vpn-open-releases",
-                    format!("Releases v{GNOSIS_VPN_LATEST_VERSION} ↗"),
-                    Btn::Ghost,
-                    "vpn-open-releases",
-                ),
-                GNOSIS_VPN_RELEASES_URL.to_owned(),
+            let releases_btn = Self::external_link(
+                "vpn-open-releases",
+                format!("Releases v{GNOSIS_VPN_LATEST_VERSION}"),
+                GNOSIS_VPN_RELEASES_URL,
                 false,
+                cx,
             );
-            let genesis_btn = external_url_btn(
-                self.service.clone(),
-                self.window_id.clone(),
-                (
-                    "vpn-open-genesis",
-                    "Gnosis VPN Genesis ↗",
-                    Btn::Ghost,
-                    "vpn-open-genesis",
-                ),
-                GNOSIS_VPN_GENESIS_URL.to_owned(),
+            let genesis_btn = Self::external_link(
+                "vpn-open-genesis",
+                "Gnosis VPN Genesis",
+                GNOSIS_VPN_GENESIS_URL,
                 false,
+                cx,
             );
             let step_after_cmds = guide.steps.len() + 1;
             setup_rows.push(Row::sub(

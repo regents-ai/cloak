@@ -2854,7 +2854,7 @@ impl WorkspaceWindow {
         st: &PfState,
         rail: Rail,
         preview: bool,
-    ) -> (&'static str, NoticeTone, String, bool) {
+    ) -> (&'static str, NoticeTone, Option<SharedString>, bool) {
         let ov = st.active_rail == Rail::Overview;
         let p = self
             .service
@@ -2864,20 +2864,21 @@ impl WorkspaceWindow {
             _ if preview => (
                 "Preview",
                 NoticeTone::InfoBlue,
-                "Live status checks pause during preview.".into(),
+                Some("Live status checks pause during preview.".into()),
             ),
-            _ if p.requires_hard_teardown => {
-                (p.short_human_status(), NoticeTone::Neutral, p.detail)
-            }
+            _ if p.requires_hard_teardown => (p.short_human_status(), NoticeTone::Neutral, None),
             _ if pack_unavail => (
                 "Optional pack",
                 NoticeTone::Neutral,
-                format!(
-                    "{} requires the optional private-crypto pack.",
-                    rail.spec().short_label
+                Some(
+                    format!(
+                        "{} requires the optional private-crypto pack.",
+                        rail.spec().short_label
+                    )
+                    .into(),
                 ),
             ),
-            _ if !p.network_allowed => (p.short_human_status(), NoticeTone::Neutral, p.detail),
+            _ if !p.network_allowed => (p.short_human_status(), NoticeTone::Neutral, None),
             Some(rt) => {
                 use RailConnectionState as C;
                 let tone = match rt.connection {
@@ -2899,18 +2900,18 @@ impl WorkspaceWindow {
                 (
                     pick(is_pp, "Wallet connected", rt.connection.label()),
                     tone,
-                    detail,
+                    Some(detail.into()),
                 )
             }
             None if st.runtime.status_gen.is_some() => (
                 "Checking…",
                 NoticeTone::InfoBlue,
-                "Checking wallet and rail status…".into(),
+                Some("Checking wallet and rail status…".into()),
             ),
             None => (
                 "Not connected",
                 NoticeTone::Neutral,
-                rail.spec().summary.to_owned(),
+                Some(rail.spec().summary.into()),
             ),
         };
         (
@@ -2951,7 +2952,7 @@ impl WorkspaceWindow {
         let dis = probing || teardown || preview || st.sync.locked || self.session.read(cx).locked;
         let act = Btn::view(id, lbl, Btn::Ghost, dis, cb, cx);
         let right = Btn::pair(StatusPill::label(badge, tone, cx), act);
-        Row::sub(rail.spec().title, detail, right, cx)
+        Row::custom(rail.spec().title, detail, right, cx).into_any_element()
     }
 
     fn review_rail_website(&self, url: &'static str, window: &mut Window, cx: &mut Context<Self>) {

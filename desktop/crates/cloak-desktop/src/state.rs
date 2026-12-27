@@ -86,7 +86,7 @@ pub(crate) const PEARL_DESCRIPTION: &str = concat!(
 );
 
 pub(crate) mod gallery {
-    use cloak_ui_kit::{BrandMark, Btn, LucideIcon, NoticeTone, ThemeTokens, UiSurface};
+    use cloak_ui_kit::{BrandMark, LucideIcon, NoticeTone, ThemeTokens, UiSurface};
     use gpui_kit::component::{
         Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -133,15 +133,15 @@ pub(crate) mod gallery {
             cx.stop_propagation();
             navigate(this, w, cx);
         };
-        let launch = Btn::act(id, verb, Btn::Ghost, cx.listener(open))
-            .accessibility_label(format!("{verb} {title}"));
+        let launch =
+            icon(id, format!("{verb} {title}"), LucideIcon::ArrowRight).on_click(cx.listener(open));
         let tok = ThemeTokens::of(cx);
         let hover = tok.fg.opacity(if tok.dark { 0.055 } else { 0.045 });
         let press = tok.fg.opacity(if tok.dark { 0.115 } else { 0.095 });
         let card = base
             .relative()
             .group(GROUP)
-            .rounded(px(10.))
+            .rounded(px(ThemeTokens::RADIUS_CARD))
             .overflow_hidden()
             .cursor_pointer()
             .on_click(cx.listener(open))
@@ -150,7 +150,7 @@ pub(crate) mod gallery {
                     .id(format!("gallery-card-tint-{key}"))
                     .absolute()
                     .inset_0()
-                    .rounded(px(9.))
+                    .rounded(px(ThemeTokens::RADIUS_CARD - 1.))
                     .group_hover(GROUP, |s| s.bg(hover))
                     .group_active(GROUP, |s| s.bg(press)),
             )
@@ -162,8 +162,8 @@ pub(crate) mod gallery {
                         .top_0()
                         .right_0()
                         // GPUI caps radii at half the box size. Keep the blue tip inside the padding.
-                        .size(px(20.))
-                        .rounded_tr(px(10.))
+                        .size(px(ThemeTokens::RADIUS_CARD * 2.))
+                        .rounded_tr(px(ThemeTokens::RADIUS_CARD))
                         .bg(linear_gradient(
                             45.,
                             linear_color_stop(blue.opacity(0.), 0.68),
@@ -184,13 +184,7 @@ pub(crate) mod gallery {
                 toggle_pin(key.clone(), cx);
                 cx.notify(owner);
             });
-        (
-            card,
-            UiSurface::row_wrap()
-                .gap_1()
-                .child(action(launch))
-                .child(pin),
-        )
+        (card, UiSurface::row_wrap().gap_1().child(launch).child(pin))
     }
 }
 

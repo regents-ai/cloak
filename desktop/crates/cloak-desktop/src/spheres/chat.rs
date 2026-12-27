@@ -114,8 +114,13 @@ const PICKER_SPEC: AgentDetailsSpec = AgentDetailsSpec {
 };
 
 impl WorkspaceWindow {
-    pub(crate) fn render_chat_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_chat_sphere(
+        &self,
+        pane_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         ChatSphereSurface {
+            pane_width,
             parent: cx.entity().clone(),
             service: self.service.clone(),
             chat_input: self.chat_input.clone(),
@@ -128,6 +133,7 @@ impl WorkspaceWindow {
 
 #[derive(IntoElement)]
 struct ChatSphereSurface {
+    pane_width: Pixels,
     parent: Entity<WorkspaceWindow>,
     service: DesktopService,
     chat_input: Entity<TextareaState>,
@@ -448,9 +454,10 @@ impl RenderOnce for ChatSphereSurface {
         let (saved_sb, saved_rail) = load_pane_prefs(&win_id, w, cx);
         let (vp, fs) = (w.viewport_size(), cx.theme().font_size);
         let narrow_320 = is_chat_narrow_320(&win_id, cx);
-        let compact = narrow_320 || vp.width < px(626.) + fs * 18. || vp.height < fs * 33.;
-        let tight = narrow_320 || vp.width < px(72.) + fs * 28.;
-        let wide_rail = should_auto_show_project_rail(f32::from(vp.width), compact, narrow_320);
+        let compact = narrow_320 || self.pane_width < px(554.) + fs * 18. || vp.height < fs * 33.;
+        let tight = narrow_320 || self.pane_width < fs * 28.;
+        let wide_rail =
+            should_auto_show_project_rail(f32::from(self.pane_width), compact, narrow_320);
         let live_seq = self.parent.read(cx).chat_sidebar_toggle_seq;
 
         let ui = w.use_keyed_state("cloak-chat-ui-state", cx, |w, cx| {

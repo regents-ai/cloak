@@ -12,7 +12,13 @@ mod arkhai_break_ui;
 mod bio_panel;
 pub(crate) mod bio_viewer;
 mod darkbloom;
+#[cfg(feature = "pack-work-markets")]
 mod imd;
+#[cfg(not(feature = "pack-work-markets"))]
+mod imd {
+    pub(super) fn refresh_imd_panel(_window_id: &str, _cx: &mut gpui_kit::App) {}
+    pub(super) fn suspend_imd_panel(_window_id: &str, _locked: bool, _cx: &mut gpui_kit::App) {}
+}
 mod panels;
 mod poidh;
 mod schema;
@@ -21,7 +27,18 @@ mod state;
 mod taskmarket;
 mod taskmarket_ops;
 mod visa;
+#[cfg(feature = "pack-work-markets")]
 mod yukon;
+
+#[cfg(not(feature = "pack-work-markets"))]
+mod yukon {
+    pub(super) fn on_yukon_break_ui_changed(
+        _window_id: &str,
+        _mode: cloak_ui_kit::BreakUiMode,
+        _cx: &mut gpui_kit::App,
+    ) {
+    }
+}
 
 use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;

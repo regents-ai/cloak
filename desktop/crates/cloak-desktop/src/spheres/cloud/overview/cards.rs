@@ -4,7 +4,7 @@ use super::{CloudProviderKey, CloudProviderSchema, CloudUiState, tag_accent_hex}
 use cloak_core::provider_registry::{
     CloudPrivacyTag, EvaluatedPrivacyTaxonomy, EvaluatedProviderMode, ModelStyleTag,
 };
-use cloak_ui_kit::UiSurface;
+use cloak_ui_kit::{BrandMark, Btn, LucideIcon, UiSurface};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
@@ -103,6 +103,47 @@ pub(super) fn provider_card_copy(
     (line, warn)
 }
 
+fn card_filter(
+    id: String,
+    text: (&'static str, String, String),
+    color: Hsla,
+    selected: bool,
+    dimmed: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Button {
+    let (short, tip, label) = text;
+    Btn::interactive(id, on_click)
+        .ghost()
+        .xsmall()
+        .toggled(selected)
+        .px(px(5.))
+        .h(px(21.))
+        .rounded(px(5.))
+        .bg(color.opacity(if dimmed { 0.045 } else { 0.10 }))
+        .when(selected, |b| b.border_1().border_color(color.opacity(0.65)))
+        .accessibility_label(label)
+        .tooltip(tip)
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(10.5))
+                .font_medium()
+                .text_color(if dimmed {
+                    cx.theme().muted_foreground
+                } else {
+                    cx.theme().foreground
+                })
+                .when_else(
+                    selected,
+                    |r| r.child(BrandMark::icon(LucideIcon::Check, 11.)),
+                    |r| r.child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(color)),
+                )
+                .child(short),
+        )
+}
+
 pub(super) fn render_card_type_dots<V: 'static>(
     (key, mode, model_styles): (
         CloudProviderKey,
@@ -136,7 +177,7 @@ pub(super) fn render_card_type_dots<V: 'static>(
         .justify_end()
         .items_center()
         .pt(px(2.))
-        .gap(px(2.))
+        .gap(px(4.))
         .when(pinned, |el| el.pr(px(12.)))
         .children(tags.iter().filter_map(|&tag| {
             let meta = taxonomy.tags.iter().find(|t| t.id == tag)?;
@@ -161,88 +202,39 @@ pub(super) fn render_card_type_dots<V: 'static>(
                 meta.label.clone()
             };
             let a11y = format!("Filter by {tip} · {}{mode_note}", key.short_label());
-            let fg = if dimmed {
-                cx.theme().muted_foreground
-            } else {
-                cx.theme().foreground
-            };
             let on_tag = on_tag.clone();
-            Some(
-                Button::new(format!("provider-tag-{}-{tag:?}", key.id()))
-                    .ghost()
-                    .xsmall()
-                    .px(px(5.))
-                    .h(px(20.))
-                    .active(|s| s.opacity(0.88))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(color.opacity(if dimmed { 0.2 } else { 0.45 }))
-                    .bg(color.opacity(if dimmed { 0.05 } else { 0.14 }))
-                    .accessibility_label(a11y)
-                    .tooltip(tip)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        on_tag(tag, this, cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(div().size(px(5.)).rounded_full().flex_shrink_0().bg(color))
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .font_medium()
-                                    .text_color(fg)
-                                    .child(short),
-                            ),
-                    ),
-            )
+            Some(card_filter(
+                format!("provider-tag-{}-{tag:?}", key.id()),
+                (short, tip, a11y),
+                color,
+                selected.contains(&tag),
+                dimmed,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    on_tag(tag, this, cx);
+                }),
+                cx,
+            ))
         }))
         .when(has_abliterated, |row| {
             let style = ModelStyleTag::Abliterated;
             let dimmed = !selected_styles.is_empty() && !selected_styles.contains(&style);
-            let mut color = Hsla::from(rgb(style.accent_hex(dark)));
-            color.a = if dimmed { 0.35 } else { 0.95 };
-            let fg = if dimmed {
-                cx.theme().muted_foreground
-            } else {
-                cx.theme().foreground
-            };
-            row.child(
-                Button::new(format!("provider-style-{}-Abliterated", key.id()))
-                    .ghost()
-                    .xsmall()
-                    .px(px(5.))
-                    .h(px(20.))
-                    .active(|s| s.opacity(0.88))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(color.opacity(if dimmed { 0.2 } else { 0.45 }))
-                    .bg(color.opacity(if dimmed { 0.05 } else { 0.14 }))
-                    .accessibility_label(format!(
-                        "Filter by abliterated models · {}",
-                        key.short_label()
-                    ))
-                    .tooltip("Abliterated models")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        on_style(style, this, cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(div().size(px(5.)).rounded_full().flex_shrink_0().bg(color))
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .font_medium()
-                                    .text_color(fg)
-                                    .child("Abliterated"),
-                            ),
-                    ),
-            )
+            row.child(card_filter(
+                format!("provider-style-{}-Abliterated", key.id()),
+                (
+                    "Abliterated",
+                    "Abliterated models".to_owned(),
+                    format!("Filter by abliterated models · {}", key.short_label()),
+                ),
+                rgb(style.accent_hex(dark)).into(),
+                selected_styles.contains(&style),
+                dimmed,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    on_style(style, this, cx);
+                }),
+                cx,
+            ))
         })
 }
 
@@ -258,13 +250,19 @@ fn filter_pill(
     let inner = h_flex()
         .items_center()
         .gap(px(5.))
-        .child(
-            div()
-                .w(px(11.))
-                .h(px(5.))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(accent),
+        .when_else(
+            active,
+            |r| r.child(BrandMark::icon(LucideIcon::Check, 11.)),
+            |r| {
+                r.child(
+                    div()
+                        .w(px(11.))
+                        .h(px(5.))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(accent),
+                )
+            },
         )
         .child(
             div()
@@ -277,12 +275,12 @@ fn filter_pill(
                 })
                 .child(label.into()),
         );
-    Button::new(id)
+    Btn::interactive(id, on_click)
         .xsmall()
         .ghost()
         .toggled(active)
-        .min_h(px(24.))
-        .active(|s| s.opacity(0.88))
+        .min_h(px(25.))
+        .px(px(7.))
         .rounded(px(7.))
         .border_1()
         .border_color(if active {
@@ -293,7 +291,6 @@ fn filter_pill(
         .when(active, |b| b.bg(accent.opacity(0.14)))
         .accessibility_label(a11y)
         .tooltip(tip)
-        .on_click(on_click)
         .child(inner)
 }
 

@@ -51,9 +51,6 @@ impl Render for RegentsWorkbenchView {
         ) {
             wb = wb.toolbar(self.prediction_tabs(window, cx));
         }
-        if let Some(card) = product_card(self.st.active_slug) {
-            wb = wb.child(UiSurface::bar().child(card.guide(cx)));
-        }
         wb = match self.st.active_slug {
             RegentsSlug::Gallery => wb.child(self.render_all_apps_gallery(&sess, online, cx)),
             RegentsSlug::Mobile if mode == BreakUiMode::Normal => {
@@ -152,19 +149,24 @@ impl RegentsWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let items = REGENTS_PRODUCTS.map(|s| (s.slug, s.display_title));
-        let weak = cx.weak_entity();
-        SectionTabs::compact(
-            "regents-compact-slugs",
-            "regents-cslug",
-            &items,
-            self.st.active_slug,
-            move |s, w, cx| {
-                let _ = weak.update(cx, |t, cx| t.select_slug(s, w, cx));
-            },
-            window,
-            cx,
-        )
+        let items = REGENTS_PRODUCTS.iter().enumerate().map(|(ix, s)| {
+            (
+                s.slug,
+                format!("regents-cslug-{ix}"),
+                s.display_title.into(),
+                None,
+            )
+        });
+        div()
+            .id("regents-compact-slugs")
+            .child(SectionTabs::segmented(
+                items,
+                Some(self.st.active_slug),
+                window.viewport_size().width - px(80.),
+                window,
+                cx,
+                cx.listener(|t, slug: &RegentsSlug, w, cx| t.select_slug(*slug, w, cx)),
+            ))
     }
 
     pub(super) fn prediction_tabs(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -335,7 +337,10 @@ impl RegentsWorkbenchView {
         PageHeader::new(sp.display_title)
             .subtitle(sp.detail)
             .mark(Self::product_mark(sp, 34.))
-            .right(Btn::pair(agents_btn, web_btn))
+            .right(
+                Btn::pair(agents_btn, web_btn)
+                    .children(product_card(self.st.active_slug).map(|c| c.guide(cx))),
+            )
             .render(cx)
             .id("regents-product-header")
     }

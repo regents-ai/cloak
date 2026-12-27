@@ -2,7 +2,6 @@ use super::WorkspaceWindow;
 use crate::shared_shell::{ShellHandle, ShellHost};
 use crate::spheres::chat::popout::{self, PopOutCommand, PopOutHost};
 use crate::spheres::settings::SettingsAnchor;
-use crate::state::CloakSphere;
 use cloak_desktop_service::DesktopService;
 use cloak_platform::TrayAction;
 use cloak_platform::chrome::CloakDestination;
@@ -30,7 +29,7 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
     }
 
     #[cfg(feature = "pack-work-markets")]
-    fn sphere_visible(&self, sphere: CloakSphere, cx: &App) -> Option<bool> {
+    fn sphere_visible(&self, sphere: crate::state::CloakSphere, cx: &App) -> Option<bool> {
         let ws = self.upgrade()?;
         let w = ws.read(cx);
         Some(w.active_sphere == sphere && !w.help_open)
@@ -65,7 +64,7 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
         feature = "pack-p2p-serving",
         feature = "pack-regents-network"
     ))]
-    fn select_sphere(&self, sphere: CloakSphere, w: &mut Window, cx: &mut App) {
+    fn select_sphere(&self, sphere: crate::state::CloakSphere, w: &mut Window, cx: &mut App) {
         defer_navigation(self, w, cx, move |ws, w, cx| {
             ws.select_sphere(sphere, w, cx)
         });
@@ -126,7 +125,7 @@ impl ShellHost for WeakEntity<WorkspaceWindow> {
         {
             return false;
         }
-        self.select_sphere(CloakSphere::Chat, w, cx);
+        self.select_sphere(crate::state::CloakSphere::Chat, w, cx);
         true
     }
 

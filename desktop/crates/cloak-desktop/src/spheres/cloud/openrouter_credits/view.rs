@@ -2,7 +2,6 @@
 
 use super::super::detail::ProviderPanel;
 use super::super::state::CloudPostureStamp;
-use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;
 use chrono::Utc;
@@ -122,20 +121,11 @@ impl WorkspaceWindow {
                 },
             )
             .child(div().flex_1())
-            .child(Btn::v_win_act(
+            .child(Self::external_link(
                 "or-credits-docs-btn",
                 "MPP Docs",
-                Btn::Ghost,
-                |this, w, cx| {
-                    open_external_url_confirm_dialog(
-                        &this.service,
-                        this.window_id.clone(),
-                        "or-credits-docs-btn",
-                        OPENROUTER_DOCS_URL.into(),
-                        w,
-                        cx,
-                    );
-                },
+                OPENROUTER_DOCS_URL,
+                false,
                 cx,
             ));
 
@@ -148,20 +138,11 @@ impl WorkspaceWindow {
         };
         let mgmt_controls = UiSurface::row_wrap()
             .gap_1()
-            .child(Btn::v_win_act(
+            .child(Self::external_link(
                 "or-mgmt-create-link",
                 "Create Key…",
-                Btn::Ghost,
-                |this, w, cx| {
-                    open_external_url_confirm_dialog(
-                        &this.service,
-                        this.window_id.clone(),
-                        "or-mgmt-create-link",
-                        OPENROUTER_MANAGEMENT_KEYS_URL.into(),
-                        w,
-                        cx,
-                    );
-                },
+                OPENROUTER_MANAGEMENT_KEYS_URL,
+                false,
                 cx,
             ))
             .child(Btn::of(
@@ -514,22 +495,7 @@ impl WorkspaceWindow {
                 setup_rows.push(Row::sub(
                     format!("Card option also offered ({card_total})"),
                     "OpenRouter offered Stripe Link MPP for this quote (US/Canada Link accounts via link-cli).",
-                    Btn::v_win_act(
-                        "or-link-cli-docs",
-                        "Link CLI Guide",
-                        Btn::Ghost,
-                        |this, w, cx| {
-                            open_external_url_confirm_dialog(
-                                &this.service,
-                                this.window_id.clone(),
-                                "or-link-cli-docs",
-                                OPENROUTER_LINK_CLI_DOCS_URL.into(),
-                                w,
-                                cx,
-                            );
-                        },
-                        cx,
-                    ),
+                    Self::external_link("or-link-cli-docs", "Link CLI Guide", OPENROUTER_LINK_CLI_DOCS_URL, false, cx),
                     cx,
                 ));
             }
@@ -596,20 +562,10 @@ impl WorkspaceWindow {
                         OpenRouterPurchasePhase::NeedsSupport | OpenRouterPurchasePhase::Failed
                     ),
                     |el| {
-                        el.child(Btn::v_win_act(
-                            format!("or-support-{rec_id}"),
-                            "Support",
-                            Btn::Ghost,
-                            |this, w, cx| {
-                                open_external_url_confirm_dialog(
-                                    &this.service,
-                                    this.window_id.clone(),
-                                    "or-support-link",
-                                    OPENROUTER_SUPPORT_URL.into(),
-                                    w,
-                                    cx,
-                                );
-                            },
+                        el.child(Self::external_url_btn(
+                            (format!("or-support-{rec_id}"), "Support", "or-support-link"),
+                            OPENROUTER_SUPPORT_URL,
+                            false,
                             cx,
                         ))
                     },

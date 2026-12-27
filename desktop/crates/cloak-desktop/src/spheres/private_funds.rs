@@ -30,9 +30,7 @@ use cloak_desktop_service::{
     DesktopService, LifecycleEvent, PresenceEvidence, ServiceError, ServiceSnapshot,
 };
 use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute};
-use cloak_ui_kit::{
-    BreakUiHarness, BreakUiMode, NoticeTone, PostureBanner, UiSurface, VaultWorkbench, WindowStore,
-};
+use cloak_ui_kit::{BreakUiHarness, BreakUiMode, NoticeTone, PostureBanner, WindowStore};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -616,39 +614,18 @@ impl WorkspaceWindow {
                     .into_any_element()
             })
         }));
-        let mut wb = VaultWorkbench::new(
-            "private-funds-workbench",
-            "private-funds-main-pane",
-            !show_sidebar,
-        )
-        .top_toolbar(div().px_3().pt_3().child(self.render_shared_toolbar(
-            &st,
-            &sess,
-            &posture,
-            show_sidebar,
-            window,
-            cx,
-        )))
-        .notices(notice_els)
-        .maybe_modal(
-            (!sess.private_locked())
-                .then(|| {
-                    self.render_active_private_modal(&st, sess.tor_available, locked_or_off, cx)
-                })
-                .flatten(),
-        )
-        .asset_section({
-            let body = self.render_active_rail_content(&st, &sess, &funds, &posture, cx);
-            if let Some(card) = rail_value_card(st.active_rail) {
-                UiSurface::col()
-                    .child(UiSurface::bar().justify_end().child(card.guide(cx)))
-                    .child(body)
-                    .into_any_element()
-            } else {
-                body
-            }
-        })
-        .maybe_tx_section(shared_list);
+        let mut wb = self
+            .money_workbench(&st, &sess, &posture, show_sidebar, window, cx)
+            .notices(notice_els)
+            .maybe_modal(
+                (!sess.private_locked())
+                    .then(|| {
+                        self.render_active_private_modal(&st, sess.tor_available, locked_or_off, cx)
+                    })
+                    .flatten(),
+            )
+            .asset_section(self.render_active_rail_content(&st, &sess, &funds, &posture, cx))
+            .maybe_tx_section(shared_list);
         if show_sidebar {
             wb = wb.sidebar(self.render_rail_sidebar(&st, cx));
         }

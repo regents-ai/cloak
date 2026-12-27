@@ -18,7 +18,7 @@ use crate::state::AppSession;
 use cloak_ui_kit::{
     ActionBar, BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, EmptyState,
     Format, LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PostureBanner, Row, SectionTabs,
-    SidebarShell, StatusPill, ThemeTokens, UiSurface, VirtualList,
+    SidebarShell, StatusPill, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -412,59 +412,47 @@ impl WorkWorkbenchView {
         window: &mut Window,
         cx: &mut Cx,
     ) -> impl IntoElement {
-        let tokens = ThemeTokens::of(cx);
-        let active_ix = WORK_TAB_SPECS
-            .iter()
-            .position(|spec| spec.id == self.active_tab)
-            .unwrap_or(0);
-        let position = SectionTabs::tab_position("work-compact-tabs", active_ix, window, cx);
-        let menu_items: Vec<(WorkTabId, SharedString, bool)> = WORK_TAB_SPECS
-            .iter()
-            .map(|spec| {
-                let is_live = self.is_work_tab_live_running(spec.id, sess, cx);
-                (
-                    spec.id,
-                    work_tab_ax_label(spec.label, is_live).into(),
-                    self.active_tab == spec.id,
-                )
-            })
-            .collect();
+        let show_active_name = window.viewport_size().width >= window.rem_size() * 36.;
         let weak = cx.weak_entity();
+        let mut menu_items = Vec::with_capacity(WORK_TAB_SPECS.len());
         let tabs = WORK_TAB_SPECS.iter().enumerate().map(|(ix, spec)| {
             let tab = spec.id;
             let selected = self.active_tab == tab;
             let is_live = self.is_work_tab_live_running(tab, sess, cx);
+            let label = SharedString::from(work_tab_ax_label(spec.label, is_live));
+            menu_items.push((tab, label.clone(), selected));
             let inner = h_flex()
                 .items_center()
                 .gap_1p5()
                 .child(work_tab_mark(tab, 15.0, cx))
-                .child(div().text_xs().font_medium().child(spec.label))
+                .when(show_active_name && selected, |r| {
+                    r.child(div().text_xs().font_medium().child(spec.label))
+                })
                 .when(is_live, |r| {
                     r.child(
                         StatusPill::dot(NoticeTone::LiveGreen, 7.0, cx)
                             .id(format!("work-clive-dot-{}", spec.slug)),
                     )
                 });
-            let mut b = Btn::interactive(
+            let b = Btn::interactive(
                 format!("work-ctab-{ix}"),
                 cx.listener(move |this, _, w, cx| this.select_tab(tab, w, cx)),
-            )
-            .ghost()
-            .xsmall()
-            .aria_selected(selected)
-            .accessibility_label(work_tab_ax_label(spec.label, is_live))
-            .child(inner);
-            b = if selected {
-                b.bg(tokens.nav_active_bg).text_color(tokens.nav_active_fg)
-            } else {
-                b.text_color(tokens.nav_muted_fg)
-            };
+            );
+            let b = SectionTabs::tab(b, selected, cx)
+                .px(px(7.))
+                .accessibility_label(label.clone())
+                .tooltip(label)
+                .child(inner);
             h_flex()
                 .flex_shrink_0()
                 .items_center()
                 .child(b)
                 .children(self.render_notify_dot(spec, "work-compact", cx))
         });
+        let strip = SectionTabs::track(cx)
+            .id("work-compact-tabs")
+            .flex_wrap()
+            .children(tabs);
         let overflow = div()
             .flex_shrink_0()
             .pl_1()
@@ -498,26 +486,7 @@ impl WorkWorkbenchView {
                         })
                     }),
             );
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .items_center()
-            .gap_1()
-            .child(
-                h_flex()
-                    .id("work-compact-tabs")
-                    .track_scroll(&position)
-                    .flex_1()
-                    .min_w_0()
-                    .min_h(rems(2.3))
-                    .items_center()
-                    .gap_1()
-                    .pr_2()
-                    .map(SectionTabs::horizontal_scroll)
-                    .children(tabs),
-            )
-            .child(overflow)
+        strip.flex_shrink_0().child(overflow)
     }
 
     fn render_tab_rail(&self, sess: &AppSession, cx: &Cx) -> impl IntoElement {
@@ -738,12 +707,10 @@ impl WorkWorkbenchView {
             .when(show_facets, |row| {
                 let plur = Format::plural(total, spec.item_nouns.0, spec.item_nouns.1);
                 let count = super::pick(shown == total, plur.clone(), format!("{shown} of {plur}"));
-                let facets = h_flex()
+                let facets = SectionTabs::track(cx)
                     .id("work-facet-strip")
-                    .min_w_0()
-                    .gap_1()
-                    .when(compact, |r| SectionTabs::horizontal_scroll(r.w_full()))
-                    .when(!compact, |r| r.flex_wrap())
+                    .flex_wrap()
+                    .when(compact, |r| r.w_full())
                     .children(spec.facets_pipe.split('|').map(|f| {
                         let owned = f.to_owned();
                         let cb = cx.listener(move |this, _, _, cx| {
@@ -751,12 +718,12 @@ impl WorkWorkbenchView {
                             this.reset_scroll();
                             cx.notify();
                         });
-                        div().flex_shrink_0().child(Btn::choice(
-                            format!("work-facet-{}-{f}", spec.slug),
-                            f,
-                            self.active_facet == f,
-                            cb,
-                        ))
+                        let active = self.active_facet == f;
+                        SectionTabs::tab(
+                            Btn::choice(format!("work-facet-{}-{f}", spec.slug), f, active, cb),
+                            active,
+                            cx,
+                        )
                     }));
                 row.child(facets)
                     .child(div().flex_shrink_0().child(UiSurface::quiet(count, cx)))

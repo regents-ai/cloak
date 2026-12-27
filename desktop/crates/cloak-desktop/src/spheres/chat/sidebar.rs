@@ -6,7 +6,8 @@ use super::{ChatCtx, ChatViewCtx};
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::{ChatMode, ConversationThread, ThreadSidebarSummary};
 use cloak_ui_kit::{
-    Btn, Format, NoticeTone, SearchInput, SidebarShell, StatusPill, ThemeTokens, UiSurface,
+    BrandMark, Btn, Format, LucideIcon, NavRow, NoticeTone, SearchInput, SidebarShell, StatusPill,
+    UiSurface,
 };
 use gpui_kit::base::input::{Enter, Escape};
 use gpui_kit::component::{
@@ -242,7 +243,6 @@ fn render_row(
 ) -> Stateful<Div> {
     let preview = ctx.parent.read(cx).is_any_break_ui_active(cx);
     let popped = popout::is_thread_popped_out(&t.id, cx);
-    let tok = ThemeTokens::of(cx);
     let badge = if t.persistence_error.is_some() {
         Some(("Save failed", NoticeTone::ErrorRed))
     } else if t.draft_unavailable {
@@ -254,33 +254,37 @@ fn render_row(
     } else {
         None
     };
-    let title = format!(
-        "{}{}",
-        Format::pick(t.pinned, "★ ", ""),
-        Format::end_truncate(&t.title, 28)
-    );
     let tid = t.id.clone();
-    let sel = ctx
-        .btn(
-            format!("chat-select-{}", t.id),
-            title,
-            Btn::Ghost,
-            preview,
-            move |c, w, cx| {
-                if active {
-                    if fw {
-                        c.ui_set(cx, |u| u.sidebar_open = false);
-                    }
-                    return;
+    let selection = ctx.clone();
+    let sel = NavRow::new(
+        format!("chat-select-{}", t.id),
+        t.title.clone(),
+        move |_, w, cx| {
+            let c = &selection;
+            if active {
+                if fw {
+                    c.ui_set(cx, |u| u.sidebar_open = false);
                 }
-                c.saved_work.update(cx, |e, cx| e.sync(w, cx));
-                let next = c.service.workspace_select_thread(&tid).active_thread_id;
-                // A clicked row already matches. Refresh results for its draft without erasing the query.
-                c.ui_set(cx, |u| u.search.clear());
-                finish_switch(c, next, fw, w, cx);
-            },
-        )
-        .flex_1();
+                return;
+            }
+            c.saved_work.update(cx, |e, cx| e.sync(w, cx));
+            let next = c.service.workspace_select_thread(&tid).active_thread_id;
+            // A clicked row already matches. Refresh results for its draft without erasing the query.
+            c.ui_set(cx, |u| u.search.clear());
+            finish_switch(c, next, fw, w, cx);
+        },
+    )
+    .disabled(preview)
+    .selected(active)
+    .pinned(t.pinned)
+    .a11y(format!(
+        "{} · {} · {}{}",
+        t.title,
+        t.mode.label(),
+        t.updated_at,
+        if t.pinned { " · Pinned" } else { "" },
+    ))
+    .tooltip(t.title.clone());
     let ctx_c = ctx.clone();
     let (id, name) = (t.id.clone(), t.title.clone());
     let items = [
@@ -308,29 +312,27 @@ fn render_row(
     };
     let mut card = UiSurface::col()
         .id(format!("chat-thread-row-{}", t.id))
-        .p_1()
-        .rounded_md()
-        .when(active, |el| el.bg(tok.nav_active_bg))
         .child(
-            h_between(4.)
-                .child(sel.tooltip(format!(
-                    "{} · {} · {}",
-                    t.title,
-                    t.mode.label(),
-                    t.updated_at
-                )))
-                .child(
-                    Button::new(format!("chat-thread-actions-{}", t.id))
-                        .ghost()
-                        .small()
-                        .label("•••")
-                        .disabled(preview)
-                        .accessibility_label("Conversation actions")
-                        .dropdown_menu(menu.clone()),
-                ),
+            sel.trailing(
+                Button::new(format!("chat-thread-actions-{}", t.id))
+                    .ghost()
+                    .xsmall()
+                    .size(px(26.))
+                    .p_0()
+                    .child(BrandMark::icon(LucideIcon::Ellipsis, 15.))
+                    .disabled(preview)
+                    .accessibility_label("Conversation actions")
+                    .tooltip("Conversation actions")
+                    .dropdown_menu(menu.clone()),
+            )
+            .render(cx),
         )
         .when_some(badge, |card, (label, tone)| {
-            card.child(StatusPill::label(label.to_owned(), tone, cx))
+            card.child(
+                div()
+                    .pl_2()
+                    .child(StatusPill::label(label.to_owned(), tone, cx)),
+            )
         });
     let ui = ctx.ui.read(cx);
     if ui.s.renaming_thread_id.as_ref() == Some(&t.id) {

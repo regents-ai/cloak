@@ -639,6 +639,11 @@ impl WorkspaceWindow {
             .release()
             .map(|r| r.download_url.as_str())
             .unwrap_or(RELEASES_PAGE_URL);
+        let label = Format::pick(
+            source == RELEASES_PAGE_URL,
+            "Cloak releases on GitHub",
+            source,
+        );
         let destination = source.to_owned();
         let rel_link = Button::new("settings-release-page")
             .ghost()
@@ -662,7 +667,7 @@ impl WorkspaceWindow {
                             .min_w_0()
                             .whitespace_normal()
                             .text_xs()
-                            .child(source.to_owned()),
+                            .child(label.to_owned()),
                     ),
             );
         p.sec("settings-host-os-section", "", Some(A::Updates));

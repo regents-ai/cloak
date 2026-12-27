@@ -2451,8 +2451,7 @@ mod enabled {
 mod disabled {
     use crate::spheres::local::state::{LocalUiState, local_ui_entity};
     use crate::workspace::WorkspaceWindow;
-    use cloak_pack_sdk::PACK_MANIFEST_SCHEMA_V1;
-    use cloak_ui_kit::{EmptyState, FormPageBuilder, NoticeTone, PageHeader};
+    use cloak_ui_kit::{EmptyState, UiSurface};
     use gpui_kit::*;
 
     impl LocalUiState {
@@ -2496,34 +2495,14 @@ mod disabled {
                 LocalUiState::ensure_notebook_diff,
                 LocalUiState::rebuild_notebook_diff,
             );
-            let body = format!(
-                "Core Cloak is running without the optional `science-notebooks` pack ({PACK_MANIFEST_SCHEMA_V1}). \
-                 Rebuild with `--features pack-science-notebooks` to manage marimo notebooks."
-            );
-            FormPageBuilder::new("local-notebooks-pack-disabled")
-                .gap(12.0)
-                .standalone(
-                    PageHeader::new("Notebooks (marimo)")
-                        .subtitle("Optional pack not installed in this build.")
-                        .render(cx),
-                    cx,
+            UiSurface::scroll_pane("local-notebooks-pack-disabled").child(
+                EmptyState::new(
+                    "notebooks-pack-disabled",
+                    "Notebooks aren’t included in this build",
+                    "Choose a version of Cloak with Science Notebooks to open, edit and run marimo notebooks.",
                 )
-                .banner(
-                    NoticeTone::Neutral,
-                    "Optional Pack Not Installed",
-                    Some(body.into()),
-                    cx,
-                )
-                .standalone(
-                    EmptyState::new(
-                        "notebooks-pack-disabled",
-                        "Notebooks Pack Disabled",
-                        "Enable the `pack-science-notebooks` feature to inspect, edit, and run marimo notebooks.",
-                    )
-                    .render(cx),
-                    cx,
-                )
-                .finish_scroll(cx)
+                .render(cx),
+            )
         }
     }
 }

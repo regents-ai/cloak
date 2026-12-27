@@ -609,28 +609,6 @@ impl WorkWorkbenchView {
     }
 }
 
-#[cfg(not(feature = "pack-work-markets"))]
-impl super::state::WorkWorkbenchView {
-    pub(crate) fn render_taskmarket_panel_body(
-        &self,
-        _s: &crate::state::AppSession,
-        cx: &mut super::state::Cx,
-    ) -> gpui_kit::Div {
-        use cloak_ui_kit::{EmptyState, UiSurface};
-        use gpui_kit::*;
-        UiSurface::col().child(
-            UiSurface::card("taskmarket-pack-disabled", cx).child(
-                EmptyState::new(
-                    "taskmarket-pack-disabled-empty",
-                    "Work Markets Pack Not Installed",
-                    "Taskmarket requires the Work Markets pack.",
-                )
-                .render(cx),
-            ),
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{

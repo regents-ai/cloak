@@ -16,7 +16,6 @@ use cloak_ui_kit::{
 };
 use gpui_kit::*;
 
-use crate::spheres::shared_integration::external_url_btn;
 use crate::workspace::WorkspaceWindow;
 
 use super::models::{PrivateListRow, mask_if_shielded, sanitize_untrusted as clean};
@@ -420,25 +419,15 @@ impl WorkspaceWindow {
             CoinbaseJob::SetEnv("live-cloak".into()),
             cx,
         );
-        let conns_btn = external_url_btn(
-            self.service.clone(),
-            self.window_id.clone(),
-            (
-                "cb-open-connections",
-                "Coinbase Connections ↗",
-                Btn::Ghost,
-                "cb-open-connections",
-            ),
-            COINBASE_CONNECTIONS_URL.to_owned(),
+        let conns_btn = Self::external_link(
+            "cb-open-connections",
+            "Coinbase Connections",
+            COINBASE_CONNECTIONS_URL,
             false,
+            cx,
         );
-        let docs_btn = external_url_btn(
-            self.service.clone(),
-            self.window_id.clone(),
-            ("cb-open-docs", "CDP Docs ↗", Btn::Ghost, "cb-open-docs"),
-            COINBASE_DOCS_URL.to_owned(),
-            false,
-        );
+        let docs_btn =
+            Self::external_link("cb-open-docs", "CDP Docs", COINBASE_DOCS_URL, false, cx);
 
         let cb_steps = [
             ("1. Install CLI", if cli_installed { 2u8 } else { 1 }),

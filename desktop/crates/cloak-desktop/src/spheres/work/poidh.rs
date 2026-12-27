@@ -16,6 +16,7 @@ use crate::shared_shell::ShellHandle;
 use crate::spheres::shared_integration::{
     copy_ephemeral_secret, default_struct, wipe_opt_secret, wipe_secret_string,
 };
+#[cfg(feature = "pack-work-markets")]
 use crate::state::AppSession;
 #[cfg(feature = "pack-work-markets")]
 use crate::state::{CloakSphere, GuardToken, spawn_guarded};
@@ -37,11 +38,9 @@ use cloak_pack_work_markets::poidh_view::{
     SLOT_CREATE_TITLE, SLOT_IMPORT_KEY, SLOT_LINK, SLOT_LOOKUP_ACCOUNT, SLOT_MEDIA_BASE,
     SLOT_NOTICES, SLOT_PIN_CRED, SLOT_SHIELD_ETH, SLOT_SHIELD_TO, build_poidh_blocks,
 };
-#[cfg(not(feature = "pack-work-markets"))]
-use cloak_ui_kit::EmptyState;
+use cloak_ui_kit::BreakUiMode;
 #[cfg(feature = "pack-work-markets")]
-use cloak_ui_kit::{BreakUiHarness, Format, InputCap};
-use cloak_ui_kit::{BreakUiMode, UiSurface};
+use cloak_ui_kit::{BreakUiHarness, Format, InputCap, UiSurface};
 #[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::*;
@@ -235,21 +234,6 @@ async fn owner_presence(
 
 #[cfg(not(feature = "pack-work-markets"))]
 impl WorkWorkbenchView {
-    pub(super) fn render_poidh_panel_view(
-        &self,
-        _s: &AppSession,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        UiSurface::col().child(
-            EmptyState::new(
-                "poidh-pack-disabled",
-                "Work Markets pack not installed",
-                "Enable the optional `pack-work-markets` feature to browse POIDH bounties.",
-            )
-            .render(cx),
-        )
-    }
-
     pub(super) fn execute_poidh_approved_drawer(&mut self, _ds: &WorkProposalDrawer, _cx: &mut Cx) {
     }
 

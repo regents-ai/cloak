@@ -3,7 +3,6 @@
 use super::detail::{ProviderPanel, cloud_action, redacted_error};
 use super::schema::{BLACKTHORN_PINNED_MPC_PARTIES, CloudProviderKey, CloudTab};
 use super::state::{CloudPostureStamp, CloudSphereGlobal, CloudUiState};
-use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 use crate::state::{Readiness, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::{
@@ -262,22 +261,8 @@ impl WorkspaceWindow {
                 )),
             cx,
         );
-        let ext_btn = |id: &'static str, label: &'static str, url: &'static str| {
-            Btn::act(
-                id,
-                label,
-                Btn::Ghost,
-                cx.listener(move |this, _, window, cx| {
-                    open_external_url_confirm_dialog(
-                        &this.service,
-                        this.window_id.clone(),
-                        id,
-                        url.to_owned(),
-                        window,
-                        cx,
-                    );
-                }),
-            )
+        let ext_btn = |id, label: &'static str, url: &'static str| {
+            Self::external_link(id, label, url, false, cx)
         };
         let mut links = ActionBar::new("blackthorn-links-bar")
             .padded(true)

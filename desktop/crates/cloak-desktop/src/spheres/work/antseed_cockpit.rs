@@ -1291,20 +1291,18 @@ mod disabled {
         ) -> Option<AnyElement> {
             None
         }
-        pub(crate) fn render_antseed_cockpit(&self, _s: &AppSession, cx: &mut Cx) -> Div {
+        pub(crate) fn render_antseed_cockpit(&self, _s: &AppSession, cx: &mut Cx) -> Stateful<Div> {
             let _ = (
                 self.local.antseed_via_tor,
                 self.local.antseed_require_verifier,
             );
-            UiSurface::col().child(
-                UiSurface::card("antseed-pack-disabled", cx).child(
-                    EmptyState::new(
-                        "antseed-pack-disabled-empty",
-                        "P2P Serving & Swarm Pack Not Installed",
-                        "Antseed requires the P2P Serving pack.",
-                    )
-                    .render(cx),
-                ),
+            UiSurface::col().id("antseed-pack-disabled").child(
+                EmptyState::new(
+                    "antseed-pack-disabled-empty",
+                    "Antseed isn’t included in this build",
+                    "Choose a version of Cloak with P2P Serving to use Antseed.",
+                )
+                .render(cx),
             )
         }
     }

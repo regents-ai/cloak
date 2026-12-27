@@ -76,8 +76,8 @@ pub struct ThemeTokens {
 impl ThemeTokens {
     pub const RADIUS_INPUT: f32 = 6.0;
     pub const RADIUS_ROW: f32 = 8.0;
-    pub const RADIUS_CARD: f32 = 10.0;
-    pub const RADIUS_MODAL: f32 = 12.0;
+    pub const RADIUS_CARD: f32 = 12.0;
+    pub const RADIUS_MODAL: f32 = 14.0;
 
     pub fn of(cx: &App) -> Self {
         let t = cx.theme();
@@ -91,11 +91,11 @@ impl ThemeTokens {
             sidebar_surface,
             card_surface: t.secondary,
             control_surface: t.muted,
-            nav_active_bg: sidebar_surface.blend(ink.opacity(a(0.11, 0.07))),
+            nav_active_bg: sidebar_surface.blend(ink.opacity(a(0.10, 0.06))),
             nav_active_fg: t.foreground,
-            nav_muted_fg: t.foreground.opacity(a(0.72, 0.76)),
+            nav_muted_fg: t.foreground.opacity(a(0.83, 0.85)),
             border_subtle: t.border,
-            divider: t.foreground.opacity(a(0.08, 0.07)),
+            divider: t.foreground.opacity(a(0.11, 0.09)),
             fg: t.foreground,
             muted_fg: t.muted_foreground,
             accent: t.primary,

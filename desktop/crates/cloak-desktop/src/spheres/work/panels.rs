@@ -77,13 +77,35 @@ impl WorkWorkbenchView {
             T::Darkbloom => self.render_darkbloom_panel(s, cx),
             T::Antseed => self.render_antseed_cockpit(s, cx).into_any_element(),
             T::Malibu => self.render_malibu_panel(s, cx).into_any_element(),
+            #[cfg(feature = "pack-work-markets")]
             T::Taskmarket => self.render_taskmarket_panel(s, cx).into_any_element(),
+            #[cfg(feature = "pack-work-markets")]
             T::Poidh => self.render_poidh_panel_view(s, cx).into_any_element(),
+            #[cfg(feature = "pack-work-markets")]
             T::Arkhai => self.render_arkhai_panel(s, cx).into_any_element(),
+            #[cfg(feature = "pack-work-markets")]
             T::Yukon => self.render_yukon_panel(cx).into_any_element(),
             T::Bio => self.render_bio_workbench(s, cx).into_any_element(),
+            #[cfg(feature = "pack-work-markets")]
             T::Imd => self.render_imd_panel(s, cx).into_any_element(),
+            #[cfg(feature = "pack-work-markets")]
             T::Visa => self.render_visa_panel(s, cx).into_any_element(),
+            #[cfg(not(feature = "pack-work-markets"))]
+            T::Taskmarket | T::Poidh | T::Arkhai | T::Yukon | T::Imd | T::Visa => {
+                let tab = self.active_tab.spec();
+                let id = format!("{}-pack-disabled", tab.slug);
+                UiSurface::col()
+                    .id(id.clone())
+                    .child(
+                        cloak_ui_kit::EmptyState::new(
+                            format!("{id}-empty"),
+                            format!("{} isn’t included in this build", tab.label),
+                            "Choose a version of Cloak with Work Markets.",
+                        )
+                        .render(cx),
+                    )
+                    .into_any_element()
+            }
         }
     }
 
@@ -372,6 +394,7 @@ impl WorkWorkbenchView {
         top.child(UiSurface::group_rows("malibu-route-group", rows, cx))
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn render_taskmarket_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
         panel_header(
             "Find a task",

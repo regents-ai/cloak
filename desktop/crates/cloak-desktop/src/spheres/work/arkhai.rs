@@ -42,8 +42,6 @@ use cloak_pack_work_markets::arkhai_view::{
 };
 #[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::{BreakUiMode, Format, InputCap, Row};
-#[cfg(not(feature = "pack-work-markets"))]
-use cloak_ui_kit::{EmptyState, UiSurface};
 #[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -110,17 +108,6 @@ impl WorkWorkbenchView {
     }
 
     pub(super) fn reconcile_arkhai_deals(&mut self, _cx: &mut Cx) {}
-
-    pub(super) fn render_arkhai_panel(&self, _s: &AppSession, cx: &mut Cx) -> impl IntoElement {
-        UiSurface::col().child(
-            EmptyState::new(
-                "arkhai-pack-disabled",
-                "Work Markets pack not installed",
-                "Enable the optional `pack-work-markets` feature to use Arkhai SCM.",
-            )
-            .render(cx),
-        )
-    }
 }
 
 #[cfg(feature = "pack-work-markets")]

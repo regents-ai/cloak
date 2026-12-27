@@ -52,18 +52,12 @@ impl WorkspaceWindow {
         )
     }
 
-    fn open_chain(&self, id: String, disabled: bool) -> Button {
-        crate::spheres::shared_integration::external_url_btn(
-            self.service.clone(),
-            self.window_id.clone(),
-            (
-                format!("chain-{id}"),
-                "Open chain ↗",
-                Btn::Ghost,
-                "predict-chain",
-            ),
+    fn open_chain(id: &str, disabled: bool, cx: &Context<Self>) -> Button {
+        Self::external_url_btn(
+            (format!("chain-{id}"), "Open chain", "predict-chain"),
             format!("https://chainagent.ai/chains/{id}"),
             disabled,
+            cx,
         )
     }
 
@@ -417,7 +411,7 @@ impl WorkspaceWindow {
             actions = actions.child(Self::search_h100(H100_ID, disabled, cx));
         }
         panel = panel
-            .child(actions.child(self.open_chain(H100_ID.into(), disabled)))
+            .child(actions.child(Self::open_chain(H100_ID, disabled, cx)))
             .child(UiSurface::quiet_wrap(H100_QUESTION, cx))
             .child(UiSurface::quiet_wrap(
                 "Ornn’s final daily prices decide the March average under Polymarket rules.",
@@ -476,7 +470,7 @@ impl WorkspaceWindow {
                 w.until.to_string(),
                 cx,
             ))
-            .child(self.open_chain(w.id.to_string(), disabled));
+            .child(Self::open_chain(&w.id.to_string(), disabled, cx));
         if !disabled {
             actions = actions.child(Self::quill_control(
                 format!("prepare-stop-{}", w.id),

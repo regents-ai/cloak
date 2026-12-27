@@ -26,7 +26,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::spheres::shared_integration::{readout_row, tx_explorer_btn, wipe_secret_string};
+use crate::spheres::shared_integration::{readout_row, wipe_secret_string};
 use crate::workspace::WorkspaceWindow;
 
 use super::break_ui::zama_preview;
@@ -936,17 +936,20 @@ impl WorkspaceWindow {
                                     b.child(pri(&id, "Finalize Unwrap", !can_sign, cmd))
                                 },
                             );
-                            if let Some(h) = op.tx_hash.as_deref()
-                                && let Some(btn) = tx_explorer_btn(
-                                    self.service.clone(),
-                                    self.window_id.clone(),
-                                    format!("zama-tx-{}", op.op_id),
-                                    11_155_111,
-                                    h,
-                                    busy,
-                                )
+                            if let Some(hash) = op.tx_hash.as_deref()
+                                && let Some((explorer, url)) =
+                                    cloak_core::evm_tx_explorer_url(11_155_111, hash)
                             {
-                                right = right.child(btn);
+                                right = right.child(Self::external_url_btn(
+                                    (
+                                        format!("zama-tx-{}", op.op_id),
+                                        format!("View on {explorer}…"),
+                                        "evm-tx-explorer",
+                                    ),
+                                    url,
+                                    busy,
+                                    cx,
+                                ));
                             }
                             let ttl = format!("{} · {}", op.asset_symbol, mid(&op.op_id, 14));
                             let k_lbl =

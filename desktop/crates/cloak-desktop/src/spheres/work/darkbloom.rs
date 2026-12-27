@@ -1941,20 +1941,21 @@ impl WorkWorkbenchView {
         let _ = LeaseKind::Running(false);
         DarkbloomLease {
             kind: LeaseKind::Unavailable(0),
-            badge: "Pack Disabled",
-            detail: "Enable the `pack-p2p-serving` feature to use Darkbloom.".into(),
+            badge: "Unavailable",
+            detail: "This build doesn’t include P2P Serving.".into(),
         }
     }
     pub(crate) fn maybe_auto_refresh_darkbloom(&mut self, _s: &AppSession, _cx: &mut Cx) {}
     pub(crate) fn maybe_auto_refresh_darkbloom_from_session(&mut self, _cx: &mut Cx) {}
     pub(crate) fn refresh_darkbloom_state(&mut self, _cx: &mut Cx) {}
     pub(crate) fn render_darkbloom_panel(&self, _s: &AppSession, cx: &mut Cx) -> AnyElement {
-        UiSurface::card("darkbloom-pack-disabled", cx)
+        UiSurface::col()
+            .id("darkbloom-pack-disabled")
             .child(
                 EmptyState::new(
                     "darkbloom-pack-disabled-empty",
-                    "P2P Serving & Swarm Pack Not Installed",
-                    "Enable the `pack-p2p-serving` feature to monitor and control Darkbloom.",
+                    "Darkbloom isn’t included in this build",
+                    "Choose a version of Cloak with P2P Serving to host a model with Darkbloom.",
                 )
                 .render(cx),
             )

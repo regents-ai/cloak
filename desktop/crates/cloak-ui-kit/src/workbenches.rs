@@ -15,8 +15,8 @@ use gpui_kit::*;
 
 use crate::controls::{
     ActionBar, Btn, CraftLayoutExt as _, EmptyState, MeterCard, MetricItem, MetricStrip,
-    PostureBanner, ProgressRow, Row, SearchInput, ToggleRow, UiSurface, WaterfallTierList, h_row,
-    shrink0, v_col,
+    PostureBanner, ProgressRow, Row, SearchInput, StatusPill, ToggleRow, UiSurface,
+    WaterfallTierList, h_row, shrink0, v_col,
 };
 use crate::shell::SectionTabs;
 use crate::tokens::{Format, NoticeTone, ThemeTokens, safe_nonneg_px, safe_px};
@@ -194,20 +194,23 @@ impl RenderOnce for CatalogWorkbench {
         let filtered = self.extra.as_ref().is_some_and(|e| e.1) || !query.is_empty();
         let top = match (self.heading, self.trailing) {
             (Some((h, total)), note) => {
-                let shown = Format::thousands(cards.len() as u64);
-                let title = match total {
-                    Some(t) if filtered => {
-                        format!("{h} · {shown} of {}", Format::thousands(t as u64))
-                    }
-                    Some(_) => format!("{h} · {shown}"),
-                    None => h,
-                };
-                let head = UiSurface::heading_sm(title).font_features(ThemeTokens::tabular_nums());
+                let head = h_row(7.)
+                    .flex_wrap()
+                    .child(UiSurface::heading_sm(h))
+                    .when_some(total, |row, all| {
+                        let shown = Format::thousands(cards.len() as u64);
+                        let count = if filtered {
+                            format!("{shown} of {}", Format::thousands(all as u64))
+                        } else {
+                            shown
+                        };
+                        row.child(StatusPill::count(count, cx))
+                    });
                 let left =
                     UiSurface::labeled_stack(head, note.map(Into::into), cx).flex_grow_min(120.);
                 UiSurface::bar()
                     .justify_between()
-                    .items_start()
+                    .items_center()
                     .child(left)
                     .child(right_tools)
             }
@@ -594,11 +597,11 @@ impl FormPageBuilder {
                     .font_semibold()
                     .child(title)
                     .when(sec.active_badge, |el| {
-                        el.child(UiSurface::quiet("— Active", cx))
+                        el.child(StatusPill::label("Active", NoticeTone::LiveGreen, cx))
                     });
                 v_col(6.)
                     .flex_shrink_0()
-                    .child(UiSurface::labeled_stack(head, sec.subtitle, cx).px(px(2.)))
+                    .child(UiSurface::labeled_stack(head, sec.subtitle, cx))
                     .child(grp)
                     .into_any_element()
             }
@@ -646,8 +649,6 @@ impl LedgerWorkbench {
         let list_body = v_col(12.).children(self.children).into_any_element();
         let content = master_detail(list_body, self.detail_pane, self.detail_width, self.compact);
         let main = compact_scroll(self.main_id, self.compact)
-            .h_full()
-            .children(self.compact_bar.filter(|_| self.compact))
             .children(self.header)
             .children(self.notices)
             .children(self.metrics)
@@ -656,7 +657,15 @@ impl LedgerWorkbench {
             .child(content)
             .children(self.action_bar)
             .children(self.footer);
-        split_shell(self.shell_id, self.compact, self.sidebar, main).children(self.drawer)
+        let pane = v_flex()
+            .flex_fill()
+            .children(
+                self.compact_bar
+                    .filter(|_| self.compact)
+                    .map(|bar| div().px_2().pt_2().flex_shrink_0().child(bar)),
+            )
+            .child(main);
+        split_shell(self.shell_id, self.compact, self.sidebar, pane).children(self.drawer)
     }
 }
 

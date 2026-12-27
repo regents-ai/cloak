@@ -25,10 +25,12 @@ use cloak_desktop_service::domains::types::{
     SPEND_LEDGER_RETENTION_CAP,
 };
 use cloak_ui_kit::{
-    BreakUiMode, EmptyState, Format, MetricItem, MetricStrip, NoticeTone, PostureBanner,
-    StatusPill, ThemeTokens, TierCooldown, UiSurface, VirtualList,
+    BrandMark, BreakUiMode, EmptyState, Format, LucideIcon, MeterCard, MetricItem, MetricStrip,
+    NoticeTone, PostureBanner, StatusPill, ThemeTokens, TierCooldown, UiSurface,
 };
-use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 fn provider_has_live_config(key: CloudProviderKey, ui: &CloudUiState) -> bool {
@@ -131,7 +133,7 @@ pub(super) fn resolve_provider_cooldown(
         return TierCooldown::Disabled;
     }
     if ui.provider_uses_tor(key, stamp.effective_profile) && !schema.tor_ready {
-        return TierCooldown::Degraded("Tor disconnected".into());
+        return TierCooldown::Degraded("Tor not ready".into());
     }
     cooldown_for_routes(
         &[key.active_door_route(ui)],
@@ -402,16 +404,20 @@ pub(crate) fn render_spend_breakdown_strip(snap: &CloudActivitySnapshot, cx: &Ap
     wrap = wrap.child(MetricStrip::render(
         [
             MetricItem::new("Settled", Format::usd_micros(settled_total))
+                .icon(LucideIcon::Wallet)
                 .subtitle(settled_sub)
                 .primary(),
-            MetricItem::new("Pending / Held", Format::usd_micros(pending_total))
+            MetricItem::new("Pending or held", Format::usd_micros(pending_total))
+                .icon(LucideIcon::Lock)
                 .subtitle(pending_sub),
             MetricItem::new("Estimated", Format::usd_micros(estimated_total))
+                .icon(LucideIcon::Activity)
                 .subtitle("Token-rate estimates"),
             MetricItem::new(
                 "Refunded",
                 Format::usd_micros(snap.refunded_verified_micro_usd),
             )
+            .icon(LucideIcon::ArrowLeftRight)
             .subtitle(refunded_sub),
         ],
         cx,
@@ -433,7 +439,10 @@ pub(crate) fn render_spend_breakdown_strip(snap: &CloudActivitySnapshot, cx: &Ap
     wrap
 }
 
-pub(crate) fn retention_scope_label(snap: &CloudActivitySnapshot) -> String {
+pub(crate) fn retention_scope_label(snap: &CloudActivitySnapshot, mode: BreakUiMode) -> String {
+    if mode != BreakUiMode::Normal {
+        return Format::plural(snap.events.len(), "sample receipt", "sample receipts");
+    }
     format!(
         "Showing {} of {} retained receipts (window cap: {})",
         Format::thousands(snap.events.len() as u64),
@@ -442,9 +451,61 @@ pub(crate) fn retention_scope_label(snap: &CloudActivitySnapshot) -> String {
     )
 }
 
+pub(super) fn recent_receipts(snap: &CloudActivitySnapshot, cx: &App) -> Option<Div> {
+    let now = Utc::now();
+    let mut hours = [0u32; 24];
+    for ev in &snap.events {
+        let age = now - ev.timestamp;
+        if (chrono::Duration::zero()..chrono::Duration::hours(24)).contains(&age) {
+            hours[23 - age.num_hours() as usize] += 1;
+        }
+    }
+    let total = hours.iter().sum::<u32>();
+    if total == 0 {
+        return None;
+    }
+    let label = Format::plural(total as usize, "receipt", "receipts");
+    Some(
+        UiSurface::bar()
+            .flex_shrink_0()
+            .justify_between()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        BrandMark::icon(LucideIcon::Activity, 14.)
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(UiSurface::heading_sm(format!(
+                        "{label} in the last 24 hours"
+                    ))),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .max_w_full()
+                    .child(
+                        div()
+                            .w(px(164.))
+                            .min_w(px(96.))
+                            .child(MeterCard::activity_dots(
+                                "cloud-receipts-by-hour",
+                                &hours,
+                                cx,
+                            )),
+                    )
+                    .child(UiSurface::quiet(
+                        format!("{} in the last hour", hours[23]),
+                        cx,
+                    )),
+            ),
+    )
+}
+
 pub(crate) fn render_cloud_receipt_row(
     ix: usize,
     row: &CloudReceiptSummaryRow,
+    compact: bool,
     cx: &App,
 ) -> AnyElement {
     let ev = &row.event;
@@ -472,14 +533,14 @@ pub(crate) fn render_cloud_receipt_row(
         CloudFundingKind::WalletPayment => "Wallet",
         CloudFundingKind::AccountCredit => "Account",
     };
-    let refund_pill = match row.refund_status {
+    let refund = match row.refund_status {
         CloudRefundStatus::Verified => {
             let lbl = if row.refunded_micro_usd > 0 {
                 format!("Refunded {}", Format::usd_micros(row.refunded_micro_usd))
             } else {
                 "Refunded".into()
             };
-            Some(StatusPill::label(lbl, NoticeTone::LiveGreen, cx))
+            Some((lbl, NoticeTone::LiveGreen))
         }
         CloudRefundStatus::Pending => {
             let lbl = if row.pending_refund_micro_usd > 0 {
@@ -490,24 +551,20 @@ pub(crate) fn render_cloud_receipt_row(
             } else {
                 "Refund pending".into()
             };
-            Some(StatusPill::label(lbl, NoticeTone::SecurityOrange, cx))
+            Some((lbl, NoticeTone::SecurityOrange))
         }
         CloudRefundStatus::None => None,
     };
-    let right = h_flex()
-        .flex_shrink_0()
-        .gap_1p5()
-        .items_center()
-        .child(StatusPill::label(funding_lbl, NoticeTone::Neutral, cx))
-        .children(refund_pill)
-        .children(
-            (row.refund_status != CloudRefundStatus::Pending)
-                .then(|| StatusPill::label(status_lbl, status_tone, cx)),
-        )
-        .child(UiSurface::heading_xs(cost).font_features(ThemeTokens::tabular_nums()));
+    let settlement = match &refund {
+        Some((label, _)) => format!("{status_lbl} · {label}"),
+        None => status_lbl.to_owned(),
+    };
+    let refund = refund.map(|(label, tone)| StatusPill::label(label, tone, cx));
+    let status = StatusPill::label(status_lbl, status_tone, cx);
     let mut sub_parts = vec![
+        ev.timestamp.format("%b %-d, %Y · %H:%M UTC").to_string(),
+        funding_lbl.to_owned(),
         Format::end_truncate(&ev.app_name, 28),
-        ev.timestamp.format("%b %d · %H:%M UTC").to_string(),
     ];
     if let Some(tx) = row.tx_hash.as_deref().filter(|s| !s.is_empty()) {
         sub_parts.push(format!("tx {}", Format::middle_truncate(tx, 14)));
@@ -527,20 +584,64 @@ pub(crate) fn render_cloud_receipt_row(
         Some((prefix, detail)) if prefix.eq_ignore_ascii_case(&row.provider_name) => detail,
         _ => ev.rail_label.as_str(),
     };
-    VirtualList::row(
-        ("cloud-act-row", ix),
-        50.0,
-        cx.theme().border,
-        format!(
-            "{} · {} · {}",
-            Format::end_truncate(&row.provider_name, 24),
-            Format::end_truncate(rail, 24),
-            Format::middle_truncate(&ev.model, 32)
-        ),
-        Some(sub_parts.join(" · ").into()),
-        right,
-        cx,
-    )
+    let key = CloudProviderKey::ALL
+        .iter()
+        .copied()
+        .find(|k| k.id() == row.provider_id || k.catalog_ids().contains(&row.provider_id.as_str()));
+    let name = key.map_or(row.provider_name.as_str(), |k| k.short_label());
+    let title = format!("{name} · {rail} · {}", ev.model);
+    let meta = sub_parts.join(" · ");
+    let label = format!("{title} · {meta} · {settlement} · {cost}");
+    let identity = h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_2()
+        .when_some(key, |r, k| {
+            r.child(super::super::cloud_provider_mark(k, 17., cx))
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .font_medium()
+                .child(title),
+        );
+    let amount = UiSurface::heading_sm(cost)
+        .font_features(ThemeTokens::tabular_nums())
+        .flex_shrink_0();
+    let details = UiSurface::quiet_trunc(meta.clone(), cx).flex_1();
+    let top = h_flex().w_full().gap_2().items_center().child(identity);
+    let bottom = h_flex().w_full().gap_2().items_center();
+    let receipt = v_flex()
+        .id(("cloud-act-row", ix))
+        .w_full()
+        .min_w_0()
+        .role(Role::ListItem)
+        .aria_label(label)
+        .tooltip(UiSurface::hint(format!("{}\n{meta}", ev.model)))
+        .px_3()
+        .gap_1()
+        .justify_center()
+        .border_b_1()
+        .border_color(ThemeTokens::of(cx).divider);
+    if compact {
+        receipt
+            .h(rems(5.75))
+            .child(top)
+            .child(h_flex().w_full().gap_2().child(details).children(refund))
+            .child(bottom.justify_between().child(status).child(amount))
+    } else {
+        receipt.h(rems(4.)).child(top.child(amount)).child(
+            bottom
+                .child(details)
+                .children(refund)
+                .when(row.refund_status != CloudRefundStatus::Pending, |r| {
+                    r.child(status)
+                }),
+        )
+    }
     .into_any_element()
 }
 

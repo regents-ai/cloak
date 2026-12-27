@@ -1004,7 +1004,7 @@ impl WorkspaceWindow {
             .child(
                 PageHeader::new("Spend Analytics")
                     .compact()
-                    .subtitle(analytics::retention_scope_label(&act_snap))
+                    .subtitle(analytics::retention_scope_label(&act_snap, break_mode))
                     .right(range_controls)
                     .render(cx),
             )
@@ -1050,7 +1050,7 @@ impl WorkspaceWindow {
                                         .into()
                                     })
                                     .tick_margin(2)
-                                    .appear(false),
+                                    .appear(!cx.reduce_motion()),
                             ),
                         )
                     }),
@@ -1428,7 +1428,9 @@ impl WorkspaceWindow {
 
     pub(super) fn tempo_wallet_setup(&self, cx: &mut Context<Self>) -> AnyElement {
         UiSurface::col()
-            .gap_2()
+            .px_3()
+            .py_2p5()
+            .child(UiSurface::heading_sm("Wallet account"))
             .child(UiSurface::row_wrap().gap_1().children(self.wallet_actions(
                 "tempo",
                 Some(WalletKind::Tempo),
@@ -1788,22 +1790,16 @@ impl WorkspaceWindow {
                     cx,
                     move |this, _, cx| this.select_cloud_tab(CloudTab::Provider(key), cx),
                 );
-                let status = div()
-                    .min_w_0()
-                    .max_w_full()
-                    .overflow_hidden()
-                    .child(cooldown.pill(cx));
+                let status = div().flex_1().min_w_0().child(cooldown.pill(cx));
                 let tile = card.child(body).child(
-                    UiSurface::row_wrap()
+                    h_flex()
                         .w_full()
                         .min_w_0()
                         .mt_auto()
                         .items_center()
-                        .justify_between()
-                        .gap_x(px(6.))
-                        .gap_y(px(4.))
+                        .gap_1()
                         .child(status)
-                        .child(actions.ml_auto().justify_end().children(info)),
+                        .child(actions.flex_shrink_0().gap_0().children(info)),
                 );
                 (text, tile)
             })
@@ -1826,7 +1822,7 @@ impl WorkspaceWindow {
             (200., 270., 10.),
             cards,
         )
-        .heading("Cloud Providers", Some(allowed_count))
+        .heading("Cloud providers", Some(allowed_count))
         .filter_bar(tags, any_filters, move |_, cx| {
             let _ = owner.update(cx, |ws, cx| {
                 ws.update_cloud_ui(cx, |st| {
@@ -1840,6 +1836,7 @@ impl WorkspaceWindow {
     pub(super) fn render_cloud_activity_tab(
         &self,
         ui: &CloudUiState,
+        width: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mode = self.break_ui_mode(cx);
@@ -1867,37 +1864,39 @@ impl WorkspaceWindow {
             snap.events.is_empty(),
             cx,
         );
-        let scope_label = analytics::retention_scope_label(&snap);
+        let compact = width < cx.theme().font_size * 36.;
+        let scope_label = analytics::retention_scope_label(&snap, mode);
+        let recent = analytics::recent_receipts(&snap, cx);
         let breakdown_strip = analytics::render_spend_breakdown_strip(&snap, cx);
         let rows_data = snap.rows;
         v_flex()
             .id("cloud-activity-surface")
             .size_full()
             .min_w_0()
+            .overflow_y_scroll()
             .p_4()
             .gap_3()
             .child(
-                PageHeader::new(format!(
-                    "Cloud Activity Ledger ({})",
-                    Format::plural(count, "receipt", "receipts")
-                ))
-                .compact()
-                .subtitle(format!(
-                    "{scope_label} · Metadata only (zero prompts or API keys)."
-                ))
-                .right(controls)
-                .render(cx),
+                PageHeader::new("Cloud activity")
+                    .compact()
+                    .subtitle(format!("{scope_label} · No prompts or API keys"))
+                    .right(controls)
+                    .render(cx)
+                    .flex_shrink_0(),
             )
-            .child(breakdown_strip)
+            .child(breakdown_strip.flex_shrink_0())
+            .children(recent)
             .child(VirtualList::or_empty(
                 count == 0,
                 "No cloud activity recorded",
-                "Live cloud inference turns and settlement receipts across all providers appear here automatically.",
+                "Receipts appear here after you use a cloud model.",
                 cx,
                 |cx| {
                     let rows = cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
                         range
-                            .map(|ix| analytics::render_cloud_receipt_row(ix, &rows_data[ix], cx))
+                            .map(|ix| {
+                                analytics::render_cloud_receipt_row(ix, &rows_data[ix], compact, cx)
+                            })
                             .collect::<Vec<_>>()
                     });
                     VirtualList::flex(

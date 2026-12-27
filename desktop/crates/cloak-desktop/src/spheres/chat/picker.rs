@@ -17,8 +17,8 @@ use super::{ChatCtx, ChatViewCtx, chat_route_brand_mark};
 use crate::spheres::cloud::{CloudProviderKey, live_models_for_provider};
 use crate::spheres::local::{
     ActiveModelDownload, blocked_download_reason, build_local_model_catalog_with_space,
-    detect_host_hardware, direct_downloads_allowed, ensure_local_inputs, local_ui_entity,
-    model_download_details, model_requirements, render_active_download_progress,
+    detect_host_hardware, direct_downloads_allowed, download_settings_button, ensure_local_inputs,
+    local_ui_entity, model_download_details, model_requirements, render_active_download_progress,
     render_inline_mode_switch_bar, render_wrapped_url_row,
 };
 use crate::state::AppSession;
@@ -770,7 +770,7 @@ impl RenderOnce for MissingModelCard {
             let (summary, label, url) = if let Some(r) = rec.as_ref() {
                 let label = Format::pick(r.pinned_catalog_id.is_some(), "Download source", "Model repo (manual import)");
                 let summary = format!(
-                    "{} · {:.1} GB download · {:.1} GB memory to run · {}",
+                    "{} · {:.1} GB on disk · {:.1} GB of memory to run · {}",
                     r.display_name,
                     r.download_gb,
                     r.working_memory_gb,
@@ -794,7 +794,13 @@ impl RenderOnce for MissingModelCard {
             let rec_installed = rec.as_ref().is_some_and(|r| r.installed);
             if !online_ok && !rec_installed && active_dl.is_none() {
                 if self.sess.locked || self.in_break || (!self.show_details && blocked_label.is_none()) {
-                    card = card.child(UiSurface::quiet(blocked_reason.clone(), cx));
+                    card = card.child(UiSurface::row_wrap()
+                        .child(UiSurface::quiet(blocked_reason.clone(), cx))
+                        .when(!self.sess.locked && !self.in_break, |row| row.child(
+                            download_settings_button(
+                                "chat-missing-model-settings".into(), Btn::Ghost, self.sess.offline_session_enforced, cx,
+                            )
+                        )));
                 } else {
                     let target = blocked_label.as_deref().unwrap_or_else(|| {
                         rec.as_ref()

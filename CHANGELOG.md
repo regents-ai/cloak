@@ -8,6 +8,9 @@ All notable changes to Cloak are documented in this file.
 - Ask Voice to point out controls in Cloak. Say “Show me the target language” in **Local → Voice** to try it.
 - In **Quill → Agents → Agent controls**, guide a local project task by voice. Move the pointer to pause it.
 - Fixed a Mac audio routing issue that could leave Voice listening to a silent channel.
+- Collapse the sidebar for more space. Small windows keep the page names and controls within reach.
+- Compare Cloud receipts by amount and see activity over the past 24 hours. The chart respects Reduce Motion.
+- Open Connection Settings from local model setup and Money. Opening Monerium no longer closes Cloak.
 
 ## v0.12.0-beta.5 (macOS Beta) — 2026-12-27
 

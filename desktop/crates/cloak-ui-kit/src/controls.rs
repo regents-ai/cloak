@@ -185,7 +185,12 @@ impl Btn {
         kind: Self,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Button {
-        let b = Self::interactive(id, on_click).xsmall().wrap_safe();
+        let b = Self::interactive(id, on_click)
+            .xsmall()
+            .wrap_safe()
+            .min_h(px(24.))
+            .px(px(8.))
+            .rounded(px(ThemeTokens::RADIUS_INPUT));
         match kind {
             Self::Primary => b.primary(),
             Self::Secondary => b.small().outline(),
@@ -370,7 +375,8 @@ impl UiSurface {
         rows.into_iter()
             .enumerate()
             .fold(Self::group_box(id, cx), |grp, (i, row)| {
-                grp.when(i > 0, |g| g.child(Self::divider(cx))).child(row)
+                grp.when(i > 0, |g| g.child(Self::divider(cx).w_auto().mx_3()))
+                    .child(row)
             })
     }
 
@@ -399,7 +405,11 @@ impl UiSurface {
     }
 
     pub fn divider(cx: &App) -> Div {
-        div().w_full().h(px(1.)).bg(ThemeTokens::of(cx).divider)
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .h(px(1.))
+            .bg(ThemeTokens::of(cx).divider)
     }
 
     pub fn col() -> Div {
@@ -716,6 +726,8 @@ impl Row {
 
     pub fn render(self, cx: &App) -> Div {
         let has_body = self.body.is_some();
+        // Give descriptions a readable measure before trailing controls wrap underneath.
+        let min_width = if self.subtitle.is_some() { 192. } else { 120. };
         let title_el = div()
             .wrap_safe()
             .text_sm()
@@ -727,7 +739,7 @@ impl Row {
             Some(body) => v_flex().gap_0p5().child(title_el).child(body),
             None => UiSurface::labeled_stack(title_el, self.subtitle, cx),
         }
-        .flex_grow_min(120.);
+        .flex_grow_min(min_width);
         let stacked = self.stacked;
         let row = if stacked {
             v_col(8.)
@@ -1059,6 +1071,7 @@ pub struct MetricItem {
     pub value: SharedString,
     pub sub: Option<SharedString>,
     pub primary: bool,
+    pub icon: Option<LucideIcon>,
 }
 
 impl MetricItem {
@@ -1068,7 +1081,13 @@ impl MetricItem {
             value: value.into(),
             sub: None,
             primary: false,
+            icon: None,
         }
+    }
+
+    pub fn icon(mut self, icon: LucideIcon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     pub fn subtitle(mut self, sub: impl Into<SharedString>) -> Self {
@@ -1087,31 +1106,44 @@ pub struct MetricStrip;
 
 impl MetricStrip {
     pub fn render(items: impl IntoIterator<Item = MetricItem>, cx: &App) -> Div {
-        let tokens = ThemeTokens::of(cx);
-        UiSurface::bar()
-            .items_stretch()
-            .children(items.into_iter().map(|item| {
-                let bg = if item.primary {
-                    tokens.nav_active_bg
-                } else {
-                    tokens.card_surface
-                };
-                v_flex()
-                    .flex_grow_min(156.)
-                    .p_3()
-                    .gap_0p5()
-                    .card_chrome(ThemeTokens::RADIUS_CARD, bg, tokens.border_subtle)
-                    .child(UiSurface::quiet_trunc(item.label, cx))
-                    .child(
-                        trunc(item.value)
-                            .max_w_full()
-                            .text_base()
-                            .font_semibold()
-                            .font_features(ThemeTokens::tabular_nums())
-                            .text_color(tokens.fg),
-                    )
-                    .children(item.sub.map(|s| UiSurface::quiet_trunc(s, cx)))
-            }))
+        let t = ThemeTokens::of(cx);
+        let items = items.into_iter();
+        let pairs = items.size_hint() == (4, Some(4));
+        let tiles = items.map(|item| {
+            let label = h_row(6.)
+                .text_color(t.muted_fg)
+                .when_some(item.icon, |r, icon| r.child(BrandMark::icon(icon, 13.)))
+                .child(UiSurface::quiet(item.label, cx).font_medium());
+            let value = div()
+                .wrap_safe()
+                .text_size(rems(if item.primary { 1.4 } else { 1.12 }))
+                .line_height(relative(1.2))
+                .font_semibold()
+                .font_features(ThemeTokens::tabular_nums())
+                .text_color(t.fg)
+                .child(item.value);
+            v_flex()
+                .flex_grow_min(if pairs { 134. } else { 156. })
+                .p_3()
+                .gap_1()
+                .card_chrome(ThemeTokens::RADIUS_CARD, t.card_surface, t.border_subtle)
+                .when(item.primary, |d| d.shadow_sm())
+                .child(label)
+                .child(value)
+                .children(item.sub.map(|s| UiSurface::quiet(s, cx).mt_auto()))
+        });
+        let strip = UiSurface::bar().items_stretch();
+        if !pairs {
+            return strip.children(tiles);
+        }
+        // Four equal metrics should wrap to two balanced rows, never three and one.
+        let mut tiles = tiles;
+        strip.children((0..2).map(|_| {
+            UiSurface::bar()
+                .items_stretch()
+                .flex_grow_min(276.)
+                .children(tiles.by_ref().take(2))
+        }))
     }
 
     pub fn tuples<L: Into<SharedString>, V: Into<SharedString>, S: Into<SharedString>>(
@@ -1146,9 +1178,10 @@ impl MeterCard {
         let top = h_between(8.)
             .child(head_left)
             .children(head_right.map(shrink0));
-        let bottom = h_between(8.)
-            .child(tab_quiet(foot.0, cx).min_w_0().truncate())
-            .children(foot.1.map(|right| tab_trunc(right, 120., cx)));
+        let bottom = h_between(6.)
+            .flex_wrap()
+            .child(tab_quiet(foot.0, cx))
+            .children(foot.1.map(|right| tab_quiet(right, cx)));
         UiSurface::rounded(id, cx)
             .p_2p5()
             .gap(px(6.))
@@ -1214,30 +1247,51 @@ impl MeterCard {
         footer_right: Option<SharedString>,
         cx: &App,
     ) -> Stateful<Div> {
-        let slice = if bins.is_empty() {
-            &[0u32; 24][..]
-        } else {
-            bins
-        };
-        let max_v = slice.iter().copied().max().unwrap_or(1).max(1) as f32;
-        let active: Hsla = NoticeTone::LiveGreen.border_color(cx).into();
-        let empty = cx.theme().border;
-        let visual = h_flex()
-            .w_full()
-            .h(px(30.))
-            .items_end()
-            .gap(px(2.))
-            .children(slice.iter().take(24).map(|&v| {
-                let (h, bg) = if v == 0 {
-                    (3.0, empty)
-                } else {
-                    ((4.0 + (v as f32 / max_v) * 24.0).round(), active)
-                };
-                div().flex_1().h(px(h)).rounded(px(2.)).bg(bg)
-            }));
+        let id = id.into();
+        let visual = Self::activity_dots(id.clone(), bins, cx);
         let badge = status.map(|(lbl, tone)| StatusPill::label(lbl, tone, cx).into_any_element());
         let foot = (footer_left.into(), footer_right);
         Self::shell(id, (title.into(), true), badge, visual, foot, cx)
+    }
+
+    /// Oldest to newest. A faint baseline represents zero, and the last interval is accented.
+    pub fn activity_dots(id: impl Into<ElementId>, bins: &[u32], cx: &App) -> Div {
+        let bins = &bins[bins.len().saturating_sub(24)..];
+        let peak = bins.iter().copied().max().unwrap_or(0);
+        let levels: Vec<_> = bins
+            .iter()
+            .map(|n| (6. * *n as f32 / peak.max(1) as f32).ceil() as usize)
+            .collect();
+        let t = ThemeTokens::of(cx);
+        let draw = move |plot: Div, progress: f32| {
+            let reveal = 1. - (1. - progress).powi(3);
+            let highlight = (2. * progress - 1.).max(0.);
+            plot.h(px(30. * reveal))
+                .children(levels.iter().enumerate().map(|(i, &height)| {
+                    let color = if height == 0 {
+                        t.fg.opacity(0.11)
+                    } else if i + 1 == levels.len() {
+                        t.fg.blend(t.accent.opacity(highlight))
+                            .opacity(0.38 + 0.62 * highlight)
+                    } else {
+                        t.fg.opacity(0.38)
+                    };
+                    v_flex().flex_1().items_center().gap(px(2.)).children(
+                        (0..height.max(1)).map(|_| div().size(px(3.)).rounded_full().bg(color)),
+                    )
+                }))
+        };
+        let plot = h_flex().w_full().items_end().overflow_hidden();
+        let frame = h_flex().w_full().h(px(30.)).items_end();
+        if cx.reduce_motion() || peak == 0 {
+            frame.child(draw(plot, 1.))
+        } else {
+            frame.child(plot.with_animation(
+                id,
+                Animation::new(std::time::Duration::from_millis(320)),
+                draw,
+            ))
+        }
     }
 }
 
@@ -1430,6 +1484,20 @@ impl VirtualList {
 pub struct StatusPill;
 
 impl StatusPill {
+    pub fn count(text: impl Into<SharedString>, cx: &App) -> Div {
+        let t = ThemeTokens::of(cx);
+        div()
+            .flex_shrink_0()
+            .px(px(5.))
+            .py(px(1.))
+            .card_chrome(5., t.card_surface, t.border_subtle)
+            .font_features(ThemeTokens::tabular_nums())
+            .font_medium()
+            .text_xs()
+            .text_color(t.muted_fg)
+            .child(text.into())
+    }
+
     pub fn dot(tone: NoticeTone, size_px: f32, cx: &App) -> Div {
         div()
             .size(px(safe_px(size_px, 6.0)))
@@ -1445,19 +1513,24 @@ impl StatusPill {
     pub fn label(label: impl Into<SharedString>, tone: NoticeTone, cx: &App) -> Div {
         let t = cx.theme();
         let ink = match tone {
-            NoticeTone::Neutral | NoticeTone::LiveGreen => t.muted_foreground,
-            NoticeTone::InfoBlue => t.link,
+            NoticeTone::Neutral => t.muted_foreground,
+            NoticeTone::LiveGreen => t.success,
+            NoticeTone::InfoBlue => t.link.blend(t.foreground.opacity(0.28)),
             NoticeTone::SecurityOrange => t.warning,
             NoticeTone::ErrorRed => t.danger,
         };
         h_flex()
-            .flex_shrink_0()
             .wrap_safe()
             .items_center()
             .gap(px(5.))
             .text_xs()
             .text_color(ink)
-            .whitespace_nowrap()
+            .when(tone != NoticeTone::Neutral, |r| {
+                r.px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(5.))
+                    .bg(ink.opacity(0.09))
+            })
             .when(tone == NoticeTone::LiveGreen, |r| {
                 r.child(BrandMark::icon(LucideIcon::Check, 13.))
             })
@@ -1465,7 +1538,7 @@ impl StatusPill {
                 !matches!(tone, NoticeTone::Neutral | NoticeTone::LiveGreen),
                 |r| r.font_medium().child(Self::dot(tone, 6.0, cx)),
             )
-            .child(trunc(label))
+            .child(div().min_w_0().child(label.into()))
     }
 
     pub fn privacy(label: impl Into<SharedString>, tone: PrivacyBadgeTone, cx: &App) -> Div {
@@ -1494,7 +1567,7 @@ impl StatusPill {
                 },
                 |r, icon| r.child(BrandMark::icon(icon, 13.)),
             )
-            .child(trunc(label))
+            .child(div().min_w_0().child(label))
     }
 }
 
@@ -1524,7 +1597,21 @@ impl PostureBanner {
                 r.child(StatusPill::privacy(l, t, cx))
             })
             .when_some(self.action, |r, act| r.child(act));
-        UiSurface::labeled_stack(UiSurface::heading_xs(self.title), self.body, cx)
+        let icon = match self.tone {
+            NoticeTone::InfoBlue => Some(LucideIcon::Info),
+            NoticeTone::ErrorRed => Some(LucideIcon::CircleX),
+            NoticeTone::SecurityOrange => Some(LucideIcon::TriangleAlert),
+            NoticeTone::LiveGreen => Some(LucideIcon::CircleCheck),
+            NoticeTone::Neutral => None,
+        };
+        let title = h_flex()
+            .items_center()
+            .gap_1p5()
+            .when_some(icon, |r, icon| {
+                r.child(BrandMark::icon(icon, 14.).text_color(self.tone.border_color(cx)))
+            })
+            .child(UiSurface::heading_sm(self.title).min_w_0());
+        UiSurface::labeled_stack(title, self.body, cx)
             .w_full()
             .min_w_0()
             .px_3()

@@ -330,14 +330,21 @@ impl WorkspaceWindow {
         &self,
         active: SettingsSubRoute,
         query: &str,
-        gap: f32,
         shortcuts_new: bool,
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, usize) {
         let (mut items, mut index) = (Vec::new(), 0);
         for (g, group) in SIDEBAR_GROUPS.iter().enumerate() {
             if g > 0 {
-                items.push(div().h(px(gap)).flex_shrink_0().into_any_element());
+                items.push(
+                    div()
+                        .h(px(1.))
+                        .my(px(7.))
+                        .mx_2()
+                        .flex_shrink_0()
+                        .bg(cloak_ui_kit::ThemeTokens::of(cx).divider)
+                        .into_any_element(),
+                );
             }
             for &tab in *group {
                 if active == tab {

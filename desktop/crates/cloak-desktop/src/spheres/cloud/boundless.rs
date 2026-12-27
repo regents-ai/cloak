@@ -413,20 +413,11 @@ impl WorkspaceWindow {
                         .tooltip("Interactive Base x402 & Tempo MPP walkthrough"),
                     )
                     .child(
-                        Btn::v_win_act(
+                        Self::external_link(
                             "boundless-header-docs",
                             "Docs",
-                            Btn::Ghost,
-                            |this, w, cx| {
-                                open_external_url_confirm_dialog(
-                                    &this.service,
-                                    this.window_id.clone(),
-                                    "boundless-header-docs",
-                                    BOUNDLESS_DOCS_URL.into(),
-                                    w,
-                                    cx,
-                                );
-                            },
+                            BOUNDLESS_DOCS_URL,
+                            false,
                             cx,
                         )
                         .tooltip("Open regents.sh/docs/cloak/cloud/boundless"),

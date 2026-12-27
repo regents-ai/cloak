@@ -78,6 +78,30 @@ pub(crate) struct PageSpec {
 }
 
 impl PageSpec {
+    pub(super) fn icon(&self) -> LucideIcon {
+        match self.id {
+            Pg::Models => LucideIcon::Cpu,
+            Pg::Engines => LucideIcon::Play,
+            Pg::Studio => LucideIcon::SlidersHorizontal,
+            Pg::Benchmarks => LucideIcon::Activity,
+            Pg::Swarm => LucideIcon::GitBranch,
+            Pg::Library => LucideIcon::Library,
+            Pg::Websites => LucideIcon::Globe,
+            Pg::Notebooks => LucideIcon::FileText,
+            Pg::Recipes => LucideIcon::Terminal,
+            Pg::Voice => LucideIcon::Mic,
+            Pg::Media => LucideIcon::Monitor,
+            Pg::Inbox => LucideIcon::Inbox,
+            Pg::AiProfile => LucideIcon::Users,
+            Pg::MemoryProjects => LucideIcon::Folder,
+            Pg::SecretsBroker => LucideIcon::KeyRound,
+            Pg::Datasets => LucideIcon::HardDrive,
+            Pg::Archive => LucideIcon::Download,
+            Pg::LocalAccess => LucideIcon::ShieldCheck,
+            Pg::Overview => LucideIcon::LayoutGrid,
+        }
+    }
+
     pub(super) fn value_card(&self) -> Option<cloak_ui_kit::IntegrationCard> {
         cloak_ui_kit::IntegrationCard::find(match self.id {
             Pg::Models => "local_models",
@@ -204,7 +228,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
     page(
         (Pg::Models, Pl::Models),
         ("local-page-models", "local.models"),
-        "Models",
+        "Model library",
         "Find a model for this device, verify downloads and manage installed models.",
         &["models", "local-models"],
         "Local only blocks downloads",
@@ -343,7 +367,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
     page(
         (Pg::Datasets, Pl::OfflinePacks),
         ("local-page-datasets", "local.offline_packs"),
-        "Offline Packs",
+        "Pack library",
         "Categorized optional packs: Local AI, Private Cloud & Sealed Sandbox, and Private Money (Opt-in over Tor).",
         &["datasets", "offline", "packs"],
         "Private Money packs strictly require Tor; clearnet blocked in Local only",
@@ -594,6 +618,31 @@ pub(super) fn vrow_line(
         .child(row.size_full())
 }
 
+pub(crate) fn download_settings_button(
+    btn_id: String,
+    kind: Btn,
+    offline_enforced: bool,
+    cx: &Context<WorkspaceWindow>,
+) -> Button {
+    let anchor = if offline_enforced {
+        SettingsAnchor::OfflineSession
+    } else {
+        SettingsAnchor::Connections
+    };
+    Btn::v_win_act(
+        btn_id,
+        "Connection Settings",
+        kind,
+        move |this, w, cx| {
+            if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
+                return;
+            }
+            this.open_settings_at(anchor, w, cx);
+        },
+        cx,
+    )
+}
+
 pub(crate) fn render_inline_mode_switch_bar(
     id: impl Into<ElementId>,
     action_label: &str,
@@ -603,23 +652,7 @@ pub(crate) fn render_inline_mode_switch_bar(
 ) -> Stateful<Div> {
     let elem_id: ElementId = id.into();
     let btn_id = format!("{elem_id}-switch-btn");
-    let anchor = if offline_enforced {
-        SettingsAnchor::OfflineSession
-    } else {
-        SettingsAnchor::Connections
-    };
-    let switch_btn = Btn::v_win_act(
-        btn_id,
-        "Connection Settings",
-        Btn::Primary,
-        move |this, w, cx| {
-            if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
-                return;
-            }
-            this.open_settings_at(anchor, w, cx);
-        },
-        cx,
-    );
+    let switch_btn = download_settings_button(btn_id, Btn::Primary, offline_enforced, cx);
     let mode = if offline_enforced {
         "Offline session"
     } else if profile == SecurityProfile::LocalOnly {

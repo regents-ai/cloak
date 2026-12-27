@@ -1,7 +1,9 @@
 //! Main GPUI Kit 1.1 workspace shell, sidebar navigation, top status bar, and event-driven
 //! service wakeup loop (zero polling timers, zero AB-BA subscriber/service lock inversions).
 
+mod navigation;
 mod shell_host;
+
 mod unlock;
 
 use crate::onboarding::{OnboardingInit, OnboardingState};
@@ -55,8 +57,8 @@ fn layout_rail_width(layout: LayoutTier, compact: bool) -> f32 {
     match layout {
         LayoutTier::Compact => 184.,
         LayoutTier::Medium => 56.,
-        LayoutTier::Wide if compact => 64.,
-        LayoutTier::Wide => 72.,
+        LayoutTier::Wide if compact => 144.,
+        LayoutTier::Wide => 160.,
     }
 }
 
@@ -199,117 +201,6 @@ pub fn teardown_native_tray(cx: &mut App) {
     tray::teardown_native_tray(cx);
 }
 
-struct RailItemSpec {
-    id: &'static str,
-    label: &'static str,
-    icon: AnyElement,
-    cue: Option<AnyElement>,
-    selected: bool,
-    compact: bool,
-    layout: LayoutTier,
-    badge: Option<(usize, Hsla)>,
-    unread_dot: bool,
-}
-
-fn rail_item_button(
-    spec: RailItemSpec,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Button {
-    let tokens = ThemeTokens::of(cx);
-    let (vertical, icon_only) = (
-        spec.layout == LayoutTier::Wide,
-        spec.layout == LayoutTier::Medium,
-    );
-    let label_color = if spec.selected {
-        tokens.nav_active_fg
-    } else {
-        tokens.nav_muted_fg
-    };
-    let icon_box = div()
-        .relative()
-        .w(px(26.))
-        .h(px(22.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(spec.icon)
-        .children(spec.cue)
-        .when_some(spec.badge.filter(|(n, _)| *n > 0), |el, (n, col)| {
-            el.child(
-                div()
-                    .absolute()
-                    .top(px(-3.))
-                    .right(px(-6.))
-                    .px(px(4.))
-                    .py(px(0.5))
-                    .rounded_full()
-                    .bg(col)
-                    .text_color(cx.theme().warning_foreground)
-                    .text_size(px(9.))
-                    .font_semibold()
-                    .font_features(ThemeTokens::tabular_nums())
-                    .child(if n > 99 {
-                        "99+".to_owned()
-                    } else {
-                        n.to_string()
-                    }),
-            )
-        })
-        .when(
-            spec.badge.is_none_or(|(n, _)| n == 0) && spec.unread_dot,
-            |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(-1.))
-                        .right(px(-3.))
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(tokens.accent),
-                )
-            },
-        );
-    let content = h_flex()
-        .w_full()
-        .items_center()
-        .rounded(px(ThemeTokens::RADIUS_ROW))
-        .when(vertical, |r| {
-            r.flex_col().justify_center().h(px(52.)).gap(px(3.))
-        })
-        .when(icon_only, |r| {
-            r.justify_center()
-                .h(px(if spec.compact { 32. } else { 36. }))
-        })
-        .when(spec.layout.is_compact(), |r| {
-            r.px_2().gap_2().py(px(if spec.compact { 4. } else { 6. }))
-        })
-        .child(icon_box)
-        .children((!icon_only).then(|| {
-            div()
-                .text_sm()
-                .when(vertical, |d| d.text_size(px(10.)).line_height(px(12.)))
-                .when_else(spec.selected, |d| d.font_semibold(), |d| d.font_medium())
-                .text_color(label_color)
-                .truncate()
-                .child(spec.label)
-        }));
-    Btn::interactive(spec.id, on_click)
-        .ghost()
-        .selected(spec.selected)
-        .aria_selected(spec.selected)
-        .when(spec.selected, |b| b.bg(tokens.nav_active_bg))
-        .w_full()
-        .h_auto()
-        .p_0()
-        .border_0()
-        .rounded(px(ThemeTokens::RADIUS_ROW))
-        .accessibility_id(spec.id)
-        .accessibility_label(spec.label)
-        .when(icon_only, |b| b.tooltip(spec.label))
-        .child(content)
-}
-
 pub struct WorkspaceWindow {
     // Bundled helpers are fixed for the lifetime of the app. Avoid probing disk on every frame.
     pub(crate) voice_available: bool,
@@ -358,6 +249,7 @@ pub struct WorkspaceWindow {
     pub(crate) private_unlock: unlock::PrivateUnlockState,
     unlock_failed: bool,
     pub(crate) rail_peek_open: bool,
+    rail_collapsed: bool,
     rail_peek_focus: FocusHandle,
     pub(crate) return_link: Option<(String, CloakDestination)>,
     pub(crate) chat_sidebar_toggle_seq: u64,
@@ -620,6 +512,7 @@ impl WorkspaceWindow {
             private_unlock: unlock::PrivateUnlockState::new(initial_sphere),
             unlock_failed: false,
             rail_peek_open: false,
+            rail_collapsed: false,
             rail_peek_focus: cx.focus_handle(),
             return_link: None,
             chat_sidebar_toggle_seq: 0,
@@ -1815,232 +1708,6 @@ impl WorkspaceWindow {
         }
     }
 
-    fn render_sidebar(
-        &self,
-        door: &DoorGatewaySnapshot,
-        layout: LayoutTier,
-        compact: bool,
-        rail_w: Pixels,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        const TOP_SPHERES: [CloakSphere; 7] = [
-            CloakSphere::Chat,
-            CloakSphere::Local,
-            CloakSphere::Cloud,
-            CloakSphere::Apps,
-            CloakSphere::PrivateFunds,
-            CloakSphere::Work,
-            CloakSphere::Regents,
-        ];
-        let pending = self.inbox.read(cx).pending_count();
-        let sess = self.session.read(cx).clone();
-        let hidden = self.settings_hidden_spheres(cx);
-        let show_tips = !sess.locked && self.settings_show_agent_tooltips(cx);
-        let door_port = door.bound_port.unwrap_or(door.configured_port);
-        let paranoid_ep = format!("http://127.0.0.1:{door_port}/v1/cloak/paranoid/status");
-        let (icon_only, vertical) = (layout == LayoutTier::Medium, layout == LayoutTier::Wide);
-        let dark = cx.theme().is_dark();
-        let orange: Hsla = NoticeTone::SecurityOrange.border_color(cx).into();
-        let purple: Hsla = rgb(if dark { 0xdb34f2 } else { 0xcb30e0 }).into();
-        let (profile_lbl, profile_dot) = if door.paranoid.enabled {
-            let degraded = door.paranoid.status.missing_prerequisite.is_some()
-                || sess.offline_session_enforced;
-            ("Paranoid", if degraded { orange } else { purple })
-        } else if sess.offline_session_enforced {
-            ("Offline", orange)
-        } else {
-            match sess.security_profile {
-                SecurityProfile::LocalOnly => ("Local", cx.theme().muted_foreground),
-                SecurityProfile::AnonCloud => ("Anon", purple),
-                SecurityProfile::PrivateCloud => ("Normal", cx.theme().primary),
-            }
-        };
-        let rail_color = |sel| {
-            if sel {
-                cx.theme().sidebar_primary
-            } else {
-                cx.theme().sidebar_foreground
-            }
-        };
-        let top_items: Vec<AnyElement> = TOP_SPHERES
-            .into_iter()
-            .filter(|s| *s == self.active_sphere || !is_hidden_in_set(*s, &hidden))
-            .map(|sphere| {
-                let selected = !self.help_open && self.active_sphere == sphere;
-                rail_item_button(
-                    RailItemSpec {
-                        id: sphere.id(),
-                        cue: self.voice_ring(sphere.id(), cx),
-                        label: sphere.rail_label(),
-                        icon: Self::sphere_rail_icon(sphere, rail_color(selected)),
-                        selected,
-                        compact,
-                        layout,
-                        badge: (sphere == CloakSphere::Apps && pending > 0)
-                            .then_some((pending, cx.theme().warning)),
-                        unread_dot: sphere == CloakSphere::Chat && self.has_unread_answer,
-                    },
-                    cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        this.close_transient_popovers();
-                        let is_chat_dbl = sphere == CloakSphere::Chat
-                            && ev.click_count() >= 2
-                            && ev.click_count().is_multiple_of(2)
-                            && this.chat_is_open()
-                            && !this.help_open;
-                        if is_chat_dbl {
-                            if !std::mem::take(&mut this.entered_chat_on_first_click) {
-                                this.toggle_chat_sidebar(cx);
-                            } else {
-                                cx.notify();
-                            }
-                        } else {
-                            this.entered_chat_on_first_click = sphere == CloakSphere::Chat
-                                && (!this.chat_is_open() || this.help_open);
-                            this.return_link = None;
-                            this.select_sphere(sphere, window, cx);
-                        }
-                    }),
-                    cx,
-                )
-                .into_any_element()
-            })
-            .collect();
-
-        let settings_sel = !self.help_open && self.active_sphere == CloakSphere::Settings;
-        let muted_fg = cx.theme().muted_foreground;
-        let tokens = ThemeTokens::of(cx);
-        let footer_btn = |id,
-                          label,
-                          icon,
-                          selected,
-                          act: fn(&mut Self, &mut Window, &mut Context<Self>),
-                          cx: &Context<Self>| {
-            rail_item_button(
-                RailItemSpec {
-                    id,
-                    cue: self.voice_ring(id, cx),
-                    label,
-                    icon,
-                    selected,
-                    compact,
-                    layout,
-                    badge: None,
-                    unread_dot: false,
-                },
-                cx.listener(move |this, _, window, cx| act(this, window, cx)),
-                cx,
-            )
-        };
-        let help_btn = footer_btn(
-            "sidebar-open-help",
-            "Help",
-            BrandMark::icon(LucideIcon::CircleQuestionMark, 16.)
-                .text_color(rail_color(self.help_open))
-                .into_any_element(),
-            self.help_open,
-            |this, window, cx| {
-                this.open_help_guide(None, window, cx);
-                this.rail_peek_open = false;
-            },
-            cx,
-        );
-        let settings_btn = footer_btn(
-            CloakSphere::Settings.id(),
-            "Settings",
-            Self::sphere_rail_icon(CloakSphere::Settings, rail_color(settings_sel)),
-            settings_sel,
-            |this, window, cx| {
-                this.entered_chat_on_first_click = false;
-                this.select_sphere(CloakSphere::Settings, window, cx);
-            },
-            cx,
-        );
-        let pill_px = if icon_only || (vertical && profile_lbl == "Paranoid") {
-            2.
-        } else if compact {
-            5.
-        } else {
-            7.
-        };
-        let profile_pill = Button::new("rail-security-profile-pill")
-            .xsmall()
-            .h_auto()
-            .max_w_full()
-            .px(px(pill_px))
-            .py(px(3.))
-            .rounded(px(999.))
-            .accessibility_id("rail-security-profile-pill")
-            .accessibility_label(format!("Security Profile: {profile_lbl}"))
-            .tooltip("Connection settings")
-            .custom(neutral_pill_variant(muted_fg, cx))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_workspace_setting(SettingsAnchor::Connections, window, cx);
-            }))
-            .child(
-                h_flex()
-                    .max_w_full()
-                    .gap_1()
-                    .when(icon_only, |r| r.flex_col().gap_0p5())
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .size(px(6.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(profile_dot),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(9.5))
-                            .font_medium()
-                            .text_color(muted_fg)
-                            .child(profile_lbl),
-                    ),
-            );
-        let profile_badge = SECURITY_PROFILE_AGENT_SPEC.badge(
-            "agent-badge-security-profile",
-            Some("cloak capabilities --json"),
-            Some(&paranoid_ep),
-            show_tips,
-            cx,
-        );
-        v_flex()
-            .id("cloak-sphere-rail")
-            .w(rail_w)
-            .max_w_full()
-            .when(self.rail_peek_open, |r| {
-                r.absolute().top_0().left_0().occlude()
-            })
-            .flex_shrink_0()
-            .h_full()
-            .px(px(if compact || icon_only { 4. } else { 6. }))
-            .pt(px(if vertical { 40. } else { 8. }))
-            .pb(px(12.))
-            .gap(px(if compact { 3. } else { 4. }))
-            .overflow_y_scroll()
-            .border_r_1()
-            .border_color(tokens.border_subtle)
-            .bg(tokens.sidebar_surface)
-            .children(top_items)
-            .child(
-                v_flex()
-                    .mt_auto()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(tokens.divider)
-                    .gap(px(if compact { 5. } else { 8. }))
-                    .items_center()
-                    .child(profile_pill)
-                    .children(profile_badge)
-                    .child(help_btn)
-                    .child(settings_btn),
-            )
-    }
-
     fn render_return_breadcrumb_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (label, dest) = self.return_link.as_ref()?;
         if self.help_open || self.is_hidden_return_dest(dest, cx) {
@@ -2577,13 +2244,6 @@ impl WorkspaceWindow {
                         .child(active_cli.to_string()),
                 )
         });
-        let title = if self.help_open {
-            "Cloak Guide"
-        } else if layout.is_narrow() && self.active_sphere == CloakSphere::Apps {
-            self.active_sphere.rail_label()
-        } else {
-            self.active_sphere.full_title()
-        };
         let door_badge = CLOAKDOOR_AGENT_SPEC.badge(
             "agent-badge-cloakdoor",
             Some("cloak home status --json"),
@@ -2717,27 +2377,16 @@ impl WorkspaceWindow {
                             Some(lbl) => format!("Back to {lbl} ({back_shortcut})"),
                             None => format!("Back ({back_shortcut})"),
                         };
-                        el.child(
-                            Button::new("topbar-nav-back")
-                                .xsmall()
-                                .ghost()
-                                .accessibility_id("topbar-nav-back")
-                                .accessibility_label(tip.clone())
-                                .tooltip(tip)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let _ = this.navigate_back_button(window, cx);
-                                }))
-                                .child(BrandMark::icon(LucideIcon::ArrowLeft, 14.)),
-                        )
+                        el.child(Btn::symbol(
+                            "topbar-nav-back",
+                            tip,
+                            LucideIcon::ArrowLeft,
+                            cx.listener(|this, _, window, cx| {
+                                let _ = this.navigate_back_button(window, cx);
+                            }),
+                        ))
                     })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .when_else(compact, |d| d.text_sm(), |d| d.text_base())
-                            .font_semibold()
-                            .child(title),
-                    )
+                    .child(self.location(layout, sess.locked, cx))
                     .children(self.help_open.then(|| {
                         Btn::v_win(
                             "help-replay-onboarding",
@@ -3408,7 +3057,9 @@ impl WorkspaceWindow {
             CloakSphere::Local => self
                 .render_local_sphere_with_tabs(window, pane_w, cx)
                 .into_any_element(),
-            CloakSphere::Cloud => self.render_cloud_sphere(tor_ready, cx).into_any_element(),
+            CloakSphere::Cloud => self
+                .render_cloud_sphere(tor_ready, pane_w, cx)
+                .into_any_element(),
             CloakSphere::Apps => self
                 .render_apps_and_review(window, pane_w, cx)
                 .into_any_element(),
@@ -3449,18 +3100,17 @@ impl Render for WorkspaceWindow {
                 window.focus(&self.window_focus, cx);
             }
         }
+        let can_fold = layout == LayoutTier::Wide;
         let rail_layout = if self.rail_peek_open {
             LayoutTier::Compact
+        } else if can_fold && self.rail_collapsed {
+            LayoutTier::Medium
         } else {
             layout
         };
         let dense = self.settings_pane_density_compact(cx);
         let raw_w = layout_rail_width(rail_layout, dense);
-        let rail_w = if rail_layout.is_narrow() {
-            px(raw_w).max(window.rem_size() * (raw_w / 16.))
-        } else {
-            px(raw_w)
-        };
+        let rail_w = px(raw_w).max(window.rem_size() * (raw_w / 16.));
         let pane_w = window.viewport_size().width - if narrow_collapse { px(0.) } else { rail_w };
         let sess = self.session.read(cx).clone();
         self.sync_context_prompt_focus(sess.locked, window, cx);
@@ -3495,27 +3145,32 @@ impl Render for WorkspaceWindow {
         let main_body = self.render_main_body(window, pane_w, door.cover_traffic.tor_available, cx);
         let (mic, voice_bar) = self.render_voice_bar(window, cx);
         let top_strip = self.render_top_status_strip(mic, &door, layout, narrow_collapse, cx);
-        let main_col = v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(top_strip)
-            .children(voice_bar)
-            .children(popover)
-            .children(breadcrumb)
-            .children(tour_strip)
-            .child(
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(main_body)
-                    .when(self.rail_peek_open, |b| {
-                        b.child(self.render_sidebar(&door, rail_layout, dense, rail_w, cx))
-                    }),
-            )
-            .when(SHOW_BREAK_UI && !sess.locked, |col| {
-                col.child(self.render_floating_break_ui_bar(cx))
-            });
+        let main_col =
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(top_strip)
+                .children(voice_bar)
+                .children(popover)
+                .children(breadcrumb)
+                .children(tour_strip)
+                .child(div().flex_1().overflow_hidden().child(main_body).when(
+                    self.rail_peek_open,
+                    |b| {
+                        b.child(self.render_sidebar(
+                            &door,
+                            rail_layout,
+                            dense,
+                            rail_w,
+                            can_fold,
+                            cx,
+                        ))
+                    },
+                ))
+                .when(SHOW_BREAK_UI && !sess.locked, |col| {
+                    col.child(self.render_floating_break_ui_bar(cx))
+                });
         div()
             .id("cloak-desktop-root")
             .on_action(cx.listener(|this, _: &FindInPage, window, cx| {
@@ -3564,7 +3219,14 @@ impl Render for WorkspaceWindow {
                         |row| row.pt(px(32.)),
                     )
                     .when(!narrow_collapse, |row| {
-                        row.child(self.render_sidebar(&door, rail_layout, dense, rail_w, cx))
+                        row.child(self.render_sidebar(
+                            &door,
+                            rail_layout,
+                            dense,
+                            rail_w,
+                            can_fold,
+                            cx,
+                        ))
                     })
                     .child(main_col),
             )
