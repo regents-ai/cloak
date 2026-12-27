@@ -139,6 +139,7 @@ pub(crate) struct Quill {
     pending: BTreeMap<String, Pending>,
     suggestions: BTreeMap<String, Record>,
     journal: Option<Vec<Record>>,
+    watch: Option<store::Watch>,
     paused: bool,
     cleanup_failed: bool,
 }
@@ -351,11 +352,9 @@ pub(crate) fn finish(
 // Reconcile committed source removals before any journal presentation, including after a crash.
 fn reconcile_journal(g: &mut ServiceInner, removed: Option<&str>) -> Result<Vec<Record>, String> {
     let wa = &g.workspace_agent;
-    let mut entries = store::read(&wa.workspace_root)?;
-    let mut stale = Vec::new();
     let mut current = BTreeMap::new();
     let mut deferred = false;
-    entries.retain(|item| {
+    let entries = store::reconcile(&wa.workspace_root, |item| {
         let id = &item.source.thread;
         let thread = wa.thread_by_id(id);
         let missing = thread.is_none() && wa.gate_store.loaded_session(id).is_none();
@@ -380,22 +379,58 @@ fn reconcile_journal(g: &mut ServiceInner, removed: Option<&str>) -> Result<Vec<
                 return true;
             }
         }
-        stale.push((item.id, item.version));
         false
-    });
-    store::forget(&wa.workspace_root, &stale)?;
+    })?;
     g.skycloak.quill.cleanup_failed = deferred;
     Ok(entries)
 }
 
-pub(crate) fn remove_thread(g: &mut ServiceInner, thread: &str) {
+// Forget in one instance also withdraws evidence cached by other open instances.
+fn refresh_deletions(g: &mut ServiceInner) -> Result<(), String> {
     let q = &mut g.skycloak.quill;
+    if q.journal.as_ref().is_none_or(Vec::is_empty) && !q.daily.has_saved() {
+        q.watch = None;
+        return Ok(());
+    }
+    let watch = match &mut q.watch {
+        Some(watch) => watch,
+        None => q
+            .watch
+            .insert(store::Watch::open(&g.workspace_agent.workspace_root)?),
+    };
+    if let Some(live) = watch.live_ids_if_changed()? {
+        if let Some(records) = &mut q.journal {
+            records.retain(|record| live.contains(&record.id));
+        }
+        q.daily.retain_saved(&live);
+    }
+    Ok(())
+}
+
+fn clear_source(q: &mut Quill, thread: &str) {
     q.discover.remove(thread);
     q.daily.research.remove(thread);
     q.daily.revoke(thread, None);
     q.suggestions.remove(thread);
     q.pending.remove(thread);
-    let open = q.journal.take().is_some();
+}
+
+fn check_source(g: &mut ServiceInner, thread: &str) -> Result<(), String> {
+    let history = &g.workspace_agent.gate_store;
+    if history.loaded_session(thread).is_some()
+        && history
+            .saved_history_is_current(thread)
+            .map_err(|_| "Quill couldn’t verify the saved chat. Try again.")?
+    {
+        return Ok(());
+    }
+    clear_source(&mut g.skycloak.quill, thread);
+    Err("The saved chat changed. Reopen Cloak to load the latest history.".into())
+}
+
+pub(crate) fn remove_thread(g: &mut ServiceInner, thread: &str) {
+    clear_source(&mut g.skycloak.quill, thread);
+    let open = g.skycloak.quill.journal.take().is_some();
     if !available(g) {
         // The next explicit open reconciles committed removals before showing anything.
         g.skycloak.quill.cleanup_failed = true;
@@ -441,12 +476,13 @@ impl DesktopService {
     }
 
     pub fn quill_view_for(&self, mode: daily::desk::Mode) -> Option<QuillView> {
-        let g = self.lock_inner();
+        let mut g = self.lock_inner();
         if !available(&g) {
             return None;
         }
+        let verified = refresh_deletions(&mut g).is_ok();
         let q = &g.skycloak.quill;
-        let board = daily::view(&g, mode);
+        let board = daily::view(&g, mode, verified);
         if !mode.markets() {
             return Some(QuillView {
                 board,
@@ -457,7 +493,11 @@ impl DesktopService {
         let id = &g.workspace_agent.active_thread_id;
         let t = g.workspace_agent.thread_by_id(id);
         let journal = q.journal.as_deref().unwrap_or_default();
-        let records: Vec<_> = journal.iter().rev().filter_map(|r| r.view(&g)).collect();
+        let records: Vec<_> = if verified {
+            journal.iter().rev().filter_map(|r| r.view(&g)).collect()
+        } else {
+            Vec::new()
+        };
         Some(QuillView {
             thread: id.clone(),
             chat: t.map(ConversationThread::display_title).unwrap_or_default(),
@@ -470,7 +510,7 @@ impl DesktopService {
             open: q.journal.is_some(),
             hidden_records: journal.len() - records.len(),
             records,
-            cleanup_failed: q.cleanup_failed,
+            cleanup_failed: q.cleanup_failed || !verified,
         })
     }
 
@@ -547,9 +587,11 @@ impl DesktopService {
                         source: item.source.clone(),
                         call: item.call.clone(),
                     };
-                    let version = store::write(&root, id, None, &event)?;
+                    let version =
+                        store::write(&root, id, None, &event, || check_source(&mut g, &thread))?;
                     let mut saved = g.skycloak.quill.suggestions.remove(&thread).ok_or(stale)?;
                     saved.version = version;
+                    g.skycloak.quill.daily.link_saved(&saved.source, id);
                     if let Some(items) = &mut g.skycloak.quill.journal {
                         items.push(saved)
                     }
@@ -565,8 +607,7 @@ impl DesktopService {
                         r.id == id && r.version == prior && message(&r.source, &g).is_some()
                     })
                     .ok_or(stale)?;
-                let records = g.skycloak.quill.journal.as_mut().ok_or(stale)?;
-                let record = &mut records[i];
+                let record = &entries[i];
                 let source = (record.source.thread.clone(), record.source.message);
                 let event = match edit {
                     Edit::Forget => None,
@@ -581,11 +622,13 @@ impl DesktopService {
                     _ => return Err(stale.into()),
                 };
                 if let Some(event) = event {
-                    let version = store::write(&root, id, Some(prior), &event)?;
-                    record.apply(version, event)?;
+                    let version = store::write(&root, id, Some(prior), &event, || {
+                        check_source(&mut g, &source.0)
+                    })?;
+                    g.skycloak.quill.journal.as_mut().ok_or(stale)?[i].apply(version, event)?;
                 } else {
-                    store::forget(&root, &[(id, prior)])?;
-                    records.remove(i);
+                    store::forget(&root, id, prior)?;
+                    g.skycloak.quill.journal.as_mut().ok_or(stale)?.remove(i);
                 }
                 // A withdrawn or revised personal forecast can no longer size the original side.
                 if !matches!(edit, Edit::Review) {

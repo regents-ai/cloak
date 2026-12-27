@@ -32,6 +32,7 @@ pub enum Change {
 
 struct Observation {
     source: Source,
+    saved: Option<Uuid>,
     model: Option<String>,
     hits: Vec<matching::Hit>,
 }
@@ -62,9 +63,27 @@ impl Daily {
         let hits = matching::compare(text, &self.list.markets, source.sent);
         self.observations.push(Observation {
             source,
+            saved: None,
             model,
             hits,
         });
+    }
+
+    pub fn link_saved(&mut self, source: &Source, id: Uuid) {
+        for o in &mut self.observations {
+            if o.source.thread == source.thread && o.source.message == source.message {
+                o.saved = Some(id);
+            }
+        }
+    }
+
+    pub fn has_saved(&self) -> bool {
+        self.observations.iter().any(|o| o.saved.is_some())
+    }
+
+    pub fn retain_saved(&mut self, live: &BTreeSet<Uuid>) {
+        self.observations
+            .retain(|o| o.saved.is_none_or(|id| live.contains(&id)));
     }
 
     pub fn revoke(&mut self, id: &str, research: Option<bool>) {
@@ -156,9 +175,10 @@ impl Daily {
         mode: desk::Mode,
         paused: bool,
         blocked: Option<String>,
+        journal_verified: bool,
         lookup: impl Fn(&Source, &str) -> Option<&'a str>,
     ) -> Board {
-        self.list.board(
+        let mut board = self.list.board(
             &self.desk,
             mode,
             self.request.is_some(),
@@ -173,7 +193,7 @@ impl Daily {
                         .map(move |hit| (o, hit))
                 }) {
                     let src = &o.source;
-                    if src.sent.date_naive() != today {
+                    if src.sent.date_naive() != today || (!journal_verified && o.saved.is_some()) {
                         continue;
                     }
                     let (lane, role, author) = match &o.model {
@@ -205,7 +225,14 @@ impl Daily {
                 }
                 evidence
             },
-        )
+        );
+        if !journal_verified {
+            for row in &mut board.rows {
+                row.cents = 0;
+                row.reason = Some("Waiting for the forecast journal");
+            }
+        }
+        board
     }
 
     pub fn disconnect(&mut self) {

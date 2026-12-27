@@ -4,6 +4,9 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Quill.** The forecast journal recovers after an interrupted save. Forgetting a forecast
+  clears its daily match in other open copies of Cloak on their next refresh. Deleting a chat
+  prevents another copy from saving an old suggestion.
 - Buttons, menus and card actions stay visible before you hover. Status messages and read-only values use a simpler text style.
 - Quill’s 13 blocks now form a solid diagonal feather with a separate unread dot.
 - Each integration example now has its own title. The Surplus, Morph, Fluence, OffRouter and Fireworks logos are clearer.

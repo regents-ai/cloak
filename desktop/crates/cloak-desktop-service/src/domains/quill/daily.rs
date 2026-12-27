@@ -8,13 +8,18 @@ pub use cloak_core::predict::{
 };
 use cloak_core::predict::{daily::Ticket, desk::Action};
 
-pub(super) fn view(g: &ServiceInner, mode: desk::Mode) -> Board {
+pub(super) fn view(g: &ServiceInner, mode: desk::Mode, verified: bool) -> Board {
     let blocked = check_posture(&g.meta, None, true)
         .err()
         .map(|e| e.to_string());
     let q = &g.skycloak.quill;
-    q.daily
-        .view(mode, q.paused, blocked, resolve_text(&g.workspace_agent))
+    q.daily.view(
+        mode,
+        q.paused,
+        blocked,
+        verified,
+        resolve_text(&g.workspace_agent),
+    )
 }
 
 pub(super) fn change(g: &mut ServiceInner, change: Change) -> Result<(), String> {
