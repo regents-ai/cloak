@@ -1415,7 +1415,7 @@ impl VirtualList {
     }
 }
 
-/// Calm inline status indicator, dot, and Okabe-Ito privacy posture pill.
+/// Inline status and privacy indicators. Reserve color for live signals and warnings.
 pub struct StatusPill;
 
 impl StatusPill {
@@ -1447,22 +1447,32 @@ impl StatusPill {
             .text_xs()
             .text_color(ink)
             .whitespace_nowrap()
-            .when(tone != NoticeTone::Neutral, |r| {
-                r.font_medium().child(Self::dot(tone, 6.0, cx))
+            .when(tone == NoticeTone::LiveGreen, |r| {
+                r.child(BrandMark::icon(LucideIcon::Check, 13.))
             })
+            .when(
+                !matches!(tone, NoticeTone::Neutral | NoticeTone::LiveGreen),
+                |r| r.font_medium().child(Self::dot(tone, 6.0, cx)),
+            )
             .child(trunc(label))
     }
 
     pub fn privacy(label: impl Into<SharedString>, tone: PrivacyBadgeTone, cx: &App) -> Div {
+        let ink = if tone == PrivacyBadgeTone::Caution {
+            cx.theme().danger
+        } else {
+            cx.theme().muted_foreground
+        };
         h_flex()
-            .wrap_safe()
+            .min_w_0()
             .gap_1()
             .items_center()
             .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .whitespace_nowrap()
-            .child(Self::dot(tone.notice_tone(), 6., cx))
-            .child(trunc(format!("{} {}", tone.shape_marker(), label.into())))
+            .text_color(ink)
+            .when(tone == PrivacyBadgeTone::Caution, |r| {
+                r.child(BrandMark::icon(LucideIcon::TriangleAlert, 13.))
+            })
+            .child(trunc(label))
     }
 }
 

@@ -515,7 +515,7 @@ impl WorkspaceWindow {
             return false;
         }
         let _ = self.service.handle_deep_link("cloak://settings");
-        self.dismiss_shell_overlays(window, cx);
+        self.dismiss_command_wheel(window, cx);
         self.select_sphere(CloakSphere::Settings, window, cx);
         true
     }
@@ -606,7 +606,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let prev_live = push_history.then(|| self.current_destination(cx));
-        self.dismiss_shell_overlays(window, cx);
+        self.dismiss_command_wheel(window, cx);
         let live = self.live_chat_thread_ids();
         self.prune_deleted_chat_visits(&live, cx);
         if !is_live_destination(&dest, &live) {
@@ -833,7 +833,7 @@ impl WorkspaceWindow {
                 true
             }
             ShellCommand::CheckUpdates => {
-                self.dismiss_shell_overlays(window, cx);
+                self.dismiss_command_wheel(window, cx);
                 self.execute_tray_action(TrayMenuAction::CheckUpdates, window, cx);
                 true
             }
@@ -1008,7 +1008,7 @@ impl WorkspaceWindow {
             return false;
         }
         let key = ev.keystroke.key.as_str();
-        if !ev.is_held && !self.is_quick_bar_open(cx) && !self.is_any_break_ui_active(cx) {
+        if !ev.is_held && !self.is_any_break_ui_active(cx) {
             match (mods.alt, key) {
                 (false, "n" | "1") => {
                     return self.dispatch_shell_command(ShellCommand::NewLocalChat, window, cx);

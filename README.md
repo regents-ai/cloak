@@ -11,13 +11,41 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 
 [Download Cloak](https://regents.sh/cloak/download) · [Getting started](https://regents.sh/docs/cloak) · [Connect Claude Code](https://regents.sh/docs/cloak/claude-code) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
-> **Mac Beta · 0.12.0-beta.4** On beta 3, choose **Cloak → Check for Updates → Download → Install and Restart**.
+> **Mac Beta · 0.12.0-beta.4 (2682)** On beta 3 or beta 4 build 2670, choose **Cloak → Check for Updates → Download → Install and Restart**.
 > On beta 1 or 2, choose **Settings → Updates → Beta → Check Now → Download & Verify**.
 > Open the verified installer, quit Cloak, replace Cloak in Applications and reopen it.
 > On 0.11.x, choose **Check for Updates**. Keep a backup of your data until you review the upgrade.
 > Use **Local → Archive** to import chats. Keep your 0.11.x data until you have checked the import.
 > Open [Quill](docs/quill.md) to chat, review requests or try a forecast with fictional markets.
 > [Desktop guide](desktop/README.md) · [Mac beta notes](desktop/release-notes.md)
+
+| Download | System | Microphone |
+| --- | --- | --- |
+| [Mac beta][mac-beta] · 0.12.0 | Apple silicon, macOS 15+ · GPUI | Live voice on macOS 26 or later, dictation where supported |
+| [Mac stable][mac-stable] · 0.11.12 (1772) | Apple silicon, macOS 26+ · SwiftUI | Chat, Quick Prompt and Voice Notes with Apple Speech |
+| [Windows][win-setup] · 0.11.5 | Windows 11 x64 · Tauri | Requires a local Windows Speech recognizer |
+| [AppImage][linux-appimage], [DEB][linux-deb], [RPM][linux-rpm] · 0.11.5 beta | Linux x86-64 · Tauri | Type or paste |
+| [DEB][arm-deb], [RPM][arm-rpm] · 0.11.5 beta | Linux ARM64 · Tauri | Type or paste |
+
+**Talk to Quill on macOS 26 or later.** Starting with Mac beta 4 build 2682, open **Local → Voice** with a local model
+running. Click the microphone once, then pause for each spoken answer. You can interrupt or ask a follow-up.
+The microphone stays on when you switch apps. Click the wave in the Mac menu bar to stop listening.
+
+Live voice needs microphone permission and an installed speech language. To dictate a draft you can review,
+hold **Control+Shift+Space** and release it when you finish speaking. Choose **Send** when ready.
+Earlier versions of macOS support on-device dictation where available.
+
+[Upgrade to the Mac beta][upgrade-mac] · [Desktop guide](desktop/README.md) · [Quill](docs/quill.md)
+
+[upgrade-mac]: CHANGELOG.md#v0120-beta4-macos-beta--2026-12-26
+[mac-beta]: https://regents.sh/docs/cloak/install#mac-beta
+[mac-stable]: https://github.com/regents-ai/cloak/releases/download/0.11.12-1772/Regents-Cloak-0.11.12-1772.dmg
+[win-setup]: https://github.com/regents-ai/cloak/releases/download/windows-0.11.5/Regents.Cloak_0.11.5_x64-setup.exe
+[linux-appimage]: https://github.com/regents-ai/cloak/releases/download/linux-0.11.5/Regents.Cloak_0.11.5_amd64.AppImage
+[linux-deb]: https://github.com/regents-ai/cloak/releases/download/linux-0.11.5/Regents.Cloak_0.11.5_amd64.deb
+[linux-rpm]: https://github.com/regents-ai/cloak/releases/download/linux-0.11.5/Regents.Cloak-0.11.5-1.x86_64.rpm
+[arm-deb]: https://github.com/regents-ai/cloak/releases/download/linux-0.11.5/Regents.Cloak_0.11.5_arm64.deb
+[arm-rpm]: https://github.com/regents-ai/cloak/releases/download/linux-0.11.5/Regents.Cloak-0.11.5-1.aarch64.rpm
 
 ## Try it with one document
 
@@ -46,11 +74,11 @@ Ask **“How much notice is required? Quote the passage and tell me what’s mis
 
 Use the [download page](https://regents.sh/cloak/download) to find your platform’s installer. Cloak 0.12 uses Rust and GPUI on Mac, Windows and Linux. Platform availability varies by release.
 
-### macOS (Apple Silicon, macOS 26+; macOS 27+ for optional Darkbloom Earn)
+### Mac
 
-On Mac, choose **Cloak → Check for Updates**. **Settings → General → Update Channel** lets you choose Stable or Beta. If checks are paused, use a signed disk image. After restarting, check the installed version against your chosen release.
+In the GPUI beta, open **Settings → Updates**. On 0.11.12, use **Cloak → Check for Updates** and choose the channel in **Settings → General**. Optional Darkbloom Earn on the SwiftUI app requires macOS 27+.
 
-**Homebrew** installs the app and adds the `cloak` command to your path.
+**Homebrew** installs the stable app and adds the `cloak` command to your path.
 
 ```sh
 brew install --cask regents-ai/tap/regents-cloak
@@ -202,9 +230,7 @@ The unreleased [LM Studio add-on](lmstudio-plugin/README.md) routes text chats t
 
 ## Desktop release notes
 
-This development branch builds on the **0.11.5** source release. See the [changelog](CHANGELOG.md) for changes since then, including the GPUI desktop work.
-
-[Mac 0.10.9 Beta](CHANGELOG.md#v0109-beta--2026-12-12) introduced separate update feeds. [Check your channel](docs/release.md#updating-cloak-on-macos) before the next preview. Windows and Linux follow separately.
+See the [changelog](CHANGELOG.md) for released builds and current work. [Check your channel](docs/release.md#updating-cloak-on-macos) before the next Mac preview. Windows and Linux ship separately.
 
 ### Work
 
@@ -304,6 +330,8 @@ These notes cover Mac 0.10.10 and upcoming Windows and Linux updates. For the ve
 **Mac desktop** (Apple Silicon, macOS 26+, Xcode, Rust, Go and `uv`)
 
 Build a signed development copy without replacing your installed app. Replace `K` with a free development letter.
+
+The Rust speech helper handles standard dictation. For live conversation, language selection and spoken replies, set `CLOAK_DICTATION_BIN` to the verified `Contents/Helpers/cloak-dictate` from the Mac beta 4 build 2682 bundle before building.
 
 ```sh
 ./desktop/scripts/build_macos_dev.sh --debug --no-install --out-bundle "/tmp/Cloak Dev K.app" K

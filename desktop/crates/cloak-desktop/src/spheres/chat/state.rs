@@ -945,7 +945,6 @@ pub(crate) struct ChatSessionUi {
     pub model_import_session_sub: Option<Subscription>,
     pub expanded_work_traces: BTreeSet<(String, u64)>,
     pub status_toast: Option<String>,
-    pub last_synced_dictated_draft: String,
     pub last_playback_error: Option<String>,
     pub hovered_link: Option<SharedString>,
 }
@@ -997,7 +996,6 @@ pub(crate) struct ChatUiState {
     pub rail: ProjectRailCache,
     pub last_service_generation: u64,
     pub active_draft_thread_id: String,
-    pub dictation_generation: Option<u64>,
     pub s: ChatSessionUi,
 }
 
@@ -1028,25 +1026,14 @@ impl ChatUiState {
             rail: ProjectRailCache::default(),
             last_service_generation: 0,
             active_draft_thread_id: String::new(),
-            dictation_generation: None,
             s: ChatSessionUi::default(),
         }
     }
 
-    pub fn on_thread_changed(
-        &mut self,
-        next_id: String,
-        svc: &DesktopService,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn on_thread_changed(&mut self, next_id: String, w: &mut Window, cx: &mut Context<Self>) {
         if self.active_draft_thread_id == next_id {
             return;
         }
-        if self.dictation_generation.take().is_some() {
-            let _ = svc.voice_stop_dictation();
-        }
-        self.s.last_synced_dictated_draft.clear();
         self.s.status_toast = None;
         self.s.picker_open = false;
         self.s.picker_load = None;
@@ -1068,14 +1055,10 @@ impl ChatUiState {
 
     pub fn reset_for_lock(
         &mut self,
-        svc: &DesktopService,
         find_inp: &Entity<InputState>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dictation_generation.take().is_some() {
-            let _ = svc.voice_stop_dictation();
-        }
         self.search = SearchCache {
             seq: self.search.seq.saturating_add(1),
             ..Default::default()

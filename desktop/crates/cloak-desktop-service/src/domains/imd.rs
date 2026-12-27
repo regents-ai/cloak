@@ -168,11 +168,6 @@ mod enabled {
         if q.is_empty() {
             return Ok(Vec::new());
         }
-        let terms = q
-            .split_whitespace()
-            .map(|t| format!("\"{t}\""))
-            .collect::<Vec<_>>()
-            .join(" OR ");
         #[cfg(target_os = "macos")]
         let path = match path.strip_prefix("/") {
             Ok(r) if r.starts_with("tmp") || r.starts_with("var") => Path::new("/private").join(r),
@@ -196,6 +191,10 @@ mod enabled {
                 flags | OpenFlags::SQLITE_OPEN_URI,
             )?
         };
+        let terms = cloak_core::rag::read_only_search_expression(&db, &q)?;
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut stmt = db.prepare(
             "SELECT c.relative_path, substr(c.content, 1, 131072)
              FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid

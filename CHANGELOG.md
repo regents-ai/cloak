@@ -14,10 +14,20 @@ All notable changes to Cloak are documented in this file.
 
 ## v0.12.0-beta.4 (macOS Beta) — 2026-12-26
 
-On beta 3, choose **Cloak → Check for Updates → Download → Install and Restart**.
+On beta 3 or beta 4 build 2670, choose **Cloak → Check for Updates → Download → Install and Restart**.
 On beta 1 or 2, open the verified installer, quit Cloak and replace the app in Applications.
 
-### Quill and Local
+### Build 2682 · Voice and search
+
+- On macOS 26 or later, open Local → Voice with a local model running. Click the microphone to talk, interrupt a reply or ask a follow-up. Read the conversation as it grows.
+- Switching apps keeps the microphone on. Stop the call from the Mac menu bar or press Escape in Cloak.
+- Hold Control+Shift+Space to dictate a draft. Release the keys, check the text and choose Send.
+- Voice Notes waits for final corrections. If recording stops early, you can still edit the transcript. Keep the original when a summary fails.
+- Review tasks separately from summaries in the transcript’s language. Translate offline between English, French, German, Italian, Portuguese and Spanish. Read Aloud follows the reply language where supported.
+- Find Chinese and Japanese terms inside sentences in approved folders. Cloak refreshes the search index on first use.
+- Compact controls and shorter labels leave more room for your work. The [download table](README.md) lists microphone support for each desktop version.
+
+### Quill and Local · since build 2670
 
 - Quill’s feather uses the same 13 squares as the Regents crown. Look for it in the sidebar and Customize Sidebar.
 - In dark mode, blue buttons have white labels. Selected icons, links and focus rings use a deeper blue. Custom teal and orange tints stay the same.

@@ -53,8 +53,10 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs"] }
 unicode-normalization.workspace = true
+unicode-segmentation.workspace = true
 uuid.workspace = true
 wallet-clear-sign-core.workspace = true
+whatlang.workspace = true
 
 # The static Linux x64 runtime uses AVX in a pre-main constructor.
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]

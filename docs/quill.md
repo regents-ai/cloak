@@ -11,6 +11,27 @@ Select the pixel feather in the sidebar to open **Quill → Chat**. If an attach
 | Predict | Compare Coinbase contracts with Chainagent evidence, watch a public question or size paper matches from selected chats. |
 | Research | Browse Yukon challenges, Patchbay discussions and Techtree options. Use Back to return to Research. |
 
+## Talk to Quill
+
+Mac beta 4 adds live local conversations in build 2682. On build 2670, choose **Cloak → Check for Updates** first.
+
+1. On macOS 26 or later, start a local model and open **Local → Voice**. To try it with the mic off, choose **Play example**.
+2. Click the microphone and allow access if asked. Ask “How many days are in six weeks?” Pause for a spoken answer.
+3. Ask “How many hours is that?” You can interrupt the reply. Switching apps keeps the microphone on.
+4. Click the wave in the Mac menu bar to stop listening. In Cloak, you can also click the crown, press Escape or say “Stop listening”.
+5. Choose **Show conversation** to read the full transcript.
+
+An empty **Quick Bar** set to **Local** can also start a call. Choose an installed speech language first.
+To dictate a draft for review, hold **Control+Shift+Space**, release to edit and choose **Send** when ready.
+Escape cancels dictation. Earlier versions of macOS support on-device dictation where available.
+
+## Voice Notes
+
+In **Local → Voice**, save a note before summarizing it.
+Check the summary and tasks against the transcript. An empty list means the model found no tasks.
+For offline translation, choose two different languages from English, French, German, Italian, Portuguese and Spanish.
+Accuracy depends on the local model. Check dates, amounts and names against the source.
+
 ## Start with a question
 
 Open **Regents → All Apps → Predictions**. Choose a view and enter a public topic, such as “H100 rental prices in March 2027”.

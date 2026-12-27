@@ -55,8 +55,10 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
 unicode-normalization = "0.1"
+unicode-segmentation = "1"
 uuid = { version = "1", features = ["serde", "v4"] }
 wallet-clear-sign-core = { path = "../wallet/clear-sign-core" }
+whatlang = "0.18"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",

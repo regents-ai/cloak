@@ -754,6 +754,24 @@ impl WorkspaceWindow {
             .px(inset)
             .child(nav_pill)
             .child(heading)
+            .when(
+                detached && self.voice_available && break_mode == BreakUiMode::Normal,
+                |el| {
+                    el.child(
+                        Btn::symbol(
+                            "settings-dictate",
+                            "Dictate in Quick Bar",
+                            LucideIcon::Mic,
+                            cx.listener(|this, _, w, cx| {
+                                this.in_workspace(w, cx, |ws, w, cx| {
+                                    ws.start_voice_bar(false, w, cx)
+                                });
+                            }),
+                        )
+                        .disabled(self.is_settings_recording_shortcut(cx)),
+                    )
+                },
+            )
             .when(detached && width >= px(420.), |el| {
                 el.child(
                     self.render_network_traffic_sigil(&sess, &door, width < px(780.), cx)

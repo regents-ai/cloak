@@ -68,7 +68,7 @@ impl Starter {
         if vc.sess.locked
             || ui.s.picker_open
             || ui.s.folder_picker_open
-            || ui.dictation_generation.is_some()
+            || vc.saved_work.read(cx).dictation.is_some()
             || matches!(vc.voice.dictation_state, DictationState::Listening { .. })
             || !input.value().is_empty()
             || !t.draft.is_empty()
@@ -98,7 +98,7 @@ impl Starter {
 
     fn insert(&self, draft: &'static str, w: &mut Window, cx: &mut App) {
         let ui = self.ctx.ui.read(cx);
-        if ui.dictation_generation.is_some()
+        if self.ctx.saved_work.read(cx).dictation.is_some()
             || ui.s.folder_picker_open
             || ui.s.picker_open
             || !self.ctx.is_live_unlocked_normal(cx)
