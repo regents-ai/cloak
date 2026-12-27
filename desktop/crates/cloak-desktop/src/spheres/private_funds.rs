@@ -579,7 +579,15 @@ impl WorkspaceWindow {
             || sess.private_locked();
         let show_sidebar = !st.sidebar_hidden && window.viewport_size().width >= px(900.);
         let (spec, mode) = (st.active_rail.spec(), self.break_ui_mode(cx));
-        let shared_list = spec.list_heading.filter(|_| !locked_or_off).map(|heading| {
+        let show_list = !locked_or_off
+            && (st.active_rail != PrivateFundsRailId::Coinbase
+                || mode != BreakUiMode::Normal
+                || st
+                    .coinbase
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.live_fetched));
+        let shared_list = spec.list_heading.filter(|_| show_list).map(|heading| {
             let outcomes = if mode == BreakUiMode::Normal {
                 self.service.list_clear_sign_outcomes()
             } else {
@@ -639,7 +647,9 @@ impl WorkspaceWindow {
         )
         .asset_section({
             let body = self.render_active_rail_content(&st, &sess, &funds, &posture, cx);
-            if let Some(card) = rail_value_card(st.active_rail) {
+            if st.active_rail != PrivateFundsRailId::Coinbase
+                && let Some(card) = rail_value_card(st.active_rail)
+            {
                 UiSurface::col()
                     .child(UiSurface::bar().justify_end().child(card.guide(cx)))
                     .child(body)
