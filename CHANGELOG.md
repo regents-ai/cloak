@@ -10,6 +10,7 @@ All notable changes to Cloak are documented in this file.
 - Mac builds now use Rust for the desktop, dictation, hardware checks and AppleScript. Use the menu bar or AppleScript for quick actions. Desktop widgets and native Shortcuts actions are retired.
 - Choose which account pays for Antseed or OpenRouter without losing your draft. Wallets now shows pending payments and credit delivery separately.
 - The optional HorizonKV lab uses 0.2.1, measures the active cache without double counting and checks saved Qwen trials on restart.
+- Renaming a Quill chat leaves your draft untouched. Search results stay current, and new chats appear even during a search.
 - Independent Surplus API key requests can run in parallel across chats and connected apps. Wallet payments still run one at a time.
 
 ## v0.12.0-beta.4 (macOS Beta) — 2026-12-26
