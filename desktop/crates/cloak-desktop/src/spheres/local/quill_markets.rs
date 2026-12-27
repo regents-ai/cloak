@@ -199,7 +199,7 @@ impl WorkspaceWindow {
         let mut sources = UiSurface::row_wrap();
         if v.eligible {
             let hint = format!(
-                "{} · New messages stay here for matching until you lock or quit. Voice counts as your words.",
+                "{} · Match new messages on this device until you lock or quit. Choose My words for Quill Voice.",
                 v.chat
             );
             panel = panel.child(UiSurface::quiet_wrap(hint, cx));
@@ -286,10 +286,12 @@ impl WorkspaceWindow {
             return panel;
         };
         if b.stale {
-            return panel.child(UiSurface::quiet(
-                "The previous list has expired. Refresh Coinbase or try sample markets.",
-                cx,
-            ));
+            let hint = if b.issuer.is_some() {
+                "Refresh this public event to match today’s messages."
+            } else {
+                "The previous list has expired. Refresh Coinbase or try sample markets."
+            };
+            return panel.child(UiSurface::quiet(hint, cx));
         }
         if b.rows.is_empty() {
             return panel.child(UiSurface::quiet(overview, cx));
@@ -309,9 +311,26 @@ impl WorkspaceWindow {
         for row in b.rows.into_iter().take(visible) {
             panel = panel.child(Self::market_row(
                 row,
-                !b.samples && !b.busy && b.blocked.is_none(),
+                b.issuer.is_none() && !b.samples && !b.busy && b.blocked.is_none(),
                 cx,
             ));
+        }
+        if let Some(snapshot) = b.issuer {
+            let price = |dollars: Option<String>| {
+                dollars.map_or_else(
+                    || "—".to_owned(),
+                    |p| format!("${}", p.strip_suffix("00").unwrap_or(&p)),
+                )
+            };
+            panel = panel
+                .child(UiSurface::divider(cx))
+                .child(UiSurface::heading_xs(format!(
+                    "Kalshi  ·  Last trade {}  ·  Yes ask {}  ·  No ask {}",
+                    price(snapshot.last_price_dollars),
+                    price(snapshot.yes_ask_dollars),
+                    price(snapshot.no_ask_dollars)
+                )))
+                .child(UiSurface::quiet_wrap(snapshot.rules, cx));
         }
         if count > 5 {
             panel = panel.child(Btn::view(

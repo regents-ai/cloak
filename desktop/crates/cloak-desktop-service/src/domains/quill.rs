@@ -1,5 +1,6 @@
 //! Owner-only forecast journal. Never projected into a worker, transcript, notes or IPC.
 pub mod daily;
+mod h100;
 mod store;
 use cloak_core::predict::forecast;
 pub use cloak_core::predict::{chains, products, replay};
@@ -472,7 +473,7 @@ impl DesktopService {
     }
 
     pub fn quill_view(&self) -> Option<QuillView> {
-        self.quill_view_for(daily::desk::Mode::Combined)
+        self.quill_view_for(daily::desk::Mode::Predict)
     }
 
     pub fn quill_view_for(&self, mode: daily::desk::Mode) -> Option<QuillView> {

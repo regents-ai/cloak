@@ -285,7 +285,10 @@ impl Daily {
             return;
         }
         // A watch read may outlive a market clear or sign-out. Never restore old account data.
-        if !ticket.source.markets() && desk.connection_changed(&self.desk) {
+        if !ticket.source.markets()
+            && (desk.connection_changed(&self.desk)
+                || (desk.paper.is_some() && self.desk.paper.is_none()))
+        {
             desk.clear_markets();
         } else if self.desk.connection_changed(&desk) {
             self.list.clear();
@@ -294,6 +297,10 @@ impl Daily {
         match result {
             Ok(Some(list)) => self.install(list, false, lookup),
             Ok(None) => {}
+            Err(message) if matches!(action, Action::PublicEvent(_)) => {
+                self.list.clear();
+                self.desk.notice = Some(message);
+            }
             Err(message) if matches!(action, Action::Catalogue) => self.list.error = Some(message),
             Err(message) => self.desk.notice = Some(message),
         }

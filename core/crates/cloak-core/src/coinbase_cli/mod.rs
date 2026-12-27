@@ -456,7 +456,39 @@ fn run_coinbase_bounded(
     args: &[String],
     timeout: Duration,
 ) -> Result<(i32, String, String), (bool, String)> {
-    let mut child = Command::new(bin)
+    run_child(Command::new(bin), args, timeout)
+}
+
+// Finder omits npm's node directories from PATH. Only adjust the read-only
+// child process. Never change the environment of the app or a wallet action.
+fn run_coinbase_read(
+    bin: &Path,
+    args: &[String],
+    timeout: Duration,
+) -> Result<(i32, String, String), (bool, String)> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new(bin);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::env::split_paths(&path)
+            .filter(|p| p.is_absolute())
+            .chain(bin.parent().map(Path::to_owned))
+            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        if let Ok(path) = std::env::join_paths(dirs) {
+            command.env("PATH", path);
+        }
+        run_child(command, args, timeout)
+    }
+    #[cfg(not(target_os = "macos"))]
+    run_coinbase_bounded(bin, args, timeout)
+}
+
+fn run_child(
+    mut command: Command,
+    args: &[String],
+    timeout: Duration,
+) -> Result<(i32, String, String), (bool, String)> {
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -498,7 +530,7 @@ fn run_coinbase_bounded(
 
 fn parse_cli_version(bin: &Path) -> Option<String> {
     let (code, stdout, _) =
-        run_coinbase_bounded(bin, &["--version".into()], LOCAL_CLI_TIMEOUT).ok()?;
+        run_coinbase_read(bin, &["--version".into()], LOCAL_CLI_TIMEOUT).ok()?;
     if code != 0 {
         return None;
     }
@@ -797,7 +829,7 @@ pub fn inspect_coinbase_workspace(
         Some(path) => {
             let ver = parse_cli_version(path);
             let args = vec!["env".into(), env_name.clone(), "--status".into()];
-            let st = match run_coinbase_bounded(path, &args, LOCAL_CLI_TIMEOUT) {
+            let st = match run_coinbase_read(path, &args, LOCAL_CLI_TIMEOUT) {
                 Ok((code, stdout, stderr)) => parse_env_status_output(code, &stdout, &stderr),
                 Err((_, msg)) => CoinbaseAuthState::Error { message: msg },
             };

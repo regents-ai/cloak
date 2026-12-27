@@ -10,11 +10,14 @@ All notable changes to Cloak are documented in this file.
 - Buttons, menus and card actions stay visible before you hover. Status messages and read-only values use a simpler text style.
 - Quill’s 13 blocks now form a solid diagonal feather with a separate unread dot.
 - Each integration example now has its own title. The Surplus, Morph, Fluence, OffRouter and Fireworks logos are clearer.
-- Mac builds now use Rust for the desktop, dictation, hardware checks and AppleScript. Use the menu bar or AppleScript for quick actions. Desktop widgets and native Shortcuts actions are retired.
+- Mac builds now use Rust for the desktop, standard dictation, hardware checks and AppleScript. Live Voice uses the speech helper from Mac beta 4 build 2682. Use the menu bar or AppleScript for quick actions. Desktop widgets and native Shortcuts actions are retired.
 - Choose which account pays for Antseed or OpenRouter without losing your draft. Wallets now shows pending payments and credit delivery separately.
 - The optional HorizonKV lab uses 0.2.1, measures the active cache without double counting and checks saved Qwen trials on restart.
 - Renaming a Quill chat leaves your draft untouched. Search results stay current, and new chats appear even during a search.
 - Independent Surplus API key requests can run in parallel across chats and connected apps. Wallet payments still run one at a time.
+- **Predictions** now has two tabs, **Coinbase Markets** and **Cloak {Predict}**. Quill Voice forecasts can match a pasted Coinbase event link against a public Kalshi contract on paper. Chainagent supplies optional evidence and manages watches in its own app.
+
+- **Cloak {Predict}** can run the March H100 example with a local model. It shows confirmed Ornn prices, the assumption behind each paper projection and whether Coinbase could verify a related contract. Checking prices works without a Coinbase account.
 
 ## v0.12.0-beta.4 (macOS Beta) — 2026-12-26
 

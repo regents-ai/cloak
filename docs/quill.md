@@ -8,7 +8,7 @@ Select the pixel feather in the sidebar to open **Quill → Chat**. If an attach
 | Today | See requests, interrupted work, tasks completed in the past 24 hours and matches in the last loaded market list. Opening Today makes no market request. |
 | Agents | Review requests, jobs and receipts. Open **Agent controls** to pause, redirect or stop work. |
 | Memory | Open the encrypted forecast journal. Follow links to project memory and your AI profile in Local. |
-| Predict | Compare Coinbase contracts with Chainagent evidence, watch a public question or size paper matches from selected chats. |
+| Predict | Match selected chats to markets on paper. Optionally compare the results with evidence from Chainagent. |
 | Research | Browse Yukon challenges, Patchbay discussions and Techtree options. Use Back to return to Research. |
 
 ## Talk to Quill
@@ -38,11 +38,20 @@ Open **Regents → All Apps → Predictions**. Choose a view and enter a public 
 
 | View | What you can do |
 | --- | --- |
-| **Cloak {Predict}** | Search Coinbase, check contract rules and compare prices without pairing Chainagent. |
-| **Chainagent** | Ask your paired agent to follow public evidence. You can use it without a Coinbase account. |
-| **Together** | Compare an exact Coinbase contract with the evidence for the same question. |
+| **Coinbase Markets** | Browse the selected Coinbase account’s events. Search, check settlement rules and compare prices. |
+| **Cloak {Predict}** | Match a saved conversation to open markets on paper. Choose **Load Chainagent evidence** to compare an existing watch. |
 
-Each view keeps its own draft. Switching views never starts a watch or places an order. You can reopen a contract in **Together** or see just the evidence in **Chainagent**. **Quill → Predict** opens the combined view.
+**Quill → Predict** opens **Cloak {Predict}**. The two tabs keep separate drafts. Switching tabs starts no watch and places no order. **Regents → Chainagent → Manage watches** opens the separate product where you can start or stop a watch.
+
+## Match a Quill Voice forecast
+
+1. Open a saved personal chat. In **Predict → Options**, check the chat name and enable **My words**. Leave **Model replies** off to match only your own messages.
+2. Ask Quill Voice a question. Then state a forecast and send it. For example, “I think two SpaceX Starships will dock together before 2028.” A question alone supplies no side.
+3. Choose **Browse Coinbase** for the current account list. If a listing is missing or the device login cannot read markets, you can check one public event instead. Paste the [Coinbase event link](https://www.coinbase.com/predictions/event/KXSTARSHIPDOCK-28) in **Cloak {Predict}** and select **Match public event**.
+4. Review the quote, side and rules. This event requires a successful docking in stable Earth orbit. A different year changes the forecast. A perfect wording match says nothing about the chance of success.
+5. **Watch** assigns zero. To try a budget, choose **Options → Conviction**, select a paper bankroll, then choose the percentage and minimum match score. **Ignore message** removes that message from the comparison.
+
+**Match public event** sends only the event ID to Kalshi over Normal Web. It replaces the current list. The public snapshot requires a single active binary contract with the same identifier and question. It shows Kalshi’s rules and available asking prices at the time of the check. Coinbase account access, availability and execution prices remain unverified. Select **Refresh public event** for a new snapshot. This check never starts a hosted watch.
 
 ## Ask an AI for help
 
@@ -64,7 +73,7 @@ If a reply is incomplete, reopen the chat and ask the model to use the labels fr
 
 In **Quill → Predict → Options**, check the chat name. Turn on either or both sources for that chat. The chat status shows which sources are on.
 
-- **Conviction** looks for forecasts in your sent messages, including voice transcripts you send as text. It can mistake pasted text for your opinion. Check the quote.
+- **Conviction** looks for forecasts in your sent messages, including Quill Voice transcripts you send. It can mistake pasted text for your opinion. Check the quote.
 - **External Research** looks at completed model replies. The source shows the model selected for the turn. A reply can echo your words, make a mistake or repeat someone else’s forecast. It never enters your personal journal.
 
 Only new turns in selected chats qualify. A queued draft stays out of Quill until you send it. The source choices at the time you send apply. Quill skips failed turns, temporary or isolated chats, Work tasks and messages with attachments. It uses the saved reply, so text removed before saving is excluded. Each chat keeps its existing model and network settings.
@@ -86,15 +95,21 @@ The two axes are minimum match score and share of a simulated bankroll. Both sou
 | 98 | Also explicit projections and equivalent public release phrases with the same deadline |
 | 95 | Also matching statements with “likely” or “unlikely” |
 
-The matcher looks for explicit English claims about questions beginning with “Will”. A question, mere topic overlap or a changed number is insufficient. It examines up to 128 short sentences per message, with a 64 KiB message limit. It can miss paraphrases and misread context. For each source and side, the list shows the strongest matching quote. Repeated mentions never add size. Agreement uses the smaller qualifying nonzero amount. Disagreement blocks both sides. Events use the shared budget in closing order.
+The matcher looks for explicit English claims about questions beginning with “Will”. It treats single digits and their spelled-out equivalents alike. A question, mere topic overlap or a changed number is insufficient. It examines up to 128 short sentences per message, with a 64 KiB message limit. It can miss paraphrases and misread context. For each source and side, the list shows the strongest matching quote. Repeated mentions never add size. Agreement uses the smaller qualifying nonzero amount. Disagreement blocks both sides. Events use the shared budget in closing order.
 
 These are paper amounts that update with the settings and evidence. No price, fill, profit or settlement is assumed. **Copy paper summary** copies only the event ID, side, simulated amount and simulation label.
 
 ## Follow a question in Cloak {Predict}
 
-In **Chainagent** or **Together**, choose **Try H100 → Watch H100** to review the March 2027 example. **Check evidence** reads the public chain without starting a watch. Only finalized March prices count. The rounded average must exceed $2.60 per GPU hour. The [H100 example](https://chainagent.ai/chains/8b611c48-c5f8-46ff-bef5-6107cd166610) follows Polymarket rules. In **Together**, **Find H100 on Coinbase** runs a separate search and can return no matches.
+In **Cloak {Predict}**, choose **Try H100 → Run on device**. This checks the [Ornn H100 SXM rental index](https://data.ornn.com/markets/h100-sxm) once. Use Normal Web for the public data. No hosted watch or Coinbase login is needed for the forecast. Run again to refresh.
 
-To follow another question, type it and choose a date within a year using YYYY-MM-DD in UTC. Leave the date blank for a 30-day manual watch or use **Ask AI** to work from the event date. Choose **Review question**. A listing is optional. Include a measurable outcome, deadline and deciding source if you know it. For example, “Will the port authority reopen the east terminal by January 31?”
+Cloak counts a price only after Ornn publishes the next day. A local model chooses the last 7 or 30 confirmed days as a guide, or declines to make a call. Cloak uses that average for the remaining March days, keeps the first confirmed March values it sees on this device, then rounds the full month to cents. A rounded average of $2.60 answers **No**. The [daily rules](https://polymarket.com/event/h100-average-rental-price-in-march-2027) require **more than** $2.60. A projection is conditional. It carries no probability or stake. When the history is long enough, Cloak shows how both baselines compared with the last 31 confirmed days. If the model waits, you can still see each scenario.
+
+The same button checks a public [Kalshi event](https://api.elections.kalshi.com/trade-api/v2/events/KXH100MS-27MAR) and, if connected, searches Coinbase for March 2027 H100 GPU rentals. The [related Coinbase listing](https://www.coinbase.com/predictions/event/KXH100MS-27MAR) uses hourly observations. A signed-in device can still lack market access. The price check works independently. A possible match needs a separate review.
+
+In **Cloak {Predict}**, **Try H100 → Check Chainagent** reads the [public example](https://chainagent.ai/chains/8b611c48-c5f8-46ff-bef5-6107cd166610). Choose **Review in Chainagent** to review a separate hosted watch.
+
+To follow another question, open **Regents → Chainagent → Manage watches**, type it and choose a date within a year using YYYY-MM-DD in UTC. Leave the date blank for a 30-day manual watch or use **Ask AI** to work from the event date. Choose **Review question**. A listing is optional. Include a measurable outcome, deadline and deciding source if you know it. For example, “Will the port authority reopen the east terminal by January 31?”
 
 **Start paper watch** creates a private prediction chain using the Regents CLI and your existing Chainagent pairing. Use public questions only. Chainagent sends the question to web search. The research model receives that question, any reviewed public contract terms and the evidence it finds. It can check feeds, monitor dated publisher pages and look for counterevidence. Checks run on the server while Cloak is closed and use the existing research allowance. A watch can stay open without a reliable source or estimate.
 
@@ -106,7 +121,7 @@ To follow another question, type it and choose a date within a year using YYYY-M
 
 **Options → Coinbase account** opens the existing connection panel. **Search Coinbase** sends your typed query to Coinbase. Choose **Contracts** and then **Rules & price**. Check the outcome, settlement terms, expiry and last trade. A last trade is a historical observation. Cloak labels quotes more than 15 minutes old as stale.
 
-**Review paper watch** shows the event, symbol, outcome, expiry and rules. Starting the watch sends the public terms to Chainagent. Your credentials, prices, chats and paper sizes stay here. **Check Coinbase** and **Refresh price & evidence** read the latest watch and reopen the exact contract with the selected account. If the event or rules change, review it again. The paper estimate refers to Yes on the question. The price belongs to the labeled outcome. Predict sends no orders or payments.
+**Review in Chainagent** opens a separate review showing the event, symbol, outcome, expiry and rules. Starting the watch sends the public terms to Chainagent. Your credentials, prices, chats and paper sizes stay here. **Check Coinbase** and **Refresh price & evidence** read the latest watch and reopen the exact contract with the selected account. If the event or rules change, review it again. The paper estimate refers to Yes on the question. The price belongs to the labeled outcome. Predict sends no orders or payments.
 
 Pausing, clearing, locking or closing Cloak leaves hosted watches running. Use **Stop watch** to stop collection on Chainagent.
 
