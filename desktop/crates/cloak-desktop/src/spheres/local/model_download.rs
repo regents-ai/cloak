@@ -49,6 +49,7 @@ pub(super) fn download_progress(done: u64, total: u64) -> (u64, String) {
 
 fn describe_model_progress(
     prog: &ModelDownloadProgress,
+    waiting: bool,
 ) -> (Option<u64>, &'static str, Option<String>, String) {
     let file = format!(
         "file {}/{}",
@@ -78,9 +79,9 @@ fn describe_model_progress(
         ModelDownloadPhase::HashingPartial => (None, "Checking saved partial", None),
         ModelDownloadPhase::Verifying => (None, "Verifying SHA-256", None),
         ModelDownloadPhase::Downloading if ov_done == 0 && f_done == 0 => (
-            None,
+            (ov_tot > 0).then_some(0),
             "Connecting",
-            (ov_tot > 0).then(|| Format::bytes(ov_tot)),
+            (ov_tot > 0).then(|| download_progress(0, ov_tot).1),
         ),
         ModelDownloadPhase::Downloading if ov_tot > 0 && ov_done >= ov_tot => {
             (None, "Verifying SHA-256", None)
@@ -90,7 +91,12 @@ fn describe_model_progress(
             (p, "Downloading", d.or_else(|| Some(Format::bytes(ov_done))))
         }
     };
-    (pct, label, detail, file)
+    (
+        pct,
+        if waiting { "Waiting for server" } else { label },
+        detail,
+        file,
+    )
 }
 
 pub(super) fn active_download_short_status(dl: &ActiveDownloadView) -> String {
@@ -99,15 +105,19 @@ pub(super) fn active_download_short_status(dl: &ActiveDownloadView) -> String {
     }
     match &dl.last_progress {
         None => "Connecting…".into(),
-        Some(p) => match describe_model_progress(p) {
+        Some(p) => match describe_model_progress(p, dl.waiting_for_server) {
             (Some(pct), lbl, _, _) => format!("{lbl} ({pct}%)"),
             (None, lbl, _, _) => format!("{lbl}…"),
         },
     }
 }
 
-pub(super) fn format_download_progress_notice(name: &str, prog: &ModelDownloadProgress) -> String {
-    let (_, label, detail, file) = describe_model_progress(prog);
+pub(super) fn format_download_progress_notice(
+    name: &str,
+    prog: &ModelDownloadProgress,
+    waiting: bool,
+) -> String {
+    let (_, label, detail, file) = describe_model_progress(prog, waiting);
     match detail {
         Some(d) => format!("{label} ({name}): {d} · {file}"),
         None => format!("{label} ({name}) · {file}…"),
@@ -120,13 +130,13 @@ pub(super) fn active_download_phase_label(dl: &ActiveDownloadView) -> &'static s
     }
     match &dl.last_progress {
         None => "Connecting",
-        Some(prog) => describe_model_progress(prog).1,
+        Some(prog) => describe_model_progress(prog, dl.waiting_for_server).1,
     }
 }
 
 pub(super) fn active_download_line(dl: &ActiveDownloadView) -> (Option<u64>, String) {
     if let Some(prog) = &dl.last_progress {
-        let (pct, label, detail, file) = describe_model_progress(prog);
+        let (pct, label, detail, file) = describe_model_progress(prog, dl.waiting_for_server);
         let path = Format::middle_truncate(&prog.file_path, 36);
         if dl.cancelling {
             let (c_pct, c_det) =
@@ -262,7 +272,7 @@ impl WorkspaceWindow {
         }
 
         let saved = observed.map_or(0, |st| st.installed_bytes.saturating_add(st.partial_bytes));
-        let has_partials = observed.is_some_and(|st| st.has_partials || st.installed_bytes > 0);
+        let has_partials = observed.is_some_and(|st| st.can_resume());
         let btn_label = Format::pick(has_partials, "Resume", "Download");
         let bar = (saved > 0 && pin.total_bytes > 0)
             .then(|| (percent_u64(saved, pin.total_bytes), NoticeTone::Neutral));

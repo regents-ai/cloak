@@ -413,8 +413,7 @@ fn disk_flags(
     if host.is_some_and(|m| m.installed) || obs.is_some_and(|s| s.installed) {
         return (true, false, 0);
     }
-    let partial = host.is_some_and(|m| m.has_partials)
-        || obs.is_some_and(|s| s.has_partials || s.installed_bytes > 0);
+    let partial = obs.map_or_else(|| host.is_some_and(|m| m.has_partials), |s| s.can_resume());
     let saved = obs.map_or(0, |s| s.installed_bytes.saturating_add(s.partial_bytes));
     (false, partial, saved)
 }

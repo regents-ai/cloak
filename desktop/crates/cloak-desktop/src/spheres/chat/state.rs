@@ -248,9 +248,7 @@ pub(crate) fn chat_activity_label(
             Some(
                 pacing
                     .as_ref()
-                    .map_or(activity.as_str(), |g| {
-                        crate::spheres::task_pacing_label(g, activity)
-                    })
+                    .map_or(activity.as_str(), |g| g.activity_label(activity))
                     .to_owned(),
             )
         }
@@ -487,6 +485,9 @@ pub(super) fn render_work_trace_section(
         wrap = wrap.child(
             inset_box(cx)
                 .id(format!("{prefix}-work-trace-steps-{mid}"))
+                .when_some(trace.outcome_line(), |panel, line| {
+                    panel.child(UiSurface::quiet(line, cx))
+                })
                 .children(rows),
         );
     }

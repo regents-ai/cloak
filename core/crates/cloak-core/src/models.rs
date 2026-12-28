@@ -114,6 +114,13 @@ pub struct AdapterSpec {
 pub struct AdapterStatus { pub spec: AdapterSpec, pub installed: bool, pub downloaded_bytes: u64 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct InstalledModelStatus { pub spec: CatalogModelSpec, pub installed: bool,
     pub installed_bytes: u64, pub partial_bytes: u64, #[serde(default)] pub has_partials: bool, pub weights_path: Option<PathBuf>, pub mmproj_path: Option<PathBuf>, pub unfiltered: Option<AdapterStatus>, }
+impl InstalledModelStatus {
+    /// An empty checkpoint alone cannot resume a transfer.
+    pub fn can_resume(&self) -> bool {
+        !self.installed && (self.partial_bytes > 0 || self.installed_bytes > 0)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ModelDownloadPhase {
@@ -842,16 +849,32 @@ pub fn rewording_model_for_tier(tier: RewordingTier) -> Result<RewordingModelSpe
         chat_template_kwargs: serde_json::Value::Object(entry.chat_template_context.clone()).to_string(), weights,
         grammar: (grammar.file.clone(), grammar.sha256.to_ascii_lowercase()), files, }) }
 pub fn rewording_model() -> Result<RewordingModelSpec, ModelError> { rewording_model_for_tier(RewordingTier::Standard) }
+fn saved_checkpoint(path: &Path, size: u64, sha256: Option<&str>) -> Option<ParallelCheckpoint> {
+    let saved: ParallelCheckpoint = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (saved.total_bytes == size
+        && sha256.is_none_or(|digest| saved.sha256.eq_ignore_ascii_case(digest))
+        && is_valid_checkpoint_bounds(&saved))
+    .then_some(saved)
+}
+
 pub fn partial_downloaded_bytes(part_path: &Path, max_size: u64) -> u64 {
-    let part_len = match fs::metadata(part_path) { Ok(m) if m.is_file() => m.len(), _ => return 0 };
-    let ckpt_path = checkpoint_file_path(part_path);
-    if ckpt_path.exists() {
-        let Ok(bytes) = fs::read(&ckpt_path) else { return 0 };
-        let Ok(ckpt) = serde_json::from_slice::<ParallelCheckpoint>(&bytes) else { return 0 };
-        if !is_valid_checkpoint_bounds(&ckpt) || part_len != ckpt.total_bytes || (max_size < u64::MAX / 2 && max_size > 0 && ckpt.total_bytes != max_size) { return 0; }
-        return ckpt.segments.iter().map(|s| s.completed).sum::<u64>().min(max_size);
+    resumable_bytes(part_path, max_size, None)
+}
+
+fn resumable_bytes(part_path: &Path, size: u64, sha256: Option<&str>) -> u64 {
+    let Ok(meta) = fs::metadata(part_path) else { return 0 };
+    if !meta.is_file() || meta.len() > size {
+        return 0;
     }
-    part_len.min(max_size)
+    let checkpoint = checkpoint_file_path(part_path);
+    if !checkpoint.exists() {
+        return meta.len();
+    }
+    if meta.len() != size {
+        return 0;
+    }
+    saved_checkpoint(&checkpoint, size, sha256)
+        .map_or(0, |saved| saved.segments.iter().map(|s| s.completed).sum())
 }
 pub fn inspect_rewording_model(models_dir: &Path, spec: &RewordingModelSpec) -> RewordingModelStatus { let dir = spec.dir(models_dir);
     let mut status = RewordingModelStatus { installed: true, downloaded_bytes: 0 }; for file in &spec.files { let path = dir.join(&file.path);
@@ -864,9 +887,18 @@ pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> Insta
     let unfiltered = spec.unfiltered_lora.clone().map(|a| inspect_adapter_on_disk(models_dir, a)); let model_dir = installed_model_dir(models_dir, &spec);
     let (mut installed_bytes, mut partial_bytes, mut has_partials) = (0u64, 0u64, false); let mut all_present = !spec.files.is_empty(); let (mut weights_path, mut mmproj_path) = (None, None);
     for file in &spec.files { let candidate = model_dir.join(&file.path); let part = part_file_path(&candidate); let ckpt = checkpoint_file_path(&part);
-        let max_sz = if file.size > 0 { file.size } else { u64::MAX / 2 };
-        if part.is_file() || ckpt.is_file() { has_partials = true; partial_bytes = partial_bytes.saturating_add(partial_downloaded_bytes(&part, max_sz)); } match fs::metadata(&candidate) {
-            Ok(meta) if meta.is_file() => { installed_bytes = installed_bytes.saturating_add(meta.len()); if file.size > 0 && meta.len() != file.size { all_present = false; }
+        if part.is_file() || ckpt.is_file() {
+            has_partials = true;
+            partial_bytes = partial_bytes.saturating_add(resumable_bytes(&part, file.size, Some(&file.sha256)));
+        }
+        match fs::metadata(&candidate) {
+            Ok(meta) if meta.is_file() => {
+                if file.size > 0 && meta.len() != file.size {
+                    has_partials = true;
+                    all_present = false;
+                    continue;
+                }
+                installed_bytes = installed_bytes.saturating_add(meta.len());
                 if file.is_weights_gguf() && weights_path.is_none() { weights_path = Some(candidate);
                 } else if file.is_mmproj() && mmproj_path.is_none() { mmproj_path = Some(candidate); } } _ => all_present = false, } } InstalledModelStatus { spec,
         installed: all_present, installed_bytes, partial_bytes, has_partials: !all_present && has_partials, weights_path: all_present.then_some(weights_path).flatten(),
@@ -1065,6 +1097,13 @@ pub async fn download_files_with_cancel<F: FnMut(ModelDownloadProgress)>(
         let has_ckpt = ckpt_path.is_file();
         let legacy_part = part_path.is_file() && !has_ckpt;
         let use_parallel = if !legacy_part && file.size >= parallel_threshold {
+            // Show the network wait even when the server stalls on the range probe.
+            let saved = if has_ckpt { resumable_bytes(&part_path, file.size, Some(&file.sha256)) } else { 0 };
+            progress_cb(ModelDownloadProgress {
+                file_bytes_downloaded: saved,
+                overall_bytes_downloaded: completed_bytes.saturating_add(saved),
+                ..initial.clone()
+            });
             match probe_range_support(&client, &url, file.size, has_ckpt, cancel.as_deref()).await {
                 RangeProbe::Supported => true,
                 RangeProbe::Unsupported => false,
@@ -1209,8 +1248,10 @@ fn is_valid_checkpoint_bounds(ckpt: &ParallelCheckpoint) -> bool {
 }
 fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileSpec) -> io::Result<ParallelCheckpoint> {
     if part_path.is_file() && fs::metadata(part_path).is_ok_and(|m| m.len() == file.size)
-        && let Ok(existing) = fs::read(ckpt_path).ok().and_then(|b| serde_json::from_slice::<ParallelCheckpoint>(&b).ok()).ok_or(())
-        && existing.total_bytes == file.size && existing.sha256.eq_ignore_ascii_case(&file.sha256) && is_valid_checkpoint_bounds(&existing) { return Ok(existing); }
+        && let Some(saved) = saved_checkpoint(ckpt_path, file.size, Some(&file.sha256))
+    {
+        return Ok(saved);
+    }
     File::create(part_path)?.set_len(file.size)?; let n = PARALLEL_DOWNLOAD_STREAMS.min(file.size.max(1) as usize).max(1); let step = file.size.div_ceil(n as u64);
     let (mut segments, mut pos) = (Vec::with_capacity(n), 0u64); while pos < file.size { let end = (pos.saturating_add(step) - 1).min(file.size - 1);
         segments.push(SegmentCheckpoint { start: pos, end, completed: 0 }); pos = end.saturating_add(1); }
@@ -1402,10 +1443,8 @@ async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
     } else {
         (0, Sha256::new())
     };
-    if downloaded > 0 && (file.size == 0 || downloaded < file.size) {
-        progress_cb(progress(downloaded, ModelDownloadPhase::Downloading));
-    }
     if file.size == 0 || downloaded < file.size {
+        progress_cb(progress(downloaded, ModelDownloadPhase::Downloading));
         let mut req = client.get(url);
         if downloaded > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={downloaded}-"));
@@ -1441,8 +1480,13 @@ async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
                 let _ = fs::remove_file(&ckpt_path);
             }
             hasher = Sha256::new();
+            let restarted = downloaded > 0;
             downloaded = 0;
-            File::create(part_path)?
+            let file = File::create(part_path)?;
+            if restarted {
+                progress_cb(progress(0, ModelDownloadPhase::Downloading));
+            }
+            file
         };
         loop {
             let chunk = match await_cancellable(cancel_ref, resp.chunk()).await {

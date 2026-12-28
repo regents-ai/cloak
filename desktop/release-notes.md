@@ -1,5 +1,5 @@
-Cloak 0.12.0-beta.5 for Mac · Build 2696
+Cloak 0.12.0-beta.6 for Mac · Build 2703
 
-- Set up a model from Quick Bar without losing your draft. Return to the same search and comparison.
-- Rename a Quill chat without sending your draft, even during a reply. Search stays active when you open a result.
-- Follow requests in Apps → Live Activity. If the connection port is busy, free the port and choose Retry.
+- Correct yourself mid-question or ask Voice to point to a control. Say “Show me the language” in Local → Voice.
+- Collapse the sidebar for more room. Compare Cloud receipts by amount or check the last 24 hours of activity.
+- See where a model download paused and why a Quill task stopped. Open the task steps before trying again.

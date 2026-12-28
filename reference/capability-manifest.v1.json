@@ -812,7 +812,7 @@
         "trackedFiles": [
           "core/crates/cloak-core/src/models.rs"
         ],
-        "liveFilesSha256": "sha256:7a25193c6a2a3660e2c5c440ea40d1fd1a7c1e0bb153b9e19cf00091ad146a6a",
+        "liveFilesSha256": "sha256:e7ce7e2f392359bb618e04281c7964f0493299ea974f4c99e7e39b383f0ae125",
         "platforms": {}
       },
       "releasedArtifactAvailability": {
@@ -1108,11 +1108,11 @@
           "desktop/helpers/macos-dictate/cloak-dictate.swift",
           "desktop/scripts/build_macos_dev.sh"
         ],
-        "liveFilesSha256": "sha256:c1a49c970a9bc2811355647c15c9fc9390a119b57c8b7ceef0e5ef2c294f3595",
+        "liveFilesSha256": "sha256:18db27b178f6c391e76a89e48318f08efa9dfdfa5fa26c40978396db4341c643",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:c1a49c970a9bc2811355647c15c9fc9390a119b57c8b7ceef0e5ef2c294f3595",
+            "expectedFilesSha256": "sha256:18db27b178f6c391e76a89e48318f08efa9dfdfa5fa26c40978396db4341c643",
             "command": null,
             "suite": null,
             "configuration": null,

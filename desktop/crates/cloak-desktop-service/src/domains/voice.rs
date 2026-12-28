@@ -7,6 +7,7 @@
 //!   `SecretStore` + `"regents-cloak/voice/v1/{id}"`, strict `127.0.0.1` loopback summarization).
 
 use chrono::Utc;
+use cloak_core::attachments::parse_pcm_wav_duration_secs;
 use cloak_core::local_ai_wave2::apply_thinking_budget_to_request;
 use cloak_core::memory_governor::{AuxiliaryRuntimeKind, LeasePriority};
 use cloak_core::models::{
@@ -21,6 +22,7 @@ use cloak_core::storage::{
     open_regular_file_no_follow, reject_symlink_path, set_owner_only_file_permissions,
     spawn_managed_child,
 };
+use cloak_core::voice::{SpeechPause, spoken_text_from_markdown};
 use cloak_core::{DEFAULT_AUXILIARY_IDLE_TIMEOUT, sha256_file_hex};
 use cloak_door::{
     LoopbackUpstreamAdapter, StreamEvent, UpstreamAdapter, canonicalize_loopback_to_numeric,
@@ -451,187 +453,8 @@ fn compose_dictated_draft(initial_prefix: &str, transcript: &str) -> String {
     }
 }
 
-/// Compare a live transcript to spoken output without changing the user's words.
-pub fn speech_words(text: &str, english: bool) -> String {
-    const DIGITS: [&str; 10] = [
-        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-    ];
-    const TENS: [&str; 9] = [
-        "ten", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
-    ];
-    let lower = text.to_lowercase().replace(['’', '‘'], "'");
-    if !english {
-        return lower.unicode_words().collect::<Vec<_>>().join(" ");
-    }
-    // Apple can render "6 × 7 = 42" as "6x7 equals 42". Preserve both operands
-    // and the operator, including the prefix while the second operand is pending.
-    let spoken = lower
-        .replace(['×', '*'], " times ")
-        .replace('=', " equals ")
-        .replace('+', " plus ");
-    let mut words: Vec<_> = spoken
-        .unicode_words()
-        .map(|word| {
-            if let Some((a, b)) = word.split_once('x')
-                && !a.is_empty()
-                && a.bytes().chain(b.bytes()).all(|d| d.is_ascii_digit())
-            {
-                return format!("{a} times {b}");
-            }
-            if let Some((a, b)) = word.split_once(',')
-                && (1..=3).contains(&a.len())
-                && !a.starts_with('0')
-                && b.len() == 3
-                && a.bytes().chain(b.bytes()).all(|d| d.is_ascii_digit())
-            {
-                return format!("{a}{b}");
-            }
-            let n = DIGITS
-                .iter()
-                .position(|&d| d == word)
-                .or_else(|| TENS.iter().position(|&n| n == word).map(|i| (i + 1) * 10));
-            n.map_or_else(|| word.to_owned(), |n| n.to_string())
-        })
-        .collect();
-    // “One thousand [and] eight” and “1,008” denote the same integer.
-    if let Some(i @ 1..) = words.iter().position(|s| s == "thousand") {
-        let j = i + 1 + usize::from(words.get(i + 1).is_some_and(|s| s == "and"));
-        if let Ok(high @ 1..=999) = words[i - 1].parse::<u32>()
-            && let Some(low @ 1..=999) = words.get(j).and_then(|s| s.parse::<u32>().ok())
-            && !words
-                .get(j + 1)
-                .is_some_and(|s| matches!(s.as_str(), "hundred" | "thousand" | "million"))
-        {
-            words.splice(i - 1..=j, [(high * 1000 + low).to_string()]);
-        }
-    }
-    words.join(" ")
-}
-
-/// Text shared by playback and its echo comparison, excluding unspoken links and code.
-pub fn spoken_text_from_markdown(markdown: &str) -> String {
-    let (mut visible, mut rest) = (String::new(), markdown.trim());
-    while let Some((before, hidden)) = rest.split_once("<think>") {
-        visible.push_str(before);
-        let Some((_, after)) = hidden.split_once("</think>") else {
-            rest = "";
-            break;
-        };
-        visible.push(' ');
-        rest = after;
-    }
-    visible.push_str(rest);
-
-    let (mut lines_out, mut in_fence) = (Vec::new(), false);
-    for line in visible.lines().map(str::trim) {
-        if line.starts_with("```") {
-            in_fence = !in_fence;
-            continue;
-        }
-        let is_rule = {
-            let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-            compact.len() >= 3 && compact.chars().all(|c| matches!(c, '-' | '*' | '_'))
-        };
-        if in_fence || line.is_empty() || is_rule {
-            continue;
-        }
-        let mut stripped = line;
-        loop {
-            let hashes = stripped.bytes().take_while(|&b| b == b'#').count();
-            let next = if (1..=6).contains(&hashes) {
-                stripped[hashes..].strip_prefix(' ')
-            } else {
-                [">", "- ", "* ", "+ "]
-                    .iter()
-                    .find_map(|p| stripped.strip_prefix(p))
-            };
-            let Some(next) = next else { break };
-            stripped = next.trim_start();
-        }
-        let collapsed = clean_inline_markdown(stripped)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !collapsed.is_empty() && collapsed != "." {
-            lines_out.push(collapsed);
-        }
-    }
-    let normalized = lines_out.join(". ").replace("..", ".").replace(". .", ".");
-    let trimmed = normalized.trim();
-    if trimmed == "." {
-        String::new()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-fn clean_inline_markdown(line: &str) -> String {
-    let (mut out, mut rest) = (String::with_capacity(line.len()), line);
-    while let Some(ch) = rest.chars().next() {
-        let after = &rest[ch.len_utf8()..];
-        if ch == '['
-            && let Some((label, target)) = after.split_once(']')
-            && let Some((_, tail)) = target.strip_prefix('(').and_then(|u| u.split_once(')'))
-        {
-            out.push_str(label);
-            rest = tail;
-            continue;
-        }
-        if matches!(ch, 'h' | 'H')
-            && ["http://", "https://"].iter().any(|s| {
-                rest.get(..s.len())
-                    .is_some_and(|p| p.eq_ignore_ascii_case(s))
-            })
-        {
-            out.push_str("link");
-            rest = rest.trim_start_matches(|c: char| !c.is_whitespace());
-            continue;
-        }
-        let skip = match ch {
-            '`' | '*' | '~' => true,
-            '!' => after.starts_with('['),
-            '_' => {
-                !line[..line.len() - rest.len()].ends_with(char::is_alphanumeric)
-                    || !after.starts_with(char::is_alphanumeric)
-            }
-            _ => false,
-        };
-        if !skip {
-            out.push(ch);
-        }
-        rest = after;
-    }
-    out
-}
-
 fn has_wav_header(data: &[u8]) -> bool {
     data.len() >= 44 && data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WAVE")
-}
-
-fn parse_pcm_wav_duration_secs(data: &[u8]) -> Option<f64> {
-    if !has_wav_header(data) {
-        return None;
-    }
-    let (mut pos, mut byte_rate, mut data_bytes) = (12usize, None::<u32>, None::<u32>);
-    while pos + 8 <= data.len() {
-        let id = &data[pos..pos + 4];
-        let size = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().ok()?);
-        let body = pos + 8;
-        if id == b"fmt " && body + 12 <= data.len() {
-            byte_rate = Some(u32::from_le_bytes(
-                data[body + 8..body + 12].try_into().ok()?,
-            ));
-        } else if id == b"data" {
-            data_bytes = Some((data.len().saturating_sub(body)).min(size as usize) as u32);
-        }
-        let padded = (size as usize).saturating_add((size as usize) & 1);
-        pos = body.saturating_add(padded);
-        if body.saturating_add(size as usize) > data.len() {
-            break;
-        }
-    }
-    let secs = data_bytes? as f64 / byte_rate.filter(|&r| r > 0)? as f64;
-    (secs.is_finite() && secs >= 0.0).then_some(secs)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -744,17 +567,9 @@ struct DictationDraft {
     offer_mac_mic: bool,
     language: Option<&'static SpeechLanguage>,
     revision: VoiceRevision,
-    finalized_at: Option<Instant>,
-    resumed: bool,
+    pause: SpeechPause,
     text: String,
     result: Option<Result<(), String>>,
-}
-
-impl DictationDraft {
-    fn ready(&self) -> bool {
-        let grace = Duration::from_millis(if self.resumed { 1250 } else { 480 });
-        self.finalized_at.is_some_and(|at| at.elapsed() >= grace)
-    }
 }
 
 /// One identity for every wording of a sentence in this microphone session.
@@ -824,7 +639,9 @@ impl DictationSession {
                     .cloned()
                     .unwrap_or_else(|| "Voice ended.".into()));
             }
-            if draft.text.is_empty() || self.delivered == Some(draft.revision) && !draft.ready() {
+            if draft.text.is_empty()
+                || self.delivered == Some(draft.revision) && !draft.pause.ready()
+            {
                 return Ok(None);
             }
         }
@@ -837,14 +654,13 @@ impl DictationSession {
         };
         let draft = updates.borrow();
         self.delivered = Some(draft.revision);
-        if dc.has_partial || !draft.ready() {
+        if dc.has_partial || !draft.pause.ready() {
             return Ok(Some(VoiceInput::Hearing(draft.text.clone())));
         }
         drop(draft);
         updates.send_modify(|draft| {
             draft.text.clear();
-            draft.finalized_at = None;
-            draft.resumed = false;
+            draft.pause.update(false);
         });
         Ok(Some(VoiceInput::Question(std::mem::take(
             &mut dc.finalized_text,
@@ -2416,7 +2232,6 @@ impl DesktopService {
                 let Some(out) = stdout else { return false };
                 let mut reader = BufReader::new(out);
                 let mut buf = String::new();
-                let mut last_meter = None;
                 loop {
                     buf.clear();
                     match reader.read_line(&mut buf) {
@@ -2436,10 +2251,7 @@ impl DesktopService {
                             .unwrap_or(0)
                             .min(5);
                         let pitch = fields.next().and_then(|n| n.parse().ok()).unwrap_or(0);
-                        if last_meter.replace((level, pitch)) == Some((level, pitch)) {
-                            continue;
-                        }
-                        last_meter
+                        Some((level, pitch))
                     } else {
                         None
                     };
@@ -2463,12 +2275,13 @@ impl DesktopService {
                     }
                     if let Some((level, pitch)) = meter {
                         let changed = tx.send_if_modified(|draft| {
-                            // A second clause can start before we have any new words.
-                            if level >= 4
-                                && draft.input_level.is_some_and(|old| old < 4)
-                                && draft.finalized_at.is_some()
-                            {
-                                draft.resumed = true;
+                            if live && line.starts_with("LEVEL:") {
+                                draft.pause.observe(
+                                    level,
+                                    pitch,
+                                    draft.pitch_hz,
+                                    draft.text.is_empty(),
+                                );
                             }
                             draft.pitch_hz = pitch;
                             draft.input_level.replace(level) != Some(level)
@@ -2530,9 +2343,7 @@ impl DesktopService {
                             if draft.text != combined {
                                 draft.revision.revision += 1;
                             }
-                            // Only a final starts the pause before a question.
-                            draft.finalized_at = is_final.then(Instant::now);
-                            draft.resumed = false;
+                            draft.pause.update(is_final);
                         }
                         draft.text = combined;
                     });

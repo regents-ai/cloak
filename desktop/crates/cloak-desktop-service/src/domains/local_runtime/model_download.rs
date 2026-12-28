@@ -4,8 +4,8 @@ use crate::runtime_bridge::RuntimeBridge;
 use cloak_core::check_provisioning_allowed;
 use cloak_core::models::{
     AdapterSpec, CatalogCategory, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL,
-    DeleteModelOutcome, InstalledModelStatus, ModelDownloadProgress, ModelError, ModelRole,
-    PARALLEL_DOWNLOAD_THRESHOLD_BYTES, VerifiedInstallReceipt,
+    DeleteModelOutcome, InstalledModelStatus, ModelDownloadPhase, ModelDownloadProgress,
+    ModelError, ModelRole, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, VerifiedInstallReceipt,
     delete_model_preserving_shared_sidecars, download_files_verified_with_cancel,
     find_curated_model, inspect_model_on_disk, is_safe_model_id, load_curated_catalog,
     local_weight_search_roots, scan_all_installed_models,
@@ -248,9 +248,7 @@ pub fn classify_download_outcome(
                     "The model file is unavailable. Choose another model or import a local copy."
                 }
                 Some("429" | "503") => "The download host is busy. Try again shortly.",
-                _ if status.has_partials || status.installed_bytes > 0 => {
-                    "The download stopped. Resume it in Local Models."
-                }
+                _ if status.can_resume() => "The download stopped. Resume it in Local Models.",
                 _ => "The download stopped. Try again.",
             }
             .into()
@@ -280,6 +278,7 @@ pub struct ActiveDownloadView {
     pub total_files: usize,
     pub cancelling: bool,
     pub last_progress: Option<ModelDownloadProgress>,
+    pub waiting_for_server: bool,
 }
 
 impl ActiveDownloadView {
@@ -308,11 +307,46 @@ pub struct ActiveModelDownload {
     pub total_files: usize,
     pub cancelling: bool,
     pub last_progress: Option<ModelDownloadProgress>,
+    changed_at: Instant,
+    waiting_for_server: bool,
     cancel: Arc<AtomicBool>,
     abort: Option<Box<dyn FnOnce() + Send>>,
 }
 
+fn is_active_network_transfer(prog: &ModelDownloadProgress) -> bool {
+    prog.phase == ModelDownloadPhase::Downloading
+        && (prog.overall_total_bytes == 0
+            || prog.overall_bytes_downloaded < prog.overall_total_bytes)
+        && (prog.file_total_bytes == 0 || prog.file_bytes_downloaded < prog.file_total_bytes)
+}
+
 impl ActiveModelDownload {
+    /// The existing progress poll also runs while the network is silent.
+    pub fn update_progress(
+        &mut self,
+        next: Option<ModelDownloadProgress>,
+    ) -> Option<(&ModelDownloadProgress, bool)> {
+        if self.cancelling {
+            return None;
+        }
+        if next.is_some() && self.last_progress != next {
+            self.last_progress = next;
+            self.changed_at = Instant::now();
+            self.waiting_for_server = false;
+        } else if !self.waiting_for_server
+            && self.changed_at.elapsed() >= Duration::from_secs(5)
+            && self
+                .last_progress
+                .as_ref()
+                .is_some_and(is_active_network_transfer)
+        {
+            self.waiting_for_server = true;
+        } else {
+            return None;
+        }
+        Some((self.last_progress.as_ref()?, self.waiting_for_server))
+    }
+
     pub fn matches_model(&self, id: &str, pinned: Option<&str>) -> bool {
         [&self.catalog_key, &self.spec.id, &self.spec.manifest_name]
             .iter()
@@ -329,6 +363,7 @@ impl ActiveModelDownload {
             total_files: self.total_files,
             cancelling: self.cancelling,
             last_progress: self.last_progress.clone(),
+            waiting_for_server: !self.cancelling && self.waiting_for_server,
         }
     }
 
@@ -398,14 +433,14 @@ pub fn spawn_model_download(
     let total_files = req.spec.files.len();
     let total_bytes: u64 = req.spec.files.iter().map(|f| f.size).sum();
     let cancel = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = smol::channel::bounded::<ModelDownloadEvent>(64);
+    // Keep the most recent byte count, including the last chunk before a stall.
+    let (tx, rx) = smol::channel::bounded::<ModelDownloadEvent>(1);
     let (cancel_bg, spec, models_dir) = (
         Arc::clone(&cancel),
         req.spec.clone(),
         req.models_dir.clone(),
     );
     let join_handle = bridge.spawn(async move {
-        let (mut last_emit, mut last_file_idx) = (Instant::now(), None);
         let res = download_files_verified_with_cancel(
             &models_dir,
             &spec.id,
@@ -415,16 +450,7 @@ pub fn spawn_model_download(
             req.parallel_threshold,
             Some(cancel_bg),
             |prog| {
-                let boundary = prog.reused
-                    || prog.file_bytes_downloaded == 0
-                    || prog.file_bytes_downloaded >= prog.file_total_bytes
-                    || prog.overall_bytes_downloaded >= prog.overall_total_bytes
-                    || last_file_idx != Some(prog.file_index);
-                if boundary || last_emit.elapsed() >= Duration::from_millis(80) {
-                    last_emit = Instant::now();
-                    last_file_idx = Some(prog.file_index);
-                    let _ = tx.try_send(ModelDownloadEvent::Progress(prog));
-                }
+                let _ = tx.force_send(ModelDownloadEvent::Progress(prog));
             },
         )
         .await;
@@ -443,6 +469,8 @@ pub fn spawn_model_download(
         total_files,
         cancelling: false,
         last_progress: None,
+        changed_at: Instant::now(),
+        waiting_for_server: false,
         cancel,
         abort: Some(Box::new(move || join_handle.abort())),
     };

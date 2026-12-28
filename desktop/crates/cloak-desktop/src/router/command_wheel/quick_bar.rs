@@ -608,7 +608,10 @@ pub(super) fn render_quick_bar_strip(
                 } else if live && preparing {
                     ("voice-asking", label("Asking…", "Preguntando…"))
                 } else if guiding {
-                    ("voice-task", label("Guiding task", "Guiando tarea"))
+                    (
+                        "voice-task",
+                        label("Listening for directions", "Escuchando instrucciones"),
+                    )
                 } else if level.is_none() {
                     ("voice-starting", label("Starting…", "Iniciando…"))
                 } else {

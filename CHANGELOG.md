@@ -2,11 +2,12 @@
 
 All notable changes to Cloak are documented in this file.
 
-## Unreleased
+## v0.12.0-beta.6 (macOS Beta) — 2026-12-28
 
-- Correct a question as you speak. Quill waits for your pause, marks the words it sent and stays idle between questions.
-- Ask Voice to point out controls in Cloak. Say “Show me the target language” in **Local → Voice** to try it.
-- In **Quill → Agents → Agent controls**, guide a local project task by voice. Move the pointer to pause it.
+- Correct a question as you speak. Quill waits for the correction and ignores brief taps during a pause.
+- In **Local → Voice**, say “Show me the language.” Choose “From” or “To” by voice, then try “The other one.”
+- In **Quill → Agents → Agent controls**, guide a local task by voice and see why it paused. Expand its steps to check an uncertain result.
+- Model downloads show the last byte count while waiting for the server. Resume appears when there’s progress to keep.
 - Fixed a Mac audio routing issue that could leave Voice listening to a silent channel.
 - Collapse the sidebar for more space. Small windows keep the page names and controls within reach.
 - Compare Cloud receipts by amount and see activity over the past 24 hours. The chart respects Reduce Motion.

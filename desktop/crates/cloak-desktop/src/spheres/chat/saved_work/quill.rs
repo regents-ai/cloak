@@ -262,10 +262,7 @@ impl SavedWork {
         }
         let prefix = Format::pick(self.secondary, "popout", "chat");
         let paused = matches!(gate.state, PacingState::Paused { .. });
-        let status = format!(
-            "Quill · {}",
-            crate::spheres::task_pacing_label(&gate, "Running")
-        );
+        let status = format!("Quill · {}", gate.activity_label("Running"));
         let tone = if paused {
             NoticeTone::SecurityOrange
         } else {

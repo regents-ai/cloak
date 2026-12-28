@@ -18,7 +18,11 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 > On 0.11.x, choose **Check for Updates**. Keep a backup of your data until you review the upgrade.
 > Use **Local → Archive** to import chats. Keep your 0.11.x data until you have checked the import.
 > Open [Quill](docs/quill.md) to chat, review requests or try a forecast with fictional markets.
-> [Desktop guide](desktop/README.md) · [Mac beta notes](desktop/release-notes.md)
+> [Desktop guide](desktop/README.md) · [Published Mac beta notes](CHANGELOG.md#v0120-beta5-macos-beta--2026-12-27)
+
+**Testing 0.12.0-beta.6** · The [Mac candidate](desktop/release-notes.md) adds a collapsible sidebar and a 24-hour Cloud activity chart.
+In **Local → Voice**, try “Show me the language” and say “From” or “To” to highlight a control without changing it.
+See the [Quill guide](docs/quill.md) for voice corrections and pausing a guided task.
 
 | Download | System | Microphone |
 | --- | --- | --- |

@@ -282,6 +282,9 @@ fn status(job: &DurableJob, gate: Option<&PredictionPacingGate>) -> Value {
             status["roundRobin"] = json!({"index":slot, "count":meta["routeCount"]});
         }
     }
+    if let Some(summary) = crate::domains::agent_home::task_outcome(job) {
+        status["summary"] = json!(summary);
+    }
     if job.state == JobState::Reconciling {
         status["next"] =
             json!("Check Live Activity before retrying. The request may have been sent.");
@@ -290,6 +293,7 @@ fn status(job: &DurableJob, gate: Option<&PredictionPacingGate>) -> Value {
         let snap = gate.snapshot();
         status["predictions"] = json!(snap.predictions_admitted);
         if job.state == JobState::Running {
+            status["summary"] = json!(snap.activity_label("Running"));
             status["pacing"] = json!(snap.state);
             status["waiting"] = json!(snap.waiting_before_prediction);
         }

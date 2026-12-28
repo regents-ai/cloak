@@ -2002,29 +2002,6 @@ impl WorkspaceWindow {
                         Err(smol::channel::TryRecvError::Closed) => break (None, true),
                     }
                 };
-                if let Some(prog) = latest_progress {
-                    let progress_notice = format_download_progress_notice(&display_name, &prog);
-                    let keep = weak_ent
-                        .update(cx, |s, cx| {
-                            let dl = s.active_download.as_mut()?;
-                            if s.download_gen != next_gen || dl.generation != next_gen {
-                                return None;
-                            }
-                            dl.last_progress = Some(prog);
-                            if !dl.cancelling {
-                                set_model_download_notice(s, progress_notice);
-                            }
-                            cx.notify();
-                            Some(())
-                        })
-                        .ok()
-                        .flatten()
-                        .is_some();
-                    let _ = weak_self.update(cx, |_, cx| cx.notify());
-                    if !keep && finished_outcome.is_none() {
-                        break;
-                    }
-                }
                 if let Some(outcome) = finished_outcome {
                     let mut should_refresh = false;
                     let _ = weak_ent.update(cx, |s, cx| {
@@ -2112,13 +2089,25 @@ impl WorkspaceWindow {
                     }
                     break;
                 }
-                let still_current = weak_ent
-                    .read_with(cx, |s, _| {
-                        s.download_gen == next_gen && s.active_download.is_some()
-                    })
-                    .unwrap_or(false);
-                if !still_current {
-                    break;
+                let changed = weak_ent.update(cx, |s, cx| {
+                    let dl = s.active_download.as_mut()?;
+                    if s.download_gen != next_gen || dl.generation != next_gen {
+                        return None;
+                    }
+                    let Some((progress, waiting)) = dl.update_progress(latest_progress) else {
+                        return Some(false);
+                    };
+                    let notice = format_download_progress_notice(&display_name, progress, waiting);
+                    set_model_download_notice(s, notice);
+                    cx.notify();
+                    Some(true)
+                });
+                match changed {
+                    Ok(Some(true)) => {
+                        let _ = weak_self.update(cx, |_, cx| cx.notify());
+                    }
+                    Ok(Some(false)) => {}
+                    _ => break,
                 }
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
@@ -3927,8 +3916,6 @@ fn stopped_download_notice(
         )
     } else if saved > 0 {
         format!("Saved {} on disk for resume.", Format::bytes(saved))
-    } else if status.has_partials {
-        "Partial checkpoint ready to resume.".into()
     } else {
         Format::pick(
             unexpected,

@@ -1184,7 +1184,7 @@ impl WorkspaceWindow {
                         .service
                         .skycloak_thread_pacing(&thread, *run_generation)
                     {
-                        label = crate::spheres::task_pacing_label(&pacing, label);
+                        label = pacing.activity_label(label);
                     }
                 }
                 let status = format!("{label} · {}", job.updated_label);
