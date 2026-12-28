@@ -459,6 +459,7 @@ pub fn spawn_model_download(
             .send(ModelDownloadEvent::Finished(Box::new(outcome)))
             .await;
     });
+    let pending = rx.clone();
     let active = ActiveModelDownload {
         generation,
         catalog_key: req.catalog_key,
@@ -472,7 +473,12 @@ pub fn spawn_model_download(
         changed_at: Instant::now(),
         waiting_for_server: false,
         cancel,
-        abort: Some(Box::new(move || join_handle.abort())),
+        abort: Some(Box::new(move || {
+            // Aborting the task alone leaves the last progress update in the one-slot queue.
+            pending.close();
+            let _ = pending.try_recv();
+            join_handle.abort();
+        })),
     };
     Ok((active, rx))
 }
