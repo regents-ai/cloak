@@ -411,7 +411,7 @@ fn refresh_deletions(g: &mut ServiceInner) -> Result<(), String> {
 fn clear_source(q: &mut Quill, thread: &str) {
     q.discover.remove(thread);
     q.daily.research.remove(thread);
-    q.daily.revoke(thread, None);
+    q.daily.revoke(thread, None, q.discover.is_empty());
     q.suggestions.remove(thread);
     q.pending.remove(thread);
 }
@@ -546,7 +546,7 @@ impl DesktopService {
                     selected.insert(id);
                 } else {
                     selected.remove(&id);
-                    q.daily.revoke(&id, Some(research));
+                    q.daily.revoke(&id, Some(research), q.discover.is_empty());
                     if let Some(turn) = q.pending.get_mut(&id) {
                         if research {
                             turn.research_model = None;

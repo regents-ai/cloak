@@ -75,7 +75,7 @@ pub(super) fn view(mode: BreakUiMode, page: Option<Page>) -> QuillView {
         Row {
             id: if long { format!("RELEASE-20300131-NORTHWIND-{}", "A".repeat(101)) } else { format!("RELEASE-{i}") },
             title: format!("Will {subject} be public by January 31, 2030?"),
-            closes: now + Duration::days(7 + i as i64), binary: true, evidence,
+            closes: now + Duration::days(7 + i as i64), binary: true, issuer: None, evidence,
             cents: if i == 0 && !long { 500 } else { 0 },
             conflict: long, reason: long.then_some("Forecasts disagree"),
         }
@@ -83,15 +83,15 @@ pub(super) fn view(mode: BreakUiMode, page: Option<Page>) -> QuillView {
     QuillView {
         board: Board {
             desk: Default::default(),
-            issuer: None,
+            feed: Default::default(),
             limits: [Limit { grade: 98, bps: 50 }, Limit::default()],
             bankroll: 1_000,
             rows,
             loaded: Some(now),
-            samples: false,
             stale: false,
             busy: false,
-            refresh_due: false,
+            discovering: false,
+            refresh_due: None,
             blocked: None,
             error: None,
         },

@@ -13,10 +13,9 @@ pub mod replay;
 
 use chrono::{DateTime, Local, NaiveDate};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub const GRADES: [u8; 3] = [95, 98, 100];
-pub const SIZES: [u32; 5] = [200, 100, 50, 25, 0];
 pub const BANKROLLS: [u32; 3] = [100, 1000, 10000];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,6 +48,7 @@ pub struct Row {
     pub title: String,
     pub closes: DateTime<Local>,
     pub binary: bool,
+    pub issuer: Option<Arc<issuer::Snapshot>>,
     pub evidence: Vec<Evidence>,
     pub cents: u32,
     pub conflict: bool,
@@ -65,6 +65,9 @@ pub struct Evidence {
 }
 
 impl Limit {
+    pub const MAX_BPS: u32 = 500;
+    pub const STEP_BPS: u32 = 25;
+
     pub fn share(bps: u32) -> String {
         if bps == 0 {
             "Watch".into()
@@ -126,7 +129,7 @@ pub struct Market {
     pub id: String,
     pub title: String,
     pub closes: DateTime<Local>,
-    issuer: Option<issuer::Snapshot>,
+    issuer: Option<Arc<issuer::Snapshot>>,
     key: Option<Vec<String>>,
     release: Option<(String, NaiveDate)>,
 }
@@ -240,11 +243,27 @@ impl Market {
             title: self.title.clone(),
             closes: self.closes,
             binary: self.key.is_some(),
+            issuer: self.issuer.clone(),
             evidence,
             cents,
             conflict,
             reason,
         }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Feed {
+    #[default]
+    Coinbase,
+    Public,
+    Link,
+    Samples,
+}
+
+impl Feed {
+    pub fn public(self) -> bool {
+        matches!(self, Self::Public | Self::Link)
     }
 }
 
@@ -255,24 +274,24 @@ pub struct EventList {
     pub limits: [Limit; 2],
     pub bankroll: Option<u32>,
     pub markets: Vec<Market>,
-    pub attempt: Option<NaiveDate>,
+    attempt: Option<(NaiveDate, Feed)>,
     pub error: Option<String>,
     loaded: Option<DateTime<Local>>,
-    samples: bool,
+    feed: Feed,
 }
 
 #[derive(Default)]
 pub struct Board {
     pub desk: desk::Desk,
-    pub issuer: Option<issuer::Snapshot>,
+    pub feed: Feed,
     pub limits: [Limit; 2],
     pub bankroll: u32,
     pub rows: Vec<Row>,
     pub loaded: Option<DateTime<Local>>,
     pub stale: bool,
-    pub samples: bool,
     pub busy: bool,
-    pub refresh_due: bool,
+    pub discovering: bool,
+    pub refresh_due: Option<desk::Action>,
     pub blocked: Option<String>,
     pub error: Option<String>,
 }
@@ -280,12 +299,11 @@ pub struct Board {
 impl Board {
     pub fn overview(&self) -> Option<String> {
         let when = self.loaded?.format("%b %-d, %H:%M");
-        let list = if self.issuer.is_some() {
-            "Kalshi · Public snapshot"
-        } else if self.samples {
-            "Fictional samples"
-        } else {
-            "Coinbase"
+        let list = match self.feed {
+            Feed::Public => "Kalshi · Public markets",
+            Feed::Link => "Kalshi · Public snapshot",
+            Feed::Samples => "Fictional samples",
+            Feed::Coinbase => "Coinbase",
         };
         if self.rows.is_empty() {
             return Some(format!("{list} · {when} · No open events"));
@@ -318,9 +336,9 @@ impl Market {
 }
 
 impl EventList {
-    pub fn install(&mut self, markets: Vec<Market>, samples: bool) {
+    pub fn install(&mut self, markets: Vec<Market>, feed: Feed) {
         self.loaded = Some(Local::now());
-        self.samples = samples;
+        self.feed = feed;
         self.error = None;
         self.markets = markets;
     }
@@ -330,15 +348,15 @@ impl EventList {
         self.loaded = None;
         self.attempt = None;
         self.error = None;
-        self.samples = false;
+        self.feed = Feed::Coinbase;
     }
 
     pub fn contains_open(&self, id: &str) -> bool {
-        !self.samples
+        self.feed == Feed::Coinbase
             && self
                 .markets
                 .iter()
-                .any(|m| m.issuer.is_none() && m.id == id && m.closes > Local::now())
+                .any(|m| m.id == id && m.closes > Local::now())
     }
 
     /// Only ask the owner for eligible evidence when markets are in scope.
@@ -352,7 +370,7 @@ impl EventList {
         evidence: impl Fn(usize, NaiveDate) -> Vec<Evidence>,
     ) -> Board {
         let mut view = Board {
-            desk: desk.snapshot(mode),
+            desk: desk.snapshot(mode, self.feed),
             busy,
             blocked,
             ..Board::default()
@@ -366,26 +384,32 @@ impl EventList {
 
         let now = Local::now();
         let today = now.date_naive();
-        view.error = self.error.clone();
         view.limits = self.limits;
         view.bankroll = self.bankroll.unwrap_or(1000);
-        // Public event links are opt-in, single-event snapshots. A public
-        // snapshot never becomes a Coinbase list or triggers an account read.
-        if let Some(snapshot) = self.markets.first().and_then(|m| m.issuer.as_ref()) {
-            if mode == desk::Mode::Coinbase {
-                return view;
-            }
-            view.issuer = Some(snapshot.clone());
+        if mode == desk::Mode::Coinbase && self.feed.public() {
+            return view;
         }
+        if self.feed != Feed::Coinbase || self.loaded.is_some() || mode == desk::Mode::Coinbase {
+            view.error = self.error.clone();
+        }
+        view.feed = self.feed;
         view.loaded = self.loaded;
-        view.samples = self.samples;
-        view.stale = !self.samples && self.loaded.is_some_and(|t| t.date_naive() != today);
+        view.stale =
+            self.feed != Feed::Samples && self.loaded.is_some_and(|t| t.date_naive() != today);
+        if !paused && !busy && desk.review.is_none() && !desk.browsing() && view.blocked.is_none() {
+            if mode == desk::Mode::Predict
+                && (self.loaded.is_none() || (view.stale && self.feed == Feed::Public))
+                && self.attempt != Some((today, Feed::Public))
+            {
+                view.refresh_due = Some(desk::Action::Discover);
+            } else if view.stale
+                && self.feed == Feed::Coinbase
+                && self.attempt != Some((today, Feed::Coinbase))
+            {
+                view.refresh_due = Some(desk::Action::Catalogue);
+            }
+        }
         if view.stale {
-            view.refresh_due = view.issuer.is_none()
-                && !paused
-                && !busy
-                && desk.review.is_none()
-                && self.attempt != Some(today);
             return view;
         }
 

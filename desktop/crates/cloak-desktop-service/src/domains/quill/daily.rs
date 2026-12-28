@@ -2,7 +2,7 @@
 use super::{DesktopService, ServiceInner, available, broadcast_workspace_update, resolve_text};
 use crate::domains::coinbase::{CoinbaseScope, check_posture};
 pub use cloak_core::predict::{
-    BANKROLLS, Board, Evidence, GRADES, Lane, Limit, Row, SIZES,
+    BANKROLLS, Board, Evidence, Feed, Lane, Limit, Row,
     daily::{Change, Daily},
     desk,
 };

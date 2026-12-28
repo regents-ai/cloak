@@ -1,7 +1,7 @@
 //! Owner-only controls for Coinbase reads and Chainagent paper watches.
 use super::{quill_assist::Page, state::local_ui_entity};
 use crate::workspace::WorkspaceWindow;
-use cloak_core::predict::issuer;
+use cloak_core::predict::{Feed, issuer};
 use cloak_desktop_service::domains::quill::{
     QuillAction::{self, Markets},
     chains::{H100_ID, H100_QUESTION, Watch, h100_cutoff},
@@ -111,9 +111,12 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        if mode == Mode::Coinbase && b.error.is_some() && b.blocked.is_none() {
+        if mode == Mode::Coinbase
+            && (b.error.is_some() || d.notice.is_some())
+            && b.blocked.is_none()
+        {
             body = body.child(UiSurface::quiet_wrap(
-                "You can also paste a Coinbase event link in Cloak {Predict} to check the public contract on Kalshi.",
+                "Open Cloak {Predict} to discover public Kalshi markets without a Coinbase login.",
                 cx,
             ));
         }
@@ -141,6 +144,22 @@ impl WorkspaceWindow {
                     cx,
                 )));
         } else {
+            let started = b.refresh_due.as_ref().is_some_and(|action| {
+                let due = if matches!(action, Action::Discover) {
+                    v.enabled_chats > 0 && matches!(page, Page::Home | Page::Options)
+                } else {
+                    matches!(page, Page::Home)
+                };
+                due && self.start_prediction_read(action.clone(), cx)
+            });
+            let discovering = mode == Mode::Predict
+                && (b.discovering || (started && matches!(b.refresh_due, Some(Action::Discover))));
+            if discovering {
+                body = body.child(UiSurface::quiet_wrap(
+                    "Checking public Kalshi markets. This takes about a minute. You can keep chatting.",
+                    cx,
+                ));
+            }
             match page {
                 Page::Assist(brief, reply) => {
                     body = body.child(self.predict_assist(brief, reply, cx))
@@ -148,7 +167,7 @@ impl WorkspaceWindow {
                 Page::Options => {
                     body = body
                         .child(subhead("Prediction options", cx))
-                        .child(self.prediction_options(&v, cx))
+                        .child(self.prediction_options(&v, window, cx))
                 }
                 Page::Example => {
                     body = body
@@ -169,8 +188,8 @@ impl WorkspaceWindow {
                                 0x16B28A,
                             ),
                             Mode::Predict => (
-                                "What are you watching?",
-                                "Match Quill Voice to markets on paper. Chainagent evidence is optional.",
+                                "Match your forecasts",
+                                "Turn on My words in Options to match Quill Voice with public Kalshi markets on this device.",
                                 0x7775EE,
                             ),
                         };
@@ -183,12 +202,9 @@ impl WorkspaceWindow {
                                 .child(UiSurface::quiet_wrap(hint, cx).text_center()),
                         );
                     }
-                    let started = b.refresh_due
-                        && !disabled
-                        && self.start_prediction_read(Action::Catalogue, cx);
                     body =
                         body.child(self.prediction_input(b, mode, disabled || started, window, cx));
-                    if b.busy || started {
+                    if (b.busy || started) && !discovering {
                         body = body.child(UiSurface::quiet("Checking for updates…", cx));
                     } else if let Some(account) = &d.account {
                         body = body.child(UiSurface::quiet_wrap(account.clone(), cx));
@@ -219,7 +235,7 @@ impl WorkspaceWindow {
         let prompt = match mode {
             Mode::Coinbase => "Search Coinbase markets",
             Mode::Chainagent => "Enter a public question",
-            Mode::Predict => "Ask a question or paste a Coinbase event link",
+            Mode::Predict => "Filter public markets or enter a Coinbase event link",
         };
         let (query, date) = state.read(cx).quill_question[mode as usize]
             .clone()
@@ -256,7 +272,7 @@ impl WorkspaceWindow {
                     cx,
                 ));
             };
-            let refresh = b.issuer.is_some() && b.rows.iter().any(|row| row.id == id);
+            let refresh = b.feed == Feed::Link && b.rows.iter().any(|row| row.id == id);
             let label = if refresh {
                 "Refresh public event"
             } else {
@@ -280,20 +296,16 @@ impl WorkspaceWindow {
             );
         }
         let mut main = UiSurface::row_wrap();
-        if !text.is_empty() {
-            let ask = Self::ask_predict(
-                "predict-ask",
-                "Ask AI",
-                mode,
-                text.clone(),
-                through.clone(),
-                cx,
-            );
-            main = main.child(ask);
-        }
         if mode.markets() {
-            let (id, label, action) = if text.is_empty() {
-                let label = if b.loaded.is_some() && !b.samples && b.issuer.is_none() {
+            let (id, label, action) = if mode == Mode::Predict {
+                let label = if b.feed == Feed::Public {
+                    "Refresh public markets"
+                } else {
+                    "Discover markets"
+                };
+                ("discover-markets", label, Action::Discover)
+            } else if text.is_empty() {
+                let label = if b.loaded.is_some() && b.feed == Feed::Coinbase {
                     "Refresh markets"
                 } else {
                     "Browse Coinbase"
@@ -306,8 +318,18 @@ impl WorkspaceWindow {
                     Action::Search(text.clone()),
                 )
             };
-            let unavailable = disabled || text.chars().count() > 240;
+            let unavailable = disabled || (mode == Mode::Coinbase && text.chars().count() > 240);
             main = main.child(Self::prediction_read(id, label, action, unavailable, cx));
+        }
+        if !text.is_empty() {
+            main = main.child(Self::ask_predict(
+                "predict-ask",
+                "Ask AI",
+                mode,
+                text.clone(),
+                through.clone(),
+                cx,
+            ));
         }
         let mut more = UiSurface::row_wrap();
         if mode.watches() {

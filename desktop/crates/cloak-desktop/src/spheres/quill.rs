@@ -289,7 +289,7 @@ impl WorkspaceWindow {
                     .iter()
                     .filter(|r| !r.evidence.is_empty())
                     .count();
-                let markets = if v.board.samples {
+                let markets = if v.board.feed == cloak_core::predict::Feed::Samples {
                     Format::plural(v.board.rows.len(), "sample market", "sample markets")
                 } else {
                     Format::plural(v.board.rows.len(), "market", "markets")

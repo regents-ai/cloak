@@ -45,13 +45,21 @@ Open **Regents → All Apps → Predictions**. Choose a view and enter a public 
 
 ## Match a Quill Voice forecast
 
-1. Open a saved personal chat. In **Predict → Options**, check the chat name and enable **My words**. Leave **Model replies** off to match only your own messages.
-2. Ask Quill Voice a question. Then state a forecast and send it. For example, “I think two SpaceX Starships will dock together before 2028.” A question alone supplies no side.
-3. Choose **Browse Coinbase** for the current account list. If a listing is missing or the device login cannot read markets, you can check one public event instead. Paste the [Coinbase event link](https://www.coinbase.com/predictions/event/KXSTARSHIPDOCK-28) in **Cloak {Predict}** and select **Match public event**.
-4. Review the quote, side and rules. This event requires a successful docking in stable Earth orbit. A different year changes the forecast. A perfect wording match says nothing about the chance of success.
+1. In a saved personal chat, open **Quill → Predict → Options**. Check the chat name and turn on **My words**. Leave **Model replies** off to match just your own messages. With Normal Web online and no list selected, Predict loads public Kalshi questions automatically.
+2. Return to the same chat. Dictate “I think two SpaceX Starships will dock together before 2028.” Send the transcript and wait for the reply. You can keep talking while the list loads.
+3. Open **Predict**. Matches appear first. If the [Starship event](https://www.coinbase.com/predictions/event/KXSTARSHIPDOCK-28) is still open and eligible, check the original sentence, side and rules. The contract requires successful docking in stable Earth orbit.
+4. Change the year to 2027 or ask a question instead. Neither message matches this contract. A wording score measures how closely the forecast matches the question. It says nothing about the chance of success.
 5. **Watch** assigns zero. To try a budget, choose **Options → Conviction**, select a paper bankroll, then choose the percentage and minimum match score. **Ignore message** removes that message from the comparison.
 
-**Match public event** sends only the event ID to Kalshi over Normal Web. It replaces the current list. The public snapshot requires a single active binary contract with the same identifier and question. It shows Kalshi’s rules and available asking prices at the time of the check. Coinbase account access, availability and execution prices remain unverified. Select **Refresh public event** for a new snapshot. This check never starts a hosted watch.
+### Public markets
+
+**Discover markets** loads the public list even if no chats are selected. You can filter it by topic on this device. Predict downloads public event titles and checks batches of possible Yes or No contracts. The requests are the same regardless of your messages. Kalshi sees the network request and the public event IDs. The matcher sends no chat text, inferred topics or account credentials.
+
+Only open events with one active binary contract, matching identifiers and identical questions qualify. The displayed rules, last trade and asking prices come from Kalshi at the time shown. Coinbase may offer a different selection. No Coinbase login, order or hosted watch is involved.
+
+Choose **Refresh public markets** for a new snapshot. Predict checks again the next day when you visit with matching enabled. **Clear list and matches** stops the current check. Choose **Discover markets** to start again. A failed refresh suspends sizing until the next successful load.
+
+To inspect a specific public contract, paste its Coinbase event link and choose **Match public event**. Only the event ID goes to Kalshi. This replaces the list with one snapshot. Choose **Refresh public event** to check it again or clear the text and choose **Discover markets** to restore the wider list.
 
 ## Ask an AI for help
 
@@ -78,11 +86,19 @@ In **Quill → Predict → Options**, check the chat name. Turn on either or bot
 
 Only new turns in selected chats qualify. A queued draft stays out of Quill until you send it. The source choices at the time you send apply. Quill skips failed turns, temporary or isolated chats, Work tasks and messages with attachments. It uses the saved reply, so text removed before saving is excluded. Each chat keeps its existing model and network settings.
 
+## Set a paper amount
+
+In **Predict → Options → Paper sizing**, choose **Conviction** or **External Research**. The two settings share a paper bankroll. Both start at **Watch**. No orders are placed.
+
+- Move the dot left or right to set the minimum wording match. 95 includes “likely” and “unlikely”. 98 includes projections. 100 requires a direct forecast. These scores measure wording. They don’t predict the outcome.
+- Move the dot up or down to assign 0% to 5% of the paper bankroll per event in 0.25% steps. At 0%, you only watch. On a $1,000 paper bankroll, 0.25% is $2.50 and 5% is $50.
+- You can click the graph or use Tab and the arrow keys. The amount updates as you move the dot.
+
 ## Try the daily list offline
 
-1. In **Options**, enable both sources, then select **Try sample markets**. This loads three fictional events and replaces any Coinbase list.
+1. In **Options**, select **Try sample markets**, then enable both sources. This loads three fictional events instead of requesting a public list.
 2. Return to chat. Send “I think Atlas 4 will be public by January 31, 2030.” Wait for the reply. Reopen **Predict**. The Atlas 4 row should say **Conviction**, **Yes** and **Match 100**. Use **Open chat** to check the sentence.
-3. In **Options → Paper sizing**, open Conviction. Choose a $1,000 paper bankroll, the 98 column and the 0.50% row. The direct match now assigns $5 on paper. Leave External Research on **Watch** or choose its own threshold and size.
+3. In **Options → Paper sizing**, open Conviction. Choose a $1,000 paper bankroll, then move the dot to a minimum match of 98 and a 0.50% share. The direct match now assigns $5 on paper. Leave External Research on **Watch** or choose its own threshold and size.
 4. Send “Atlas 4 will not be public by January 31, 2030.” Both sides appear and the amount drops to zero. The same rule applies if one message contains both forecasts. **Ignore message** removes the whole message from daily matches and keeps the original chat.
 
 Sample markets stay available overnight. Matches start fresh each day. A turn that crosses midnight stays out of both days’ paper amounts. If a Coinbase refresh fails while you’re using samples, choose **Resume sample markets** to keep exploring offline.
@@ -116,6 +132,8 @@ To follow another question, open **Regents → Chainagent → Manage watches**, 
 **My watches** shows recent watches, what changed and when the agent will check again. **Open chain** shows dated evidence and links after browser confirmation. **Stop watch** and then **Stop and clear** ends monitoring and clears collected readings. Your original chain remains. You can also start or stop a watch in the Chainagent prediction editor.
 
 ## Load Coinbase events
+
+In **Coinbase Markets**, account reads depend on the installed Coinbase CLI. Version 0.0.15 signs in by device but does not authorize its market API for that sign-in. Signing in again with the same version and method won’t change this. Use **Cloak {Predict}** for public discovery.
 
 **Browse Coinbase** requests the first page of up to 100 open events using the Coinbase CLI and its selected environment. It requires Normal Web, an online session and market access. The request contains no chat text or topic filters. Once loaded, the list refreshes on the next day you visit Predict during that session. You can refresh manually. Only open events with a usable closing time are shown. A failed refresh suspends paper sizing until a successful refresh or an explicit switch to samples.
 

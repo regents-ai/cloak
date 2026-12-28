@@ -426,7 +426,9 @@ These candidates serve the shielded balance in the Mac dev app. The [research pl
 
 ### Public events in Cloak {Predict}
 
-**Coinbase Markets** uses the existing Coinbase CLI connection. **Cloak {Predict}** can separately check one [public Kalshi event](https://docs.kalshi.com/api-reference/events/get-event) when the user pastes a Coinbase prediction event link and requests the check. Normal Web sends the event ID to Kalshi. Chat matching runs locally. Kalshi quotes supply context only. A public snapshot cannot establish Coinbase account access or trigger an order. **Chainagent** supplies optional evidence and handles watch changes in its own review.
+**Coinbase Markets** uses the selected Coinbase CLI connection. The [0.0.15 package](https://registry.npmjs.org/@coinbase%2Fcoinbase-cli/0.0.15) targets `api.coinbase.com/v4` for markets, while its device profile allows `agents.coinbase.com/api` with no mapping for v4. The CLI rejects those reads locally. Recheck the stock client’s device profile and read-only discovery on upgrade.
+
+**Cloak {Predict}** reads [open Kalshi events](https://docs.kalshi.com/api-reference/events/get-events) in Normal Web. Enabling a chat source loads the list in Predict when no list is selected. It checks public event IDs in batches independent of chat content. An explicit [one-event lookup](https://docs.kalshi.com/api-reference/events/get-event) still accepts a Coinbase link. Both paths check the contract before matching on the device. Public quotes establish neither Coinbase account access nor a fill. **Chainagent** supplies optional evidence and handles watch changes in its own review.
 
 ### H100 rental prices in Cloak {Predict}
 

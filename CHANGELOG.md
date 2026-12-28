@@ -17,7 +17,7 @@ All notable changes to Cloak are documented in this file.
 - Independent Surplus API key requests can run in parallel across chats and connected apps. Wallet payments still run one at a time.
 - **Money → Coinbase** shows the selected profile and only the setup step it needs. On Mac, balance and spending limit checks can now find the Coinbase CLI when you open Cloak from Finder.
 
-- **Predictions** now has two tabs, **Coinbase Markets** and **Cloak {Predict}**. Quill Voice forecasts can match a pasted Coinbase event link against a public Kalshi contract on paper. Chainagent supplies optional evidence and manages watches in its own app.
+- **Cloak {Predict}** automatically finds public Kalshi markets for forecasts in the Quill chats you choose. Review the matching sentence, contract rules and paper amount without pasting a link. Drag a point or use the arrow keys to set the match score and choose a paper share from 0% to 5%. **Coinbase Markets** keeps account reads separate. Chainagent provides optional evidence.
 
 - **Cloak {Predict}** can run the March H100 example with a local model. It shows confirmed Ornn prices, the assumption behind each paper projection and whether Coinbase could verify a related contract. Checking prices works without a Coinbase account.
 

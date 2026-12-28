@@ -1,15 +1,17 @@
 //! Today's read-only event list and paper budgets.
 use super::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
-use cloak_desktop_service::domains::quill::daily::desk::Action;
+use cloak_desktop_service::domains::quill::daily::desk::{Action, Mode};
 use cloak_desktop_service::domains::quill::{
     QuillAction::{self, Markets},
     QuillView,
-    daily::{BANKROLLS, Board, Change, GRADES, Lane, Limit, Row, SIZES},
+    daily::{BANKROLLS, Board, Change, Feed, Lane, Limit, Row},
 };
 use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute, QuillSubRoute};
 use cloak_ui_kit::{Btn, Format, UiSurface};
 use gpui_kit::*;
+
+mod sizing;
 
 fn money(cents: u32) -> String {
     format!(
@@ -33,60 +35,7 @@ impl WorkspaceWindow {
         true
     }
 
-    fn sizing_chart(board: &Board, lane: Lane, cx: &mut Context<Self>) -> Div {
-        let selected = board.limits[lane as usize];
-        let mut bank = UiSurface::row_wrap();
-        for n in BANKROLLS {
-            bank = bank.child(Self::quill_control(
-                format!("paper-{n}"),
-                format!("${}", Format::thousands(n.into())),
-                Btn::active_kind(n == board.bankroll),
-                Markets(Change::Bankroll(n)),
-                cx,
-            ));
-        }
-        let mut chart = UiSurface::col()
-            .child(
-                UiSurface::row_wrap()
-                    .child(UiSurface::heading_xs("Shared paper bankroll"))
-                    .child(bank),
-            )
-            .child(UiSurface::heading_sm(format!(
-                "{}  ·  {} per event",
-                lane.name(),
-                money(board.bankroll * selected.bps / 100)
-            )))
-            .child(UiSurface::quiet(
-                "↑ Share per event    → Minimum match score",
-                cx,
-            ));
-        for bps in SIZES {
-            let mut line = UiSurface::row_wrap().child(
-                UiSurface::heading_xs(Limit::share(bps))
-                    .w(rems(3.5))
-                    .flex_shrink_0()
-                    .whitespace_nowrap(),
-            );
-            for grade in GRADES {
-                let sel = selected.grade == grade && selected.bps == bps;
-                let point = Limit { grade, bps };
-                line = line.child(Self::quill_control(
-                    format!("match-{grade}-{bps}"),
-                    format!("{grade}"),
-                    if sel { Btn::Primary } else { Btn::Secondary },
-                    Markets(Change::Limit(lane, point)),
-                    cx,
-                ));
-            }
-            chart = chart.child(line);
-        }
-        chart.child(UiSurface::quiet(concat!(
-            "95 includes “likely”. 98 accepts projections and equivalent release wording. ",
-            "100 needs a direct forecast with matching terms. Scores measure wording, never the chance of winning."
-        ),cx))
-    }
-
-    fn market_row(row: Row, online: bool, cx: &mut Context<Self>) -> Div {
+    fn market_row(row: Row, online: bool, single: bool, cx: &mut Context<Self>) -> Div {
         let status = row.allocation();
         let deadline = row.deadline();
         let mut card = UiSurface::col()
@@ -106,10 +55,12 @@ impl WorkspaceWindow {
                 cx,
             )));
         }
-        if row.evidence.is_empty() {
-            return card.child(UiSurface::quiet(status, cx));
+        let matched = !row.evidence.is_empty();
+        if matched {
+            card = card.child(UiSurface::heading_sm(status.clone()));
+        } else if row.issuer.is_none() || single {
+            card = card.child(UiSurface::quiet(status.clone(), cx));
         }
-        card = card.child(UiSurface::heading_sm(status.clone()));
         if row.cents > 0 {
             let summary = format!("{} · {status} · Simulation only", row.id);
             card = card.child(UiSurface::row_wrap().child(Btn::ghost(
@@ -154,10 +105,35 @@ impl WorkspaceWindow {
                         )),
                 );
         }
+        if let Some(snapshot) = row.issuer {
+            let price = |dollars: &Option<String>| {
+                dollars.as_deref().map_or_else(
+                    || "—".to_owned(),
+                    |p| format!("${}", p.strip_suffix("00").unwrap_or(p)),
+                )
+            };
+            card = card.child(UiSurface::quiet_wrap(
+                format!(
+                    "Last trade {}  ·  Yes ask {}  ·  No ask {}",
+                    price(&snapshot.last_price_dollars),
+                    price(&snapshot.yes_ask_dollars),
+                    price(&snapshot.no_ask_dollars)
+                ),
+                cx,
+            ));
+            if matched || single {
+                card = card.child(UiSurface::quiet_wrap(snapshot.rules.clone(), cx));
+            }
+        }
         card
     }
 
-    pub(super) fn prediction_options(&self, v: &QuillView, cx: &mut Context<Self>) -> Div {
+    pub(super) fn prediction_options(
+        &self,
+        v: &QuillView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let b = &v.board;
         let selected = local_ui_entity(&self.window_id, cx).read(cx).quill_sizing;
         let mut controls = UiSurface::row_wrap().child(Btn::ghost(
@@ -180,8 +156,8 @@ impl WorkspaceWindow {
         let option = |id: &'static str, label: &'static str, change, cx: &mut Context<Self>| {
             Self::quill_control(id, label, Btn::Ghost, Markets(change), cx)
         };
-        if !b.busy && (!b.samples || b.error.is_some()) {
-            let label = if b.samples {
+        if !b.busy && (b.feed != Feed::Samples || b.error.is_some()) {
+            let label = if b.feed == Feed::Samples {
                 "Resume sample markets"
             } else {
                 "Try sample markets"
@@ -199,10 +175,14 @@ impl WorkspaceWindow {
         let mut sources = UiSurface::row_wrap();
         if v.eligible {
             let hint = format!(
-                "{} · Match new messages on this device until you lock or quit. Choose My words for Quill Voice.",
+                "{} · Match new messages until you lock or quit. Choose My words for Quill Voice.",
                 v.chat
             );
             panel = panel.child(UiSurface::quiet_wrap(hint, cx));
+            panel = panel.child(UiSurface::quiet_wrap(
+                "In Normal Web, Predict loads public Kalshi markets automatically. Matching happens on this device.",
+                cx,
+            ));
         } else {
             panel = panel.child(UiSurface::quiet_wrap(
                 "Choose a saved personal chat to match your forecasts or a model’s research.",
@@ -267,12 +247,10 @@ impl WorkspaceWindow {
             ));
         }
         panel = panel
-            .child(UiSurface::heading_xs(
-                "Paper sizing  ·  Minimum match score and share of bankroll",
-            ))
+            .child(UiSurface::heading_xs("Paper sizing"))
             .child(options);
         if let Some(lane) = selected {
-            panel = panel.child(Self::sizing_chart(b, lane, cx));
+            panel = panel.child(sizing::chart(b, lane, window, cx));
         }
         panel
             .child(UiSurface::divider(cx))
@@ -280,16 +258,18 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn quill_markets(&self, b: Board, cx: &mut Context<Self>) -> Div {
-        let all = local_ui_entity(&self.window_id, cx).read(cx).quill_show_all;
+        let state = local_ui_entity(&self.window_id, cx);
+        let ui = state.read(cx);
+        let all = ui.quill_show_all;
         let mut panel = UiSurface::col();
         let Some(overview) = b.overview() else {
             return panel;
         };
         if b.stale {
-            let hint = if b.issuer.is_some() {
-                "Refresh this public event to match today’s messages."
-            } else {
-                "The previous list has expired. Refresh Coinbase or try sample markets."
+            let hint = match b.feed {
+                Feed::Public => "Refresh public markets to match today’s messages.",
+                Feed::Link => "Refresh this public event to match today’s messages.",
+                _ => "The previous list has expired. Refresh Coinbase or try sample markets.",
             };
             return panel.child(UiSurface::quiet(hint, cx));
         }
@@ -306,31 +286,34 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ));
-        let count = b.rows.len();
+        let mut rows = b.rows;
+        if b.feed == Feed::Public
+            && let Some((input, _)) = &ui.quill_question[Mode::Predict as usize]
+        {
+            let query = input.read(cx).value().trim().to_lowercase();
+            if !query.is_empty() && !query.starts_with("https://") {
+                rows.retain(|row| {
+                    let title = format!("{} {}", row.id, row.title).to_lowercase();
+                    query.split_whitespace().all(|word| title.contains(word))
+                });
+                if rows.is_empty() {
+                    return panel.child(UiSurface::quiet_wrap(
+                        "No questions match this filter. Try fewer words or clear the field.",
+                        cx,
+                    ));
+                }
+            }
+        }
+        let count = rows.len();
         let visible = if all { count } else { count.min(5) };
-        for row in b.rows.into_iter().take(visible) {
+        let online = b.feed == Feed::Coinbase && !b.busy && b.blocked.is_none();
+        for row in rows.into_iter().take(visible) {
             panel = panel.child(Self::market_row(
                 row,
-                b.issuer.is_none() && !b.samples && !b.busy && b.blocked.is_none(),
+                online,
+                b.feed == Feed::Link || count == 1,
                 cx,
             ));
-        }
-        if let Some(snapshot) = b.issuer {
-            let price = |dollars: Option<String>| {
-                dollars.map_or_else(
-                    || "—".to_owned(),
-                    |p| format!("${}", p.strip_suffix("00").unwrap_or(&p)),
-                )
-            };
-            panel = panel
-                .child(UiSurface::divider(cx))
-                .child(UiSurface::heading_xs(format!(
-                    "Kalshi  ·  Last trade {}  ·  Yes ask {}  ·  No ask {}",
-                    price(snapshot.last_price_dollars),
-                    price(snapshot.yes_ask_dollars),
-                    price(snapshot.no_ask_dollars)
-                )))
-                .child(UiSurface::quiet_wrap(snapshot.rules, cx));
         }
         if count > 5 {
             panel = panel.child(Btn::view(

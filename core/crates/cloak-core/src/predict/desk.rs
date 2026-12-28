@@ -56,6 +56,7 @@ pub enum Review {
 #[derive(Clone)]
 pub enum Action {
     Catalogue,
+    Discover,
     PublicEvent(String),
     Search(String),
     Open(String),
@@ -217,7 +218,7 @@ impl Desk {
             .any(|w| w.claim == chains::H100_QUESTION && w.contract.is_none())
     }
 
-    pub fn snapshot(&self, mode: Mode) -> Self {
+    pub(super) fn snapshot(&self, mode: Mode, feed: super::Feed) -> Self {
         let mut result = self.clone();
         if !mode.markets() {
             // Only the explicit review can carry terms into the watch manager.
@@ -231,7 +232,11 @@ impl Desk {
             result.h100 = None;
             result.watches = None;
         }
-        if mode != Mode::Predict && mode != self.notice_for && result.review.is_none() {
+        let relevant = match mode {
+            Mode::Predict => !feed.public() || self.notice_for != Mode::Coinbase,
+            _ => mode == self.notice_for,
+        };
+        if !relevant && result.review.is_none() {
             result.notice = None;
         }
         let now = Utc::now();
@@ -264,7 +269,7 @@ impl Desk {
                 Mode::Predict
             }
             Action::H100 | Action::Sync | Action::Confirm(_) => Mode::Chainagent,
-            Action::Reprice(_) | Action::PublicEvent(_) => Mode::Predict,
+            Action::Reprice(_) | Action::Discover | Action::PublicEvent(_) => Mode::Predict,
             _ => Mode::Coinbase,
         }
     }
@@ -305,13 +310,13 @@ impl Desk {
         check: impl Fn() -> Result<CoinbasePosture, String>,
     ) -> Result<Option<Vec<Market>>, String> {
         self.notice_for = self.source(action);
-        if let Action::PublicEvent(link) = action {
+        if matches!(action, Action::Discover | Action::PublicEvent(_)) {
             self.disconnect();
-            if !check()?.network_allowed() {
-                return Err("Go online in Normal Web to check a public event.".into());
-            }
-            let market = super::issuer::read(link)?;
-            return Ok(Some(vec![market]));
+            let link = match action {
+                Action::PublicEvent(link) => Some(link.as_str()),
+                _ => None,
+            };
+            return super::issuer::read(link, check).map(Some);
         }
         if matches!(action, Action::PaperH100) {
             self.paper = None;
@@ -365,7 +370,9 @@ impl Desk {
             }
             Err(message) => {
                 match action {
-                    Action::Catalogue | Action::PublicEvent(_) => self.disconnect(),
+                    Action::Catalogue | Action::Discover | Action::PublicEvent(_) => {
+                        self.disconnect()
+                    }
                     Action::Search(_) => {
                         self.results = None;
                         self.listing = None;
