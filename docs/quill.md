@@ -32,9 +32,9 @@ Between questions the microphone stays on, but the local model waits.
 
 ### Find a control
 
-In **Local → Voice**, say “Show me the target language.” Then say “Actually, the source language.”
-The ring moves to the other control. This works for supported controls in the active Cloak window.
-It leaves the selection unchanged and needs no access to other apps.
+In **Local → Voice**, say “Show me the language.” When Quill asks “From or To?”, say “To.”
+Say “No, the other one” to move the ring to **From**. Neither language changes.
+Quill only points to controls it can see in Cloak. Move the pointer, switch pages or wait ten seconds to end the choice.
 
 ### Guide a running task
 
@@ -42,7 +42,8 @@ With **Local Only** or an enforced offline session, start a Quill project task u
 Open **Quill → Agents → Agent controls** and choose **Guide by voice** on that task.
 If a task is reading a daily report, try “Read the weekly report instead.” The same project permissions and review steps apply.
 
-Moving the pointer in Cloak, typing or switching apps pauses a guided task. Check the task before choosing **Resume**.
+Move the pointer in Cloak, type or switch apps to pause. The current step may finish before **Paused** appears.
+In Chat, expand the steps under the reply to check what Quill could confirm. Check an uncertain result before trying again.
 Ending voice discards any direction still waiting to be sent. Use the task’s **Stop** button to end the task itself.
 
 ### Dictate a draft

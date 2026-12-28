@@ -1,8 +1,7 @@
 //! One explicitly started local Ask conversation. Dictation in notes and Chat stays draft-only.
 use super::*;
-use cloak_desktop_service::domains::voice::{
-    PlaybackState, VoiceInput, VoiceRevision, speech_words, spoken_text_from_markdown,
-};
+use cloak_core::voice::{SpokenReply, speech_words};
+use cloak_desktop_service::domains::voice::{PlaybackState, VoiceInput, VoiceRevision};
 use std::time::Instant;
 
 #[derive(PartialEq, Eq)]
@@ -21,11 +20,11 @@ pub(super) struct VoiceCall {
     turn: Turn,
     pub(super) guide: Option<voice_guide::Cue>,
     pub(super) task: Option<cloak_desktop_service::domains::skycloak::VoiceTask>,
-    last_cue: Option<Instant>,
+    last_cue: Option<voice_guide::FollowUp>,
     taken_over: Option<u64>,
     pointer: Point<Pixels>,
     // The timer runs only between utterances. A pending correction has no deadline.
-    echo: Option<(String, bool, Option<Instant>)>,
+    echo: Option<(SpokenReply, Option<Instant>)>,
     parked_draft: String,
     indicator: Option<std::sync::Arc<cloak_platform::NativeTrayHandle>>,
     _task: Task<()>,
@@ -37,30 +36,6 @@ impl Drop for VoiceCall {
             tray.voice_level(None);
         }
     }
-}
-
-fn echo_phrase(text: &str, english: bool) -> String {
-    // “42 days?” can be a follow-up to the statement “42 days.”
-    let clauses = text
-        .split(['?', '？', '؟'])
-        .map(|s| speech_words(s, english))
-        .collect::<Vec<_>>();
-    format!(" {} ", clauses.join(" ? ").trim())
-}
-
-fn echoed(reply: &str, text: &str, ready: bool, english: bool) -> bool {
-    let heard = echo_phrase(text, english);
-    // A partial can end mid-word. A final must match whole words.
-    let matches = |phrase: &str| reply.contains(if ready { phrase } else { phrase.trim_end() });
-    if matches(&heard) {
-        return true;
-    }
-    // Apple can hear “in” as “and”. Only tolerate one such substitution
-    // in a longer statement when every other word agrees with playback.
-    english
-        && !heard.contains('?')
-        && heard.split_whitespace().count() >= 5
-        && matches(&heard.replacen(" and ", " in ", 1))
 }
 
 impl VoiceCall {
@@ -75,7 +50,7 @@ impl VoiceCall {
     }
 
     fn filter_echo(&mut self, text: &mut String, ready: bool) -> bool {
-        let Some((reply, english, when)) = &mut self.echo else {
+        let Some((reply, when)) = &mut self.echo else {
             return false;
         };
         if self.turn != Turn::Reading
@@ -86,20 +61,7 @@ impl VoiceCall {
         }
         *when = ready.then(Instant::now);
 
-        // Speech can finalize the playback and the start of a follow-up in
-        // one update. Remove only a complete matching sentence before it.
-        let mut rest = text.as_str();
-        while let Some((sentence, tail)) = rest.split_once(['.', '!', '。', '！']) {
-            if tail.trim().is_empty()
-                || tail.starts_with(char::is_numeric)
-                || !echoed(reply, sentence, true, *english)
-            {
-                break;
-            }
-            rest = tail.trim_start();
-        }
-        let matched = echoed(reply, rest, ready, *english);
-        text.drain(..text.len() - rest.len());
+        let matched = reply.filter(text, ready);
         if ready && self.turn != Turn::Reading {
             self.echo = None;
         }
@@ -130,8 +92,11 @@ impl ShellOverlayWindowState {
             "stop" | "wait" | "cancel" | "para" | "espera" | "cancela" => (false, true),
             _ => (false, false),
         };
-        // Stop still works when the reply itself mentions it.
-        if !cancel && echo {
+        // A short answer can repeat one word of the clarification prompt.
+        let choosing = call.last_cue.as_ref().is_some_and(|cue| cue.asking());
+        let choice =
+            choosing && ready && matches!(command.as_str(), "from" | "to" | "origen" | "destino");
+        if !cancel && !choice && echo {
             if call.turn == Turn::Listening && !self.quick_bar.model.draft.is_empty() {
                 self.quick_bar.model.draft.clear();
                 return Ok(Some(false));
@@ -140,7 +105,11 @@ impl ShellOverlayWindowState {
         }
         self.quick_bar_prepare = None;
         self.quick_bar.last_status = None;
-        let skip = ready && (cancel || command.is_empty());
+        let dismiss = choosing && matches!(command.as_str(), "yes" | "no" | "sí" | "si");
+        let skip = ready && (cancel || dismiss || command.is_empty());
+        if skip {
+            call.last_cue = None;
+        }
         self.quick_bar.model.draft = if skip { String::new() } else { text };
         call.turn = if ready && !skip {
             Turn::Ready
@@ -306,6 +275,7 @@ impl WorkspaceWindow {
         if pointer == Some(call.pointer) {
             return;
         }
+        let guiding = call.last_cue.is_some() || call.guide.is_some();
         if let Some(task) = &call.task {
             let paused = task.take_over();
             ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
@@ -315,9 +285,7 @@ impl WorkspaceWindow {
                     }
                     if paused {
                         call.taken_over = call.mic.active_phrase();
-                        if st.quick_bar.last_status.is_some() {
-                            st.quick_bar.last_status = Some("Task paused.".into());
-                        }
+                        st.quick_bar.last_status = None;
                     }
                 }
             });
@@ -325,16 +293,30 @@ impl WorkspaceWindow {
                 cx.notify();
             }
         }
+        if guiding {
+            self.forget_cue(cx);
+        }
+    }
+
+    fn forget_cue(&self, cx: &mut Context<Self>) {
         self.clear_cue(cx);
+        ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+            if let Some(call) = &mut st.call {
+                call.last_cue = None;
+            }
+        });
     }
 
     fn set_voice_turn(&self, turn: Turn, cx: &mut App) {
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             if let Some(call) = &mut st.call {
                 if call.turn == Turn::Reading
-                    && let Some((_, _, Some(when))) = &mut call.echo
+                    && let Some((_, Some(when))) = &mut call.echo
                 {
                     *when = Instant::now();
+                }
+                if turn == Turn::Preparing {
+                    call.last_cue = None;
                 }
                 call.turn = turn;
             }
@@ -354,11 +336,11 @@ impl WorkspaceWindow {
             return self.set_quick_bar_status(&reason, cx);
         }
         let english = lang.is_some_and(|l| l.locale == "en-US");
-        let spoken = echo_phrase(&spoken_text_from_markdown(reply), english);
+        let spoken = SpokenReply::new(reply, english);
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             if let Some(call) = &mut st.call {
                 call.turn = Turn::Reading;
-                call.echo = Some((spoken, english, Some(Instant::now())));
+                call.echo = Some((spoken, Some(Instant::now())));
             }
         });
         cx.notify();
@@ -392,9 +374,18 @@ impl WorkspaceWindow {
             return self.end_call(window, cx);
         }
         if call
+            .last_cue
+            .as_ref()
+            .is_some_and(|cue| cue.expired(window, &self.current_destination(cx)))
+        {
+            self.forget_cue(cx);
+            return;
+        }
+        if call
             .guide
             .as_ref()
             .is_some_and(|guide| guide.started.elapsed() >= Duration::from_millis(4500))
+            && !call.last_cue.as_ref().is_some_and(|cue| cue.asking())
         {
             self.clear_cue(cx);
             return;
@@ -465,10 +456,8 @@ impl WorkspaceWindow {
                 if call.revision().is_none() {
                     return;
                 }
-                let follow_up = call
-                    .last_cue
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(10));
-                if let Some(guide) = voice_guide::Cue::request(&qb.model.draft, follow_up) {
+                let guide = voice_guide::Cue::request(&qb.model.draft, call.last_cue.as_ref());
+                if let Some(guide) = guide {
                     if !window.is_window_active() {
                         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
                             st.quick_bar.model.draft.clear();
@@ -479,7 +468,7 @@ impl WorkspaceWindow {
                     }
                     ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
                         let Some(call) = &mut st.call else { return };
-                        call.last_cue = Some(Instant::now());
+                        call.last_cue = None;
                         call.guide = Some(guide);
                         call.pointer = window.mouse_position();
                         call.turn = Turn::Pointing;
@@ -501,6 +490,15 @@ impl WorkspaceWindow {
             }
             Turn::Pointing => {
                 let Some(guide) = &call.guide else { return };
+                if let Some(single) = guide.single_selector() {
+                    ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+                        if let Some(call) = &mut st.call {
+                            call.guide = Some(single);
+                        }
+                    });
+                    cx.notify();
+                    return;
+                }
                 let language = qb.language.or_else(|| call.mic.speech_language());
                 let Some(reply) =
                     guide.feedback(language.is_some_and(|l| l.locale.starts_with("es-")))
@@ -508,7 +506,11 @@ impl WorkspaceWindow {
                     return;
                 };
                 let Some(id) = call.cue_id() else { return };
+                let follow = guide.follow_up(self.current_destination(cx));
                 ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+                    if let Some(call) = &mut st.call {
+                        call.last_cue = Some(follow);
+                    }
                     st.quick_bar.model.draft.clear();
                     st.quick_bar.last_status = Some(reply.clone());
                 });

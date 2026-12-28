@@ -23,6 +23,9 @@ pub(super) fn title(job: &JobRow) -> String {
 }
 
 pub(super) fn summary(job: &DurableJob) -> String {
+    if let Some(outcome) = cloak_desktop_service::domains::agent_home::task_outcome(job) {
+        return outcome.into();
+    }
     if let Some(r) = job
         .stop_unconfirmed_reason
         .as_deref()
@@ -30,36 +33,6 @@ pub(super) fn summary(job: &DurableJob) -> String {
         .filter(|s| !s.is_empty())
     {
         return r.to_owned();
-    }
-    if job.op_id == ASSIGNMENT_OP_ID && job.state == JobState::Reconciling {
-        return "Check Live Activity before retrying".into();
-    }
-    if matches!(job.op_id.as_str(), ASSIGNMENT_OP_ID | CONSULT_OP_ID)
-        && let Some(code) = job
-            .checkpoint_json
-            .as_ref()
-            .and_then(|v| v["outcome"].as_str())
-    {
-        match code {
-            "model_refused" => return "Model declined".into(),
-            "incomplete_result" => return "Answer cut short".into(),
-            "empty_result" => return "No answer returned".into(),
-            "invalid_tool_call" | "integration_failed" => return "Action didn’t complete".into(),
-            "integration_unavailable" => return "Check MCP Hub".into(),
-            "tool_scope" => return "Action outside task permissions".into(),
-            "limit_exceeded" => return "Task limit reached".into(),
-            "budget_limit_exceeded"
-            | "permission_budget_exhausted"
-            | "task_margin_budget_exhausted" => {
-                return "Spending limit reached".into();
-            }
-            "app_dispatch_revoked" | "permission_denied" | "permission_forbidden" => {
-                return "Access denied".into();
-            }
-            "connected_apps_paused" | "app_paused" => return "Connection paused".into(),
-            "boundless_payment_pending" => return "Payment pending · Check activity".into(),
-            _ => {}
-        }
     }
     if job.op_id == CONSULT_OP_ID {
         return job.parent_job_id.map_or_else(

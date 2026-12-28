@@ -47,6 +47,26 @@ pub struct PacingSnapshot {
     pub waiting_before_prediction: bool,
 }
 
+impl PacingSnapshot {
+    /// A requested pause takes effect at the next prediction boundary. Keep free-form reasons private.
+    pub fn activity_label<'a>(&self, running: &'a str) -> &'a str {
+        match &self.state {
+            PacingState::Running if self.pending_redirect.is_some() => "Redirect queued",
+            PacingState::Running => running,
+            PacingState::Paused { .. } if !self.waiting_before_prediction => "Pausing after this step…",
+            PacingState::Paused { reason } => match reason.as_str() {
+                "You took control." => "Paused · You took control",
+                "Voice guidance ended." => "Paused · Voice guidance ended",
+                "Paused after single step." => "Paused after one step",
+                "Paused by connected app" => "Paused by connected app",
+                _ => "Paused",
+            },
+            PacingState::StepOnce => "One step queued",
+            PacingState::Stopped { .. } => "Stopping…",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum VoiceDirection {
     Idle,
@@ -67,10 +87,10 @@ struct PacingInner {
 }
 
 impl PacingInner {
-    fn interrupt_voice(&mut self) {
+    fn interrupt_voice(&mut self, reason: &str) {
         self.voice = VoiceDirection::Idle;
         self.input_revision += 1;
-        self.state = PacingState::Paused { reason: "You took control.".into() };
+        self.state = PacingState::Paused { reason: reason.into() };
     }
 }
 
@@ -169,7 +189,7 @@ impl PredictionPacingGate {
         if matches!(g.state, PacingState::Paused { .. } | PacingState::Stopped { .. }) {
             return false;
         }
-        g.interrupt_voice();
+        g.interrupt_voice("You took control.");
         drop(g);
         self.notify.notify_waiters();
         true
@@ -178,7 +198,7 @@ impl PredictionPacingGate {
     pub fn withdraw_voice(&self) {
         self.update_if_active(|g| {
             if g.voice != VoiceDirection::Idle {
-                g.interrupt_voice();
+                g.interrupt_voice("Voice guidance ended.");
             }
         });
     }

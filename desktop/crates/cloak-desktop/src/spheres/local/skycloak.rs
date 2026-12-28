@@ -497,9 +497,13 @@ impl WorkspaceWindow {
                         title,
                         format!(
                             "{} · {} {}",
-                            crate::spheres::task_pacing_label(gate, "Running"),
+                            gate.activity_label("Running"),
                             gate.predictions_admitted,
-                            Format::pick(gate.predictions_admitted == 1, "step", "steps")
+                            Format::pick(
+                                gate.predictions_admitted == 1,
+                                "step started",
+                                "steps started"
+                            )
                         ),
                         controls,
                         cx,

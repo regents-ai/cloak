@@ -32,6 +32,46 @@ pub const ASSIGNMENT_OP_ID: &str = super::nanocode::ASSIGNMENT;
 pub const CONSULT_OP_ID: &str = super::nanocode::CONSULT;
 pub const AGENT_TURN_OP_ID: &str = "cloak_agent_turn";
 
+/// Owner-facing outcomes use known codes only, never model output or raw tool errors.
+pub fn task_outcome(job: &DurableJob) -> Option<&'static str> {
+    if !matches!(
+        job.op_id.as_str(),
+        ASSIGNMENT_OP_ID | CONSULT_OP_ID | AGENT_TURN_OP_ID
+    ) {
+        return None;
+    }
+    match job.state {
+        JobState::Reconciling => {
+            return Some("I couldn’t confirm the result. Check Live Activity before retrying.");
+        }
+        JobState::StopUnconfirmed => return Some("I couldn’t confirm the stop."),
+        JobState::Failed | JobState::PartialCompleted => {}
+        _ => return None,
+    }
+    let code = job
+        .checkpoint_json
+        .as_ref()
+        .and_then(|v| v["outcome"].as_str())
+        .unwrap_or_default();
+    Some(match code {
+        "model_refused" => "Model declined",
+        "incomplete_result" => "Answer cut short",
+        "empty_result" => "No answer returned",
+        "invalid_tool_call" | "integration_failed" => "Action didn’t complete",
+        "integration_unavailable" => "Check MCP Hub",
+        "tool_scope" => "Action outside task permissions",
+        "limit_exceeded" => "Task limit reached",
+        "budget_limit_exceeded"
+        | "permission_budget_exhausted"
+        | "task_margin_budget_exhausted" => "Spending limit reached",
+        "app_dispatch_revoked" | "permission_denied" | "permission_forbidden" => "Access denied",
+        "connected_apps_paused" | "app_paused" => "Connection paused",
+        "boundless_payment_pending" => "Payment pending · Check activity",
+        _ if job.state == JobState::PartialCompleted => "Only part of the task finished.",
+        _ => "The task didn’t finish.",
+    })
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PacksFileSnapshot {

@@ -213,6 +213,33 @@ pub struct WorkTraceSummary {
 }
 
 impl WorkTraceSummary {
+    /// Only this turn's evidence can explain its result. Never quote tool arguments or infer
+    /// a write from permission, a model response, or a count of predictions.
+    pub fn outcome_line(&self) -> Option<String> {
+        use WorkTraceStepKind::{McpTool, Nanocode, Skycloak};
+        use WorkTraceVerdict::{Allowed, Blocked, Staged};
+        let mut confirmed = "";
+        let mut issue = None;
+        for step in &self.steps {
+            match (step.kind, step.tool_name.as_str(), step.verdict) {
+                (Nanocode, "read_file", Allowed) => confirmed = "I read a project file. ",
+                (Nanocode, "propose_patch", Staged) => {
+                    confirmed = "I prepared an edit for review. "
+                }
+                (Skycloak, "completion_assessor", Staged) => {
+                    issue = Some("I couldn’t verify the result.");
+                }
+                (Skycloak, _, Blocked) => {
+                    return Some(format!("{confirmed}I couldn’t confirm the change."));
+                }
+                (Skycloak, "completion_assessor", _) => issue = None,
+                (McpTool, _, Blocked) => issue = Some("I couldn’t confirm the app action."),
+                _ => {}
+            }
+        }
+        issue.map(|reason| format!("{confirmed}{reason}"))
+    }
+
     pub fn total_redactions(&self) -> usize {
         self.steps.iter().map(|s| s.redaction_count).sum()
     }

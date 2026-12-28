@@ -1085,6 +1085,7 @@ pub fn inspect_readonly_host_dir(host_dir: Option<&Path>) -> ReadOnlyHostSnapsho
         .unwrap_or_default()
         .into_iter()
         .map(|st| ModelInventoryEntry {
+            has_partials: st.can_resume(),
             id: st.spec.id,
             display_name: st.spec.display_name,
             role_title: st.spec.role_title,
@@ -1092,7 +1093,6 @@ pub fn inspect_readonly_host_dir(host_dir: Option<&Path>) -> ReadOnlyHostSnapsho
             installed: st.installed,
             installed_bytes: st.installed_bytes,
             total_bytes: st.spec.total_bytes,
-            has_partials: st.has_partials || (!st.installed && st.installed_bytes > 0),
             memory_gib_tenths: (st.spec.memory_gib * 10.0).round().max(0.0) as u32,
         })
         .collect();
