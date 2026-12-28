@@ -3,6 +3,24 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.12.0-beta.6</title>
+            <pubDate>Sun, 27 Dec 2026 21:05:21 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2705</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.6 for Mac · Build 2705
+
+- Correct yourself mid-question or ask Voice to point to a control. Say “Show me the language” in Local → Voice.
+- Collapse the sidebar for more room. Compare Cloud receipts by amount or check the last 24 hours of activity.
+- See where a model download paused and why a Quill task stopped. Open the task steps before trying again.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.6-2705/Regents-Cloak-0.12.0-beta.6-2705.dmg" length="145534013" type="application/octet-stream" sparkle:edSignature="pnfBQ1AWPw9hoDzOML3P/7yQFmbxkAoJdNnIzD37KX8TTUIPKyi5BSSq+ruGWU5+uUSLbO5NDVLxRlJZT5DvCQ=="/>
+        </item>
+        <item>
             <title>0.12.0-beta.5</title>
             <pubDate>Sun, 27 Dec 2026 02:28:40 -0800</pubDate>
             <link>https://regents.sh/cloak</link>
