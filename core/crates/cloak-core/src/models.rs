@@ -8,7 +8,8 @@ pub const OFFLINE_DATASETS_JSON: &str = include_str!("../../../../reference/offl
 pub const PARALLEL_DOWNLOAD_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024; pub const PARALLEL_DOWNLOAD_STREAMS: usize = 8;
 #[derive(Debug, Error)] pub enum ModelError { #[error("Cloak's model list couldn't be read. Reinstall Cloak.")] Manifest(String), #[error("That model isn't in Cloak's list.")]
     NotFound(String), #[error("That model name isn't allowed.")] UnsafePath(String), #[error("The download stopped. Check your connection, then try again.")]
-    Download { path: String, detail: String }, #[error("The downloaded file didn't match. Delete the model and download it again.")]
+    Download { path: String, detail: String },
+    #[error("The downloaded file failed verification. Try the download again.")]
     ChecksumMismatch { path: String, expected: String, actual: String }, #[error("Model file '{0}' failed verification. Delete the model and download it again.")]
     ModifiedModel(String), #[error("Network model update checks are blocked by SecurityProfile: {0}")] ProfileBlocked(String), #[error("Model download was cancelled.")] Cancelled,
     #[error("Cloak couldn't read or save the model. Check free space, then try again.")] Io(#[from] io::Error), }
