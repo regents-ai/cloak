@@ -216,6 +216,7 @@ struct ShellOverlayWindowState {
     quick_bar_poll_task: Option<Task<()>>,
     quick_bar_prepare: Option<Task<()>>,
     quick_dictation: Option<DictationSession>,
+    voice_contours: cloak_ui_kit::VoiceContours,
     call: Option<conversation::VoiceCall>,
     hold_to_talk: bool,
     pending_quick_bar_input_clear: bool,
@@ -243,6 +244,7 @@ impl ShellOverlayWindowState {
     }
 
     fn purge_quick_bar(&mut self) {
+        self.voice_contours = Default::default();
         self.quick_dictation = None;
         self.call = None;
         self.hold_to_talk = false;
@@ -1125,6 +1127,7 @@ impl WorkspaceWindow {
                 ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
                     st.quick_bar_prepare = None;
                     st.quick_bar.last_status = None;
+                    st.voice_contours = Default::default();
                     st.quick_dictation = Some(session);
                     st.quick_bar.offer_mac_mic = false;
                     st.hold_to_talk = matches!(trigger, MicTrigger::Hold);
@@ -1150,9 +1153,13 @@ impl WorkspaceWindow {
         let next = ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             let session = st.quick_dictation.as_mut()?;
             let (text, result) = session.sync(&current);
+            if text.is_some() && result.is_none() {
+                st.voice_contours.hear(session.dictated_text(), false);
+            }
             if let Some(done) = result {
                 st.quick_bar.offer_mac_mic = session.offer_mac_mic();
                 st.quick_bar.last_status = done.err();
+                st.voice_contours = Default::default();
                 st.quick_dictation = None;
                 st.hold_to_talk = false;
             }
@@ -1167,6 +1174,7 @@ impl WorkspaceWindow {
                 if text != accepted {
                     st.quick_dictation = None;
                     st.hold_to_talk = false;
+                    st.voice_contours = Default::default();
                     st.quick_bar.last_status = Some("Dictation stopped. The draft is full.".into());
                 }
                 st.quick_bar.model.draft = accepted;

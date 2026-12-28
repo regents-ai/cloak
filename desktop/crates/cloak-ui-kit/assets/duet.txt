@@ -1,0 +1,173 @@
+cloak|regents|regents protocol|cloke|clogue
+claude|anthropic|claude code|claude desktop|claud
+gemini|google gemini|gemini cli|gemini ai
+openrouter|open router|open rer
+boundless|bound less|boundless x 402|boundless x four oh two|boundless x four zero two|boundless tempo|boundless api key|boundless x402
+near ai|near a i|near protocol|near cloud|nearai
+venice|venice ai
+surplus|surplus intelligence
+phala|fala|phala network|p h a l a
+anon inference|anonymous inference|zk api|zkapi|z k api|z k a p i|open anonymity
+pearl|pearl research|pearl ai|perl ai|pearl inference|pearl workspace
+prime|prime intellect|prime agent|prime inference
+engy|engi|engy ai|energy ai|e n g y|engy sn53
+deepinfra|deep infra|deep infrastructure
+akash ml|akashml|akash m l|akash|akosh ml|a kosh ml|a cash ml
+dolphin|dolphin network
+fireworks|fireworks ai|fire works
+lutheos|luth eos|lutheos ai|louth eos|l u t h e o s
+morph|morph ai|morph llm|m o r p h
+fluence|fluence ai|fluence network
+offrouter|off router
+malibu|malibu ai|malibu client|malibu host
+antseed|ant seed|ants seed|ant seed network|antseed p2p buyer|antseed buyer|antseed host
+chutes|shoots ai|chutes ai
+orbio|orb io|or bio|orbeo|orbio incognito|orbio gateway
+opengradient|open gradient|opengradient verified opg x402|opengradient private|opengradient verified
+blackthorn|black thorn|arcium|arcium blackthorn
+gray ai|grey ai|grayai|greyai|gray a i|gray dot ai|megaeth gray|gray ai host
+darkbloom|dark bloom
+taskmarket|task market|daydreams
+poidh|p o i d h|pics or it didn t happen|pics or it did not happen|poid
+arkhai|ark ai|arkhai scm|ark high
+yukon|uconn|yukon market
+bio|bio protocol|bio dao
+molecule|molecule labs
+imd|i m d|imd swarm
+visa|visa cli
+privacy pools|privacy pool|privacypools|ppv2|p p v two|p p v 2|privacy pools v2
+railgun|rail gun|rail gone|railgon
+zcash|z cash|zee cash|zed cash
+pqai|pq ai|p q ai|pqai ethereum|p q a i ethereum|p q a i|pqa ethereum
+aztec|aztec network
+tacit|tacit v2|starfish beta|tassit
+seal|seal privacy|seal pool
+zama|zama protocol
+monerium|monarium|monerium eure|monerium euro|menerium|manerium
+gnosis|gnosis vpn|gnosis v p n|gnosis pay|hopr|nosis vpn
+coinbase|coin base|coinbase for agents|coinbase cli
+base|base chain|base mainnet|base x402|x402|x 402|x four oh two|x four zero two
+tempo|tempo mpp|tempo m p p|mpp|m p p
+techtree|tech tree
+keyfleet|key fleet
+patchbay|patch bay
+autolaunch|auto launch
+chainagent|chain agent
+siwa|s i w a|sign in with agent
+regents defend|cloak defend|defend
+phone companion|mobile companion|cloak mobile|guardian vault|phone guardian|cloak phone|companion app
+cloak predict|regents predict|predict
+antigravity|anti gravity|agy|a g y
+factory droid|droid|factory ai
+vs code|v s code|vscode|visual studio code
+opencode|open code
+goose|block goose
+grok|grok build|xai|x ai|grock|grock build|grog build|grok build cursor
+cursor|cursor agent
+chatgpt|chat gpt|chat g p t|open ai|openai|astra|codex|chat gbt|chat gb t|codex chatgpt
+pi|pi agent|pi coding agent|pi cli
+oh my pi|ohmypi|omp|o m p
+t3 desktop|t 3 desktop|t three|t3|t3 code|t three code|t3code
+vercel|fx|f x|vercel labs|fx vercel labs
+hermes|hermes agent|hermes light
+aider|aider code|aider ai
+cline|cline ai|klein ai
+continue dev|continue ai|continue extension|continue agent|continue|cn
+zed|zed editor|zed ide|z editor|z ide
+windsurf|wind surf
+nanocode|nano code|nano coding|nano coder|nanacode
+quill|cloak quill
+openface|open face|openface swarm
+peer bridge|peerbridge|peer to peer|p2p|p 2 p|p two p
+tensorfold|tensor fold|myelin hive
+mlx|m l x|mlx serve|vmlx|v mlx|apple mlx|mlx exl3|exl3|mlx ex l 3|mlxserve
+llama cpp|llama c p p|llama dot cpp|llama|meta llama|llama server|llamacpp
+ollama|ollama server|o llama|oh llama|oh lama
+lm studio|l m studio|lmstudio
+hugging face|huggingface|hf hub|h f hub
+qwen|qwen ai|qwen 3|qwen3|qwen 3 5|qwen 4|qwen4|quen|quinn ai|q w e n
+deepseek|deep seek
+muse glimmer|glimmer|meta ai|meta
+thinking machines|thinking machines lab|tinker
+marimo|marimo notebooks|notebooks|marimo notebook
+firecrawl|fire crawl|firecrawl local
+tor|tor browser|tor network|onion routing|t o r
+onefold|one fold
+mcp|m c p|model context protocol|mcp hub
+apple|apple intelligence|apple pay|mac mic|apple speech|apple foundation models
+circle|usdc|u s d c|usd c|usdc e|circle pay
+relay|relay protocol
+stripe|stripe link|stripe link apple pay
+arc|arc chain|arc network|circle arc|arc blockchain|arc circle
+ledger|ledger nano|ledger wallet|ledger trezor
+trezor|trezor wallet|t r e z o r
+metamask|meta mask
+walletconnect|wallet connect
+safe wallet|safe multisig|gnosis safe
+github|git hub|github copilot
+bitcoin|btc|b t c
+ens|e n s|ethereum name service
+solana|solana network
+openai compatible|open ai compatible|custom endpoint|local server|local api
+dory|dory two|dory 2|dory2
+tinfoil|tin foil|tinfoil kit|tinfoilkit
+gonka
+piper|piper voice
+whisper|whisper cpp|whisper kit|whisperkit
+kokoro|kokoro voice|kakoro|kakoro voice
+modeltorrent|model torrent|librqbit|bittorrent
+neural pii|neural p i i|privacy shield|neuralpii|newmeanpii|newmean pii|new mean p i i
+zkmoney|zk money|z k money|private money
+newmean|new mean|newmean ai
+local models|local model|on device model|local ai
+model swarm|swarm|model sharing
+local library|cloak library|file library
+voice mode|cloak voice|local voice|voice control|voice
+1password|one password|1 password|secrets broker|onepassword
+bioemu2|bio emu two|bio emu 2|bioemu 2|bioemu|bio emu|bioemu2 mlx
+offline libraries|offline packs|offline datasets
+cloak benchmarks|benchmarks|benchmark
+local engines|inference engines|local inference engines|local runtimes
+signer and defi|signer defi|signer|defi|de fi|hardware custody
+chainlink|chain link|chainlink oracles
+erc 5564|erc5564|e r c 5564|erc five five six four|stealth address|stealth addresses
+connected apps|connected applications|connected app|coding agents|agent home
+websites|website importer|cloak websites
+recipes|cloak recipes
+media|local media|cloak media
+private inbox|cloak inbox|inbox
+ai profile|a i profile|cloak profile
+memory and projects|memory projects|cloak memory|project memory
+backup and restore|backup restore|cloak backup|cloak archive
+local access|cloak local access
+local summary|local overview
+skycloak|sky cloak|sky cloke|sky clogue
+zotero|zo tero|zotero library|zotero mcp|zataro library|zatero|zatero library
+obsidian|obsidian vault
+filesystem|file system|scoped files
+linear|linear mcp|linear app
+notion|notion mcp
+figma|fig ma|figma design
+sentry|sentry mcp
+atlassian|atlassian cloud|jira|confluence|at lassian
+supertonic|super tonic|supertonic 3|super tonic three
+pirateface|pirate face|pirate face swarm
+nostrface|nostr face|nostr|noster face
+kiwix|ki wicks|kiwi x|kiwix library
+devdocs|dev docs|developer docs
+courtlistener|court listener|courtlistener bulk data|court listener bulk data|cord listener|chord listener
+omlx|o mlx|o m l x
+splash|splash inference
+vllm|v llm|v l l m|v l lm
+muse inference|muse engine|executorch|execu torch|muse inference cli
+jan|jan ai|jan local api
+sglang|sg lang|s g lang|s g language|s g land
+basalt|basalt cuda|basalt mac
+ciru|ciru rcs|ciru r c s|seeru r c s|searu r c s|cirurcs
+gufo|goo fo|gufo inference|goofo
+openvino|open vino|intel openvino
+loom|loom inference
+strata|strata inference
+kinetic|kinetic inference
+aave|aave protocol|aave lending|aave pool|ah veh|a a v e
+ethereum|ether|eth|e t h|ethereum network

@@ -332,11 +332,11 @@ pub(super) fn render_quick_bar_strip(
                     || win.is_settings_recording_shortcut(cx)),
         )
     });
-    let crown = if local && !in_review {
+    let crown = if (local || listening) && !in_review {
         mic.take().map(|button| {
             voice_crown::control(
                 button,
-                listening,
+                listening.then_some(&state.voice_contours),
                 level.unwrap_or_default(),
                 pitch,
                 speaking,

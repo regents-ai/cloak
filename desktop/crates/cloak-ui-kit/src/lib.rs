@@ -93,6 +93,7 @@ macro_rules! builder_struct {
 
 mod assets;
 mod controls;
+mod duet;
 mod motion;
 mod shell;
 mod tokens;
@@ -106,6 +107,7 @@ pub use controls::{
     TierCooldown, TierStrategy, ToggleRow, UiSurface, VirtualList, WaterfallEntry, WaterfallTier,
     WaterfallTierList,
 };
+pub use duet::VoiceContours;
 pub use motion::{LuminousProgressRing, TransferRingCard, luminous_transfer_pill};
 pub use shell::{InspectorDrawer, NavRow, NavTreeRow, PageHeader, SectionTabs, SidebarShell};
 pub use tokens::{

@@ -680,6 +680,13 @@ impl DictationSession {
             .filter(|r| draft.result.is_none() && *r == draft.revision)
     }
 
+    /// Only the recognized suffix of the last synchronized draft, excluding user edits.
+    pub fn dictated_text(&self) -> &str {
+        self.displayed
+            .strip_prefix(&self.prefix)
+            .unwrap_or_default()
+    }
+
     fn live_prefix(&self, current: &str) -> Option<String> {
         if current == self.displayed {
             return Some(self.prefix.clone());

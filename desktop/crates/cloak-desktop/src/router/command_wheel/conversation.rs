@@ -1,6 +1,6 @@
 //! One explicitly started local Ask conversation. Dictation in notes and Chat stays draft-only.
 use super::*;
-use cloak_core::voice::{SpokenReply, speech_words};
+use cloak_core::voice::{SpokenReply, speech_words, spoken_text_from_markdown};
 use cloak_desktop_service::domains::voice::{PlaybackState, VoiceInput, VoiceRevision};
 use std::time::Instant;
 
@@ -99,6 +99,7 @@ impl ShellOverlayWindowState {
         if !cancel && !choice && echo {
             if call.turn == Turn::Listening && !self.quick_bar.model.draft.is_empty() {
                 self.quick_bar.model.draft.clear();
+                self.voice_contours = Default::default();
                 return Ok(Some(false));
             }
             return Ok(None);
@@ -109,6 +110,12 @@ impl ShellOverlayWindowState {
         let skip = ready && (cancel || dismiss || command.is_empty());
         if skip {
             call.last_cue = None;
+        }
+        if skip || cancel || call.turn == Turn::Reading {
+            self.voice_contours = Default::default();
+        }
+        if !skip && !cancel {
+            self.voice_contours.hear(&text, ready);
         }
         self.quick_bar.model.draft = if skip { String::new() } else { text };
         call.turn = if ready && !skip {
@@ -193,6 +200,7 @@ impl WorkspaceWindow {
                 st.detach_quick_bar_run();
             }
             st.quick_bar.last_status = None;
+            st.voice_contours = Default::default();
             st.call = Some(VoiceCall {
                 indicator,
                 parked_draft: std::mem::take(&mut st.quick_bar.model.draft),
@@ -221,6 +229,7 @@ impl WorkspaceWindow {
             st.quick_bar.offer_mac_mic = st.quick_bar.active_run.is_none()
                 && st.quick_bar.model.draft.is_empty()
                 && st.call.as_ref().is_some_and(|c| c.mic.offer_mac_mic());
+            st.voice_contours = Default::default();
             if let Some(mut call) = st.call.take() {
                 // Task directions never become ordinary Quick Bar queries.
                 if call.task.is_some() {
@@ -259,6 +268,7 @@ impl WorkspaceWindow {
             if let Some(call) = &mut st.call {
                 call.guide = None;
                 if matches!(call.turn, Turn::Pointing | Turn::Reading) {
+                    st.voice_contours = Default::default();
                     call.turn = Turn::Listening;
                     st.quick_bar.model.draft.clear();
                 }
@@ -310,10 +320,11 @@ impl WorkspaceWindow {
     fn set_voice_turn(&self, turn: Turn, cx: &mut App) {
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             if let Some(call) = &mut st.call {
-                if call.turn == Turn::Reading
-                    && let Some((_, Some(when))) = &mut call.echo
-                {
-                    *when = Instant::now();
+                if call.turn == Turn::Reading {
+                    st.voice_contours = Default::default();
+                    if let Some((_, Some(when))) = &mut call.echo {
+                        *when = Instant::now();
+                    }
                 }
                 if turn == Turn::Preparing {
                     call.last_cue = None;
@@ -339,6 +350,8 @@ impl WorkspaceWindow {
         let spoken = SpokenReply::new(reply, english);
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             if let Some(call) = &mut st.call {
+                st.voice_contours
+                    .prepare_reply(&spoken_text_from_markdown(reply));
                 call.turn = Turn::Reading;
                 call.echo = Some((spoken, Some(Instant::now())));
             }
@@ -553,6 +566,13 @@ impl WorkspaceWindow {
                     .active_turn()
                     .is_some_and(|id| owner.as_deref() == Some(id))
                 {
+                    if matches!(playback, PlaybackState::Playing { .. })
+                        && ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+                            st.voice_contours.playing()
+                        })
+                    {
+                        cx.notify();
+                    }
                     return;
                 }
                 self.set_voice_turn(Turn::Listening, cx);
