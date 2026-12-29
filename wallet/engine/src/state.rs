@@ -5,7 +5,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
 };
 #[cfg(unix)]
@@ -191,9 +191,10 @@ pub(crate) mod csw2 {
         };
         #[cfg(not(unix))]
         let (perms_ok, perms) = (meta.is_file(), "0600".to_owned());
-        let magic_ok = fs::read(path)
-            .map(|b| b.len() > MAGIC.len() + NONCE_LEN && &b[..4] == MAGIC)
-            .unwrap_or(false);
+        let mut header = [0u8; MAGIC.len() + NONCE_LEN + 1];
+        let magic_ok = File::open(path)
+            .and_then(|mut f| f.read_exact(&mut header))
+            .is_ok_and(|()| &header[..MAGIC.len()] == MAGIC);
         (magic_ok && perms_ok && dir_ok, perms, opaque_ok)
     }
 
