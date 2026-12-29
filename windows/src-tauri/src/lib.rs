@@ -281,6 +281,7 @@ pub struct CloakRuntime {
     pub(crate) taskmarket_attestations: taskmarket_auth::TaskmarketOwnerAttestations,
     app_handle: Arc<std::sync::OnceLock<AppHandle>>, vm_memory_reclaimed: AtomicBool,
     hyperv_ready_cache: Mutex<Option<(Instant, bool)>>,
+    pub(crate) pearl_store_prompts_cache: pearl::StorePromptsCache,
 }
 
 struct AutoReloadNeuralPii(Arc<cloak_core::NeuralPiiManager>);
@@ -535,7 +536,7 @@ impl CloakRuntime {
             expiry_nudge: Default::default(), parity, neural_pii, memory_governor, expiry_schedule: Default::default(), tempo_gate, surplus_gate,
             venice_top_up_gate, cctp_mint_gate: Arc::new(tokio::sync::Mutex::new(())), taskmarket_gate,
             taskmarket_attestations: Default::default(), app_handle, vm_memory_reclaimed: AtomicBool::new(false),
-            hyperv_ready_cache: Mutex::new(None),
+            hyperv_ready_cache: Mutex::new(None), pearl_store_prompts_cache: Mutex::new(None),
         }
     }
 
@@ -844,7 +845,7 @@ impl CloakRuntime {
             offline_session_enforced: cfg.offline_session_enforced,
             paranoid_mode_enabled: cfg.paranoid_mode_enabled,
             orbio_tor: cfg.orbio_tor,
-            pearl_residency: cfg.pearl_residency.as_str().into(), pearl_store_prompts: match cloak_core::load_pearl_state(&self.data_dir).profile.store_prompts {
+            pearl_residency: cfg.pearl_residency.as_str().into(), pearl_store_prompts: match pearl::cached_store_prompts(self) {
                 cloak_core::StorePromptsPosture::UnknownUserDeclared => "unknownUserDeclared".into(),
                 cloak_core::StorePromptsPosture::DeclaredOff => "declaredOff".into(),
                 cloak_core::StorePromptsPosture::DeclaredOn => "declaredOn".into(),
@@ -2812,7 +2813,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
             if route == DoorRoute::Gray { base.push("Intel TDX gateway · serving hosts see plaintext"); }
             if route == DoorRoute::Pearl {
                 base.push(cfg.pearl_residency.label());
-                base.push(cloak_core::load_pearl_state(&rt.data_dir).profile.store_prompts.honesty_label());
+                base.push(pearl::cached_store_prompts(rt).honesty_label());
             }
             if route == DoorRoute::Antseed { base.push("P2P peer sees plaintext · Base USDC buyer deposit"); }
             let g = ctx.chips(&base);

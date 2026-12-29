@@ -244,6 +244,7 @@ pub struct EncryptedCredentialStore {
     secret_store: SecretStore,
     payload: PersistedCredentials,
     locked_reason: Option<String>,
+    cached_file_backing: Option<SecretBacking>,
 }
 
 impl fmt::Debug for EncryptedCredentialStore {
@@ -273,14 +274,18 @@ impl EncryptedCredentialStore {
         storage::read_bounded_regular_file_if_present(path, MAX_CREDENTIALS_BYTES, "credentials.enc")
     }
 
-    fn load_payload(path: &Path, secret_store: &SecretStore) -> Result<PersistedCredentials, CredentialError> {
+    fn load_payload(
+        path: &Path,
+        secret_store: &SecretStore,
+    ) -> Result<(PersistedCredentials, Option<SecretBacking>), CredentialError> {
         let bytes = Self::read_sealed_if_present(path)?.ok_or_else(|| {
             CredentialError::CorruptedStore(format!(
                 "Saved credentials file at {} is missing. Restore it or import a backup before unlocking.",
                 path.display()
             ))
         })?;
-        Self::decode_payload(secret_store, &bytes)
+        let payload = Self::decode_payload(secret_store, &bytes)?;
+        Ok((payload, SecretStore::envelope_backing(&bytes)))
     }
 
     fn check_sealed_size(bytes: &[u8]) -> std::io::Result<()> {
@@ -303,7 +308,13 @@ impl EncryptedCredentialStore {
         let path = path.into();
         match Self::read_sealed_if_present(&path)? {
             Some(bytes) => Self::open_from_bytes(path, secret_store, &bytes),
-            None => Ok(Self { path, secret_store, payload: PersistedCredentials::default(), locked_reason: None }),
+            None => Ok(Self {
+                path,
+                secret_store,
+                payload: PersistedCredentials::default(),
+                locked_reason: None,
+                cached_file_backing: None,
+            }),
         }
     }
 
@@ -314,15 +325,21 @@ impl EncryptedCredentialStore {
         bytes: &[u8],
     ) -> Result<Self, CredentialError> {
         let payload = Self::decode_payload(&secret_store, bytes)?;
-        Ok(Self { path: path.into(), secret_store, payload, locked_reason: None })
+        Ok(Self {
+            path: path.into(),
+            secret_store,
+            payload,
+            locked_reason: None,
+            cached_file_backing: SecretStore::envelope_backing(bytes),
+        })
     }
 
     /// Opens an existing encrypted credential store at `path`, refusing to initialize an empty store
     /// if the file is missing (used when retrying unlock of a previously locked store).
     pub fn open_existing(path: impl Into<PathBuf>, secret_store: SecretStore) -> Result<Self, CredentialError> {
         let path = path.into();
-        let payload = Self::load_payload(&path, &secret_store)?;
-        Ok(Self { path, secret_store, payload, locked_reason: None })
+        let (payload, cached_file_backing) = Self::load_payload(&path, &secret_store)?;
+        Ok(Self { path, secret_store, payload, locked_reason: None, cached_file_backing })
     }
 
     /// Opens a fail-closed read-only placeholder when an existing `credentials.enc` could not be unlocked.
@@ -333,6 +350,7 @@ impl EncryptedCredentialStore {
             secret_store,
             payload: PersistedCredentials::default(),
             locked_reason: Some(reason.into()),
+            cached_file_backing: None,
         }
     }
 
@@ -347,9 +365,10 @@ impl EncryptedCredentialStore {
             return Ok(false);
         }
         match Self::load_payload(&self.path, &self.secret_store) {
-            Ok(payload) => {
+            Ok((payload, backing)) => {
                 self.payload = payload;
                 self.locked_reason = None;
+                self.cached_file_backing = backing;
                 Ok(true)
             }
             Err(err) => {
@@ -371,6 +390,11 @@ impl EncryptedCredentialStore {
 
     pub fn path(&self) -> &Path { &self.path }
     pub fn secret_backing(&self) -> SecretBacking {
+        if !self.is_locked()
+            && let Some(cached) = self.cached_file_backing
+        {
+            return cached;
+        }
         SecretStore::file_backing(&self.path).unwrap_or_else(|| self.secret_store.backing())
     }
     pub fn secret_backing_status(&self) -> SecretBackingStatus {
@@ -817,7 +841,7 @@ impl EncryptedCredentialStore {
         })
     }
 
-    fn persist(&self) -> Result<(), CredentialError> {
+    fn persist(&mut self) -> Result<(), CredentialError> {
         self.ensure_unlocked()?;
         let mut plain = serde_json::to_vec(&self.payload).map_err(|e| CredentialError::CorruptedStore(e.to_string()))?;
         let sealed = self.secret_store.protect(&plain, CREDENTIALS_ENTROPY);
@@ -825,6 +849,7 @@ impl EncryptedCredentialStore {
         let sealed = sealed?;
         Self::check_sealed_size(&sealed)?;
         storage::write_owner_only_atomically(&self.path, &sealed)?;
+        self.cached_file_backing = SecretStore::envelope_backing(&sealed);
         Ok(())
     }
 }
