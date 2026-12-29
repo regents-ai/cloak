@@ -67,9 +67,41 @@ impl SecretsBrokerManager {
     }
     pub fn snapshot(&self) -> Value {
         let rh = self.remote_host();
-        let policy = if self.broker.policy_path().exists() { self.broker.load_policy() } else { SecretsBrokerPolicy::starter(if rh.is_empty() { "devbox" } else { &rh }) };
-        let ts = self.tunnel.lock().ok().and_then(|t| t.as_ref().map(|rx| rx.borrow().clone())).unwrap_or_else(TunnelStateDto::stopped);
-        json!({ "isRunning": self.broker.is_running(), "policy": policy, "knownHosts": self.broker.list_known_hosts(), "activeApprovals": self.broker.active_timed_approvals(), "recentAudit": self.broker.recent_audit_entries(16), "opCliPath": secrets_broker::resolve_op_path(&policy.op_path), "onePasswordAgentAvailable": Path::new(&self.broker.upstream_agent_path).exists(), "biometricsLabel": self.auth_label(), "localCliInstalled": self.local_cli_installed(), "remoteHost": rh, "tunnelState": ts, "secretsSocketPath": self.broker.secrets_socket_path().to_string_lossy(), "agentSocketPath": self.broker.agent_socket_path().to_string_lossy(), "baseDir": self.broker.base_dir.to_string_lossy(), "upstreamAgentPath": self.broker.upstream_agent_path, "agentInstructionsSnippet": AGENT_INSTRUCTIONS_SNIPPET })
+        let policy_present = self.broker.policy_path().exists();
+        let policy = if policy_present {
+            self.broker.load_policy()
+        } else {
+            SecretsBrokerPolicy::starter(if rh.is_empty() { "devbox" } else { &rh })
+        };
+        let active_approvals = if policy_present {
+            self.broker.active_timed_approvals_for_policy(&policy)
+        } else {
+            Vec::new()
+        };
+        let ts = self
+            .tunnel
+            .lock()
+            .ok()
+            .and_then(|t| t.as_ref().map(|rx| rx.borrow().clone()))
+            .unwrap_or_else(TunnelStateDto::stopped);
+        json!({
+            "isRunning": self.broker.is_running(),
+            "policy": policy,
+            "knownHosts": self.broker.list_known_hosts(),
+            "activeApprovals": active_approvals,
+            "recentAudit": self.broker.recent_audit_entries(16),
+            "opCliPath": secrets_broker::resolve_op_path(&policy.op_path),
+            "onePasswordAgentAvailable": Path::new(&self.broker.upstream_agent_path).exists(),
+            "biometricsLabel": self.auth_label(),
+            "localCliInstalled": self.local_cli_installed(),
+            "remoteHost": rh,
+            "tunnelState": ts,
+            "secretsSocketPath": self.broker.secrets_socket_path().to_string_lossy(),
+            "agentSocketPath": self.broker.agent_socket_path().to_string_lossy(),
+            "baseDir": self.broker.base_dir.to_string_lossy(),
+            "upstreamAgentPath": self.broker.upstream_agent_path,
+            "agentInstructionsSnippet": AGENT_INSTRUCTIONS_SNIPPET,
+        })
     }
     fn link_local_compat(&self) {
         #[cfg(unix)] {

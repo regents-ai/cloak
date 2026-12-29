@@ -30,7 +30,7 @@ use crate::integration_kit::{
 use crate::security_profile::SecurityProfile;
 use crate::storage::{
     SecretBacking, SecretStore, StorageError, append_owner_only_line, make_owner_only_dir,
-    remove_file_if_exists, with_file_lock, write_owner_only_atomically,
+    read_tail_lines_adaptive, remove_file_if_exists, with_file_lock, write_owner_only_atomically,
 };
 use crate::task_grant::GrantCaller;
 
@@ -859,12 +859,22 @@ impl SiwaIdentityManager {
     }
 
     pub fn read_audit_log(&self, limit: usize) -> Result<Vec<SiwaSigningAuditEntry>, SiwaError> {
-        let path = self.audit_path();
-        if !path.exists() { return Ok(Vec::new()); }
-        let mut entries: Vec<_> = fs::read_to_string(&path)?.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-        entries.reverse();
-        entries.truncate(limit);
-        Ok(entries)
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(read_tail_lines_adaptive(&self.audit_path(), |lines, reached_start| {
+            let mut entries = Vec::with_capacity(limit.min(64));
+            for line in lines {
+                if let Ok(entry) = serde_json::from_slice::<SiwaSigningAuditEntry>(line) {
+                    entries.push(entry);
+                    if entries.len() >= limit {
+                        return Some(entries);
+                    }
+                }
+            }
+            reached_start.then_some(entries)
+        })?
+        .unwrap_or_default())
     }
 
     fn active_agent(&self, id: Uuid, profile: SecurityProfile) -> Result<SiwaAgentRecord, SiwaError> {

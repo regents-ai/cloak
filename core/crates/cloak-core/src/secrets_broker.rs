@@ -19,7 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
-use crate::storage::{make_owner_only_dir, set_owner_only_file_permissions, write_owner_only_atomically};
+use crate::storage::{
+    make_owner_only_dir, read_tail_lines_adaptive, set_owner_only_file_permissions,
+    write_owner_only_atomically,
+};
 
 pub const MAX_REFS: usize = 20;
 pub const MAX_REF_LEN: usize = 200;
@@ -175,10 +178,29 @@ impl SecretsBroker {
         self.write_audit(json!({ "kind": "ssh-approval", "host": self.load_policy().host_label, "approval": a.id, "decision": "ended" }));
         self.notify(); true
     }
-    pub fn active_timed_approvals(&self) -> Vec<SecretsBrokerApprovalSnapshot> {
-        if self.load_policy().ssh_approval_max_minutes == 0 { return Vec::new(); }
+    pub fn active_timed_approvals_for_policy(
+        &self,
+        policy: &SecretsBrokerPolicy,
+    ) -> Vec<SecretsBrokerApprovalSnapshot> {
+        if policy.ssh_approval_max_minutes == 0 {
+            return Vec::new();
+        }
         let (w, m) = ((self.wall_clock)(), (self.mono_clock)());
-        self.prune_and_collect(w, m).into_iter().filter_map(|a| Some(SecretsBrokerApprovalSnapshot { id: a.id.clone(), hosts: a.hosts.clone()?, keys: a.keys.clone()?, why: a.why.clone()?, seconds_left: a.seconds_left(w, m).floor() as u64 })).collect()
+        self.prune_and_collect(w, m)
+            .into_iter()
+            .filter_map(|a| {
+                Some(SecretsBrokerApprovalSnapshot {
+                    id: a.id.clone(),
+                    hosts: a.hosts.clone()?,
+                    keys: a.keys.clone()?,
+                    why: a.why.clone()?,
+                    seconds_left: a.seconds_left(w, m).floor() as u64,
+                })
+            })
+            .collect()
+    }
+    pub fn active_timed_approvals(&self) -> Vec<SecretsBrokerApprovalSnapshot> {
+        self.active_timed_approvals_for_policy(&self.load_policy())
     }
     pub fn load_policy(&self) -> SecretsBrokerPolicy {
         let fail = |e: String| { let mut p = SecretsBrokerPolicy::fail_closed_default(); p.ssh_approval_max_minutes = 0; p.error = Some(e); p };
@@ -242,27 +264,48 @@ impl SecretsBroker {
         write_owner_only_atomically(&self.known_hosts_path(), format!("{}\n", lines.join("\n")).as_bytes())?; self.notify(); Ok(())
     }
     pub fn recent_audit_entries(&self, limit: usize) -> Vec<SecretsBrokerAuditEntry> {
-        let text = { let _g = self.audit_lock.lock().unwrap_or_else(|e| e.into_inner()); fs::read_to_string(self.audit_path()).unwrap_or_default() };
-        text.lines().rev().take(limit).enumerate().filter_map(|(i, line)| {
-            let o = serde_json::from_str::<Value>(line).ok()?.as_object()?.clone();
-            let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-            let (ts, kind, decision, host) = (s("ts"), { let k = s("kind"); if k.is_empty() { "event".into() } else { k } }, s("decision"), s("host"));
-            let summary = o.get("refs").and_then(strict_string_list).filter(|v| !v.is_empty()).map(|v| v.join(", "))
-                .or_else(|| o.get("hosts").and_then(strict_string_list).filter(|v| !v.is_empty()).map(|v| v.join(", ")))
-                .or_else(|| o.get("key").and_then(Value::as_str).map(|k| {
-                    let u = o.get("user").and_then(Value::as_str).map(|u| format!("{u}@")).unwrap_or_default();
-                    let d = o.get("dest").and_then(Value::as_str).map(String::from).or_else(|| o.get("namespace").and_then(Value::as_str).map(|n| format!("sshsig:{n}"))).unwrap_or_default();
-                    if d.is_empty() { k.into() } else { format!("{k} → {u}{d}") }
-                })).unwrap_or_else(|| o.get("why").or_else(|| o.get("approval")).and_then(Value::as_str).unwrap_or(&kind).into());
-            Some(SecretsBrokerAuditEntry { id: format!("{ts}-{i}-{kind}-{decision}"), ts, kind, decision, host, summary, detail: o.get("detail").and_then(Value::as_str).map(String::from) })
-        }).collect()
+        if limit == 0 {
+            return Vec::new();
+        }
+        let _g = self.audit_lock.lock().unwrap_or_else(|e| e.into_inner());
+        read_tail_lines_adaptive(&self.audit_path(), |lines, reached_start| {
+            let tail: Vec<&[u8]> = lines.take(limit).collect();
+            if tail.len() < limit && !reached_start {
+                return None;
+            }
+            Some(
+                tail.into_iter()
+                    .enumerate()
+                    .filter_map(|(i, line)| parse_audit_entry(i, line))
+                    .collect(),
+            )
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default()
     }
     pub fn process_secrets_request(&self, req: &Value, is_gone: &dyn Fn() -> bool) -> Value {
-        let policy = self.load_policy(); let host = policy.host_label.clone(); let action = req.get("action").and_then(Value::as_str);
+        let policy = self.load_policy();
+        let host = policy.host_label.clone();
+        let action = req.get("action").and_then(Value::as_str);
         if action == Some("ping") {
-            let approvals: Vec<Value> = self.active_timed_approvals().into_iter().map(|a| json!({ "id": a.id, "hosts": a.hosts, "keys": a.keys, "why": a.why, "seconds_left": a.seconds_left })).collect();
+            let approvals: Vec<Value> = self
+                .active_timed_approvals_for_policy(&policy)
+                .into_iter()
+                .map(|a| {
+                    json!({
+                        "id": a.id,
+                        "hosts": a.hosts,
+                        "keys": a.keys,
+                        "why": a.why,
+                        "seconds_left": a.seconds_left,
+                    })
+                })
+                .collect();
             let mut r = json!({ "ok": true, "host_label": host, "approvals": approvals });
-            if let Some(e) = &policy.error { r["policy_error"] = json!(e); }
+            if let Some(e) = &policy.error {
+                r["policy_error"] = json!(e);
+            }
             return r;
         }
         if action == Some("ssh-request") { return self.handle_ssh_request(req, &policy, is_gone); }
@@ -578,6 +621,71 @@ impl SecretsBroker {
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) { let _ = f.write_all(&data); let _ = set_owner_only_file_permissions(&path); }
         self.notify();
     }
+}
+
+fn parse_audit_entry(i: usize, line: &[u8]) -> Option<SecretsBrokerAuditEntry> {
+    let Value::Object(o) = serde_json::from_slice::<Value>(line).ok()? else {
+        return None;
+    };
+    let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let ts = s("ts");
+    let kind = {
+        let k = s("kind");
+        if k.is_empty() { "event".into() } else { k }
+    };
+    let decision = s("decision");
+    let host = s("host");
+    let summary = o
+        .get("refs")
+        .and_then(strict_string_list)
+        .filter(|v| !v.is_empty())
+        .map(|v| v.join(", "))
+        .or_else(|| {
+            o.get("hosts")
+                .and_then(strict_string_list)
+                .filter(|v| !v.is_empty())
+                .map(|v| v.join(", "))
+        })
+        .or_else(|| {
+            o.get("key").and_then(Value::as_str).map(|k| {
+                let u = o
+                    .get("user")
+                    .and_then(Value::as_str)
+                    .map(|u| format!("{u}@"))
+                    .unwrap_or_default();
+                let d = o
+                    .get("dest")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .or_else(|| {
+                        o.get("namespace")
+                            .and_then(Value::as_str)
+                            .map(|n| format!("sshsig:{n}"))
+                    })
+                    .unwrap_or_default();
+                if d.is_empty() {
+                    k.into()
+                } else {
+                    format!("{k} → {u}{d}")
+                }
+            })
+        })
+        .unwrap_or_else(|| {
+            o.get("why")
+                .or_else(|| o.get("approval"))
+                .and_then(Value::as_str)
+                .unwrap_or(&kind)
+                .into()
+        });
+    Some(SecretsBrokerAuditEntry {
+        id: format!("{ts}-{i}-{kind}-{decision}"),
+        ts,
+        kind,
+        decision,
+        host,
+        summary,
+        detail: o.get("detail").and_then(Value::as_str).map(String::from),
+    })
 }
 
 #[derive(Default)] pub struct AgentConnState { pub allowed: HashMap<Vec<u8>, String>, pub bound_host: Option<String>, pub forwarded: Option<String> }

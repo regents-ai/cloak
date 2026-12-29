@@ -231,6 +231,74 @@ pub fn read_bounded_regular_file_if_present(
     Ok(Some(bytes))
 }
 
+const TAIL_READ_INITIAL_WINDOW_BYTES: u64 = 64 * 1024;
+
+/// Iterates byte lines in reverse order matching `str::lines().rev()` (handles `\n` and `\r\n`,
+/// ignores a single trailing newline, and preserves bare `\r`).
+fn rev_byte_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes.split_inclusive(|&b| b == b'\n').rev().map(|line| {
+        if let Some(without_lf) = line.strip_suffix(b"\n") {
+            without_lf.strip_suffix(b"\r").unwrap_or(without_lf)
+        } else {
+            line
+        }
+    })
+}
+
+/// Reads from the end of `path` using a UTF-8/CRLF-safe adaptive byte window (`64 KiB`, growing
+/// `4x` per retry up to byte 0). Invokes `extract(rev_lines, reached_start)` on complete tail
+/// lines in reverse order, stopping once `extract` returns `Some(value)` or `reached_start` is
+/// true. Returns `Ok(None)` when `path` does not exist or is empty.
+pub(crate) fn read_tail_lines_adaptive<T>(
+    path: &Path,
+    mut extract: impl for<'a> FnMut(&mut (dyn Iterator<Item = &'a [u8]> + 'a), bool) -> Option<T>,
+) -> io::Result<Option<T>> {
+    use std::io::{Seek, SeekFrom};
+
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let file_len = file.metadata()?.len();
+    if file_len == 0 {
+        return Ok(None);
+    }
+    let mut window = TAIL_READ_INITIAL_WINDOW_BYTES;
+    let mut buf = Vec::new();
+    loop {
+        let start = file_len.saturating_sub(window);
+        let to_read = file_len - start;
+        let capacity = usize::try_from(to_read).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "tail read window exceeds addressable memory",
+            )
+        })?;
+        file.seek(SeekFrom::Start(start))?;
+        buf.clear();
+        buf.reserve_exact(capacity);
+        Read::by_ref(&mut file).take(to_read).read_to_end(&mut buf)?;
+        let reached_start = start == 0;
+        let slice = if reached_start {
+            buf.as_slice()
+        } else if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            &buf[pos + 1..]
+        } else {
+            window = window.saturating_mul(4);
+            continue;
+        };
+        let mut lines = rev_byte_lines(slice);
+        if let Some(out) = extract(&mut lines, reached_start) {
+            return Ok(Some(out));
+        }
+        if reached_start {
+            return Ok(None);
+        }
+        window = window.saturating_mul(4);
+    }
+}
+
 /// Atomically creates a brand-new owner-only file (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0o600` on Unix).
 pub fn create_new_owner_only_file(path: &Path) -> io::Result<fs::File> {
     let mut opts = OpenOptions::new();
