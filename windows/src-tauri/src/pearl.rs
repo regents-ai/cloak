@@ -2,24 +2,50 @@
 //! on Windows and Linux. Delegates all policy, residency SSRF, catalog, schema, tool-gate,
 //! spend-cap, and redacted-receipt logic to `cloak_core::pearl` and `cloak_door`.
 
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
 
 use chrono::Utc;
 use cloak_core::{
     AgentAutoWirer, DoorRoute, NormalizedTokenUsage, PEARL_DASHBOARD_URL, PearlConnectionProfile,
     PearlMcpDispatchContext, PearlPersistedState, PearlReceiptInput, PearlReservationGuard,
-    PearlResidency, PearlUsageReceipt, canonicalize_and_gate_tool_call,
+    PearlResidency, PearlUsageReceipt, StorePromptsPosture, canonicalize_and_gate_tool_call,
     clear_pearl_receipts_preserving_spend, commit_pearl_catalog_if_matching, enforce_pearl_profile,
     evaluate_pearl_readiness, key_fingerprint_prefix, load_pearl_state, mutate_pearl_state,
-    parse_models_response, pearl_active_spend_summary, validate_custom_base_url,
-    validate_json_against_schema,
+    parse_models_response, pearl_active_spend_summary, pearl_state_path,
+    validate_custom_base_url, validate_json_against_schema,
 };
 use cloak_door::CloudRouteSettings;
 use serde_json::{Value, json};
 use tauri::{AppHandle, State, WebviewWindow};
 
 use crate::{AppError, CloakRuntime, lock_state};
+
+pub(crate) type StorePromptsCache =
+    Mutex<Option<(Option<(SystemTime, u64)>, StorePromptsPosture)>>;
+
+pub(crate) fn cached_store_prompts(rt: &CloakRuntime) -> StorePromptsPosture {
+    let path = pearl_state_path(&rt.data_dir);
+    let stamp = cloak_core::storage::file_stamp(&path);
+    if let Ok(guard) = rt.pearl_store_prompts_cache.lock()
+        && let Some((cached_stamp, posture)) = *guard
+        && cached_stamp == stamp
+    {
+        return posture;
+    }
+    let posture = load_pearl_state(&rt.data_dir).profile.store_prompts;
+    if let Ok(mut guard) = rt.pearl_store_prompts_cache.lock() {
+        *guard = Some((stamp, posture));
+    }
+    posture
+}
+
+pub(crate) fn set_cached_store_prompts(rt: &CloakRuntime, posture: StorePromptsPosture) {
+    let stamp = cloak_core::storage::file_stamp(&pearl_state_path(&rt.data_dir));
+    if let Ok(mut guard) = rt.pearl_store_prompts_cache.lock() {
+        *guard = Some((stamp, posture));
+    }
+}
 
 const PEARL_CODING_AGENTS: &[(&str, &str)] = &[
     ("opencode", "OpenCode"),
@@ -269,6 +295,7 @@ pub async fn pearl_action(
                 Ok(next)
             })
             .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+            set_cached_store_prompts(&rt, saved_profile.store_prompts);
 
             let _ = crate::update_cfg_and_emit(&app, &rt, |cfg| {
                 cfg.pearl_residency = saved_profile.residency;

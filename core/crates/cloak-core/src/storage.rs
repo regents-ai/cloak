@@ -723,7 +723,23 @@ impl SecretStore { pub const DEFAULT_PASSPHRASE_ROUNDS: u32 = 600_000; pub const
         #[cfg(not(windows))] match ciphertext.get(..8)? { m if m == Self::UNIX_MAGIC_LOCAL => Some(SecretBacking::LocalKeyFile),
             m if m == Self::UNIX_MAGIC_SECRET_SERVICE => Some(SecretBacking::SecretService), m if m == Self::UNIX_MAGIC_PASSPHRASE => Some(SecretBacking::PassphraseDerived),
             m if m == Self::UNIX_MAGIC_MACOS_KEYCHAIN => Some(SecretBacking::MacosKeychain), _ => None, } }
-    pub fn file_backing(path: &Path) -> Option<SecretBacking> { Self::envelope_backing(&fs::read(path).ok()?) }
+    pub fn file_backing(path: &Path) -> Option<SecretBacking> {
+        #[cfg(windows)]
+        {
+            fs::metadata(path)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|_| SecretBacking::WindowsDpapi)
+        }
+        #[cfg(not(windows))]
+        {
+            let mut hdr = [0u8; 8];
+            fs::File::open(path)
+                .and_then(|mut f| f.read_exact(&mut hdr))
+                .ok()
+                .and_then(|()| Self::envelope_backing(&hdr))
+        }
+    }
     pub fn backing_status(&self) -> SecretBackingStatus { SecretBackingStatus::from_backing(self.backing()) }
     pub fn legacy_local_key_path(&self) -> PathBuf { self.key_dir.join(".cloak-secret-key") }
     pub fn protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
