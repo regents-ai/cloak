@@ -1993,39 +1993,15 @@ impl WorkspaceWindow {
         let weak_ent = ent.downgrade();
         cx.spawn(async move |weak_self, cx| {
             loop {
-                let (mut latest_progress, mut finished_outcome, mut disconnected, mut drained) =
-                    (None, None, false, 0);
-                let mut next = smol::future::or(
-                    async {
-                        rx.recv()
-                            .await
-                            .map_err(|_| smol::channel::TryRecvError::Closed)
-                    },
-                    async {
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                        Err(smol::channel::TryRecvError::Empty)
-                    },
-                )
-                .await;
-                loop {
-                    match next {
+                let mut latest_progress = None;
+                let (finished_outcome, disconnected) = loop {
+                    match rx.try_recv() {
                         Ok(ModelDownloadEvent::Progress(p)) => latest_progress = Some(p),
-                        Ok(ModelDownloadEvent::Finished(o)) => {
-                            finished_outcome = Some(*o);
-                            break;
-                        }
-                        Err(smol::channel::TryRecvError::Empty) => break,
-                        Err(smol::channel::TryRecvError::Closed) => {
-                            disconnected = true;
-                            break;
-                        }
+                        Ok(ModelDownloadEvent::Finished(o)) => break (Some(*o), false),
+                        Err(smol::channel::TryRecvError::Empty) => break (None, false),
+                        Err(smol::channel::TryRecvError::Closed) => break (None, true),
                     }
-                    if drained >= 64 {
-                        break;
-                    }
-                    drained += 1;
-                    next = rx.try_recv();
-                }
+                };
                 if let Some(outcome) = finished_outcome {
                     let mut should_refresh = false;
                     let _ = weak_ent.update(cx, |s, cx| {
@@ -2133,6 +2109,9 @@ impl WorkspaceWindow {
                     Ok(Some(false)) => {}
                     _ => break,
                 }
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
             }
         })
         .detach();
