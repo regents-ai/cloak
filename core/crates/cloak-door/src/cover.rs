@@ -1,7 +1,7 @@
 //! Cover traffic over isolated Tor circuits + bounded owner-only JSONL log.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -37,52 +37,102 @@ impl CoverEntry {
 #[serde(rename_all = "camelCase")]
 pub enum CoverLogClear { LastHour, All }
 
-pub struct CoverLog { file: PathBuf, entries: Mutex<Vec<CoverEntry>> }
+struct CoverLogState {
+    entries: Vec<CoverEntry>,
+    disk_lines: usize,
+}
+
+pub struct CoverLog {
+    file: PathBuf,
+    state: Mutex<CoverLogState>,
+}
 
 impl CoverLog {
     pub const MAX_ENTRIES: usize = 2_000;
+    const COMPACTION_SLACK: usize = 500;
+
     pub fn open(file: PathBuf) -> Self {
-        let mut entries: Vec<CoverEntry> = fs::read_to_string(&file)
-            .map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default();
-        if entries.len() > Self::MAX_ENTRIES { entries.drain(..entries.len() - Self::MAX_ENTRIES); }
-        Self { file, entries: Mutex::new(entries) }
-    }
-    pub fn entries(&self) -> Vec<CoverEntry> { self.lock().clone() }
-    pub fn append(&self, entry: CoverEntry) -> io::Result<()> {
-        let mut entries = self.lock();
-        entries.push(entry);
+        let (mut entries, disk_lines) = match fs::read_to_string(&file) {
+            Ok(text) => {
+                let mut entries = Vec::new();
+                let mut disk_lines = 0usize;
+                for line in text.lines() {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    disk_lines += 1;
+                    if let Ok(entry) = serde_json::from_str::<CoverEntry>(line) {
+                        entries.push(entry);
+                    }
+                }
+                (entries, disk_lines)
+            }
+            Err(_) => (Vec::new(), 0),
+        };
         if entries.len() > Self::MAX_ENTRIES {
             let extra = entries.len() - Self::MAX_ENTRIES;
             entries.drain(..extra);
-            return self.rewrite(&entries);
         }
-        if !self.file.exists() { return self.rewrite(&entries); }
-        let mut line = serde_json::to_vec(entries.last().expect("entry added"))?;
-        line.push(b'\n');
-        OpenOptions::new().append(true).open(&self.file)?.write_all(&line)
+        Self {
+            file,
+            state: Mutex::new(CoverLogState { entries, disk_lines }),
+        }
     }
+
+    pub fn entries(&self) -> Vec<CoverEntry> {
+        self.lock().entries.clone()
+    }
+
+    pub fn append(&self, entry: CoverEntry) -> io::Result<()> {
+        let mut state = self.lock();
+        state.entries.push(entry);
+        if state.entries.len() > Self::MAX_ENTRIES {
+            let extra = state.entries.len() - Self::MAX_ENTRIES;
+            state.entries.drain(..extra);
+        }
+        let next_disk_lines = state.disk_lines.saturating_add(1);
+        if !self.file.exists() || next_disk_lines >= Self::MAX_ENTRIES + Self::COMPACTION_SLACK {
+            self.rewrite(&state.entries)?;
+            state.disk_lines = state.entries.len();
+            return Ok(());
+        }
+        let line = serde_json::to_vec(state.entries.last().expect("entry added"))?;
+        storage::append_owner_only_line(&self.file, &line)?;
+        state.disk_lines = next_disk_lines;
+        Ok(())
+    }
+
     pub fn clear(&self, which: CoverLogClear) -> io::Result<Vec<CoverEntry>> {
-        let mut entries = self.lock();
+        let mut state = self.lock();
         match which {
-            CoverLogClear::All => entries.clear(),
+            CoverLogClear::All => state.entries.clear(),
             CoverLogClear::LastHour => {
                 let cutoff = Utc::now() - chrono::Duration::hours(1);
-                entries.retain(|e| e.finished_at().is_none_or(|at| at < cutoff));
+                state.entries.retain(|e| e.finished_at().is_none_or(|at| at < cutoff));
             }
         }
-        self.rewrite(&entries)?;
-        Ok(entries.clone())
+        self.rewrite(&state.entries)?;
+        state.disk_lines = state.entries.len();
+        Ok(state.entries.clone())
     }
+
     fn rewrite(&self, entries: &[CoverEntry]) -> io::Result<()> {
         if entries.is_empty() {
-            return match fs::remove_file(&self.file) { Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e), _ => Ok(()) };
+            return match fs::remove_file(&self.file) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
         }
         let mut data = Vec::new();
-        for e in entries { serde_json::to_writer(&mut data, e)?; data.push(b'\n'); }
+        for e in entries {
+            serde_json::to_writer(&mut data, e)?;
+            data.push(b'\n');
+        }
         storage::write_owner_only_atomically(&self.file, &data)
     }
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<CoverEntry>> {
-        self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CoverLogState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
