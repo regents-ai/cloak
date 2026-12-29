@@ -1214,9 +1214,13 @@ impl WorkspaceWindow {
             };
             let _ = weak.update(cx, |t, cx| t.load_lora_jobs_async(cx));
             loop {
-                let (mut lines, mut metric, mut done) = (Vec::new(), None, None);
-                for _ in 0..64 {
-                    match rx.try_recv() {
+                let (mut lines, mut metric, mut done, mut drained) = (Vec::new(), None, None, 0);
+                let mut next = rx
+                    .recv()
+                    .await
+                    .map_err(|_| smol::channel::TryRecvError::Closed);
+                loop {
+                    match next {
                         Ok(LoraRunEvent::Line(l)) => lines.push(l),
                         Ok(LoraRunEvent::Metric(pt)) => metric = Some(pt),
                         Ok(LoraRunEvent::Exited { code, status }) => {
@@ -1229,17 +1233,22 @@ impl WorkspaceWindow {
                         }
                         Err(smol::channel::TryRecvError::Empty) => break,
                     }
+                    if drained >= 64 {
+                        break;
+                    }
+                    drained += 1;
+                    next = rx.try_recv();
                 }
-                if !lines.is_empty() || metric.is_some() {
-                    run.update(cx, |e| {
+                let state_changed = (!lines.is_empty() || metric.is_some())
+                    && run.try_update(cx, |e| {
                         e.lora_run.log_tail.extend(lines);
                         let over = e.lora_run.log_tail.len().saturating_sub(MAX_LOG_TAIL_LINES);
                         e.lora_run.log_tail.drain(..over);
                         if let Some(pt) = metric {
                             e.lora_run.latest_metric = Some(pt);
                         }
+                        Some(())
                     });
-                }
                 if let Some(exit) = done {
                     if let Some((code, status)) = exit {
                         let summary = match status {
@@ -1257,22 +1266,27 @@ impl WorkspaceWindow {
                             }
                             cx.notify();
                         });
-                    } else {
-                        run.try_update(cx, |e| {
-                            e.lora_run
-                                .running
-                                .then(|| e.finish_lora_run("Training stream closed.".into()))
-                        });
+                    } else if run.try_update(cx, |e| {
+                        e.lora_run
+                            .running
+                            .then(|| e.finish_lora_run("Training stream closed.".into()))
+                    }) || state_changed
+                    {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
                     }
                     break;
                 }
                 if !run.active(cx, |e| e.lora_run.running) {
                     break;
                 }
-                let _ = weak.update(cx, |_, cx| cx.notify());
-                cx.background_executor()
-                    .timer(Duration::from_millis(80))
-                    .await;
+                if state_changed {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                }
+                if drained == 64 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(60))
+                        .await;
+                }
             }
         })
         .detach();

@@ -397,9 +397,21 @@ pub fn build_mlx_lora_argv(spec: &LoraTrainingJobSpec) -> Vec<String> {
 }
 pub fn parse_mlx_lora_metric_line(line: &str, total_iters: u32, step1_started_ms: Option<u64>, now_ms: u64) -> Option<LoraMetricsPoint> {
     static RE_ITER: OnceLock<Regex> = OnceLock::new();
+    static RE_TRAIN_LOSS: OnceLock<Regex> = OnceLock::new();
+    static RE_VAL_LOSS: OnceLock<Regex> = OnceLock::new();
+    static RE_TOKENS_PER_SEC: OnceLock<Regex> = OnceLock::new();
     let iter = RE_ITER.get_or_init(|| Regex::new(r"Iter\s+(\d+):").unwrap()).captures(line)?.get(1)?.as_str().parse::<u32>().ok()?;
-    let grab = |pat: &str| -> Option<f64> { Regex::new(pat).ok()?.captures(line)?.get(1)?.as_str().parse::<f64>().ok() };
-    let (train_loss, val_loss, tokens_per_sec) = (grab(r"Train loss\s+([0-9.]+)"), grab(r"Val loss\s+([0-9.]+)"), grab(r"Tokens/sec\s+([0-9.]+)"));
+    let grab = |slot: &'static OnceLock<Regex>, pat: &str| -> Option<f64> {
+        slot.get_or_init(|| Regex::new(pat).unwrap())
+            .captures(line)?
+            .get(1)?
+            .as_str()
+            .parse::<f64>()
+            .ok()
+    };
+    let train_loss = grab(&RE_TRAIN_LOSS, r"Train loss\s+([0-9.]+)");
+    let val_loss = grab(&RE_VAL_LOSS, r"Val loss\s+([0-9.]+)");
+    let tokens_per_sec = grab(&RE_TOKENS_PER_SEC, r"Tokens/sec\s+([0-9.]+)");
     let eta_seconds = if iter > 1 && total_iters > iter && let Some(t1) = step1_started_ms && now_ms > t1 { Some(((total_iters - iter) as f64 * ((now_ms - t1) as f64 / (iter - 1) as f64) / 1000.0).round() as u64) } else { None };
     Some(LoraMetricsPoint { iter, train_loss, val_loss, tokens_per_sec, eta_seconds })
 }
