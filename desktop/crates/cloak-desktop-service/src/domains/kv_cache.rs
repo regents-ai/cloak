@@ -847,8 +847,8 @@ fn snapshot_from_broker(
         policy_present,
         policy_error: policy.error.clone(),
         git_signing_only,
-        active_approvals: if running {
-            broker.active_timed_approvals()
+        active_approvals: if running && policy_present {
+            broker.active_timed_approvals_for_policy(&policy)
         } else {
             Vec::new()
         },
