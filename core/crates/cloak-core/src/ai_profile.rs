@@ -1,5 +1,6 @@
 //! Portable AI Profile (`<data_dir>/profile/profile.json`, owner-only `0600`).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
 use chrono::{DateTime, Utc};
@@ -12,6 +13,7 @@ use crate::storage::SyncedJsonStore;
 
 pub const MAX_PROFILE_IMPORT_BYTES: usize = 250 * 1024 * 1024;
 const MAX_ENTRY_CHARS: usize = 1_200;
+const MAX_IMPORT_CANDIDATES: usize = 40;
 #[derive(Debug, Error)]
 pub enum AiProfileError {
     #[error("{0}")] ImportFormat(String),
@@ -148,18 +150,40 @@ impl AiProfileStore {
     pub fn snapshot(&self) -> AiProfileData { self.store.fresh() }
     pub fn serialize_state(&self) -> Result<Vec<u8>, AiProfileError> { Ok(serde_json::to_vec_pretty(&self.store.fresh())?) }
     pub fn restore_state(&mut self, bytes: &[u8]) -> Result<(), AiProfileError> { self.store.restore_locked(bytes) }
-    pub fn add_manual_entry(&mut self, category: AiProfileCategory, text: String) -> Result<AiProfileEntry, AiProfileError> {
-        self.insert_entry(category, text, AiProfileEntryStatus::Approved, "manual")
+    pub fn add_manual_entry(
+        &mut self,
+        category: AiProfileCategory,
+        text: String,
+    ) -> Result<AiProfileEntry, AiProfileError> {
+        self.insert_entry(
+            category,
+            &text,
+            AiProfileEntryStatus::Approved,
+            "manual",
+            false,
+        )
     }
-    pub fn stage_candidate(&mut self, category: AiProfileCategory, text: String, source: &str) -> Result<AiProfileEntry, AiProfileError> {
-        self.insert_entry(category, PrivacyShield::scrub_secrets(&text).0, AiProfileEntryStatus::Pending, source)
+    pub fn stage_candidate(
+        &mut self,
+        category: AiProfileCategory,
+        text: String,
+        source: &str,
+    ) -> Result<AiProfileEntry, AiProfileError> {
+        self.insert_entry(category, &text, AiProfileEntryStatus::Pending, source, true)
     }
-    fn insert_entry(&mut self, category: AiProfileCategory, text: String, status: AiProfileEntryStatus, source: &str) -> Result<AiProfileEntry, AiProfileError> {
-        let trimmed: String = text.trim().chars().take(MAX_ENTRY_CHARS).collect();
-        if trimmed.is_empty() { return Err(AiProfileError::EmptyContent); }
-        let now = Utc::now();
-        let entry = AiProfileEntry { id: Uuid::new_v4(), category, text: trimmed, status, source: source.into(), created_at: now, updated_at: now };
-        self.mutate(|d| { d.entries.push(entry.clone()); Ok(entry) })
+    fn insert_entry(
+        &mut self,
+        category: AiProfileCategory,
+        text: &str,
+        status: AiProfileEntryStatus,
+        source: &str,
+        scrub_secrets: bool,
+    ) -> Result<AiProfileEntry, AiProfileError> {
+        let entry = build_entry(category, text, status, source, scrub_secrets)?;
+        self.mutate(|d| {
+            d.entries.push(entry.clone());
+            Ok(entry)
+        })
     }
     pub fn approve_entry(&mut self, id: Uuid) -> Result<AiProfileEntry, AiProfileError> {
         self.mutate(|d| {
@@ -212,16 +236,40 @@ impl AiProfileStore {
         let sections = format_sections(&self.approved_entries(None));
         (!sections.is_empty()).then(|| format!("[Portable AI Profile — Local Only]\n{}", sections.join("\n\n")))
     }
-    pub fn import_external_bytes(&mut self, raw: &[u8], source_label: &str) -> Result<Vec<AiProfileEntry>, AiProfileError> {
-        if raw.len() > MAX_PROFILE_IMPORT_BYTES { return Err(AiProfileError::ImportTooLarge); }
+    pub fn import_external_bytes(
+        &mut self,
+        raw: &[u8],
+        source_label: &str,
+    ) -> Result<Vec<AiProfileEntry>, AiProfileError> {
+        if raw.len() > MAX_PROFILE_IMPORT_BYTES {
+            return Err(AiProfileError::ImportTooLarge);
+        }
         let json_array = raw.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[');
         let (label, candidates) = if raw.starts_with(b"PK") || json_array {
-            let suggestions = crate::conversation_export::suggestions(raw).map_err(AiProfileError::ImportFormat)?;
-            (if source_label.trim().is_empty() { suggestions.source } else { source_label }, suggestions.items)
+            let suggestions = crate::conversation_export::suggestions(raw)
+                .map_err(AiProfileError::ImportFormat)?;
+            let resolved_label = if source_label.trim().is_empty() {
+                suggestions.source
+            } else {
+                source_label
+            };
+            (resolved_label, suggestions.items)
         } else {
             (source_label, extract_candidates_from_export(raw))
         };
-        candidates.into_iter().map(|(category, text)| self.stage_candidate(category, text, label)).collect()
+        let entries: Vec<AiProfileEntry> = candidates
+            .into_iter()
+            .map(|(category, text)| {
+                build_entry(category, &text, AiProfileEntryStatus::Pending, label, true)
+            })
+            .collect::<Result<_, _>>()?;
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.mutate(|d| {
+            d.entries.extend(entries.iter().cloned());
+            Ok(entries)
+        })
     }
     pub fn export_markdown(&self) -> String {
         let d = self.store.fresh();
@@ -239,6 +287,34 @@ impl AiProfileStore {
     }
 }
 
+fn build_entry(
+    category: AiProfileCategory,
+    text: &str,
+    status: AiProfileEntryStatus,
+    source: &str,
+    scrub_secrets: bool,
+) -> Result<AiProfileEntry, AiProfileError> {
+    let cleaned = if scrub_secrets {
+        Cow::Owned(PrivacyShield::scrub_secrets(text).0)
+    } else {
+        Cow::Borrowed(text)
+    };
+    let trimmed: String = cleaned.trim().chars().take(MAX_ENTRY_CHARS).collect();
+    if trimmed.is_empty() {
+        return Err(AiProfileError::EmptyContent);
+    }
+    let now = Utc::now();
+    Ok(AiProfileEntry {
+        id: Uuid::new_v4(),
+        category,
+        text: trimmed,
+        status,
+        source: source.into(),
+        created_at: now,
+        updated_at: now,
+    })
+}
+
 fn format_sections(entries: &[AiProfileEntry]) -> Vec<String> {
     AiProfileCategory::ALL.into_iter().filter_map(|cat| {
         let lines: Vec<String> = entries.iter().filter(|e| e.category == cat).map(|e| format!("- {}", e.text)).collect();
@@ -247,20 +323,19 @@ fn format_sections(entries: &[AiProfileEntry]) -> Vec<String> {
 }
 
 fn extract_candidates_from_export(raw: &[u8]) -> Vec<(AiProfileCategory, String)> {
-    const MAX_CANDIDATES: usize = 40;
     if let Ok(val) = serde_json::from_slice::<Value>(raw) {
         if let Some(entries) = val.get("entries").and_then(Value::as_array) {
             return entries.iter().filter_map(|item| {
                 let text = item.get("text")?.as_str()?.to_string();
                 let cat = item.get("category").and_then(|c| serde_json::from_value(c.clone()).ok()).unwrap_or(AiProfileCategory::WhatIveLearned);
                 Some((cat, text))
-            }).take(MAX_CANDIDATES).collect();
+            }).take(MAX_IMPORT_CANDIDATES).collect();
         }
     }
     String::from_utf8_lossy(raw).lines().filter_map(|line| {
         let clean = line.trim().trim_start_matches(['-', '*', '•', '#']).trim();
         (clean.len() >= 8).then(|| (AiProfileCategory::WhatIveLearned, clean.to_string()))
-    }).take(MAX_CANDIDATES).collect()
+    }).take(MAX_IMPORT_CANDIDATES).collect()
 }
 
 #[cfg(test)]
