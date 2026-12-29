@@ -556,8 +556,12 @@ fn run_live_rag_query(
     let trimmed = query.trim();
     let mut scored: Vec<(f64, LiveRagHit)> = Vec::new();
     for folder in folders {
-        if !alive() {
-            return Vec::new();
+        if !alive() || (trimmed.is_empty() && scored.len() >= MAX_BROWSE_PASSAGES) {
+            return if alive() {
+                scored.into_iter().map(|(_, r)| r).collect()
+            } else {
+                Vec::new()
+            };
         }
         let Ok(db) = folder.index.lock() else {
             continue;
@@ -575,10 +579,11 @@ fn run_live_rag_query(
             folder_root: Some(folder.root.clone()),
         };
         if trimmed.is_empty() {
-            let Ok(docs) = db.library_documents(fid) else {
+            let rem = MAX_BROWSE_PASSAGES.saturating_sub(scored.len());
+            let Ok(docs) = db.library_documents_limited(fid, rem) else {
                 continue;
             };
-            'browse: for doc in docs {
+            for doc in docs {
                 let path = doc.relative_path;
                 let slug = path.replace('/', "-");
                 for (p_ix, p) in doc.passages.into_iter().enumerate() {
@@ -586,11 +591,10 @@ fn run_live_rag_query(
                         return Vec::new();
                     }
                     let id = format!("live-rag-{gid}-{slug}-{p_ix}");
-                    let row = hit(id, path.clone(), p.citation, p.text, String::new());
-                    scored.push((0.0, row));
-                    if scored.len() >= MAX_BROWSE_PASSAGES {
-                        break 'browse;
-                    }
+                    scored.push((
+                        0.0,
+                        hit(id, path.clone(), p.citation, p.text, String::new()),
+                    ));
                 }
             }
         } else if let Ok(hits) = db.scoped_search(Some(fid), trimmed, MAX_SEARCH_HITS) {
