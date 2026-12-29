@@ -805,10 +805,10 @@ impl ExecutionReceiptRecord {
         if !dir.exists() { return Ok(Vec::new()); }
         check_no_symlinks(&dir)?;
         let cap = limit.clamp(1, 200);
-        let sort_entries = |v: &mut Vec<VerifiedReceiptEntry>| {
-            v.sort_by_key(|a| std::cmp::Reverse((a.receipt.payload.recorded_at, a.receipt.payload.receipt_id)));
+        let sort_receipts = |v: &mut Vec<ExecutionReceiptRecord>| {
+            v.sort_by_key(|r| std::cmp::Reverse((r.payload.recorded_at, r.payload.receipt_id)));
         };
-        let mut entries = Vec::new();
+        let mut receipts = Vec::new();
         for item in fs::read_dir(&dir)? {
             let Ok(item) = item else { continue };
             let name = item.file_name();
@@ -816,12 +816,21 @@ impl ExecutionReceiptRecord {
             let _ = s;
             let Ok(bytes) = read_file_no_follow(&item.path(), MAX_HANDOFF_BYTES) else { continue };
             let Ok(receipt) = serde_json::from_slice::<ExecutionReceiptRecord>(&bytes) else { continue };
-            entries.push(VerifiedReceiptEntry { verified: receipt.verify(), receipt });
-            if entries.len() > cap.saturating_mul(4) { sort_entries(&mut entries); entries.truncate(cap); }
+            receipts.push(receipt);
+            if receipts.len() > cap.saturating_mul(4) {
+                sort_receipts(&mut receipts);
+                receipts.truncate(cap);
+            }
         }
-        sort_entries(&mut entries);
-        entries.truncate(cap);
-        Ok(entries)
+        sort_receipts(&mut receipts);
+        receipts.truncate(cap);
+        Ok(receipts
+            .into_iter()
+            .map(|receipt| {
+                let verified = receipt.verify();
+                VerifiedReceiptEntry { receipt, verified }
+            })
+            .collect())
     }
 }
 
