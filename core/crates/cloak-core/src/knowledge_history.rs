@@ -65,6 +65,16 @@ fn parse_legacy_snapshot_bytes(bytes: &[u8]) -> Option<KnowledgeSnapshot> {
     })
 }
 
+fn decode_snapshot_meta_bytes(bytes: &[u8]) -> Option<KnowledgeSnapshotMeta> {
+    serde_json::from_slice::<SnapshotMetaView>(bytes)
+        .ok()
+        .map(|s| {
+            let _ = s.payload_utf8;
+            s.meta
+        })
+        .or_else(|| parse_legacy_snapshot_bytes(bytes).map(|s| s.meta))
+}
+
 fn decode_snapshot_bytes(bytes: &[u8]) -> Option<KnowledgeSnapshot> {
     serde_json::from_slice::<KnowledgeSnapshot>(bytes)
         .ok()
@@ -109,6 +119,13 @@ pub struct KnowledgeSnapshot {
     pub payload_utf8: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotMetaView {
+    meta: KnowledgeSnapshotMeta,
+    payload_utf8: serde::de::IgnoredAny,
+}
+
 pub struct KnowledgeHistoryStore {
     dir: PathBuf,
 }
@@ -135,7 +152,7 @@ impl KnowledgeHistoryStore {
                 )
                 .ok()
                 .flatten()?;
-                decode_snapshot_bytes(&bytes).map(|s| s.meta)
+                decode_snapshot_meta_bytes(&bytes)
             })
             .collect();
         metas.sort_by_key(|m| std::cmp::Reverse(m.created_at));
@@ -205,11 +222,12 @@ impl KnowledgeHistoryStore {
         force: bool,
     ) -> Result<KnowledgeSnapshotMeta, KnowledgeHistoryError> {
         let sha256 = hex::encode(Sha256::digest(payload_utf8.as_bytes()));
+        let mut existing = self.list();
         if !force
-            && let Some(latest) = self.list().into_iter().find(|m| m.kind == kind)
+            && let Some(latest) = existing.iter().find(|m| m.kind == kind)
             && latest.sha256 == sha256
         {
-            return Ok(latest);
+            return Ok(latest.clone());
         }
         reject_symlink_path(&self.dir)?;
         make_owner_only_dir(&self.dir)?;
@@ -227,7 +245,13 @@ impl KnowledgeHistoryStore {
         }
         write_owner_only_atomically(&self.dir.join(format!("{}.json", meta.id)), &encoded)?;
         reject_symlink_path(&self.dir)?;
-        for old in self.list().into_iter().skip(MAX_KNOWLEDGE_SNAPSHOTS) {
+        existing.insert(0, meta.clone());
+        existing.sort_by_key(|m| std::cmp::Reverse(m.created_at));
+        for old in existing
+            .into_iter()
+            .skip(MAX_KNOWLEDGE_SNAPSHOTS)
+            .filter(|old| old.id != meta.id)
+        {
             let _ = fs::remove_file(self.dir.join(format!("{}.json", old.id)));
         }
         Ok(meta)
