@@ -2075,8 +2075,8 @@ impl WorkspaceWindow {
                         })
                         .ok()
                         .flatten();
-                    let _ = weak_self.update(cx, |_, cx| cx.notify());
                     if let Some(err_gen) = err_gen {
+                        let _ = weak_self.update(cx, |_, cx| cx.notify());
                         finish_aborted_download_inspect(
                             (weak_ent, weak_self),
                             disk,
@@ -2110,7 +2110,7 @@ impl WorkspaceWindow {
                     _ => break,
                 }
                 cx.background_executor()
-                    .timer(Duration::from_millis(50))
+                    .timer(Duration::from_millis(200))
                     .await;
             }
         })
