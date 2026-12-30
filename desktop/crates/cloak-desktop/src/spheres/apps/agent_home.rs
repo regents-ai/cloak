@@ -39,6 +39,7 @@ use cloak_core::task_grant::ShieldedReservation;
 use cloak_desktop_service::domains::agent_home::{
     AGENT_TURN_OP_ID, ASSIGNMENT_OP_ID, CONSULT_OP_ID, agent_run,
 };
+use cloak_desktop_service::domains::workspace_agent::ChildRole;
 use cloak_desktop_service::{AgentHomeOp, AgentHomePosture, DesktopService, VerifiedAgentHomeOp};
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute,
@@ -321,7 +322,7 @@ fn wallet_entry(it: &InboxProposalRef) -> AgentHomeProposalEntry {
 }
 
 pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnapshot {
-    let Some(snap) = service.load_agent_home_disk_snapshot() else {
+    let Some(mut snap) = service.load_agent_home_disk_snapshot() else {
         return AgentHomeDiskSnapshot {
             jobs_error: Some("Couldn’t read the task journal. Refresh to try again.".into()),
             ..Default::default()
@@ -415,10 +416,27 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
     }
     let (sid, mut abandoned) = (current_runtime_session_id(), 0usize);
     let mut callers = BTreeMap::new();
-    if snap.jobs.iter().any(|job| job.op_id == ASSIGNMENT_OP_ID) {
+    if !snap.peers.items.is_empty() || snap.jobs.iter().any(|job| job.op_id == ASSIGNMENT_OP_ID) {
         let (apps, error) = service.connected_app_snapshot();
         if error.is_none() {
-            callers.extend(apps.into_iter().map(|app| (app.saved.id, app.saved.name)));
+            callers.extend(apps.into_iter().filter_map(|app| {
+                let role = ChildRole::peer(app.saved.cli_tool.as_deref()?);
+                (!matches!(role, ChildRole::Peer | ChildRole::Unknown))
+                    .then_some((app.saved.id, role.label()))
+            }));
+        }
+    }
+    for item in &mut snap.peers.items {
+        if let Some(name) = item.delegated_to.and_then(|id| callers.get(&id)) {
+            item.peer_route = format!("Quill → {name} · {}", &item.proposal_id.to_string()[..8]);
+        }
+    }
+    let mut reviews = BTreeMap::new();
+    for job in &snap.jobs {
+        if job.op_id == CONSULT_OP_ID
+            && let Some(pid) = job.parent_job_id
+        {
+            *reviews.entry((pid, job.principal_id)).or_insert(0usize) += 1;
         }
     }
     let since = now - chrono::Duration::hours(24);
@@ -457,6 +475,10 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
                     _ => None,
                 };
                 let app = job.proposal_id.is_some_and(|id| approved.contains(&id));
+                let review_count = (job.op_id != CONSULT_OP_ID)
+                    .then(|| reviews.get(&(jid, job.principal_id)).copied())
+                    .flatten()
+                    .unwrap_or(0);
                 JobRow {
                     job_id: jid.to_string(),
                     summary: if job.op_id == AGENT_TURN_OP_ID
@@ -464,12 +486,8 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
                         && stop_op.is_none()
                     {
                         "This run needs review in Chat.".into()
-                    } else if job.op_id == ASSIGNMENT_OP_ID
-                        && let Some(caller) = callers.get(&job.principal_id)
-                    {
-                        format!("{caller} · {}", jobs::summary(&job))
                     } else {
-                        jobs::summary(&job)
+                        jobs::summary(&job, callers.get(&job.principal_id).copied(), review_count)
                     },
                     updated_label: format_relative_age(job.updated_at, now),
                     can_recover_handoff: is_recoverable_handoff_job(
@@ -513,6 +531,14 @@ fn service_posture(s: AppsPostureStamp, apps_paused: bool) -> AgentHomePosture {
 }
 
 impl WorkspaceWindow {
+    #[cfg(feature = "pack-peer-bridge")]
+    pub(crate) fn review_child(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+        let sub = QuillSubRoute::Agents;
+        if self.navigate_destination(CloakDestination::Quill { sub }, w, cx) {
+            self.update_apps_ui(cx, |ui| ui.selected_item_id = Some(id.to_string()));
+        }
+    }
+
     pub(crate) fn render_crown_cli_workers(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
             return None;
@@ -894,6 +920,8 @@ impl WorkspaceWindow {
                 "agent-home-proposals-empty",
                 if selected.is_some() {
                     "No matching requests"
+                } else if !snap.peers.items.is_empty() || !snap.peers.spawn_proposals.is_empty() {
+                    "See handoffs in Peer Bridge"
                 } else {
                     "No pending requests"
                 },
@@ -1091,7 +1119,11 @@ impl WorkspaceWindow {
         peer::render_section(
             page,
             &snap.peers,
-            (&ui.peer_patch, sess.policy_epoch),
+            (
+                &ui.peer_patch,
+                sess.policy_epoch,
+                ui.selected_item_id.as_deref().and_then(|v| v.parse().ok()),
+            ),
             (locked, can_mut, normal, cloud_online),
             (
                 |op, t: &mut Self, cx| t.dispatch_simple_ah_op(op, cx),
@@ -1171,7 +1203,7 @@ impl WorkspaceWindow {
     ) -> Vec<AnyElement> {
         jobs.iter()
             .map(|job| {
-                let mut label = jobs::label(job.state);
+                let mut label = job.state.label();
                 if job.op_id == ASSIGNMENT_OP_ID
                     && let Some(AgentHomeOp::StopAgentTurn {
                         job_id,

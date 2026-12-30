@@ -1,5 +1,6 @@
 use super::*;
 use crate::domains::peer_bridge::make_worker_update_cb;
+use crate::domains::workspace_agent::ChildRole;
 use cloak_pack_peer_bridge::{
     NANOCODE_PEER_ID, SpawnOutcome,
     channel::canonical_project_key,
@@ -13,6 +14,7 @@ use std::sync::{Arc, Mutex, Weak};
 pub(super) struct Target {
     pub id: Uuid,
     pub kind: Destination,
+    pub role: ChildRole,
     pub address: String,
     pub label: String,
     pub ready: bool,
@@ -91,6 +93,7 @@ impl Context<'_> {
         let mut out = vec![Target {
             id: target_id(CLI_AGY_LINK_TARGET),
             kind: Destination::Gemini,
+            role: ChildRole::Gemini,
             address: CLI_AGY_LINK_TARGET.into(),
             label: "Gemini".into(),
             ready: installed && allowed && !blocked,
@@ -122,6 +125,7 @@ impl Context<'_> {
                     continue;
                 }
                 let address = app.saved.id.to_string();
+                let role = ChildRole::peer(app.saved.cli_tool.as_deref().unwrap_or_default());
                 let label = app
                     .saved
                     .cli_tool
@@ -135,6 +139,7 @@ impl Context<'_> {
                 out.push(Target {
                     id: target_id(&address),
                     kind: Destination::Peer,
+                    role,
                     label: label.into(),
                     linked: linked(&address),
                     revision: Some(app.revision),
@@ -152,16 +157,12 @@ impl Context<'_> {
                 {
                     continue;
                 }
-                let label = match p.kind.as_str() {
-                    "codex" => "Codex",
-                    "claude" => "Claude Code",
-                    "agy" => "Gemini",
-                    "pi" => "Pi",
-                    _ => "Project session",
-                };
+                let role = ChildRole::peer(&p.kind);
+                let label = role.label();
                 out.push(Target {
                     id: target_id(&p.target),
                     kind: Destination::Peer,
+                    role,
                     label: label.into(),
                     linked: linked(&p.target),
                     revision: None,
@@ -265,21 +266,7 @@ impl Context<'_> {
             None
         };
         self.current()?;
-        let short_title: String = safe_title
-            .masked_text
-            .split_whitespace()
-            .filter(|v| !v.contains(['/', '\\']))
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(56)
-            .collect();
-        let title = if short_title.is_empty() {
-            "Project task"
-        } else {
-            &short_title
-        };
-        let (row, new) = self.reserve(call, &target, input, previous.map(|j| j.job_id), title)?;
+        let (row, new) = self.reserve(call, &target, input, previous.map(|j| j.job_id))?;
         if !new {
             return Ok(row);
         }
@@ -311,6 +298,7 @@ impl Context<'_> {
             };
             let job = if pending || seq.is_some() {
                 jobs::update(&dir, id, |j, b| {
+                    b.seq = b.seq.or(seq);
                     if j.state != JobState::Running {
                         return true;
                     }
@@ -318,7 +306,6 @@ impl Context<'_> {
                         j.state = JobState::AwaitingApproval;
                         j.proposal_id = Some(id);
                     }
-                    b.seq = seq;
                     true
                 })?
             } else {
@@ -388,7 +375,7 @@ impl Context<'_> {
             && b.destination == Destination::Peer
             && self.result(&job, &b)?.is_some()
         {
-            return jobs::update(&self.dir, job.job_id, |j, _| {
+            let updated = jobs::update(&self.dir, job.job_id, |j, _| {
                 if j.state == JobState::Completed {
                     return true;
                 }
@@ -397,7 +384,9 @@ impl Context<'_> {
                 }
                 j.state = JobState::Completed;
                 true
-            });
+            })?;
+            self.service.with_inner(|g| jobs::project(g, &updated));
+            return Ok(updated);
         }
         Ok(job)
     }

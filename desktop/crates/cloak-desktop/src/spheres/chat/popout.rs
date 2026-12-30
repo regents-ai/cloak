@@ -23,7 +23,7 @@ use cloak_ui_kit::{
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 /// Narrow L5 -> L6 shell host for secondary Pop-Out Chat windows.
 pub(crate) trait PopOutHost {
     #[cfg(feature = "pack-peer-bridge")]
-    fn review_children(&self, cx: &mut App);
+    fn review_children(&self, id: uuid::Uuid, cx: &mut App);
     fn notify_parent(&self, deferred: bool, cx: &mut App);
     fn ensure_main_for_dock(&self, svc: &DesktopService, tid: &str, cx: &mut App) -> bool;
     fn focus_in_main(&self, svc: &DesktopService, tid: String, cx: &mut App);
@@ -519,7 +519,7 @@ struct PopOutChatWindow {
     last_title: String,
     locked_flushed: bool,
     scroller: TranscriptScroller,
-    expanded_traces: BTreeSet<u64>,
+    expanded_traces: BTreeMap<u64, super::state::TraceOpen>,
     hovered_link: Option<SharedString>,
     status_notice: Option<(Arc<ConversationThread>, &'static str)>,
     subscriber: Arc<Mutex<EventSubscriber>>,
@@ -627,7 +627,7 @@ impl PopOutChatWindow {
             last_title,
             locked_flushed: false,
             scroller,
-            expanded_traces: BTreeSet::new(),
+            expanded_traces: BTreeMap::new(),
             hovered_link: None,
             status_notice: None,
             subscriber,
@@ -841,7 +841,9 @@ impl PopOutChatWindow {
                     .padded(cx),
             );
         }
-        if let Some(act) = chat_activity_label(t, &self.service, "Applying reviewed changes...") {
+        if !super::state::team_running(t)
+            && let Some(act) = chat_activity_label(t, &self.service, "Applying reviewed changes...")
+        {
             out.push(
                 div()
                     .px_3()
@@ -885,7 +887,7 @@ impl PopOutChatWindow {
                 Some(t),
                 grants,
                 &self.editor,
-                move |_, cx| host.review_children(cx),
+                move |id, _, cx| host.review_children(id, cx),
             )
         };
         let (tr, exp, weak, sc) = (
@@ -912,7 +914,7 @@ impl PopOutChatWindow {
         area.child(render_message_scroller(
             "popout-chat-message-scroller",
             sc,
-            move |ix, _, cx| {
+            move |ix, window, cx| {
                 let Some(msg) = tr.messages.get(ix) else {
                     return div().into_any_element();
                 };
@@ -925,23 +927,21 @@ impl PopOutChatWindow {
                         let wk = weak.clone();
                         render_work_trace_section(
                             "popout",
-                            mid,
+                            msg,
                             w,
-                            exp.contains(&mid),
+                            exp.get(&mid).copied().unwrap_or_default(),
                             #[cfg(feature = "pack-peer-bridge")]
                             &children,
-                            move |_, _, cx| {
+                            move |open, cx| {
                                 let _ = wk.update(cx, |this, cx| {
-                                    if !this.expanded_traces.remove(&mid) {
-                                        this.expanded_traces.insert(mid);
-                                    }
+                                    this.expanded_traces.insert(mid, open);
                                     this.scroller
                                         .state
                                         .update(cx, |s, cx| s.remeasure_items(ix..ix + 1, cx));
                                     cx.notify();
                                 });
                             },
-                            cx,
+                            (window, cx),
                         )
                     });
                 let rcpt_bar = super::receipt_evidence::render_message_receipt_bar(

@@ -368,7 +368,7 @@ fn step_visual(v: WorkTraceVerdict, k: WorkTraceStepKind, cx: &App) -> (LucideIc
                 WorkTraceStepKind::Route => LucideIcon::Shield,
                 WorkTraceStepKind::Onefold => LucideIcon::SlidersHorizontal,
                 WorkTraceStepKind::McpTool => LucideIcon::Plug,
-                WorkTraceStepKind::Child { .. } => LucideIcon::Users,
+                WorkTraceStepKind::Child(_) => LucideIcon::Users,
                 WorkTraceStepKind::Nanocode => LucideIcon::CircleCheck,
                 WorkTraceStepKind::Skycloak => LucideIcon::Monitor,
                 WorkTraceStepKind::Decode => LucideIcon::Cpu,
@@ -378,21 +378,75 @@ fn step_visual(v: WorkTraceVerdict, k: WorkTraceStepKind, cx: &App) -> (LucideIc
     }
 }
 
+pub(super) fn team_running(t: &ConversationThread) -> bool {
+    matches!(t.run_state, AgentRunState::Running { .. })
+        && t.messages.last().is_some_and(|m| {
+            m.streaming
+                && t.work_traces
+                    .get(&m.id)
+                    .is_some_and(WorkTraceSummary::has_team)
+        })
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct TraceOpen {
+    pub team: bool,
+    pub pinned: Option<uuid::Uuid>,
+    pub(super) steps: bool,
+}
+
+impl TraceOpen {
+    pub(super) fn team(team: bool) -> Self {
+        Self {
+            team,
+            ..Self::default()
+        }
+    }
+}
+
 pub(super) fn render_work_trace_section(
     prefix: &str,
-    mid: u64,
+    msg: &WorkspaceMessage,
     trace: &WorkTraceSummary,
-    expanded: bool,
+    open: TraceOpen,
     #[cfg(feature = "pack-peer-bridge")] children: &super::children::ChildControls,
-    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
+    change: impl Fn(TraceOpen, &mut App) + Clone + 'static,
+    (w, cx): (&mut Window, &mut App),
 ) -> AnyElement {
-    let chev = if expanded {
+    let mid = msg.id;
+    let mut wrap = v_flex()
+        .id(format!("{prefix}-work-trace-{mid}"))
+        .w_full()
+        .min_w_0()
+        .gap_1();
+    let steps = trace
+        .steps
+        .iter()
+        .filter(|s| !matches!(s.kind, WorkTraceStepKind::Child(_)));
+    let count = steps.clone().count();
+    if count < trace.steps.len() {
+        wrap = wrap.child(super::team::render(
+            prefix,
+            msg,
+            trace,
+            open,
+            #[cfg(feature = "pack-peer-bridge")]
+            children,
+            change.clone(),
+            (w, cx),
+        ));
+        if !open.team || count == 0 {
+            return wrap.into_any_element();
+        }
+    }
+    let chev = if open.steps {
         LucideIcon::ChevronDown
     } else {
         LucideIcon::ChevronRight
     };
-    let steps = Format::plural(trace.steps.len(), "step", "steps");
+    let total = Format::plural(count, "step", "steps");
+    let mut next = open;
+    next.steps = !open.steps;
     let tid = format!("{prefix}-work-trace-toggle-{mid}");
     let t = cx.theme();
     let tnum = ThemeTokens::tabular_nums();
@@ -405,83 +459,61 @@ pub(super) fn render_work_trace_section(
                 .font_medium()
                 .font_features(tnum.clone()),
         )
-        .child(UiSurface::quiet(format!("· {steps}"), cx).font_features(tnum.clone()));
+        .child(UiSurface::quiet(format!("· {total}"), cx).font_features(tnum.clone()));
     let trig = Button::new(tid.clone())
         .xsmall()
         .ghost()
         .accessibility_id(tid)
-        .accessibility_label(format!("{}, {steps}", trace.header_label()))
-        .on_click(on_toggle)
+        .accessibility_label(format!("{}, {total}", trace.header_label()))
+        .on_click(move |_, _, cx| change(next, cx))
         .child(row);
-    let mut wrap = v_flex()
-        .id(format!("{prefix}-work-trace-{mid}"))
-        .w_full()
-        .min_w_0()
-        .gap_1()
-        .child(h_flex().w_full().min_w_0().child(trig));
-    #[cfg(feature = "pack-peer-bridge")]
-    {
-        wrap = wrap.children(
-            trace
-                .steps
-                .iter()
-                .filter_map(|step| children.row(mid, step, cx)),
-        );
-    }
-    if expanded {
-        let rows = trace
-            .steps
-            .iter()
-            .enumerate()
-            .filter(|(_, st)| {
-                !cfg!(feature = "pack-peer-bridge")
-                    || !matches!(st.kind, WorkTraceStepKind::Child { .. })
-            })
-            .map(|(ix, st)| {
-                let (ic, acc) = step_visual(st.verdict, st.kind, cx);
-                let left = h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_1p5()
-                    .child(UiSurface::quiet(format!("{}.", ix + 1), cx).font_features(tnum.clone()))
-                    .child(BrandMark::icon(ic, 12.).text_color(acc))
-                    .child(meta_chip(st.kind.label(), t.muted_foreground, cx))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(t.foreground)
-                            .child(st.tool_name.clone()),
-                    );
-                let mut right = h_flex().flex_shrink_0().items_center().gap_1p5();
-                if let Some(d) = format_step_duration_ms(st.elapsed_ms) {
-                    right = right.child(UiSurface::quiet(d, cx).font_features(tnum.clone()));
-                }
-                right = right.child(meta_chip(st.verdict.label(), acc, cx));
-                if st.redaction_count > 0 {
-                    right = right.child(
-                        meta_chip(format!("{} scrubbed", st.redaction_count), t.primary, cx)
-                            .font_medium()
-                            .font_features(tnum.clone()),
-                    );
-                }
-                let mut step_box = v_flex()
-                    .id(format!("{prefix}-work-trace-step-{mid}-{ix}"))
-                    .w_full()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(UiSurface::bar().justify_between().child(left).child(right));
-                if !st.summary.trim().is_empty() {
-                    step_box = step_box.child(
-                        UiSurface::quiet(st.summary.clone(), cx)
-                            .pl(px(16.))
-                            .w_full()
-                            .min_w_0(),
-                    );
-                }
-                step_box
-            });
+    wrap = wrap.child(h_flex().w_full().min_w_0().child(trig));
+    if open.steps {
+        let rows = steps.enumerate().map(|(ix, st)| {
+            let (ic, acc) = step_visual(st.verdict, st.kind, cx);
+            let left = h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_1p5()
+                .child(UiSurface::quiet(format!("{}.", ix + 1), cx).font_features(tnum.clone()))
+                .child(BrandMark::icon(ic, 12.).text_color(acc))
+                .child(meta_chip(st.kind.label(), t.muted_foreground, cx))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(t.foreground)
+                        .child(st.tool_name.clone()),
+                );
+            let mut right = h_flex().flex_shrink_0().items_center().gap_1p5();
+            if let Some(d) = format_step_duration_ms(st.elapsed_ms) {
+                right = right.child(UiSurface::quiet(d, cx).font_features(tnum.clone()));
+            }
+            right = right.child(meta_chip(st.verdict.label(), acc, cx));
+            if st.redaction_count > 0 {
+                right = right.child(
+                    meta_chip(format!("{} scrubbed", st.redaction_count), t.primary, cx)
+                        .font_medium()
+                        .font_features(tnum.clone()),
+                );
+            }
+            let mut step_box = v_flex()
+                .id(format!("{prefix}-work-trace-step-{mid}-{ix}"))
+                .w_full()
+                .min_w_0()
+                .gap_0p5()
+                .child(UiSurface::bar().justify_between().child(left).child(right));
+            if !st.summary.trim().is_empty() {
+                step_box = step_box.child(
+                    UiSurface::quiet(st.summary.clone(), cx)
+                        .pl(px(16.))
+                        .w_full()
+                        .min_w_0(),
+                );
+            }
+            step_box
+        });
         wrap = wrap.child(
             inset_box(cx)
                 .id(format!("{prefix}-work-trace-steps-{mid}"))
@@ -942,7 +974,7 @@ pub(crate) struct ChatSessionUi {
     pub show_model_source: bool,
     pub model_import_gen: u64,
     pub model_import_session_sub: Option<Subscription>,
-    pub expanded_work_traces: BTreeSet<(String, u64)>,
+    pub(super) expanded_work_traces: BTreeMap<(String, u64), TraceOpen>,
     pub status_toast: Option<String>,
     pub last_playback_error: Option<String>,
     pub hovered_link: Option<SharedString>,

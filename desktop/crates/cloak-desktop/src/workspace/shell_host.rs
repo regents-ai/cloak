@@ -295,7 +295,7 @@ struct WorkspacePopOutHost {
 
 impl PopOutHost for WorkspacePopOutHost {
     #[cfg(feature = "pack-peer-bridge")]
-    fn review_children(&self, cx: &mut App) {
+    fn review_children(&self, id: uuid::Uuid, cx: &mut App) {
         let (handle, parent) = (self.parent_handle, self.parent_window.clone());
         cx.defer(move |cx| {
             if popout::is_popout_quitting(cx) {
@@ -308,8 +308,7 @@ impl PopOutHost for WorkspacePopOutHost {
                         return;
                     }
                     w.activate_window();
-                    let sub = cloak_platform::chrome::AppsSubRoute::AgentHome;
-                    let _ = ws.navigate_destination(CloakDestination::Apps { sub }, w, cx);
+                    ws.review_child(id, w, cx);
                 });
             });
         });

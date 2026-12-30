@@ -35,7 +35,7 @@ fn format_tokens(tokens: u64) -> String {
 pub(super) fn render_section<V: 'static>(
     page: FormPageBuilder,
     summary: &PeerBridgeSummary,
-    (peer_patch, live_epoch): (&PeerPatchState, u64),
+    (peer_patch, live_epoch, selected): (&PeerPatchState, u64, Option<Uuid>),
     (locked, can_mut, normal, cloud_online): (bool, bool, bool, bool),
     (on_simple, on_verified, on_copy_prompt, on_review, on_setup): (
         impl Fn(AgentHomeOp, &mut V, &mut Context<V>) + Clone + 'static,
@@ -394,7 +394,14 @@ pub(super) fn render_section<V: 'static>(
     }));
 
     // Staged CLI subagent spawn proposals awaiting 1-click owner approval.
-    rows.extend(summary.spawn_proposals.iter().map(|item| {
+    let mut request = |id, row| {
+        if selected == Some(id) {
+            rows.insert(0, row);
+        } else {
+            rows.push(row);
+        }
+    };
+    for item in &summary.spawn_proposals {
         let status =
             if item.status == Sp::Pending && (live_epoch == 0 || item.policy_epoch != live_epoch) {
                 Sp::Stale
@@ -405,6 +412,7 @@ pub(super) fn render_section<V: 'static>(
         let (badge, tone) = match status {
             Sp::Pending if !item.project_enabled => ("Project off", Tone::SecurityOrange),
             Sp::Pending if !cloud_online => ("Cloud off", Tone::SecurityOrange),
+            Sp::Pending if selected == Some(item.proposal_id) => ("From chat", Tone::InfoBlue),
             Sp::Pending => ("Pending", Tone::InfoBlue),
             Sp::Stale => ("Review expired", Tone::SecurityOrange),
             Sp::Spawned => ("Started", Tone::LiveGreen),
@@ -455,11 +463,14 @@ pub(super) fn render_section<V: 'static>(
                 cx,
             ));
         }
-        Row::sub(format!("CLI request · {}", item.title), sub, right, cx)
-    }));
+        request(
+            item.proposal_id,
+            Row::sub(format!("CLI request · {}", item.title), sub, right, cx),
+        );
+    }
 
     // Existing Peer Handoff proposals.
-    rows.extend(summary.items.iter().map(|item| {
+    for item in &summary.items {
         let status =
             if item.status == S::Pending && (live_epoch == 0 || item.policy_epoch != live_epoch) {
                 S::Stale
@@ -469,6 +480,7 @@ pub(super) fn render_section<V: 'static>(
         let can_approve = status == S::Pending && item.project_enabled;
         let (badge, tone) = match status {
             S::Pending if !item.project_enabled => ("Project off", Tone::SecurityOrange),
+            S::Pending if selected == Some(item.proposal_id) => ("From chat", Tone::InfoBlue),
             S::Pending => ("Pending", Tone::InfoBlue),
             S::Stale => ("Review expired", Tone::SecurityOrange),
             S::Held => ("Held", Tone::SecurityOrange),
@@ -522,8 +534,11 @@ pub(super) fn render_section<V: 'static>(
                 cx,
             ));
         }
-        Row::sub(item.peer_route.clone(), sub, right, cx)
-    }));
+        request(
+            item.proposal_id,
+            Row::sub(item.peer_route.clone(), sub, right, cx),
+        );
+    }
 
     page.empty_fallback("No opted-in projects or peer handoffs yet.")
         .rows(rows)

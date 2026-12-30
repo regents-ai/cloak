@@ -198,7 +198,7 @@ mod fixtures {
                 ]);
                 use cloak_core::agent_home::JobState;
                 use cloak_desktop_service::domains::workspace_agent::{
-                    WorkTraceStep, WorkTraceStepKind, WorkTraceVerdict,
+                    ChildActivity, WorkTraceStep, WorkTraceStepKind, WorkTraceVerdict,
                 };
                 b.work_traces.clear();
                 let trace = b.work_traces.entry(2).or_default();
@@ -222,11 +222,11 @@ mod fixtures {
                 .enumerate()
                 {
                     trace.steps.push(WorkTraceStep {
-                        kind: WorkTraceStepKind::Child {
+                        kind: WorkTraceStepKind::Child(ChildActivity {
                             id: uuid::Uuid::from_u128(1 + i as u128),
                             state,
-                            delivered: false,
-                        },
+                            ..Default::default()
+                        }),
                         tool_name: name.to_string(),
                         summary: label.into(),
                         elapsed_ms: 121_100 * i as u64,

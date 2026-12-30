@@ -118,6 +118,72 @@ impl WorkTraceVerdict {
     }
 }
 
+/// Display identity comes from the bound assignment, never a model-supplied title.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChildRole {
+    #[default]
+    Unknown,
+    Review,
+    Gemini,
+    Peer,
+    Codex,
+    Claude,
+    Antigravity,
+    Pi,
+}
+
+impl ChildRole {
+    /// Only the registration or discovered project session supplies this identifier.
+    pub fn peer(tool: &str) -> Self {
+        match tool {
+            "codex" => Self::Codex,
+            "claude-code" | "claude" => Self::Claude,
+            "agy" | "antigravity" => Self::Antigravity,
+            "pi" => Self::Pi,
+            _ => Self::Peer,
+        }
+    }
+
+    pub fn is_peer(self) -> bool {
+        matches!(
+            self,
+            Self::Peer | Self::Codex | Self::Claude | Self::Antigravity | Self::Pi
+        )
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "Agent",
+            Self::Review => "Nanocode",
+            Self::Gemini => "Gemini · Cloud",
+            Self::Peer => "Project peer",
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+            Self::Antigravity => "Antigravity",
+            Self::Pi => "Pi",
+        }
+    }
+}
+
+/// Only recorded endpoints. A peer can receive a message without executing a task.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildActivity {
+    pub id: uuid::Uuid,
+    pub state: cloak_core::agent_home::JobState,
+    #[serde(default)]
+    pub delivered: bool,
+    #[serde(default)]
+    pub role: ChildRole,
+    #[serde(default)]
+    pub started_ms: i64,
+    #[serde(default)]
+    pub updated_ms: i64,
+    #[serde(default)]
+    pub sent: bool,
+}
+
 /// Subsystem category for an observed execution step inside a turn's `WorkTraceSummary`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,12 +191,7 @@ pub enum WorkTraceStepKind {
     Route,
     Onefold,
     McpTool,
-    Child {
-        id: uuid::Uuid,
-        state: cloak_core::agent_home::JobState,
-        #[serde(default)]
-        delivered: bool,
-    },
+    Child(ChildActivity),
     #[default]
     Nanocode,
     Skycloak,
@@ -143,7 +204,7 @@ impl WorkTraceStepKind {
             Self::Route => "Route",
             Self::Onefold => "Onefold",
             Self::McpTool => "MCP",
-            Self::Child { .. } => "Agent",
+            Self::Child(_) => "Agent",
             Self::Nanocode => "Workspace",
             Self::Skycloak => "Quill",
             Self::Decode => "Decode",
@@ -242,6 +303,12 @@ impl WorkTraceSummary {
 
     pub fn total_redactions(&self) -> usize {
         self.steps.iter().map(|s| s.redaction_count).sum()
+    }
+
+    pub fn has_team(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|s| matches!(s.kind, WorkTraceStepKind::Child(_)))
     }
 
     pub fn has_visible_work(&self) -> bool {

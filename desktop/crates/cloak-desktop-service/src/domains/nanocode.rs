@@ -5,12 +5,17 @@ pub(super) mod delegation;
 pub(super) use connected::{ASSIGNMENT, CONSULT, assignment};
 
 use super::external_mcp::LocalAskMcp;
-use super::workspace_agent::{ChatMode, runtime::AgentTurnTask};
+use super::workspace_agent::{
+    ChatMode, ChildActivity, ChildRole, ConversationThread, WorkTraceStep, WorkTraceStepKind,
+    WorkTraceVerdict, runtime::AgentTurnTask,
+};
 use crate::service::DesktopService;
+use crate::service::broadcast_workspace_update;
 use cloak_agent_client::{
     AgentClientError as Error, AgentService, AgentServiceConfig, AgentSessionSnapshot,
     HostModelTransport, SessionPhase, TaskToolOutcome, TaskTools,
 };
+use cloak_core::agent_home::{DurableJob, JobState};
 use cloak_core::external_mcp::ExternalMcpPolicyDecision;
 use cloak_core::skycloak::PredictionPacingGate;
 use cloak_door::context_api::{context_mcp_tools, discovery};
@@ -36,6 +41,91 @@ pub(super) struct Task<'a> {
     model: &'a str,
     gate: PredictionPacingGate,
     transport: Arc<dyn HostModelTransport>,
+}
+
+// Reviews and project peers are projected onto one receipt per job, never onto another turn.
+fn project_child(
+    t: &mut ConversationThread,
+    message: u64,
+    job: &DurableJob,
+    role: ChildRole,
+    summary: &str,
+    (sent, delivered): (bool, bool),
+) -> bool {
+    if !t
+        .messages
+        .iter()
+        .any(|m| m.id == message && m.role == "assistant")
+    {
+        return false;
+    }
+    let steps = &mut t.work_traces.entry(message).or_default().steps;
+    let approval = job.state == JobState::AwaitingApproval;
+    let mut step = WorkTraceStep {
+        kind: WorkTraceStepKind::Child(ChildActivity {
+            id: job.job_id,
+            state: job.state,
+            role,
+            sent,
+            delivered,
+            started_ms: job.created_at.timestamp_millis(),
+            updated_ms: job.updated_at.timestamp_millis(),
+        }),
+        tool_name: role.label().to_string(),
+        summary: summary.into(),
+        elapsed_ms: (job.updated_at - job.created_at).num_milliseconds().max(0) as u64,
+        verdict: if approval {
+            WorkTraceVerdict::Staged
+        } else {
+            WorkTraceVerdict::Allowed
+        },
+        redaction_count: 0,
+    };
+    if let Some(old) = steps
+        .iter_mut()
+        .find(|s| matches!(s.kind, WorkTraceStepKind::Child(c) if c.id == job.job_id))
+    {
+        step.tool_name.clone_from(&old.tool_name);
+        let WorkTraceStepKind::Child(prev) = old.kind else {
+            return false;
+        };
+        use JobState::*;
+        // Receipts can arrive out of order. Do not use wall time to undo an observed transition.
+        if old == &step
+            || prev.delivered
+            || (prev.sent && !sent)
+            || (prev.state.is_terminal_prunable() && (prev.state != job.state || !delivered))
+            || matches!(
+                (prev.state, job.state),
+                (
+                    StopRequested | StopUnconfirmed | Reconciling,
+                    Running | Queued
+                ) | (StopUnconfirmed, StopRequested)
+            )
+            || (old.elapsed_ms > step.elapsed_ms
+                && sent == prev.sent
+                && !delivered
+                && matches!(job.state, Queued | Running | AwaitingApproval))
+        {
+            return false;
+        }
+        *old = step;
+    } else if role == ChildRole::Review && job.state != JobState::Running {
+        return false;
+    } else {
+        steps.push(step);
+    }
+    true
+}
+
+struct Consultation<'a> {
+    task: &'a Task<'a>,
+    record: connected::Record,
+}
+impl Drop for Consultation<'_> {
+    fn drop(&mut self) {
+        self.task.project_review(self.record.reconcile_if_running());
+    }
 }
 
 fn invalid(message: &str) -> Error {
@@ -180,11 +270,56 @@ impl<'a> Task<'a> {
         }
     }
 
+    fn project_review(&self, job: &DurableJob) -> bool {
+        let Access::Workspace(service, turn) = self.access else {
+            return true;
+        };
+        let status = match job.state {
+            JobState::Running => "Reviewing",
+            JobState::Completed => "Returned",
+            JobState::Stopped | JobState::Failed => job.state.label(),
+            _ => "Check status",
+        };
+        service.with_inner(|g| {
+            let ws = &mut g.workspace_agent;
+            if g.meta.locked || ws.gate_store.is_tombstoned(&turn.thread_id) {
+                return false;
+            }
+            let Some(t) = ws.thread_mut_by_id(&turn.thread_id) else {
+                return false;
+            };
+            if job.state == JobState::Running
+                && (t.active_run_generation != turn.run_gen
+                    || g.meta.policy_epoch != turn.policy_epoch
+                    || turn.cancel.is_cancelled())
+            {
+                return false;
+            }
+            let changed = project_child(
+                t,
+                turn.asst_msg_id,
+                job,
+                ChildRole::Review,
+                status,
+                (false, false),
+            );
+            if changed {
+                broadcast_workspace_update(g, Some(turn.thread_id.clone()));
+            }
+            changed
+        })
+    }
+
     async fn consult(&self, prompt: &str) -> Result<Value, Error> {
         if prompt.trim().is_empty() || prompt.chars().count() > 8_000 {
             return Err(invalid(
                 "Give the reviewer a short, self-contained question.",
             ));
+        }
+        if let Access::Workspace(_, turn) = self.access
+            && turn.cancel.is_cancelled()
+        {
+            return Err(Error::Cancelled);
         }
         let config = AgentServiceConfig {
             worker_binary: Some(self.worker.clone()),
@@ -193,9 +328,15 @@ impl<'a> Task<'a> {
         let child = AgentService::assignment(config, self.model, true)?;
         child.set_pacing_gate(Some(self.gate.clone()));
         let id = Uuid::new_v4();
-        let mut job = connected::Record::start(&self.dir, id, Some(self.id), self.principal, None)?;
+        let mut record =
+            connected::Record::start(&self.dir, id, Some(self.id), self.principal, None)?;
+        if !self.project_review(record.job()) {
+            record.finish(&Err(Error::Cancelled))?;
+            return Err(Error::Cancelled);
+        }
+        let mut review = Consultation { task: self, record };
         let result = run_isolated(&child, self.transport.clone(), prompt.to_owned(), None).await;
-        job.finish(&result)?;
+        review.record.finish(&result)?;
         result.map(|text| json!({"review":text, "taskId":id}))
     }
 }

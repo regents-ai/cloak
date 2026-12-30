@@ -2,18 +2,16 @@
 use super::saved_work::{SavedWork, is_quitting};
 use cloak_core::agent_home::JobState;
 use cloak_desktop_service::DesktopService;
-use cloak_desktop_service::domains::workspace_agent::{
-    WorkTraceStep, WorkTraceStepKind, format_work_duration_ms,
-};
-use cloak_ui_kit::{BrandMark, Btn, ConfirmSheet, LucideIcon, UiSurface};
+use cloak_desktop_service::domains::workspace_agent::{ChildActivity, ChildRole};
+use cloak_ui_kit::{Btn, ConfirmSheet};
 use gpui_kit::base::SelectableText;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
 use uuid::Uuid;
 
-type ShowAgentHome = Rc<dyn Fn(&mut Window, &mut App)>;
+type ShowAgentHome = Rc<dyn Fn(Uuid, &mut Window, &mut App)>;
 
 #[derive(Clone)]
 pub(super) struct ChildControls {
@@ -30,7 +28,7 @@ impl ChildControls {
         thread: Option<&super::ConversationThread>,
         grants: &[super::ProjectGrant],
         editor: &Entity<SavedWork>,
-        review: impl Fn(&mut Window, &mut App) + 'static,
+        review: impl Fn(Uuid, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             service: service.clone(),
@@ -43,73 +41,36 @@ impl ChildControls {
         }
     }
 
-    pub(super) fn row(&self, mid: u64, step: &WorkTraceStep, cx: &App) -> Option<AnyElement> {
-        let WorkTraceStepKind::Child { id, state, .. } = step.kind else {
-            return None;
-        };
-        let mut row = h_flex()
-            .id(format!("child-{id}"))
-            .min_w_0()
-            .w_full()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(BrandMark::icon(LucideIcon::Users, 14.).text_color(cx.theme().muted_foreground))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(96.))
-                    .text_sm()
-                    .truncate()
-                    .child(step.tool_name.clone()),
-            )
-            .child(UiSurface::quiet(step.summary.clone(), cx))
-            .when_some(
-                (step.elapsed_ms > 0).then(|| format_work_duration_ms(step.elapsed_ms)),
-                |r, time| r.child(UiSurface::quiet(time, cx)),
-            );
+    pub(super) fn action(&self, mid: u64, child: ChildActivity) -> Option<AnyElement> {
+        use JobState::*;
+        let id = child.id;
         let c = self.clone();
-        let kind = step.kind;
-        let button = match state {
-            JobState::Completed if self.has_project => Btn::ghost(
-                format!("child-open-{id}"),
-                "Open result",
-                move |_, w, cx| c.open(mid, kind, w, cx),
-            ),
-            JobState::Queued | JobState::Running if self.has_project => {
-                Btn::ghost(format!("child-stop-{id}"), "Stop", move |_, w, cx| {
-                    c.open(mid, kind, w, cx)
-                })
+        let show = self.review.clone();
+        let review = move |_: &ClickEvent, w: &mut Window, cx: &mut App| show(id, w, cx);
+        let open = move |_: &ClickEvent, w: &mut Window, cx: &mut App| c.open(mid, child, w, cx);
+        let key = format!("child-review-{id}");
+        let button = match child.state {
+            Reconciling | StopUnconfirmed => Btn::ghost(key, "Check status", review),
+            _ if child.role == ChildRole::Review => return None,
+            Completed if self.has_project => {
+                Btn::ghost(format!("child-open-{id}"), "Open result", open)
             }
-            JobState::Completed | JobState::Running | JobState::Queued => Btn::ghost(
-                format!("child-review-{id}"),
-                "Agent Home",
-                move |_, w, cx| (c.review)(w, cx),
-            ),
-            JobState::AwaitingApproval | JobState::Reconciling | JobState::StopUnconfirmed => {
-                Btn::ghost(format!("child-review-{id}"), "Review", move |_, w, cx| {
-                    (c.review)(w, cx)
-                })
+            Queued | Running if self.has_project && child.role == ChildRole::Gemini => {
+                Btn::ghost(format!("child-stop-{id}"), "Stop", open)
             }
-            _ => return Some(row.into_any_element()),
+            AwaitingApproval => Btn::ghost(key, "Review", review),
+            Completed | Running | Queued | SuspendedOnSleep => Btn::ghost(key, "Agents", review),
+            _ => return None,
         };
-        row = row.child(button.xsmall());
-        Some(row.into_any_element())
+        Some(button.xsmall().into_any_element())
     }
 
-    fn open(&self, mid: u64, kind: WorkTraceStepKind, w: &mut Window, cx: &mut App) {
-        let WorkTraceStepKind::Child {
-            id,
-            state,
-            delivered,
-        } = kind
-        else {
-            return;
-        };
+    fn open(&self, mid: u64, child: ChildActivity, w: &mut Window, cx: &mut App) {
+        let id = child.id;
         if is_quitting(cx) || !self.current(mid, id, cx) {
             return;
         }
-        let stop = state != JobState::Completed;
+        let stop = child.state != JobState::Completed;
         let (svc, tid, win, controls) = (
             self.service.clone(),
             self.thread.clone(),
@@ -147,7 +108,7 @@ impl ChildControls {
                                 c.draft(mid, id, true, w, cx);
                             }))
                         })
-                        .when(ok && !delivered, |r| {
+                        .when(ok && !child.delivered, |r| {
                             let c = controls.clone();
                             r.child(Btn::ghost("child-continue", "Continue", move |_, w, cx| {
                                 c.draft(mid, id, false, w, cx);

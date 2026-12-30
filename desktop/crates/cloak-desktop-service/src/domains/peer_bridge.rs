@@ -79,6 +79,7 @@ pub struct PeerProjectOptIn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerHandoffSummary {
     pub proposal_id: Uuid,
+    pub delegated_to: Option<Uuid>,
     pub project_name: String,
     pub project_enabled: bool,
     pub peer_route: String,
@@ -648,6 +649,11 @@ pub(super) fn handoff_summary(
         let base = root.file_name().and_then(|s| s.to_str()).unwrap_or("");
         out.items.push(PeerHandoffSummary {
             proposal_id: p.proposal_id,
+            delegated_to: if p.delegated {
+                p.to_peer.parse().ok()
+            } else {
+                None
+            },
             project_name: clean_label(base, 32, "project"),
             project_enabled,
             peer_route: format!(

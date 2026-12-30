@@ -1,10 +1,9 @@
 use super::*;
-use crate::domains::workspace_agent::{
-    ConversationThread, WorkTraceStep, WorkTraceStepKind, WorkTraceVerdict,
-};
+use crate::domains::workspace_agent::{ChildRole, ConversationThread};
 use crate::service::broadcast_workspace_update;
 use cloak_core::agent_home::AgentHomeError;
 use cloak_pack_peer_bridge::shield::{sanitize_inbound_preview, sanitize_outbound_message};
+use cloak_pack_peer_bridge::workers::CliWorkerState;
 
 // The journal contains control data. Prompt, answer, filesystem paths and provider secrets stay out of it.
 #[derive(Clone, Serialize, Deserialize)]
@@ -18,6 +17,8 @@ pub(super) struct Binding {
     pub epoch: u64,
     pub route: String,
     pub destination: Destination,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ChildRole>,
     pub target: Uuid,
     pub app: Option<Uuid>,
     pub revision: Option<Uuid>,
@@ -69,45 +70,37 @@ pub(super) fn busy(state: JobState) -> bool {
 }
 
 pub(super) fn outcome(job: &DurableJob) -> &'static str {
-    if job.state == JobState::AwaitingApproval && job.proposal_id.is_none() {
-        return "Review changes";
-    }
-    if job.state == JobState::Failed
-        && let Some(outcome) = job.checkpoint_json.as_ref().and_then(|v| v.get("state"))
-        && let Ok(worker) = serde_json::from_value::<cloak_pack_peer_bridge::workers::CliWorkerState>(
-            outcome.clone(),
-        )
-    {
-        return worker.label();
-    }
-    if job.state == JobState::StopUnconfirmed
-        && binding(job).is_some_and(|b| b.destination == Destination::Peer)
-    {
-        return "Can’t recall message";
-    }
-    state_label(job.state)
-}
-
-pub(super) fn state_label(state: JobState) -> &'static str {
-    match state {
+    let scope = binding(job);
+    let peer = scope
+        .as_ref()
+        .is_some_and(|b| b.destination == Destination::Peer);
+    let sent = scope.as_ref().is_some_and(|b| b.seq.is_some());
+    let checkpoint = job.checkpoint_json.as_ref();
+    match job.state {
+        JobState::AwaitingApproval if job.proposal_id.is_none() => "Review changes",
+        JobState::Running if sent => "Sent",
+        JobState::Running if peer || checkpoint.is_none_or(|v| v["workerId"].is_null()) => {
+            "Preparing"
+        }
+        JobState::Running if checkpoint.is_some_and(|v| v["state"] == "stopping") => "Stopping",
+        JobState::Completed if scope.is_some_and(|b| b.delivered) => "Passed to Quill",
+        JobState::Completed if peer => "Replied",
+        JobState::StopUnconfirmed if sent => "Can’t recall message",
+        JobState::Failed => checkpoint
+            .and_then(|v| serde_json::from_value::<CliWorkerState>(v["state"].clone()).ok())
+            .map_or("Failed", |v| v.label()),
         JobState::AwaitingApproval => "Pending approval",
-        JobState::Queued => "Queued",
         JobState::Running => "Working",
         JobState::Completed => "Ready",
-        JobState::Failed => "Failed",
-        JobState::Cancelled => "Cancelled",
-        JobState::Stopped => "Stopped",
-        JobState::StopRequested => "Stopping",
         JobState::StopUnconfirmed => "Stop unconfirmed",
+        JobState::Queued | JobState::Cancelled | JobState::Stopped | JobState::StopRequested => {
+            job.state.label()
+        }
         _ => "Check status",
     }
 }
 
 pub(super) fn project(g: &mut ServiceInner, job: &DurableJob) {
-    project_named(g, job, None);
-}
-
-fn project_named(g: &mut ServiceInner, job: &DurableJob, title: Option<String>) {
     let Some(b) = binding(job) else { return };
     if g.meta.locked || g.workspace_agent.gate_store.is_tombstoned(&b.thread) {
         return;
@@ -115,12 +108,12 @@ fn project_named(g: &mut ServiceInner, job: &DurableJob, title: Option<String>) 
     let Some(t) = g.workspace_agent.thread_mut_by_id(&b.thread) else {
         return;
     };
-    if project_row(t, job, &b, title) {
+    if project_row(t, job, &b) {
         broadcast_workspace_update(g, Some(b.thread));
     }
 }
 
-// Saved chats keep the title. State may have advanced after the last chat checkpoint.
+// State may have advanced after the last chat checkpoint.
 pub(crate) fn restore_children(dir: &Path, threads: &mut [std::sync::Arc<ConversationThread>]) {
     if threads.is_empty() {
         return;
@@ -129,69 +122,22 @@ pub(crate) fn restore_children(dir: &Path, threads: &mut [std::sync::Arc<Convers
     for job in rows.iter().rev() {
         let Some(b) = binding(job) else { continue };
         if let Some(t) = threads.iter_mut().find(|t| t.id == b.thread) {
-            project_row(std::sync::Arc::make_mut(t), job, &b, None);
+            project_row(std::sync::Arc::make_mut(t), job, &b);
         }
     }
 }
 
-fn project_row(
-    t: &mut ConversationThread,
-    job: &DurableJob,
-    b: &Binding,
-    title: Option<String>,
-) -> bool {
-    if !t
-        .messages
-        .iter()
-        .any(|m| m.id == b.message && m.role == "assistant")
-    {
-        return false;
-    }
-    let steps = &mut t.work_traces.entry(b.message).or_default().steps;
-    let approval = job.state == JobState::AwaitingApproval;
-    let mut step = WorkTraceStep {
-        kind: WorkTraceStepKind::Child {
-            id: job.job_id,
-            state: job.state,
-            delivered: b.delivered,
-        },
-        tool_name: title.unwrap_or_else(|| b.destination.name().to_string()),
-        summary: outcome(job).into(),
-        elapsed_ms: (job.updated_at - job.created_at).num_milliseconds().max(0) as u64,
-        verdict: if approval {
-            WorkTraceVerdict::Staged
-        } else {
-            WorkTraceVerdict::Allowed
-        },
-        redaction_count: 0,
+fn project_row(t: &mut ConversationThread, job: &DurableJob, b: &Binding) -> bool {
+    let role = match b.destination {
+        Destination::Gemini => ChildRole::Gemini,
+        Destination::Peer => b.role.filter(|r| r.is_peer()).unwrap_or(ChildRole::Peer),
     };
-    if let Some(old) = steps
-        .iter_mut()
-        .find(|s| matches!(s.kind, WorkTraceStepKind::Child{id,..} if id == job.job_id))
-    {
-        step.tool_name.clone_from(&old.tool_name);
-        if old == &step || old.elapsed_ms > step.elapsed_ms {
-            return false;
-        }
-        if matches!(
-            old.kind,
-            WorkTraceStepKind::Child {
-                delivered: true,
-                ..
-            }
-        ) && !b.delivered
-        {
-            return false;
-        }
-        if matches!(old.kind, WorkTraceStepKind::Child{state,..} if state.is_terminal_prunable() && !job.state.is_terminal_prunable())
-        {
-            return false;
-        }
-        *old = step;
-    } else {
-        steps.push(step);
-    }
-    true
+    let sent = b.seq.is_some()
+        || job
+            .checkpoint_json
+            .as_ref()
+            .is_some_and(|v| !v["workerId"].is_null());
+    super::super::project_child(t, b.message, job, role, outcome(job), (sent, b.delivered))
 }
 
 pub(super) fn masked_result(dir: &Path, answer: &str) -> Result<String, Error> {
@@ -267,7 +213,6 @@ impl Context<'_> {
         target: &local::Target,
         input: &Value,
         previous: Option<Uuid>,
-        title: &str,
     ) -> Result<(DurableJob, bool), Error> {
         if call.trim().is_empty() {
             return Err(UNAVAILABLE);
@@ -312,6 +257,7 @@ impl Context<'_> {
             route: t.route_id.clone(),
             epoch: t.policy_epoch,
             destination: target.kind,
+            role: Some(target.role),
             target: target.id,
             app: target.address.parse().ok(),
             revision: target.revision,
@@ -342,25 +288,27 @@ impl Context<'_> {
         let row = journal(&self.dir)?
             .start_once(row)
             .map_err(|_| Error::ActionFailed("reservation_failed"))?;
-        // Only the saved chat may retain a masked title. The journal never gets the user's text.
-        let label = if target.kind == Destination::Gemini {
-            "Gemini · Cloud"
-        } else {
-            &target.label
-        };
-        self.service
-            .with_inner(|g| project_named(g, &row, Some(format!("{label} · {title}"))));
+        self.service.with_inner(|g| project(g, &row));
         Ok((row, true))
     }
 
     pub(super) fn present(&self, job: &DurableJob, consume: bool) -> Result<Value, Error> {
         let b = binding(job).ok_or(UNAVAILABLE)?;
         self.service.with_inner(|g| project(g, job));
-        let mut status = json!({"taskId":job.job_id,"state":job.state,"targetId":b.target,"status":outcome(job)});
+        let mut status = json!({
+            "taskId": job.job_id,
+            "state": job.state,
+            "targetId": b.target,
+            "status": outcome(job)
+        });
         if job.state == JobState::AwaitingApproval {
             status["next"] = json!("Review in Cloak");
         } else if job.state == JobState::StopUnconfirmed && b.destination == Destination::Peer {
-            status["next"] = json!("Already delivered messages cannot be recalled.");
+            status["next"] = json!(if b.seq.is_some() {
+                "Already delivered messages cannot be recalled."
+            } else {
+                "Check Agent Home to verify whether this message was sent."
+            });
         } else if job.state == JobState::Completed && b.delivered {
             status["delivered"] = json!(true);
         } else if job.state == JobState::Completed && consume {
@@ -389,6 +337,7 @@ impl Context<'_> {
                     true
                 })?;
                 self.service.with_inner(|g| project(g, &latest));
+                status["status"] = json!(outcome(&latest));
                 status["result"] = json!(result);
             } else {
                 status["next"] = json!("Result unavailable in this session. Check Agent Home.");

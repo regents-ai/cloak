@@ -20,6 +20,7 @@ pub mod saved_work;
 mod shield;
 mod sidebar;
 mod state;
+mod team;
 mod welcome;
 
 use self::break_ui::{ChatRenderData, build_worst_case_data, synth_huge_message};
@@ -68,7 +69,7 @@ use cloak_desktop_service::domains::workspace_agent::{
 use cloak_desktop_service::{
     AgentRunState, BoundlessRailKind, BoundlessSessionScopeKind, ChatMode, ConversationThread,
     DesktopService, MessageCompletionStatus, ProjectGrant, SaveAckScope, WorkspaceAgentSnapshot,
-    WorkspaceMessage, parse_usd_micros_checked, validate_boundless_session_budget,
+    parse_usd_micros_checked, validate_boundless_session_budget,
 };
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination as Dest, CloudSubRoute, LocalSubRoute, RegentsSubRoute,
@@ -1552,7 +1553,7 @@ fn collect_guidance_items(
     if let Some(el) = t.and_then(|tr| cloud_review::cloud_disclosure_card(tr, &ctx, cx)) {
         items.push(el);
     }
-    if let Some(tr) = t.filter(|t| t.run_state.is_active()) {
+    if let Some(tr) = t.filter(|t| t.run_state.is_active() && !state::team_running(t)) {
         let act = chat_activity_label(tr, &ctx.service, "Saving and verifying reviewed files")
             .unwrap_or_else(|| "Working".into());
         items.push(
@@ -1703,10 +1704,7 @@ fn render_virtualized_transcript(
         vc.ui.read(cx).scroller.state.clone(),
         data.is_huge_virtual_10k,
     );
-    let msgs: Arc<[WorkspaceMessage]> = t
-        .map(|t| Arc::clone(&t.messages))
-        .unwrap_or_else(|| Arc::from(Vec::new()));
-    let traces = t.map(|t| t.work_traces.clone()).unwrap_or_default();
+    let history = data.active_thread.clone();
     let (exp, ui_tr, ui_hv) = (
         vc.ui.read(cx).s.expanded_work_traces.clone(),
         vc.ui.clone(),
@@ -1748,15 +1746,9 @@ fn render_virtualized_transcript(
             t,
             &vc.ws.grants,
             &ctx.saved_work,
-            move |w, cx| {
+            move |id, w, cx| {
                 if c.is_live_unlocked_normal(cx) {
-                    c.navigate(
-                        Dest::Apps {
-                            sub: AppsSubRoute::AgentHome,
-                        },
-                        w,
-                        cx,
-                    );
+                    c.parent.update(cx, |ws, cx| ws.review_child(id, w, cx));
                 }
             },
         )
@@ -1786,9 +1778,9 @@ fn render_virtualized_transcript(
                 cx,
             ))
         })
-        .child(render_message_scroller("chat-message-scroller", sc_st, move |ix, _, cx| {
+        .child(render_message_scroller("chat-message-scroller", sc_st, move |ix, window, cx| {
             let preview = is_huge.then(|| synth_huge_message(ix));
-            let Some(msg) = preview.as_ref().or_else(|| msgs.get(ix)) else {
+            let Some(msg) = preview.as_ref().or_else(|| history.as_ref()?.messages.get(ix)) else {
                 return div().into_any_element();
             };
             let (is_user, mid) = (msg.role == "user", msg.id);
@@ -1840,22 +1832,20 @@ fn render_virtualized_transcript(
                 }));
             }
             let trace = (!is_user && !is_huge)
-                .then(|| traces.get(&mid))
+                .then(|| history.as_ref()?.work_traces.get(&mid))
                 .flatten()
                 .filter(|tr| tr.has_visible_work())
                 .map(|tr| {
                     let (key, uc) = ((tid.clone(), mid), ui_tr.clone());
-                    render_work_trace_section("chat", mid, tr, exp.contains(&key),
+                    render_work_trace_section("chat", msg, tr, exp.get(&key).copied().unwrap_or_default(),
                         #[cfg(feature = "pack-peer-bridge")]
-                        &children, move |_, _, cx| {
+                        &children, move |open, cx| {
                         uc.update(cx, |u, cx| {
-                            if !u.s.expanded_work_traces.remove(&key) {
-                                u.s.expanded_work_traces.insert(key.clone());
-                            }
+                            u.s.expanded_work_traces.insert(key.clone(), open);
                             u.scroller.state.update(cx, |sc, cx| sc.remeasure_items(ix..ix + 1, cx));
                             cx.notify();
                         });
-                    }, cx)
+                    }, (window, cx))
                 });
             let rcpt_bar = (!is_huge)
                 .then_some(live.as_deref())

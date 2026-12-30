@@ -643,6 +643,7 @@ impl AppsUiState {
         self.hermes_cloud_audit = None;
         self.agent_home = Default::default();
         self.selected_domain_filter = None;
+        self.selected_item_id = None;
         self.draft_preview = None;
         self.peer_patch.clear();
         self.clear_request_inspection();

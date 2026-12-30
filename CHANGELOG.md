@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Expand **Team** in Quill chat to see Nanocode reviews, handoffs to connected agents and returned results.
+
 - In Local Voice and dictation, two ribbons follow your voice and form 13-piece icons when you mention a Cloak integration.
 
 ## v0.12.0-beta.6 (macOS Beta) — 2026-12-28

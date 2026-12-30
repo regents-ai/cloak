@@ -249,7 +249,7 @@ impl DesktopService {
             && g.workspace_agent.thread_by_id(thread).is_some_and(|t|
                 t.project_grant_id.as_ref().and_then(|grant|g.workspace_agent.grants.get(grant)).is_some_and(|grant| !grant.revoked)
                 && t.work_traces.get(&message).is_some_and(|trace| trace.steps.iter().any(|s|
-                    matches!(s.kind, workspace_agent::WorkTraceStepKind::Child {id: child,..} if child==id)))))
+                    matches!(s.kind, workspace_agent::WorkTraceStepKind::Child(child) if child.id == id)))))
     }
 
     /// Scope shared Chat controls to the same receipt that the originating assistant can see.

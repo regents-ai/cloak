@@ -1,6 +1,6 @@
 //! Human-readable activity for the Agent Home journal.
 use super::{AGENT_TURN_OP_ID, ASSIGNMENT_OP_ID, CONSULT_OP_ID, JobRow};
-use cloak_core::agent_home::{DurableJob, JobState};
+use cloak_core::agent_home::DurableJob;
 use cloak_core::security_profile::DoorRoute;
 use cloak_ui_kit::Format;
 
@@ -15,101 +15,78 @@ pub(super) fn title(job: &JobRow) -> String {
         match job.op_id.as_str() {
             AGENT_TURN_OP_ID => "Agent",
             ASSIGNMENT_OP_ID => "Connected task",
-            CONSULT_OP_ID => "Subagent",
+            CONSULT_OP_ID => "Review",
             other => other,
         },
         short_id(job)
     )
 }
 
-pub(super) fn summary(job: &DurableJob) -> String {
-    if let Some(outcome) = cloak_desktop_service::domains::agent_home::task_outcome(job) {
-        return outcome.into();
-    }
-    if let Some(r) = job
-        .stop_unconfirmed_reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return r.to_owned();
-    }
+pub(super) fn summary(job: &DurableJob, caller: Option<&'static str>, reviews: usize) -> String {
+    let outcome = cloak_desktop_service::domains::agent_home::task_outcome(job);
     if job.op_id == CONSULT_OP_ID {
+        let detail = outcome.unwrap_or("Independent · No tools or folder access");
         return job.parent_job_id.map_or_else(
-            || "Independent review".to_owned(),
-            |id| {
-                format!(
-                    "For task {} · No tools or folder access",
-                    &id.to_string()[..8]
-                )
-            },
+            || detail.to_owned(),
+            |id| format!("For task {} · {detail}", &id.to_string()[..8]),
         );
     }
-    if job.op_id == ASSIGNMENT_OP_ID {
-        let route = job
-            .checkpoint_json
-            .as_ref()
-            .and_then(|v| {
-                v["selectedRoute"]
-                    .as_str()
-                    .or_else(|| v["requestedRoute"].as_str())
-            })
-            .and_then(DoorRoute::from_cli_slug)
-            .map_or("Connected app", DoorRoute::display_name);
-        let count = job.output_resource_ids.len();
-        return if count > 0 {
-            format!(
-                "{route} · {}",
-                Format::plural(count, "model reply", "model replies")
-            )
-        } else {
-            route.to_owned()
-        };
-    }
     let mut parts = Vec::new();
-    if let Some(pid) = job.proposal_id {
-        let s: String = pid.to_string().chars().take(8).collect();
-        parts.push(format!("Proposal {s}"));
-    }
-    if job.checkpoint_json.is_some() {
-        parts.push("checkpoint saved".into());
-    }
-    if !job.output_resource_ids.is_empty() {
-        parts.push(Format::plural(
-            job.output_resource_ids.len(),
-            "output artifact",
-            "output artifacts",
+    let connected = job.op_id == ASSIGNMENT_OP_ID;
+    if connected {
+        parts.push(format!(
+            "From {} → Nanocode",
+            caller.unwrap_or("connected app")
         ));
+        if let Some(meta) = &job.checkpoint_json
+            && let Some(slug) = meta["selectedRoute"]
+                .as_str()
+                .or_else(|| meta["requestedRoute"].as_str())
+            && let Some(route) = DoorRoute::from_cli_slug(slug)
+        {
+            parts.push(route.display_name().into());
+        }
+    } else if let Some(detail) = outcome.or_else(|| {
+        job.stop_unconfirmed_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }) {
+        return detail.into();
+    } else {
+        if let Some(pid) = job.proposal_id {
+            parts.push(format!("Proposal {}", &pid.to_string()[..8]));
+        }
+        if job.checkpoint_json.is_some() {
+            parts.push("checkpoint saved".into());
+        }
+        let holds = job.spend_reservation_ids.len();
+        if holds != 0 {
+            parts.push(Format::plural(
+                holds,
+                "spend reservation",
+                "spend reservations",
+            ));
+        }
     }
-    if !job.spend_reservation_ids.is_empty() {
-        parts.push(Format::plural(
-            job.spend_reservation_ids.len(),
-            "spend reservation",
-            "spend reservations",
-        ));
+    let count = job.output_resource_ids.len();
+    if count > 0 {
+        let (one, many) = if connected {
+            ("model reply", "model replies")
+        } else {
+            ("output artifact", "output artifacts")
+        };
+        parts.push(Format::plural(count, one, many));
+    }
+    if reviews > 0 {
+        parts.push(Format::plural(reviews, "review", "reviews"));
+    }
+    if let Some(reason) = outcome {
+        parts.push(reason.to_owned());
     }
     if parts.is_empty() {
         "Saved in Activity".into()
     } else {
         parts.join(" · ")
-    }
-}
-
-pub(super) fn label(state: JobState) -> &'static str {
-    match state {
-        JobState::Drafted => "Drafted",
-        JobState::Rehearsing => "Rehearsing",
-        JobState::AwaitingApproval => "Awaiting approval",
-        JobState::Queued => "Queued",
-        JobState::Running => "Running",
-        JobState::StopRequested => "Stopping",
-        JobState::Stopped => "Stopped",
-        JobState::StopUnconfirmed => "Needs review",
-        JobState::SuspendedOnSleep => "Suspended on sleep",
-        JobState::Reconciling => "Needs recovery",
-        JobState::Completed => "Completed",
-        JobState::PartialCompleted => "Partial (recoverable)",
-        JobState::Failed => "Failed",
-        JobState::Cancelled => "Cancelled",
     }
 }

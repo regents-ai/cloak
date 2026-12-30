@@ -44,15 +44,6 @@ enum Destination {
     Peer,
 }
 
-impl Destination {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Gemini => "Gemini · Cloud",
-            Self::Peer => "Project peer",
-        }
-    }
-}
-
 struct Context<'a> {
     service: &'a DesktopService,
     turn: &'a AgentTurnTask,
@@ -185,11 +176,9 @@ pub(crate) fn continuation(service: &DesktopService, turn: &AgentTurnTask) -> Op
                         trace.steps.iter().any(|s| {
                             matches!(
                                 s.kind,
-                                workspace_agent::WorkTraceStepKind::Child {
-                                    state: JobState::Completed,
-                                    delivered: false,
-                                    ..
-                                }
+                                workspace_agent::WorkTraceStepKind::Child(c)
+                                    if c.state == JobState::Completed && !c.delivered
+                                    && c.role != workspace_agent::ChildRole::Review
                             )
                         })
                     })

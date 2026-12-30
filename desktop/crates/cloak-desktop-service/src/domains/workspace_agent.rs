@@ -231,12 +231,9 @@ impl ConversationThread {
     }
 
     pub(crate) fn has_child_tasks(&self, message: u64) -> bool {
-        self.work_traces.get(&message).is_some_and(|trace| {
-            trace
-                .steps
-                .iter()
-                .any(|s| matches!(s.kind, WorkTraceStepKind::Child { .. }))
-        })
+        self.work_traces
+            .get(&message)
+            .is_some_and(WorkTraceSummary::has_team)
     }
 
     pub(crate) fn clear_streaming_flags(&mut self) {
@@ -3388,7 +3385,14 @@ impl DesktopService {
             let has_messages = !msgs.is_empty();
             for m in &msgs {
                 if let Some(trace) = src.work_traces.get(&m.id) {
-                    forked.work_traces.insert(m.id, trace.clone());
+                    // A fork has no authority over the original conversation's assignments.
+                    let mut trace = trace.clone();
+                    trace
+                        .steps
+                        .retain(|s| !matches!(s.kind, WorkTraceStepKind::Child(_)));
+                    if trace.has_visible_work() {
+                        forked.work_traces.insert(m.id, trace);
+                    }
                 }
             }
             forked.messages = Arc::from(msgs);

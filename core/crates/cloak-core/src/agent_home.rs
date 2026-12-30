@@ -567,6 +567,26 @@ pub enum JobState {
 }
 
 impl JobState {
+    pub const fn label(self) -> &'static str {
+        use JobState::*;
+        match self {
+            Drafted => "Drafted",
+            Rehearsing => "Rehearsing",
+            AwaitingApproval => "Awaiting approval",
+            Queued => "Queued",
+            Running => "Running",
+            StopRequested => "Stopping",
+            Stopped => "Stopped",
+            StopUnconfirmed => "Needs review",
+            SuspendedOnSleep => "Suspended on sleep",
+            Reconciling => "Needs recovery",
+            Completed => "Completed",
+            PartialCompleted => "Partial (recoverable)",
+            Failed => "Failed",
+            Cancelled => "Cancelled",
+        }
+    }
+
     /// Returns `true` only for completed/finalized history safe to prune when the journal reaches capacity.
     /// Active, stopping, unconfirmed, suspended, reconciling, and partially completed jobs are NEVER pruned.
     pub const fn is_terminal_prunable(self) -> bool {

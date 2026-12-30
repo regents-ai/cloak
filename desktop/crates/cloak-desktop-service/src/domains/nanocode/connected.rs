@@ -137,14 +137,23 @@ impl Record {
             Err(_) => JobState::Failed,
         })
     }
+    pub(super) fn job(&self) -> &DurableJob {
+        &self.job
+    }
+
+    pub(super) fn reconcile_if_running(&mut self) -> &DurableJob {
+        if self.job.state == JobState::Running && self.save(JobState::Reconciling).is_err() {
+            self.job.state = JobState::Reconciling;
+            self.job.updated_at = Utc::now();
+        }
+        &self.job
+    }
 }
 
 impl Drop for Record {
     fn drop(&mut self) {
         // A dropped request is not evidence that a dispatched prediction was free or stopped.
-        if self.job.state == JobState::Running {
-            let _ = self.save(JobState::Reconciling);
-        }
+        let _ = self.reconcile_if_running();
     }
 }
 
