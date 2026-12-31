@@ -879,6 +879,7 @@ impl WorkspaceWindow {
             self.close_review(window, cx);
         }
         self.update_apps_ui(cx, |st| {
+            st.clear_request_inspection();
             st.active_tab = tab;
             st.clear_notice();
         });

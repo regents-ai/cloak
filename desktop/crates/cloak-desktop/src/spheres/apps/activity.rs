@@ -12,13 +12,16 @@ use super::state::{
     reject_store_and_lock_symlink, store_notice,
 };
 use crate::integration_shell::PostureRequirement;
+use crate::shared_shell::LayoutTier;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::app_platform::{
     DEFAULT_JOURNAL_MAX_BYTES, DomainMcpDescriptor, domain_mcp_registry, read_bounded_json,
 };
 use cloak_core::permissions::{ContextPermissionScope, PermissionDuration, PermissionGrant};
+use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::ActivityEntryDto;
 use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
+use cloak_desktop_service::domains::types::{DoorRoutingOutcome, DoorTransportKind};
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
     BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, LucideIcon, NoticeTone, PageHeader,
@@ -35,7 +38,7 @@ const MATRIX_JSON: &str = include_str!("../../../../../../reference/mcp-authz-ma
 const CATS: &[(&str, &str)] = &[
     ("All", "All"),
     ("Firewall", "Firewall"),
-    ("MCP", "MCP"),
+    ("Permissions", "Permissions"),
     ("Proposals", "Proposals"),
     ("Lifecycle", "Lifecycle"),
 ];
@@ -106,7 +109,7 @@ fn door_row(e: &ActivityEntryDto) -> LiveActivityRow {
             Format::thousands(e.duration_ms)
         ),
         outcome,
-        timestamp_label: e.timestamp.format("%b %d · %H:%M UTC").to_string(),
+        timestamp_label: e.timestamp.format("%b %d · %H:%M:%S UTC").to_string(),
     }
 }
 
@@ -139,6 +142,7 @@ fn render_act_row(
     r: &LiveActivityRow,
     ix: usize,
     expanded: bool,
+    compact: bool,
     cx: &mut Context<WorkspaceWindow>,
 ) -> AnyElement {
     let tone = match r.outcome {
@@ -176,14 +180,14 @@ fn render_act_row(
         .when(!system, |el| {
             el.child(StatusPill::label(r.outcome, tone, cx))
         })
-        .when(r.request_id.is_none(), |el| {
+        .when(!compact, |el| {
             let ts = UiSurface::quiet(r.timestamp_label.clone(), cx);
             el.child(ts.font_features(ThemeTokens::tabular_nums()))
         });
     let id_el = r
         .request_id
         .map_or_else(|| ("apps-act-row", ix).into(), ElementId::Uuid);
-    let (title, sub) = if system {
+    let (title, mut sub) = if system {
         let title = r
             .detail
             .strip_prefix("Deep link navigated to sphere '")
@@ -216,6 +220,10 @@ fn render_act_row(
             format!("{} · {}", Format::middle_truncate(&r.source, 36), r.detail),
         )
     };
+    if compact {
+        sub.push_str(" · ");
+        sub.push_str(&r.timestamp_label);
+    }
     let item = VirtualList::row(
         id_el,
         48.0,
@@ -228,14 +236,17 @@ fn render_act_row(
     let Some(id) = r.request_id else {
         return item.into_any_element();
     };
-    let lbl = format!("Inspect request from {} · {}", r.source, r.title);
+    let lbl = format!(
+        "Inspect request from {} · {} · {} · {}",
+        r.source, r.title, r.outcome, r.timestamp_label
+    );
     item.role(Role::Button)
         .aria_label(lbl)
         .tab_index(0)
         .cursor_pointer()
         .hover(|s| s.bg(cx.theme().accent))
         .focus_visible(|s| s.bg(cx.theme().accent))
-        .on_click(cx.listener(move |t, _, w, cx| t.inspect_door_request(id, &[], w, cx)))
+        .on_click(cx.listener(move |t, _, w, cx| t.inspect_door_request(id, w, cx)))
         .test_support()
         .into_any_element()
 }
@@ -317,13 +328,7 @@ impl WorkspaceWindow {
         .flatten()
     }
 
-    pub fn inspect_door_request(
-        &mut self,
-        id: Uuid,
-        _recent: &[ActivityEntryDto],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn inspect_door_request(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_review.is_some() {
             self.close_review(window, cx);
         }
@@ -398,7 +403,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (mode, recent) = (self.break_ui_mode(cx), self.current_door_activity(cx));
-        let locked = self.session.read(cx).locked;
+        let locked = stamp.locked || self.session.read(cx).locked;
         if locked || (recent.is_none() && mode == BreakUiMode::Normal) {
             self.apps_ui_mut(cx).clear_request_inspection();
             let body = "Unlock Cloak or wait for your session to refresh.";
@@ -407,16 +412,41 @@ impl WorkspaceWindow {
                 .render(cx)
                 .into_any_element();
         }
-        let recent = recent.unwrap_or_default();
-        if let Some(id) = ui.pending_inspect_request_id {
-            let routing = if mode != BreakUiMode::Normal {
-                Some(preview_routing_snapshot(mode, stamp))
-            } else {
+        // Keep the same search while viewing a route or its receipt.
+        let (search_state, search_field) = SearchInput::keyed(
+            "apps-activity-search-input",
+            "App, action or status",
+            stamp.service_generation,
+            window,
+            cx,
+        );
+        let compact =
+            LayoutTier::from_viewport(window.viewport_size().width, window.rem_size()).is_compact();
+        let cloud_hidden = mode == BreakUiMode::Normal
+            && (stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly);
+        let routing = || {
+            let mut snap = if mode == BreakUiMode::Normal {
                 self.service
                     .door_routing_map_snapshot(stamp.service_generation)
-                    .ok()
+                    .ok()?
+            } else {
+                preview_routing_snapshot(mode, stamp)
             };
-            return self.render_privacy_inspector(id, &recent, routing.as_ref(), stamp, mode, cx);
+            if cloud_hidden {
+                snap.active_cooldowns.clear();
+                snap.events.retain(|event| {
+                    event.transport == DoorTransportKind::Local
+                        || event.outcome == DoorRoutingOutcome::Blocked
+                });
+            }
+            Some(snap)
+        };
+        if let Some(id) = ui.pending_inspect_request_id {
+            let snapshot = routing();
+            let event = snapshot
+                .as_ref()
+                .and_then(|s| s.events.iter().find(|e| e.id == id));
+            return self.render_privacy_inspector(id, event, cx);
         }
         let view_tabs = SectionTabs::view_choices(
             "act-view",
@@ -429,8 +459,7 @@ impl WorkspaceWindow {
             cx,
         );
         if ui.activity_view_mode == LiveActivityViewMode::Routing {
-            let sub =
-                format!("Live paths, fallbacks & Privacy Shield · Cloak Door port {door_port}");
+            let sub = format!("Recent requests on port {door_port}");
             let header = PageHeader::new("Live Routing Map")
                 .compact()
                 .subtitle(sub)
@@ -442,12 +471,14 @@ impl WorkspaceWindow {
                 .min_w_0()
                 .gap_3()
                 .child(header)
-                .child(self.render_routing_map_view(stamp, mode, cx))
+                .child(self.render_routing_map_view(routing(), cloud_hidden, compact, cx))
                 .into_any_element();
         }
         let live_rows = if mode != BreakUiMode::Normal {
             Vec::new()
-        } else if let Some(rows) = self.load_activity_rows(ui, &recent, cx) {
+        } else if let Some(rows) =
+            self.load_activity_rows(ui, recent.as_deref().unwrap_or_default(), cx)
+        {
             rows
         } else {
             return PostureBanner::new(NoticeTone::Neutral, "Activity unavailable")
@@ -458,21 +489,23 @@ impl WorkspaceWindow {
             live_rows.iter().map(|r| r.seq).max().unwrap_or(0),
             ui.activity_filter(),
         );
-        let (search_state, search_field) = SearchInput::keyed(
-            "apps-activity-search-input",
-            "Filter app, tool or action",
-            stamp.service_generation,
-            window,
-            cx,
-        );
-        let q = search_state.read(cx).value().trim().to_ascii_lowercase();
+        let q = search_state.read(cx).value().trim().to_lowercase();
         let rows: Vec<_> = live_rows
             .into_iter()
             .chain(build_extra_activity_rows(mode, max_seq))
+            .filter(|r| cat == "All" || r.category == cat)
             .filter(|r| {
-                let cat_ok = cat == "All" || r.category == cat;
-                let hay = [r.title.as_str(), r.source.as_str(), r.detail.as_str()];
-                cat_ok && (q.is_empty() || hay.iter().any(|s| s.to_ascii_lowercase().contains(&q)))
+                q.is_empty()
+                    || [
+                        r.title.as_str(),
+                        &r.source,
+                        &r.detail,
+                        r.outcome,
+                        r.category,
+                        &r.timestamp_label,
+                    ]
+                    .iter()
+                    .any(|text| text.to_lowercase().contains(&q))
             })
             .collect();
         let count = rows.len();
@@ -542,7 +575,7 @@ impl WorkspaceWindow {
                 (count, 48.0, 560.0),
                 Some(&scroll.read(cx).2),
                 move |_, ix, _, cx| {
-                    render_act_row(&rows[ix], ix, expanded == Some(rows[ix].seq), cx)
+                    render_act_row(&rows[ix], ix, expanded == Some(rows[ix].seq), compact, cx)
                 },
                 cx,
             )

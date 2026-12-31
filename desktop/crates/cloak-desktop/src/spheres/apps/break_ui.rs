@@ -331,7 +331,7 @@ mod imp {
     }
 
     pub fn build_extra_activity_rows(mode: BreakUiMode, base_seq: u64) -> Vec<LiveActivityRow> {
-        const CATS: &[&str] = &["Firewall", "MCP", "Proposals", "Lifecycle"];
+        const CATS: &[&str] = &["Firewall", "Permissions", "Proposals", "Lifecycle"];
         const OUTS: &[&str] = &["Allowed", "Scrubbed", "Blocked", "Logged"];
         (0..take_n(mode, 3, 1_080))
             .map(|i| {
@@ -419,15 +419,15 @@ mod imp {
                 ),
                 masked_count: masked,
                 restored_count: masked,
-                reworded_count: usize::from(worst),
+                reworded_count: usize::from(worst && !blk),
                 blocked_secret_kinds: if blk {
                     vec!["AWS Access Key".into(), "Private Key PEM".into()]
                 } else {
                     Vec::new()
                 },
-                prompt_tokens: Some(if worst { 1_284_992 } else { 1_420 }),
-                cached_prompt_tokens: Some(if worst { 980_412 } else { 980 }),
-                completion_tokens: Some(if worst { 14_285 } else { 310 }),
+                prompt_tokens: (!blk).then_some(if worst { 1_284_992 } else { 1_420 }),
+                cached_prompt_tokens: (!blk).then_some(if worst { 980_412 } else { 980 }),
+                completion_tokens: (!blk).then_some(if worst { 14_285 } else { 310 }),
                 duration_ms: if worst { 14_285 } else { 418 },
                 status_code: if blk { 403 } else { 200 },
                 outcome,
@@ -494,7 +494,7 @@ mod imp {
                 DoorTransportKind::Direct,
             ),
         );
-        let (events, blocked_events) = match mode {
+        let (mut events, blocked_events) = match mode {
             BreakUiMode::One => (
                 vec![mk(
                     1,
@@ -563,6 +563,8 @@ mod imp {
             BreakUiMode::Normal | BreakUiMode::Empty => unreachable!(),
         };
         let (total_answered, total_blocked) = (events.len(), blocked_events.len());
+        // In the live snapshot, blocked_events is a subset of events.
+        events.extend_from_slice(&blocked_events);
         let total_fallback_hops = events
             .iter()
             .filter(|e| e.requested_route != e.selected_route)

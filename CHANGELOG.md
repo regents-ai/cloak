@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- In **Apps → Live Activity**, filter by permission or status. Each blocked request appears once in Routing. Receipts show the full request ID and keep Back in reach on small screens.
+- In **Apps & Rules**, preview private words on their own or in a message. The preview now shows the complete example, including matches near the end.
 - Expand **Team** in Quill chat to see Nanocode reviews, handoffs to connected agents and returned results.
 
 - In Local Voice and dictation, two ribbons follow your voice and form 13-piece icons when you mention a Cloak integration.

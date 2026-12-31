@@ -50,6 +50,10 @@ echo "Summarize the differences between a draft and a queued question." | cloak 
 
 3. Review the request in Cloak. Match `activityId` to [Live Activity](cloak://apps/activity) and check `selectedRoute` and `selectedModel` before using the reply. Treat the answer as a suggestion.
 
+In **Events**, search for the app name or a status such as **Blocked**. Choose **Permissions** to see access decisions. In **Routing**, select a request to read its receipt and copy the full request ID. A blocked request shows the destination the app asked for.
+
+To try masking without sending a request, open **Apps & Rules → Secret Firewall & Neural PII**. Enter a made-up name in **Private words**, then choose **Preview**. You can also enter a message containing that name. These words apply only to the preview. Leave both fields blank to try the built-in example.
+
 The default is local. For a cloud-enabled connection, add `--target cloud --provider openrouter` and choose a model with `--model`. Boundless Base payments use the pinned app’s chat endpoint with owner approval. Never repeat a request with an uncertain charge.
 
 Use `--data-dir` to choose a running profile. Check it with `cloak capabilities --data-dir PATH --json`. A supported provider still needs permission. To stop new requests, pause the app. Disconnect it to revoke its key.

@@ -37,8 +37,7 @@ impl Drop for FirewallPreview {
 
 fn evaluate_preview(payload: &str, words: &str, sig: PolicySig) -> Outcome {
     let (block, mask, neural_on, _) = sig;
-    let trimmed = payload.trim();
-    let kinds: Vec<_> = PrivacyShield::detect_secrets(trimmed)
+    let kinds: Vec<_> = PrivacyShield::detect_secrets(payload)
         .into_iter()
         .map(|f| f.kind)
         .collect();
@@ -54,9 +53,9 @@ fn evaluate_preview(payload: &str, words: &str, sig: PolicySig) -> Outcome {
 
     let mut map = RedactionMap::new();
     let (masked, n) = if mask {
-        map.mask(trimmed, &PrivacyShieldPolicy::parse_private_terms(words))
+        map.mask(payload, &PrivacyShieldPolicy::parse_private_terms(words))
     } else {
-        (trimmed.to_owned(), 0)
+        (payload.to_owned(), 0)
     };
     let (restored, rn) = map.restore_counting(&masked);
     let (tone, pill) = match (mask, n) {
@@ -65,11 +64,7 @@ fn evaluate_preview(payload: &str, words: &str, sig: PolicySig) -> Outcome {
         (true, n) => (NoticeTone::LiveGreen, format!("{n} masked · {rn} restored")),
     };
     let note = Format::pick(neural_on, "\nNeural detection excluded from preview.", "");
-    let body = format!(
-        "Outbound: {}\nRestored locally: {}{note}",
-        Format::end_truncate(&masked, 280),
-        Format::end_truncate(&restored, 280),
-    );
+    let body = format!("Outbound\n{masked}\n\nRestored locally\n{restored}{note}");
     (sig, tone, pill, body)
 }
 
@@ -133,21 +128,28 @@ impl WorkspaceWindow {
             (s.words.clone(), s.payload.clone(), s.outcome.is_some())
         };
         let (w_val, p_val) = (words.read(cx).value(), payload.read(cx).value());
-        let empty = p_val.trim().is_empty();
-        let has_any = !empty || !w_val.trim().is_empty() || has_out;
-        let w_sub = "Preview only · Separate names with commas";
-        let p_sub = "On this device · Leave blank for the built-in demo";
+        let demo = p_val.trim().is_empty() && w_val.trim().is_empty();
+        let has_any = !p_val.is_empty() || !w_val.is_empty() || has_out;
+        let w_sub =
+            "Preview only · Use two or more characters per term and separate terms with commas.";
+        let p_sub = if demo {
+            "The example uses sample settings. Nothing is sent."
+        } else if p_val.trim().is_empty() {
+            "Preview the words above or enter a message that uses them."
+        } else {
+            "Uses your current rules on this device. Nothing is sent."
+        };
 
         let (st_run, st_clr) = (state.clone(), state.clone());
         let run_btn = Btn::v_primary(
             "apps-firewall-demo-run",
-            Format::pick(empty, "Run demo", "Preview"),
+            Format::pick(demo, "Run example", "Preview"),
             busy,
             move |_, cx| {
                 st_run.update(cx, |s, cx| {
                     let (p, w) = (s.payload.read(cx).value(), s.words.read(cx).value());
                     s.clear_output();
-                    s.outcome = Some(if p.trim().is_empty() {
+                    s.outcome = Some(if p.trim().is_empty() && w.trim().is_empty() {
                         let demo = cloak_core::firewall_demo::run_secret_firewall_demo();
                         let passed =
                             demo.secret_blocked && demo.pii_roundtrip_exact && demo.bytes_sent == 0;
@@ -157,9 +159,9 @@ impl WorkspaceWindow {
                             NoticeTone::SecurityOrange
                         };
                         let body = format!("{}\n{}", demo.summary, demo.masked_pii_output);
-                        (sig, tone, "Local demo".to_owned(), body)
+                        (sig, tone, "Example · sample settings".to_owned(), body)
                     } else {
-                        evaluate_preview(&p, &w, sig)
+                        evaluate_preview(if p.trim().is_empty() { &w } else { &p }, &w, sig)
                     });
                 });
                 cx.notify();

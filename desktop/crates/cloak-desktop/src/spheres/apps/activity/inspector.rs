@@ -1,72 +1,21 @@
-//! Privacy Inspector (`Apps -> Live Activity -> Select request`): human-readable metadata-only
-//! privacy receipt joining `ActivityEntryDto` with Door's routing snapshot. Never stores or
-//! displays raw prompts, replies, or secrets.
+//! Privacy receipts use the route recorded for this request. An activity summary alone
+//! cannot establish which transport, destination or fallback the request used.
 
-use super::super::state::{AppsPostureStamp, AppsSubTab, AppsUiState};
+use super::super::state::{AppsSubTab, AppsUiState};
 use super::routing_map::{outcome_badge, transport_badge};
 use crate::spheres::settings::SettingsAnchor;
+use crate::spheres::shared_integration::plain_sel_row;
 use crate::workspace::WorkspaceWindow;
-use cloak_core::security_profile::{DoorRoute, SecurityProfile};
-use cloak_core::state::ActivityEntryDto;
-use cloak_desktop_service::domains::types::{
-    DoorRoutingEvent, DoorRoutingMapSnapshot, DoorRoutingOutcome, DoorTransportKind,
-};
-use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
-use cloak_ui_kit::{
-    ActionBar, BreakUiMode, Btn, Format, NoticeTone, PostureBanner, Row, StatusPill, UiSurface,
-};
-use gpui_kit::component::{h_flex, v_flex};
+use cloak_core::security_profile::DoorRoute;
+use cloak_desktop_service::domains::types::{DoorRoutingEvent, DoorRoutingOutcome};
+use cloak_platform::chrome::{CloakDestination, CloudSubRoute, LocalSubRoute};
+use cloak_ui_kit::{ActionBar, Btn, Format, NoticeTone, PostureBanner, Row, StatusPill, UiSurface};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use uuid::Uuid;
 
-const NOT_FOUND: &str = "Request not found in recent activity";
-
-fn fallback_event_from_activity(e: &ActivityEntryDto) -> DoorRoutingEvent {
-    let outcome = match e.stage.as_str() {
-        "answered" => DoorRoutingOutcome::Answered,
-        "blocked" => DoorRoutingOutcome::Blocked,
-        "cancelled" | "canceled" => DoorRoutingOutcome::Cancelled,
-        _ => DoorRoutingOutcome::Error,
-    };
-    let transport = if e.route == DoorRoute::Local {
-        DoorTransportKind::Local
-    } else if e.route == DoorRoute::Zkapi {
-        DoorTransportKind::Tor
-    } else {
-        DoorTransportKind::Direct
-    };
-    let provider = e.route.provider_name().to_owned();
-    DoorRoutingEvent {
-        id: e.id,
-        timestamp: e.timestamp,
-        app_id: e.app_id,
-        app_name: cloak_core::redact_diagnostic_text(&e.app_name),
-        endpoint: e.endpoint.clone(),
-        requested_route: e.route,
-        requested_provider: provider.clone(),
-        selected_route: e.route,
-        selected_provider: provider,
-        model: e.model.clone(),
-        skipped_alternatives: Vec::new(),
-        fallback_reason: None,
-        transport,
-        destination_host: Some(e.route.destination_host().to_owned()),
-        masked_count: e.shielded_count,
-        restored_count: e.restored_count,
-        reworded_count: 0,
-        blocked_secret_kinds: e.blocked_secret_kinds.clone(),
-        prompt_tokens: e.prompt_tokens,
-        cached_prompt_tokens: e.cached_prompt_tokens,
-        completion_tokens: e.completion_tokens,
-        duration_ms: e.duration_ms,
-        status_code: e.status_code,
-        outcome,
-        error_code: e.error_code.clone(),
-        summary: e.summary.clone(),
-        blocked_action_hint: None,
-    }
-}
+const NOT_FOUND: &str = "Request details unavailable";
 
 fn token_summary_line(ev: &DoorRoutingEvent) -> Option<String> {
     if ev.prompt_tokens.is_none()
@@ -96,13 +45,26 @@ fn token_summary_line(ev: &DoorRoutingEvent) -> Option<String> {
 enum QuickActionKind {
     AppsRules,
     Connections,
+    LocalModels,
     CloudProvider(CloudSubRoute),
 }
 
 fn quick_action_for_event(ev: &DoorRoutingEvent) -> QuickActionKind {
     let code = ev.error_code.as_deref().unwrap_or("").to_ascii_lowercase();
-    if code.contains("tor") || code.contains("offline") || code.contains("profile") {
+    if code == "local_unavailable" {
+        QuickActionKind::LocalModels
+    } else if code
+        .split('_')
+        .any(|part| matches!(part, "tor" | "offline" | "profile"))
+    {
         QuickActionKind::Connections
+    } else if ev.selected_route == DoorRoute::Local
+        || matches!(
+            code.as_str(),
+            "neural_pii_unavailable" | "route_unavailable" | "app_store_unavailable"
+        )
+    {
+        QuickActionKind::AppsRules
     } else if code.contains("fund")
         || code.contains("credit")
         || code.contains("402")
@@ -123,110 +85,82 @@ impl WorkspaceWindow {
     pub(super) fn render_privacy_inspector(
         &self,
         id: Uuid,
-        recent: &[ActivityEntryDto],
-        routing: Option<&DoorRoutingMapSnapshot>,
-        stamp: AppsPostureStamp,
-        mode: BreakUiMode,
+        event: Option<&DoorRoutingEvent>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let cloud_hidden = mode == BreakUiMode::Normal
-            && (stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly);
-        let allowed_ev = |ev: &DoorRoutingEvent| {
-            !cloud_hidden
-                || ev.transport == DoorTransportKind::Local
-                || ev.outcome == DoorRoutingOutcome::Blocked
-        };
-        let matched = routing
-            .and_then(|snap| {
-                snap.events
-                    .iter()
-                    .chain(snap.blocked_events.iter())
-                    .find(|e| e.id == id && allowed_ev(e))
-                    .cloned()
-            })
-            .or_else(|| {
-                recent
-                    .iter()
-                    .find(|r| r.id == id)
-                    .map(fallback_event_from_activity)
-                    .filter(allowed_ev)
-            });
-        self.apps_ui_mut(cx).selected_item_id = matched.as_ref().map(|_| id.to_string());
+        self.apps_ui_mut(cx).selected_item_id = event.map(|_| id.to_string());
         let back = Btn::v_ghost(
             "apps-show-all-activity",
-            "Back to Live Activity",
+            "Back to activity",
             |t, cx| t.update_apps_ui(cx, AppsUiState::clear_request_inspection),
             cx,
         );
-        let Some(ev) = matched else {
-            return v_flex()
-                .gap_3()
+        let Some(ev) = event else {
+            return UiSurface::v_scroll("apps-inspector-unavailable")
+                .child(back)
                 .child(
                     PostureBanner::new(NoticeTone::Neutral, NOT_FOUND)
-                        .body(
-                            "This request aged out of the 200-event ring buffer or is unavailable \
-                             in the current privacy mode. Return to Live Activity to inspect current requests.",
-                        )
+                        .body("The request is no longer in recent activity or is hidden in this privacy mode.")
                         .render(cx)
                         .id("apps-missing-request")
                         .role(Role::Status)
                         .aria_label(NOT_FOUND)
                         .test_support(),
                 )
-                .child(back)
                 .into_any_element();
         };
+        let blocked = ev.outcome == DoorRoutingOutcome::Blocked;
         let (out_lbl, out_tone) = outcome_badge(ev.outcome, ev.masked_count);
         let (tr_lbl, tr_tone) = transport_badge(ev.transport);
-        let model = ev.model.as_deref().unwrap_or("auto");
-        let dest_host = ev
-            .destination_host
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("This device (loopback)");
+        let model = ev.model.as_deref().map(cloak_core::redact_diagnostic_text);
+        let provider = if blocked {
+            &ev.requested_provider
+        } else {
+            &ev.selected_provider
+        };
+        let target = match model {
+            Some(m) if !m.is_empty() => format!("{provider} · {m}"),
+            _ => provider.clone(),
+        };
         let ts_str = ev.timestamp.format("%Y-%m-%d %H:%M:%S UTC").to_string();
         let desc = format!(
-            "{} · {} · {} ({}) · HTTP {} · {} ms · {} masked / {} restored",
+            "{} · {out_lbl} · {target} · HTTP {} · {} ms · {} masked / {} restored",
             ev.app_name,
-            out_lbl,
-            ev.selected_provider,
-            tr_lbl,
             ev.status_code,
             Format::thousands(ev.duration_ms),
             Format::thousands(ev.masked_count as u64),
             Format::thousands(ev.restored_count as u64)
         );
+        let badges = UiSurface::row_wrap()
+            .gap_1p5()
+            .child(StatusPill::label(out_lbl, out_tone, cx))
+            .when(!blocked, |row| {
+                row.child(StatusPill::privacy(tr_lbl, tr_tone, cx))
+            });
         let mut rows: Vec<AnyElement> = vec![
             Row::sub(
-                format!(
-                    "{} · {}",
-                    Format::end_truncate(&ev.app_name, 36),
-                    Format::middle_truncate(&ev.endpoint, 42)
-                ),
+                format!("{} · {}", ev.app_name, ev.endpoint),
                 format!(
                     "{ts_str} · HTTP {} · {} ms",
                     ev.status_code,
                     Format::thousands(ev.duration_ms)
                 ),
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_1p5()
-                    .child(StatusPill::privacy(tr_lbl, tr_tone, cx))
-                    .child(StatusPill::label(out_lbl, out_tone, cx)),
+                badges,
                 cx,
             ),
+            Row::new(if blocked {
+                "Requested destination"
+            } else {
+                "Destination and model"
+            })
+            .subtitle(match ev.destination_host.as_deref() {
+                Some(host) if !blocked && !host.is_empty() => format!("{target} · {host}"),
+                _ => target,
+            })
+            .render(cx)
+            .into_any_element(),
             Row::kv_sub(
-                "Destination & Model",
-                format!(
-                    "{} · {}",
-                    Format::end_truncate(&ev.selected_provider, 28),
-                    Format::middle_truncate(model, 42)
-                ),
-                format!("Host: {}", Format::middle_truncate(dest_host, 44)),
-                cx,
-            ),
-            Row::kv_sub(
-                "Personal Details Protected",
+                "Private data masking",
                 format!(
                     "{} masked outbound · {} restored locally{}",
                     Format::plural(ev.masked_count, "detail", "details"),
@@ -240,72 +174,77 @@ impl WorkspaceWindow {
                         String::new()
                     }
                 ),
-                concat!(
-                    "Metadata-only privacy receipt. Raw prompts, replies, ",
-                    "and secrets are never stored or displayed."
-                ),
+                "This receipt excludes message and reply text.",
                 cx,
             ),
         ];
-        if ev.requested_route != ev.selected_route
-            || !ev.skipped_alternatives.is_empty()
-            || ev.fallback_reason.is_some()
-        {
-            let skipped = if ev.skipped_alternatives.is_empty() {
-                "None".into()
-            } else {
-                ev.skipped_alternatives
-                    .iter()
-                    .map(|s| format!("{} ({})", s.provider_name, s.reason))
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            };
-            let fallback_tail = format!(
-                "Skipped: {skipped}{}",
-                ev.fallback_reason
-                    .as_deref()
-                    .map(|r| format!(" · {r}"))
-                    .unwrap_or_default()
+        let mut details = Vec::new();
+        if ev.requested_route != ev.selected_route {
+            details.push(format!(
+                "{} → {}",
+                ev.requested_provider, ev.selected_provider
+            ));
+        }
+        for skipped in &ev.skipped_alternatives {
+            if skipped.route != ev.selected_route || skipped.reason != ev.summary {
+                details.push(format!(
+                    "Skipped {} ({})",
+                    skipped.provider_name, skipped.reason
+                ));
+            }
+        }
+        if let Some(reason) = &ev.fallback_reason {
+            details.push(reason.clone());
+        }
+        if !details.is_empty() {
+            rows.push(
+                Row::new("Routing details")
+                    .subtitle(details.join(" · "))
+                    .render(cx)
+                    .into_any_element(),
             );
-            rows.push(Row::kv_sub(
-                "Routing & Fallback",
-                format!(
-                    "Requested {} -> {}",
-                    Format::end_truncate(&ev.requested_provider, 24),
-                    Format::end_truncate(&ev.selected_provider, 24)
-                ),
-                Format::end_truncate(&fallback_tail, 96),
-                cx,
-            ));
         }
-        if let Some(toks) = token_summary_line(&ev) {
-            rows.push(Row::kv_sub(
-                "Tokens & Prompt Cache",
-                toks,
-                format!(
-                    "Request ID: {}",
-                    Format::middle_truncate(&id.to_string(), 24)
-                ),
-                cx,
-            ));
-        } else {
-            rows.push(Row::kv_sub(
-                "Request Receipt",
-                Format::middle_truncate(&id.to_string(), 24),
-                Format::end_truncate(&ev.summary, 96),
-                cx,
-            ));
+        if let Some(tokens) = token_summary_line(ev) {
+            rows.push(Row::kv("Token usage", None, tokens, cx));
+        } else if !ev.summary.is_empty()
+            && matches!(
+                ev.outcome,
+                DoorRoutingOutcome::Answered | DoorRoutingOutcome::Cancelled
+            )
+        {
+            rows.push(
+                Row::new("Result")
+                    .subtitle(ev.summary.clone())
+                    .render(cx)
+                    .into_any_element(),
+            );
         }
-        let action_btn = match quick_action_for_event(&ev) {
-            QuickActionKind::AppsRules => Btn::v_primary(
+        rows.push(plain_sel_row(
+            "apps-inspector-id",
+            "Request ID",
+            id.to_string(),
+            cx,
+        ));
+        let action_btn = match quick_action_for_event(ev) {
+            QuickActionKind::AppsRules => Btn::v_win_act(
                 "apps-inspector-open-rules",
                 "Open Apps & Rules",
-                false,
-                |t, cx| {
-                    t.update_apps_ui(cx, |st| {
-                        st.clear_request_inspection();
-                        st.active_tab = AppsSubTab::AppsAndRules;
-                    });
+                Btn::Primary,
+                |t, w, cx| t.select_apps_tab(AppsSubTab::AppsAndRules, w, cx),
+                cx,
+            ),
+            QuickActionKind::LocalModels => Btn::v_win_act(
+                "apps-inspector-open-local",
+                "Open Local Models",
+                Btn::Primary,
+                |t, w, cx| {
+                    t.navigate_destination(
+                        CloakDestination::Local {
+                            sub: LocalSubRoute::Models,
+                        },
+                        w,
+                        cx,
+                    );
                 },
                 cx,
             ),
@@ -333,19 +272,15 @@ impl WorkspaceWindow {
         .then(|| {
             let mut detail_parts = Vec::new();
             if !ev.blocked_secret_kinds.is_empty() {
-                detail_parts.push(format!(
-                    "Blocked kinds: {}",
-                    ev.blocked_secret_kinds.join(", ")
-                ));
-            }
-            if !ev.summary.is_empty() {
+                detail_parts.push(format!("Detected {}", ev.blocked_secret_kinds.join(", ")));
+            } else if !ev.summary.is_empty() {
                 detail_parts.push(ev.summary.clone());
             }
             if let Some(hint) = ev.blocked_action_hint.as_deref() {
                 detail_parts.push(hint.to_owned());
             }
             let title = if ev.outcome == DoorRoutingOutcome::Blocked {
-                "Request blocked before leaving this computer"
+                "Request blocked"
             } else {
                 "Request did not complete"
             };
@@ -363,11 +298,18 @@ impl WorkspaceWindow {
             .primary(action_btn)
             .secondary(back)
             .render(cx);
+        let details = UiSurface::v_scroll(format!("apps-inspector-{id}"))
+            .flex_1()
+            .min_h_0()
+            .when_some(blocked_banner, |col, b| col.child(b.flex_shrink_0()))
+            .child(group);
         v_flex()
-            .gap_3()
-            .when_some(blocked_banner, |col, b| col.child(b))
-            .child(group)
-            .child(bar)
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .gap_2()
+            .child(details)
+            .child(bar.flex_shrink_0())
             .into_any_element()
     }
 }

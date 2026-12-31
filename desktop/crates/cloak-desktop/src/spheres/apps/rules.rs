@@ -872,13 +872,14 @@ impl WorkspaceWindow {
                 leases,
                 cx,
             )
-            .when_some(store_notice(&ui.firewall_policy_error, normal, cx), |b, n| {
-                b.standalone(n, cx)
-            })
+            .when_some(
+                store_notice(&ui.firewall_policy_error, normal, cx),
+                |b, n| b.standalone(n, cx),
+            )
             .section_sub(
                 "apps-firewall-neural-group",
                 "Secret Firewall & Neural PII",
-                "Automatic secret blocking and reversible local PII masking before requests leave this device.",
+                "Choose what to block or mask before a connected app sends a request.",
                 cx,
             );
         let scroll = window.use_keyed_state("apps-rules-viewport", cx, |_, _| ScrollHandle::new());
@@ -1432,17 +1433,14 @@ impl WorkspaceWindow {
         let b = b
             .view_switch(
                 "Automatic secret blocking",
-                "Blocks API keys, private keys, and credentials before requests leave this computer (saved to door-gateway-policy.json).",
+                "Stop requests when Cloak detects a key or other credential.",
                 ("fw-block-secrets-switch", ui.policy.block_secrets, fw_dis),
                 |t, v, cx| t.trigger_firewall_patch((Some(v), None, None), cx),
                 cx,
             )
             .view_switch(
-                "Rewrite & rehydrate personal details",
-                concat!(
-                    "Replaces emails, paths, wallet addresses, and Private words outbound; ",
-                    "rehydrates locally in replies (never in tool arguments)."
-                ),
+                "Mask personal details",
+                "Hide email addresses, paths and wallet addresses. Restore them in replies only, never in tool arguments.",
                 ("fw-mask-entities-switch", ui.policy.mask_entities, fw_dis),
                 |t, v, cx| t.trigger_firewall_patch((None, Some(v), None), cx),
                 cx,
