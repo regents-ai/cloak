@@ -3,6 +3,7 @@ mod jobs;
 mod lifecycle;
 mod local;
 
+pub use jobs::peer_message_summary;
 pub(crate) use jobs::restore_children;
 pub(crate) use lifecycle::{authorize, reply_received, resolved, stop_matching};
 pub(crate) use local::worker_update;
@@ -165,29 +166,74 @@ pub(super) fn find(
     }))
 }
 
-/// The receipt is the queue. Offer unconsumed answers only on a user-initiated turn through Quill.
+/// Offer unread answers on a local turn, or just the tasks named in the editable follow-up.
 pub(crate) fn continuation(service: &DesktopService, turn: &AgentTurnTask) -> Option<String> {
-    let ready = service.with_inner(|g| {
-        online(g)
-            && g.workspace_agent
-                .thread_by_id(&turn.thread_id)
-                .is_some_and(|t| {
-                    t.work_traces.values().any(|trace| {
-                        trace.steps.iter().any(|s| {
-                            matches!(
-                                s.kind,
-                                workspace_agent::WorkTraceStepKind::Child(c)
-                                    if c.state == JobState::Completed && !c.delivered
-                                    && c.role != workspace_agent::ChildRole::Review
-                            )
-                        })
-                    })
-                })
-    });
-    if !ready {
+    use workspace_agent::{ChildRole, WorkTraceStepKind};
+    if !matches!(turn.route_id.as_str(), "local" | "external_local") {
         return None;
     }
-    Context::open(service, turn).ok()?.continuation()
+    let selected = turn
+        .user_msg
+        .content
+        .split("task #")
+        .skip(1)
+        .filter_map(|tail| tail.split(|c: char| !c.is_alphanumeric()).next())
+        .collect::<std::collections::HashSet<_>>();
+    let explicit = !selected.is_empty();
+    let children = service.with_inner(|g| {
+        let t = g.workspace_agent.thread_by_id(&turn.thread_id)?;
+        online(g).then(|| {
+            t.work_traces
+                .values()
+                .rev()
+                .flat_map(|trace| &trace.steps)
+                .filter_map(|step| match step.kind {
+                    WorkTraceStepKind::Child(c)
+                        if c.state == JobState::Completed
+                            && c.role != ChildRole::Review
+                            && (explicit || !c.delivered) =>
+                    {
+                        Some(c)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    })?;
+    if children.is_empty() {
+        return None;
+    }
+    let context = Context::open(service, turn).ok()?;
+    let refs = children
+        .iter()
+        .filter(|c| !explicit || selected.contains(c.short_id().as_str()))
+        .filter_map(|c| {
+            let job = context.owned(c.id).ok()?;
+            let binding = jobs::binding(&job)?;
+            if job.state != JobState::Completed || (!explicit && binding.delivered) {
+                return None;
+            }
+            Some(if explicit {
+                format!("{} = {} ({})", c.reference(), c.id, jobs::outcome(&job))
+            } else {
+                c.id.to_string()
+            })
+        })
+        .take(MAX_CHILDREN)
+        .collect::<Vec<_>>();
+    if refs.is_empty() {
+        return None;
+    }
+    let ids = refs.join(", ");
+    Some(if explicit {
+        format!(
+            "Selected tasks: {ids}. Use agent_wait for unread answers or agent_follow_up for replies. Do not restart tasks."
+        )
+    } else {
+        format!(
+            "Ready results in this chat: {ids}. Use agent_wait to read relevant answers once. Do not start them again."
+        )
+    })
 }
 
 pub(super) async fn execute(

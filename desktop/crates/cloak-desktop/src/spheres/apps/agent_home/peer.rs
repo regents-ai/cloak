@@ -6,8 +6,7 @@ use cloak_desktop_service::domains::peer_bridge::{
 };
 use cloak_desktop_service::{AgentHomeOp, VerifiedAgentHomeOp};
 use cloak_ui_kit::{
-    BrandMark, Btn, FormPageBuilder, Format, LucideIcon, NoticeTone as Tone, Row, StatusPill,
-    ThemeTokens, UiSurface,
+    BrandMark, Btn, Format, LucideIcon, NoticeTone as Tone, Row, StatusPill, ThemeTokens, UiSurface,
 };
 use gpui_kit::component::{Sizable as _, h_flex, spinner::Spinner, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -32,8 +31,7 @@ fn format_tokens(tokens: u64) -> String {
     }
 }
 
-pub(super) fn render_section<V: 'static>(
-    page: FormPageBuilder,
+pub(super) fn rows<V: 'static>(
     summary: &PeerBridgeSummary,
     (peer_patch, live_epoch, selected): (&PeerPatchState, u64, Option<Uuid>),
     (locked, can_mut, normal, cloud_online): (bool, bool, bool, bool),
@@ -45,41 +43,35 @@ pub(super) fn render_section<V: 'static>(
         impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     ),
     cx: &mut Context<V>,
-) -> FormPageBuilder {
+) -> (Option<AnyElement>, Vec<AnyElement>) {
     if !cfg!(feature = "pack-peer-bridge") || locked || !normal {
-        return page;
+        return (None, vec![]);
     }
-    let heading = if summary.active_worker_count > 0 {
-        format!(
-            "Peer Bridge · {} of {} CLI workers active",
-            summary.active_worker_count, summary.max_concurrent_workers
-        )
-    } else if summary.items.len() < summary.total_count {
-        format!(
-            "Peer Bridge · {} of {}",
-            summary.items.len(),
-            summary.total_count
-        )
-    } else {
-        "Peer Bridge".into()
-    };
-    let page = page.section_sub(
-        "agent-home-peer-bridge",
-        heading,
-        "Share masked messages with local agents and run sandboxed Gemini CLI subagents.",
-        cx,
-    );
     if let Some(error) = &summary.read_error {
-        return page.row(Row::detail_badge(
-            "Handoffs",
-            error.clone(),
-            "Unavailable",
-            Tone::SecurityOrange,
-            cx,
-        ));
+        return (
+            None,
+            vec![Row::detail_badge(
+                "Handoffs",
+                error.clone(),
+                "Unavailable",
+                Tone::SecurityOrange,
+                cx,
+            )],
+        );
     }
 
-    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut rows = Vec::new();
+    let action = |id: String, label: &'static str, kind, op: AgentHomeOp, cx: &mut Context<V>| {
+        let run = on_simple.clone();
+        Btn::view(
+            id,
+            label,
+            kind,
+            !can_mut,
+            move |v, cx| run(op.clone(), v, cx),
+            cx,
+        )
+    };
 
     // Gemini CLI (`agy`) quota, tier guidance, Astra prompt copy, and global stop.
     {
@@ -145,13 +137,11 @@ pub(super) fn render_section<V: 'static>(
             ));
         }
         if summary.active_worker_count > 0 {
-            let on_stop_all = on_simple.clone();
-            right = right.child(Btn::view(
-                "ah-peer-stop-all-workers",
+            right = right.child(action(
+                "ah-peer-stop-all-workers".into(),
                 "Stop all",
                 Btn::Danger,
-                !can_mut,
-                move |t, cx| on_stop_all(AgentHomeOp::StopAllPeerWorkers, t, cx),
+                AgentHomeOp::StopAllPeerWorkers,
                 cx,
             ));
         }
@@ -184,7 +174,6 @@ pub(super) fn render_section<V: 'static>(
             project_root: proj.project_root.clone(),
             enabled: !proj.enabled,
         };
-        let on_s = on_simple.clone();
         let mut right = UiSurface::row_wrap()
             .gap_1()
             .child(StatusPill::label(badge, tone, cx));
@@ -200,17 +189,9 @@ pub(super) fn render_section<V: 'static>(
                     project_root: proj.project_root.clone(),
                     link_id,
                 };
-                let on_rev = on_simple.clone();
                 right = right
                     .child(StatusPill::label(link_lbl, Tone::InfoBlue, cx))
-                    .child(Btn::view(
-                        format!("ah-peer-cli-revoke-{ix}"),
-                        "Revoke",
-                        Btn::Ghost,
-                        !can_mut,
-                        move |t, cx| on_rev(revoke_op.clone(), t, cx),
-                        cx,
-                    ));
+                    .child(action(format!("ah-peer-cli-revoke-{ix}"), "Revoke", Btn::Ghost, revoke_op, cx));
             } else if cloud_online && live_epoch > 0 {
                 let grant_op = VerifiedAgentHomeOp::GrantPeerCliLink {
                     project_root: proj.project_root.clone(),
@@ -228,14 +209,7 @@ pub(super) fn render_section<V: 'static>(
                 ));
             }
         }
-        right = right.child(Btn::view(
-            format!("ah-peer-optin-{ix}"),
-            lbl,
-            btn_kind,
-            !can_mut,
-            move |t, cx| on_s(op.clone(), t, cx),
-            cx,
-        ));
+        right = right.child(action(format!("ah-peer-optin-{ix}"), lbl, btn_kind, op, cx));
         let sub = if !proj.enabled {
             "Peer handoffs and CLI subagents are off for this project."
         } else if proj.cli_agy_linked {
@@ -247,7 +221,15 @@ pub(super) fn render_section<V: 'static>(
     }));
 
     // Live and recent governed CLI subagent workers.
-    rows.extend(summary.workers.iter().map(|w| {
+    let mut focused = None;
+    let mut add = |id, row| {
+        if selected == Some(id) && focused.is_none() {
+            focused = Some(row);
+        } else {
+            rows.push(row);
+        }
+    };
+    for w in &summary.workers {
         let short = w.worker_id.simple().to_string();
         let tone = if w.active {
             Tone::InfoBlue
@@ -294,13 +276,11 @@ pub(super) fn render_section<V: 'static>(
             let stop_op = AgentHomeOp::StopPeerWorker {
                 worker_id: w.worker_id,
             };
-            let on_s = on_simple.clone();
-            right = right.child(Btn::view(
+            right = right.child(action(
                 format!("ah-peer-worker-stop-{short}"),
                 "Stop",
                 Btn::Danger,
-                !can_mut,
-                move |t, cx| on_s(stop_op.clone(), t, cx),
+                stop_op,
                 cx,
             ));
         }
@@ -358,48 +338,69 @@ pub(super) fn render_section<V: 'static>(
             right,
             cx,
         );
-        let has_stat = w
-            .worktree_diff_stat
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-        if has_stat || active_review.is_some() {
-            let mut col = v_flex().gap_1().child(row);
-            if active_review.is_none()
-                && let Some(ref stat) = w.worktree_diff_stat
-                && !stat.trim().is_empty()
-            {
-                col = col.child(
-                    UiSurface::sub(cx)
-                        .id(format!("ah-peer-worker-diff-{short}"))
-                        .children(
-                            stat.lines()
-                                .take(8)
-                                .map(|line| UiSurface::quiet(line.to_owned(), cx)),
-                        ),
-                );
-            }
-            if let Some(review) = active_review {
-                col = col.child(UiSurface::padded(render_peer_patch_review(
+        let detail = if let Some(review) = active_review {
+            Some(
+                UiSurface::padded(render_peer_patch_review(
                     review,
                     can_mut,
                     on_review.clone(),
                     on_verified.clone(),
                     cx,
-                )));
-            }
-            col.into_any_element()
+                ))
+                .into_any_element(),
+            )
         } else {
-            row
-        }
-    }));
+            w.worktree_diff_stat
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|stat| {
+                    let lines = stat
+                        .lines()
+                        .take(8)
+                        .map(|line| UiSurface::quiet(line.to_owned(), cx));
+                    UiSurface::sub(cx)
+                        .id(format!("ah-peer-worker-diff-{short}"))
+                        .children(lines)
+                        .into_any_element()
+                })
+        };
+        let worker = match detail {
+            Some(body) => v_flex().gap_1().child(row).child(body).into_any_element(),
+            None => row,
+        };
+        add(w.worker_id, worker);
+    }
 
-    // Staged CLI subagent spawn proposals awaiting 1-click owner approval.
-    let mut request = |id, row| {
-        if selected == Some(id) {
-            rows.insert(0, row);
-        } else {
-            rows.push(row);
+    let mut request = |(id, kind): (Uuid, &str),
+                       title: String,
+                       sub: String,
+                       (badge, tone): (&'static str, Tone),
+                       approve: Option<VerifiedAgentHomeOp>,
+                       decline: Option<AgentHomeOp>| {
+        let key = |action: &str| format!("ah-peer-{kind}{action}-{}", id.simple());
+        let mut right = UiSurface::row_wrap()
+            .gap_1()
+            .child(StatusPill::label(badge, tone, cx));
+        if let Some(op) = approve {
+            let run = on_verified.clone();
+            right = right.child(
+                Btn::v_primary(
+                    key("approve"),
+                    "Approve",
+                    !can_mut,
+                    move |t, cx| run(op.clone(), t, cx),
+                    cx,
+                )
+                .accessibility_label(format!("Approve request {}", &id.to_string()[..8])),
+            );
         }
+        if let Some(op) = decline {
+            right = right.child(
+                action(key("decline"), "Decline", Btn::Danger, op, cx)
+                    .accessibility_label(format!("Decline request {}", &id.to_string()[..8])),
+            );
+        }
+        add(id, Row::sub(title, sub, right, cx));
     };
     for item in &summary.spawn_proposals {
         let status =
@@ -412,14 +413,12 @@ pub(super) fn render_section<V: 'static>(
         let (badge, tone) = match status {
             Sp::Pending if !item.project_enabled => ("Project off", Tone::SecurityOrange),
             Sp::Pending if !cloud_online => ("Cloud off", Tone::SecurityOrange),
-            Sp::Pending if selected == Some(item.proposal_id) => ("From chat", Tone::InfoBlue),
             Sp::Pending => ("Pending", Tone::InfoBlue),
             Sp::Stale => ("Review expired", Tone::SecurityOrange),
             Sp::Spawned => ("Started", Tone::LiveGreen),
             Sp::Failed => ("Failed", Tone::SecurityOrange),
             Sp::Rejected => ("Declined", Tone::Neutral),
         };
-        let short = item.proposal_id.simple().to_string();
         let masked = Format::plural(item.masked_count, "item masked", "items masked");
         let access_desc = if item.isolated_worktree {
             format!("{} (isolated worktree)", item.access_label)
@@ -430,42 +429,20 @@ pub(super) fn render_section<V: 'static>(
             "{} · {} · {} · {} · {masked}",
             item.project_name, item.caller_label, item.model, access_desc
         );
-        let mut right = UiSurface::row_wrap()
-            .gap_1()
-            .child(StatusPill::label(badge, tone, cx));
-        if can_approve {
-            let op = VerifiedAgentHomeOp::ApprovePeerSpawn {
-                proposal_id: item.proposal_id,
+        let id = item.proposal_id;
+        request(
+            (id, "spawn-"),
+            format!("CLI request · {}", item.title),
+            sub,
+            (badge, tone),
+            can_approve.then(|| VerifiedAgentHomeOp::ApprovePeerSpawn {
+                proposal_id: id,
                 expected_payload_sha256: item.payload_sha256.clone(),
                 expected_policy_epoch: item.policy_epoch,
                 title: item.title.clone(),
-            };
-            let on_v = on_verified.clone();
-            right = right.child(Btn::v_primary(
-                format!("ah-peer-spawn-approve-{short}"),
-                "Approve",
-                !can_mut,
-                move |t, cx| on_v(op.clone(), t, cx),
-                cx,
-            ));
-        }
-        if matches!(status, Sp::Pending | Sp::Stale) {
-            let op = AgentHomeOp::RejectPeerSpawn {
-                proposal_id: item.proposal_id,
-            };
-            let on_s = on_simple.clone();
-            right = right.child(Btn::view(
-                format!("ah-peer-spawn-decline-{short}"),
-                "Decline",
-                Btn::Danger,
-                !can_mut,
-                move |t, cx| on_s(op.clone(), t, cx),
-                cx,
-            ));
-        }
-        request(
-            item.proposal_id,
-            Row::sub(format!("CLI request · {}", item.title), sub, right, cx),
+            }),
+            matches!(status, Sp::Pending | Sp::Stale)
+                .then_some(AgentHomeOp::RejectPeerSpawn { proposal_id: id }),
         );
     }
 
@@ -480,7 +457,6 @@ pub(super) fn render_section<V: 'static>(
         let can_approve = status == S::Pending && item.project_enabled;
         let (badge, tone) = match status {
             S::Pending if !item.project_enabled => ("Project off", Tone::SecurityOrange),
-            S::Pending if selected == Some(item.proposal_id) => ("From chat", Tone::InfoBlue),
             S::Pending => ("Pending", Tone::InfoBlue),
             S::Stale => ("Review expired", Tone::SecurityOrange),
             S::Held => ("Held", Tone::SecurityOrange),
@@ -489,7 +465,6 @@ pub(super) fn render_section<V: 'static>(
             S::Stored => ("Stored", Tone::InfoBlue),
             S::Rejected => ("Rejected", Tone::Neutral),
         };
-        let short = item.proposal_id.simple().to_string();
         let masked = Format::plural(item.masked_count, "item masked", "items masked");
         let sub = if status == S::Stale {
             format!("{} · {masked} · Request a new handoff.", item.project_name)
@@ -501,47 +476,40 @@ pub(super) fn render_section<V: 'static>(
         } else {
             format!("{} · {masked}", item.project_name)
         };
-        let mut right = UiSurface::row_wrap()
-            .gap_1()
-            .child(StatusPill::label(badge, tone, cx));
-        if can_approve {
-            let op = VerifiedAgentHomeOp::ApprovePeerHandoff {
-                proposal_id: item.proposal_id,
+        let id = item.proposal_id;
+        request(
+            (id, ""),
+            item.peer_route.clone(),
+            sub,
+            (badge, tone),
+            can_approve.then(|| VerifiedAgentHomeOp::ApprovePeerHandoff {
+                proposal_id: id,
                 expected_payload_sha256: item.payload_sha256.clone(),
                 expected_policy_epoch: item.policy_epoch,
                 route: item.peer_route.clone(),
-            };
-            let on_v = on_verified.clone();
-            right = right.child(Btn::v_primary(
-                format!("ah-peer-approve-{short}"),
-                "Approve",
-                !can_mut,
-                move |t, cx| on_v(op.clone(), t, cx),
-                cx,
-            ));
-        }
-        if matches!(status, S::Pending | S::Stale) {
-            let op = AgentHomeOp::RejectPeerHandoff {
-                proposal_id: item.proposal_id,
-            };
-            let on_s = on_simple.clone();
-            right = right.child(Btn::view(
-                format!("ah-peer-decline-{short}"),
-                "Decline",
-                Btn::Danger,
-                !can_mut,
-                move |t, cx| on_s(op.clone(), t, cx),
-                cx,
-            ));
-        }
-        request(
-            item.proposal_id,
-            Row::sub(item.peer_route.clone(), sub, right, cx),
+            }),
+            matches!(status, S::Pending | S::Stale)
+                .then_some(AgentHomeOp::RejectPeerHandoff { proposal_id: id }),
         );
     }
+    (focused, rows)
+}
 
-    page.empty_fallback("No opted-in projects or peer handoffs yet.")
-        .rows(rows)
+pub(super) fn heading(summary: &PeerBridgeSummary) -> String {
+    if summary.active_worker_count > 0 {
+        format!(
+            "Peer Bridge · {} of {} CLI workers active",
+            summary.active_worker_count, summary.max_concurrent_workers
+        )
+    } else if summary.items.len() < summary.total_count {
+        format!(
+            "Peer Bridge · {} of {}",
+            summary.items.len(),
+            summary.total_count
+        )
+    } else {
+        "Peer Bridge".into()
+    }
 }
 
 /// Compact live CLI subagent monitor for the top-bar Crown popover.

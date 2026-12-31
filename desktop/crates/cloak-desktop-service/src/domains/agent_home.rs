@@ -31,6 +31,9 @@ use crate::service::{DesktopService, ServiceInner, broadcast_event, wire_to_prof
 pub const ASSIGNMENT_OP_ID: &str = super::nanocode::ASSIGNMENT;
 pub const CONSULT_OP_ID: &str = super::nanocode::CONSULT;
 pub const AGENT_TURN_OP_ID: &str = "cloak_agent_turn";
+pub const PEER_MESSAGE_OP_ID: &str = "peer.message";
+#[cfg(feature = "pack-peer-bridge")]
+pub use super::nanocode::delegation::peer_message_summary;
 
 /// Owner-facing outcomes use known codes only, never model output or raw tool errors.
 pub fn task_outcome(job: &DurableJob) -> Option<&'static str> {

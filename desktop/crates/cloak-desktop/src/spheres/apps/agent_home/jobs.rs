@@ -1,5 +1,5 @@
 //! Human-readable activity for the Agent Home journal.
-use super::{AGENT_TURN_OP_ID, ASSIGNMENT_OP_ID, CONSULT_OP_ID, JobRow};
+use super::{AGENT_TURN_OP_ID, ASSIGNMENT_OP_ID, CONSULT_OP_ID, JobRow, PEER_MESSAGE_OP_ID};
 use cloak_core::agent_home::DurableJob;
 use cloak_core::security_profile::DoorRoute;
 use cloak_ui_kit::Format;
@@ -15,7 +15,8 @@ pub(super) fn title(job: &JobRow) -> String {
         match job.op_id.as_str() {
             AGENT_TURN_OP_ID => "Agent",
             ASSIGNMENT_OP_ID => "Connected task",
-            CONSULT_OP_ID => "Review",
+            CONSULT_OP_ID => "Nanocode review",
+            PEER_MESSAGE_OP_ID => "Peer message",
             other => other,
         },
         short_id(job)
@@ -23,6 +24,12 @@ pub(super) fn title(job: &JobRow) -> String {
 }
 
 pub(super) fn summary(job: &DurableJob, caller: Option<&'static str>, reviews: usize) -> String {
+    if job.op_id == PEER_MESSAGE_OP_ID {
+        #[cfg(feature = "pack-peer-bridge")]
+        return cloak_desktop_service::domains::agent_home::peer_message_summary(job);
+        #[cfg(not(feature = "pack-peer-bridge"))]
+        return "Peer Bridge unavailable".into();
+    }
     let outcome = cloak_desktop_service::domains::agent_home::task_outcome(job);
     if job.op_id == CONSULT_OP_ID {
         let detail = outcome.unwrap_or("Independent · No tools or folder access");

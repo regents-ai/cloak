@@ -2,6 +2,9 @@
 //! 8-object vocabulary, Lattice Intersection Authority, and `ProjectContextPackStore` with rehearsed
 //! `Proposal`s, `ApprovalBindingV3`, non-overwriting `0600` handoff commits, and Ed25519 receipts.
 
+mod team;
+pub use team::{ChildActivity, ChildRole};
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;

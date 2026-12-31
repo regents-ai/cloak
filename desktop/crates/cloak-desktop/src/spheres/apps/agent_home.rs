@@ -37,7 +37,7 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_core::siwa_identity::{SiwaGrantProposal, SiwaGrantProposalStatus};
 use cloak_core::task_grant::ShieldedReservation;
 use cloak_desktop_service::domains::agent_home::{
-    AGENT_TURN_OP_ID, ASSIGNMENT_OP_ID, CONSULT_OP_ID, agent_run,
+    AGENT_TURN_OP_ID, ASSIGNMENT_OP_ID, CONSULT_OP_ID, PEER_MESSAGE_OP_ID, agent_run,
 };
 use cloak_desktop_service::domains::workspace_agent::ChildRole;
 use cloak_desktop_service::{AgentHomeOp, AgentHomePosture, DesktopService, VerifiedAgentHomeOp};
@@ -445,64 +445,62 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
         .iter()
         .filter(|job| job.state == JobState::Completed && (since..=now).contains(&job.updated_at))
         .count();
-    let jobs =
-        snap.jobs
-            .into_iter()
-            .map(|job| {
-                if job.owner_session_id.as_deref() != Some(sid)
-                    && matches!(job.state, JobState::Running | JobState::StopRequested)
-                {
-                    abandoned += 1;
+    let jobs = snap
+        .jobs
+        .into_iter()
+        .map(|job| {
+            if job.owner_session_id.as_deref() != Some(sid)
+                && matches!(job.state, JobState::Running | JobState::StopRequested)
+            {
+                abandoned += 1;
+            }
+            use JobState::*;
+            let job_id = job.job_id;
+            let stop_op = match job.op_id.as_str() {
+                AGENT_TURN_OP_ID | ASSIGNMENT_OP_ID if job.state == Running => {
+                    agent_run(&job).map(|(_, run_generation)| AgentHomeOp::StopAgentTurn {
+                        job_id,
+                        run_generation,
+                    })
                 }
-                let jid = job.job_id;
-                let stop_op = match (job.op_id.as_str(), job.state) {
-                    (AGENT_TURN_OP_ID | ASSIGNMENT_OP_ID, JobState::Running) => agent_run(&job)
-                        .map(|(_, g)| AgentHomeOp::StopAgentTurn {
-                            job_id: jid,
-                            run_generation: g,
-                        }),
-                    (AGENT_TURN_OP_ID | ASSIGNMENT_OP_ID | CONSULT_OP_ID, _) => None,
-                    (
-                        _,
-                        JobState::Running
-                        | JobState::Queued
-                        | JobState::Reconciling
-                        | JobState::SuspendedOnSleep,
-                    ) => Some(AgentHomeOp::RequestJobStop { job_id: jid }),
-                    (_, JobState::StopRequested | JobState::StopUnconfirmed) => {
-                        Some(AgentHomeOp::ConfirmJobStop { job_id: jid })
+                AGENT_TURN_OP_ID | ASSIGNMENT_OP_ID | CONSULT_OP_ID | PEER_MESSAGE_OP_ID => None,
+                _ => match job.state {
+                    Running | Queued | Reconciling | SuspendedOnSleep => {
+                        Some(AgentHomeOp::RequestJobStop { job_id })
                     }
+                    StopRequested | StopUnconfirmed => Some(AgentHomeOp::ConfirmJobStop { job_id }),
                     _ => None,
-                };
-                let app = job.proposal_id.is_some_and(|id| approved.contains(&id));
-                let review_count = (job.op_id != CONSULT_OP_ID)
-                    .then(|| reviews.get(&(jid, job.principal_id)).copied())
-                    .flatten()
-                    .unwrap_or(0);
-                JobRow {
-                    job_id: jid.to_string(),
-                    summary: if job.op_id == AGENT_TURN_OP_ID
-                        && job.state == JobState::Running
-                        && stop_op.is_none()
-                    {
-                        "This run needs review in Chat.".into()
-                    } else {
-                        jobs::summary(&job, callers.get(&job.principal_id).copied(), review_count)
-                    },
-                    updated_label: format_relative_age(job.updated_at, now),
-                    can_recover_handoff: is_recoverable_handoff_job(
-                        &job.op_id,
-                        job.state,
-                        app,
-                        job.checkpoint_json.is_some(),
-                    ),
-                    stop_op,
-                    op_id: job.op_id,
-                    state: job.state,
-                    proposal_id: job.proposal_id,
-                }
-            })
-            .collect();
+                },
+            };
+            let app = job.proposal_id.is_some_and(|id| approved.contains(&id));
+            let review_count = reviews
+                .get(&(job_id, job.principal_id))
+                .copied()
+                .unwrap_or(0);
+            JobRow {
+                job_id: job_id.to_string(),
+                summary: if job.op_id == AGENT_TURN_OP_ID
+                    && job.state == JobState::Running
+                    && stop_op.is_none()
+                {
+                    "This run needs review in Chat.".into()
+                } else {
+                    jobs::summary(&job, callers.get(&job.principal_id).copied(), review_count)
+                },
+                updated_label: format_relative_age(job.updated_at, now),
+                can_recover_handoff: is_recoverable_handoff_job(
+                    &job.op_id,
+                    job.state,
+                    app,
+                    job.checkpoint_json.is_some(),
+                ),
+                stop_op,
+                op_id: job.op_id,
+                state: job.state,
+                proposal_id: job.proposal_id,
+            }
+        })
+        .collect();
     AgentHomeDiskSnapshot {
         peers: snap.peers,
         persisted_policy_epoch: persisted,
@@ -535,7 +533,7 @@ impl WorkspaceWindow {
     pub(crate) fn review_child(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
         let sub = QuillSubRoute::Agents;
         if self.navigate_destination(CloakDestination::Quill { sub }, w, cx) {
-            self.update_apps_ui(cx, |ui| ui.selected_item_id = Some(id.to_string()));
+            self.update_local_ui(cx, |ui| ui.quill_focus_task = Some(id));
         }
     }
 
@@ -840,7 +838,7 @@ impl WorkspaceWindow {
         let sess = self.session.read(cx).clone();
         let hash = compute_posture_hash(stamp.effective_profile, stamp.offline, sess.policy_epoch);
         let (snap, mode) = (&ui.agent_home, self.break_ui_mode(cx));
-        let (mut props, packs, jobs, receipts) = match mode {
+        let (mut props, packs, mut jobs, receipts) = match mode {
             BreakUiMode::Normal => {
                 let mut seen = BTreeSet::new();
                 let ps: Vec<_> = self
@@ -1030,6 +1028,53 @@ impl WorkspaceWindow {
                 )
             })
             .collect();
+        let focus = if self.quill_page == Some(QuillSubRoute::Agents) && normal && !locked {
+            crate::spheres::local::local_ui_entity(&self.window_id, cx)
+                .read(cx)
+                .quill_focus_task
+        } else {
+            None
+        };
+        let cloud_online = !sess.offline_session_enforced
+            && sess.security_profile == SecurityProfile::PrivateCloud;
+        let (mut focused, peers) = peer::rows(
+            &snap.peers,
+            (&ui.peer_patch, sess.policy_epoch, focus),
+            (locked, can_mut, normal, cloud_online),
+            (
+                |op, t: &mut Self, cx| t.dispatch_simple_ah_op(op, cx),
+                |op, t: &mut Self, cx| t.start_verified_ah_op(op, cx),
+                |prompt: String, t: &mut Self, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(prompt));
+                    t.apps_note(
+                        NoticeTone::LiveGreen,
+                        "Copied Astra + Gemini delegation prompt.",
+                        cx,
+                    );
+                },
+                |wid, t: &mut Self, cx| t.review_peer_patch(wid, cx),
+                |t: &mut Self, w, cx| {
+                    t.set_help_search_query("", w, cx);
+                    t.open_help_guide_at(
+                        Some("cloak/desktop-workflow"),
+                        Some("set-up-gemini-for-delegation".into()),
+                        w,
+                        cx,
+                    );
+                },
+            ),
+            cx,
+        );
+        if focused.is_none()
+            && let Some(id) = focus
+        {
+            let key = id.to_string();
+            if let Some(i) = jobs.iter().position(|j| j.job_id == key) {
+                focused = self
+                    .job_journal_rows(&[jobs.remove(i)], can_mut, mode, cx)
+                    .pop();
+            }
+        }
         let (active, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|job| {
             matches!(
                 job.state,
@@ -1092,7 +1137,11 @@ impl WorkspaceWindow {
                 cx,
             ));
         let abandoned_msg = "Some jobs from a previous session could not be marked for recovery. Restart Cloak to try again.";
-        let page = FormPageBuilder::new("agent-home-tab-scroll")
+        let scroll = focus.map_or_else(
+            || "agent-home-tab-scroll".to_owned(),
+            |id| format!("agent-home-{id}"),
+        );
+        let page = FormPageBuilder::new(scroll)
             .gap(12.)
             .bare_section("agent-home-policy-epoch-group", cx)
             .sub(posture_lbl, ep_sub, ep_ctrl, cx)
@@ -1104,6 +1153,11 @@ impl WorkspaceWindow {
             .when_some(store_notice(&snap.siwa_error, normal, cx), |b, n| {
                 b.standalone(n, cx)
             })
+            .when(focus.is_some(), |b| {
+                b.section("agent-home-focused", "From chat", cx)
+                    .empty_fallback("Task unavailable. Refresh to check again.")
+                    .rows(focused)
+            })
             .when(!active_rows.is_empty(), |b| {
                 b.section("agent-home-active", "Active tasks", cx)
                     .rows(active_rows)
@@ -1113,42 +1167,16 @@ impl WorkspaceWindow {
             })
             .when(show_filters, |b| b.standalone(chips, cx))
             .when_some(draft_el, |b, el| b.standalone(el, cx))
-            .standalone(prop_list, cx);
-        let cloud_online = !sess.offline_session_enforced
-            && sess.security_profile == SecurityProfile::PrivateCloud;
-        peer::render_section(
-            page,
-            &snap.peers,
-            (
-                &ui.peer_patch,
-                sess.policy_epoch,
-                ui.selected_item_id.as_deref().and_then(|v| v.parse().ok()),
-            ),
-            (locked, can_mut, normal, cloud_online),
-            (
-                |op, t: &mut Self, cx| t.dispatch_simple_ah_op(op, cx),
-                |op, t: &mut Self, cx| t.start_verified_ah_op(op, cx),
-                |prompt: String, t: &mut Self, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(prompt));
-                    t.apps_note(
-                        NoticeTone::LiveGreen,
-                        "Copied Astra + Gemini delegation prompt.",
-                        cx,
-                    );
-                },
-                |wid, t: &mut Self, cx| t.review_peer_patch(wid, cx),
-                |t: &mut Self, w, cx| {
-                    t.set_help_search_query("", w, cx);
-                    t.open_help_guide_at(
-                        Some("cloak/desktop-workflow"),
-                        Some("set-up-gemini-for-delegation".into()),
-                        w,
-                        cx,
-                    );
-                },
-            ),
-            cx,
-        )
+            .when(focus.is_none() || len > 0, |b| b.standalone(prop_list, cx));
+        page.when(!peers.is_empty(), |b| {
+            b.section_sub(
+                "agent-home-peer-bridge",
+                peer::heading(&snap.peers),
+                "Share masked messages with local agents and run sandboxed Gemini CLI subagents.",
+                cx,
+            )
+            .rows(peers)
+        })
         .when_some(store_notice(&snap.packs_error, normal, cx), |b, n| {
             b.standalone(n, cx)
         })
@@ -1219,7 +1247,11 @@ impl WorkspaceWindow {
                         label = pacing.activity_label(label);
                     }
                 }
-                let status = format!("{label} · {}", job.updated_label);
+                let status = if job.op_id == PEER_MESSAGE_OP_ID {
+                    job.updated_label.clone()
+                } else {
+                    format!("{label} · {}", job.updated_label)
+                };
                 let mut right = UiSurface::row_wrap()
                     .gap_1()
                     .child(UiSurface::quiet(status, cx));
@@ -1248,7 +1280,6 @@ impl WorkspaceWindow {
                             label,
                             Btn::Ghost,
                             move |t, w, cx| {
-                                t.update_local_ui(cx, |ui| ui.quill_focus_task = focused);
                                 t.navigate_with_return(
                                     "Agents",
                                     CloakDestination::Quill {
@@ -1258,6 +1289,7 @@ impl WorkspaceWindow {
                                     w,
                                     cx,
                                 );
+                                t.update_local_ui(cx, |ui| ui.quill_focus_task = focused);
                             },
                             cx,
                         ));

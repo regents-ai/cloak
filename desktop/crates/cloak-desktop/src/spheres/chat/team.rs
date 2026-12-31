@@ -14,6 +14,7 @@ use gpui_kit::*;
 
 struct Assignment<'a> {
     activity: ChildActivity,
+    name: String,
     summary: &'a str,
     icon: Icon,
     color: Hsla,
@@ -61,10 +62,14 @@ impl Assignment<'_> {
         }
     }
 
-    fn handoff(&self, name: &str) -> String {
+    fn handoff(&self) -> String {
         use JobState::*;
+        let name = &self.name;
         let summary = self.summary;
-        match self.activity.state {
+        let note = match self.activity.state {
+            Completed if self.activity.role == ChildRole::Review => {
+                format!("{name} → Quill · {summary}")
+            }
             Completed if self.activity.delivered => format!("{name} → Quill · Result passed back"),
             Completed => format!("{name} → Cloak · {summary}"),
             AwaitingApproval if self.activity.sent => format!("{name} → Quill · Review changes"),
@@ -73,29 +78,34 @@ impl Assignment<'_> {
                 &self.activity.id.to_string()[..8]
             ),
             Running if self.activity.role == ChildRole::Review => {
-                "Quill → Nanocode · Independent review".into()
+                format!("Quill → {name} · Independent review")
             }
             Running => format!("Quill → {name} · {summary}"),
             _ => format!("{name} · {summary}"),
+        };
+        let seconds = self.activity.elapsed_ms() / 1000;
+        if self.activity.started_ms > 0 && seconds > 0 {
+            format!("{note} · updated after {seconds}s")
+        } else {
+            note
         }
     }
 
     fn row(
         &self,
-        name: String,
         open: TraceOpen,
         change: impl Fn(TraceOpen, &mut App) + 'static,
         action: Option<AnyElement>,
         cx: &App,
     ) -> Div {
         let id = self.activity.id;
-        let note = self.handoff(&name);
+        let note = self.handoff();
         let pinned = open.pinned == Some(id);
         let label = h_flex()
             .min_w_0()
             .gap_1p5()
             .child(BrandMark::icon(self.icon, 14.).text_color(self.color))
-            .child(UiSurface::heading_xs(name).flex_shrink_0())
+            .child(UiSurface::heading_xs(self.name.clone()).flex_shrink_0())
             .child(UiSurface::quiet_trunc(self.summary.to_owned(), cx));
         let next = TraceOpen {
             pinned: (!pinned).then_some(id),
@@ -151,6 +161,7 @@ pub(super) fn render(
     let mid = msg.id;
     let t = ThemeTokens::of(cx);
     let mut events = Vec::new();
+    let mut counts = std::collections::HashMap::new();
     let team: Vec<_> = trace
         .steps
         .iter()
@@ -174,7 +185,16 @@ pub(super) fn render(
                 activity.state = JobState::Reconciling;
                 summary = "Check status";
             }
+            let label = activity.role.label();
+            let n = counts.entry(label).or_insert(0);
+            *n += 1;
+            let name = if *n == 1 {
+                label.into()
+            } else {
+                format!("{label} {n}")
+            };
             Some(Assignment {
+                name,
                 activity,
                 summary,
                 icon,
@@ -191,21 +211,25 @@ pub(super) fn render(
     let dots = events[last..]
         .iter()
         .map(|&(_, color)| div().size(px(4.)).rounded(px(1.)).bg(color));
+    use JobState::*;
     let state = first.activity.state;
     let count = |s| team.iter().filter(|a| a.activity.state == s).count();
-    let done = count(JobState::Completed);
+    let done = count(Completed);
     let results = || Format::plural(done, "result", "results");
-    let status = match state {
-        JobState::Completed | JobState::Stopped | JobState::Cancelled if msg.streaming => {
-            "Working".into()
-        }
-        JobState::Completed => results(),
-        JobState::Cancelled | JobState::Stopped | JobState::Failed if done > 0 => {
-            let label = state.label().to_lowercase();
-            format!("{} {label} · {}", count(state), results())
+    let waiting = team.iter().filter(|a| a.activity.awaiting_reply()).count();
+    let mut status = match state {
+        Completed | Stopped | Cancelled if msg.streaming => "Working".into(),
+        Completed => results(),
+        AwaitingApproval if count(state) > 1 => format!("{} need review", count(state)),
+        Running if first.activity.awaiting_reply() && waiting > 1 => format!("{waiting} sent"),
+        Cancelled | Stopped | Failed if done > 0 => {
+            format!("{} {}", count(state), state.label().to_lowercase())
         }
         _ => first.summary.to_owned(),
     };
+    if done > 0 && state != Completed && !msg.streaming {
+        status.push_str(&format!(" · {}", results()));
+    }
     let ink = match first.priority() {
         0..=2 => cx.theme().warning,
         3 => cx.theme().danger,
@@ -245,7 +269,7 @@ pub(super) fn render(
     let toggle = change.clone();
     let names = team
         .iter()
-        .map(|a| a.activity.role.label())
+        .map(|a| a.name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
     let button = focus.clone();
@@ -286,21 +310,12 @@ pub(super) fn render(
     let header = super::state::h_between(6.)
         .child(lead)
         .child(UiSurface::quiet(count, cx));
-    let mut counts = std::collections::HashMap::new();
     let rows = team.iter().map(|a| {
-        let label = a.activity.role.label();
-        let n = counts.entry(label).or_insert(0);
-        *n += 1;
-        let name = if *n == 1 {
-            label.to_owned()
-        } else {
-            format!("{label} {n}")
-        };
         #[cfg(feature = "pack-peer-bridge")]
-        let action = children.action(mid, a.activity);
+        let action = children.action(mid, a.activity, &a.name);
         #[cfg(not(feature = "pack-peer-bridge"))]
         let action = None;
-        a.row(name, open, change.clone(), action, cx)
+        a.row(open, change.clone(), action, cx)
             .children(a.lane(latest, t))
     });
     let panel = UiSurface::rounded(format!("{prefix}-team-panel-{mid}"), cx)

@@ -900,28 +900,48 @@ impl SavedWork {
     }
 
     #[cfg(feature = "pack-peer-bridge")]
+    pub(super) fn follow_up_ready(&self, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        !self.locked
+            && input.is_editable()
+            && !input.is_composing()
+            && self.view.as_ref().is_some_and(|v| {
+                !v.draft_unavailable
+                    && v.thread.mode == super::ChatMode::Agent
+                    && matches!(v.thread.effective_route_id(), "local" | "external_local")
+            })
+    }
+
+    #[cfg(feature = "pack-peer-bridge")]
     pub(super) fn insert_follow_up(
         &mut self,
-        thread: &str,
         prompt: &str,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.locked || self.thread_id != thread || is_quitting(cx) {
-            return;
+    ) -> Option<FocusHandle> {
+        if !self.follow_up_ready(cx) {
+            return None;
         }
-        let input = self.input.read(cx);
-        if !input.is_editable() || input.is_composing() {
-            return;
-        }
-        let prior = input.value().to_string();
-        let value = if prior.is_empty() {
-            prompt.to_owned()
-        } else {
-            format!("{prior}\n{prompt}")
-        };
-        self.set_draft(value, w, cx);
-        self.input.update(cx, |i, cx| i.focus(w, cx));
+        self.input.update(cx, |input, cx| {
+            let prior = input.value();
+            let end = prior.len();
+            input.set_selected_range(end..end, cx);
+            if !prior
+                .lines()
+                .any(|line| line.starts_with(prompt.trim_end()))
+            {
+                let split = if prior.is_empty() || prior.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                input.insert(format!("{split}{prompt}"), w, cx);
+            }
+        });
+        self.capture(w, cx);
+        let text = self.input.read(cx).value();
+        text.contains(prompt.trim_end())
+            .then(|| self.input.focus_handle(cx))
     }
 
     pub(super) fn insert_starter(

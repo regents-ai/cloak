@@ -47,10 +47,8 @@ pub(super) struct Task<'a> {
 fn project_child(
     t: &mut ConversationThread,
     message: u64,
-    job: &DurableJob,
-    role: ChildRole,
+    child: ChildActivity,
     summary: &str,
-    (sent, delivered): (bool, bool),
 ) -> bool {
     if !t
         .messages
@@ -60,20 +58,12 @@ fn project_child(
         return false;
     }
     let steps = &mut t.work_traces.entry(message).or_default().steps;
-    let approval = job.state == JobState::AwaitingApproval;
+    let approval = child.state == JobState::AwaitingApproval;
     let mut step = WorkTraceStep {
-        kind: WorkTraceStepKind::Child(ChildActivity {
-            id: job.job_id,
-            state: job.state,
-            role,
-            sent,
-            delivered,
-            started_ms: job.created_at.timestamp_millis(),
-            updated_ms: job.updated_at.timestamp_millis(),
-        }),
-        tool_name: role.label().to_string(),
+        kind: WorkTraceStepKind::Child(child),
+        tool_name: child.role.label().to_owned(),
         summary: summary.into(),
-        elapsed_ms: (job.updated_at - job.created_at).num_milliseconds().max(0) as u64,
+        elapsed_ms: child.elapsed_ms(),
         verdict: if approval {
             WorkTraceVerdict::Staged
         } else {
@@ -83,34 +73,17 @@ fn project_child(
     };
     if let Some(old) = steps
         .iter_mut()
-        .find(|s| matches!(s.kind, WorkTraceStepKind::Child(c) if c.id == job.job_id))
+        .find(|s| matches!(s.kind, WorkTraceStepKind::Child(c) if c.id == child.id))
     {
         step.tool_name.clone_from(&old.tool_name);
         let WorkTraceStepKind::Child(prev) = old.kind else {
             return false;
         };
-        use JobState::*;
-        // Receipts can arrive out of order. Do not use wall time to undo an observed transition.
-        if old == &step
-            || prev.delivered
-            || (prev.sent && !sent)
-            || (prev.state.is_terminal_prunable() && (prev.state != job.state || !delivered))
-            || matches!(
-                (prev.state, job.state),
-                (
-                    StopRequested | StopUnconfirmed | Reconciling,
-                    Running | Queued
-                ) | (StopUnconfirmed, StopRequested)
-            )
-            || (old.elapsed_ms > step.elapsed_ms
-                && sent == prev.sent
-                && !delivered
-                && matches!(job.state, Queued | Running | AwaitingApproval))
-        {
+        if old == &step || !child.supersedes(prev, old.elapsed_ms) {
             return false;
         }
         *old = step;
-    } else if role == ChildRole::Review && job.state != JobState::Running {
+    } else if child.role == ChildRole::Review && child.state != JobState::Running {
         return false;
     } else {
         steps.push(step);
@@ -274,12 +247,7 @@ impl<'a> Task<'a> {
         let Access::Workspace(service, turn) = self.access else {
             return true;
         };
-        let status = match job.state {
-            JobState::Running => "Reviewing",
-            JobState::Completed => "Returned",
-            JobState::Stopped | JobState::Failed => job.state.label(),
-            _ => "Check status",
-        };
+        let child = ChildActivity::from_job(job, ChildRole::Review, false, false);
         service.with_inner(|g| {
             let ws = &mut g.workspace_agent;
             if g.meta.locked || ws.gate_store.is_tombstoned(&turn.thread_id) {
@@ -295,14 +263,7 @@ impl<'a> Task<'a> {
             {
                 return false;
             }
-            let changed = project_child(
-                t,
-                turn.asst_msg_id,
-                job,
-                ChildRole::Review,
-                status,
-                (false, false),
-            );
+            let changed = project_child(t, turn.asst_msg_id, child, child.status());
             if changed {
                 broadcast_workspace_update(g, Some(turn.thread_id.clone()));
             }

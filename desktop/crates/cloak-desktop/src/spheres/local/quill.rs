@@ -21,7 +21,10 @@ impl WorkspaceWindow {
             state.update(cx, |ui, _| {
                 ui.quill_forget = None;
                 ui.quill_notice = None;
-                if self.quill_page == Some(QuillSubRoute::Controls) {
+                if matches!(
+                    self.quill_page,
+                    Some(QuillSubRoute::Controls | QuillSubRoute::Agents)
+                ) {
                     ui.quill_focus_task = None;
                 }
             });

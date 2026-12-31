@@ -5,8 +5,7 @@ use cloak_desktop_service::DesktopService;
 use cloak_desktop_service::domains::workspace_agent::{ChildActivity, ChildRole};
 use cloak_ui_kit::{Btn, ConfirmSheet};
 use gpui_kit::base::SelectableText;
-use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{WindowExt as _, h_flex};
 use gpui_kit::*;
 use std::rc::Rc;
 use uuid::Uuid;
@@ -41,36 +40,40 @@ impl ChildControls {
         }
     }
 
-    pub(super) fn action(&self, mid: u64, child: ChildActivity) -> Option<AnyElement> {
+    pub(super) fn action(&self, mid: u64, child: ChildActivity, name: &str) -> Option<AnyElement> {
         use JobState::*;
-        let id = child.id;
-        let c = self.clone();
-        let show = self.review.clone();
-        let review = move |_: &ClickEvent, w: &mut Window, cx: &mut App| show(id, w, cx);
-        let open = move |_: &ClickEvent, w: &mut Window, cx: &mut App| c.open(mid, child, w, cx);
-        let key = format!("child-review-{id}");
-        let button = match child.state {
-            Reconciling | StopUnconfirmed => Btn::ghost(key, "Check status", review),
+        let (key, label) = match child.state {
+            Reconciling | StopUnconfirmed => ("review", "Check status"),
             _ if child.role == ChildRole::Review => return None,
-            Completed if self.has_project => {
-                Btn::ghost(format!("child-open-{id}"), "Open result", open)
-            }
+            Completed if self.has_project => ("open", "Open result"),
             Queued | Running if self.has_project && child.role == ChildRole::Gemini => {
-                Btn::ghost(format!("child-stop-{id}"), "Stop", open)
+                ("stop", "Stop")
             }
-            AwaitingApproval => Btn::ghost(key, "Review", review),
-            Completed | Running | Queued | SuspendedOnSleep => Btn::ghost(key, "Agents", review),
+            AwaitingApproval => ("review", "Review"),
+            Completed | Running | Queued | SuspendedOnSleep => ("review", "Agents"),
             _ => return None,
         };
-        Some(button.xsmall().into_any_element())
+        let c = self.clone();
+        let id = child.id;
+        let hint = format!("{label} · {name} · {}", &id.to_string()[..8]);
+        let name = name.to_owned();
+        let button = Btn::ghost(format!("child-{key}-{id}"), label, move |_, w, cx| {
+            if key == "review" {
+                (c.review)(id, w, cx);
+            } else {
+                c.open(mid, child, name.clone(), w, cx);
+            }
+        });
+        Some(button.accessibility_label(hint).into_any_element())
     }
 
-    fn open(&self, mid: u64, child: ChildActivity, w: &mut Window, cx: &mut App) {
+    fn open(&self, mid: u64, child: ChildActivity, name: String, w: &mut Window, cx: &mut App) {
         let id = child.id;
-        if is_quitting(cx) || !self.current(mid, id, cx) {
+        if !self.current(mid, id, cx) {
             return;
         }
         let stop = child.state != JobState::Completed;
+        let scope = self.editor.read(cx).current_scope().cloned();
         let (svc, tid, win, controls) = (
             self.service.clone(),
             self.thread.clone(),
@@ -93,42 +96,68 @@ impl ChildControls {
                 return;
             }
             let _ = win.update(cx, move |_, w, cx| {
-                if is_quitting(cx) || w.has_active_dialog(cx) || !controls.current(mid, id, cx) {
+                if w.has_active_dialog(cx) || !controls.current(mid, id, cx) {
                     return;
                 }
                 let ok = result.is_ok();
                 let text = result.unwrap_or_else(|e| e);
+                let title = format!("{name} · {}", if ok { "Result" } else { "Task" });
                 w.open_dialog(cx, move |d, w, cx| {
-                    let c = controls.clone();
-                    let footer = h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .when(ok, |r| {
-                            r.child(Btn::ghost("child-reply", "Reply", move |_, w, cx| {
-                                c.draft(mid, id, true, w, cx);
-                            }))
-                        })
-                        .when(ok && !child.delivered, |r| {
+                    let current = controls.current(mid, id, cx)
+                        && controls.editor.read(cx).current_scope() == scope.as_ref();
+                    let mut footer = h_flex().flex_wrap().justify_end().gap_2();
+                    if current && ok && controls.editor.read(cx).follow_up_ready(cx) {
+                        let draft = |key, label, prompt: String| {
                             let c = controls.clone();
-                            r.child(Btn::ghost("child-continue", "Continue", move |_, w, cx| {
-                                c.draft(mid, id, false, w, cx);
-                            }))
-                        })
-                        .child(Btn::ghost("child-done", "Done", |_, w, cx| {
-                            w.close_dialog(cx)
-                        }));
-                    let visible = if controls.current(mid, id, cx) {
+                            Btn::ghost(key, label, move |_, w, cx| {
+                                if c.current(mid, id, cx)
+                                    && let Some(input) = c
+                                        .editor
+                                        .update(cx, |e, cx| e.insert_follow_up(&prompt, w, cx))
+                                {
+                                    w.close_dialog(cx);
+                                    w.focus(&input, cx);
+                                }
+                            })
+                        };
+                        let task = child.reference();
+                        footer = footer.child(draft(
+                            "child-reply",
+                            "Reply",
+                            format!("Follow up with {name} on {task}. "),
+                        ));
+                        if !child.delivered {
+                            footer = footer.child(draft(
+                                "child-continue",
+                                "Continue",
+                                format!("Use the result from {name} for {task} to continue."),
+                            ));
+                        }
+                    } else if current && !ok {
+                        let show = controls.review.clone();
+                        footer = footer.child(Btn::ghost(
+                            "child-status",
+                            "Check status",
+                            move |_, w, cx| {
+                                w.close_dialog(cx);
+                                show(id, w, cx);
+                            },
+                        ));
+                    }
+                    let visible = if current {
                         text.clone()
                     } else {
-                        String::new()
+                        "This task is no longer available.".to_owned()
                     };
-                    ConfirmSheet::dialog(d, if ok { "Agent result" } else { "Agent task" }, 480.)
+                    ConfirmSheet::dialog(d, title.clone(), 480.)
                         .w((w.viewport_size().width - px(24.)).min(px(480.)))
                         .child(
                             ConfirmSheet::clamped_scroll("child-output", w)
                                 .child(SelectableText::new("child-text", visible)),
                         )
-                        .footer(footer)
+                        .footer(footer.child(Btn::ghost("child-done", "Done", |_, w, cx| {
+                            w.close_dialog(cx)
+                        })))
                 });
             });
         })
@@ -136,26 +165,12 @@ impl ChildControls {
     }
 
     fn current(&self, mid: u64, id: Uuid, cx: &App) -> bool {
-        self.service.workspace_child_visible(&self.thread, mid, id)
+        !is_quitting(cx)
+            && self.service.workspace_child_visible(&self.thread, mid, id)
             && self
                 .editor
                 .read(cx)
                 .current_scope()
                 .is_some_and(|s| s.thread_id == self.thread)
-    }
-
-    fn draft(&self, mid: u64, id: Uuid, reply: bool, w: &mut Window, cx: &mut App) {
-        if !self.current(mid, id, cx) {
-            return;
-        }
-        // Start a draft, never send an answer or buy a new prediction on the user's behalf.
-        let prompt = if reply {
-            format!("Follow up on task {id}. ")
-        } else {
-            format!("Use the result of task {id} to continue.")
-        };
-        self.editor
-            .update(cx, |e, cx| e.insert_follow_up(&self.thread, &prompt, w, cx));
-        w.close_dialog(cx);
     }
 }

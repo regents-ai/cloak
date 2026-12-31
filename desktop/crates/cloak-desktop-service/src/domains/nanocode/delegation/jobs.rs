@@ -1,5 +1,5 @@
 use super::*;
-use crate::domains::workspace_agent::{ChildRole, ConversationThread};
+use crate::domains::workspace_agent::{ChildActivity, ChildRole, ConversationThread};
 use crate::service::broadcast_workspace_update;
 use cloak_core::agent_home::AgentHomeError;
 use cloak_pack_peer_bridge::shield::{sanitize_inbound_preview, sanitize_outbound_message};
@@ -69,35 +69,41 @@ pub(super) fn busy(state: JobState) -> bool {
     )
 }
 
-pub(super) fn outcome(job: &DurableJob) -> &'static str {
-    let scope = binding(job);
-    let peer = scope
-        .as_ref()
-        .is_some_and(|b| b.destination == Destination::Peer);
-    let sent = scope.as_ref().is_some_and(|b| b.seq.is_some());
+fn activity(job: &DurableJob, b: &Binding) -> ChildActivity {
+    let (role, sent) = match b.destination {
+        Destination::Gemini => (
+            ChildRole::Gemini,
+            job.checkpoint_json
+                .as_ref()
+                .is_some_and(|v| !v["workerId"].is_null()),
+        ),
+        Destination::Peer => (
+            b.role.filter(|r| r.is_peer()).unwrap_or(ChildRole::Peer),
+            b.seq.is_some(),
+        ),
+    };
+    ChildActivity::from_job(job, role, sent, b.delivered)
+}
+
+fn status(job: &DurableJob, child: ChildActivity) -> &'static str {
     let checkpoint = job.checkpoint_json.as_ref();
     match job.state {
-        JobState::AwaitingApproval if job.proposal_id.is_none() => "Review changes",
-        JobState::Running if sent => "Sent",
-        JobState::Running if peer || checkpoint.is_none_or(|v| v["workerId"].is_null()) => {
-            "Preparing"
+        JobState::Running
+            if child.role == ChildRole::Gemini
+                && child.sent
+                && checkpoint.is_some_and(|v| v["state"] == "stopping") =>
+        {
+            "Stopping"
         }
-        JobState::Running if checkpoint.is_some_and(|v| v["state"] == "stopping") => "Stopping",
-        JobState::Completed if scope.is_some_and(|b| b.delivered) => "Passed to Quill",
-        JobState::Completed if peer => "Replied",
-        JobState::StopUnconfirmed if sent => "Can’t recall message",
         JobState::Failed => checkpoint
             .and_then(|v| serde_json::from_value::<CliWorkerState>(v["state"].clone()).ok())
             .map_or("Failed", |v| v.label()),
-        JobState::AwaitingApproval => "Pending approval",
-        JobState::Running => "Working",
-        JobState::Completed => "Ready",
-        JobState::StopUnconfirmed => "Stop unconfirmed",
-        JobState::Queued | JobState::Cancelled | JobState::Stopped | JobState::StopRequested => {
-            job.state.label()
-        }
-        _ => "Check status",
+        _ => child.status(),
     }
+}
+
+pub(super) fn outcome(job: &DurableJob) -> &'static str {
+    binding(job).map_or("Check status", |b| status(job, activity(job, &b)))
 }
 
 pub(super) fn project(g: &mut ServiceInner, job: &DurableJob) {
@@ -127,17 +133,17 @@ pub(crate) fn restore_children(dir: &Path, threads: &mut [std::sync::Arc<Convers
     }
 }
 
-fn project_row(t: &mut ConversationThread, job: &DurableJob, b: &Binding) -> bool {
-    let role = match b.destination {
-        Destination::Gemini => ChildRole::Gemini,
-        Destination::Peer => b.role.filter(|r| r.is_peer()).unwrap_or(ChildRole::Peer),
+pub fn peer_message_summary(job: &DurableJob) -> String {
+    let Some(b) = binding(job) else {
+        return "Message status unavailable".into();
     };
-    let sent = b.seq.is_some()
-        || job
-            .checkpoint_json
-            .as_ref()
-            .is_some_and(|v| !v["workerId"].is_null());
-    super::super::project_child(t, b.message, job, role, outcome(job), (sent, b.delivered))
+    let child = activity(job, &b);
+    format!("{} · {}", child.role.label(), status(job, child))
+}
+
+fn project_row(t: &mut ConversationThread, job: &DurableJob, b: &Binding) -> bool {
+    let child = activity(job, b);
+    super::super::project_child(t, b.message, child, status(job, child))
 }
 
 pub(super) fn masked_result(dir: &Path, answer: &str) -> Result<String, Error> {
@@ -150,33 +156,6 @@ pub(super) fn masked_result(dir: &Path, answer: &str) -> Result<String, Error> {
 }
 
 impl Context<'_> {
-    pub(super) fn continuation(&self) -> Option<String> {
-        if !matches!(self.turn.route_id.as_str(), "local" | "external_local") {
-            return None;
-        }
-        let ids = list(&self.dir)
-            .ok()?
-            .into_iter()
-            .filter(|row| {
-                row.state == JobState::Completed
-                    && binding(row).is_some_and(|b| {
-                        b.thread == self.turn.thread_id
-                            && !b.delivered
-                            && self.owned(row.job_id).is_ok()
-                    })
-            })
-            .take(MAX_CHILDREN)
-            .map(|r| r.job_id.to_string())
-            .collect::<Vec<_>>();
-        if ids.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "Ready results in this chat: {}. Use agent_wait to read relevant answers once. Do not start them again.",
-            ids.join(", ")
-        ))
-    }
-
     pub(super) fn owned(&self, id: Uuid) -> Result<DurableJob, Error> {
         let row = list(&self.dir)?
             .into_iter()
@@ -275,7 +254,7 @@ impl Context<'_> {
             grant_id: Some(stable_id(&t.grant.id)),
             op_id: match target.kind {
                 Destination::Gemini => "peer.worker",
-                Destination::Peer => "peer.message",
+                Destination::Peer => crate::domains::agent_home::PEER_MESSAGE_OP_ID,
             }
             .into(),
             owner_session_id: Some(current_runtime_session_id().into()),
@@ -299,7 +278,7 @@ impl Context<'_> {
             "taskId": job.job_id,
             "state": job.state,
             "targetId": b.target,
-            "status": outcome(job)
+            "status": status(job, activity(job, &b))
         });
         if job.state == JobState::AwaitingApproval {
             status["next"] = json!("Review in Cloak");

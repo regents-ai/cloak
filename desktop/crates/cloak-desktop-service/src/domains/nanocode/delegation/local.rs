@@ -3,7 +3,7 @@ use crate::domains::peer_bridge::make_worker_update_cb;
 use crate::domains::workspace_agent::ChildRole;
 use cloak_pack_peer_bridge::{
     NANOCODE_PEER_ID, SpawnOutcome,
-    channel::canonical_project_key,
+    channel::{PeerMessageRecord, canonical_project_key},
     cli_usage::{CLI_AGY_ID, CLI_AGY_LINK_TARGET, locate_cli_binary},
     discover_project_peers,
     shield::sanitize_outbound_message,
@@ -181,11 +181,19 @@ impl Context<'_> {
         input: &Value,
         previous: Option<&DurableJob>,
     ) -> Result<DurableJob, Error> {
+        let root = &self.turn.grant.root_path;
+        let mut reply_to = None;
         let id = if let Some(previous) = previous {
             if previous.state != JobState::Completed {
                 return Err(invalid("Wait for the previous result first."));
             }
-            jobs::binding(previous).ok_or(UNAVAILABLE)?.target
+            let binding = jobs::binding(previous).ok_or(UNAVAILABLE)?;
+            if binding.destination == Destination::Peer {
+                let reply = peer_reply(self.service, &self.bridge, root, previous, &binding)?
+                    .ok_or(UNAVAILABLE)?;
+                reply_to = Some(reply.seq);
+            }
+            binding.target
         } else {
             text(input, "targetId")?
                 .parse::<Uuid>()
@@ -237,7 +245,6 @@ impl Context<'_> {
         let safe_title = sanitize_outbound_message(title, &private)
             .map_err(|_| invalid("Use a short task title."))?;
         let manager = self.service.with_inner(|g| Arc::clone(&g.peer_workers));
-        let root = &self.turn.grant.root_path;
         let spec = if target.kind == Destination::Gemini {
             let resume = previous
                 .map(|job| {
@@ -289,8 +296,9 @@ impl Context<'_> {
                     .map_err(|_| UNAVAILABLE)?;
                 (matches!(action, SpawnOutcome::Staged(_)), None)
             } else {
-                let args =
-                    json!({"target":target.address,"message":message,"notifyWhenIdle":false});
+                let args = json!({
+                    "target":target.address, "message":message, "notifyWhenIdle":false, "replyTo":reply_to
+                });
                 let sent = bridge
                     .propose_from_nanocode(&grant.root_path, &args, &private, epoch, Some(id))
                     .map_err(|_| UNAVAILABLE)?;
@@ -426,33 +434,40 @@ pub(super) fn result(
                 .get_worker(job.job_id)
                 .and_then(|w| w.response_preview))
         }
-        Destination::Peer => {
-            let Some(seq) = b.seq else { return Ok(None) };
-            let (_, slug) = canonical_project_key(root);
-            let Some(record) = bridge
-                .store()
-                .message_for_sequence(&slug, seq)
-                .map_err(|_| UNAVAILABLE)?
-            else {
-                return Ok(None);
-            };
-            if record.proposal_id != Some(job.job_id) {
-                return Ok(None);
-            }
-            let Ok(sender) = record.to_peer.parse::<Uuid>() else {
-                return Ok(None);
-            };
-            if stable_id(&format!("{}:{}:{sender}", b.thread, b.grant)) != b.target
-                || b.app != Some(sender)
-                || !app_available(service, sender, b.revision)
-            {
-                return Ok(None);
-            }
-            Ok(bridge
-                .store()
-                .matched_reply(&slug, seq, sender)
-                .map_err(|_| UNAVAILABLE)?
-                .map(|m| m.body_masked))
-        }
+        Destination::Peer => Ok(peer_reply(service, bridge, root, job, b)?.map(|m| m.body_masked)),
     }
+}
+
+fn peer_reply(
+    service: &DesktopService,
+    bridge: &PeerBridge,
+    root: &Path,
+    job: &DurableJob,
+    b: &jobs::Binding,
+) -> Result<Option<PeerMessageRecord>, Error> {
+    let Some(seq) = b.seq else { return Ok(None) };
+    let (_, slug) = canonical_project_key(root);
+    let Some(record) = bridge
+        .store()
+        .message_for_sequence(&slug, seq)
+        .map_err(|_| UNAVAILABLE)?
+    else {
+        return Ok(None);
+    };
+    if record.proposal_id != Some(job.job_id) {
+        return Ok(None);
+    }
+    let Ok(sender) = record.to_peer.parse::<Uuid>() else {
+        return Ok(None);
+    };
+    if stable_id(&format!("{}:{}:{sender}", b.thread, b.grant)) != b.target
+        || b.app != Some(sender)
+        || !app_available(service, sender, b.revision)
+    {
+        return Ok(None);
+    }
+    bridge
+        .store()
+        .matched_reply(&slug, seq, sender)
+        .map_err(|_| UNAVAILABLE)
 }
