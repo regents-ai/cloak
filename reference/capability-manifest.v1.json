@@ -112,11 +112,11 @@
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center.rs",
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/editor.rs"
         ],
-        "liveFilesSha256": "sha256:baae477ebbed8b324be6619b58f114d59de065dd5119c53bfd2d17ad31588306",
+        "liveFilesSha256": "sha256:ea7f2aa39bc2df100deee7594d02af90e2ab0a11603fea9d1e6c60f69279ec50",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:baae477ebbed8b324be6619b58f114d59de065dd5119c53bfd2d17ad31588306",
+            "expectedFilesSha256": "sha256:ea7f2aa39bc2df100deee7594d02af90e2ab0a11603fea9d1e6c60f69279ec50",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -124,7 +124,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:baae477ebbed8b324be6619b58f114d59de065dd5119c53bfd2d17ad31588306",
+            "expectedFilesSha256": "sha256:ea7f2aa39bc2df100deee7594d02af90e2ab0a11603fea9d1e6c60f69279ec50",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -132,7 +132,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:baae477ebbed8b324be6619b58f114d59de065dd5119c53bfd2d17ad31588306",
+            "expectedFilesSha256": "sha256:ea7f2aa39bc2df100deee7594d02af90e2ab0a11603fea9d1e6c60f69279ec50",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -202,11 +202,11 @@
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/editor.rs",
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/permissions.rs"
         ],
-        "liveFilesSha256": "sha256:68a0f2f218f428d10d91a995cb886956325277cc41ee3fb7df6afafd29446989",
+        "liveFilesSha256": "sha256:bc5c25b535970c6f4dd809694ada3629d9d2f6f7617f9920693c76b7d58913b9",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:68a0f2f218f428d10d91a995cb886956325277cc41ee3fb7df6afafd29446989",
+            "expectedFilesSha256": "sha256:bc5c25b535970c6f4dd809694ada3629d9d2f6f7617f9920693c76b7d58913b9",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -214,7 +214,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:68a0f2f218f428d10d91a995cb886956325277cc41ee3fb7df6afafd29446989",
+            "expectedFilesSha256": "sha256:bc5c25b535970c6f4dd809694ada3629d9d2f6f7617f9920693c76b7d58913b9",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -222,7 +222,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:68a0f2f218f428d10d91a995cb886956325277cc41ee3fb7df6afafd29446989",
+            "expectedFilesSha256": "sha256:bc5c25b535970c6f4dd809694ada3629d9d2f6f7617f9920693c76b7d58913b9",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -299,11 +299,11 @@
           "wallet/starfish-native/src/spend.rs",
           "wallet/starfish-native/src/vault.rs"
         ],
-        "liveFilesSha256": "sha256:a6fc37427b78bec526b4bc973a7bf0e8c2210e3cb636e770228acaf3649f6b7c",
+        "liveFilesSha256": "sha256:6690d498aabb3dd44052c09387e9828670b9af7faa4d90c3fe0ecf322d74e179",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:a6fc37427b78bec526b4bc973a7bf0e8c2210e3cb636e770228acaf3649f6b7c",
+            "expectedFilesSha256": "sha256:6690d498aabb3dd44052c09387e9828670b9af7faa4d90c3fe0ecf322d74e179",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -311,7 +311,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:a6fc37427b78bec526b4bc973a7bf0e8c2210e3cb636e770228acaf3649f6b7c",
+            "expectedFilesSha256": "sha256:6690d498aabb3dd44052c09387e9828670b9af7faa4d90c3fe0ecf322d74e179",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -319,7 +319,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:a6fc37427b78bec526b4bc973a7bf0e8c2210e3cb636e770228acaf3649f6b7c",
+            "expectedFilesSha256": "sha256:6690d498aabb3dd44052c09387e9828670b9af7faa4d90c3fe0ecf322d74e179",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1101,6 +1101,8 @@
           "macos"
         ],
         "trackedFiles": [
+          "core/crates/cloak-core/src/voice/dictation.rs",
+          "core/crates/cloak-core/src/voice/recognition.rs",
           "desktop/crates/cloak-desktop-service/src/domains/voice.rs",
           "desktop/crates/cloak-desktop/src/router/command_wheel.rs",
           "desktop/crates/cloak-desktop/src/router/command_wheel/conversation.rs",
@@ -1108,11 +1110,11 @@
           "desktop/helpers/macos-dictate/cloak-dictate.swift",
           "desktop/scripts/build_macos_dev.sh"
         ],
-        "liveFilesSha256": "sha256:fdad4b45e340a580fd91e8450ad47c59156e2ff0589422056f8bc57b2ce29739",
+        "liveFilesSha256": "sha256:fd209686283b25b42bb500ffb957881cbaf93ab2fe81dc56c13ada0592981647",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:fdad4b45e340a580fd91e8450ad47c59156e2ff0589422056f8bc57b2ce29739",
+            "expectedFilesSha256": "sha256:fd209686283b25b42bb500ffb957881cbaf93ab2fe81dc56c13ada0592981647",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1130,10 +1132,12 @@
         "desktop/crates/cloak-desktop/src/router/command_wheel/quick_bar.rs",
         "desktop/crates/cloak-desktop/src/router/command_wheel/conversation.rs",
         "desktop/crates/cloak-desktop-service/src/domains/voice.rs",
+        "core/crates/cloak-core/src/voice/recognition.rs",
+        "core/crates/cloak-core/src/voice/dictation.rs",
         "desktop/helpers/macos-dictate/cloak-dictate.swift"
       ],
       "statusTier": "implemented",
-      "releaseDeltaNote": "Mac dictation needs an installed speech language and microphone access. Start local voice in an empty Local Quick Bar on macOS 26. End voice to stop listening. Hold Control-Shift-Space to dictate for review. Cloud requires Send. The Windows and Linux builds do not bundle a live microphone helper."
+      "releaseDeltaNote": "Mac dictation requires microphone access. On macOS 26, downloaded TinyASR handles English, Spanish, Italian and Portuguese. Other languages use on-device Apple Speech. TinyASR also transcribes local WAV files on Mac, Windows and Linux. Start local voice in an empty Local Quick Bar on macOS 26. Choose Stop voice to stop listening. Hold Control-Shift-Space to dictate for review. Cloud requires Send. The Windows and Linux builds do not bundle a live microphone helper."
     }
   ],
   "routes": [

@@ -18,7 +18,7 @@ use crate::updater::{
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile as SP;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
-use cloak_desktop_service::domains::voice::VoicePackState;
+use cloak_desktop_service::domains::voice::{VoicePack, VoicePackState};
 use cloak_desktop_service::{LifecycleEvent, TrayMenuAction, build_redacted_notification};
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination as D, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute,
@@ -265,9 +265,9 @@ impl WorkspaceWindow {
             PriAct::VoiceDl(active) => {
                 if self.primary_settings_action_allowed(cx) {
                     if active {
-                        self.service.voice_pause_supertonic_download();
+                        self.service.voice_pause_download(VoicePack::Supertonic);
                     } else if self.require_local_downloads_allowed(cx)
-                        && let Err(e) = self.service.voice_start_supertonic_download()
+                        && let Err(e) = self.service.voice_start_download(VoicePack::Supertonic)
                     {
                         self.update_settings_ui(cx, |u| u.status_banner = Some(e));
                     }

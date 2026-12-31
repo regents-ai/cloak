@@ -255,6 +255,14 @@ SOFTWARE.
 
 ---
 
+## On-device speech recognition
+
+Cloak uses [TinyASR](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84)
+via the [code-only Rust package](https://crates.io/crates/fswtch-rs-tinyasr-src/0.20.0)
+([Apache 2.0](https://github.com/dkaraush/tinyasr/blob/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/LICENSE)).
+The optional [speech, language identification and voice activity models](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models)
+download separately. WAV input uses [hound](https://github.com/ruuda/hound) (Apache 2.0).
+
 ## Optional Downloaded Open-Weight Local Models
 
 Local model weights are downloaded directly from HuggingFace on user request and verified by SHA-256 against `reference/models.json`.

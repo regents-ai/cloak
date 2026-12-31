@@ -750,8 +750,10 @@ dependencies = [
  "cpio",
  "fips204",
  "flate2",
+ "fswtch-rs-tinyasr-src",
  "hex",
  "hmac",
+ "hound",
  "k256",
  "landlock",
  "libc",
@@ -1424,6 +1426,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fswtch-rs-tinyasr-src"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8669b5add832328ec817aee8964b1860128d3544f01aa3c64c7037547b3f6006"
+
+[[package]]
 name = "funty"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1722,6 +1730,12 @@ checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest",
 ]
+
+[[package]]
+name = "hound"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
 
 [[package]]
 name = "http"

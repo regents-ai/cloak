@@ -17,7 +17,7 @@ use cloak_desktop_service::{
     domains::voice::{
         DictationSession, DictationState, PlaybackState, SPEECH_LANGUAGES, SUPERTONIC_VOICE_NAME,
         SpeechLanguage, TRANSLATION_LANGUAGES, VoiceDomainSnapshot, VoiceNote, VoiceNoteSource,
-        VoicePackState,
+        VoicePack, VoicePackState,
     },
 };
 use cloak_ui_kit::{
@@ -394,32 +394,6 @@ impl WorkspaceWindow {
         });
     }
 
-    fn start_pack_dl(&mut self, ok_msg: Option<&str>, cx: &mut Context<Self>) {
-        if !self.require_local_downloads_allowed(cx) {
-            return;
-        }
-        let msg = match self.service.voice_start_supertonic_download() {
-            Ok(_) => ok_msg.map(str::to_owned),
-            Err(e) => Some(e),
-        };
-        if let Some(m) = msg {
-            self.set_local_status_notice(m, cx);
-        }
-    }
-
-    fn run_pack_op(
-        &mut self,
-        op: fn(&DesktopService) -> VoiceDomainSnapshot,
-        ok: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let msg = match op(&self.service).pack_state {
-            VoicePackState::Failed { reason } => reason,
-            _ => ok.into(),
-        };
-        self.set_local_status_notice(msg, cx);
-    }
-
     fn toggle_sample_playback(&mut self, sample_on: bool, cx: &mut Context<Self>) {
         if sample_on {
             self.service.voice_stop_playback();
@@ -439,15 +413,6 @@ impl WorkspaceWindow {
             "SHA-256 verification failed: reinstall Supertonic 3.",
         );
         self.set_local_status_notice(msg.into(), cx);
-    }
-
-    fn remove_voice_pack(&mut self, cx: &mut Context<Self>) {
-        let msg = match self.service.voice_remove_supertonic_pack().pack_state {
-            VoicePackState::NotInstalled => "Removed the Supertonic 3 voice pack.".into(),
-            VoicePackState::Failed { reason } => reason,
-            _ => "Could not confirm voice pack removal. Check the files and try again.".into(),
-        };
-        self.set_local_status_notice(msg, cx);
     }
 
     fn open_voice_note(&mut self, nid: Uuid, prev: Option<&VoiceNote>, cx: &mut Context<Self>) {
@@ -551,16 +516,24 @@ impl WorkspaceWindow {
         FormPageBuilder::new("local-voice-page")
             .standalone(mount, cx)
             .standalone(
+                self.render_voice_pack(VoicePack::TinyAsr, &snap, &sess, online_ok, cx),
+                cx,
+            )
+            .standalone(
                 self.render_voice_notes(&snap, &voice_ui, break_mode, narrow_320, cx),
                 cx,
             )
             .standalone(self.render_offline_translate(&voice_ui, cx), cx)
-            .standalone(self.render_speech_output(&snap, &sess, online_ok, cx), cx)
+            .standalone(
+                self.render_voice_pack(VoicePack::Supertonic, &snap, &sess, online_ok, cx),
+                cx,
+            )
             .finish_scroll(cx)
     }
 
-    fn render_speech_output(
+    fn render_voice_pack(
         &self,
+        kind: VoicePack,
         snap: &VoiceDomainSnapshot,
         sess: &AppSession,
         online_ok: bool,
@@ -568,69 +541,81 @@ impl WorkspaceWindow {
     ) -> Stateful<Div> {
         let cap = &snap.speech_output_capability;
         let sample_on = snap.playback_state.active_turn() == Some(SAMPLE_TURN_ID);
-        let cancel_btn = |kind, cx: &mut Context<Self>| {
-            Btn::view(
-                "voice-supertonic-cancel",
+        let input = kind == VoicePack::TinyAsr;
+        let state = if input {
+            &snap.recognition_pack
+        } else {
+            &snap.pack_state
+        };
+        let prefix = Format::pick(input, "tinyasr", "supertonic");
+        let id = |action: &str| SharedString::from(format!("voice-{prefix}-{action}"));
+        let start = |action: &str, label: &'static str, cx: &mut Context<Self>| {
+            Btn::v_primary(
+                id(action),
+                label,
+                !online_ok,
+                move |t: &mut Self, cx| {
+                    if t.require_local_downloads_allowed(cx)
+                        && let Err(message) = t.service.voice_start_download(kind)
+                    {
+                        t.set_local_status_notice(message, cx);
+                    }
+                },
+                cx,
+            )
+            .accessibility_label(format!("{label} {}", kind.name()))
+        };
+        let cancel = |cx: &mut Context<Self>| {
+            Btn::v_ghost(
+                id("cancel"),
                 "Cancel",
-                kind,
-                false,
-                |t, cx| {
-                    t.run_pack_op(
-                        DesktopService::voice_cancel_supertonic_download,
-                        "Cancelled the Supertonic 3 download.",
-                        cx,
-                    );
+                move |t: &mut Self, _| {
+                    t.service.voice_cancel_download(kind);
                 },
                 cx,
             )
         };
-        let (badge, tone, detail, pct, btns): (
-            String,
-            NoticeTone,
-            String,
-            Option<u64>,
-            Vec<Button>,
-        ) = match &snap.pack_state {
+        let remove = |cx: &mut Context<Self>| {
+            Btn::view(
+                id("remove"),
+                "Remove",
+                Btn::Danger,
+                self.voice_live_locked(cx)
+                    || input && matches!(snap.dictation_state, DictationState::Listening { .. }),
+                move |t: &mut Self, _| {
+                    t.service.voice_remove_pack(kind);
+                },
+                cx,
+            )
+        };
+        let (badge, tone, detail, pct, btns) = match state {
             VoicePackState::NotInstalled => (
-                "Not installed".into(),
+                Format::pick(input, "Recommended", "Not installed").into(),
                 NoticeTone::Neutral,
-                Format::bytes(snap.pack_total_bytes),
+                Format::bytes(kind.total()),
                 None,
-                vec![Btn::v_primary(
-                    "voice-supertonic-install",
-                    "Download",
-                    !online_ok,
-                    |t, cx| t.start_pack_dl(None, cx),
-                    cx,
-                )],
+                vec![start("install", "Download", cx)],
             ),
             VoicePackState::Downloading {
                 downloaded_bytes,
                 total_bytes,
-                current_file,
+                ..
             } => {
                 let (p, b) = download_progress(*downloaded_bytes, *total_bytes);
-                let cur = current_file.as_deref().map_or_else(String::new, |f| {
-                    format!(" · {}", Format::middle_truncate(f, 34))
-                });
                 let pause = Btn::v_ghost(
-                    "voice-supertonic-pause",
+                    id("pause"),
                     "Pause",
-                    |t, cx| {
-                        t.run_pack_op(
-                            DesktopService::voice_pause_supertonic_download,
-                            "Paused Supertonic 3 download; partial files preserved on disk.",
-                            cx,
-                        );
+                    move |t: &mut Self, _| {
+                        t.service.voice_pause_download(kind);
                     },
                     cx,
                 );
                 (
                     format!("Downloading {p}%"),
                     NoticeTone::InfoBlue,
-                    format!("{b} downloaded{cur}"),
+                    b,
                     Some(p),
-                    vec![pause, cancel_btn(Btn::Danger, cx)],
+                    vec![pause, cancel(cx)],
                 )
             }
             VoicePackState::Paused {
@@ -638,89 +623,68 @@ impl WorkspaceWindow {
                 total_bytes,
             } => {
                 let (p, b) = download_progress(*downloaded_bytes, *total_bytes);
-                let resume = Btn::v_primary(
-                    "voice-supertonic-resume",
-                    "Resume",
-                    !online_ok,
-                    |t, cx| {
-                        t.start_pack_dl(Some("Resumed the Supertonic 3 download."), cx);
-                    },
-                    cx,
-                );
                 (
-                    format!("Paused ({p}%)"),
+                    format!("Paused {p}%"),
                     NoticeTone::SecurityOrange,
                     b,
                     Some(p),
-                    vec![resume, cancel_btn(Btn::Ghost, cx)],
+                    vec![start("resume", "Resume", cx), cancel(cx)],
                 )
             }
+            VoicePackState::NeedsRepair { reason } => (
+                "Repair needed".into(),
+                NoticeTone::ErrorRed,
+                reason.clone(),
+                None,
+                vec![start("retry", "Retry", cx), remove(cx)],
+            ),
+            VoicePackState::Failed { reason } => (
+                "Download failed".into(),
+                NoticeTone::ErrorRed,
+                reason.clone(),
+                None,
+                vec![start("retry", "Retry", cx), cancel(cx)],
+            ),
             VoicePackState::Ready { loaded } => {
-                let lbl = if sample_on {
-                    "Stop Sample"
-                } else if snap.synthesis_available {
-                    "Play Sample"
-                } else {
-                    "Playback unavailable"
-                };
-                let sample = Btn::symbol(
-                    "voice-supertonic-sample",
-                    lbl,
-                    if sample_on {
-                        LucideIcon::Square
-                    } else {
-                        LucideIcon::Play
-                    },
-                    cx.listener(move |t, _, _, cx| t.toggle_sample_playback(sample_on, cx)),
-                )
-                .disabled(!sample_on && !snap.synthesis_available);
-                let verify = Btn::symbol(
-                    "voice-supertonic-verify",
-                    "Verify SHA-256",
-                    LucideIcon::ShieldCheck,
-                    cx.listener(|t, _, _, cx| t.verify_voice_pack(cx)),
-                );
-                let rm = Btn::view(
-                    "voice-supertonic-remove",
-                    "Remove",
-                    Btn::Danger,
-                    false,
-                    Self::remove_voice_pack,
-                    cx,
-                );
+                let mut controls = Vec::new();
+                if !input {
+                    controls.push(
+                        Btn::symbol(
+                            id("sample"),
+                            if sample_on {
+                                "Stop Sample"
+                            } else if snap.synthesis_available {
+                                "Play Sample"
+                            } else {
+                                "Playback unavailable"
+                            },
+                            if sample_on {
+                                LucideIcon::Square
+                            } else {
+                                LucideIcon::Play
+                            },
+                            cx.listener(move |t, _, _, cx| t.toggle_sample_playback(sample_on, cx)),
+                        )
+                        .disabled(!sample_on && !snap.synthesis_available),
+                    );
+                    controls.push(Btn::symbol(
+                        id("verify"),
+                        "Verify SHA-256",
+                        LucideIcon::ShieldCheck,
+                        cx.listener(|t, _, _, cx| t.verify_voice_pack(cx)),
+                    ));
+                }
+                controls.push(remove(cx));
                 (
                     Format::pick(*loaded, "Ready", "Installed").into(),
                     NoticeTone::Neutral,
-                    format!("Voice {SUPERTONIC_VOICE_NAME}"),
-                    None,
-                    vec![sample, verify, rm],
-                )
-            }
-            VoicePackState::Failed { reason } => {
-                let retry = Btn::v_primary(
-                    "voice-supertonic-retry",
-                    "Retry Install",
-                    !online_ok,
-                    |t, cx| {
-                        t.start_pack_dl(None, cx);
+                    if input {
+                        "On device".into()
+                    } else {
+                        format!("Voice {SUPERTONIC_VOICE_NAME}")
                     },
-                    cx,
-                );
-                let clear = Btn::v_ghost(
-                    "voice-supertonic-clear-failed",
-                    "Clear Partial",
-                    |t, cx| {
-                        let _ = t.service.voice_cancel_supertonic_download();
-                        cx.notify();
-                    },
-                    cx,
-                );
-                (
-                    "Voice pack error".into(),
-                    NoticeTone::ErrorRed,
-                    Format::end_truncate(reason, 120),
                     None,
-                    vec![retry, clear],
+                    controls,
                 )
             }
         };
@@ -728,7 +692,7 @@ impl WorkspaceWindow {
             .flex_shrink_0()
             .child(StatusPill::label(badge, tone, cx))
             .when(
-                matches!(snap.pack_state, VoicePackState::Ready { .. }),
+                !input && matches!(state, VoicePackState::Ready { .. }),
                 |row| {
                     let preview = voice_ui_entity(&self.window_id, cx).read(cx).preview;
                     let owner = cx.entity();
@@ -756,17 +720,53 @@ impl WorkspaceWindow {
                 },
             )
             .children(btns);
+        let detail = if input {
+            format!("English, Spanish, Italian, Portuguese · {detail}")
+        } else {
+            detail
+        };
         let group = FormPageBuilder::group_section(
-            "voice-tts-group",
-            "Read Aloud",
+            Format::pick(input, "voice-asr-group", "voice-tts-group"),
+            Format::pick(input, "Speech to Text", "Read Aloud"),
             None,
-            [Row::sub("Supertonic 3", detail, controls, cx)],
+            [Row::sub(kind.name(), detail, controls, cx)],
             None,
             cx,
         );
-        let mut sec = UiSurface::col().id("voice-section-tts").child(group);
+        let mut sec = UiSurface::col().id(id("section")).child(group);
+        if !matches!(state, VoicePackState::Ready { .. }) {
+            let url = format!("https://huggingface.co/{}", kind.repo());
+            sec = sec.child(Btn::of(
+                id("source"),
+                url.clone(),
+                Btn::Ghost,
+                false,
+                cx.listener(move |t, _, w, cx| {
+                    crate::spheres::shared_integration::open_external_url_confirm_dialog(
+                        &t.service,
+                        t.window_id.clone(),
+                        "voice-source",
+                        url.clone(),
+                        w,
+                        cx,
+                    );
+                }),
+            ));
+            if !online_ok {
+                sec = sec.child(render_inline_mode_switch_bar(
+                    id("mode-switch"),
+                    kind.name(),
+                    sess.security_profile,
+                    sess.offline_session_enforced,
+                    cx,
+                ));
+            }
+        }
         if let Some(p) = pct {
             sec = sec.child(MeterCard::bar(p, tone, cx));
+        }
+        if input {
+            return sec;
         }
         if snap.pack_installed && !snap.synthesis_available {
             let msg = cap.unavailable_reason.clone().unwrap_or_else(|| {
@@ -794,15 +794,6 @@ impl WorkspaceWindow {
                     cx,
                 ));
             }
-        }
-        if !online_ok && !snap.pack_installed {
-            sec = sec.child(render_inline_mode_switch_bar(
-                "voice-supertonic-mode-switch",
-                "Supertonic 3 voice pack download",
-                sess.security_profile,
-                sess.offline_session_enforced,
-                cx,
-            ));
         }
         sec
     }

@@ -37,6 +37,17 @@ If the transcript shows only a dot, stop listening and type in **Quill → Chat*
 4. Click the wave in the Mac menu bar to stop listening. In Cloak, choose **Stop voice**, press Escape or say “Stop listening”.
 5. Choose **Show conversation** to read the full transcript.
 
+### Choose speech recognition
+
+In **Local → Voice → Speech to Text**, choose **Download** next to **TinyASR**.
+The three files total 38 MB. Download once on Normal Web, then switch back to Local only if you prefer.
+On macOS 26 or later, Cloak uses the installed pack for English, Spanish, Italian and Portuguese dictation.
+Choose another supported language or remove the pack to use on-device Apple Speech.
+
+On Mac, Windows and Linux, import a mono or stereo PCM WAV file up to 32 MB in **Voice Notes**.
+TinyASR detects which of the four languages the recording uses. Audio stays on your device.
+**Read Aloud** uses a separate Supertonic download. A local chat model answers questions.
+
 ### Correct a question
 
 Change your wording before you pause. The transcript updates in place. A clock means Quill is sending the question.

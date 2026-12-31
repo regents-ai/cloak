@@ -79,6 +79,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = 0
 
+# Streaming recognition must keep up with the audio pipe in a Dev build too.
+[profile.dev.package.fswtch-rs-tinyasr-src]
+opt-level = 3
+
 [profile.verify]
 inherits = "release"
 opt-level = 0

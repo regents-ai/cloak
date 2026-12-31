@@ -497,6 +497,8 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
     voice_call = "desktop/crates/cloak-desktop/src/router/command_wheel/conversation.rs"
     voice_service = "desktop/crates/cloak-desktop-service/src/domains/voice.rs"
     dictate_helper = "desktop/helpers/macos-dictate/cloak-dictate.swift"
+    recognition = "core/crates/cloak-core/src/voice/recognition.rs"
+    dictation = "core/crates/cloak-core/src/voice/dictation.rs"
     quick_impl = "voice_dictate_in" in _read(voice_service)
     quick_mac = (
         quick_impl and "quick-bar-mic" in _read(quick_bar)
@@ -505,7 +507,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
     quick_ok, quick_behav = evaluate_behavioral_verification(
         "quick_bar_dictation",
         ["macos"],
-        [quick_bar, quick_panel, voice_call, voice_service, dictate_helper, "desktop/scripts/build_macos_dev.sh"],
+        [quick_bar, quick_panel, voice_call, voice_service, recognition, dictation, dictate_helper, "desktop/scripts/build_macos_dev.sh"],
         records,
     )
 
@@ -856,11 +858,13 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             },
             "behavioralVerification": quick_behav,
             "releasedArtifactAvailability": _unreleased_artifact_note(),
-            "verificationEvidence": [quick_bar, quick_panel, voice_call, voice_service, dictate_helper],
+            "verificationEvidence": [quick_bar, quick_panel, voice_call, voice_service, recognition, dictation, dictate_helper],
             "statusTier": status_tier(quick_impl, quick_mac, quick_ok),
             "releaseDeltaNote": (
-                "Mac dictation needs an installed speech language and microphone access. "
-                "Start local voice in an empty Local Quick Bar on macOS 26. End voice to stop listening. "
+                "Mac dictation requires microphone access. On macOS 26, downloaded TinyASR handles "
+                "English, Spanish, Italian and Portuguese. Other languages use on-device Apple Speech. "
+                "TinyASR also transcribes local WAV files on Mac, Windows and Linux. "
+                "Start local voice in an empty Local Quick Bar on macOS 26. Choose Stop voice to stop listening. "
                 "Hold Control-Shift-Space to dictate for review. Cloud requires Send. "
                 "The Windows and Linux builds do not bundle a live microphone helper."
             ),

@@ -37,9 +37,9 @@ private func inputOpen() -> Bool {
     return poll(&descriptor, 1, 0) == 0
 }
 
-private func stdinIsPipeOrSocket() -> Bool {
+private func isPipeOrSocket(_ fd: Int32) -> Bool {
     var st = stat()
-    guard fstat(STDIN_FILENO, &st) == 0 else {
+    guard fstat(fd, &st) == 0 else {
         return false
     }
     let kind = st.st_mode & S_IFMT
@@ -259,7 +259,7 @@ private final class LiveStreamSession: @unchecked Sendable {
         intr.resume()
         intSource = intr
 
-        if stdinIsPipeOrSocket() {
+        if isPipeOrSocket(STDIN_FILENO) {
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 var buf = [UInt8](repeating: 0, count: 64)
                 while true {
@@ -490,7 +490,7 @@ private func transcriber(for requested: Locale) async -> SpeechTranscriber {
 
 // The tap's input is reusable. Copy and resample each block before handing it off.
 @available(macOS 26, *)
-private func convertedInput(_ buffer: AVAudioPCMBuffer, using converter: AVAudioConverter) throws -> AnalyzerInput? {
+private func convertedInput(_ buffer: AVAudioPCMBuffer, using converter: AVAudioConverter) throws -> AVAudioPCMBuffer? {
     let format = converter.outputFormat
     let frames = ceil(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate) + 32
     guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else {
@@ -504,7 +504,7 @@ private func convertedInput(_ buffer: AVAudioPCMBuffer, using converter: AVAudio
         return pending
     }
     guard error == nil, status != .error else { throw InputFailure.conversion }
-    return out.frameLength == 0 ? nil : AnalyzerInput(buffer: out)
+    return out.frameLength == 0 ? nil : out
 }
 
 @available(macOS 26, *)
@@ -519,7 +519,7 @@ private func macMicrophone() -> AudioDeviceID? {
 
 @available(macOS 26, *)
 private func microphone(
-    _ analyzer: SpeechAnalyzer, _ module: SpeechTranscriber, macMic: Bool, live: Bool
+    _ speech: (SpeechAnalyzer, SpeechTranscriber)?, macMic: Bool, live: Bool
 ) async throws -> CMTime? {
     guard inputOpen() else { return nil }
     guard await AVCaptureDevice.requestAccess(for: .audio) else {
@@ -548,18 +548,23 @@ private func microphone(
         guard unit.deviceID == device else { throw InputFailure.noDevice }
     }
     let native = node.outputFormat(forBus: 0)
+    let target: AVAudioFormat?
+    if let (_, module) = speech {
+        target = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module], considering: native)
+    } else {
+        target = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)
+    }
     guard native.channelCount > 0, native.sampleRate > 0,
-          let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module], considering: native),
-          let converter = AVAudioConverter(from: native, to: format)
+          let format = target, let converter = AVAudioConverter(from: native, to: format)
     else { throw InputFailure.noDevice }
     // Voice processing can leave mono speech unmapped. Use the channel the mic meter reads.
     if live && converter.channelMap == [-1] {
         converter.channelMap = [0]
     }
-    try await analyzer.prepareToAnalyze(in: format)
+    try await speech?.0.prepareToAnalyze(in: format)
     guard inputOpen() else { return nil }
 
-    let (stream, feed) = AsyncThrowingStream<(AnalyzerInput, Int, Int), Error>.makeStream(
+    let (stream, feed) = AsyncThrowingStream<(AVAudioPCMBuffer, Int, Int), Error>.makeStream(
         bufferingPolicy: .bufferingOldest(80)
     )
     node.installTap(onBus: 0, bufferSize: 2048, format: native) { buffer, _ in
@@ -592,10 +597,20 @@ private func microphone(
         feed.finish()
     }
     // The first level means the mic is delivering audio. Never write to a pipe on its realtime thread.
-    return try await analyzer.analyzeSequence(stream.map { input, level, pitch in
-        writeStdout("LEVEL: \(level) \(pitch)\n")
-        return input
-    })
+    if let (analyzer, _) = speech {
+        return try await analyzer.analyzeSequence(stream.map { buffer, level, pitch in
+            writeStdout("LEVEL: \(level) \(pitch)\n")
+            return AnalyzerInput(buffer: buffer)
+        })
+    }
+    // TinyASR receives mono Float32 samples only on the app's private pipe.
+    for try await (buffer, level, pitch) in stream {
+        guard let channel = buffer.floatChannelData?[0] else { throw InputFailure.conversion }
+        let size = Int(buffer.frameLength) * MemoryLayout<Float>.size
+        writeStdout("LEVEL: \(level) \(pitch)\nPCM: \(size)\n")
+        try FileHandle.standardOutput.write(contentsOf: Data(bytes: channel, count: size))
+    }
+    return nil
 }
 
 @available(macOS 26, *)
@@ -632,7 +647,7 @@ private func transcribe(_ file: URL?, locale: Locale, macMic: Bool, live: Bool) 
         if let file {
             end = try await analyzer.analyzeSequence(from: AVAudioFile(forReading: file))
         } else {
-            end = try await microphone(analyzer, module, macMic: macMic, live: live)
+            end = try await microphone((analyzer, module), macMic: macMic, live: live)
         }
         if let end { try await analyzer.finalizeAndFinish(through: end) }
         else { await analyzer.cancelAndFinishNow() }
@@ -703,7 +718,7 @@ let audioFile: URL?
 var remaining = args.dropFirst()
 switch args[0] {
 case "--stream", "--live", "--speak":
-    guard stdinIsPipeOrSocket() else { failAndExit("Start dictation in Cloak.", code: 64) }
+    guard isPipeOrSocket(STDIN_FILENO) else { failAndExit("Start dictation in Cloak.", code: 64) }
     audioFile = nil
 case "--wav":
     guard let path = remaining.popFirst(), !path.isEmpty else { failAndExit("Missing WAV path.", code: 64) }
@@ -713,6 +728,11 @@ default:
 }
 let macMic = audioFile == nil && remaining.first == "--built-in"
 if macMic { remaining.removeFirst() }
+let tinyASR = (args[0] == "--live" || args[0] == "--stream") && remaining.first == "--tinyasr"
+if tinyASR {
+    guard isPipeOrSocket(STDOUT_FILENO) else { failAndExit("Start dictation in Cloak.", code: 64) }
+    remaining.removeFirst()
+}
 let locale: Locale
 if remaining.isEmpty {
     locale = .current
@@ -725,10 +745,15 @@ if remaining.isEmpty {
 if args[0] == "--speak" { speak(locale) }
 
 #if compiler(>=6.2)
-if #available(macOS 26, *), SpeechTranscriber.isAvailable {
+if #available(macOS 26, *), tinyASR || SpeechTranscriber.isAvailable {
     Task {
         do {
-            try await transcribe(audioFile, locale: locale, macMic: macMic, live: args[0] == "--live")
+            if tinyASR {
+                if let code = locale.language.languageCode { writeStdout("LANGUAGE: \(code.identifier)\n") }
+                _ = try await microphone(nil, macMic: macMic, live: args[0] == "--live")
+            } else {
+                try await transcribe(audioFile, locale: locale, macMic: macMic, live: args[0] == "--live")
+            }
             exit(0)
         } catch InputFailure.interrupted {
             failAndExit("Microphone changed. Check the draft, then try again.")
@@ -745,6 +770,7 @@ if #available(macOS 26, *), SpeechTranscriber.isAvailable {
 }
 #endif
 
+if tinyASR { failAndExit("TinyASR microphone input needs macOS 26.") }
 if args[0] == "--live" { failAndExit("Live Voice needs macOS 26. Hold Control-Shift-Space to dictate.") }
 if macMic { failAndExit("This Mac uses the system microphone.", code: 4) }
 if let file = audioFile { transcribeWavFile(path: file.path, locale: locale) }

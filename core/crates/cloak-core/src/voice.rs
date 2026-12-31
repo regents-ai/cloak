@@ -1,4 +1,9 @@
 //! Local voice turn detection, playback text and echo matching. No audio storage or device access.
+pub mod dictation;
+pub mod packs;
+#[cfg(feature = "tinyasr")]
+pub mod recognition;
+
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
