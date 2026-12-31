@@ -2145,7 +2145,7 @@ impl AgentService {
         st.pending_request = pending_request;
         if pending_request.is_some() {
             // The request belongs to the host journal. There is no file patch to apply.
-            final_answer = Some("Waiting for your review.".into());
+            final_answer = Some("Review requested.".into());
         }
         if run_closed_for_review && st.staged_proposal.is_some() {
             st.phase = SessionPhase::Review;

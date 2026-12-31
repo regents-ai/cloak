@@ -191,11 +191,19 @@ pub(super) fn render(
     let dots = events[last..]
         .iter()
         .map(|&(_, color)| div().size(px(4.)).rounded(px(1.)).bg(color));
-    let status = match first.activity.state {
+    let state = first.activity.state;
+    let count = |s| team.iter().filter(|a| a.activity.state == s).count();
+    let done = count(JobState::Completed);
+    let results = || Format::plural(done, "result", "results");
+    let status = match state {
         JobState::Completed | JobState::Stopped | JobState::Cancelled if msg.streaming => {
             "Working".into()
         }
-        JobState::Completed => Format::plural(team.len(), "result", "results"),
+        JobState::Completed => results(),
+        JobState::Cancelled | JobState::Stopped | JobState::Failed if done > 0 => {
+            let label = state.label().to_lowercase();
+            format!("{} {label} · {}", count(state), results())
+        }
         _ => first.summary.to_owned(),
     };
     let ink = match first.priority() {
