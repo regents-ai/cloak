@@ -696,10 +696,7 @@ impl WorkspaceWindow {
                                     return;
                                 }
                                 match replace() {
-                                    Ok(app) => {
-                                        cx.set_restart_path(app);
-                                        cx.restart();
-                                    }
+                                    Ok(()) => cx.quit(),
                                     Err(err) => g.status_notice = Some(err),
                                 }
                             },

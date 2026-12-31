@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Mac, **Install and Restart** keeps a separate Cloak profile open after an update. Earlier builds could reopen the default profile.
 - In **Apps → Agent Firewall**, new connections start with **Keep tool results local** on. Existing settings stay the same.
   Choose **Text replies only** to block tool calls. Cloak checks each call against the tools offered in that request.
   Live Activity shows when a reply was withheld.

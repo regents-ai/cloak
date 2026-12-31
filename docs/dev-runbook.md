@@ -7,13 +7,22 @@ The desktop build reads [its own release notes](../desktop/release-notes.md). Th
 
 **Mac update walkthrough**
 
-Use an isolated profile and a disposable copy of signed Mac beta 6 (2705). Save a chat, type a draft and leave it unsent.
+The **starting build** controls the restart. Mac beta 6 (2705) and beta 7 (2718) use Launch Services,
+which can start the replacement outside the test sandbox and drop the temporary home and profile arguments.
+For an unchanged system launch, use a disposable Mac account or VM with no access to personal data.
+On a shared account, block the system launcher and run the verified replacement directly inside the same
+sandbox. Record that substitution. A temporary app location or a different `HOME` alone cannot isolate an update.
+
+Use a fresh, short path for the disposable profile and pass it with `--db-dir` or `--data-dir`.
+Keep the login Keychain and personal files inaccessible. Save a sample chat and leave a distinctive draft unsent.
 
 1. Open **Cloak → Check for Updates**. Check the channel, installed build and offered build.
 2. Select **Download**. Check progress, cancel once and retry. The installed build must stay unchanged.
 3. Open **Checksum Verified**. Run the displayed command and compare all 64 characters with the matching filename in the release’s signed checksum list.
 4. Select **Install and Restart**. Confirm Cloak reopens from the original location without a Finder window or a drag to Applications.
-5. Record the builds before and after relaunch. Check the installed app signature, the saved draft and the channel. Check again for updates.
+5. Confirm the first process exited. Check the new process's executable, profile and file restrictions.
+   Verify the installed signature and both build numbers. Find the unsent draft and the same channel in the reopened app.
+   Check again for updates. A bundle report alone cannot verify the reopened window or its profile.
 
 For upgrades **from** Mac beta 1 (2581) or beta 2 (2623), the old updater still uses **Check Now** and **Download & Verify**.
 Open the verified disk image, quit the old app, replace it and reopen it. The in-place flow begins once the new updater is installed.

@@ -3,8 +3,8 @@
 use super::{InstallAction, VerifiedUpdate, is_newer_release};
 use cloak_core::storage::reject_symlink_path;
 use cloak_core::trust_bundle::sha256_file_hex;
-use cloak_platform::macos_move_app::verify_signature;
-use rustix::fs::{CWD, RenameFlags, renameat_with};
+use cloak_platform::macos_move_app::{copy_bundle, install_staged, verify_signature};
+use rustix::fs::RenameFlags;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
@@ -92,12 +92,7 @@ pub(super) fn prepare(update: &VerifiedUpdate, exe: &Path) -> Result<InstallActi
             .arg(&image),
         "Couldn’t read the update disk image.",
     )?;
-    let copied = run(
-        Command::new("/usr/bin/ditto")
-            .arg(mount.join("Cloak.app"))
-            .arg(&candidate),
-        "Couldn’t copy the update. Check free space and try again.",
-    );
+    let copied = copy_bundle(&mount.join("Cloak.app"), &candidate);
     run(
         Command::new("/usr/bin/hdiutil").arg("detach").arg(&mount),
         "Couldn’t unmount the update disk image. Try again.",
@@ -120,10 +115,6 @@ pub(super) fn prepare(update: &VerifiedUpdate, exe: &Path) -> Result<InstallActi
         if (current.dev(), current.ino()) != (original.dev(), original.ino()) {
             return Err("Cloak changed during the update. Check for updates again.".into());
         }
-        // One filesystem operation. Failure leaves the installed app in place.
-        renameat_with(CWD, &candidate, CWD, &target, RenameFlags::EXCHANGE)
-            .map_err(|_| "macOS couldn’t replace Cloak. Check permissions in Applications.")?;
-        drop(stage);
-        Ok(target)
+        install_staged(stage, &candidate, &target, RenameFlags::EXCHANGE, None)
     })))
 }

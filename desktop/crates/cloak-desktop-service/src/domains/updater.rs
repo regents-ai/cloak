@@ -105,7 +105,7 @@ pub struct VerifiedUpdate {
 
 pub enum InstallAction {
     Preview(PathBuf),
-    Restart(Box<dyn FnOnce() -> Result<PathBuf, String> + Send>),
+    Restart(Box<dyn FnOnce() -> Result<(), String> + Send>),
     External(Box<VerifiedUpdate>),
 }
 

@@ -92,6 +92,9 @@ pub fn verify_signature(app: &Path, cdhash: Option<&str>) -> Result<(), String> 
 }
 
 #[cfg(target_os = "macos")]
+pub use macos_impl::{copy_bundle, install_staged};
+
+#[cfg(target_os = "macos")]
 mod macos_impl {
     use super::{mounted_cloak_volume_for, should_prompt_move_to_applications};
     use crate::macos::cf::{CfRef, CfStr};
@@ -104,6 +107,7 @@ mod macos_impl {
     use std::ffi::{c_char, c_int, c_void};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::ptr;
@@ -235,6 +239,16 @@ mod macos_impl {
             && unsafe { msg_i8_ptr(fm, sel(c"isWritableFileAtPath:"), path_cf.as_ptr()) != 0 }
     }
 
+    pub fn copy_bundle(source: &Path, candidate: &Path) -> Result<(), String> {
+        match Command::new("/usr/bin/ditto")
+            .args([source, candidate])
+            .output()
+        {
+            Ok(out) if out.status.success() => Ok(()),
+            _ => Err("Couldn’t copy Cloak. Check free space and try again.".into()),
+        }
+    }
+
     fn install_copy(source: &Path, home: &Path, is_dev: bool) -> Result<(), String> {
         let applications = Path::new("/Applications");
         let target = if is_dev || !is_dir_writable(applications) {
@@ -260,22 +274,13 @@ mod macos_impl {
             .tempdir_in(&target)
             .map_err(|e| e.to_string())?;
         let candidate = stage.path().join(name);
-        let copied = Command::new("/usr/bin/ditto")
-            .arg(source)
-            .arg(&candidate)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !copied.status.success() {
-            return Err("Couldn’t copy Cloak to Applications.".into());
-        }
+        copy_bundle(source, &candidate)?;
 
         // Updates and first installs use the same signing requirement. Preserve Gatekeeper metadata.
         if !is_dev {
             super::verify_signature(&candidate, None)?;
         }
-        let replace = destination.try_exists().map_err(|e| e.to_string())?;
-        let flags = if replace {
+        let flags = if destination.try_exists().map_err(|e| e.to_string())? {
             if is_dev || destination.is_symlink() {
                 return Err("An app with this name is already installed.".into());
             }
@@ -284,50 +289,61 @@ mod macos_impl {
         } else {
             RenameFlags::NOREPLACE
         };
-        renameat_with(CWD, &candidate, CWD, &destination, flags).map_err(|e| e.to_string())?;
-        if let Err(err) = spawn_relaunch_and_eject(&destination, source, is_dev) {
-            if renameat_with(CWD, &destination, CWD, &candidate, flags).is_err() && replace {
-                let _ = stage.keep();
-            }
-            return Err(err);
-        }
-        Ok(())
+        let origin = Some((source, is_dev));
+        install_staged(stage, &candidate, &destination, flags, origin)
     }
 
-    fn spawn_relaunch_and_eject(
+    /// Install a verified copy and queue its launch after the old process releases the profile.
+    pub fn install_staged(
+        stage: tempfile::TempDir,
+        candidate: &Path,
         destination: &Path,
-        previous: &Path,
-        is_dev: bool,
+        flags: RenameFlags,
+        moved_from: Option<(&Path, bool)>,
     ) -> Result<(), String> {
-        let pid = std::process::id();
-        let original = resolve_original_translocated_path(previous);
-        let mounted_volume = mounted_cloak_volume_for(previous)
-            .or_else(|| original.as_deref().and_then(mounted_cloak_volume_for));
-        // Use the exact copy just installed. Keep dev builds in their isolated environment.
-        let reopen = if is_dev {
-            r#""$1/Contents/MacOS/cloak-desktop" &"#
-        } else {
-            r#"/usr/bin/open "$1" || exit 1"#
+        let reopen = match moved_from {
+            Some((_, true)) => r#""$1/Contents/MacOS/cloak-desktop" &"#,
+            Some((_, false)) => r#"/usr/bin/open "$1" || exit 1"#,
+            None => r#"exec "$@" || exit 1"#,
         };
         let script = format!(
-            "while kill -0 {pid} 2>/dev/null; do sleep 0.1; done\n\
-             {reopen}\n\
-             if [ -n \"$2\" ]; then /usr/bin/hdiutil detach \"$2\" -quiet; fi"
+            r#"while kill -0 "$0" 2>/dev/null; do /bin/sleep 0.1; done
+               {reopen}
+               if [ -n "$2" ]; then /usr/bin/hdiutil detach "$2" -quiet; fi"#
         );
         let mut cmd = Command::new("/bin/sh");
-        cmd.current_dir("/")
-            .arg("-c")
-            .arg(script)
-            .arg("cloak-relaunch")
-            .arg(destination);
-        if let Some(vol) = mounted_volume {
-            cmd.arg(vol);
+        cmd.args(["-c", &script, &std::process::id().to_string()]);
+        if let Some((source, _)) = moved_from {
+            cmd.current_dir("/").arg(destination);
+            let original = resolve_original_translocated_path(source);
+            cmd.args(
+                mounted_cloak_volume_for(source)
+                    .or_else(|| original.as_deref().and_then(mounted_cloak_volume_for)),
+            );
+        } else {
+            // Launch Services can drop the caller's sandbox and arguments. Inherit the
+            // environment and working directory, replaying only profile paths.
+            cmd.arg(destination.join("Contents/MacOS/cloak-desktop"));
+            let args: Vec<_> = std::env::args_os().skip(1).collect();
+            for key in ["--db-dir", "--data-dir", "--readonly-host-dir"] {
+                if let Some(pair) = args.windows(2).find(|pair| pair[0] == key) {
+                    cmd.args(pair);
+                }
+            }
         }
-        cmd.stdin(Stdio::null())
+        cmd.process_group(0)
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("relaunch helper spawn failed: {e}"))?;
+            .stderr(Stdio::null());
+        renameat_with(CWD, candidate, CWD, destination, flags)
+            .map_err(|_| "macOS couldn’t install Cloak. Check permissions in Applications.")?;
+        if cmd.spawn().is_err() {
+            if renameat_with(CWD, destination, CWD, candidate, flags).is_err() {
+                let _ = stage.keep();
+                return Err("Cloak installed. Quit and reopen this copy of Cloak.".into());
+            }
+            return Err("Cloak couldn’t schedule a restart. Try again.".into());
+        }
         Ok(())
     }
 
