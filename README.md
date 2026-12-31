@@ -192,8 +192,9 @@ Cloak checks the requests a tool sends to `http://127.0.0.1:8742`. The tool may 
 
 1. In **Apps → Apps & Rules**, start Connected Apps. Under **Coding Agents**, choose **Connect** next to **Claude Code**.
 2. Choose the route and review its spending limits. For project work, restrict the client to the project folder.
-3. Open **Apps → Agent Firewall**. Choose **Text replies only** to block structured tool calls, or **Keep tool results local**
-   to prevent cloud follow-ups containing tool output. You can enable both.
+3. Open **Apps → Agent Firewall**. New connections start with **Keep tool results local** on. Existing connections keep
+   their settings. If a cloud conversation pauses after a tool runs, continue locally or start a new chat.
+   Turn on **Text replies only** for advice without tool calls.
 4. Check **Live Activity**. A blocked reply means the model already processed the request and the provider may charge for it.
 
 Cloak checks tool names against each request. An offered tool can still perform a risky action.

@@ -24,8 +24,13 @@ impl UpstreamAdapter for PrimeQualUpstream {
             let msgs = req["messages"].as_array().cloned().unwrap_or_default();
             let reply = if let Some(out) = msgs.iter().find(|m| m["role"] == "tool").and_then(|m| m["content"].as_str()) {
                 json!({"id":"c-t2","object":"chat.completion","model":"qwen/qwen3-235b-a22b","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","reasoning_content":"Verified.","content":format!("Final: {out}")}}]})
-            } else {
+            } else if req["tools"][0]["function"]["name"] == "run_py" {
                 json!({"id":"c-t1","object":"chat.completion","model":"qwen/qwen3-235b-a22b","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"run_py","arguments":"{\"code\":\"print(2+2)\"}"}}]}}]})
+            } else {
+                json!({
+                    "id":"c-text", "object":"chat.completion", "model":"qwen/qwen3-235b-a22b",
+                    "choices":[{"index":0, "finish_reason":"stop", "message":{"role":"assistant", "content":"Ready."}}]
+                })
             };
             Ok(serde_json::to_vec(&reply).unwrap())
         })
@@ -70,7 +75,11 @@ async fn prime_agent_end_to_end_qualification_suite() {
     state.set_reworder(Arc::new(|t| Box::pin(async move { Ok(t.into_iter().map(|s| format!("REWORDED:{s}")).collect()) })));
     let created = state.create_app("Prime Agent");
     let (key, app_id) = (created.one_time_api_key, created.app.id);
-    let mut pol = state.list_apps()[0].policy.clone(); pol.local_only = false; pol.route = Some(DoorRoute::PrimeInference);
+    let mut pol = state.list_apps()[0].policy.clone();
+    pol.local_only = false;
+    // This sample intentionally sends the second turn's tool output to the simulated cloud provider.
+    pol.local_tool_results = false;
+    pol.route = Some(DoorRoute::PrimeInference);
     state.set_app_policy(app_id, pol);
     let srv = DoorServer::bind(state.clone(), 0).await.unwrap();
     let openai_url = format!("{}/v1", srv.base_url());

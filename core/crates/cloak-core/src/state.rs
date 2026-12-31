@@ -89,7 +89,9 @@ impl ConnectedAppRecord {
             id: Uuid::new_v4(), name: name.into(), added_at: Utc::now(),
             key_sha256_hex: hex::encode(hash_api_key(raw_key)),
             cli_tool: None,
-            requests: 0, last_used: None, policy: ConnectedAppPolicy::default(),
+            requests: 0, last_used: None,
+            // Older records can omit the whole policy or this field. Only new connections start with it on.
+            policy: ConnectedAppPolicy { local_tool_results: true, ..Default::default() },
         }
     }
 

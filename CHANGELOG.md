@@ -4,8 +4,9 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- In **Apps → Agent Firewall**, choose **Text replies only** or **Keep tool results local** for each connection.
-  Cloak checks model tool calls against the tools offered in that request. Live Activity shows when a reply was withheld.
+- In **Apps → Agent Firewall**, new connections start with **Keep tool results local** on. Existing settings stay the same.
+  Choose **Text replies only** to block tool calls. Cloak checks each call against the tools offered in that request.
+  Live Activity shows when a reply was withheld.
 
 ## v0.12.0-beta.7 (macOS Beta) — 2026-12-31
 

@@ -63,8 +63,9 @@ Use `--data-dir` to choose a running profile. Check it with `cloak capabilities 
 Open [Apps → Agent Firewall](cloak://apps/permissions). Each connection has two independent options.
 
 - **Text replies only** blocks structured tool calls in model replies. Use it to ask for advice without requesting actions.
-- **Keep tool results local** stops a cloud request if a tool result appears anywhere in the conversation.
-  Continue with a local model or start a new chat. Text pasted into a regular message counts as a message.
+- **Keep tool results local** is on for new connections. Existing connections keep their settings.
+  It stops a cloud request if a tool result appears anywhere in the conversation. For example, after a file read,
+  continue with a local model or start a new chat. Text pasted into a regular message counts as a message.
 
 Cloak checks every tool call against the tools offered for that request. If any call falls outside the selection,
 Cloak withholds the whole group. In [Live Activity](cloak://apps/activity), **Reply blocked** means the model
