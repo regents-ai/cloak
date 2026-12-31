@@ -62,8 +62,10 @@ impl WorkspaceWindow {
                             Prepare::Question(..) | Prepare::Contract(_) | Prepare::H100
                         ))
                     )
-                    && local_ui_entity(&this.window_id, cx).read(cx).quill_mode
-                        == Some(Mode::Predict)
+                    && local_ui_entity(&this.window_id, cx)
+                        .read(cx)
+                        .quill_mode
+                        .is_some_and(Mode::markets)
                 {
                     this.navigate_destination(
                         CloakDestination::regents_item(RegentsSubRoute::Chainagent, "watches"),

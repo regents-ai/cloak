@@ -3,7 +3,7 @@ use super::{Local, Page, QuillView};
 use chrono::Duration;
 use cloak_desktop_service::domains::quill::{
     Prediction,
-    daily::{Board, Evidence, Lane, Limit, Row},
+    daily::{Board, Evidence, Feed, Lane, Limit, Row},
 };
 use cloak_ui_kit::{BreakUiHarness as H, BreakUiMode};
 use uuid::Uuid;
@@ -83,7 +83,7 @@ pub(super) fn view(mode: BreakUiMode, page: Option<Page>) -> QuillView {
     QuillView {
         board: Board {
             desk: Default::default(),
-            feed: Default::default(),
+            feed: Feed::Samples,
             limits: [Limit { grade: 98, bps: 50 }, Limit::default()],
             bankroll: 1_000,
             rows,

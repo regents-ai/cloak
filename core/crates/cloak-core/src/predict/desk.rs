@@ -38,6 +38,7 @@ pub struct Desk {
     pub results: Option<Vec<Choice>>,
     pub listing: Option<Listing>,
     pub quote: Option<Quote>,
+    pub contract_hint: Option<&'static str>,
     pub h100: Option<Watch>,
     pub paper: Option<super::h100::Run>,
     pub watches: Option<Vec<Watch>>,
@@ -253,6 +254,15 @@ impl Desk {
         if mode != Mode::Chainagent {
             result.review = None;
         }
+        if let Some(quote) = &result.quote {
+            result.contract_hint = if self.selected_watch().is_some() {
+                Some("Already watching in Chainagent.")
+            } else if !Plan::within_horizon(quote.expires.date_naive()) {
+                Some("Chainagent can watch contracts that expire within a year.")
+            } else {
+                None
+            };
+        }
         if !mode.watches() {
             result.h100 = None;
             result.watches = None;
@@ -342,7 +352,10 @@ impl Desk {
             .filter(|_| action.browses())
             .unwrap_or_else(|| self.source(action));
         if matches!(action, Action::Discover | Action::PublicEvent(_)) {
-            self.disconnect();
+            // Public reads leave the Coinbase tab’s search and Back history intact.
+            if self.browser_for != Some(Mode::Coinbase) {
+                self.disconnect();
+            }
             let link = match action {
                 Action::PublicEvent(link) => Some(link.as_str()),
                 _ => None,

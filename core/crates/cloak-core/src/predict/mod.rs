@@ -421,13 +421,16 @@ impl EventList {
         view.loaded = self.loaded;
         view.stale =
             self.feed != Feed::Samples && self.loaded.is_some_and(|t| t.date_naive() != today);
-        if !paused && !busy && desk.review.is_none() && !desk.browsing() && view.blocked.is_none() {
+        if !paused && !busy && desk.review.is_none() && view.blocked.is_none() {
             if mode == desk::Mode::Predict
+                && !view.desk.browsing()
                 && (self.loaded.is_none() || (view.stale && self.feed == Feed::Public))
                 && self.attempt != Some((today, Feed::Public))
             {
                 view.refresh_due = Some(desk::Action::Discover);
-            } else if view.stale
+            } else if mode == desk::Mode::Coinbase
+                && !desk.browsing()
+                && view.stale
                 && self.feed == Feed::Coinbase
                 && self.attempt != Some((today, Feed::Coinbase))
             {

@@ -4,7 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- **Cloak {Predict}** compares explicit forecast probabilities with fresh public offers and shows the number of whole contracts that fit your paper budget. A pass explains why. Coinbase events with rules but no separate price can open in Predict for a public price check.
+- **Cloak {Predict}** compares explicit forecast probabilities with fresh public offers and shows the number of whole contracts that fit your paper budget. A pass explains why. Coinbase events with rules but no separate price can open in Predict for a public price check. Your Coinbase search stays open during public lookups. You can review an eligible contract in Chainagent before starting a watch.
 
 - **Quill.** The forecast journal recovers after an interrupted save. Forgetting a forecast
   clears its daily match in other open copies of Cloak on their next refresh. Deleting a chat

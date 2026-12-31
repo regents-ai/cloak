@@ -56,6 +56,10 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub(super) fn within_horizon(until: NaiveDate) -> bool {
+        (0..=366).contains(&(until - Utc::now().date_naive()).num_days())
+    }
+
     pub(super) fn default_until() -> NaiveDate {
         Utc::now().date_naive() + chrono::Duration::days(30)
     }
@@ -75,7 +79,7 @@ impl Plan {
                     .into(),
             );
         }
-        if !(0..=366).contains(&(until - Utc::now().date_naive()).num_days()) {
+        if !Self::within_horizon(until) {
             return Err("Choose a date from today through the next year, in UTC.".into());
         }
         let title = match &contract {

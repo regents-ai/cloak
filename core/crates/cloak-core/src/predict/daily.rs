@@ -334,7 +334,11 @@ impl Daily {
                 if self.list.loaded.is_none() {
                     self.list.feed = Feed::Public;
                 }
-                self.list.error = Some(message);
+                if self.list.feed == Feed::Coinbase {
+                    self.desk.notice = Some(message);
+                } else {
+                    self.list.error = Some(message);
+                }
             }
             Err(message) if matches!(action, Action::Catalogue) && self.list.feed.public() => {
                 self.desk.notice = Some(message);

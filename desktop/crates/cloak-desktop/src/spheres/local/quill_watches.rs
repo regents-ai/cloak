@@ -731,12 +731,14 @@ impl WorkspaceWindow {
             return card
                 .child(Self::watch_details(w, cx))
                 .child(self.watch_actions(w, mode, true, disabled, cx));
-        } else if mode.watches()
-            && q.open
-            && q.rules.is_some()
-            && q.expires > chrono::Utc::now()
-            && !disabled
-        {
+        } else if !q.open || q.expires <= chrono::Utc::now() {
+            card = card.child(UiSurface::quiet_wrap(
+                "Contract closed or status unavailable.",
+                cx,
+            ));
+        } else if let Some(hint) = d.contract_hint {
+            card = card.child(UiSurface::quiet_wrap(hint, cx));
+        } else if q.rules.is_some() && !disabled {
             card = card.child(UiSurface::row_wrap().child(Self::quill_control(
                 "predict-review-contract",
                 "Review in Chainagent",
@@ -744,11 +746,6 @@ impl WorkspaceWindow {
                 Markets(Change::Prepare(Prepare::Contract(q.symbol.clone()))),
                 cx,
             )));
-        } else if !q.open {
-            card = card.child(UiSurface::quiet_wrap(
-                "Contract closed or status unavailable.",
-                cx,
-            ));
         }
         let ask = Self::ask_predict(
             "predict-refine-market",
