@@ -13,6 +13,19 @@ In **Quill → Chat**, choose **… → Rename** beside a chat. Press Return to 
 | Predict | Compare Coinbase contracts with Chainagent evidence, watch a public question or size paper matches from selected chats. |
 | Research | Browse Yukon challenges, Patchbay discussions and Techtree options. Use Back to return to Research. |
 
+## Follow a handoff
+
+In **Quill → Chat**, use a local model and choose **Agent** in a project you trust. Ask Quill to get a second opinion from a connected agent.
+When work is handed off, expand **Team** beneath the reply. The strip marks when a request started and when its status changed.
+A solo reply has no Team strip.
+
+- **Review** opens the matching request in **Agents**. Check the recipient and what will be shared before deciding.
+- **Sent** means Cloak posted the request to the project inbox. The agent may read it and reply later. Declining one request keeps the others intact.
+- **Open result** shows the answer for that assignment. If two requests went to the same agent, check the number beside its name.
+- **Reply** addresses a follow-up to the sender. If Quill hasn’t used the result yet, choose **Continue** to prepare a draft for Quill. Edit the draft or undo the insertion before choosing **Send**.
+
+Stopping Voice ends the conversation. It cannot recall a message already posted to the project inbox.
+
 ## Talk to Quill
 
 Live local conversations require Mac beta 4 build 2682 or later. On earlier builds, choose **Cloak → Check for Updates**.
@@ -21,7 +34,7 @@ If the transcript shows only a dot, stop listening and type in **Quill → Chat*
 1. On macOS 26 or later, start a local model and open **Local → Voice**. To try it with the mic off, choose **Play example**.
 2. Click the microphone and allow access if asked. Ask “How many days are in six weeks?” Pause for a spoken answer.
 3. Ask “How many hours is that?” You can interrupt the reply. Switching apps keeps the microphone on.
-4. Click the wave in the Mac menu bar to stop listening. In Cloak, you can also click the crown, press Escape or say “Stop listening”.
+4. Click the wave in the Mac menu bar to stop listening. In Cloak, choose **Stop voice**, press Escape or say “Stop listening”.
 5. Choose **Show conversation** to read the full transcript.
 
 ### Correct a question

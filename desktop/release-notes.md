@@ -1,5 +1,5 @@
-Cloak 0.12.0-beta.6 for Mac · Build 2705
+Cloak 0.12.0-beta.7 for Mac · Build 2718
 
-- Correct yourself mid-question or ask Voice to point to a control. Say “Show me the language” in Local → Voice.
-- Collapse the sidebar for more room. Compare Cloud receipts by amount or check the last 24 hours of activity.
-- See where a model download paused and why a Quill task stopped. Open the task steps before trying again.
+- Expand Team in Quill to follow Nanocode reviews and connected agents. Open a result to draft a reply.
+- Search Live Activity by status or permission. See each blocked request once in Routing.
+- In Voice and dictation, watch the ribbons form an icon when you name a supported integration.

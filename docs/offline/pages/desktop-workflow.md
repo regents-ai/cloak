@@ -32,7 +32,7 @@ Choosing a folder lets Cloak read eligible files locally. Before sending anythin
 
 1. Open [Local → Voice](cloak://local/voice) on macOS 26 or later with a local model ready. Choose **Play example** to hear a question about a sample agreement. The microphone stays off.
 2. Tap the microphone. Allow microphone access if asked. Ask “How many weeks is that?” and pause. A single check means sent. Two mean answered.
-3. Keep talking or interrupt the reply. The microphone stays on when you switch apps. Click the menu bar wave to stop from any app. In Cloak, tap the crown or press Escape. You can also say “Stop listening.”
+3. Keep talking or interrupt the reply. The microphone stays on when you switch apps. Click the menu bar wave to stop from any app. In Cloak, choose **Stop voice** or press Escape. You can also say “Stop listening.”
 4. Use **Show conversation** for the full thread. Edit a reply and save it to Private Inbox if you want to keep it there.
 
 Hold **Control+Shift+Space** to dictate a draft without sending. Locking Cloak or your Mac ends the call. Windows and Linux support typing.

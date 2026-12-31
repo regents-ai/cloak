@@ -2,13 +2,15 @@
 
 All notable changes to Cloak are documented in this file.
 
-## Unreleased
+## v0.12.0-beta.7 (macOS Beta) — 2026-12-31
 
+- Expand **Team** under a Quill reply to see Nanocode reviews, requests to connected agents and the results that came back.
+- Follow two requests to the same agent even if the replies arrive out of order. Open a result and edit a follow-up before sending it.
+- Open **Review** to see the matching request in Agents. Declining one request keeps results from other agents available.
 - In **Apps → Live Activity**, filter by permission or status. Each blocked request appears once in Routing. Receipts show the full request ID and keep Back in reach on small screens.
 - In **Apps & Rules**, preview private words on their own or in a message. The preview now shows the complete example, including matches near the end.
-- Expand **Team** in Quill chat to see Nanocode reviews, handoffs to connected agents and returned results.
-
-- In Local Voice and dictation, two ribbons follow your voice and form 13-piece icons when you mention a Cloak integration.
+- In local Voice and dictation, two ribbons follow your speech and form an icon when you name a supported integration.
+- Cloak does less work when listing saved knowledge, browsing the Library and importing an AI profile.
 
 ## v0.12.0-beta.6 (macOS Beta) — 2026-12-28
 

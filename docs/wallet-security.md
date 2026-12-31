@@ -1,8 +1,8 @@
 # Cloak Wallet Security, Recovery & 30-Day zkAPI Limit
 
-## Moving to 0.12.0-beta.6
+## Moving to 0.12.0-beta.7
 
-Updates from Mac betas 1 through 5 keep your profile. If you used 0.11.12, open **Local → Backup & Restore** to review
+Mac betas 1 through 6 use the same profile. If you used 0.11.12, open **Local → Offline Packs → Backup & Restore** to review
 encrypted history and saved connections. Check spending limits and app permissions before resuming a connection.
 Cloak keeps restored apps paused. If a payment was interrupted, check its receipt before trying again.
 Keep each encrypted backup and its password separately. A `.cloakvault` covers independent keys.
