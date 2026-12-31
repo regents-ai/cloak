@@ -10,7 +10,6 @@ use cloak_core::spend_guard::{AppSpendSummary, SpendPolicy, format_micro_usd};
 use cloak_desktop_service::domains::boundless_sessions::{
     CloudAgentRoutingSnapshot, cloud_route_short_label,
 };
-use cloak_desktop_service::domains::door_gateway::connected_apps::AppRuleEdit;
 use cloak_desktop_service::domains::types::ConnectedAppSpendLimits;
 use cloak_desktop_service::parse_usd_micros_checked;
 use cloak_ui_kit::{
@@ -279,31 +278,6 @@ impl WorkspaceWindow {
         );
     }
 
-    fn retry_app_rule_save(
-        &self,
-        tool_id: Option<&'static str>,
-        name: String,
-        (app_id, rev): (Uuid, Uuid),
-        pending_removal: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.update_apps_ui(cx, |st| st.spend_cap_error = None);
-        self.run_wire_op(
-            "retrying app rule save",
-            tool_id,
-            true,
-            move |svc, gen_id, _, _| {
-                svc.edit_connected_app(gen_id, app_id, rev, AppRuleEdit::Retry)?;
-                Ok(if pending_removal {
-                    format!("Saved removal of {name}.")
-                } else {
-                    format!("Saved pending rules for {name}.")
-                })
-            },
-            cx,
-        );
-    }
-
     pub(super) fn add_per_app_spending(
         &self,
         mut b: FormPageBuilder,
@@ -507,7 +481,7 @@ impl WorkspaceWindow {
                 .reserved_micro_usd
                 .max(summary.reserved_this_month_micro_usd);
             let row_sub = if item.pending_removal {
-                "Access revoked in memory; removal not saved to disk yet.".to_owned()
+                "Access revoked. Save the change before restarting.".to_owned()
             } else {
                 let mut parts = vec![if item.local_only {
                     "Local only · $0 (cloud spend caps inactive)".to_owned()
@@ -525,38 +499,29 @@ impl WorkspaceWindow {
                     parts.push("All apps paused".into());
                 }
                 if item.unsaved {
-                    parts.push("Unsaved · restart may restore prior limits".into());
+                    parts.push("Unsaved · restart may restore previous rules".into());
                 }
                 parts.join(" · ")
             };
-            let retry_name = name.clone();
-            let retry_removal = item.pending_removal;
+            let retry = item.unsaved.then(|| {
+                Self::retry_rule_button(
+                    (app_id, rev),
+                    &name,
+                    tool_id,
+                    item.pending_removal,
+                    !can_edit_store || w_busy,
+                    cx,
+                )
+            });
+            let controls = UiSurface::row_wrap().gap_1p5();
             let ctrl = if item.pending_removal {
-                UiSurface::row_wrap()
-                    .gap_1p5()
+                controls
                     .child(StatusPill::label(
                         "Pending removal",
                         NoticeTone::SecurityOrange,
                         cx,
                     ))
-                    .child(
-                        Btn::v_primary(
-                            format!("app-spend-retry-{app_id}"),
-                            "Retry Save",
-                            !can_edit_store || w_busy,
-                            move |t, cx| {
-                                t.retry_app_rule_save(
-                                    tool_id,
-                                    retry_name.clone(),
-                                    (app_id, rev),
-                                    retry_removal,
-                                    cx,
-                                );
-                            },
-                            cx,
-                        )
-                        .accessibility_label(format!("Retry saving {}", name)),
-                    )
+                    .children(retry)
             } else {
                 let (scope_lbl, scope_tone) = if item.local_only {
                     ("Local only", NoticeTone::InfoBlue)
@@ -568,8 +533,7 @@ impl WorkspaceWindow {
                         NoticeTone::Neutral,
                     )
                 };
-                UiSurface::row_wrap()
-                    .gap_1p5()
+                controls
                     .child(StatusPill::label(scope_lbl, scope_tone, cx))
                     .when(item.paused, |r| {
                         r.child(StatusPill::label("Paused", NoticeTone::SecurityOrange, cx))
@@ -584,26 +548,7 @@ impl WorkspaceWindow {
                             cx,
                         ))
                     })
-                    .when(item.unsaved, |r| {
-                        r.child(
-                            Btn::v_primary(
-                                format!("app-spend-retry-{app_id}"),
-                                "Retry Save",
-                                !can_edit_store || w_busy,
-                                move |t, cx| {
-                                    t.retry_app_rule_save(
-                                        tool_id,
-                                        retry_name.clone(),
-                                        (app_id, rev),
-                                        false,
-                                        cx,
-                                    );
-                                },
-                                cx,
-                            )
-                            .accessibility_label(format!("Retry saving {}", name)),
-                        )
-                    })
+                    .children(retry)
                     .child(
                         Btn::v_ghost(
                             format!("app-spend-edit-toggle-{app_id}"),
@@ -852,29 +797,17 @@ impl WorkspaceWindow {
                                 .child(inherit_sw),
                         )
                         .child(
-                            UiSurface::row_wrap()
-                                .gap_2()
-                                .child(UiSurface::labeled_input(
-                                    format!("app-cap-d-{app_id}"),
-                                    "Daily · USD",
-                                    &d_in,
-                                    inputs_disabled,
-                                    cx,
-                                ))
-                                .child(UiSurface::labeled_input(
-                                    format!("app-cap-m-{app_id}"),
-                                    "Monthly · USD",
-                                    &m_in,
-                                    inputs_disabled,
-                                    cx,
-                                ))
-                                .child(UiSurface::labeled_input(
-                                    format!("app-cap-p-{app_id}"),
-                                    "Per request · USD",
-                                    &p_in,
-                                    inputs_disabled,
-                                    cx,
-                                )),
+                            UiSurface::row_wrap().gap_2().children(
+                                [
+                                    ("d", "Daily · USD", &d_in),
+                                    ("m", "Monthly · USD", &m_in),
+                                    ("p", "Per request · USD", &p_in),
+                                ]
+                                .map(|(key, title, input)| {
+                                    let id = format!("app-cap-{key}-{app_id}");
+                                    UiSurface::labeled_input(id, title, input, inputs_disabled, cx)
+                                }),
+                            ),
                         )
                         .when_some(staged_note, |el, note| el.child(UiSurface::quiet(note, cx)))
                         .when_some(inline_err, |el, msg| {

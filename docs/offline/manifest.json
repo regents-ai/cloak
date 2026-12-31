@@ -3204,7 +3204,7 @@
       "language": "en",
       "applicableVersion": "GPUI",
       "supplement": true,
-      "sha256": "465376e50f2c54aaf0b51bb108e55ba6181e52c0aea40a8df4e8a98c44f9ba79",
+      "sha256": "1ee14e5246c367d983017a14664dc6e56aa033eb245cd4827d268982127b918a",
       "aliases": [
         "/docs/cloak/desktop-workflow",
         "cloak/desktop-workflow",
@@ -3249,6 +3249,10 @@
         {
           "anchor": "delegate-a-task",
           "title": "Delegate one task from a local agent"
+        },
+        {
+          "anchor": "agent-firewall",
+          "title": "Agent Firewall"
         },
         {
           "anchor": "assign-a-task",

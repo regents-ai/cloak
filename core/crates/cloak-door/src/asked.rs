@@ -51,6 +51,9 @@ impl Asked {
         }).collect::<Result<_, _>>()?;
         Ok(Self { model, streaming, messages })
     }
+    pub fn has_tool_results(&self) -> bool {
+        self.messages.iter().any(|m| matches!(m.value["role"].as_str(), Some("tool" | "function")))
+    }
     pub fn drafts(&self) -> usize { self.messages.iter().filter(|m| m.draft.is_some()).count() }
 }
 
@@ -200,11 +203,14 @@ pub(crate) fn with_messages(body: &[u8], messages: Vec<Value>) -> Result<Vec<u8>
     patch_json_obj(body, |m| { m.insert("messages".into(), Value::Array(messages)); })
 }
 
-pub(crate) fn outbound(body: &[u8], model: &str) -> Result<Vec<u8>, DoorFailure> {
+pub(crate) fn outbound(body: &[u8], model: &str, text_only: bool) -> Result<Vec<u8>, DoorFailure> {
     patch_json_obj(body, |m| {
         m.insert("model".into(), Value::String(model.into()));
         m.insert("stream".into(), Value::Bool(false));
         m.remove("stream_options");
+        if text_only {
+            for key in ["tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"] { m.remove(key); }
+        }
     })
 }
 

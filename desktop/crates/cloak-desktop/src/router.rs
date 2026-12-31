@@ -137,7 +137,7 @@ pub(crate) fn destination_labels(dest: &CloakDestination) -> (Option<&'static st
                 AppsSubRoute::AgentHome => "Agent Home",
                 AppsSubRoute::LiveActivity => "Live Activity",
                 AppsSubRoute::McpHub => "MCP Hub",
-                AppsSubRoute::Permissions => "Permissions",
+                AppsSubRoute::Permissions => "Agent Firewall",
             };
             (Some("Connected Apps"), name)
         }

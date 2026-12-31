@@ -58,6 +58,26 @@ The default is local. For a cloud-enabled connection, add `--target cloud --prov
 
 Use `--data-dir` to choose a running profile. Check it with `cloak capabilities --data-dir PATH --json`. A supported provider still needs permission. To stop new requests, pause the app. Disconnect it to revoke its key.
 
+## Agent Firewall {#agent-firewall}
+
+Open [Apps → Agent Firewall](cloak://apps/permissions). Each connection has two independent options.
+
+- **Text replies only** blocks structured tool calls in model replies. Use it to ask for advice without requesting actions.
+- **Keep tool results local** stops a cloud request if a tool result appears anywhere in the conversation.
+  Continue with a local model or start a new chat. Text pasted into a regular message counts as a message.
+
+Cloak checks every tool call against the tools offered for that request. If any call falls outside the selection,
+Cloak withholds the whole group. In [Live Activity](cloak://apps/activity), **Reply blocked** means the model
+received the request. A provider may charge for it. Earlier streamed text may already be visible.
+
+In **Context access**, revoke grants you no longer need. In **Apps & Rules**, limit cloud spending or pause a connection.
+A connected client can read its own settings in the `agentFirewall` field of an authenticated `GET /v1/context/capabilities`.
+The model cannot change those settings through that endpoint.
+
+These controls cover requests through Cloak. A tool's name alone cannot tell you whether its arguments are safe.
+In external apps, limit files to the project, review changes, restrict commands and network destinations,
+and require approval for installs and payments. Check the same permissions for any agents they start.
+
 ## Give an agent a task {#assign-a-task}
 
 For an app with Cloak tools connected, open **Coding Agents → … → Copy local prompt**. Paste it into your agent and add a short task. This keeps the agent’s own model and asks Cloak to work locally. Copying the prompt changes no permissions.

@@ -599,6 +599,15 @@ fn translate_text_format(raw: &Value) -> Option<Value> {
 
 fn translate_tool_choice(raw: &Value) -> Option<Value> {
     if let Some(s) = raw.as_str() { return matches!(s, "auto" | "none" | "required").then(|| Value::String(s.into())); }
+    if raw["type"] == "allowed_tools" {
+        let tools: Vec<_> = raw["tools"].as_array().into_iter().flatten().filter_map(named_tool_choice).collect();
+        if tools.is_empty() { return Some(json!("none")); }
+        return Some(json!({"type":"allowed_tools", "allowed_tools":{"mode":raw["mode"], "tools":tools}}));
+    }
+    named_tool_choice(raw)
+}
+
+fn named_tool_choice(raw: &Value) -> Option<Value> {
     let obj = raw.as_object()?;
     let kind = obj.get("type").and_then(Value::as_str)?;
     if !matches!(kind, "function" | "custom") { return None; }

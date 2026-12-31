@@ -21,7 +21,7 @@ use cloak_core::permissions::{ContextPermissionScope, PermissionDuration, Permis
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::ActivityEntryDto;
 use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
-use cloak_desktop_service::domains::types::{DoorRoutingOutcome, DoorTransportKind};
+use cloak_desktop_service::domains::types::DoorTransportKind;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
     BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, LucideIcon, NoticeTone, PageHeader,
@@ -93,6 +93,7 @@ fn door_row(e: &ActivityEntryDto) -> LiveActivityRow {
     let outcome = match e.stage.as_str() {
         "answered" if e.shielded_count > 0 => "Scrubbed",
         "answered" => "Allowed",
+        "blocked" if e.error_code.as_deref() == Some("tool_reply_blocked") => "Reply blocked",
         "blocked" => "Blocked",
         "cancelled" | "canceled" => "Cancelled",
         _ => "Failed",
@@ -147,7 +148,7 @@ fn render_act_row(
 ) -> AnyElement {
     let tone = match r.outcome {
         "Allowed" | "Scrubbed" => NoticeTone::LiveGreen,
-        "Blocked" | "Denied" | "Failed" => NoticeTone::ErrorRed,
+        "Blocked" | "Reply blocked" | "Denied" | "Failed" => NoticeTone::ErrorRed,
         "Revoked" => NoticeTone::SecurityOrange,
         _ => NoticeTone::Neutral,
     };
@@ -255,7 +256,10 @@ impl WorkspaceWindow {
     pub(super) fn trigger_permissions_refresh(&mut self, cx: &mut Context<Self>) {
         self.apps_refresh(
             Slot::Perm,
-            |s| load_permission_grants_readonly(&s.data_dir()),
+            |s| {
+                s.connected_app_rules();
+                load_permission_grants_readonly(&s.data_dir())
+            },
             |st, (grants, err)| {
                 st.perm_grants = grants;
                 st.perm_grants_error = err;
@@ -264,19 +268,12 @@ impl WorkspaceWindow {
         );
     }
 
-    fn trigger_revoke_grant(&self, gid: String, cx: &mut Context<Self>) {
+    fn trigger_revoke_grant(&self, uuid: Uuid, cx: &mut Context<Self>) {
         if self.is_any_break_ui_active(cx) {
             return self.update_apps_ui(cx, |st| {
-                st.dismissed_preview_ids.insert(gid);
+                st.dismissed_preview_ids.insert(uuid.to_string());
             });
         }
-        let Ok(uuid) = Uuid::parse_str(&gid) else {
-            return self.apps_note(
-                NoticeTone::SecurityOrange,
-                "Invalid permission grant ID.",
-                cx,
-            );
-        };
         let work = move |dir: &std::path::Path,
                          svc: &cloak_desktop_service::DesktopService,
                          _: String,
@@ -299,7 +296,7 @@ impl WorkspaceWindow {
                 Ok(ok) => st.set_notice(
                     NoticeTone::InfoBlue,
                     if ok {
-                        "Revoked permission grant in permissions/grants.json."
+                        "Access revoked."
                     } else {
                         "Permission grant was already revoked or expired."
                     },
@@ -435,8 +432,7 @@ impl WorkspaceWindow {
             if cloud_hidden {
                 snap.active_cooldowns.clear();
                 snap.events.retain(|event| {
-                    event.transport == DoorTransportKind::Local
-                        || event.outcome == DoorRoutingOutcome::Blocked
+                    event.transport == DoorTransportKind::Local || event.request_blocked()
                 });
             }
             Some(snap)
@@ -615,7 +611,7 @@ impl WorkspaceWindow {
         let grant_rows: Vec<_> = grants
             .iter()
             .map(|g| {
-                let gid = g.id.to_string();
+                let gid = g.id;
                 let dur = match g.duration {
                     PermissionDuration::Once => "Once",
                     PermissionDuration::OneHour => "1 hour",
@@ -626,15 +622,18 @@ impl WorkspaceWindow {
                     .map(|u| format!(" · {} left", Format::plural(u as usize, "use", "uses")))
                     .unwrap_or_default();
                 use ContextPermissionScope as S;
-                let bud = match g.scope {
-                    S::DraftStarfishTx => "Drafts only · No wallet access".into(),
-                    S::CheckTacitPay | S::DraftTacitPay => "No wallet access".into(),
-                    _ => match g.remaining_inference_budget_micro_usd() {
-                        Some(0) => "Budget exhausted ($0.00 left)".into(),
-                        Some(rem) => format!("{} remaining", Format::usd_micros(rem)),
-                        None => "No spend cap".into(),
-                    },
-                };
+                let mut detail = format!("{dur}{uses}");
+                match g.scope {
+                    S::DraftStarfishTx | S::CheckTacitPay | S::DraftTacitPay => {
+                        detail.push_str(" · No wallet access")
+                    }
+                    S::DelegateCloud => {
+                        if let Some(rem) = g.remaining_inference_budget_micro_usd() {
+                            detail.push_str(&format!(" · {} remaining", Format::usd_micros(rem)));
+                        }
+                    }
+                    _ => {}
+                }
                 let scope = g.scope.title();
                 let owner = format!("{} · {scope}", g.app_name);
                 let revoke = Btn::view(
@@ -642,7 +641,7 @@ impl WorkspaceWindow {
                     "Revoke",
                     Btn::Danger,
                     dis,
-                    move |t, cx| t.trigger_revoke_grant(gid.clone(), cx),
+                    move |t, cx| t.trigger_revoke_grant(gid, cx),
                     cx,
                 )
                 .accessibility_label(format!("Revoke {scope} for {}", g.app_name))
@@ -650,7 +649,7 @@ impl WorkspaceWindow {
                 div()
                     .id(format!("grant-owner-{}", g.id))
                     .tooltip(UiSurface::hint(owner.clone()))
-                    .child(Row::sub(owner, format!("{dur}{uses} · {bud}"), revoke, cx))
+                    .child(Row::sub(owner, detail, revoke, cx))
                     .into_any_element()
             })
             .collect();
@@ -679,9 +678,11 @@ impl WorkspaceWindow {
             "No active permissions."
         };
         let matrix_rows = self.mcp_authz_matrix_rows(ui, matrix, reg, cx);
-        FormPageBuilder::new("apps-permissions-scroll")
-            .gap(16.)
-            .standalone(hdr, cx)
+        let mut page = FormPageBuilder::new("apps-permissions-scroll").gap(16.);
+        if normal && !stamp.locked {
+            page = self.add_agent_firewall(page, ui, cx);
+        }
+        page.standalone(hdr, cx)
             .when_some(store_notice(&ui.perm_grants_error, normal, cx), |b, n| {
                 b.standalone(n, cx)
             })
@@ -711,6 +712,13 @@ impl WorkspaceWindow {
         reg: &[DomainMcpDescriptor],
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let counts = |d: &DomainMcpDescriptor| {
+            format!(
+                "Read tools · {}     Proposal tools · {}",
+                d.read_tools.len(),
+                d.propose_tools.len()
+            )
+        };
         let mut rows: Vec<AnyElement> = matrix
             .domains
             .iter()
@@ -725,42 +733,23 @@ impl WorkspaceWindow {
                     },
                     |d| d.display_name.to_owned(),
                 );
-                let (exp, dom_id) = (
-                    ui.expanded_mcp_domain.as_deref() == Some(e.domain_id.as_str()),
-                    e.domain_id.clone(),
-                );
-                let sub = domain.map_or_else(
-                    || "See details for tool rules".to_owned(),
-                    |d| {
-                        format!(
-                            "Read tools · {}     Proposal tools · {}",
-                            d.read_tools.len(),
-                            d.propose_tools.len()
-                        )
-                    },
-                );
+                let dom_id = e.domain_id.clone();
+                let exp = ui.expanded_mcp_domain.as_ref() == Some(&dom_id);
+                let sub = domain.map_or_else(|| "See details for tool rules".into(), counts);
                 let btn = Btn::v_ghost(
                     format!("mcp-matrix-exp-{}", e.domain_id),
                     if exp { "Hide" } else { "Details" },
                     move |t, cx| {
-                        let d = dom_id.clone();
                         t.update_apps_ui(cx, |st| {
-                            let next = (st.expanded_mcp_domain.as_deref() != Some(d.as_str()))
-                                .then_some(d);
-                            st.expanded_mcp_domain = next;
+                            let open = st.expanded_mcp_domain.as_ref() != Some(&dom_id);
+                            st.expanded_mcp_domain = open.then(|| dom_id.clone());
                         });
                     },
                     cx,
                 );
-                let ctrl = UiSurface::row_wrap()
-                    .child(UiSurface::quiet(
-                        format!(
-                            "{} listed for remote use",
-                            e.explicit_remote_allowlist.len()
-                        ),
-                        cx,
-                    ))
-                    .child(btn);
+                let remote = e.explicit_remote_allowlist.len();
+                let remote_count = UiSurface::quiet(format!("{remote} listed for remote use"), cx);
+                let ctrl = UiSurface::row_wrap().child(remote_count).child(btn);
                 v_flex()
                     .child(Row::sub(title, sub, ctrl, cx))
                     .when(exp, |el| {
@@ -793,12 +782,12 @@ impl WorkspaceWindow {
             .iter()
             .filter(|d| !matrix.domains.iter().any(|m| matches_reg(&m.domain_id, d)))
         {
-            let sub = format!(
-                "Read tools · {}     Proposal tools · {}",
-                extra.read_tools.len(),
-                extra.propose_tools.len()
-            );
-            rows.push(Row::kv_sub(extra.display_name, sub, "Local only", cx));
+            rows.push(Row::kv_sub(
+                extra.display_name,
+                counts(extra),
+                "Local only",
+                cx,
+            ));
         }
         rows
     }

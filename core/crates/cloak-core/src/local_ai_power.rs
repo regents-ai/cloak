@@ -225,9 +225,33 @@ pub fn heal_local_completion_tool_calls(completion_json: &[u8], declared_tools: 
     let data_utf8 = serde_json::to_string(&root).unwrap_or(fallback_utf8); ToolHealOutcome { data_utf8, healed_count, stripped_markup_count, blocked_execution_count,
         blocked_secret_kinds: blocked_secret_kinds.into_iter().collect(), } }
 /// Extracts declared OpenAI tool function names from a chat/completions request JSON.
-pub fn extract_declared_tool_names(request_json: &[u8]) -> Vec<String> { let Ok(v) = serde_json::from_slice::<Value>(request_json) else { return Vec::new(); }; v.get("tools")
-        .and_then(Value::as_array).map(|arr| { arr.iter().filter_map(|t| t.get("function").and_then(|f| f.get("name")).or_else(|| t.get("name")).and_then(Value::as_str))
-                .map(ToString::to_string).collect() }).unwrap_or_default() }
+pub fn extract_declared_tool_names(request_json: &[u8]) -> Vec<String> {
+    let Ok(request) = serde_json::from_slice::<Value>(request_json) else { return Vec::new(); };
+    declared_tool_names(&request)
+}
+
+/// Intersect the declarations with the caller's selection. Missing declarations grant no tools.
+pub fn declared_tool_names(request: &Value) -> Vec<String> {
+    let choice = &request["tool_choice"];
+    let name = |t: &Value| t["function"]["name"].as_str().or_else(|| t["name"].as_str()).map(str::to_owned);
+    let Some(tools) = request["tools"].as_array() else { return Vec::new(); };
+    let mut names: Vec<_> = tools.iter().filter_map(name).collect();
+    match choice {
+        Value::Null => {}
+        Value::String(s) if matches!(s.as_str(), "auto" | "required") => {}
+        Value::Object(_) if choice["type"] == "allowed_tools" => {
+            let allowed = choice["tools"].as_array().or_else(|| choice.pointer("/allowed_tools/tools")?.as_array());
+            let subset: Vec<_> = allowed.into_iter().flatten().filter_map(name).collect();
+            names.retain(|n| subset.contains(n));
+        }
+        Value::Object(_) => {
+            let selected = name(choice);
+            names.retain(|n| Some(n) == selected.as_ref());
+        }
+        _ => names.clear(),
+    }
+    names
+}
 // 4. Cloak Incognito Lean Local Agent Mode (Tool Catalog Pruner)
 const LEAN_CORE_TOOLS: &[&str] = &["bash", "terminal", "shell", "run_command", "execute_command", "exec", "read", "read_file", "view_file", "cat",
     "edit", "edit_file", "multi_edit", "apply_patch", "patch", "replace_file_content", "write", "write_file", "create_file",

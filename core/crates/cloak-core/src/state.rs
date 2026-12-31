@@ -58,6 +58,9 @@ pub struct ConnectedAppPolicy {
     pub is_paused: bool,
     #[serde(default)] pub pinned_to_menu_bar: bool,
     #[serde(default)] pub local_only: bool,
+    /// These apply to structured inference messages routed through Cloak, not the client's own OS permissions.
+    #[serde(default)] pub text_replies_only: bool,
+    #[serde(default)] pub local_tool_results: bool,
     #[serde(default)] pub lean_local_mode: bool,
     #[serde(default)] pub thinking_budget_tokens: Option<u32>,
     #[serde(default)] pub repetition_guard_enabled: bool,

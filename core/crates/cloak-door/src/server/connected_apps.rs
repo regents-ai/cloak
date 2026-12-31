@@ -28,8 +28,9 @@ impl DoorInner {
         let app = self.apps.iter().find(|app| app.id == id).ok_or_else(DoorFailure::unauthorized)?;
         if app.policy.is_paused { return Err(DoorFailure::app_paused(&app.name)); }
         if revision.is_some_and(|exp| self.app_revisions.get(&id).is_none_or(|tx| *tx.borrow() != exp)) {
-            return Err(if app.policy.local_only { super::cloud_switched_off() }
-                else { DoorFailure::forbidden("app_changed", "Connected App access changed. Start a new request.") });
+            return Err(DoorFailure::precondition(
+                "app_changed", "This app’s access changed. Check the request status before trying again.",
+            ));
         }
         Ok(())
     }
@@ -88,6 +89,8 @@ impl DoorInner {
                     let Some(a) = active else { continue };
                     app.policy.is_paused |= a.policy.is_paused && (!same_key || !before.policy.is_paused);
                     app.policy.local_only |= a.policy.local_only && (!same_key || !before.policy.local_only);
+                    app.policy.text_replies_only |= a.policy.text_replies_only && (!same_key || !before.policy.text_replies_only);
+                    app.policy.local_tool_results |= a.policy.local_tool_results && (!same_key || !before.policy.local_tool_results);
                 }
             }
             self.apps.push(app);
@@ -160,6 +163,8 @@ impl DoorState {
                 let app = g.apps.iter_mut().find(|a| a.id == id).ok_or_else(|| stale_edit().to_string())?;
                 app.policy.is_paused |= policy.is_paused;
                 app.policy.local_only |= policy.local_only;
+                app.policy.text_replies_only |= policy.text_replies_only;
+                app.policy.local_tool_results |= policy.local_tool_results;
             } else { g.apps.retain(|a| a.id != id); }
             g.invalidate_app(id);
             read.map_err(|e| e.to_string())?;

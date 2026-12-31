@@ -40,7 +40,12 @@ impl AnthropicBridge {
             let openai_tools = translate_tools(raw_tools);
             if !openai_tools.is_empty() { payload.insert("tools".into(), Value::Array(openai_tools)); }
         }
-        if let Some(Value::Object(raw_choice)) = root.get("tool_choice") && let Some(choice) = translate_tool_choice(raw_choice) { payload.insert("tool_choice".into(), choice); }
+        if let Some(Value::Object(raw_choice)) = root.get("tool_choice") {
+            if let Some(choice) = translate_tool_choice(raw_choice) { payload.insert("tool_choice".into(), choice); }
+            if raw_choice.get("disable_parallel_tool_use") == Some(&Value::Bool(true)) {
+                payload.insert("parallel_tool_calls".into(), Value::Bool(false));
+            }
+        }
         let openai_bytes = serde_json::to_vec(&Value::Object(payload)).map_err(|_| DoorFailure::invalid("Could not encode translated request."))?;
         Ok(TranslatedAnthropic { openai_bytes, requested_model: model, streaming })
     }

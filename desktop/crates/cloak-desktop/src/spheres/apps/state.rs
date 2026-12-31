@@ -144,7 +144,7 @@ impl AppsSubTab {
         (Self::AppsAndRules, "apps-tab-rules", "Apps & Rules"),
         (Self::McpHub, "apps-tab-mcp-hub", "MCP Hub"),
         (Self::LiveActivity, "apps-tab-activity", "Live Activity"),
-        (Self::Permissions, "apps-tab-permissions", "Permissions"),
+        (Self::Permissions, "apps-tab-permissions", "Agent Firewall"),
     ];
 }
 
@@ -688,7 +688,9 @@ impl AppsUiState {
                 | "routing-map" | "routing_map",
             ) => AppsSubTab::LiveActivity,
             Some("mcp-hub" | "mcp_hub" | "external-mcp" | "external_mcp") => AppsSubTab::McpHub,
-            Some("permissions" | "mcp" | "matrix" | "authz") => AppsSubTab::Permissions,
+            Some("permissions" | "mcp" | "matrix" | "authz" | "firewall" | "agent-firewall") => {
+                AppsSubTab::Permissions
+            }
             Some("rules" | "apps" | "apps-rules" | "wirers" | "hermes" | "") => {
                 AppsSubTab::AppsAndRules
             }

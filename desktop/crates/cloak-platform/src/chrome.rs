@@ -323,7 +323,7 @@ sub_route_enum! {
         AgentHome => "agent-home" | ["agenthome", "proposals"],
         LiveActivity => "activity" | ["live-activity"],
         McpHub => "mcp-hub" | ["mcp_hub", "external-mcp", "external_mcp"],
-        Permissions => "permissions" | ["mcp"],
+        Permissions => "permissions" | ["mcp", "firewall", "agent-firewall"],
     }
 }
 

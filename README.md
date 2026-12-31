@@ -190,9 +190,15 @@ Cloak checks the requests a tool sends to `http://127.0.0.1:8742`. The tool may 
 
 > Full step-by-step setup guide (1-Click Connect, key rotation/revocation, `ANTHROPIC_API_KEY` vs `ANTHROPIC_AUTH_TOKEN`, Claude model alias mapping, `curl` & Firewall tests, and `cloak` CLI): **[regents.sh/docs/cloak/claude-code](https://regents.sh/docs/cloak/claude-code)**.
 
-1. Keep `Cloak.app` running in your menu bar and open **Settings → Connected Apps**.
-2. Click **Connect** next to **Claude Code** (or **Connect App… → Create Key** for a one-time `cloak-<64 hex>` key).
-3. Click **Rules…** next to an app to pick its route under **Run with**, its **Model override**, or its **Spending Limits**. **Backup provider** never moves an app off **Local**.
+1. In **Apps → Apps & Rules**, start Connected Apps. Under **Coding Agents**, choose **Connect** next to **Claude Code**.
+2. Choose the route and review its spending limits. For project work, restrict the client to the project folder.
+3. Open **Apps → Agent Firewall**. Choose **Text replies only** to block structured tool calls, or **Keep tool results local**
+   to prevent cloud follow-ups containing tool output. You can enable both.
+4. Check **Live Activity**. A blocked reply means the model already processed the request and the provider may charge for it.
+
+Cloak checks tool names against each request. An offered tool can still perform a risky action.
+Keep the client's own file, command and network restrictions in place.
+[See the desktop guide](docs/offline/pages/desktop-workflow.md#agent-firewall).
 
 **Desktop inference preview (unreleased).** Mac Chat displays text as an external local server sends it. A server that returns a single answer still works. If a stream breaks, check the server and try again. Cloak does not resend the prompt automatically. Connected Apps on Mac still waits for a complete reply before translating it.
 

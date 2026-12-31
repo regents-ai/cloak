@@ -12,6 +12,8 @@ use uuid::Uuid;
 #[derive(Clone, Copy)]
 pub enum AppRuleEdit {
     LocalOnly(bool),
+    TextRepliesOnly(bool),
+    LocalToolResults(bool),
     Pause(bool),
     RouteCloud {
         route: DoorRoute,
@@ -155,23 +157,16 @@ impl DesktopService {
                 .find(|a| a.saved.id == id && a.revision == revision)
                 .ok_or("App rules changed. Review the current settings.")?;
             let mut desired = current.effective;
+            let policy = desired.as_mut().ok_or("This connection was removed.");
             match edit {
                 AppRuleEdit::Unwire => desired = None,
                 AppRuleEdit::Retry => {}
-                AppRuleEdit::Pause(value) => {
-                    desired
-                        .as_mut()
-                        .ok_or("This connection was removed.")?
-                        .is_paused = value;
-                }
-                AppRuleEdit::LocalOnly(value) => {
-                    desired
-                        .as_mut()
-                        .ok_or("This connection was removed.")?
-                        .local_only = value;
-                }
+                AppRuleEdit::Pause(value) => policy?.is_paused = value,
+                AppRuleEdit::LocalOnly(value) => policy?.local_only = value,
+                AppRuleEdit::TextRepliesOnly(value) => policy?.text_replies_only = value,
+                AppRuleEdit::LocalToolResults(value) => policy?.local_tool_results = value,
                 AppRuleEdit::RouteCloud { route, daily_cap } => {
-                    let policy = desired.as_mut().ok_or("This connection was removed.")?;
+                    let policy = policy?;
                     policy.route = Some(route);
                     policy.pinned_to_menu_bar = true;
                     if let Some(cap) = daily_cap {

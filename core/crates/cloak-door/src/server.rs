@@ -30,6 +30,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 use crate::anthropic::AnthropicBridge;
 use crate::asked::{self, Asked, Memory};
+use crate::chat_stream::ReplyTools;
 use crate::cloud::venice_other_model;
 use crate::context_api::{self, ContextBackend};
 use crate::decisions::{DecisionEngine, DecisionRequest, SystemOneResponse};
@@ -379,6 +380,16 @@ pub struct DoorRoutingEvent {
     pub error_code: Option<String>,
     pub summary: String,
     pub blocked_action_hint: Option<String>,
+}
+
+impl DoorRoutingEvent {
+    pub fn reply_withheld(&self) -> bool { self.error_code.as_deref() == Some("tool_reply_blocked") }
+
+    pub fn request_blocked(&self) -> bool { self.outcome == DoorRoutingOutcome::Blocked && !self.reply_withheld() }
+
+    pub fn display_provider(&self) -> &str {
+        if self.request_blocked() { &self.requested_provider } else { &self.selected_provider }
+    }
 }
 
 pub fn effective_transport_for_route(cfg: &CloakConfig, route: DoorRoute) -> DoorTransportKind {
@@ -1332,6 +1343,7 @@ struct AdmittedApp {
     id: Uuid, revision: Option<Uuid>, name: String, agent: bool, primary: DoorRoute, candidates: Vec<DoorRoute>,
     model_override: Option<String>, local_only: bool, pinned_route: Option<DoorRoute>, project_id: Option<Uuid>,
     app_daily_limit: Option<u64>, app_monthly_limit: Option<u64>, app_per_call_limit: Option<u64>,
+    text_replies_only: bool, local_tool_results: bool,
     lean_local_mode: bool, thinking_budget_tokens: Option<u32>, repetition_guard_enabled: bool,
 }
 
@@ -1342,7 +1354,7 @@ impl AdmittedApp {
             model_override: None, local_only: route == DoorRoute::Local, pinned_route: Some(route),
             project_id: None, app_daily_limit: None, app_monthly_limit: None,
             app_per_call_limit: None, lean_local_mode: false, thinking_budget_tokens: None,
-            repetition_guard_enabled: true,
+            repetition_guard_enabled: true, text_replies_only: false, local_tool_results: false,
         }
     }
     fn app_id(&self) -> Option<Uuid> { (!self.agent).then_some(self.id) }
@@ -1455,7 +1467,7 @@ fn admit_app_by_index(
         drop(g);
         let mut trace = ReqTrace::raw(state, app_id, app_name, route, "Local API", Instant::now());
         trace.duration_zero = true;
-        trace.log_stage("blocked", &err, Vec::new(), "This app is paused.".into());
+        trace.log_stage("blocked", &err, Vec::new(), "This app is paused.".into(), None);
         return Err(err);
     }
     let app = &mut g.apps[idx];
@@ -1478,6 +1490,7 @@ fn admit_app_by_index(
     let admitted = AdmittedApp {
         guest_replies: None, id, revision: Some(g.revision(id)), name, agent: false, primary, candidates, model_override,
         local_only: policy.local_only, pinned_route: policy.route,
+        text_replies_only: policy.text_replies_only, local_tool_results: policy.local_tool_results,
         project_id: policy.project_id, app_daily_limit: policy.daily_limit_micro_usd,
         app_monthly_limit: policy.monthly_limit_micro_usd, app_per_call_limit: policy.per_request_limit_micro_usd,
         lean_local_mode: policy.lean_local_mode, thinking_budget_tokens: policy.thinking_budget_tokens,
@@ -1775,9 +1788,15 @@ fn admit_context_mcp_caller(state: &DoorState, headers: &HeaderMap) -> Result<Co
 async fn handle_context_capabilities(State(state): State<DoorState>, headers: HeaderMap) -> Response {
     respond(admit_context_mcp_caller(&state, &headers).map(|caller| {
         let mut caps = context_api::capabilities_json();
-        if let ContextMcpCaller::Remote { allowed_tools, .. } = caller {
-            caps["remoteBridge"] = json!(true);
-            caps["mcpTools"] = json!(allowed_tools);
+        match caller {
+            ContextMcpCaller::Remote { allowed_tools, .. } => {
+                caps["remoteBridge"] = json!(true);
+                caps["mcpTools"] = json!(allowed_tools);
+            }
+            ContextMcpCaller::Local(app) => caps["agentFirewall"] = json!({
+                "localOnly": app.local_only, "textRepliesOnly": app.text_replies_only,
+                "localToolResults": app.local_tool_results, "scope": "cloak_inference",
+            }),
         }
         context_api::json_ok(caps)
     }), false)
@@ -2067,93 +2086,52 @@ impl ReqTrace {
             blocked_action_hint,
         }
     }
-    fn log_stage(&self, stage: &str, err: &DoorFailure, blocked_secret_kinds: Vec<String>, summary: String) {
-        let (id, timestamp) = (Uuid::new_v4(), Utc::now());
+    fn record(&self, stage: &str, input: RoutingRecordInput<'_>) -> Uuid {
+        let cache_write_tokens = input.usage.and_then(|u| u.cache_write_tokens);
+        let r = self.build_routing_event(input);
+        let entry = ActivityEntryDto {
+            id: r.id, timestamp: r.timestamp, app_id: r.app_id, app_name: r.app_name.clone(),
+            route: r.selected_route, model: r.model.clone(), endpoint: r.endpoint.clone(),
+            stage: stage.into(), status_code: r.status_code, shielded_count: r.masked_count,
+            restored_count: r.restored_count, blocked_secret_kinds: r.blocked_secret_kinds.clone(),
+            error_code: r.error_code.clone(), summary: r.summary.clone(), duration_ms: r.duration_ms,
+            prompt_tokens: r.prompt_tokens, completion_tokens: r.completion_tokens,
+            cached_prompt_tokens: r.cached_prompt_tokens, cache_write_tokens,
+        };
+        let id = r.id;
+        self.state.record_activity_with_routing(entry, r);
+        id
+    }
+    fn log_stage(
+        &self, stage: &str, err: &DoorFailure, blocked_secret_kinds: Vec<String>, summary: String,
+        usage: Option<&cloak_core::NormalizedTokenUsage>,
+    ) {
         let outcome = match stage {
             "blocked" => DoorRoutingOutcome::Blocked,
             "cancelled" => DoorRoutingOutcome::Cancelled,
             _ => DoorRoutingOutcome::Error,
         };
-        let routing = self.build_routing_event(RoutingRecordInput {
-            id,
-            timestamp,
-            outcome,
-            status_code: err.status.as_u16(),
-            restored_count: 0,
-            blocked_secret_kinds: blocked_secret_kinds.clone(),
-            error_code: Some(err.code.into()),
-            summary: summary.clone(),
-            usage: None,
+        self.record(stage, RoutingRecordInput {
+            id: Uuid::new_v4(), timestamp: Utc::now(), outcome, status_code: err.status.as_u16(), restored_count: 0,
+            blocked_secret_kinds, error_code: Some(err.code.into()), summary, usage,
         });
-        self.state.record_activity_with_routing(
-            ActivityEntryDto {
-                id,
-                timestamp,
-                app_id: self.app_id,
-                app_name: self.app_name.clone(),
-                route: self.route,
-                model: self.model.clone(),
-                endpoint: self.endpoint.into(),
-                stage: stage.into(),
-                status_code: err.status.as_u16(),
-                shielded_count: self.shielded,
-                restored_count: 0,
-                blocked_secret_kinds,
-                error_code: Some(err.code.into()),
-                summary,
-                duration_ms: self.duration_ms(),
-                prompt_tokens: None,
-                completion_tokens: None,
-                cached_prompt_tokens: None,
-                cache_write_tokens: None,
-            },
-            routing,
-        );
+    }
+    fn withheld(&self, reason: &str, usage: Option<&cloak_core::NormalizedTokenUsage>) -> DoorFailure {
+        let err = DoorFailure::precondition("tool_reply_blocked", format!("{reason} The model received the request."));
+        self.log_stage("blocked", &err, Vec::new(), err.message.clone(), usage);
+        err
     }
     fn fail(&self, stage: &str, err: DoorFailure, summary: Option<String>) -> DoorFailure {
-        self.log_stage(stage, &err, Vec::new(), summary.unwrap_or_else(|| err.message.clone()));
+        self.log_stage(stage, &err, Vec::new(), summary.unwrap_or_else(|| err.message.clone()), None);
         err
     }
     fn err(&self, err: DoorFailure) -> DoorFailure { self.fail("error", err, None) }
     fn block(&self, err: DoorFailure, summary: Option<String>) -> DoorFailure { self.fail("blocked", err, summary) }
     fn log_answered(&self, restored_count: usize, summary: String, usage: Option<&cloak_core::NormalizedTokenUsage>) -> Uuid {
-        let (id, timestamp) = (Uuid::new_v4(), Utc::now());
-        let routing = self.build_routing_event(RoutingRecordInput {
-            id,
-            timestamp,
-            outcome: DoorRoutingOutcome::Answered,
-            status_code: 200,
-            restored_count,
-            blocked_secret_kinds: Vec::new(),
-            error_code: None,
-            summary: summary.clone(),
-            usage,
-        });
-        self.state.record_activity_with_routing(
-            ActivityEntryDto {
-                id,
-                timestamp,
-                app_id: self.app_id,
-                app_name: self.app_name.clone(),
-                route: self.route,
-                model: self.model.clone(),
-                endpoint: self.endpoint.into(),
-                stage: "answered".into(),
-                status_code: 200,
-                shielded_count: self.shielded,
-                restored_count,
-                blocked_secret_kinds: Vec::new(),
-                error_code: None,
-                summary,
-                duration_ms: self.duration_ms(),
-                prompt_tokens: usage.and_then(|u| u.prompt_tokens),
-                completion_tokens: usage.and_then(|u| u.completion_tokens),
-                cached_prompt_tokens: usage.and_then(|u| u.cached_prompt_tokens),
-                cache_write_tokens: usage.and_then(|u| u.cache_write_tokens),
-            },
-            routing,
-        );
-        id
+        self.record("answered", RoutingRecordInput {
+            id: Uuid::new_v4(), timestamp: Utc::now(), outcome: DoorRoutingOutcome::Answered, status_code: 200,
+            restored_count, blocked_secret_kinds: Vec::new(), error_code: None, summary, usage,
+        })
     }
 }
 
@@ -2523,6 +2501,16 @@ async fn run_completion_admitted(
         }
         Some(dec)
     } else { None };
+    // Apply the app's rule after route selection, before catalog lookup, rewriting or payment.
+    if admitted.local_tool_results && asked.has_tool_results() {
+        if admitted.primary.is_cloud() {
+            (trace.route, trace.model) = (admitted.primary, Some(requested_model));
+            return Err(trace.block(DoorFailure::precondition(
+                "tool_results_local", "This app keeps tool results on this device. Choose a local model or start a new chat.",
+            ), None));
+        }
+        admitted.candidates.retain(|route| !route.is_cloud());
+    }
     let exec_req = serde_json::from_slice::<Value>(&openai_bytes)
         .map(|v| extract_execution_requirements(&v, endpoint, false)).unwrap_or_default();
     // A named route and concrete model are one selection, including for HTTP clients.
@@ -2622,7 +2610,7 @@ async fn run_completion_admitted(
         value["stream"] = json!(streaming);
         serde_json::to_vec(&value).map_err(|_| DoorFailure::invalid_upstream())?
     } else {
-        asked::outbound(&protected_bytes, &model)?
+        asked::outbound(&protected_bytes, &model, admitted.text_replies_only)?
     };
     if let Some(expected_sha) = paranoid_expected_sha.as_deref()
         && let Err(reason) = cloak_core::verify_final_outbound_payload(
@@ -2646,7 +2634,7 @@ async fn run_completion_admitted(
         }
         if eff_budget.is_some() { outbound_bytes = cloak_core::apply_thinking_budget_to_request(&outbound_bytes, eff_budget).0; }
     }
-    let declared_tools = if route == DoorRoute::Local { cloak_core::extract_declared_tool_names(&outbound_bytes) } else { Vec::new() };
+    let reply_tools = ReplyTools::from_request(&outbound_bytes, admitted.text_replies_only, shield_policy.block_secrets);
     let header_task_id: Option<String> = header_str(&headers, "x-cloak-task-id").filter(|s| !s.is_empty())
         .map(|s| s.chars().take(64).collect());
     let tm_data_dir = header_task_id.as_ref().map(|_| state.taskmarket_data_dir());
@@ -2722,7 +2710,7 @@ async fn run_completion_admitted(
         };
         return Ok(spawn_streaming_inner(StreamSetup {
             state, admitted, trace, holds, rx, revision, model, session_key, pricing,
-            economy_decision, degraded: degraded_reason.is_some(),
+            economy_decision, reply_tools, degraded: degraded_reason.is_some(),
         }));
     }
     let completion = match paid {
@@ -2735,13 +2723,16 @@ async fn run_completion_admitted(
         Ok(b) => b,
         Err(err) => return Err(holds.handle_dispatch_err(&trace, &model, &session_key, err, "Door Pearl error").await),
     };
-    if route == DoorRoute::Local && !strict_project_agent && !declared_tools.is_empty() {
-        let healed = cloak_core::heal_local_completion_tool_calls(&raw_completion, &declared_tools, shield_policy.block_secrets);
+    if route == DoorRoute::Local && !strict_project_agent && !reply_tools.names.is_empty() {
+        let healed = cloak_core::heal_local_completion_tool_calls(&raw_completion, &reply_tools.names, shield_policy.block_secrets);
         if healed.healed_count > 0 || healed.stripped_markup_count > 0 { raw_completion = healed.data_utf8.into_bytes(); }
     }
     if route == DoorRoute::Local && rep_guard { raw_completion = cloak_core::guard_completion_json_loops(&raw_completion).0; }
-    let parsed_usage = serde_json::from_slice::<Value>(&raw_completion).ok()
-        .and_then(|v| v.get("usage").and_then(cloak_core::NormalizedTokenUsage::from_usage_value));
+    let (parsed_usage, refusal) = {
+        let reply = serde_json::from_slice::<Value>(&raw_completion).unwrap_or(Value::Null);
+        let usage = reply.get("usage").and_then(cloak_core::NormalizedTokenUsage::from_usage_value);
+        (usage, reply_tools.choice_refusal(&reply["choices"][0]))
+    };
     let charge = holds.reservation_id.is_some().then(|| hold::charge_detailed(&raw_completion, pricing, route));
     let answered = if route == DoorRoute::Venice && names_other_model(&raw_completion, &model) {
         Err(venice_other_model())
@@ -2770,6 +2761,8 @@ async fn run_completion_admitted(
             holds.settle_pearl(&model, PearlOutcome::completed(None, None, parsed_usage.as_ref(), p_cost, &pearl_note));
             state.record_outcome(route, Some(&model), None, false);
             admitted.check(&state)?;
+            // The provider finished even when delivery to the client is withheld.
+            if let Some(reason) = refusal { return Err(trace.withheld(reason, parsed_usage.as_ref())); }
             let deg = if degraded_reason.is_some() { " [regex-only fallback]" } else { "" };
             let cache_note = format_cache_note(parsed_usage.as_ref());
             let summary = format!(
@@ -2891,6 +2884,7 @@ async fn authorize_spend_ctx(
 }
 
 struct StreamSetup {
+    reply_tools: ReplyTools,
     state: DoorState, admitted: AdmittedApp, trace: ReqTrace, holds: RequestHolds,
     rx: mpsc::Receiver<StreamEvent>, revision: Option<watch::Receiver<Uuid>>, model: String,
     session_key: SessionKey, pricing: Option<Pricing>, economy_decision: Option<cloak_core::EconomyRouteDecision>, degraded: bool,
@@ -2898,7 +2892,7 @@ struct StreamSetup {
 
 fn spawn_streaming_inner(setup: StreamSetup) -> Response {
     let StreamSetup {
-        state, admitted, trace, mut holds, mut rx, revision, model, session_key, pricing, economy_decision, degraded,
+        state, admitted, trace, mut holds, mut rx, revision, model, session_key, pricing, economy_decision, reply_tools, degraded,
     } = setup;
     let route = trace.route;
     let (tx, body_rx) = mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(32);
@@ -2910,7 +2904,7 @@ fn spawn_streaming_inner(setup: StreamSetup) -> Response {
         let (mut cancelled, mut settled, mut saw_output, mut uncharged_err, mut client_disconnected) = (false, false, false, false, false);
         let (mut p_host, mut p_req_id, mut p_usage): (Option<String>, Option<String>, Option<cloak_core::NormalizedTokenUsage>) =
             (None, None, None);
-        while let Some(ev) = tokio::select! {
+        while let Some(mut ev) = tokio::select! {
             biased;
             () = &mut shutdown => { client_disconnected = true; None }
             _ = tx.closed(), if matches!(route, DoorRoute::Local | DoorRoute::Near | DoorRoute::Venice) => {
@@ -2939,7 +2933,7 @@ fn spawn_streaming_inner(setup: StreamSetup) -> Response {
                 }
                 _ => {}
             }
-            if let StreamEvent::Completed { ref usage, cost, .. } = ev {
+            if let StreamEvent::Completed { ref usage, cost, ref tool_calls, .. } = ev {
                 if let Some(u) = usage { p_usage = Some(u.clone()); }
                 let p_cost = if holds.reservation_id.is_some() {
                     let outcome = if let Some(vc) = cost && let Some(compute_micro_usd) = vc.total_compute_micro_usd() {
@@ -2961,9 +2955,13 @@ fn spawn_streaming_inner(setup: StreamSetup) -> Response {
                     p_host.as_deref(), p_req_id.as_deref(), p_usage.as_ref(), p_cost, &pearl_note,
                 ));
                 st.record_outcome(route, Some(&model), None, false);
-                let cache_note = format_cache_note(usage.as_ref());
-                let summary = format!("Streamed via {} ({} masked){cache_note}.", route.provider_name(), trace.shielded);
-                trace.log_answered(0, summary, usage.as_ref());
+                if let Some(reason) = reply_tools.refusal(tool_calls) {
+                    ev = crate::provider_stream::failure_to_stream_event(&trace.withheld(reason, p_usage.as_ref()));
+                } else {
+                    let cache_note = format_cache_note(usage.as_ref());
+                    let summary = format!("Streamed via {} ({} masked){cache_note}.", route.provider_name(), trace.shielded);
+                    trace.log_answered(0, summary, usage.as_ref());
+                }
                 settled = true;
             }
             if let Some(frame) = crate::provider_stream::encode_gateway_frame(&model, &ev) {
@@ -3000,7 +2998,7 @@ fn spawn_streaming_inner(setup: StreamSetup) -> Response {
                 ("error", "stream_failed", format!("Stream failed on {}.", route.provider_name()))
             };
             let fail = DoorFailure::bad_gateway(err_code, summary.clone());
-            trace.log_stage(stage, &fail, Vec::new(), summary);
+            trace.log_stage(stage, &fail, Vec::new(), summary, p_usage.as_ref());
         }
     });
     struct RxStream {
@@ -3330,7 +3328,7 @@ fn secret_refused(
     let summary = format!("Private Data Mask blocked: {}.", kinds.join(", "));
     let mut trace = ReqTrace::new(state, admitted, endpoint, started);
     trace.model = Some(model);
-    trace.log_stage("blocked", &err, kinds, summary);
+    trace.log_stage("blocked", &err, kinds, summary, None);
     err
 }
 

@@ -1,7 +1,134 @@
-//! Clients without an automatic configuration adapter, including restored Mac apps.
+//! Per-app inference controls and setup for manually connected clients.
 use super::*;
 
+fn route_summary(policy: &cloak_core::ConnectedAppPolicy) -> String {
+    let scope = match (policy.local_only, policy.route) {
+        (true, _) => "Local only",
+        (false, Some(route)) => cloud_route_short_label(route),
+        (false, None) => "Default routing",
+    };
+    let prefix = Format::pick(policy.is_paused, "Paused · ", "");
+    format!("{prefix}{scope}")
+}
+
+fn edit_rule(
+    (id, rev): (Uuid, Uuid),
+    tool: Option<&'static str>,
+    edit: AppRuleEdit,
+    label: impl ToString + 'static,
+) -> impl Fn(&mut WorkspaceWindow, &mut Context<WorkspaceWindow>) {
+    move |t, cx| {
+        if matches!(edit, AppRuleEdit::Retry) {
+            t.update_apps_ui(cx, |st| st.spend_cap_error = None);
+        }
+        let message = label.to_string();
+        t.run_wire_op(
+            "updating app access",
+            tool,
+            true,
+            move |svc, generation, _, _| {
+                svc.edit_connected_app(generation, id, rev, edit)?;
+                Ok(message)
+            },
+            cx,
+        );
+    }
+}
+
 impl WorkspaceWindow {
+    pub(super) fn retry_rule_button(
+        (id, rev): (Uuid, Uuid),
+        name: &str,
+        tool: Option<&'static str>,
+        removal: bool,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::component::button::Button {
+        let saved = if removal {
+            format!("Saved removal of {name}.")
+        } else {
+            format!("Saved pending rules for {name}.")
+        };
+        Btn::v_primary(
+            format!("app-spend-retry-{id}"),
+            "Retry Save",
+            disabled,
+            edit_rule((id, rev), tool, AppRuleEdit::Retry, saved),
+            cx,
+        )
+        .accessibility_label(format!("Retry saving {name}"))
+    }
+
+    pub(in super::super) fn add_agent_firewall(
+        &self,
+        page: FormPageBuilder,
+        ui: &AppsUiState,
+        cx: &mut Context<Self>,
+    ) -> FormPageBuilder {
+        let (apps, error) = self.service.connected_app_snapshot();
+        let disabled = self.service.has_external_readonly_host()
+            || ui.slot(Slot::Wire).busy
+            || error.is_some();
+        let mut page = page.section_sub(
+            "apps-inference-rules",
+            "Model access",
+            error.unwrap_or_else(|| "Cloak blocks unlisted tool calls. Apps control their files, terminal and network.".into()),
+            cx,
+        ).empty_fallback("Manage connections in Apps & Rules.");
+        for app in apps {
+            let Some(policy) = app.effective else {
+                continue;
+            };
+            let name = app.saved.name;
+            let id = app.saved.id;
+            let unsaved = policy != app.saved.policy;
+            let toggle = |key: &str, title: &'static str, on: bool, edit| {
+                let key = format!("firewall-{key}-{id}");
+                let update = edit_rule((id, app.revision), None, edit, "Updated model access.");
+                Switch::new(key.clone())
+                    .accessibility_id(key)
+                    .accessibility_label(format!("{title} for {name}"))
+                    .label(title)
+                    .checked(on)
+                    .disabled(disabled || unsaved)
+                    .on_click(cx.listener(move |t, _, _, cx| update(t, cx)))
+            };
+            let text = policy.text_replies_only;
+            let local = policy.local_tool_results;
+            let text_only = toggle(
+                "text",
+                "Text replies only",
+                text,
+                AppRuleEdit::TextRepliesOnly(!text),
+            );
+            let results = toggle(
+                "results",
+                "Keep tool results local",
+                local,
+                AppRuleEdit::LocalToolResults(!local),
+            );
+            let mut switches = UiSurface::row_wrap()
+                .gap_4()
+                .child(text_only)
+                .child(results);
+            let detail = if unsaved {
+                switches = switches.child(Self::retry_rule_button(
+                    (id, app.revision),
+                    &name,
+                    None,
+                    false,
+                    disabled,
+                    cx,
+                ));
+                "Unsaved · Restart may restore previous rules".into()
+            } else {
+                route_summary(&policy)
+            };
+            page = page.sub(name, detail, switches, cx);
+        }
+        page
+    }
+
     pub(super) fn add_local_setup(
         &self,
         mut page: FormPageBuilder,
@@ -24,58 +151,31 @@ impl WorkspaceWindow {
             if ui.scan_snap.tools.iter().any(wired) {
                 continue;
             }
-            let action = |edit: AppRuleEdit, label: &'static str| {
-                move |t: &mut Self, cx: &mut Context<Self>| {
-                    t.run_wire_op(
-                        "updating app access",
-                        None,
-                        true,
-                        move |service, generation, _, _| {
-                            service.edit_connected_app(generation, id, rev, edit)?;
-                            Ok(label.into())
-                        },
-                        cx,
-                    );
-                }
-            };
+            let pause_title = Format::pick(policy.is_paused, "Resume", "Pause");
             let pause = Btn::view(
                 format!("local-pause-{id}"),
-                Format::pick(policy.is_paused, "Resume", "Pause"),
+                pause_title,
                 Btn::Ghost,
                 disabled || (!can_add && policy.is_paused),
-                action(
+                edit_rule(
+                    (id, rev),
+                    None,
                     AppRuleEdit::Pause(!policy.is_paused),
                     Format::pick(policy.is_paused, "Access resumed.", "Access paused."),
                 ),
                 cx,
             )
-            .accessibility_label(format!(
-                "{} {}",
-                Format::pick(policy.is_paused, "Resume", "Pause"),
-                app.saved.name
-            ));
+            .accessibility_label(format!("{pause_title} {}", app.saved.name));
             let revoke = Btn::view(
                 format!("local-remove-{id}"),
                 "Disconnect",
                 Btn::Ghost,
                 disabled,
-                action(AppRuleEdit::Unwire, "Key revoked."),
+                edit_rule((id, rev), None, AppRuleEdit::Unwire, "Key revoked."),
                 cx,
             )
             .accessibility_label(format!("Disconnect {}", app.saved.name));
-            let scope = if policy.local_only {
-                "Local only"
-            } else {
-                policy
-                    .route
-                    .map(cloud_route_short_label)
-                    .unwrap_or("Default routing")
-            };
-            let detail = if policy.is_paused {
-                format!("Paused · {scope}")
-            } else {
-                scope.to_owned()
-            };
+            let detail = route_summary(policy);
             page = page.sub(app.saved.name.clone(), detail, Btn::pair(pause, revoke), cx);
         }
         if let Some(key) = &ui.one_time_lease

@@ -43,7 +43,7 @@ fn token_summary_line(ev: &DoorRoutingEvent) -> Option<String> {
 }
 
 enum QuickActionKind {
-    AppsRules,
+    Apps(AppsSubTab),
     Connections,
     LocalModels,
     CloudProvider(CloudSubRoute),
@@ -51,7 +51,9 @@ enum QuickActionKind {
 
 fn quick_action_for_event(ev: &DoorRoutingEvent) -> QuickActionKind {
     let code = ev.error_code.as_deref().unwrap_or("").to_ascii_lowercase();
-    if code == "local_unavailable" {
+    if matches!(code.as_str(), "tool_results_local" | "tool_reply_blocked") {
+        QuickActionKind::Apps(AppsSubTab::Permissions)
+    } else if code == "local_unavailable" {
         QuickActionKind::LocalModels
     } else if code
         .split('_')
@@ -64,7 +66,7 @@ fn quick_action_for_event(ev: &DoorRoutingEvent) -> QuickActionKind {
             "neural_pii_unavailable" | "route_unavailable" | "app_store_unavailable"
         )
     {
-        QuickActionKind::AppsRules
+        QuickActionKind::Apps(AppsSubTab::AppsAndRules)
     } else if code.contains("fund")
         || code.contains("credit")
         || code.contains("402")
@@ -77,7 +79,7 @@ fn quick_action_for_event(ev: &DoorRoutingEvent) -> QuickActionKind {
             .unwrap_or(CloudSubRoute::Overview);
         QuickActionKind::CloudProvider(sub)
     } else {
-        QuickActionKind::AppsRules
+        QuickActionKind::Apps(AppsSubTab::AppsAndRules)
     }
 }
 
@@ -109,18 +111,14 @@ impl WorkspaceWindow {
                 )
                 .into_any_element();
         };
-        let blocked = ev.outcome == DoorRoutingOutcome::Blocked;
-        let (out_lbl, out_tone) = outcome_badge(ev.outcome, ev.masked_count);
+        let blocked = ev.request_blocked();
+        let (out_lbl, out_tone) = outcome_badge(ev);
         let (tr_lbl, tr_tone) = transport_badge(ev.transport);
         let model = ev.model.as_deref().map(cloak_core::redact_diagnostic_text);
-        let provider = if blocked {
-            &ev.requested_provider
-        } else {
-            &ev.selected_provider
-        };
+        let provider = ev.display_provider();
         let target = match model {
             Some(m) if !m.is_empty() => format!("{provider} · {m}"),
-            _ => provider.clone(),
+            _ => provider.to_owned(),
         };
         let ts_str = ev.timestamp.format("%Y-%m-%d %H:%M:%S UTC").to_string();
         let desc = format!(
@@ -226,11 +224,15 @@ impl WorkspaceWindow {
             cx,
         ));
         let action_btn = match quick_action_for_event(ev) {
-            QuickActionKind::AppsRules => Btn::v_win_act(
+            QuickActionKind::Apps(tab) => Btn::v_win_act(
                 "apps-inspector-open-rules",
-                "Open Apps & Rules",
+                Format::pick(
+                    tab == AppsSubTab::Permissions,
+                    "Agent Firewall",
+                    "Open Apps & Rules",
+                ),
                 Btn::Primary,
-                |t, w, cx| t.select_apps_tab(AppsSubTab::AppsAndRules, w, cx),
+                move |t, w, cx| t.select_apps_tab(tab, w, cx),
                 cx,
             ),
             QuickActionKind::LocalModels => Btn::v_win_act(
@@ -279,7 +281,9 @@ impl WorkspaceWindow {
             if let Some(hint) = ev.blocked_action_hint.as_deref() {
                 detail_parts.push(hint.to_owned());
             }
-            let title = if ev.outcome == DoorRoutingOutcome::Blocked {
+            let title = if ev.reply_withheld() {
+                "Tool call blocked"
+            } else if blocked {
                 "Request blocked"
             } else {
                 "Request did not complete"

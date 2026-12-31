@@ -65,6 +65,49 @@ pub struct StreamToolCall {
     pub arguments: String,
 }
 
+/// Captured after local tool pruning, shared by buffered and streaming completions.
+pub(crate) struct ReplyTools {
+    pub names: Vec<String>,
+    text_only: bool,
+    parallel: bool,
+    block_secrets: bool,
+}
+
+impl ReplyTools {
+    pub fn from_request(bytes: &[u8], text_only: bool, block_secrets: bool) -> Self {
+        let request = if text_only { Value::Null } else { serde_json::from_slice(bytes).unwrap_or(Value::Null) };
+        Self {
+            names: cloak_core::local_ai_power::declared_tool_names(&request),
+            text_only,
+            parallel: request["parallel_tool_calls"] != false,
+            block_secrets,
+        }
+    }
+
+    pub fn refusal(&self, calls: &[StreamToolCall]) -> Option<&'static str> {
+        if calls.is_empty() { return None; }
+        if self.text_only { return Some("Text replies only is on for this app."); }
+        if !self.parallel && calls.len() > 1 { return Some("This request allows one tool call at a time."); }
+        for call in calls {
+            if !self.names.contains(&call.name) { return Some("The model requested a tool outside the app’s selection."); }
+            if self.block_secrets && !cloak_core::PrivacyShield::detect_secrets(&call.arguments).is_empty() {
+                return Some("A tool call contained a possible credential.");
+            }
+        }
+        None
+    }
+
+    pub fn choice_refusal(&self, choice: &Value) -> Option<&'static str> {
+        let message = &choice["message"];
+        if !message["function_call"].is_null() { return Some("This app requires structured tool calls."); }
+        if message["tool_calls"].is_null() { return None; }
+        match complete_calls(choice) {
+            Ok(calls) => self.refusal(&calls),
+            Err(_) => Some("Cloak could not verify the complete set of tool calls."),
+        }
+    }
+}
+
 /// Validate the entire batch before exposing any call to a connected app.
 fn validate_calls(calls: &[StreamToolCall], finish: Option<&str>) -> Result<(), ChatStreamError> {
     if calls.is_empty() {

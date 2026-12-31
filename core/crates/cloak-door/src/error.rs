@@ -25,6 +25,11 @@ impl DoorFailure {
     pub(crate) fn forbidden(code: &'static str, msg: impl Into<String>) -> Self { Self::new(StatusCode::FORBIDDEN, code, msg) }
     pub(crate) fn not_found(code: &'static str, msg: impl Into<String>) -> Self { Self::new(StatusCode::NOT_FOUND, code, msg) }
     pub(crate) fn conflict(code: &'static str, msg: impl Into<String>) -> Self { Self::new(StatusCode::CONFLICT, code, msg) }
+    // A client must change its request or settings first. Claude Code 2.1.330 replays 400/422
+    // and reports 403 as a login failure, even when a provider has already processed the request.
+    pub(crate) fn precondition(code: &'static str, msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::PRECONDITION_FAILED, code, msg)
+    }
     pub(crate) fn unprocessable(code: &'static str, msg: impl Into<String>) -> Self {
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, code, msg)
     }

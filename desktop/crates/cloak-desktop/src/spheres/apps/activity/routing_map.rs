@@ -21,12 +21,12 @@ pub(super) fn transport_badge(transport: DoorTransportKind) -> (&'static str, Pr
     }
 }
 
-pub(super) fn outcome_badge(
-    outcome: DoorRoutingOutcome,
-    masked: usize,
-) -> (&'static str, NoticeTone) {
-    match outcome {
-        DoorRoutingOutcome::Answered if masked > 0 => ("Scrubbed", NoticeTone::LiveGreen),
+pub(super) fn outcome_badge(ev: &DoorRoutingEvent) -> (&'static str, NoticeTone) {
+    match ev.outcome {
+        DoorRoutingOutcome::Blocked if ev.reply_withheld() => {
+            ("Reply blocked", NoticeTone::ErrorRed)
+        }
+        DoorRoutingOutcome::Answered if ev.masked_count > 0 => ("Scrubbed", NoticeTone::LiveGreen),
         DoorRoutingOutcome::Answered => ("Allowed", NoticeTone::LiveGreen),
         DoorRoutingOutcome::Blocked => ("Blocked", NoticeTone::ErrorRed),
         DoorRoutingOutcome::Cancelled => ("Cancelled", NoticeTone::Neutral),
@@ -134,7 +134,7 @@ impl WorkspaceWindow {
                 )
                 .subtitle("Masked / restored locally"),
                 MetricItem::new("Blocked", Format::thousands(snap.total_blocked as u64))
-                    .subtitle("Requests stopped by Cloak"),
+                    .subtitle("Requests or replies stopped by Cloak"),
             ],
             cx,
         );
@@ -253,7 +253,7 @@ impl WorkspaceWindow {
                 .border_1()
                 .border_color(NoticeTone::ErrorRed.border_color(cx))
                 .child(UiSurface::heading_xs(format!(
-                    "Blocked requests ({})",
+                    "Blocked ({})",
                     Format::thousands(blocked_count as u64)
                 )))
                 .child(list)
@@ -317,7 +317,7 @@ impl WorkspaceWindow {
     ) -> AnyElement {
         let id = ev.id;
         let blocked = ev.outcome == DoorRoutingOutcome::Blocked;
-        let (out_lbl, out_tone) = outcome_badge(ev.outcome, ev.masked_count);
+        let (out_lbl, out_tone) = outcome_badge(ev);
         let fallback = ev.requested_route != ev.selected_route;
         let mut sub_parts = Vec::new();
         if let Some(m) = ev.model.as_deref() {
@@ -347,11 +347,7 @@ impl WorkspaceWindow {
         } else if let Some(reason) = ev.fallback_reason.as_deref() {
             sub_parts.push(Format::end_truncate(reason, 48));
         }
-        let target = if blocked {
-            &ev.requested_provider
-        } else {
-            &ev.selected_provider
-        };
+        let target = ev.display_provider();
         let target_label = Format::end_truncate(target, 28);
         let path_head = h_flex()
             .gap_1p5()

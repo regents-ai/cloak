@@ -97,6 +97,7 @@ pub fn classify_routing_outcome(
     if has(&[
         "unauthorized", "invalid_api_key", "forbidden", "permission_denied", "permission_budget_exhausted",
         "security_profile_blocked", "browser_origin_denied", "auth_failed", "private_cloud_off", "app_paused",
+        "app_changed", "tool_reply_blocked", "tool_results_local",
         "connected_apps_paused", "secret_blocked", "pearl_unauthorized", "pearl_not_configured", "pearl_profile_blocked",
         "fireworks_unauthorized", "fireworks_forbidden", "fireworks_account_precondition",
     ]) || tok(&["401", "403"]) {
