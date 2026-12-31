@@ -1153,7 +1153,10 @@ impl WorkspaceWindow {
         let next = ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             let session = st.quick_dictation.as_mut()?;
             let (text, result) = session.sync(&current);
-            if text.is_some() && result.is_none() {
+            if let Some(updated) = &text
+                && result.is_none()
+            {
+                st.voice_contours.revise(&current, updated);
                 st.voice_contours.hear(session.dictated_text(), false);
             }
             if let Some(done) = result {

@@ -1,4 +1,5 @@
 //! Local voice animation. Keep only mark numbers, word positions and timing.
+mod dust;
 mod field;
 
 use crate::ThemeTokens;
@@ -97,6 +98,7 @@ struct Cue {
 #[derive(Default)]
 pub struct VoiceContours {
     complete: bool,
+    lift: Option<dust::Lift>,
     cues: Vec<Cue>,
     reply: Vec<(usize, usize)>,
 }

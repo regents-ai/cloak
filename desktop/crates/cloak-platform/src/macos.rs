@@ -14,6 +14,14 @@ pub const MACOS_KEYCHAIN_ACCESS_GROUP: &str = "367G3Z7G3J.sh.regents.cloak";
 pub const MACOS_BUNDLE_ID_PROD: &str = "sh.regents.cloak";
 pub const MACOS_APPLESCRIPT_SUITE_CODE: &str = "RCLK";
 
+/// Current display preference, including changes made during a call.
+pub fn reduce_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    return objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MacOsKeychainVault {
     pub is_dev: bool,

@@ -342,4 +342,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 - **OpenFace protocol & catalog interoperability:** https://github.com/openface-ai/openface · https://openface.co (MIT License, reviewed baseline `5bb9edb98e476f164ab42009bf8acd7b228e8cd9`) — Hybrid BitTorrent v1+v2 (BEP-52 SHA-256 Merkle + BEP-47 `.pad` alignment), `openface.manifest.v1` Ed25519 witness verification, pickle safety auditing, and forkable mirror catalog API interoperability implemented cleanly in Rust inside `cloak-model-share` under Cloak's OS confinement, verified-first `disable-upload` transport, and SPDX redistribution gates.
 - **ModelTorrent format interoperability:** https://github.com/TheFreeIntelligenceCompany/modeltorrent (MIT License, reviewed baseline `c60bef3c26a5ea795f938103a9f0ca8f50ba911b`) — standard BitTorrent v1 `.torrent` and `modeltorrent.json` schema interoperability; Cloak runs its own confined worker, TUF-style trust verifier (not wire-compatible with TUF), and redistribution rights gates instead of bundling ModelTorrent's auto-seeding daemon.
 
+## Voice Dust
 
+Quill’s native voice animation takes inspiration from the Tile style in
+[Voice Dust](https://github.com/linziyan0410-crypto/voice-dust/tree/c6d0b39661f8cd72261124e076160049bc2aa23d)
+by the Voice Dust contributors ([MIT](https://github.com/linziyan0410-crypto/voice-dust/blob/c6d0b39661f8cd72261124e076160049bc2aa23d/LICENSE)).
+Cloak draws the tiles in Rust and uses its own audio and transcription services.

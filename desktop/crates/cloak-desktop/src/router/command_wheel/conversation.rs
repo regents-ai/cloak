@@ -115,6 +115,8 @@ impl ShellOverlayWindowState {
             self.voice_contours = Default::default();
         }
         if !skip && !cancel {
+            self.voice_contours
+                .revise(&self.quick_bar.model.draft, &text);
             self.voice_contours.hear(&text, ready);
         }
         self.quick_bar.model.draft = if skip { String::new() } else { text };

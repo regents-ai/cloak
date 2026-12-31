@@ -37,6 +37,9 @@ If the transcript shows only a dot, stop listening and type in **Quill → Chat*
 4. Click the wave in the Mac menu bar to stop listening. In Cloak, choose **Stop voice**, press Escape or say “Stop listening”.
 5. Choose **Show conversation** to read the full transcript.
 
+As you speak, the small squares below your words follow your voice. They move to new words and corrections.
+You can still select the text. Turn on **Reduce Motion** in system settings to hide the animation.
+
 ### Choose speech recognition
 
 In **Local → Voice → Speech to Text**, choose **Download** next to **TinyASR**.

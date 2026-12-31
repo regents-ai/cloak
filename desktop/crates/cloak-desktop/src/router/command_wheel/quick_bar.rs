@@ -98,44 +98,75 @@ pub(super) fn render_quick_bar_strip(
             .into_any_element()
     });
 
-    let input_el: AnyElement = match qb.input {
-        _ if live => div()
-            .relative()
-            .w_full()
-            .min_w_0()
-            .child(
-                div()
-                    .id("voice-transcript")
-                    .w_full()
-                    .min_w_0()
-                    .rounded_lg()
-                    .px_3()
-                    .py_1()
-                    .min_h(px(34.))
-                    .max_h(px(96.))
-                    .overflow_y_scroll()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .when_else(
-                        qb.model.draft.is_empty(),
-                        |v| v.child(UiSurface::quiet(label("Speak…", "Habla…"), cx)),
-                        |v| {
-                            v.child(UiSurface::selectable_text(
-                                "voice-words",
-                                qb.model.draft.clone(),
-                                cx,
-                            ))
-                        },
-                    )
-                    .test_support(),
+    let animate_input =
+        listening && !stopping && !cx.reduce_motion() && !cloak_platform::macos::reduce_motion();
+    let with_dust = |field, editor| {
+        if animate_input {
+            state.voice_contours.with_dust(
+                field,
+                &qb.model.draft,
+                editor,
+                (level.unwrap_or_default(), pitch),
+                cx,
             )
-            .children(win.voice_ring("input", cx))
-            .into_any_element(),
-        Some(ref inp) => Textarea::new(inp)
-            .accessibility_id("quick-bar-input")
-            .aria_label(label("Quick Bar message", "Pregunta"))
-            .w_full()
-            .into_any_element(),
+        } else {
+            field
+        }
+    };
+    let input_el: AnyElement = match qb.input {
+        _ if live => {
+            let draft = &qb.model.draft;
+            let field = div()
+                .w_full()
+                .min_w_0()
+                .text_sm()
+                .line_height(rems(1.38))
+                .when_else(
+                    draft.is_empty(),
+                    |v| v.child(UiSurface::quiet(label("Speak…", "Habla…"), cx)),
+                    |v| {
+                        v.child(
+                            gpui_kit::base::SelectableText::new("voice-words", draft.clone())
+                                .reveal_range(draft.len()..draft.len())
+                                .on_reveal(move |mut b, w, _| {
+                                    if animate_input {
+                                        b.size.height += px(24.);
+                                    }
+                                    w.request_autoscroll(b);
+                                }),
+                        )
+                    },
+                );
+            div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .child(
+                    div()
+                        .id("voice-transcript")
+                        .w_full()
+                        .min_w_0()
+                        .rounded_lg()
+                        .px_3()
+                        .py_1()
+                        .min_h(px(34.))
+                        .max_h(px(120.))
+                        .overflow_y_scroll()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(with_dust(field, None))
+                        .test_support(),
+                )
+                .children(win.voice_ring("input", cx))
+                .into_any_element()
+        }
+        Some(ref inp) => {
+            let editor = Textarea::new(inp)
+                .accessibility_id("quick-bar-input")
+                .aria_label(label("Quick Bar message", "Pregunta"))
+                .w_full();
+            with_dust(div().w_full().min_w_0().child(editor), Some(inp)).into_any_element()
+        }
         None => UiSurface::quiet("Quick Bar initializing…", cx).into_any_element(),
     };
     let preparing = state.quick_bar_prepare.is_some();
