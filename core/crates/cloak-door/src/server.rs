@@ -1191,6 +1191,16 @@ impl WireFormat {
     }
 }
 
+// Codex retries HTTP 412 up to five times, even when the provider has already processed the request.
+// Only translate our own policy errors. Other APIs and provider status codes pass through unchanged.
+fn completion_status(endpoint: &str, err: &DoorFailure) -> StatusCode {
+    if endpoint == WireFormat::Responses.endpoint()
+        && matches!(err.code, "tool_reply_blocked" | "tool_results_local" | "app_changed")
+    {
+        StatusCode::BAD_REQUEST
+    } else { err.status }
+}
+
 #[derive(Clone)]
 pub struct GuestLine { connections: mpsc::UnboundedSender<DuplexStream>, runtime: tokio::runtime::Handle, open: Arc<AtomicUsize> }
 
@@ -2112,8 +2122,8 @@ impl ReqTrace {
             _ => DoorRoutingOutcome::Error,
         };
         self.record(stage, RoutingRecordInput {
-            id: Uuid::new_v4(), timestamp: Utc::now(), outcome, status_code: err.status.as_u16(), restored_count: 0,
-            blocked_secret_kinds, error_code: Some(err.code.into()), summary, usage,
+            id: Uuid::new_v4(), timestamp: Utc::now(), outcome, status_code: completion_status(self.endpoint, err).as_u16(),
+            restored_count: 0, blocked_secret_kinds, error_code: Some(err.code.into()), summary, usage,
         });
     }
     fn withheld(&self, reason: &str, usage: Option<&cloak_core::NormalizedTokenUsage>) -> DoorFailure {
@@ -2383,7 +2393,10 @@ async fn run_completion_inner(
 ) -> Result<Response, DoorFailure> {
     let started = Instant::now();
     let admitted = admit_request_scoped(&state, &headers, side, true, Some(wire))?;
-    run_completion_admitted(state, admitted, headers, body, wire, started, false).await
+    run_completion_admitted(state, admitted, headers, body, wire, started, false).await.map_err(|mut err| {
+        err.status = completion_status(wire.endpoint(), &err);
+        err
+    })
 }
 
 async fn run_completion_admitted(
