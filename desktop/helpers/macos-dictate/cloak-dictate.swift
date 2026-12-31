@@ -557,8 +557,8 @@ private func microphone(
     guard native.channelCount > 0, native.sampleRate > 0,
           let format = target, let converter = AVAudioConverter(from: native, to: format)
     else { throw InputFailure.noDevice }
-    // Voice processing can leave mono speech unmapped. Use the channel the mic meter reads.
-    if live && converter.channelMap == [-1] {
+    // Live voice and TinyASR can receive an unmapped mono channel. Follow the mic meter only for that silent map.
+    if (live || speech == nil) && converter.channelMap == [-1] {
         converter.channelMap = [0]
     }
     try await speech?.0.prepareToAnalyze(in: format)

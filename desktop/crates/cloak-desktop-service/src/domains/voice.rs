@@ -2062,12 +2062,16 @@ impl DesktopService {
                         _ => Some(false),
                     };
                     ok.map(|ok| {
-                        (
-                            ok,
-                            dc.updates
-                                .as_ref()
-                                .is_some_and(|tx| tx.borrow().has_final()),
-                        )
+                        let complete = dc.updates.as_ref().is_some_and(|tx| {
+                            let draft = tx.borrow();
+                            // The live call takes its final words before a requested stop.
+                            draft.has_final()
+                                || live
+                                    && dc.deadline.is_some()
+                                    && draft.revision.phrase > 0
+                                    && draft.text.is_empty()
+                        });
+                        (ok, complete)
                     })
                 };
                 if let Some(done) = outcome {
@@ -2167,7 +2171,7 @@ impl DesktopService {
             }
             let stopped =
                 || cancelled() || mgr.tinyasr_generation().ok().flatten() != Some(generation);
-            let transcript = recognizer?.transcribe(&data, locale, &stopped)?;
+            let transcript = recognizer?.transcribe(&data, locale, stopped)?;
             if stopped() {
                 return Err("Transcription stopped.".into());
             }

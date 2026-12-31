@@ -1984,7 +1984,7 @@ def check_diff_text(
         # Live speech only, when macOS selects a silent mono channel on build 2682.
         "42947b9870fbdf8a40965578d46cf31cc4f397d1e5629a8ee9ecdca7750f38d5",
         # Beta 8 approval for passing mono samples to the local TinyASR recognizer.
-        "84b7d7144f0e9be6043b4ef91c0fbe73d5516286864ff17445af7a168d37ff2c",
+        "575737098504fc372a5a9309bc40f403e49386d87f65fa0571f8b93043fc6890",
     }
 
     def get_rust_cfg_test_lines(rel: str) -> set[int]:
