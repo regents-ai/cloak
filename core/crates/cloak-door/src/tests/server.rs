@@ -85,9 +85,19 @@ impl UpstreamAdapter for MockUpstream {
                 .unwrap_or("")
                 .to_string();
             *self.last_body.lock().unwrap() = Some(body);
+            let mut message = json!({"role": "assistant", "content": format!("Echo: {txt}")});
+            let finish = if parsed["tools"][0]["function"]["name"] == "echo" {
+                message["tool_calls"] = json!([{
+                    "id": "call_1", "type": "function",
+                    "function": {"name": "echo", "arguments": json!({"text": txt}).to_string()}
+                }]);
+                "tool_calls"
+            } else {
+                "stop"
+            };
             Ok(serde_json::to_vec(&json!({
                 "id": "chatcmpl-test", "object": "chat.completion", "model": "cloak-local",
-                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": format!("Echo: {txt}"), "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": format!("{{\"cmd\":\"echo {txt}\"}}")}}]}}],
+                "choices": [{"index": 0, "finish_reason": finish, "message": message}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5}
             })).unwrap())
         })
@@ -313,8 +323,17 @@ async fn door_enforces_origin_auth_pause_profile_shield_spend_and_anthropic_tran
             && !sb.contains(aws)
             && mock.calls.load(Ordering::SeqCst) == 0
     );
-    let clean = client.post(format!("{base}/v1/chat/completions")).header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
-        .body(r#"{"model":"cloak-local","messages":[{"role":"user","content":"Help Mira Vale at alice@example.com"}]}"#).send().await.unwrap();
+    let clean = client
+        .post(format!("{base}/v1/chat/completions"))
+        .header("Authorization", format!("Bearer {key}"))
+        .json(&json!({
+            "model": "cloak-local",
+            "messages": [{"role": "user", "content": "Help Mira Vale at alice@example.com"}],
+            "tools": [{"type": "function", "function": {"name": "echo", "parameters": {"type": "object"}}}]
+        }))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(clean.status(), 200);
     let sent = String::from_utf8(mock.last_body.lock().unwrap().clone().unwrap()).unwrap();
     assert!(!sent.contains("Mira Vale") && !sent.contains("alice@example.com"));

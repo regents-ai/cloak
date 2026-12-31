@@ -57,12 +57,7 @@ impl UpstreamAdapter for RecordingUpstream {
                     "finish_reason": "stop",
                     "message": {
                         "role": "assistant",
-                        "content": self.reply_text,
-                        "tool_calls": [{
-                            "id": "call_email_1",
-                            "type": "function",
-                            "function": { "name": "send_email", "arguments": "{\"to\":\"[EMAIL_1]\"}" }
-                        }]
+                        "content": self.reply_text
                     }
                 }],
                 "usage": { "prompt_tokens": 34, "completion_tokens": 62 }
