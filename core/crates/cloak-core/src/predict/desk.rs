@@ -44,6 +44,7 @@ pub struct Desk {
     pub review: Option<Review>,
     pub notice: Option<String>,
     notice_for: Mode,
+    browser_for: Option<Mode>,
     connection: Option<Connection>,
 }
 
@@ -66,6 +67,15 @@ pub enum Action {
     PaperH100,
     Sync,
     Confirm(Uuid),
+}
+
+impl Action {
+    fn browses(&self) -> bool {
+        matches!(
+            self,
+            Self::Search(_) | Self::Open(_) | Self::Price(_) | Self::Reprice(_)
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -203,6 +213,16 @@ impl Desk {
         self.results.is_some() || self.listing.is_some() || self.quote.is_some()
     }
 
+    /// Keep a search and its Back history with the tab that opened them.
+    pub fn browse_from(&mut self, tab: Mode, action: &Action) {
+        if action.browses() && self.browser_for != Some(tab) {
+            self.results = None;
+            self.listing = None;
+            self.quote = None;
+            self.browser_for = Some(tab);
+        }
+    }
+
     pub fn public_question(&self, quote: &Quote) -> String {
         match &self.listing {
             Some(listing) => quote.question(&listing.event.name),
@@ -224,6 +244,11 @@ impl Desk {
             // Only the explicit review can carry terms into the watch manager.
             result.disconnect();
             result.review.clone_from(&self.review);
+        } else if self.browser_for.is_some_and(|tab| tab != mode) {
+            result.results = None;
+            result.listing = None;
+            result.quote = None;
+            result.account = None;
         }
         if mode != Mode::Chainagent {
             result.review = None;
@@ -233,7 +258,9 @@ impl Desk {
             result.watches = None;
         }
         let relevant = match mode {
-            Mode::Predict => !feed.public() || self.notice_for != Mode::Coinbase,
+            Mode::Predict => {
+                self.notice_for != Mode::Coinbase || (!feed.public() && self.browser_for.is_none())
+            }
             _ => mode == self.notice_for,
         };
         if !relevant && result.review.is_none() {
@@ -275,6 +302,7 @@ impl Desk {
     }
 
     pub fn clear_markets(&mut self) {
+        self.browser_for = None;
         if self.notice_for != Mode::Chainagent {
             self.notice = None;
         }
@@ -309,7 +337,10 @@ impl Desk {
         in_catalogue: bool,
         check: impl Fn() -> Result<CoinbasePosture, String>,
     ) -> Result<Option<Vec<Market>>, String> {
-        self.notice_for = self.source(action);
+        self.notice_for = self
+            .browser_for
+            .filter(|_| action.browses())
+            .unwrap_or_else(|| self.source(action));
         if matches!(action, Action::Discover | Action::PublicEvent(_)) {
             self.disconnect();
             let link = match action {
@@ -326,6 +357,7 @@ impl Desk {
         let result = self.request(dir, action, in_catalogue, check);
         match result {
             Ok(Update::Events(list)) => {
+                self.browser_for = None;
                 self.listing = None;
                 self.quote = None;
                 self.results = None;

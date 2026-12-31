@@ -49,17 +49,17 @@ Open **Regents → All Apps → Predictions**. Choose a view and enter a public 
 2. Return to the same chat. Dictate “I think two SpaceX Starships will dock together before 2028.” Send the transcript and wait for the reply. You can keep talking while the list loads.
 3. Open **Predict**. Matches appear first. If the [Starship event](https://www.coinbase.com/predictions/event/KXSTARSHIPDOCK-28) is still open and eligible, check the original sentence, side and rules. The contract requires successful docking in stable Earth orbit.
 4. Change the year to 2027 or ask a question instead. Neither message matches this contract. A wording score measures how closely the forecast matches the question. It says nothing about the chance of success.
-5. **Watch** assigns zero. To try a budget, choose **Options → Conviction**, select a paper bankroll, then choose the percentage and minimum match score. **Ignore message** removes that message from the comparison.
+5. **Watch** assigns zero. To try paper sizing, choose **Options → Conviction**, select a paper bankroll and set the maximum share and minimum wording score. Include a probability with the forecast. For example, send “I think two SpaceX Starships will dock together before 2028. Yes: 70%.” **Ignore message** removes the message from the comparison.
 
 ### Public markets
 
 **Discover markets** loads the public list even if no chats are selected. You can filter it by topic on this device. Predict downloads public event titles and checks batches of possible Yes or No contracts. The requests are the same regardless of your messages. Kalshi sees the network request and the public event IDs. The matcher sends no chat text, inferred topics or account credentials.
 
-Only open events with one active binary contract, matching identifiers and identical questions qualify. The displayed rules, last trade and asking prices come from Kalshi at the time shown. Coinbase may offer a different selection. No Coinbase login, order or hosted watch is involved.
+Only open events with one active binary contract, matching identifiers and identical questions qualify. The last trade, prices, whole contracts available and time of each check come from a public Kalshi snapshot. The amount shown next to each ask is the number of whole contracts available at that price. Coinbase may show a different selection or price. Public matching requires no Coinbase login and starts no hosted watch.
 
 Choose **Refresh public markets** for a new snapshot. Predict checks again the next day when you visit with matching enabled. **Clear list and matches** stops the current check. Choose **Discover markets** to start again. A failed refresh suspends sizing until the next successful load.
 
-To inspect a specific public contract, paste its Coinbase event link and choose **Match public event**. Only the event ID goes to Kalshi. This replaces the list with one snapshot. Choose **Refresh public event** to check it again or clear the text and choose **Discover markets** to restore the wider list.
+To inspect one contract, paste its Coinbase event link and choose **Match public event**. Only the event ID goes to Kalshi. The snapshot replaces the list. Editing the link hides the previous result. Choose **Refresh public event** for a new price, or clear the field and choose **Discover markets** to restore the wider list. Filtering changes the count and amount shown. It leaves the shared budget unchanged.
 
 ## Ask an AI for help
 
@@ -91,7 +91,7 @@ Only new turns in selected chats qualify. A queued draft stays out of Quill unti
 In **Predict → Options → Paper sizing**, choose **Conviction** or **External Research**. The two settings share a paper bankroll. Both start at **Watch**. No orders are placed.
 
 - Move the dot left or right to set the minimum wording match. 95 includes “likely” and “unlikely”. 98 includes projections. 100 requires a direct forecast. These scores measure wording. They don’t predict the outcome.
-- Move the dot up or down to assign 0% to 5% of the paper bankroll per event in 0.25% steps. At 0%, you only watch. On a $1,000 paper bankroll, 0.25% is $2.50 and 5% is $50.
+- Move the dot up or down to set a cap of 0% to 5% per event in 0.25% steps. At 0%, you only watch. On a $1,000 paper bankroll, 0.25% allows up to $2.50 and 5% allows up to $50.
 - You can click the graph or use Tab and the arrow keys. The amount updates as you move the dot.
 
 ## Try the daily list offline
@@ -113,7 +113,15 @@ The two axes are minimum match score and share of a simulated bankroll. Both sou
 
 The matcher looks for explicit English claims about questions beginning with “Will”. It treats single digits and their spelled-out equivalents alike. A question, mere topic overlap or a changed number is insufficient. It examines up to 128 short sentences per message, with a 64 KiB message limit. It can miss paraphrases and misread context. For each source and side, the list shows the strongest matching quote. Repeated mentions never add size. Agreement uses the smaller qualifying nonzero amount. Disagreement blocks both sides. Events use the shared budget in closing order.
 
-These are paper amounts that update with the settings and evidence. No price, fill, profit or settlement is assumed. **Copy paper summary** copies only the event ID, side, simulated amount and simulation label.
+### How a paper estimate works
+
+Write a forecast, then put one probability in the next sentence or on the next line. Use “Yes: 70%.”, “No: 30%.” or “70% Yes probability.” A separate number, a question, or conflicting labels cannot set a price. Quoted passages and block quotes are skipped. Messages without a clear probability can still match a market for watching.
+
+For a public market, Predict compares the forecast side with the current asking price. For example, “30% Yes probability” implies 70% No. At an 83¢ No ask, Predict passes. At 90% No and the same price, a $2.50 cap allows three whole contracts for $2.49. If only one is available, the estimate is 83¢. The smaller probability and budget apply when two eligible sources agree.
+
+The last trade never substitutes for an offer. A missing quantity, price at or above the estimate, offline session, refresh in progress, or check older than 60 seconds leaves the paper amount at zero. Refresh for a new comparison. A fresh quote is a current estimate, never a fill at the time of a past message.
+
+The simulated budget reserves costs rounded up to cents per event. The row shows the exact cost before fees. **Copy paper summary** copies the public event ID, side, amount, quantity, price, time and source, without the chat. Samples use fictional budgets. Predict sends no orders and makes no assumption about execution, profit or settlement.
 
 ## Follow a question in Cloak {Predict}
 
@@ -133,11 +141,13 @@ To follow another question, open **Regents → Chainagent → Manage watches**, 
 
 ## Load Coinbase events
 
-In **Coinbase Markets**, account reads depend on the installed Coinbase CLI. Version 0.0.15 signs in by device but does not authorize its market API for that sign-in. Signing in again with the same version and method won’t change this. Use **Cloak {Predict}** for public discovery.
+In **Coinbase Markets**, the selected Coinbase CLI profile needs permission to read markets. A connected profile can have access to other services and still lack market access. Use **Cloak {Predict}** for public discovery without a Coinbase login.
 
-**Browse Coinbase** requests the first page of up to 100 open events using the Coinbase CLI and its selected environment. It requires Normal Web, an online session and market access. The request contains no chat text or topic filters. Once loaded, the list refreshes on the next day you visit Predict during that session. You can refresh manually. Only open events with a usable closing time are shown. A failed refresh suspends paper sizing until a successful refresh or an explicit switch to samples.
+**Browse Coinbase** requests the first page of up to 100 open events through the selected Coinbase profile. It requires Normal Web and an online session. This request contains no chat text or topic filters. Only open events with a usable closing time appear. An event name alone cannot price a paper position.
 
-**Options → Coinbase account** opens the existing connection panel. **Search Coinbase** sends your typed query to Coinbase. Choose **Contracts** and then **Rules & price**. Check the outcome, settlement terms, expiry and last trade. A last trade is a historical observation. Cloak labels quotes more than 15 minutes old as stale.
+**Options → Coinbase account** opens the existing connection panel. **Search Coinbase** sends your typed query to Coinbase. Choose **Contracts** and then **Rules & price**. Check the outcome, settlement terms, expiry and last trade. Cloak labels last trades more than 15 minutes old as stale.
+
+Some Coinbase events include rules with no separately priced contract. For eligible Kalshi events, **Open in Cloak {Predict}** puts the link in the Predict field. If you already have a different draft there, **Copy event link** lets you keep it. Coinbase search results stay in the tab where you opened them. Review the link and choose **Match public event** to see the public Kalshi price. Check the terms before comparing results.
 
 **Review in Chainagent** opens a separate review showing the event, symbol, outcome, expiry and rules. Starting the watch sends the public terms to Chainagent. Your credentials, prices, chats and paper sizes stay here. **Check Coinbase** and **Refresh price & evidence** read the latest watch and reopen the exact contract with the selected account. If the event or rules change, review it again. The paper estimate refers to Yes on the question. The price belongs to the labeled outcome. Predict sends no orders or payments.
 

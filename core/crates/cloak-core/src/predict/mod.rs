@@ -8,6 +8,7 @@ pub mod forecast;
 pub mod h100;
 pub mod issuer;
 pub mod matching;
+mod paper;
 pub mod products;
 pub mod replay;
 
@@ -51,6 +52,7 @@ pub struct Row {
     pub issuer: Option<Arc<issuer::Snapshot>>,
     pub evidence: Vec<Evidence>,
     pub cents: u32,
+    pub estimate: Option<String>,
     pub conflict: bool,
     pub reason: Option<&'static str>,
 }
@@ -62,6 +64,8 @@ pub struct Evidence {
     pub quote: String,
     pub grade: u8,
     pub yes: bool,
+    /// Explicit probability of the forecast side in hundredths of a percent.
+    pub probability: Option<u32>,
 }
 
 impl Limit {
@@ -92,8 +96,12 @@ impl Evidence {
     }
 
     pub fn label(&self) -> String {
+        let chance = self
+            .probability
+            .map(|p| format!(" {}", paper::percent(p)))
+            .unwrap_or_default();
         format!(
-            "{}  ·  {}  ·  Wording match {}",
+            "{}  ·  {}{chance}  ·  Wording match {}",
             self.lane.name(),
             self.side(),
             self.grade
@@ -103,11 +111,12 @@ impl Evidence {
 
 impl Row {
     pub fn allocation(&self) -> String {
-        match (self.evidence.first(), self.reason) {
-            (None, _) if self.binary => "No matching forecast".into(),
-            (None, _) => "Browse only · no clear Yes or No question".into(),
-            (_, Some(reason)) => format!("{reason} · No allocation"),
-            (Some(e), None) => format!(
+        match (self.evidence.first(), self.reason, &self.estimate) {
+            (None, _, _) if self.binary => "No matching forecast".into(),
+            (None, _, _) => "Browse only · no clear Yes or No question".into(),
+            (_, Some(reason), _) => format!("{reason} · No allocation"),
+            (_, _, Some(estimate)) => estimate.clone(),
+            (Some(e), None, None) => format!(
                 "Paper {}  ·  ${}.{:02}",
                 e.side(),
                 self.cents / 100,
@@ -195,18 +204,20 @@ fn catalogue(json: Value) -> Result<Vec<Market>, String> {
 }
 
 impl Market {
-    pub fn paper_row(
+    fn paper_row(
         &self,
         evidence: Vec<Evidence>,
         limits: &[Limit; 2],
         bankroll: u32,
         remaining: u32,
-        needs_refresh: bool,
+        feed: Feed,
+        unavailable: Option<&'static str>,
     ) -> Row {
         let conflict = evidence.windows(2).any(|pair| pair[0].yes != pair[1].yes);
         let mut cents = 0;
         // One event, one budget. Agreement never doubles exposure.
         let mut qualified = false;
+        let mut probability = Some(10_000);
         for e in &evidence {
             let limit = limits[e.lane as usize];
             if e.grade < limit.grade {
@@ -214,6 +225,7 @@ impl Market {
             }
             qualified = true;
             if limit.bps > 0 {
+                probability = probability.zip(e.probability).map(|(a, b)| a.min(b));
                 let amount = bankroll * limit.bps / 100;
                 cents = if cents == 0 {
                     amount
@@ -224,19 +236,31 @@ impl Market {
         }
         let reason = if conflict {
             Some("Forecasts disagree")
-        } else if needs_refresh {
-            Some("Refresh to resume sizing")
         } else if !qualified {
             Some("Below your match threshold")
         } else if cents == 0 {
             Some("Watch only")
-        } else if cents > remaining {
+        } else if unavailable.is_some() {
+            unavailable
+        } else if feed == Feed::Coinbase {
+            Some("Check a public offer to estimate a position")
+        } else if feed == Feed::Samples && cents > remaining {
             Some("Outside the remaining paper bankroll")
         } else {
             None
         };
+        let mut estimate = None;
         if reason.is_some() {
             cents = 0;
+        } else if feed.public() {
+            let (reserved, summary) = paper::estimate(
+                self.issuer.as_deref(),
+                &evidence[0],
+                probability,
+                cents.min(remaining),
+            );
+            cents = reserved;
+            estimate = Some(summary);
         }
         Row {
             id: self.id.clone(),
@@ -246,6 +270,7 @@ impl Market {
             issuer: self.issuer.clone(),
             evidence,
             cents,
+            estimate,
             conflict,
             reason,
         }
@@ -414,6 +439,15 @@ impl EventList {
         }
 
         let mut remaining = view.bankroll * 100;
+        let unavailable = if self.error.is_some() {
+            Some("Refresh to resume sizing")
+        } else if self.feed.public() && busy {
+            Some("Checking markets")
+        } else if self.feed.public() && view.blocked.is_some() {
+            Some("Offline")
+        } else {
+            None
+        };
         for (i, market) in self
             .markets
             .iter()
@@ -425,7 +459,8 @@ impl EventList {
                 &self.limits,
                 view.bankroll,
                 remaining,
-                self.error.is_some(),
+                self.feed,
+                unavailable,
             );
             remaining -= row.cents;
             view.rows.push(row);

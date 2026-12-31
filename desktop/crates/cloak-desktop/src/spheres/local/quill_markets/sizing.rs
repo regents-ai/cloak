@@ -89,7 +89,7 @@ pub(super) fn chart(
     let muted = cx.theme().muted_foreground;
     let amount = money(board.bankroll * selected.bps / 100);
     let label = format!(
-        "{} paper sizing. Minimum match {}. {} per event, {}. Use left and right for match, up and down for share.",
+        "{} paper sizing. Minimum match {}. Limit per event {} or {}. Use left and right for match, up and down for share.",
         lane.name(),
         selected.grade,
         Limit::share(selected.bps),
@@ -250,7 +250,7 @@ pub(super) fn chart(
             UiSurface::row_wrap()
                 .justify_between()
                 .child(UiSurface::heading_sm(format!(
-                    "{}  ·  {amount} per event",
+                    "{}  ·  Up to {amount} per event",
                     lane.name()
                 )))
                 .child(UiSurface::heading_xs(setting).text_color(accent)),

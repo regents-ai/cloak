@@ -2,12 +2,14 @@
 //! never probabilities, prices or authorizations. A question alone cannot supply a side.
 use super::{Market, forecast};
 use chrono::{DateTime, FixedOffset};
-use std::ops::Range;
+use regex::Regex;
+use std::{ops::Range, sync::LazyLock};
 
 pub struct Hit {
     pub market: usize,
     pub grade: u8,
     pub yes: bool,
+    pub probability: Option<u32>,
     pub span: Range<usize>,
 }
 
@@ -105,10 +107,42 @@ fn claim(line: &str) -> Option<(Vec<String>, bool, u8)> {
     None
 }
 
+// Keep U.S. and similar initials inside the claim. Track quotations across
+// sentence and line breaks, including Markdown block quotes.
 fn excerpts(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
-    text.split(['\n', '\r'])
-        .flat_map(|p| p.split_inclusive(". "))
-        .filter_map(move |line| {
+    let mut start = 0;
+    let mut quoted = false;
+    let mut block = false;
+    text.char_indices()
+        .chain([(text.len(), '\n')])
+        .filter_map(move |(i, c)| {
+            if matches!(c, '"' | '“' | '”') {
+                quoted = c == '“' || (c == '"' && !quoted);
+                return None;
+            }
+            if c == '.' {
+                if !text[i + 1..].starts_with(char::is_whitespace) {
+                    return None;
+                }
+                let word = text[start..i].split_whitespace().next_back()?;
+                if word.contains('.')
+                    && word
+                        .split('.')
+                        .all(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic())
+                {
+                    return None;
+                }
+            } else if !matches!(c, '\n' | '\r') {
+                return None;
+            }
+            let end = (i + 1).min(text.len());
+            let line = &text[start..end];
+            start = end;
+            let skip = quoted || block || line.trim_start().starts_with('>');
+            block = c == '.' && skip;
+            if skip {
+                return None;
+            }
             let s = line.trim();
             let s = s
                 .strip_prefix("- ")
@@ -124,6 +158,32 @@ fn excerpts(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
             let start = s.as_ptr() as usize - text.as_ptr() as usize;
             Some((start..start + s.len(), s))
         })
+}
+
+// Only an explicit, immediately adjacent probability belongs to this call.
+// A second label makes the estimate ambiguous. Scores never supply odds.
+fn probability(rest: &str, yes: bool) -> Option<(u32, usize)> {
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^\s*(?:(yes|no)(?: +probability)? *: *([0-9]{1,3}(?:\.[0-9]{1,2})?) *%|([0-9]{1,3}(?:\.[0-9]{1,2})?) *% +(yes|no)(?: +probability)?) *(?:\.(?:\s|$)|[\r\n]|$)").unwrap()
+    });
+    let hit = LABEL.captures(rest)?;
+    let end = hit.get(0)?.end();
+    if LABEL.is_match(&rest[end..]) {
+        return None;
+    }
+    let side = hit.get(1).or_else(|| hit.get(4))?.as_str();
+    let value = hit.get(2).or_else(|| hit.get(3))?.as_str();
+    let (whole, part) = value.split_once('.').unwrap_or((value, ""));
+    let bps = whole.parse::<u32>().ok()? * 100 + format!("{part:0<2}").parse::<u32>().ok()?;
+    if bps > 10_000 {
+        return None;
+    }
+    let chance = if side.eq_ignore_ascii_case("yes") == yes {
+        bps
+    } else {
+        10_000 - bps
+    };
+    Some((chance, rest[..end].trim_end().len()))
 }
 
 pub fn compare(text: &str, markets: &[Market], time: DateTime<FixedOffset>) -> Vec<Hit> {
@@ -161,11 +221,15 @@ pub fn compare(text: &str, markets: &[Market], time: DateTime<FixedOffset>) -> V
         return vec![];
     }
     let mut hits: Vec<Hit> = Vec::new();
-    for (span, line) in excerpts(text).take(128) {
+    for (mut span, line) in excerpts(text).take(128) {
         let Some((tokens, yes, grade)) = claim(line) else {
             continue;
         };
         let public = forecast::suggest(line, time);
+        let probability = probability(&text[span.end..], yes).map(|(p, len)| {
+            span.end += len;
+            p
+        });
         let mut matches = markets.iter().enumerate().filter_map(|(market, m)| {
             let title = m.key.as_ref()?;
             let score = if *title == tokens {
@@ -183,6 +247,7 @@ pub fn compare(text: &str, markets: &[Market], time: DateTime<FixedOffset>) -> V
                 grade: score,
                 span: span.clone(),
                 yes,
+                probability,
             })
         });
         let Some(hit) = matches.next() else { continue };

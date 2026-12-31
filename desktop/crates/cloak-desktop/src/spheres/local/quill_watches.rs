@@ -11,13 +11,25 @@ use cloak_desktop_service::domains::quill::{
     },
 };
 
+use cloak_platform::chrome::{CloakDestination, RegentsSubRoute};
 use cloak_ui_kit::{BrandMark, Btn, InputCap, UiSurface};
 use gpui_kit::component::{
     Sizable as _,
     button::Button,
-    input::{Input, InputEvent},
+    input::{Input, InputEvent, InputState},
 };
 use gpui_kit::{base::StyledExt as _, *};
+
+const PREDICT_PROMPT: &str = "Filter public markets or enter a Coinbase event link";
+
+fn link_input(text: &str) -> bool {
+    let text = text.trim().to_ascii_lowercase();
+    text.contains("://")
+        || text.starts_with("https:")
+        || text.starts_with("http:")
+        || text.starts_with("www.")
+        || text.starts_with("coinbase.com/")
+}
 
 impl WorkspaceWindow {
     pub(super) fn prediction_read(
@@ -80,6 +92,11 @@ impl WorkspaceWindow {
         };
         let state = local_ui_entity(&self.window_id, cx);
         let page = state.read(cx).predict_page[mode as usize].clone();
+        let query = state.read(cx).quill_question[mode as usize]
+            .as_ref()
+            .map(|(q, _)| q.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        let link = mode == Mode::Predict && link_input(&query);
         let b = &v.board;
         let d = &b.desk;
         let disabled = b.busy || b.blocked.is_some();
@@ -150,7 +167,7 @@ impl WorkspaceWindow {
                 } else {
                     matches!(page, Page::Home)
                 };
-                due && self.start_prediction_read(action.clone(), cx)
+                !link && due && self.start_prediction_read(action.clone(), cx)
             });
             let discovering = mode == Mode::Predict
                 && (b.discovering || (started && matches!(b.refresh_due, Some(Action::Discover))));
@@ -179,7 +196,7 @@ impl WorkspaceWindow {
                         let (heading, hint, color) = match mode {
                             Mode::Coinbase => (
                                 "Find a market",
-                                "Search Coinbase. Try a position on paper.",
+                                "Check event rules and prices on Coinbase.",
                                 0x0A84FF,
                             ),
                             Mode::Chainagent => (
@@ -189,7 +206,7 @@ impl WorkspaceWindow {
                             ),
                             Mode::Predict => (
                                 "Match your forecasts",
-                                "Turn on My words in Options to match Quill Voice with public Kalshi markets on this device.",
+                                "Match your words or model replies to public markets on this device. Choose a chat in Options.",
                                 0x7775EE,
                             ),
                         };
@@ -209,9 +226,22 @@ impl WorkspaceWindow {
                     } else if let Some(account) = &d.account {
                         body = body.child(UiSurface::quiet_wrap(account.clone(), cx));
                     }
-                    body = body.child(self.prediction_results(d, mode, disabled, cx));
-                    if mode.markets() && b.loaded.is_some() && !d.browsing() {
-                        body = body.child(self.quill_markets(v.board, cx));
+                    if !link {
+                        body = body.child(self.prediction_results(b, mode, cx));
+                    }
+                    let same_link = b.feed == Feed::Link
+                        && issuer::event_id(&query)
+                            .is_some_and(|id| b.rows.iter().any(|row| row.id == id));
+                    if mode.markets()
+                        && b.loaded.is_some()
+                        && (same_link || (!link && !d.browsing()))
+                    {
+                        let filter = if mode == Mode::Predict && !link {
+                            &query[..]
+                        } else {
+                            ""
+                        };
+                        body = body.child(self.quill_markets(v.board, filter, cx));
                     }
                 }
             }
@@ -223,29 +253,28 @@ impl WorkspaceWindow {
             .into_any_element()
     }
 
-    fn prediction_input(
+    fn prediction_fields(
         &self,
-        b: &Board,
         mode: Mode,
-        disabled: bool,
+        prompt: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> (Entity<InputState>, Entity<InputState>) {
         let state = local_ui_entity(&self.window_id, cx);
-        let prompt = match mode {
-            Mode::Coinbase => "Search Coinbase markets",
-            Mode::Chainagent => "Enter a public question",
-            Mode::Predict => "Filter public markets or enter a Coinbase event link",
-        };
-        let (query, date) = state.read(cx).quill_question[mode as usize]
+        state.read(cx).quill_question[mode as usize]
             .clone()
             .unwrap_or_else(|| {
                 let query = cx.new(|cx| InputCap::capped_input(window, cx, prompt, 300));
                 let date = cx.new(|cx| InputCap::capped_input(window, cx, "30 days", 10));
                 for field in [&query, &date] {
-                    cx.subscribe(field, |_, _, ev: &InputEvent, cx| {
+                    cx.subscribe(field, move |this, _, ev: &InputEvent, cx| {
                         if matches!(ev, InputEvent::Change) {
-                            cx.notify();
+                            this.update_local_ui(cx, |ui| {
+                                ui.quill_notice = None;
+                                if mode == Mode::Predict {
+                                    ui.quill_show_all = false;
+                                }
+                            });
                         }
                     })
                     .detach();
@@ -254,7 +283,23 @@ impl WorkspaceWindow {
                     ui.quill_question[mode as usize] = Some((query.clone(), date.clone()))
                 });
                 (query, date)
-            });
+            })
+    }
+
+    fn prediction_input(
+        &self,
+        b: &Board,
+        mode: Mode,
+        disabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let prompt = match mode {
+            Mode::Coinbase => "Search Coinbase markets",
+            Mode::Chainagent => "Enter a public question",
+            Mode::Predict => PREDICT_PROMPT,
+        };
+        let (query, date) = self.prediction_fields(mode, prompt, window, cx);
         let text = query.read(cx).value().trim().to_owned();
         let through = date.read(cx).value().trim().to_owned();
         let mut panel = UiSurface::col().gap_3().child(
@@ -265,12 +310,14 @@ impl WorkspaceWindow {
                 .large()
                 .w_full(),
         );
-        if mode == Mode::Predict && text.starts_with("https://") {
+        if mode == Mode::Predict && link_input(&text) {
             let Some(id) = issuer::event_id(&text) else {
-                return panel.child(UiSurface::quiet_wrap(
-                    "Paste a Coinbase event link with a public Kalshi event ID, or clear the field to search.",
-                    cx,
-                ));
+                let hint =
+                    "Paste a Coinbase event link with a Kalshi ID, or clear the field to search.";
+                let options = Page::Options.button("predict-options", "Options", mode, cx);
+                return panel
+                    .child(UiSurface::quiet_wrap(hint, cx))
+                    .child(UiSurface::row_wrap().child(options));
             };
             let refresh = b.feed == Feed::Link && b.rows.iter().any(|row| row.id == id);
             let label = if refresh {
@@ -383,15 +430,11 @@ impl WorkspaceWindow {
         )
     }
 
-    fn prediction_results(
-        &self,
-        desk: &Desk,
-        mode: Mode,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn prediction_results(&self, board: &Board, mode: Mode, cx: &mut Context<Self>) -> Div {
+        let desk = &board.desk;
+        let disabled = board.busy || board.blocked.is_some();
         let mut panel = UiSurface::col();
-        if desk.browsing() && !disabled {
+        if desk.browsing() && !board.busy {
             panel = panel.child(UiSurface::row_wrap().child(Self::quill_control(
                 "predict-back",
                 "← Back",
@@ -410,9 +453,79 @@ impl WorkspaceWindow {
             } else {
                 desk.results.as_deref().unwrap_or_default()
             };
-            if items.is_empty() {
+            if items.is_empty()
+                && let Some(list) = listing
+                && let Some(rules) = &list.kalshi_rules
+            {
+                let closes = list
+                    .closes
+                    .with_timezone(&chrono::Local)
+                    .format("%b %-d, %Y %H:%M %Z")
+                    .to_string();
+                panel = panel
+                    .child(UiSurface::quiet_wrap(
+                        format!("{} · Closes {closes}", list.event.id),
+                        cx,
+                    ))
+                    .child(UiSurface::selectable_text(
+                        format!("predict-event-rules-{}", list.event.id),
+                        rules.clone(),
+                        cx,
+                    ))
+                    .child(UiSurface::quiet_wrap(
+                        "Coinbase returned event rules without a separate price.",
+                        cx,
+                    ));
+                let link = format!(
+                    "https://www.coinbase.com/predictions/event/{}",
+                    list.event.id
+                );
+                if issuer::event_id(&link).is_some() && list.closes > chrono::Utc::now() {
+                    let has_draft = local_ui_entity(&self.window_id, cx).read(cx).quill_question
+                        [Mode::Predict as usize]
+                        .as_ref()
+                        .is_some_and(|(q, _)| {
+                            let text = q.read(cx).value();
+                            !text.trim().is_empty()
+                                && issuer::event_id(&text) != Some(list.event.id.as_str())
+                        });
+                    panel = panel.child(UiSurface::row_wrap().child(Btn::act(
+                        "predict-open-public",
+                        if has_draft {
+                            "Copy event link"
+                        } else {
+                            "Open in Cloak {Predict}"
+                        },
+                        Btn::Secondary,
+                        cx.listener(move |this, _, w, cx| {
+                            if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
+                                return;
+                            }
+                            if has_draft {
+                                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                                this.update_local_ui(cx, |ui| {
+                                    ui.quill_notice =
+                                        Some("Link copied. Your Predict draft is unchanged.".into())
+                                });
+                                return;
+                            }
+                            let (query, _) =
+                                this.prediction_fields(Mode::Predict, PREDICT_PROMPT, w, cx);
+                            query.update(cx, |s, cx| s.set_value(link.clone(), w, cx));
+                            this.update_local_ui(cx, |ui| {
+                                ui.predict_page[Mode::Predict as usize] = Page::Home
+                            });
+                            this.navigate_destination(
+                                CloakDestination::regents_item(RegentsSubRoute::Predict, "cloak"),
+                                w,
+                                cx,
+                            );
+                        }),
+                    )));
+                }
+            } else if items.is_empty() {
                 let empty = if listing.is_some() {
-                    "No listed contracts."
+                    "Coinbase returned no separate contracts for this event."
                 } else {
                     "No Coinbase prediction events found."
                 };

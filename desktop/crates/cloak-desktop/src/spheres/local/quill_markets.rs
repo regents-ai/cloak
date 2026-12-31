@@ -1,7 +1,7 @@
 //! Today's read-only event list and paper budgets.
 use super::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
-use cloak_desktop_service::domains::quill::daily::desk::{Action, Mode};
+use cloak_desktop_service::domains::quill::daily::desk::Action;
 use cloak_desktop_service::domains::quill::{
     QuillAction::{self, Markets},
     QuillView,
@@ -26,9 +26,10 @@ impl WorkspaceWindow {
             return false;
         }
         let service = self.service.clone();
-        let Some(req) = service.quill_begin_read(action) else {
+        let Some(mut req) = service.quill_begin_read(action) else {
             return false;
         };
+        req.tab = local_ui_entity(&self.window_id, cx).read(cx).quill_mode;
         cx.background_executor()
             .spawn(async move { service.quill_refresh_markets(req) })
             .detach();
@@ -62,16 +63,42 @@ impl WorkspaceWindow {
             card = card.child(UiSurface::quiet(status.clone(), cx));
         }
         if row.cents > 0 {
-            let summary = format!("{} · {status} · Simulation only", row.id);
+            let event = row.id.clone();
+            let checked = row.issuer.as_ref().map(|s| s.checked);
             card = card.child(UiSurface::row_wrap().child(Btn::ghost(
                 format!("copy-{}", row.id),
                 "Copy paper summary",
                 cx.listener(move |this, _, _, cx| {
                     if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
-                        cx.write_to_clipboard(ClipboardItem::new_string(summary.clone()));
+                        let current = this.service.quill_view().is_some_and(|v| {
+                            !v.paused
+                                && v.board.rows.iter().any(|r| {
+                                    r.id == event
+                                        && r.cents > 0
+                                        && r.issuer.as_ref().map(|s| s.checked) == checked
+                                        && r.allocation() == status
+                                })
+                        });
+                        if !current {
+                            this.update_local_ui(cx, |ui| {
+                                ui.quill_notice =
+                                    Some("Estimate changed. Check the latest offer.".into())
+                            });
+                            return;
+                        }
+                        let source = checked.map_or_else(
+                            || "Fictional sample".to_owned(),
+                            |at| {
+                                format!(
+                                    "Kalshi · {} · Before fees",
+                                    at.format("%Y-%m-%d %H:%M:%S %z")
+                                )
+                            },
+                        );
+                        let summary = format!("{event} · {status} · {source} · Simulation only");
+                        cx.write_to_clipboard(ClipboardItem::new_string(summary));
                         this.update_local_ui(cx, |ui| {
-                            ui.quill_notice =
-                                Some("Copied the event ID, side and paper amount.".into())
+                            ui.quill_notice = Some("Copied the paper summary.".into())
                         });
                     }
                 }),
@@ -112,12 +139,20 @@ impl WorkspaceWindow {
                     |p| format!("${}", p.strip_suffix("00").unwrap_or(p)),
                 )
             };
+            let side = |amount: &Option<String>, quantity: Option<u32>| {
+                let text = price(amount);
+                match quantity {
+                    Some(n) if amount.is_some() => format!("{text} × {n}"),
+                    _ => text,
+                }
+            };
             card = card.child(UiSurface::quiet_wrap(
                 format!(
-                    "Last trade {}  ·  Yes ask {}  ·  No ask {}",
+                    "Checked {}  ·  Last {}  ·  Yes ask {}  ·  No ask {}",
+                    snapshot.checked.format("%H:%M:%S"),
                     price(&snapshot.last_price_dollars),
-                    price(&snapshot.yes_ask_dollars),
-                    price(&snapshot.no_ask_dollars)
+                    side(&snapshot.yes_ask_dollars, snapshot.yes_quantity),
+                    side(&snapshot.no_ask_dollars, snapshot.no_quantity)
                 ),
                 cx,
             ));
@@ -257,14 +292,10 @@ impl WorkspaceWindow {
             .child(self.replay_controls(cx))
     }
 
-    pub(super) fn quill_markets(&self, b: Board, cx: &mut Context<Self>) -> Div {
+    pub(super) fn quill_markets(&self, mut b: Board, filter: &str, cx: &mut Context<Self>) -> Div {
         let state = local_ui_entity(&self.window_id, cx);
-        let ui = state.read(cx);
-        let all = ui.quill_show_all;
+        let all = state.read(cx).quill_show_all;
         let mut panel = UiSurface::col();
-        let Some(overview) = b.overview() else {
-            return panel;
-        };
         if b.stale {
             let hint = match b.feed {
                 Feed::Public => "Refresh public markets to match today’s messages.",
@@ -273,37 +304,73 @@ impl WorkspaceWindow {
             };
             return panel.child(UiSurface::quiet(hint, cx));
         }
+        if b.feed.public() && !filter.is_empty() {
+            let query = filter.to_lowercase();
+            b.rows.retain(|row| {
+                let title = format!("{} {}", row.id, row.title).to_lowercase();
+                query.split_whitespace().all(|word| title.contains(word))
+            });
+            if b.rows.is_empty() {
+                let hint = if b.feed == Feed::Link {
+                    "This filter doesn’t match the loaded event. Choose Discover markets to search the full list."
+                } else {
+                    "No questions match this filter. Try fewer words or clear the field."
+                };
+                return panel.child(UiSurface::quiet_wrap(hint, cx));
+            }
+        }
+        let Some(overview) = b.overview() else {
+            return panel;
+        };
         if b.rows.is_empty() {
             return panel.child(UiSurface::quiet(overview, cx));
         }
-        panel = panel
-            .child(UiSurface::heading_sm(overview))
-            .child(UiSurface::quiet(
+        // Expire visible estimates even if no other app event redraws the page.
+        // This wakes the local view once, without fetching another quote.
+        let now = chrono::Local::now();
+        let next = b
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let expiry = r.issuer.as_ref()?.expires().min(r.closes);
+                (r.estimate.is_some() && expiry > now).then_some(expiry)
+            })
+            .min();
+        if state.read(cx).quill_expiry.as_ref().map(|(t, _)| *t) != next {
+            let task = next.map(|at| {
+                let delay = (at - now).to_std().unwrap_or_default();
+                (
+                    at,
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(delay).await;
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    }),
+                )
+            });
+            state.update(cx, |ui, _| ui.quill_expiry = task);
+        }
+        panel = panel.child(UiSurface::heading_sm(overview));
+        if b.rows.iter().any(|r| !r.evidence.is_empty()) {
+            let note = match b.feed {
+                Feed::Samples => "Fictional budget",
+                Feed::Coinbase => "Event list only",
+                _ => "Whole contracts · Before fees",
+            };
+            let shown = if filter.is_empty() {
+                ""
+            } else {
+                " for this filter"
+            };
+            panel = panel.child(UiSurface::quiet_wrap(
                 format!(
-                    "{} of ${} assigned on paper · No price or fill assumed.",
+                    "{} of ${} reserved on paper{shown} · {note}",
                     money(b.assigned_cents()),
                     Format::thousands(b.bankroll.into())
                 ),
                 cx,
             ));
-        let mut rows = b.rows;
-        if b.feed == Feed::Public
-            && let Some((input, _)) = &ui.quill_question[Mode::Predict as usize]
-        {
-            let query = input.read(cx).value().trim().to_lowercase();
-            if !query.is_empty() && !query.starts_with("https://") {
-                rows.retain(|row| {
-                    let title = format!("{} {}", row.id, row.title).to_lowercase();
-                    query.split_whitespace().all(|word| title.contains(word))
-                });
-                if rows.is_empty() {
-                    return panel.child(UiSurface::quiet_wrap(
-                        "No questions match this filter. Try fewer words or clear the field.",
-                        cx,
-                    ));
-                }
-            }
         }
+        let rows = b.rows;
         let count = rows.len();
         let visible = if all { count } else { count.min(5) };
         let online = b.feed == Feed::Coinbase && !b.busy && b.blocked.is_none();

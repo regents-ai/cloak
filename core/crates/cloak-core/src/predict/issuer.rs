@@ -24,6 +24,48 @@ pub struct Snapshot {
     pub last_price_dollars: Option<String>,
     pub yes_ask_dollars: Option<String>,
     pub no_ask_dollars: Option<String>,
+    pub checked: chrono::DateTime<Local>,
+    pub yes_quantity: Option<u32>,
+    pub no_quantity: Option<u32>,
+}
+
+// Dollar values have four decimal places. Quantities have two, but Predict
+// only simulates whole contracts. Never round an offer down or depth up.
+fn price(value: &Value) -> Option<String> {
+    let digits = value.as_str()?.strip_prefix("0.")?;
+    if !(1..=4).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let s = format!("0.{digits:0<4}");
+    (s != "0.0000").then_some(s)
+}
+
+fn quantity(value: &Value) -> Option<u32> {
+    let s = value.as_str()?;
+    let whole = match s.split_once('.') {
+        Some((whole, fraction))
+            if (1..=2).contains(&fraction.len())
+                && fraction.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            whole
+        }
+        Some(_) => return None,
+        None => s,
+    };
+    whole
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| whole.parse().ok())?
+}
+
+pub(super) fn ticks(dollars: &str) -> Option<u32> {
+    dollars.strip_prefix("0.")?.parse().ok()
+}
+
+impl Snapshot {
+    pub fn expires(&self) -> chrono::DateTime<Local> {
+        self.checked + chrono::Duration::seconds(60)
+    }
 }
 
 pub fn event_id(link: &str) -> Option<&str> {
@@ -205,18 +247,32 @@ fn contract(id: &str, event: &Value, contracts: &Value) -> Option<Market> {
         rules.push(' ');
         rules.push_str(&label(&m["rules_secondary"], 3000)?);
     }
-    let price = |key: &str| {
-        let price = m[key].as_str()?;
-        let digits = price.strip_prefix("0.")?;
-        (digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()) && digits != "0000")
-            .then(|| price.to_owned())
+    let yes = price(&m["yes_ask_dollars"]);
+    let no = price(&m["no_ask_dollars"]);
+    let yes_bid = price(&m["yes_bid_dollars"]);
+    let dollar = matches!(
+        m["notional_value_dollars"].as_str(),
+        Some("1.0000" | "1.00" | "1")
+    );
+    let yes_quantity = dollar.then(|| quantity(&m["yes_ask_size_fp"])).flatten();
+    // Kalshi publishes the size on the Yes bid, not the No ask. They
+    // describe the same liquidity only when the two prices sum to $1.
+    let no_quantity = match (
+        no.as_deref().and_then(ticks),
+        yes_bid.as_deref().and_then(ticks),
+    ) {
+        (Some(a), Some(b)) if dollar && a + b == 10_000 => quantity(&m["yes_bid_size_fp"]),
+        _ => None,
     };
     market.issuer = Some(
         Snapshot {
             rules,
-            last_price_dollars: price("last_price_dollars"),
-            yes_ask_dollars: price("yes_ask_dollars"),
-            no_ask_dollars: price("no_ask_dollars"),
+            last_price_dollars: price(&m["last_price_dollars"]),
+            yes_ask_dollars: yes,
+            no_ask_dollars: no,
+            checked: now.with_timezone(&Local),
+            yes_quantity,
+            no_quantity,
         }
         .into(),
     );

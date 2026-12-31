@@ -61,13 +61,13 @@ pub(super) fn view(mode: BreakUiMode, page: Option<Page>) -> QuillView {
         if i == 0 {
             evidence.push(Evidence {
                 lane: Lane::Conviction, thread: "preview".into(), message: 1,
-                attribution: "You · 09:42".into(), grade: 100, yes: true,
+                attribution: "You · 09:42".into(), grade: 100, yes: true, probability: None,
                 quote: format!("{subject} will be public by January 31, 2030."),
             });
             if long {
                 evidence.push(Evidence {
                     lane: Lane::Research, thread: "preview".into(), message: 2,
-                    attribution: format!("{} · 09:43", H::WORST_URL), grade: 100, yes: false,
+                    attribution: format!("{} · 09:43", H::WORST_URL), grade: 100, yes: false, probability: None,
                     quote: format!("{subject} will not be public by January 31, 2030."),
                 });
             }
@@ -77,7 +77,7 @@ pub(super) fn view(mode: BreakUiMode, page: Option<Page>) -> QuillView {
             title: format!("Will {subject} be public by January 31, 2030?"),
             closes: now + Duration::days(7 + i as i64), binary: true, issuer: None, evidence,
             cents: if i == 0 && !long { 500 } else { 0 },
-            conflict: long, reason: long.then_some("Forecasts disagree"),
+            conflict: long, reason: long.then_some("Forecasts disagree"), estimate: None,
         }
     }).collect();
     QuillView {

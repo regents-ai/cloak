@@ -76,14 +76,13 @@ impl WorkspaceWindow {
                     if result.is_ok() {
                         match &action {
                             QuillAction::Open | QuillAction::Close => ui.close_quill_journal(),
-                            QuillAction::Markets(change @ (Change::Clear | Change::Samples)) => {
+                            QuillAction::Markets(Change::Clear | Change::Samples) => {
                                 if let Some(mode) = ui.quill_mode {
                                     ui.predict_page[mode as usize] = Default::default();
-                                    if matches!(change, Change::Clear) {
-                                        ui.quill_question[mode as usize] = None;
-                                        ui.quill_sizing = None;
-                                        ui.quill_show_all = false;
-                                    }
+                                    ui.quill_question[mode as usize] = None;
+                                    ui.quill_sizing = None;
+                                    ui.quill_show_all = false;
+                                    ui.quill_expiry = None;
                                 }
                             }
                             _ => {}

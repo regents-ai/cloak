@@ -230,6 +230,7 @@ impl Daily {
                         message: src.message,
                         quote: quote.to_string(),
                         yes: h.yes,
+                        probability: h.probability,
                         grade: h.grade,
                         attribution: format!("{author} · {}", src.sent.format("%H:%M")),
                     });
@@ -241,6 +242,7 @@ impl Daily {
         if !journal_verified {
             for row in &mut board.rows {
                 row.cents = 0;
+                row.estimate = None;
                 row.reason = Some("Waiting for the forecast journal");
             }
         }

@@ -38,6 +38,7 @@ pub struct Request {
     ticket: Ticket,
     scope: CoinbaseScope,
     action: desk::Action,
+    pub tab: Option<desk::Mode>,
 }
 
 impl DesktopService {
@@ -75,6 +76,7 @@ impl DesktopService {
             ticket,
             scope,
             action,
+            tab: None,
         };
         broadcast_workspace_update(&mut g, None);
         Some(req)
@@ -88,6 +90,9 @@ impl DesktopService {
             check_posture(&g.meta, Some(req.scope), true).map_err(|e| e.to_string())
         };
         let (mut desk, known) = self.lock_inner().skycloak.quill.daily.snapshot(&req.action);
+        if let Some(tab) = req.tab {
+            desk.browse_from(tab, &req.action);
+        }
         let result = desk.read(&self.data_dir(), &req.action, known, || {
             check(&self.lock_inner())
         });
