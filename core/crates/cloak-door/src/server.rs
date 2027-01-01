@@ -174,8 +174,14 @@ impl UpstreamAdapter for LoopbackUpstreamAdapter {
             let client = self.local_client()?.with_local_identity(identity);
             let mut val: Value = serde_json::from_slice(&openai_body).unwrap_or_else(|_| json!({}));
             let model = val.get("model").and_then(Value::as_str).map(str::to_string);
-            if let Some(o) = val.as_object_mut() { o.insert("stream".into(), Value::Bool(true)); }
-            let stream_body = serde_json::to_vec(&val).unwrap_or(openai_body);
+            let stream_body = if val.get("stream").and_then(Value::as_bool) == Some(true) {
+                openai_body
+            } else {
+                if let Some(o) = val.as_object_mut() {
+                    o.insert("stream".into(), Value::Bool(true));
+                }
+                serde_json::to_vec(&val).unwrap_or(openai_body)
+            };
             let mut resp = client.post_chat(&stream_body).await.map_err(Self::map_local_chat_err)?;
             if !crate::local_server::is_event_stream(&resp) {
                 let raw = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
@@ -1314,13 +1320,26 @@ fn router(state: DoorState, side: Side) -> Router {
 }
 
 pub async fn verify_door_connection(port: u16, api_key: Option<&str>) -> DoorConnectionCheck {
-    let Ok(client) = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().timeout(Duration::from_secs(5)).build() else {
-        return DoorConnectionCheck { ok: false, status_code: 0, latency_ms: 0, model_count: 0, summary: "Could not build loopback HTTP client.".into() };
+    let Ok(client) = crate::local_server::pooled_loopback_probe_client() else {
+        return DoorConnectionCheck {
+            ok: false,
+            status_code: 0,
+            latency_ms: 0,
+            model_count: 0,
+            summary: "Could not build loopback HTTP client.".into(),
+        };
     };
     let (with_key, req) = match api_key {
-        Some(k) if !k.is_empty() => (true, client.get(format!("http://127.0.0.1:{port}/v1/models")).header("Authorization", format!("Bearer {k}")).header("X-Cloak-Health-Check", "1")),
+        Some(k) if !k.is_empty() => (
+            true,
+            client
+                .get(format!("http://127.0.0.1:{port}/v1/models"))
+                .header("Authorization", format!("Bearer {k}"))
+                .header("X-Cloak-Health-Check", "1"),
+        ),
         _ => (false, client.get(format!("http://127.0.0.1:{port}/healthz"))),
     };
+    let req = req.timeout(Duration::from_secs(5));
     let t0 = Instant::now();
     match req.send().await {
         Ok(r) => {

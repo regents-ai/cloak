@@ -15,7 +15,10 @@ use crate::shared_shell::window_frame::{
 };
 use crate::shared_shell::{CloseWindow, FocusMainWindow, TogglePopOutChat};
 use cloak_core::security_profile::SecurityProfile;
-use cloak_desktop_service::{AgentRunState, ConversationThread, DesktopService, EventSubscriber};
+use cloak_desktop_service::{
+    AgentRunState, ConversationThread, DesktopService, EventSubscriber, ServiceEventKind,
+    ServiceSnapshot,
+};
 use cloak_ui_kit::{
     Btn, Format, NoticeTone, PostureBanner, PrivacyBadgeTone, StatusPill, StreamWorkbench,
     UiSurface,
@@ -27,6 +30,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const POPOUT_STREAM_COALESCE: Duration = Duration::from_millis(16);
 
 /// Narrow L5 -> L6 shell host for secondary Pop-Out Chat windows.
 pub(crate) trait PopOutHost {
@@ -523,6 +529,8 @@ struct PopOutChatWindow {
     hovered_link: Option<SharedString>,
     status_notice: Option<(Arc<ConversationThread>, &'static str)>,
     subscriber: Arc<Mutex<EventSubscriber>>,
+    last_stream_notify: Option<Instant>,
+    stream_notify_task: Option<Task<()>>,
     _stream_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -566,7 +574,12 @@ impl PopOutChatWindow {
         let close_sub = cx.on_window_closed(move |cx, id| {
             if id == my_id {
                 let w = wc.clone();
-                cx.defer(move |cx| _ = w.update(cx, |this, _| this._stream_task = None));
+                cx.defer(move |cx| {
+                    let _ = w.update(cx, |this, _| {
+                        this._stream_task = None;
+                        this.stream_notify_task = None;
+                    });
+                });
             }
         });
         let bounds_sub = cx.observe_window_bounds(w, Self::remember_frame);
@@ -581,22 +594,52 @@ impl PopOutChatWindow {
             while wake.recv().await.is_ok() {
                 let keep = cx.update_window(my_h, |_, w, cx| {
                     weak.update(cx, |this, cx| {
-                        let _ = this.service.drain_subscriber(&this.subscriber);
+                        let batch = this.service.drain_subscriber(&this.subscriber);
                         let locked = !is_unlocked(&this.service);
-                        if this
-                            .service
-                            .workspace_thread_by_id(&this.thread_id)
-                            .is_none()
-                            || (locked && !this.editor.read(cx).has_local_work(cx))
+                        let thread = this.service.workspace_thread_by_id(&this.thread_id);
+                        if thread.is_none() || (locked && !this.editor.read(cx).has_local_work(cx))
                         {
                             this.close_now(w, cx);
                             return false;
                         }
-                        if locked && !this.locked_flushed {
-                            this.mark_locked_flushed(cx);
-                            cx.defer_in(w, |_, win, cx| flush_locked_window_surface(win, cx));
+                        if locked {
+                            if !this.locked_flushed {
+                                this.mark_locked_flushed(cx);
+                                cx.defer_in(w, |_, win, cx| flush_locked_window_surface(win, cx));
+                            }
+                            return true;
                         }
-                        cx.notify();
+                        let only_other = batch.as_ref().is_ok_and(|evs| {
+                            !evs.is_empty()
+                                && evs.iter().all(|ev| {
+                                    matches!(
+                                        &ev.kind,
+                                        ServiceEventKind::WorkspaceUpdated {
+                                            thread_id: Some(tid),
+                                            ..
+                                        } if tid != &this.thread_id
+                                    )
+                                })
+                        });
+                        if only_other {
+                            return true;
+                        }
+                        let only_workspace = batch.as_ref().is_ok_and(|evs| {
+                            !evs.is_empty()
+                                && evs.iter().all(|ev| {
+                                    matches!(
+                                        ev.kind,
+                                        ServiceEventKind::WorkspaceUpdated { .. }
+                                            | ServiceEventKind::ProgressCoalesced { .. }
+                                    )
+                                })
+                        });
+                        let streaming = only_workspace
+                            && thread.is_some_and(|t| {
+                                t.run_state.is_active()
+                                    && t.messages.last().is_some_and(|m| m.streaming)
+                            });
+                        this.notify_or_coalesce(streaming, cx);
                         true
                     })
                 });
@@ -631,20 +674,48 @@ impl PopOutChatWindow {
             hovered_link: None,
             status_notice: None,
             subscriber,
+            last_stream_notify: None,
+            stream_notify_task: None,
             _stream_task: Some(stream_task),
             _subs: subs,
         }
     }
 
+    fn notify_or_coalesce(&mut self, streaming: bool, cx: &mut Context<Self>) {
+        if streaming
+            && let Some(last) = self.last_stream_notify
+            && let Some(rem) = POPOUT_STREAM_COALESCE
+                .checked_sub(last.elapsed())
+                .filter(|rem| !rem.is_zero())
+        {
+            if self.stream_notify_task.is_none() {
+                self.stream_notify_task = Some(cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(rem).await;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.stream_notify_task = None;
+                        this.last_stream_notify = Some(Instant::now());
+                        cx.notify();
+                    });
+                }));
+            }
+            return;
+        }
+        self.stream_notify_task = None;
+        self.last_stream_notify = Some(Instant::now());
+        cx.notify();
+    }
+
     fn mark_locked_flushed(&mut self, cx: &mut Context<Self>) {
         self.last_title = "Cloak".into();
         self.hovered_link = None;
+        self.stream_notify_task = None;
         self.locked_flushed = true;
         cx.notify();
     }
     fn close_now(&mut self, w: &mut Window, cx: &mut App) {
         self.closed_cleanly = true;
         set_pending_dock(&self.thread_id, false, cx);
+        self.stream_notify_task = None;
         self._stream_task = None;
         w.remove_window();
     }
@@ -670,6 +741,7 @@ impl PopOutChatWindow {
         ) {
             save_window_frame_atomic(d, POPOUT_WINDOW_FRAME, &f);
         }
+        self.stream_notify_task = None;
         self._stream_task = None;
     }
     fn request_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -721,9 +793,12 @@ impl PopOutChatWindow {
             });
         }
     }
-    fn posture_badge(&self, route: &str) -> (String, PrivacyBadgeTone) {
-        let snap = self.service.snapshot().ok();
-        let off = snap.as_ref().is_some_and(|s| s.offline_session_enforced);
+    fn posture_badge(
+        &self,
+        route: &str,
+        snap: Option<&ServiceSnapshot>,
+    ) -> (String, PrivacyBadgeTone) {
+        let off = snap.is_some_and(|s| s.offline_session_enforced);
         let prof = snap.map_or(SecurityProfile::LocalOnly, |s| s.security_profile);
         super::build_posture_summary_for(
             route,
@@ -971,7 +1046,8 @@ impl Focusable for PopOutChatWindow {
 impl Render for PopOutChatWindow {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.remember_frame(w, cx);
-        if !is_unlocked(&self.service) {
+        let snap = self.service.snapshot().ok();
+        if snap.as_ref().is_none_or(|s| s.locked) {
             self.status_notice = None;
             self.expanded_traces.clear();
             set_pending_dock(&self.thread_id, false, cx);
@@ -1027,7 +1103,7 @@ impl Render for PopOutChatWindow {
         let (route, _) = self
             .service
             .workspace_chat_destination(Some(&t), &ws.local_models);
-        let (plbl, ptone) = self.posture_badge(route);
+        let (plbl, ptone) = self.posture_badge(route, snap.as_ref());
         let (paranoid, saving) = (ws.paranoid_mode, t.saved);
         let hk = crate::spheres::settings::shortcut_display_for(
             &self.parent_window_id,

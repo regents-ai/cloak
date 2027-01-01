@@ -6,6 +6,7 @@ mod shell_host;
 
 mod unlock;
 
+use self::shell_host::EventNotify;
 use crate::onboarding::{OnboardingInit, OnboardingState};
 use crate::shared_shell::window_frame::{
     MAIN_WINDOW_FRAME, PersistedWindowFrame, save_window_frame_atomic,
@@ -240,6 +241,8 @@ pub struct WorkspaceWindow {
     frame_count: u64,
     pending_resync_retry: bool,
     resync_retry_task: Option<Task<()>>,
+    pub(super) last_workspace_notify: Option<Instant>,
+    pub(super) workspace_notify_task: Option<Task<()>>,
     #[cfg(feature = "pack-work-markets")]
     pub(crate) pearl_ui: crate::spheres::cloud::PearlUi,
     pub(crate) boundless_ui: crate::spheres::cloud::BoundlessUi,
@@ -324,7 +327,6 @@ impl WorkspaceWindow {
         let tray_snap = service
             .tray_status_projection()
             .expect("initial tray projection");
-        let init_profile_label = tray_snap.profile_label.clone();
         let host_readonly = cx.new(|_| HostReadOnlyStore::new(host_snap, tray_snap));
 
         let chat_input = SavedWork::composer(window, cx);
@@ -385,16 +387,6 @@ impl WorkspaceWindow {
         cx.default_global::<StartupNativeHotkeysGlobal>()
             .targets
             .insert(my_win_id, (my_handle, my_weak));
-        init_native_hotkeys(&service, &window_id, cx);
-        let init_sess = session.read(cx).clone();
-        init_native_tray(
-            &service,
-            &init_sess,
-            &snap.positions,
-            &init_profile_label,
-            cx,
-        );
-        init_door_bootstrap(&service, &window_id, cx);
         let close_sub = bind_workspace_close_sub(my_win_id, &window_id, &service, cx);
         let shortcuts = Self::listen_for_shortcuts(my_win_id, window_id.clone(), cx);
         cx.observe_window_activation(window, |ws, w, cx| {
@@ -503,6 +495,8 @@ impl WorkspaceWindow {
             frame_count: 0,
             pending_resync_retry: false,
             resync_retry_task: None,
+            last_workspace_notify: None,
+            workspace_notify_task: None,
             #[cfg(feature = "pack-work-markets")]
             pearl_ui: Default::default(),
             boundless_ui: Default::default(),
@@ -532,8 +526,20 @@ impl WorkspaceWindow {
             _stream_task: Some(stream_task),
         };
         ws.sync_private_unlock_expiry_timer(snap.private_unlocked_until_unix, cx);
-        ws.sync_update_preferences(cx);
+        if !is_interactive_host(&ws.service) {
+            ws.sync_update_preferences(cx);
+        }
         ws
+    }
+
+    fn run_post_first_frame_startup(&self, cx: &mut Context<Self>) {
+        init_native_hotkeys(&self.service, &self.window_id, cx);
+        let sess = self.session.read(cx).clone();
+        let positions = self.funds.read(cx).positions.clone();
+        let profile_label = self.host_readonly.read(cx).tray.profile_label.clone();
+        init_native_tray(&self.service, &sess, &positions, &profile_label, cx);
+        init_door_bootstrap(&self.service, &self.window_id, cx);
+        self.sync_update_preferences(cx);
     }
 
     pub(crate) fn sync_native_tray_state(&self, cx: &mut Context<Self>) {
@@ -788,8 +794,13 @@ impl WorkspaceWindow {
             .is_some()
     }
 
-    fn maybe_notify_background_reply(&mut self, event_tid: Option<&str>, cx: &mut Context<Self>) {
-        let (seq, last_tid) = self.service.workspace_completed_assistant_reply_state();
+    fn maybe_notify_background_reply_with(
+        &mut self,
+        event_tid: Option<&str>,
+        seq: u64,
+        last_tid: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         if seq <= self.last_notified_reply_seq {
             return;
         }
@@ -822,7 +833,7 @@ impl WorkspaceWindow {
             return;
         }
         let focused_popout = event_tid
-            .or(last_tid.as_deref())
+            .or(last_tid)
             .is_some_and(|tid| crate::spheres::chat::popout::is_popout_chat_focused(Some(tid), cx));
         if !focused_popout {
             self.post_redacted_os_notification(
@@ -957,8 +968,20 @@ impl WorkspaceWindow {
         }
     }
 
-    fn sync_chat_unread_state(&mut self, event_tid: Option<&str>, cx: &App) {
-        let (seq, last_tid) = self.service.workspace_completed_assistant_reply_state();
+    fn sync_chat_unread_state(
+        &mut self,
+        event_tid: Option<&str>,
+        reply: Option<(u64, Option<&str>)>,
+        cx: &App,
+    ) {
+        let fetched;
+        let (seq, last_tid) = match reply {
+            Some(pair) => pair,
+            None => {
+                fetched = self.service.workspace_completed_assistant_reply_state();
+                (fetched.0, fetched.1.as_deref())
+            }
+        };
         if self.chat_is_open() && !self.help_open && !self.session.read(cx).locked {
             self.last_seen_reply_seq = seq;
             self.has_unread_answer = false;
@@ -966,7 +989,7 @@ impl WorkspaceWindow {
         }
         if seq > self.last_seen_reply_seq {
             self.last_seen_reply_seq = seq;
-            let focused_popout = event_tid.or(last_tid.as_deref()).is_some_and(|tid| {
+            let focused_popout = event_tid.or(last_tid).is_some_and(|tid| {
                 crate::spheres::chat::popout::is_popout_chat_focused(Some(tid), cx)
             });
             if !focused_popout {
@@ -1087,13 +1110,15 @@ impl WorkspaceWindow {
             Ok(events) => {
                 let recovered = std::mem::take(&mut self.pending_resync_retry);
                 self.resync_retry_task = None;
-                let has_events = !events.is_empty();
+                let mut notify = if recovered {
+                    EventNotify::Immediate
+                } else {
+                    EventNotify::None
+                };
                 for ev in events {
-                    self.apply_service_event(ev, cx);
+                    notify = notify.merge(self.apply_service_event(ev, cx));
                 }
-                if has_events || recovered {
-                    cx.notify();
-                }
+                self.dispatch_service_notify(notify, cx);
             }
             Err(err) => {
                 self.pending_resync_retry = true;
@@ -1113,7 +1138,7 @@ impl WorkspaceWindow {
                         }
                     }));
                 }
-                cx.notify();
+                self.dispatch_service_notify(EventNotify::Immediate, cx);
             }
         }
     }
@@ -1148,6 +1173,7 @@ impl WorkspaceWindow {
             return;
         }
         self.active_context_prompt = None;
+        self.workspace_notify_task = None;
         self.return_link = None;
         self.onboarding.close_for_lock();
         self.close_transient_popovers();
@@ -1243,7 +1269,7 @@ impl WorkspaceWindow {
         &mut self,
         event: cloak_desktop_service::ServiceEvent,
         cx: &mut Context<Self>,
-    ) {
+    ) -> EventNotify {
         let live_gen = event.service_generation;
         match event.kind {
             ServiceEventKind::SnapshotResync { snapshot } => {
@@ -1253,7 +1279,7 @@ impl WorkspaceWindow {
                 self.apply_lock_teardown_if_needed(snapshot.locked, cx);
                 self.refresh_science_views(cx);
                 self.clamp_overlays_for_posture(cx);
-                self.sync_chat_unread_state(None, cx);
+                self.sync_chat_unread_state(None, None, cx);
                 self.sync_shell_projections(cx);
             }
             ServiceEventKind::InboxUpdated { .. } => self.refresh_all_stores(cx),
@@ -1311,29 +1337,53 @@ impl WorkspaceWindow {
                 }
             }
             ServiceEventKind::WorkspaceUpdated { thread_id, .. } => {
-                self.sync_chat_unread_state(thread_id.as_deref(), cx);
-                self.maybe_notify_background_reply(thread_id.as_deref(), cx);
+                let (seq, last_tid) = self.service.workspace_completed_assistant_reply_state();
+                let reply_done =
+                    seq > self.last_seen_reply_seq || seq > self.last_notified_reply_seq;
+                self.sync_chat_unread_state(
+                    thread_id.as_deref(),
+                    Some((seq, last_tid.as_deref())),
+                    cx,
+                );
+                self.maybe_notify_background_reply_with(
+                    thread_id.as_deref(),
+                    seq,
+                    last_tid.as_deref(),
+                    cx,
+                );
                 // A streaming answer fires this event many times. Only a change of route
                 // or local availability warrants refreshing the Mac widget.
                 if cloak_platform::HostOs::current() == cloak_platform::HostOs::MacOs
                     && let Some(id) = cx.try_global::<crate::updater::AppBundleIdentity>()
-                    && !id.is_dev && !self.session.read(cx).locked
+                    && !id.is_dev
+                    && !self.session.read(cx).locked
                 {
                     let chat = self.service.workspace_chat_route_status();
                     if self.last_widget_chat.as_ref() != Some(&chat) {
                         self.last_widget_chat = Some(chat);
-                        crate::macos_shell_bridge::publish_snapshot_for_window(&self.service, id.is_dev, Some(cx));
+                        crate::macos_shell_bridge::publish_snapshot_for_window(
+                            &self.service,
+                            id.is_dev,
+                            Some(cx),
+                        );
                     }
                 }
-                cx.notify();
+                let streaming = !reply_done
+                    && thread_id
+                        .as_deref()
+                        .is_some_and(|tid| self.is_active_streaming_thread(tid));
+                return if streaming {
+                    EventNotify::Coalescable
+                } else {
+                    EventNotify::Immediate
+                };
             }
-            ServiceEventKind::SaveAck { .. } => cx.notify(),
+            ServiceEventKind::SaveAck { .. } => {}
             ServiceEventKind::AgentHomeUpdated { .. } => {
                 if !self.session.read(cx).locked && !self.is_any_break_ui_active(cx) {
                     self.trigger_agent_home_refresh(cx);
                     crate::spheres::work::refresh_taskmarket_work_view(cx.entity_id(), cx);
                 }
-                cx.notify();
             }
             ServiceEventKind::ContextPermissionPromptChanged { prompt } => {
                 let s = self.session.read(cx);
@@ -1342,7 +1392,6 @@ impl WorkspaceWindow {
                         prompt.filter(|_| !s.locked && !self.is_any_break_ui_active(cx));
                     self.trigger_agent_home_refresh(cx);
                 }
-                cx.notify();
             }
             ServiceEventKind::ConnectedAppsChanged => {
                 let s = self.session.read(cx);
@@ -1350,7 +1399,8 @@ impl WorkspaceWindow {
                 {
                     self.clear_stale_spend_cap_error(cx);
                     self.trigger_tool_scan_async(false, cx);
-                    cx.notify();
+                } else {
+                    return EventNotify::None;
                 }
             }
             ServiceEventKind::ScienceUpdated { .. } => {
@@ -1358,8 +1408,9 @@ impl WorkspaceWindow {
                     self.refresh_science_views(cx);
                 }
             }
-            ServiceEventKind::ProgressCoalesced { .. } => {}
+            ServiceEventKind::ProgressCoalesced { .. } => return EventNotify::Coalescable,
         }
+        EventNotify::Immediate
     }
 
     fn refresh_science_views(&self, cx: &mut Context<Self>) {
@@ -1498,7 +1549,7 @@ impl WorkspaceWindow {
             )
             .when(!self.help_open && self.chat_is_open(), |r| {
                 let narrow = crate::spheres::chat::is_chat_narrow_320(&self.window_id, cx);
-                let missing = self.service.workspace_agent_snapshot().missing_local_model;
+                let missing = !self.service.workspace_chat_route_status().1;
                 r.child(Btn::toggle(
                     "break-ui-320px",
                     "320px",
@@ -2334,11 +2385,8 @@ impl WorkspaceWindow {
                 let chat_title = match d {
                     CloakDestination::Chat { item_id: Some(tid) } => self
                         .service
-                        .workspace_agent_snapshot()
-                        .thread_summaries
-                        .into_iter()
-                        .find(|t| t.id == *tid)
-                        .map(|t| t.title),
+                        .workspace_thread_by_id(tid)
+                        .map(|t| t.title.clone()),
                     _ => None,
                 };
                 crate::router::destination_back_label(d, chat_title.as_deref())
@@ -2784,6 +2832,7 @@ fn bind_workspace_close_sub(
             let _ = weak.update(cx, |this, cx| {
                 this._stream_task = None;
                 this.resync_retry_task = None;
+                this.workspace_notify_task = None;
                 this.private_unlock.clear_timer();
                 this.cancel_pending_presence_task(None);
                 this.teardown_private_funds_on_leave(cx);
@@ -3061,7 +3110,7 @@ impl WorkspaceWindow {
         &mut self,
         window: &mut Window,
         pane_w: Pixels,
-        tor_ready: bool,
+        door: &DoorGatewaySnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.session.read(cx).locked {
@@ -3071,12 +3120,12 @@ impl WorkspaceWindow {
             return self.render_help_guide_surface(cx).into_any_element();
         }
         match self.active_sphere {
-            CloakSphere::Chat => self.render_quill_sphere(window, pane_w, cx),
+            CloakSphere::Chat => self.render_quill_sphere(window, pane_w, door, cx),
             CloakSphere::Local => self
                 .render_local_sphere_with_tabs(window, pane_w, cx)
                 .into_any_element(),
             CloakSphere::Cloud => self
-                .render_cloud_sphere(tor_ready, pane_w, cx)
+                .render_cloud_sphere(door.cover_traffic.tor_available, pane_w, cx)
                 .into_any_element(),
             CloakSphere::Apps => self
                 .render_apps_and_review(window, pane_w, cx)
@@ -3100,14 +3149,21 @@ impl Render for WorkspaceWindow {
         self.sync_openrouter_credits_posture(cx);
         #[cfg(feature = "pack-work-markets")]
         self.sync_pearl_ui(window, cx);
-        self.sync_chat_unread_state(None, cx);
+        self.sync_chat_unread_state(None, None, cx);
         self.frame_count = self.frame_count.saturating_add(1);
         self.begin_voice_frame(cx);
-        if self.frame_count == 1
-            && let Some((start, slot)) = self.first_frame_probe.take()
-            && let Ok(mut g) = slot.lock()
-        {
-            *g = Some(start.elapsed().as_secs_f64() * 1000.0);
+        if self.frame_count == 1 {
+            if let Some((start, slot)) = self.first_frame_probe.take()
+                && let Ok(mut g) = slot.lock()
+            {
+                *g = Some(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            if is_interactive_host(&self.service) {
+                let weak = cx.weak_entity();
+                window.on_next_frame(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.run_post_first_frame_startup(cx));
+                });
+            }
         }
 
         let layout = LayoutTier::from_viewport(window.viewport_size().width, window.rem_size());
@@ -3161,7 +3217,7 @@ impl Render for WorkspaceWindow {
             .then(|| self.render_onboarding_modal(&door, window, cx))
             .flatten();
 
-        let main_body = self.render_main_body(window, pane_w, door.cover_traffic.tor_available, cx);
+        let main_body = self.render_main_body(window, pane_w, &door, cx);
         let (mic, voice_bar) = self.render_voice_bar(window, cx);
         let top_strip = self.render_top_status_strip(mic, &door, layout, narrow_collapse, cx);
         let main_col =

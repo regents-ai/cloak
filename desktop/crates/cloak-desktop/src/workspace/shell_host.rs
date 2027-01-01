@@ -8,6 +8,69 @@ use cloak_platform::chrome::CloakDestination;
 use gpui_kit::{AnyWindowHandle, App, AppContext, Context, WeakEntity, Window};
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+const STREAM_NOTIFY_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EventNotify {
+    None,
+    Coalescable,
+    Immediate,
+}
+
+impl EventNotify {
+    pub(super) fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Immediate, _) | (_, Self::Immediate) => Self::Immediate,
+            (Self::Coalescable, _) | (_, Self::Coalescable) => Self::Coalescable,
+            (Self::None, Self::None) => Self::None,
+        }
+    }
+}
+
+impl WorkspaceWindow {
+    pub(super) fn is_active_streaming_thread(&self, tid: &str) -> bool {
+        self.service.workspace_thread_by_id(tid).is_some_and(|t| {
+            t.run_state.is_active() && t.messages.last().is_some_and(|m| m.streaming)
+        })
+    }
+
+    pub(super) fn dispatch_service_notify(&mut self, notify: EventNotify, cx: &mut Context<Self>) {
+        match notify {
+            EventNotify::None => {}
+            EventNotify::Immediate => {
+                self.workspace_notify_task = None;
+                self.last_workspace_notify = Some(Instant::now());
+                cx.notify();
+            }
+            EventNotify::Coalescable => {
+                let now = Instant::now();
+                let wait = self.last_workspace_notify.and_then(|last| {
+                    STREAM_NOTIFY_COALESCE_INTERVAL
+                        .checked_sub(now.saturating_duration_since(last))
+                        .filter(|rem| !rem.is_zero())
+                });
+                if let Some(rem) = wait {
+                    if self.workspace_notify_task.is_none() {
+                        self.workspace_notify_task = Some(cx.spawn(async move |weak, cx| {
+                            cx.background_executor().timer(rem).await;
+                            let _ = weak.update(cx, |this, cx| {
+                                this.workspace_notify_task = None;
+                                this.last_workspace_notify = Some(Instant::now());
+                                cx.notify();
+                            });
+                        }));
+                    }
+                } else {
+                    self.workspace_notify_task = None;
+                    self.last_workspace_notify = Some(now);
+                    cx.notify();
+                }
+            }
+        }
+    }
+}
 
 // Navigation reads the current page for history. Let the page finish its click handler first.
 fn defer_navigation(

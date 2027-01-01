@@ -160,6 +160,7 @@ fn settle(
     cx.refresh_windows();
     cx.spawn(async move |cx| {
         let mut attempts = BTreeMap::<String, (SavedThreadView, bool)>::new();
+        let mut idle_wait_ms = 20u64;
         loop {
             let mut targets = Vec::new();
             let done = cx.update(|cx| {
@@ -238,9 +239,11 @@ fn settle(
             }
             if targets.is_empty() {
                 cx.background_executor()
-                    .timer(Duration::from_millis(20))
+                    .timer(Duration::from_millis(idle_wait_ms))
                     .await;
+                idle_wait_ms = (idle_wait_ms * 2).min(80);
             } else {
+                idle_wait_ms = 20;
                 let s = svc.clone();
                 let res = cx
                     .background_executor()

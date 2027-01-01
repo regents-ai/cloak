@@ -184,10 +184,14 @@ impl DesktopService {
         };
         if expired {
             SecretStore::clear_cached_keys();
-            self.teardown_custody_sidecars("Private unlock expired after 60 minutes");
-            self.teardown_aztec_runtime("Private unlock expired after 60 minutes");
-            self.teardown_zama_runtime("Private unlock expired after 60 minutes");
-            let _ = cloak_core::seal_exec::cancel_active_executions(false);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    self.teardown_custody_sidecars("Private unlock expired after 60 minutes")
+                });
+                s.spawn(|| self.teardown_aztec_runtime("Private unlock expired after 60 minutes"));
+                s.spawn(|| self.teardown_zama_runtime("Private unlock expired after 60 minutes"));
+                let _ = cloak_core::seal_exec::cancel_active_executions(false);
+            });
         }
         expired
     }
@@ -422,13 +426,17 @@ impl DesktopService {
     }
 
     pub(super) fn readonly_cloak_config_if_unlocked(&self) -> Option<CloakConfig> {
-        let dir = self.data_dir();
-        let ro = {
+        let (dir, ro) = {
             let g = self.inner.lock().expect("service lock");
             if g.meta.locked || g.fixture_mode {
                 return None;
             }
-            g.readonly_host_dir.clone()
+            let dir = g
+                .db_path
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| g.workspace_agent.workspace_root.clone());
+            (dir, g.readonly_host_dir.clone())
         };
         Some(load_readonly_cloak_config(&dir, ro.as_deref()))
     }
@@ -509,6 +517,16 @@ impl DesktopService {
         }
         let mut displaced_agent_sessions = Vec::new();
         let mut wait_agent_exit = false;
+        let sync_model_share = matches!(
+            event,
+            LifecycleEvent::SecurityProfileChanged(_)
+                | LifecycleEvent::OfflineEnforced(_)
+                | LifecycleEvent::PreparingForExit
+                | LifecycleEvent::LockPrivate
+                | LifecycleEvent::SessionLock
+                | LifecycleEvent::UserSwitch
+                | LifecycleEvent::EmergencyLockdown
+        );
 
         let message = match event {
             LifecycleEvent::ForegroundLossForOsAuth => {
@@ -910,69 +928,111 @@ impl DesktopService {
             message,
         };
         let enforce_broker = locked || cur_profile == SecurityProfile::LocalOnly || cur_offline;
+        let restrict_services =
+            locked || cur_profile != SecurityProfile::PrivateCloud || cur_offline;
         if enforce_broker
             || door_action.is_some()
             || custody_teardown_reason.is_some()
             || !displaced_agent_sessions.is_empty()
+            || sync_model_share
         {
             drop(g);
-            if !displaced_agent_sessions.is_empty() {
-                self.dispose_agent_sessions(displaced_agent_sessions, wait_agent_exit);
-            }
             if custody_clear_tor_cache {
                 self.clear_custody_cached_tor();
             }
-            if enforce_broker || custody_clear_tor_cache || custody_teardown_reason.is_some() {
-                let _ =
-                    cloak_core::seal_exec::cancel_active_executions(!locked && !cancel_seal_all);
+            if restrict_services || wait_agent_exit {
+                let cancel_seal =
+                    enforce_broker || custody_clear_tor_cache || custody_teardown_reason.is_some();
+                let teardown_mcp = enforce_broker
+                    || matches!(
+                        door_action,
+                        Some(
+                            DoorLifecycleAction::DoorPaused(true)
+                                | DoorLifecycleAction::HardSuspend(_)
+                        )
+                    );
+                std::thread::scope(|s| {
+                    if !displaced_agent_sessions.is_empty() {
+                        s.spawn(move || {
+                            self.dispose_agent_sessions(displaced_agent_sessions, wait_agent_exit);
+                        });
+                    }
+                    s.spawn(|| {
+                        if cancel_seal {
+                            let _ = cloak_core::seal_exec::cancel_active_executions(
+                                !locked && !cancel_seal_all,
+                            );
+                        }
+                        if let Some(reason) = custody_teardown_reason {
+                            self.teardown_custody_sidecars(reason);
+                            self.teardown_aztec_runtime(reason);
+                            self.teardown_zama_runtime(reason);
+                        } else if enforce_broker {
+                            self.teardown_aztec_runtime("session locked or offline");
+                            self.teardown_zama_runtime("session locked or offline");
+                        }
+                    });
+                    s.spawn(|| {
+                        if enforce_broker {
+                            let _ = self.secrets_broker_enforce_policy_or_lock(
+                                locked,
+                                cur_profile,
+                                cur_offline,
+                            );
+                        }
+                        if teardown_mcp {
+                            self.external_mcp_teardown_all();
+                        }
+                        #[cfg(feature = "pack-peer-bridge")]
+                        super::nanocode::delegation::stop_matching(self, None, None);
+                        self.teardown_peer_workers(
+                            "Stopped Gemini CLI subagents because security posture changed or Cloak locked.",
+                        );
+                    });
+                    if restrict_services {
+                        let _ = self.voice_enforce_policy_teardown();
+                        cloak_core::visa::stop();
+                        self.stop_blackthorn_bridge();
+                        #[cfg(feature = "pack-p2p-serving")]
+                        self.antseed_enforce_policy_teardown(
+                            "Stopped Antseed and Colony because security posture changed or Cloak locked.",
+                        );
+                        let gnosis_reason = if locked {
+                            "session_locked"
+                        } else if cur_offline {
+                            "offline_session_enforced"
+                        } else {
+                            "security_profile_restricted"
+                        };
+                        self.gnosis_vpn_enforce_policy_teardown_async(gnosis_reason);
+                    }
+                });
+            } else {
+                if !displaced_agent_sessions.is_empty() {
+                    self.dispose_agent_sessions(displaced_agent_sessions, wait_agent_exit);
+                }
+                if enforce_broker || custody_clear_tor_cache || custody_teardown_reason.is_some() {
+                    let _ = cloak_core::seal_exec::cancel_active_executions(
+                        !locked && !cancel_seal_all,
+                    );
+                }
+                if let Some(reason) = custody_teardown_reason {
+                    self.teardown_custody_sidecars(reason);
+                    self.teardown_aztec_runtime(reason);
+                    self.teardown_zama_runtime(reason);
+                }
+                if matches!(
+                    door_action,
+                    Some(
+                        DoorLifecycleAction::DoorPaused(true) | DoorLifecycleAction::HardSuspend(_)
+                    )
+                ) {
+                    self.external_mcp_teardown_all();
+                }
             }
-            if let Some(reason) = custody_teardown_reason {
-                self.teardown_custody_sidecars(reason);
-                self.teardown_aztec_runtime(reason);
-                self.teardown_zama_runtime(reason);
-            } else if enforce_broker {
-                self.teardown_aztec_runtime("session locked or offline");
-                self.teardown_zama_runtime("session locked or offline");
+            if sync_model_share {
+                self.model_share_enforce_policy_teardown_async(cur_profile, cur_offline);
             }
-            if enforce_broker {
-                let _ =
-                    self.secrets_broker_enforce_policy_or_lock(locked, cur_profile, cur_offline);
-                self.external_mcp_teardown_all();
-            } else if matches!(
-                door_action,
-                Some(DoorLifecycleAction::DoorPaused(true) | DoorLifecycleAction::HardSuspend(_))
-            ) {
-                self.external_mcp_teardown_all();
-            }
-            if locked
-                || cur_profile != SecurityProfile::PrivateCloud
-                || cur_offline
-                || wait_agent_exit
-            {
-                #[cfg(feature = "pack-peer-bridge")]
-                super::nanocode::delegation::stop_matching(self, None, None);
-                self.teardown_peer_workers(
-                    "Stopped Gemini CLI subagents because security posture changed or Cloak locked.",
-                );
-            }
-            if locked || cur_profile != SecurityProfile::PrivateCloud || cur_offline {
-                let _ = self.voice_enforce_policy_teardown();
-                cloak_core::visa::stop();
-                self.stop_blackthorn_bridge();
-                #[cfg(feature = "pack-p2p-serving")]
-                self.antseed_enforce_policy_teardown(
-                    "Stopped Antseed and Colony because security posture changed or Cloak locked.",
-                );
-                let gnosis_reason = if locked {
-                    "session_locked"
-                } else if cur_offline {
-                    "offline_session_enforced"
-                } else {
-                    "security_profile_restricted"
-                };
-                self.gnosis_vpn_enforce_policy_teardown_async(gnosis_reason);
-            }
-            self.model_share_enforce_policy_teardown_async(cur_profile, cur_offline);
             if let Some(action) = door_action {
                 self.door_gateway_handle_lifecycle(action);
             }

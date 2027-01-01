@@ -3,6 +3,7 @@ use super::apps::break_ui::{build_job_journal_rows, build_unified_proposals};
 use crate::{CloakSphere, WorkspaceWindow};
 use chrono::Local;
 use cloak_core::{agent_home::JobState, app_platform::PendingProposalStatus, predict::desk::Mode};
+use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::domains::quill::QuillView;
 use cloak_platform::chrome::{
     CloakDestination as Destination, QuillSubRoute as Page, RegentsSubRoute, WorkSubRoute,
@@ -84,6 +85,7 @@ impl WorkspaceWindow {
         &self,
         window: &mut Window,
         width: Pixels,
+        door: &DoorGatewaySnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tabs = [
@@ -130,7 +132,7 @@ impl WorkspaceWindow {
             }),
         );
         let content = match self.quill_page {
-            None => self.render_chat_sphere(width, cx).into_any_element(),
+            None => self.render_chat_sphere(width, door, cx).into_any_element(),
             Some(Page::Today) => self.quill_today(cx),
             Some(Page::Agents) => self
                 .render_apps_and_review(window, width, cx)

@@ -672,15 +672,19 @@ pub fn run_windows_media_rank(
         cmd.creation_flags(0x08000000);
     }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+    let mut backoff = Duration::from_millis(2);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
         if !is_current() {
             let _ = child.kill();
             let _ = child.wait();
             return Err("Folder access changed.".into());
         }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
+        std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_millis(100));
+    };
     if status.code() == Some(36) {
         return Err(
             "Offline media search stopped on Windows Server. Search indexed text in Library or \

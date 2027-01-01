@@ -1968,14 +1968,28 @@ impl WorkspaceWindow {
         let weak_ent = ent.downgrade();
         cx.spawn(async move |weak_self, cx| {
             loop {
+                let stall_timer = cx.background_executor().timer(Duration::from_secs(1));
+                let first = smol::future::or(async { Some(rx.recv().await) }, async move {
+                    stall_timer.await;
+                    None
+                })
+                .await;
                 let mut latest_progress = None;
-                let (finished_outcome, disconnected) = loop {
-                    match rx.try_recv() {
-                        Ok(ModelDownloadEvent::Progress(p)) => latest_progress = Some(p),
-                        Ok(ModelDownloadEvent::Finished(o)) => break (Some(*o), false),
-                        Err(smol::channel::TryRecvError::Empty) => break (None, false),
-                        Err(smol::channel::TryRecvError::Closed) => break (None, true),
+                let (finished_outcome, disconnected) = match first {
+                    Some(Ok(ModelDownloadEvent::Finished(o))) => (Some(*o), false),
+                    Some(Err(_)) => (None, true),
+                    Some(Ok(ModelDownloadEvent::Progress(p))) => {
+                        latest_progress = Some(p);
+                        loop {
+                            match rx.try_recv() {
+                                Ok(ModelDownloadEvent::Progress(p)) => latest_progress = Some(p),
+                                Ok(ModelDownloadEvent::Finished(o)) => break (Some(*o), false),
+                                Err(smol::channel::TryRecvError::Empty) => break (None, false),
+                                Err(smol::channel::TryRecvError::Closed) => break (None, true),
+                            }
+                        }
                     }
+                    None => (None, false),
                 };
                 if let Some(outcome) = finished_outcome {
                     let mut should_refresh = false;
@@ -2064,6 +2078,7 @@ impl WorkspaceWindow {
                     }
                     break;
                 }
+                let had_progress = latest_progress.is_some();
                 let changed = weak_ent.update(cx, |s, cx| {
                     let dl = s.active_download.as_mut()?;
                     if s.download_gen != next_gen || dl.generation != next_gen {
@@ -2084,9 +2099,11 @@ impl WorkspaceWindow {
                     Ok(Some(false)) => {}
                     _ => break,
                 }
-                cx.background_executor()
-                    .timer(Duration::from_millis(200))
-                    .await;
+                if had_progress {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(80))
+                        .await;
+                }
             }
         })
         .detach();
@@ -2607,6 +2624,8 @@ impl WorkspaceWindow {
         let weak_ui = local_ui_entity(&self.window_id, cx).downgrade();
         cx.spawn(async move |weak_self, cx| {
             let mut consecutive_errs = 0u8;
+            let mut poll_ms = 300u64;
+            let mut last_sig: Vec<(String, String, u64, u64)> = Vec::new();
             let poll_revision = |cx: &mut AsyncApp| {
                 let visible = weak_self
                     .read_with(cx, |this, cx| this.is_swarm_visible(cx))
@@ -2627,7 +2646,7 @@ impl WorkspaceWindow {
             };
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(300))
+                    .timer(Duration::from_millis(poll_ms))
                     .await;
                 let Some(rev) = poll_revision(cx) else { break };
                 let svc_bg = svc.clone();
@@ -2642,11 +2661,28 @@ impl WorkspaceWindow {
                     continue;
                 }
                 let mut notice = None;
+                let mut progressed = false;
                 let keep_polling = weak_sw
                     .update(cx, |s, cx| {
                         match snap {
                             Ok(snap_ok) => {
                                 consecutive_errs = 0;
+                                let sig: Vec<_> = snap_ok
+                                    .live_transfers
+                                    .iter()
+                                    .map(|t| {
+                                        (
+                                            t.id.clone(),
+                                            t.phase.clone(),
+                                            t.downloaded_bytes,
+                                            t.uploaded_bytes,
+                                        )
+                                    })
+                                    .collect();
+                                if sig != last_sig {
+                                    last_sig = sig;
+                                    progressed = true;
+                                }
                                 notice = s.last_completed_download(&snap_ok).map(|repo| {
                                     format!(
                                         "Verified Swarm download for {repo} committed — click \
@@ -2669,6 +2705,11 @@ impl WorkspaceWindow {
                         s.poll_active
                     })
                     .unwrap_or(false);
+                poll_ms = if progressed {
+                    300
+                } else {
+                    (poll_ms * 3 / 2).min(1_500)
+                };
                 let unlocked = weak_self
                     .update(cx, |this, cx| {
                         let ok = !this.service.model_share_live_policy_with_epoch().3;

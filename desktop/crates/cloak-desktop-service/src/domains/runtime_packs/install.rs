@@ -30,7 +30,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -57,6 +57,7 @@ async fn run_blocking_io<T: Send + 'static>(
 
 fn spawn_bounded_reader<R: Read + Send + 'static>(
     mut reader: R,
+    eof: Option<Arc<(Mutex<bool>, Condvar)>>,
 ) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
     std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -68,8 +69,41 @@ fn spawn_bounded_reader<R: Read + Send + 'static>(
         while matches!(reader.read(&mut drain), Ok(n) if n > 0) {
             truncated = true;
         }
+        if let Some(signal) = eof {
+            let (lock, cv) = &*signal;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_one();
+        }
         (buf, truncated)
     })
+}
+
+fn wait_eof_or_backoff(
+    signal: &(Mutex<bool>, Condvar),
+    saw_eof: &mut bool,
+    backoff: &mut Duration,
+    max_backoff: Duration,
+) {
+    if !*saw_eof {
+        let (lock, cv) = signal;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let done = if *guard {
+            true
+        } else {
+            let (g, _) = cv
+                .wait_timeout(guard, *backoff)
+                .unwrap_or_else(|e| e.into_inner());
+            *g
+        };
+        if done {
+            *saw_eof = true;
+            *backoff = Duration::from_millis(1);
+            return;
+        }
+    } else {
+        std::thread::sleep(*backoff);
+    }
+    *backoff = (*backoff * 2).min(max_backoff);
 }
 
 fn check_cancelled(cancel: &AtomicBool) -> Result<(), String> {
@@ -133,8 +167,14 @@ fn run_tar_checked(
         cmd.creation_flags(0x0800_0000);
     }
     let mut child = spawn_managed_child(cmd).map_err(|e| format!("tar launch failed: {e}"))?;
-    let stdout_handle = child.stdout.take().map(spawn_bounded_reader);
-    let stderr_handle = child.stderr.take().map(spawn_bounded_reader);
+    let stdout_eof = Arc::new((Mutex::new(false), Condvar::new()));
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|r| spawn_bounded_reader(r, Some(Arc::clone(&stdout_eof))));
+    let stderr_handle = child.stderr.take().map(|r| spawn_bounded_reader(r, None));
+    let mut backoff = Duration::from_millis(2);
+    let mut saw_eof = false;
     let status = loop {
         if cancel.load(Ordering::SeqCst) {
             let _ = child.kill();
@@ -145,7 +185,12 @@ fn run_tar_checked(
         }
         match child.try_wait() {
             Ok(Some(st)) => break st,
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) => wait_eof_or_backoff(
+                &stdout_eof,
+                &mut saw_eof,
+                &mut backoff,
+                Duration::from_millis(25),
+            ),
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();

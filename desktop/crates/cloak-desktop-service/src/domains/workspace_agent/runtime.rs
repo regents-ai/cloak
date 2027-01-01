@@ -3232,13 +3232,17 @@ pub(crate) async fn start_local_model(
                 "Pause Connected Apps before switching local models",
             ));
         }
+        service
+            .kv_cache_save_before_model_switch(runtime, &cancel.cancelled)
+            .await;
     }
     let mut cfg = ManagedLlamaConfig::new(&auto.model_id, &auto.display_name, auto.weights_path);
     cfg.mmproj_path = auto.mmproj_path;
     if auto.context_tokens > 0 {
         cfg.ctx_size = auto.context_tokens;
     }
-    if service.local_inference_policy().lora_unfiltered_enabled
+    let policy = service.local_inference_policy();
+    if policy.lora_unfiltered_enabled
         && let Ok(spec) = find_curated_model(&auto.model_id, None)
         && let Some(adapter) = spec.unfiltered_lora
     {
@@ -3258,6 +3262,21 @@ pub(crate) async fn start_local_model(
     }
     cfg.engram_ssd_streaming = auto.engram_ssd_streaming;
     cfg.sleep_idle = auto.sleep_idle;
+    let slot_staging = service.kv_slot_staging_dir_if_allowed();
+    let mem_budget = service.lock_inner().governor.snapshot().memory_budget_bytes;
+    let data_dir = service.data_dir();
+    let cfg = tokio::task::spawn_blocking(move || {
+        crate::domains::local_runtime::engines::configure_managed_llama_perf(
+            &mut cfg,
+            &data_dir,
+            policy.speculative_mode,
+            slot_staging,
+            mem_budget,
+        );
+        cfg
+    })
+    .await
+    .map_err(|_| "Local model configuration stopped. Your draft was preserved.".to_owned())?;
     let st = runtime
         .start(cfg)
         .await
@@ -4123,6 +4142,16 @@ async fn execute_ask_async(
             if cancel.is_cancelled() {
                 return Err(AskFailure::StoppedBeforeSend("Stopped before sending."));
             }
+            if !endpoint.is_external() {
+                service
+                    .kv_cache_prepare_managed_llama_slot(
+                        managed_llama,
+                        &resolved_url,
+                        &target.thread_id,
+                        &cancel.cancelled,
+                    )
+                    .await;
+            }
             // A menu reply can only name a visible control. It never starts a tool round.
             let mut mcp_tools = if choosing {
                 Vec::new()
@@ -4145,8 +4174,9 @@ async fn execute_ask_async(
                     messages.insert(0, json!({"role":"system","content":note}));
                 }
             }
+            let msg_count = messages.len();
             if !mcp_tools.is_empty() {
-                return run_local_external_mcp_tool_loop(
+                let done = run_local_external_mcp_tool_loop(
                     service,
                     target,
                     &upstream,
@@ -4161,7 +4191,21 @@ async fn execute_ask_async(
                     mcp_tools,
                     cancel,
                 )
-                .await;
+                .await?;
+                if !endpoint.is_external() {
+                    let ctx_chars = done
+                        .text
+                        .len()
+                        .saturating_add(msg_count.saturating_mul(256));
+                    service.kv_cache_schedule_save_managed_llama_slot(
+                        managed_llama,
+                        &resolved_url,
+                        &target.thread_id,
+                        ctx_chars,
+                        msg_count,
+                    );
+                }
+                return Ok(done);
             }
             let raw_body = serde_json::to_vec(&json!({
                 "model": model_id,
@@ -4196,6 +4240,16 @@ async fn execute_ask_async(
             done.repetition_guard_note =
                 guard_and_log_local_reply(service, target, &mut done.text, false);
             done.served_host = Some(local_served_host(&resolved_url, !endpoint.is_external()));
+            if !endpoint.is_external() {
+                let ctx_chars = raw_body.len().saturating_add(done.text.len());
+                service.kv_cache_schedule_save_managed_llama_slot(
+                    managed_llama,
+                    &resolved_url,
+                    &target.thread_id,
+                    ctx_chars,
+                    msg_count,
+                );
+            }
             return Ok(done);
         }
         PreparedAskDispatch::AppleFoundation {

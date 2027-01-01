@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(target_os = "macos", windows))]
+use std::sync::{Arc, Condvar, Mutex};
+#[cfg(any(target_os = "macos", windows))]
 use std::time::{Duration, Instant};
 
 use cloak_core::attachments::{
@@ -852,10 +854,15 @@ fn run_command_cancellable(
             }
         })
     });
+    let stdout_eof = Arc::new((Mutex::new(false), Condvar::new()));
     let out_reader = child.stdout.take().map(|mut r| {
+        let signal = Arc::clone(&stdout_eof);
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = r.read_to_end(&mut buf);
+            let (lock, cv) = &*signal;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_one();
             buf
         })
     });
@@ -867,6 +874,8 @@ fn run_command_cancellable(
         })
     });
     let deadline = Instant::now() + timeout;
+    let mut backoff = Duration::from_millis(2);
+    let mut saw_eof = false;
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -885,12 +894,34 @@ fn run_command_cancellable(
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
-                if Instant::now() >= deadline {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err("Timed out transcribing recording on this device.".into());
                 }
-                std::thread::sleep(Duration::from_millis(40));
+                let wait = backoff.min(remaining);
+                if !saw_eof {
+                    let (lock, cv) = &*stdout_eof;
+                    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let done = if *guard {
+                        true
+                    } else {
+                        let (g, _) = cv
+                            .wait_timeout(guard, wait)
+                            .unwrap_or_else(|e| e.into_inner());
+                        *g
+                    };
+                    if done {
+                        saw_eof = true;
+                        backoff = Duration::from_millis(1);
+                    } else {
+                        backoff = (backoff * 2).min(Duration::from_millis(40));
+                    }
+                } else {
+                    std::thread::sleep(wait);
+                    backoff = (backoff * 2).min(Duration::from_millis(40));
+                }
             }
             Err(e) => {
                 let _ = child.kill();

@@ -530,7 +530,7 @@ impl WorkspaceWindow {
                 if run.is_some_and(|r| self.quick_bar_run_active(r)) {
                     return;
                 }
-                if self.service.workspace_agent_snapshot().missing_local_model {
+                if !self.service.workspace_chat_route_status().1 {
                     return self.end_call(window, cx);
                 }
                 ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {

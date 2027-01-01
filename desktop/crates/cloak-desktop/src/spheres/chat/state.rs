@@ -936,7 +936,7 @@ impl SearchCache {
 pub(crate) struct ProjectRailCache {
     pub key: Option<(String, u64, PathBuf)>,
     pub scan_gen: u64,
-    pub entries: Vec<ProjectRailEntry>,
+    pub entries: Arc<[ProjectRailEntry]>,
     pub truncated: bool,
     pub scanning: bool,
     pub error: Option<String>,
@@ -1007,6 +1007,9 @@ impl ChatSessionUi {
 
 pub(crate) struct ChatUiState {
     pub(super) scroller: TranscriptScroller,
+    pub(super) sidebar_list: ListState,
+    pub(super) sidebar_sig: std::cell::Cell<(u64, u64)>,
+    pub(super) rail_scroll: UniformListScrollHandle,
     pub diff_state: Entity<DiffState>,
     pub diff_mode: DiffMode,
     pub diff_soft_wrap: bool,
@@ -1051,6 +1054,9 @@ impl ChatUiState {
         let mut inp = |ph, cap| cx.new(|cx| InputCap::capped_input(w, cx, ph, cap));
         Self {
             scroller,
+            sidebar_list: ListState::new(0, ListAlignment::Top, px(34.)),
+            sidebar_sig: std::cell::Cell::new((0, 0)),
+            rail_scroll: UniformListScrollHandle::new(),
             diff_state,
             diff_mode: DiffMode::Unified,
             diff_soft_wrap: true,
