@@ -641,7 +641,7 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        let header = PageHeader::new("Local Benchmarks")
+        let header = PageHeader::new("Benchmarks")
             .subtitle(hw_sub)
             .posture("Loopback only · 0 bytes out", PrivacyBadgeTone::LocalOnly)
             .right(refresh)

@@ -1155,7 +1155,7 @@ impl WorkspaceWindow {
             ),
             mode,
         );
-        let hdr = PageHeader::new("Offline Data")
+        let hdr = PageHeader::new("Offline Packs")
             .subtitle("Datasets download directly from their publishers. Runtime packs are verified before use.")
             .posture(
                 connection,

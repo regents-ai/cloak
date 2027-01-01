@@ -393,7 +393,7 @@ impl WorkspaceWindow {
         let tokens = ThemeTokens::of(cx);
         let (parent, page) = if self.help_open {
             (None, "Cloak Guide")
-        } else if locked || layout.is_narrow() {
+        } else if locked {
             (None, self.active_sphere.rail_label())
         } else if self.active_sphere == CloakSphere::Chat {
             (
@@ -403,17 +403,18 @@ impl WorkspaceWindow {
         } else {
             crate::router::destination_labels(&self.current_destination(cx))
         };
+        let parent = parent.filter(|p| *p != page);
         h_flex()
             .min_w_0()
             .gap_2()
             .items_center()
             .text_sm()
             .when_some(parent, |r, label| {
-                r.child(Self::sphere_rail_icon(self.active_sphere, tokens.muted_fg))
-                    .child(div().text_color(tokens.muted_fg).child(label))
-                    .child(
-                        BrandMark::icon(LucideIcon::ChevronRight, 12.).text_color(tokens.muted_fg),
-                    )
+                r.when(!layout.is_compact(), |r| {
+                    r.child(Self::sphere_rail_icon(self.active_sphere, tokens.muted_fg))
+                })
+                .child(div().text_color(tokens.muted_fg).child(label))
+                .child(BrandMark::icon(LucideIcon::ChevronRight, 12.).text_color(tokens.muted_fg))
             })
             .child(div().min_w_0().truncate().font_semibold().child(page))
     }

@@ -352,7 +352,7 @@ impl WorkspaceWindow {
 
         let mut form = page_form(
             "local-access-page",
-            "Local Access",
+            "Device Access",
             "Manage connections and opt-in on-device sources for Local chats.",
             None,
             None,

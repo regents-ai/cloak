@@ -3,8 +3,15 @@
 use super::*;
 use cloak_ui_kit::BrandMark;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum QuickBarPlacement {
+    TopDock,
+    InlineVoice,
+}
+
 pub(super) fn render_quick_bar_strip(
     win: &WorkspaceWindow,
+    placement: QuickBarPlacement,
     window: &mut Window,
     cx: &mut Context<WorkspaceWindow>,
 ) -> (Option<Button>, AnyElement) {
@@ -560,8 +567,12 @@ pub(super) fn render_quick_bar_strip(
                 }),
             )
         });
+    let inline_mic = (placement == QuickBarPlacement::InlineVoice)
+        .then(|| mic.take())
+        .flatten();
     let actions = UiSurface::row_wrap()
         .gap_1()
+        .children(inline_mic)
         .when_some(qb.review.as_ref(), |row, _| {
             row.child(
                 Btn::symbol(
@@ -751,18 +762,32 @@ pub(super) fn render_quick_bar_strip(
             .children(sent)
             .children(inline_panel)
     });
+    let tokens = cloak_ui_kit::ThemeTokens::of(cx);
     let strip = v_flex()
         .id("quick-bar-surface")
         .w_full()
         .flex_shrink_0()
-        .max_h((window.viewport_size().height * 0.72).max(px(220.)))
-        .overflow_y_scroll()
-        .px_4()
-        .py_2()
         .gap_2()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().background)
+        .when_else(
+            placement == QuickBarPlacement::InlineVoice,
+            |s| {
+                s.rounded(px(cloak_ui_kit::ThemeTokens::RADIUS_CARD))
+                    .border_1()
+                    .border_color(tokens.border_subtle)
+                    .bg(tokens.card_surface)
+                    .px_4()
+                    .py_3()
+            },
+            |s| {
+                s.max_h((window.viewport_size().height * 0.72).max(px(220.)))
+                    .overflow_y_scroll()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().background)
+            },
+        )
         .on_action(
             cx.listener(|this, _: &gpui_kit::base::input::Escape, window, cx| {
                 this.escape_quick_bar(window, cx);

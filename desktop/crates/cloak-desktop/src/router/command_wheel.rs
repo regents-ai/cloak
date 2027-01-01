@@ -420,6 +420,34 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    fn voice_bar_embedded_in_local_voice(&self, cx: &App) -> bool {
+        !self.session.read(cx).locked
+            && self.active_context_prompt.is_none()
+            && !self.onboarding.modal_open
+            && !self.is_any_break_ui_active(cx)
+            && self.voice_available
+            && self.on_local_voice_page(cx)
+            && self.active_review.is_none()
+    }
+
+    pub(crate) fn render_embedded_voice_hero(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.voice_bar_embedded_in_local_voice(cx) {
+            return None;
+        }
+        self.ensure_quick_bar_input(window, cx);
+        let (_, bar) = quick_bar::render_quick_bar_strip(
+            self,
+            quick_bar::QuickBarPlacement::InlineVoice,
+            window,
+            cx,
+        );
+        Some(bar)
+    }
+
     /// Permission requests take precedence over the Command Wheel and Quick Bar.
     pub(crate) fn render_voice_bar(
         &self,
@@ -430,17 +458,11 @@ impl WorkspaceWindow {
             || self.active_context_prompt.is_some()
             || self.onboarding.modal_open
             || self.is_any_break_ui_active(cx)
+            || self.voice_bar_embedded_in_local_voice(cx)
         {
             return (None, None);
         }
-        let open = self.is_quick_bar_open(cx);
-        if !open
-            && self.voice_available
-            && self.on_local_voice_page(cx)
-            && self.active_review.is_none()
-        {
-            self.ensure_quick_bar_input(window, cx);
-        } else if !open {
+        if !self.is_quick_bar_open(cx) {
             let mic = self.voice_available.then(|| {
                 Btn::symbol(
                     "quick-bar-mic",
@@ -453,7 +475,12 @@ impl WorkspaceWindow {
             });
             return (mic, None);
         }
-        let (mic, bar) = quick_bar::render_quick_bar_strip(self, window, cx);
+        let (mic, bar) = quick_bar::render_quick_bar_strip(
+            self,
+            quick_bar::QuickBarPlacement::TopDock,
+            window,
+            cx,
+        );
         (mic, Some(bar))
     }
 

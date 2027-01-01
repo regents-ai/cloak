@@ -243,7 +243,7 @@ impl WorkspaceWindow {
                 cx,
             ));
 
-        let header = PageHeader::new("Local Models")
+        let header = PageHeader::new("Models")
             .posture(s.posture_label, s.posture_tone)
             .right(right_actions)
             .render(cx);
