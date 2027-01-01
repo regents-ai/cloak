@@ -120,7 +120,8 @@ jobs:
           cargo test --manifest-path core/Cargo.toml -p cloak-core --features linux-keyring
           cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --manifest-path core/Cargo.toml -p cloak-core --features linux-keyring --all-targets -- -D warnings
-      - name: Save Rust build files for the next verification
+      - &save-rust-build
+        name: Save Rust build files for the next verification
         if: steps.rust-build.outputs.save != ''
         uses: ./.github/actions/cargo-build/save
         with:
@@ -183,11 +184,7 @@ jobs:
         run: |
           (cd handoff && go test ./...)
           (cd guest/runner && go test -race ./...)
-      - name: Save Rust build files for the next verification
-        if: steps.rust-build.outputs.save != ''
-        uses: ./.github/actions/cargo-build/save
-        with:
-          name: ${{ steps.rust-build.outputs.save }}
+      - *save-rust-build
 
   linux-tauri-smoke:
     name: Linux (${{ matrix.arch }}) Tauri Shell & Bundle Smoke
@@ -253,11 +250,7 @@ jobs:
         run: |
           pnpm tauri build --config src-tauri/tauri.linux.conf.json --bundles ${{ matrix.bundles }}
           find src-tauri/target/release/bundle -maxdepth 3 -type f -ls
-      - name: Save Rust build files for the next verification
-        if: steps.rust-build.outputs.save != ''
-        uses: ./.github/actions/cargo-build/save
-        with:
-          name: ${{ steps.rust-build.outputs.save }}
+      - *save-rust-build
 
   linux-installed-smoke:
     name: Linux (Ubuntu 24.04 x64) Installed .deb Runtime Smoke
@@ -336,8 +329,4 @@ jobs:
           name: linux-installed-smoke-report
           path: linux-installed-smoke-report.json
           if-no-files-found: warn
-      - name: Save Rust build files for the next verification
-        if: steps.rust-build.outputs.save != ''
-        uses: ./.github/actions/cargo-build/save
-        with:
-          name: ${{ steps.rust-build.outputs.save }}
+      - *save-rust-build

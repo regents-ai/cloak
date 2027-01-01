@@ -212,7 +212,8 @@ jobs:
           name: gpui-parity-evidence-macos
           path: ${{ runner.temp }}/parity-macos
           retention-days: 14
-      - name: Save Rust build files for the next verification
+      - &save-rust-build
+        name: Save Rust build files for the next verification
         if: steps.rust-build.outputs.save != ''
         uses: ./.github/actions/cargo-build/save
         with:
@@ -267,11 +268,7 @@ jobs:
           bash -n desktop/scripts/build_macos_dev.sh
           python3 -m py_compile web-tools/build.py web-tools/cloak_web.py
           ./desktop/scripts/build_macos_dev.sh --no-install --debug Z
-      - name: Save Rust build files for the next verification
-        if: steps.rust-build.outputs.save != ''
-        uses: ./.github/actions/cargo-build/save
-        with:
-          name: ${{ steps.rust-build.outputs.save }}
+      - *save-rust-build
 
   windows-x64-check:
     name: Windows x64 MSVC (GPUI Clippy & Tests)
@@ -329,11 +326,7 @@ jobs:
           name: gpui-parity-evidence-windows
           path: ${{ runner.temp }}/parity-windows
           retention-days: 14
-      - name: Save Rust build files for the next verification
-        if: steps.rust-build.outputs.save != ''
-        uses: ./.github/actions/cargo-build/save
-        with:
-          name: ${{ steps.rust-build.outputs.save }}
+      - *save-rust-build
 
   windows-x64-bundle:
     name: Windows x64 MSVC (Verification Build & Packaging)
@@ -401,11 +394,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/gpui/check_bundle_probe.py --self-test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Save Rust build files for the next verification
-        if: steps.rust-build.outputs.save != ''
-        uses: ./.github/actions/cargo-build/save
-        with:
-          name: ${{ steps.rust-build.outputs.save }}
+      - *save-rust-build
 
   linux-x64-check:
     name: Linux x64 Ubuntu 24.04 (GPUI Clippy & Tests)
@@ -481,11 +470,7 @@ jobs:
           name: gpui-parity-evidence-linux
           path: ${{ runner.temp }}/parity-linux
           retention-days: 14
-      - name: Save Rust build files for the next verification
-        if: steps.rust-build.outputs.save != ''
-        uses: ./.github/actions/cargo-build/save
-        with:
-          name: ${{ steps.rust-build.outputs.save }}
+      - *save-rust-build
 
   linux-x64-bundle:
     name: Linux x64 Ubuntu 24.04 (Verification Build & Packaging)
@@ -560,8 +545,4 @@ jobs:
           bash -n desktop/packaging/linux/AppRun.template
           grep -Fq 'CLOAK_WEB_HELPER_BIN' desktop/packaging/linux/AppRun.template
           grep -Fq 'usr/lib/regents-cloak/web-tools/cloak-web' desktop/packaging/linux/AppRun.template
-      - name: Save Rust build files for the next verification
-        if: steps.rust-build.outputs.save != ''
-        uses: ./.github/actions/cargo-build/save
-        with:
-          name: ${{ steps.rust-build.outputs.save }}
+      - *save-rust-build

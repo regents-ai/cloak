@@ -82,7 +82,8 @@ jobs:
 
       - name: Clippy check shared Rust core workspace
         run: cargo clippy --manifest-path core/Cargo.toml --all-targets -- -D warnings
-      - name: Save Rust build files for the next verification
+      - &save-rust-build
+        name: Save Rust build files for the next verification
         if: steps.rust-build.outputs.save != ''
         uses: ./.github/actions/cargo-build/save
         with:
@@ -128,11 +129,7 @@ jobs:
       - name: Unit-test cloak-wallet on Windows
         working-directory: wallet
         run: cargo test --locked -p cloak-wallet --lib
-      - name: Save Rust build files for the next verification
-        if: steps.rust-build.outputs.save != ''
-        uses: ./.github/actions/cargo-build/save
-        with:
-          name: ${{ steps.rust-build.outputs.save }}
+      - *save-rust-build
 
   windows-tauri-shell:
     name: Windows Tauri Frontend & Rust Shell
@@ -183,11 +180,7 @@ jobs:
           cargo clippy --manifest-path windows/src-tauri/Cargo.toml --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --manifest-path windows/src-tauri/Cargo.toml
-      - name: Save Rust build files for the next verification
-        if: steps.rust-build.outputs.save != ''
-        uses: ./.github/actions/cargo-build/save
-        with:
-          name: ${{ steps.rust-build.outputs.save }}
+      - *save-rust-build
 
   handoff-go-tests:
     name: Windows cloak-handoff Companion Tests
