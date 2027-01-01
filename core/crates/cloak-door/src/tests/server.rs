@@ -59,7 +59,13 @@ impl UpstreamAdapter for MockUpstream {
             let data: Vec<Value> = self
                 .models
                 .iter()
-                .map(|id| json!({"id": id, "object": "model"}))
+                .map(|id| {
+                    if route == DoorRoute::Venice {
+                        json!({"id": id, "object": "model", "pricing": {"input": 1.0, "output": 2.0}})
+                    } else {
+                        json!({"id": id, "object": "model"})
+                    }
+                })
                 .collect();
             Ok(serde_json::to_vec(&json!({"object": "list", "data": data})).unwrap())
         })
@@ -1073,7 +1079,12 @@ async fn hermes_session_affinity_preserves_cache_control_and_routes_local_aux() 
                 } else {
                     "cloud-hermes"
                 };
-                Ok(serde_json::to_vec(&json!({"object": "list", "data": [{"id": id}]})).unwrap())
+                let entry = if route == DoorRoute::Venice {
+                    json!({"id": id, "pricing": {"input": 1.0, "output": 2.0}})
+                } else {
+                    json!({"id": id})
+                };
+                Ok(serde_json::to_vec(&json!({"object": "list", "data": [entry]})).unwrap())
             })
         }
         fn complete<'a>(
@@ -1284,7 +1295,11 @@ async fn hermes_phase2_cached_tokens_and_remote_mcp_bridge_enforcement() {
     impl UpstreamAdapter for CachedUpstream {
         fn list_models<'a>(&'a self, _: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
             Box::pin(async move {
-                Ok(serde_json::to_vec(&json!({"object": "list", "data": [{"id": "m1"}]})).unwrap())
+                Ok(serde_json::to_vec(&json!({
+                    "object": "list",
+                    "data": [{"id": "m1", "pricing": {"input": 1.0, "output": 2.0}}]
+                }))
+                .unwrap())
             })
         }
         fn complete<'a>(
