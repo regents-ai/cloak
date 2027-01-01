@@ -6,8 +6,11 @@ use cloak_core::predict::{
     desk::Mode,
 };
 use cloak_platform::chrome::CloakDestination;
-use cloak_ui_kit::{Btn, UiSurface};
-use gpui_kit::{component::button::Button, *};
+use cloak_ui_kit::{Btn, UiSurface as Ui};
+use gpui_kit::{
+    component::{Sizable as _, button::Button},
+    *,
+};
 
 #[derive(Default, Clone)]
 pub(super) enum Page {
@@ -34,42 +37,44 @@ impl Page {
         mode: Mode,
         cx: &mut Context<WorkspaceWindow>,
     ) -> Button {
-        Btn::v_ghost(
-            id,
-            label,
-            move |w: &mut WorkspaceWindow, cx| w.show_predict_page(mode, self.clone(), cx),
-            cx,
-        )
+        let go = cx.listener(move |w, _, _, cx| w.show_predict_page(mode, self.clone(), cx));
+        Btn::ghost(id, label, go)
     }
 }
 
 impl WorkspaceWindow {
-    fn show_predict_page(&self, mode: Mode, page: Page, cx: &mut Context<Self>) {
+    pub(super) fn show_predict_page(&self, mode: Mode, page: Page, cx: &mut Context<Self>) {
         self.update_local_ui(cx, |ui| {
             ui.predict_page[mode as usize] = page;
             ui.quill_notice = None;
         });
     }
 
-    pub(super) fn ask_predict(
+    pub(super) fn refine_prediction(
         id: impl Into<ElementId>,
-        label: &'static str,
         mode: Mode,
         topic: String,
         date: String,
         cx: &mut Context<Self>,
     ) -> Button {
-        Btn::view(
-            id,
-            label,
-            Btn::Primary,
-            topic.is_empty(),
-            move |this: &mut Self, cx| match Brief::new(mode, &topic, &date) {
-                Ok(b) => this.show_predict_page(mode, Page::Assist(b, Reply::Choose), cx),
-                Err(e) => this.update_local_ui(cx, |ui| ui.quill_notice = Some(e)),
-            },
-            cx,
-        )
+        let empty = topic.is_empty();
+        let open = cx.listener(move |this, _, _, cx| this.open_ai_draft(mode, &topic, &date, cx));
+        Btn::of(id, "Refine with AI", Btn::Primary, empty, open)
+            .small()
+            .h_8()
+    }
+
+    pub(super) fn open_ai_draft(
+        &self,
+        mode: Mode,
+        topic: &str,
+        date: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match Brief::new(mode, topic, date) {
+            Ok(b) => self.show_predict_page(mode, Page::Assist(b, Reply::Choose), cx),
+            Err(e) => self.update_local_ui(cx, |ui| ui.quill_notice = Some(e)),
+        }
     }
 
     fn predict_chat(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
@@ -113,7 +118,7 @@ impl WorkspaceWindow {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+        if !self.quill_editable(cx) {
             return;
         }
         self.saved_work.update(cx, |e, cx| e.sync(w, cx));
@@ -129,7 +134,7 @@ impl WorkspaceWindow {
     }
 
     fn check_prediction(&self, b: Brief, cx: &mut Context<Self>) {
-        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+        if !self.quill_editable(cx) {
             return;
         }
         let service = self.service.clone();
@@ -146,69 +151,56 @@ impl WorkspaceWindow {
 
     pub(super) fn predict_assist(&self, b: Brief, reply: Reply, cx: &mut Context<Self>) -> Div {
         let mode = b.mode;
-        let mut panel = UiSurface::col()
-            .gap_3()
-            .child(UiSurface::heading_sm(b.topic.clone()));
-        let mut bar = UiSurface::row_wrap();
+        let mut panel = Ui::col().gap_3().child(Ui::heading_sm(b.topic.clone()));
+        let mut bar = Ui::row_wrap();
         match reply {
             Reply::Choose => {
-                panel = panel.child(UiSurface::quiet_wrap(
-                    "Review before sending. Earlier chats stay out of this draft.",
+                panel = panel.child(Ui::quiet_wrap(
+                    "Choose where to open a new chat. You can edit the question before sending it.",
                     cx,
                 ));
                 for (id, label, cloud) in [
-                    ("predict-local", "On device", false),
-                    ("predict-cloud", "Cloud", true),
+                    ("predict-local", "Open local chat", false),
+                    ("predict-cloud", "Open cloud chat", true),
                 ] {
                     let brief = b.clone();
-                    bar = bar.child(Btn::v_win_act(
-                        id,
-                        label,
-                        Btn::Secondary,
-                        move |this: &mut Self, w, cx| this.request_prediction(&brief, cloud, w, cx),
-                        cx,
-                    ));
+                    let style = if cloud { Btn::Secondary } else { Btn::Primary };
+                    let open = cx.listener(move |this, _, w, cx| {
+                        this.request_prediction(&brief, cloud, w, cx)
+                    });
+                    bar = bar.child(Btn::act(id, label, style, open).small().h_8());
                 }
-                bar = bar.child(Btn::view(
-                    "predict-desktop",
-                    "Copy for ChatGPT or Claude",
-                    Btn::Secondary,
-                    false,
-                    move |this: &mut Self, cx| {
-                        if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
-                            cx.write_to_clipboard(ClipboardItem::new_string(b.desktop_request()));
-                            let page = Page::Assist(b.clone(), Reply::Desktop);
-                            this.show_predict_page(mode, page, cx);
-                        }
-                    },
-                    cx,
-                ));
+                let copy = cx.listener(move |this, _, _, cx| {
+                    if this.quill_editable(cx) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(b.desktop_request()));
+                        this.show_predict_page(mode, Page::Assist(b.clone(), Reply::Desktop), cx);
+                    }
+                });
+                let button = Btn::ghost("predict-desktop", "Copy prompt", copy);
+                bar = bar.child(button.small().h_8());
             }
             Reply::Desktop => {
-                panel = panel.child(UiSurface::quiet_wrap(
-                    "Copied. Paste into your desktop agent, then bring its reply here.",
+                panel = panel.child(Ui::quiet_wrap(
+                    "Paste the prompt into ChatGPT or Claude, then copy the reply and paste it here.",
                     cx,
                 ));
                 let brief = b.clone();
-                bar = bar.child(Btn::v_primary(
+                let paste = cx.listener(move |this, _, _, cx| {
+                    if this.quill_editable(cx) {
+                        let text = cx.read_from_clipboard().and_then(|item| item.text());
+                        this.receive_prediction(&brief, text, cx);
+                    }
+                });
+                bar = bar.child(Btn::act(
                     "predict-paste",
                     "Paste reply",
-                    false,
-                    move |this: &mut Self, cx| {
-                        if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
-                            let text = cx.read_from_clipboard().and_then(|item| item.text());
-                            this.receive_prediction(&brief, text, cx);
-                        }
-                    },
-                    cx,
+                    Btn::Primary,
+                    paste,
                 ));
                 if mode.watches() {
-                    bar = bar.child(Btn::v_ghost(
-                        "predict-inbox",
-                        "Check connected agent",
-                        move |this: &mut Self, cx| this.check_prediction(b.clone(), cx),
-                        cx,
-                    ));
+                    let check =
+                        cx.listener(move |this, _, _, cx| this.check_prediction(b.clone(), cx));
+                    bar = bar.child(Btn::ghost("predict-inbox", "Check connected agent", check));
                 }
             }
             Reply::Chat(id) => {
@@ -218,36 +210,40 @@ impl WorkspaceWindow {
                     }) {
                         match b.parse_chat(&message.content) {
                             Ok(draft) => return Self::suggestion(b, draft, cx),
-                            Err(e) => panel = panel.child(UiSurface::quiet_wrap(e, cx)),
+                            Err(e) => panel = panel.child(Ui::quiet_wrap(e, cx)),
                         }
                     }
                     if t.run_state.is_active() {
-                        panel = panel.child(UiSurface::quiet("Waiting for your AI…", cx));
+                        panel = panel.child(Ui::quiet("Waiting for your AI…", cx));
                     }
-                    bar = bar.child(Btn::act(
+                    let resume =
+                        cx.listener(move |this, _, w, cx| this.predict_chat(id.clone(), w, cx));
+                    let button = Btn::act(
                         "predict-resume",
                         "Open draft in Chat",
                         Btn::Secondary,
-                        cx.listener(move |this, _, w, cx| this.predict_chat(id.clone(), w, cx)),
-                    ));
+                        resume,
+                    );
+                    bar = bar.child(button);
                 } else {
-                    panel = panel.child(UiSurface::quiet_wrap(
-                        "This chat is no longer available.",
-                        cx,
-                    ));
+                    panel = panel.child(Ui::quiet_wrap("This chat is no longer available.", cx));
                 }
             }
             Reply::Ready(draft) => return Self::suggestion(b, draft, cx),
         }
-        bar = bar.child(Page::Home.button("predict-done", "Back", mode, cx));
-        panel.child(bar)
+        let back = Page::Home.button("predict-done", "← Back", mode, cx);
+        Ui::col()
+            .gap_3()
+            .child(Ui::row_wrap().child(back))
+            .child(panel)
+            .child(bar)
     }
 
     fn suggestion(b: Brief, s: Suggestion, cx: &mut Context<Self>) -> Div {
         let mode = b.mode;
-        let mut panel = UiSurface::col()
+        let mut panel = Ui::col()
             .gap_3()
-            .child(UiSurface::quiet_wrap(format!("Original · {}", b.topic), cx));
+            .child(Ui::quiet_wrap(format!("Original · {}", b.topic), cx));
         for (id, label, topic, date) in [
             ("use-question", "Use question", s.question, s.until),
             ("use-search", "Use search", s.search, None),
@@ -256,29 +252,24 @@ impl WorkspaceWindow {
                 continue;
             };
             let date = date.map(|d| d.to_string()).unwrap_or_default();
-            panel = panel.child(UiSurface::heading_sm(text.clone()));
+            panel = panel.child(Ui::heading_sm(text.clone()));
             if !date.is_empty() {
-                panel = panel.child(UiSurface::quiet(format!("Through {date} UTC"), cx));
+                panel = panel.child(Ui::quiet(format!("Through {date} UTC"), cx));
             }
-            panel = panel.child(UiSurface::row_wrap().child(Btn::act(
-                id,
-                label,
-                Btn::Secondary,
-                cx.listener(move |this, _, w, cx| {
-                    let fields = local_ui_entity(&this.window_id, cx).read(cx).quill_question
-                        [mode as usize]
-                        .clone();
-                    if let Some((query, until)) = fields {
-                        query.update(cx, |s, cx| s.set_value(text.clone(), w, cx));
-                        if !date.is_empty() {
-                            until.update(cx, |s, cx| s.set_value(date.clone(), w, cx));
-                        }
-                        this.show_predict_page(mode, Page::Home, cx);
+            let use_draft = cx.listener(move |this, _, w, cx| {
+                let state = local_ui_entity(&this.window_id, cx);
+                if let Some((query, until)) = state.read(cx).quill_question[mode as usize].clone() {
+                    query.update(cx, |s, cx| s.set_value(text.clone(), w, cx));
+                    if !date.is_empty() {
+                        until.update(cx, |s, cx| s.set_value(date.clone(), w, cx));
                     }
-                }),
-            )));
+                    this.show_predict_page(mode, Page::Home, cx);
+                }
+            });
+            let accept = Btn::act(id, label, Btn::Secondary, use_draft);
+            panel = panel.child(Ui::row_wrap().child(accept));
         }
         let discard = Page::Home.button("predict-done", "Discard", mode, cx);
-        panel.child(UiSurface::row_wrap().child(discard))
+        panel.child(Ui::row_wrap().child(discard))
     }
 }

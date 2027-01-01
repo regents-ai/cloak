@@ -1,16 +1,25 @@
 //! Personal memory and prediction controls for the Quill workspace.
 use super::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
-use cloak_core::predict::desk::Mode;
+use cloak_core::predict::desk::{Mode, Prepare};
 use cloak_desktop_service::domains::quill::{Edit, Prediction, QuillAction, daily::Change};
-use cloak_platform::chrome::{CloakDestination, LocalSubRoute, QuillSubRoute};
-use cloak_ui_kit::{Btn, FormPageBuilder, Format, NoticeTone, PageHeader, UiSurface};
+use cloak_platform::chrome::{
+    CloakDestination as Destination,
+    LocalSubRoute::{self, AiProfile, MemoryProjects},
+    QuillSubRoute, RegentsSubRoute,
+};
+use cloak_ui_kit::{Btn, FormPageBuilder, Format, NoticeTone, PageHeader, UiSurface as Ui};
 use gpui_kit::component::{
     Sizable as _,
     button::Button,
     input::{Input, InputEvent},
 };
 use gpui_kit::*;
+
+pub(super) enum Rows {
+    Journal,
+    Markets,
+}
 
 impl WorkspaceWindow {
     pub(crate) fn set_quill_page(&mut self, page: Option<QuillSubRoute>, cx: &mut App) {
@@ -41,6 +50,10 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn quill_editable(&self, cx: &App) -> bool {
+        !self.session.read(cx).locked && !self.is_any_break_ui_active(cx)
+    }
+
     pub(super) fn quill_control(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
@@ -48,39 +61,41 @@ impl WorkspaceWindow {
         action: QuillAction,
         cx: &mut Context<Self>,
     ) -> Button {
-        Btn::view(
-            id,
-            label,
-            kind,
-            false,
-            move |this, cx| {
-                if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
-                    return;
-                }
-                let result = this.service.quill_action(action.clone());
-                this.update_local_ui(cx, |ui| {
-                    ui.quill_forget = None;
-                    if result.is_ok() {
-                        match &action {
-                            QuillAction::Open | QuillAction::Close => ui.close_quill_journal(),
-                            QuillAction::Markets(change @ (Change::Clear | Change::Samples)) => {
-                                if let Some(mode) = ui.quill_mode {
-                                    ui.predict_page[mode as usize] = Default::default();
-                                    if matches!(change, Change::Clear) {
-                                        ui.quill_question[mode as usize] = None;
-                                        ui.quill_sizing = None;
-                                        ui.quill_show_all = false;
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
+        use QuillAction::{Close, Markets, Open};
+        let apply = cx.listener(move |this, _, w, cx| {
+            if !this.quill_editable(cx) {
+                return;
+            }
+            let result = this.service.quill_action(action.clone());
+            let state = local_ui_entity(&this.window_id, cx);
+            let mode = state.read(cx).quill_mode;
+            let review = matches!(
+                action,
+                Markets(Change::Prepare(
+                    Prepare::Question(..) | Prepare::Contract(_) | Prepare::H100
+                ))
+            );
+            if result.is_ok() && review && mode.is_some_and(Mode::markets) {
+                let watches = Destination::regents_item(RegentsSubRoute::Chainagent, "watches");
+                this.navigate_destination(watches, w, cx);
+            }
+            this.update_local_ui(cx, |ui| {
+                ui.quill_forget = None;
+                ui.quill_notice = result.err();
+                match (&action, &ui.quill_notice, mode) {
+                    (Open | Close, None, _) => ui.close_quill_journal(),
+                    (Markets(Change::Clear | Change::Samples), None, Some(mode)) => {
+                        ui.predict_page[mode as usize] = Default::default();
+                        ui.quill_question[mode as usize] = None;
+                        ui.quill_sizing = None;
+                        ui.quill_markets_scroll = None;
+                        ui.quill_expiry = None;
                     }
-                    ui.quill_notice = result.err();
-                });
-            },
-            cx,
-        )
+                    _ => {}
+                }
+            });
+        });
+        Btn::act(id, label, kind, apply)
     }
 
     pub(crate) fn render_quill_journal(
@@ -99,77 +114,51 @@ impl WorkspaceWindow {
         if let Some(mode) = mode {
             return self.predict_page(mode, window, cx);
         }
-        let mut page = FormPageBuilder::new("quill-memory-page").standalone(
-            PageHeader::new("Memory")
-                .subtitle(
-                    "Review saved forecasts, project memory, and your AI profile on this device.",
-                )
-                .render(cx),
-            cx,
-        );
+        let subtitle =
+            "Review saved forecasts, project memory, and your AI profile on this device.";
+        let header = PageHeader::new("Memory").subtitle(subtitle).render(cx);
+        let mut page = FormPageBuilder::new("quill-memory-page").standalone(header, cx);
         if let Some(message) = state.read(cx).quill_notice.clone() {
             page = page.banner(NoticeTone::Neutral, "Memory", Some(message.into()), cx);
         }
-        page = page.standalone(self.quill_panel(window, cx), cx).section(
-            "quill-context",
-            "Personal context",
-            cx,
-        );
-        for (target, name, detail) in [
-            (
-                LocalSubRoute::MemoryProjects,
-                "Project memory",
-                "Inspect the files and context available to your projects.",
-            ),
-            (
-                LocalSubRoute::AiProfile,
-                "AI profile",
-                "Review what your agent knows about you and your preferences.",
-            ),
-        ] {
-            let open = Self::quill_link(
-                format!("quill-{}", target.canonical_slug()),
-                if target == LocalSubRoute::AiProfile {
-                    "Open AI profile"
-                } else {
-                    "Open project memory"
-                },
-                Btn::Ghost,
-                QuillSubRoute::Memory,
-                CloakDestination::Local { sub: target },
-                cx,
-            );
-            page = page.sub(name, detail, open, cx);
-        }
+        let panel = self.quill_panel(window, cx);
+        page = page
+            .standalone(panel, cx)
+            .section("quill-context", "Personal context", cx);
+        let open = |sub: LocalSubRoute, label| {
+            let id = format!("quill-{}", sub.canonical_slug());
+            let dest = Destination::Local { sub };
+            Self::quill_link(id, label, Btn::Ghost, QuillSubRoute::Memory, dest, cx)
+        };
+        let projects = open(MemoryProjects, "Open project memory");
+        let profile = open(AiProfile, "Open AI profile");
+        let files = "Inspect the files and context available to your projects.";
+        let details = "Review what your agent knows about you and your preferences.";
+        page =
+            page.sub("Project memory", files, projects, cx)
+                .sub("AI profile", details, profile, cx);
         page.finish_scroll(cx).into_any_element()
     }
 
     fn quill_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let card = UiSurface::card("quill-journal", cx);
+        let mut card = Ui::card("quill-journal", cx);
+        let state = local_ui_entity(&self.window_id, cx);
         let view = self.quill_display(Mode::default(), cx);
-        if !view
+        // Another window can close the journal or remove its last entry.
+        let visible = view
             .as_ref()
-            .is_some_and(|v| v.open && (!v.records.is_empty() || v.hidden_records > 0))
-        {
-            // Another window can close the journal or remove its last entry.
-            let state = local_ui_entity(&self.window_id, cx);
-            let ui = state.read(cx);
-            if ui.quill_forget.is_some() || ui.quill_filter.is_some() {
-                state.update(cx, |ui, _| ui.close_quill_journal());
-            }
+            .is_some_and(|v| v.open && (!v.records.is_empty() || v.hidden_records > 0));
+        let ui = state.read(cx);
+        if !visible && (ui.quill_forget.is_some() || ui.quill_filter.is_some()) {
+            state.update(cx, |ui, _| ui.close_quill_journal());
         }
         let Some(view) = view else {
-            return card.child(UiSurface::quiet(
-                "Quill is unavailable while locked or in Paranoid Mode.",
-                cx,
-            ));
+            let locked = "Quill is unavailable while locked or in Paranoid Mode.";
+            return card.child(Ui::quiet(locked, cx));
         };
-        let mut card = card;
         if view.cleanup_failed {
-            card = card.child(UiSurface::quiet(
-                "Some forecasts need cleanup. Reopen the journal to retry.",
-                cx,
-            ));
+            let hint = "Some forecasts need cleanup. Reopen the journal to retry.";
+            card = card.child(Ui::quiet(hint, cx));
         }
         let (label, kind, action) = if view.open {
             ("Close journal", Btn::Secondary, QuillAction::Close)
@@ -177,41 +166,29 @@ impl WorkspaceWindow {
             ("Open journal", Btn::Primary, QuillAction::Open)
         };
         let toggle = Self::quill_control("quill-memory", label, kind, action, cx);
-        let journal_note = if view.open {
-            "Only forecasts you save in Chat appear here. Close the journal to hide them."
-        } else {
-            "Only forecasts you save in Chat appear here. Open the journal to review or forget them."
-        };
+        let journal_note = "Open the journal to review or forget forecasts you saved in Chat. Close it to hide them.";
         card = card
-            .child(UiSurface::heading_sm("Saved forecasts"))
-            .child(UiSurface::quiet(journal_note, cx))
-            .child(UiSurface::row_wrap().child(toggle));
+            .child(Ui::heading_sm("Saved forecasts"))
+            .child(Ui::quiet(journal_note, cx))
+            .child(Ui::row_wrap().child(toggle));
         if !view.open {
             return card;
         }
         if view.hidden_records > 0 {
-            card = card.child(UiSurface::quiet(
-                "Some forecasts are hidden while their source chats are unavailable.",
-                cx,
-            ));
-            if view.records.is_empty() {
-                return card;
-            }
+            let hidden = "Some forecasts are hidden while their source chats are unavailable.";
+            card = card.child(Ui::quiet(hidden, cx));
+        } else if view.records.is_empty() {
+            let hint = "In Predict options, turn on My words for a saved chat. Then choose Save my call in Chat.";
+            return card.child(Ui::quiet(hint, cx));
         }
         if view.records.is_empty() {
-            return card.child(UiSurface::quiet(
-                "Nothing saved yet. In Predict, enable Conviction for a saved chat. Choose Save my call on a forecast in Chat.",
-                cx,
-            ));
+            return card;
         }
-        let state = local_ui_entity(&self.window_id, cx);
         let pending = state.read(cx).quill_forget;
         let unread = view.records.iter().filter(|r| r.unread).count();
-        card = card.child(UiSurface::heading_sm(format!(
-            "{} saved  ·  {} new",
-            Format::thousands(view.records.len() as u64),
-            Format::thousands(unread as u64)
-        )));
+        let count = Format::thousands(view.records.len() as u64);
+        let new = Format::thousands(unread as u64);
+        card = card.child(Ui::heading_sm(format!("{count} saved  ·  {new} new")));
         let filter = state.read(cx).quill_filter.clone().unwrap_or_else(|| {
             let field = cx
                 .new(|cx| cloak_ui_kit::InputCap::capped_input(window, cx, "Search forecasts", 96));
@@ -253,42 +230,57 @@ impl WorkspaceWindow {
                 query.split_whitespace().all(|word| search.contains(word))
             });
             if records.is_empty() {
-                return card.child(UiSurface::quiet("No matching forecasts.", cx));
+                return card.child(Ui::quiet("No matching forecasts.", cx));
             }
-            card = card.child(UiSurface::quiet(
-                cloak_ui_kit::Format::plural(records.len(), "match", "matches"),
+            card = card.child(Ui::quiet(
+                Format::plural(records.len(), "match", "matches"),
                 cx,
             ));
         }
-        // Quotes, revisions and the confirmation row have different heights.
-        if records.len() <= 5 {
-            return card.children(
-                records
-                    .iter()
-                    .map(|entry| Self::forecast_row(entry, pending, cx)),
-            );
+        let row = move |entry: &Prediction, cx: &mut Context<Self>| {
+            Self::forecast_row(entry, pending, cx)
+        };
+        card.children(self.quill_rows(Rows::Journal, records, row, window, cx))
+    }
+
+    // Short lists scroll with the page. For longer lists GPUI measures each
+    // visible row and estimates the rest so a long scroll never skips items.
+    pub(super) fn quill_rows<T: 'static>(
+        &self,
+        list: Rows,
+        rows: Vec<T>,
+        draw: impl Fn(&T, &mut Context<Self>) -> Div + 'static,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let count = rows.len();
+        if count <= 5 {
+            return rows
+                .iter()
+                .map(|r| draw(r, cx).into_any_element())
+                .collect();
         }
-        let count = records.len();
-        // Unseen rows need space for a fast scroll. GPUI replaces this estimate as it draws them.
-        let estimate = window.rem_size() * 10.;
-        let scroll = state.update(cx, |ui, _| {
-            ui.quill_list
-                .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, estimate))
-                .clone()
+        let state = local_ui_entity(&self.window_id, cx);
+        let (id, estimate, scroll) = state.update(cx, |ui, _| {
+            let (id, height, slot) = match list {
+                Rows::Journal => ("quill-journal-list", 10., &mut ui.quill_list),
+                Rows::Markets => ("quill-markets-list", 9., &mut ui.quill_markets_scroll),
+            };
+            let estimate = window.rem_size() * height;
+            let scroll =
+                slot.get_or_insert_with(|| ListState::new(0, ListAlignment::Top, estimate));
+            (id, estimate, scroll.clone())
         });
-        let row = cx.processor(move |_, index: usize, _, cx| {
-            Self::forecast_row(&records[index], pending, cx).into_any_element()
-        });
-        card.child(Self::quill_list(
-            div()
-                .id("quill-journal-list")
-                .w_full()
-                .h((window.viewport_size().height * 0.55).clamp(px(200.), px(720.))),
-            scroll,
-            count,
-            estimate,
-            row,
-        ))
+        let render = cx.processor(move |_, i: usize, _, cx| draw(&rows[i], cx).into_any_element());
+        let height = (window.viewport_size().height * 0.55).clamp(px(200.), px(720.));
+        let container = div().id(id).w_full().h(height);
+        vec![Self::quill_list(container, scroll, count, estimate, render).into_any_element()]
+    }
+
+    pub(super) fn predict_open_chat(id: &'static str, cx: &Context<Self>) -> Button {
+        let chat = Destination::Chat { item_id: None };
+        let from = QuillSubRoute::Predict;
+        Self::quill_link(id, "Open Chat", Btn::Secondary, from, chat, cx)
     }
 
     pub(super) fn quill_source(
@@ -297,18 +289,15 @@ impl WorkspaceWindow {
         thread: String,
         cx: &mut Context<Self>,
     ) -> Button {
-        let source = CloakDestination::Chat {
-            item_id: Some(thread),
-        };
-        Btn::ghost(
-            id,
-            label,
-            cx.listener(move |this, _, w, cx| {
-                if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
-                    this.navigate_destination(source.clone(), w, cx);
-                }
-            }),
-        )
+        let open = cx.listener(move |this, _, w, cx| {
+            if this.quill_editable(cx) {
+                let chat = Destination::Chat {
+                    item_id: Some(thread.clone()),
+                };
+                this.navigate_destination(chat, w, cx);
+            }
+        });
+        Btn::ghost(id, label, open)
     }
 
     fn forecast_row(
@@ -318,86 +307,58 @@ impl WorkspaceWindow {
     ) -> Div {
         let key = entry.id;
         let version = entry.version;
-        let action = |edit| QuillAction::Edit(key, version, edit);
-        let mut controls = UiSurface::row_wrap().child(Self::quill_source(
-            format!("quill-source-{key}"),
-            "Open source chat",
-            entry.thread.clone(),
-            cx,
-        ));
-        if entry.unread {
-            controls = controls.child(Self::quill_control(
-                format!("quill-review-{key}"),
-                "Mark reviewed",
-                Btn::Secondary,
-                action(Edit::Review),
-                cx,
-            ));
-        }
-        if !entry.invalidated {
-            for (id, label, edit) in [
-                ("change", "I changed my mind", Edit::Reverse),
-                ("invalid", "I didn’t mean that", Edit::Invalidate),
-            ] {
-                controls = controls.child(Self::quill_control(
-                    format!("quill-{id}-{key}"),
-                    label,
-                    Btn::Ghost,
-                    action(edit),
-                    cx,
-                ));
-            }
+        let edit = |id: String, label: &'static str, style, change, cx: &mut Context<Self>| {
+            let action = QuillAction::Edit(key, version, change);
+            Self::quill_control(id, label, style, action, cx)
+        };
+        let mut controls = Ui::row_wrap();
+        let confirming = pending == Some(version);
+        if confirming {
+            let question = "Erase this prediction and its history? The original chat stays.";
+            let id = format!("quill-confirm-{key}");
+            let erase = edit(id, "Forget permanently", Btn::Danger, Edit::Forget, cx);
+            controls = controls.child(Ui::quiet(question, cx)).child(erase);
         } else {
-            for (yes, label) in [(true, "Correct to Yes"), (false, "Correct to No")] {
-                controls = controls.child(Self::quill_control(
-                    format!("quill-correct-{key}-{yes}"),
-                    label,
-                    Btn::Secondary,
-                    action(Edit::Correct(yes)),
-                    cx,
-                ));
+            let id = format!("quill-source-{key}");
+            let source = Self::quill_source(id, "Open source chat", entry.thread.clone(), cx);
+            controls = controls.child(source);
+            if entry.unread {
+                let id = format!("quill-review-{key}");
+                let review = edit(id, "Mark reviewed", Btn::Secondary, Edit::Review, cx);
+                controls = controls.child(review);
+            }
+            if entry.invalidated {
+                for (yes, label) in [(true, "Correct to Yes"), (false, "Correct to No")] {
+                    let id = format!("quill-correct-{key}-{yes}");
+                    let correct = edit(id, label, Btn::Secondary, Edit::Correct(yes), cx);
+                    controls = controls.child(correct);
+                }
+            } else {
+                for (id, label, change) in [
+                    ("change", "I changed my mind", Edit::Reverse),
+                    ("invalid", "I didn’t mean that", Edit::Invalidate),
+                ] {
+                    let id = format!("quill-{id}-{key}");
+                    controls = controls.child(edit(id, label, Btn::Ghost, change, cx));
+                }
             }
         }
-        if pending == Some(version) {
-            controls = UiSurface::row_wrap()
-                .child(UiSurface::quiet(
-                    "Erase this prediction and its history? The original chat stays.",
-                    cx,
-                ))
-                .child(Self::quill_control(
-                    format!("quill-confirm-{key}"),
-                    "Forget permanently",
-                    Btn::Danger,
-                    action(Edit::Forget),
-                    cx,
-                ))
-                .child(Btn::v_ghost(
-                    format!("quill-keep-{key}"),
-                    "Cancel",
-                    |this, cx| this.update_local_ui(cx, |ui| ui.quill_forget = None),
-                    cx,
-                ));
+        let (name, label) = if confirming {
+            ("keep", "Cancel")
         } else {
-            controls = controls.child(Btn::v_ghost(
-                format!("quill-forget-{key}"),
-                "Forget",
-                move |this, cx| this.update_local_ui(cx, |ui| ui.quill_forget = Some(version)),
-                cx,
-            ));
-        }
-        UiSurface::col()
+            ("forget", "Forget")
+        };
+        let toggle = cx.listener(move |this, _, _, cx| {
+            this.update_local_ui(cx, |ui| ui.quill_forget = (!confirming).then_some(version));
+        });
+        let forget = Btn::ghost(format!("quill-{name}-{key}"), label, toggle);
+        let title = Ui::section_header(entry.title.clone(), Some(entry.source.clone().into()), cx);
+        let words = Ui::selectable_text(format!("quill-words-{key}"), entry.statement.clone(), cx);
+        Ui::col()
             .py_2()
-            .child(UiSurface::section_header(
-                entry.title.clone(),
-                Some(entry.source.clone().into()),
-                cx,
-            ))
-            .child(UiSurface::selectable_text(
-                format!("quill-words-{key}"),
-                entry.statement.clone(),
-                cx,
-            ))
-            .child(UiSurface::quiet(entry.history.clone(), cx))
-            .child(controls)
+            .child(title)
+            .child(words)
+            .child(Ui::quiet(entry.history.clone(), cx))
+            .child(controls.child(forget))
     }
 }

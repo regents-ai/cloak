@@ -56,6 +56,10 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub(super) fn within_horizon(until: NaiveDate) -> bool {
+        (0..=366).contains(&(until - Utc::now().date_naive()).num_days())
+    }
+
     pub(super) fn default_until() -> NaiveDate {
         Utc::now().date_naive() + chrono::Duration::days(30)
     }
@@ -75,7 +79,7 @@ impl Plan {
                     .into(),
             );
         }
-        if !(0..=366).contains(&(until - Utc::now().date_naive()).num_days()) {
+        if !Self::within_horizon(until) {
             return Err("Choose a date from today through the next year, in UTC.".into());
         }
         let title = match &contract {
@@ -124,13 +128,8 @@ fn index(m: &Value) -> Option<String> {
         .as_u64()
         .map(|n| format!(" · March so far ${}.{:02}/hr", n / 100, n % 100))
         .unwrap_or_default();
-    let pending = m["pending_cents"]
-        .as_u64()
-        .zip(m["pending_date"].as_str()?.parse::<NaiveDate>().ok())
-        .map(|(p, on)| format!(" · Provisional ${}.{:02}/hr on {on}", p / 100, p % 100))
-        .unwrap_or_default();
     Some(format!(
-        "Ornn · Final ${}.{:02}/hr on {date}{pending} · {days}/31 March days final{mean}",
+        "Ornn · Final ${}.{:02}/hr on {date} · {days}/31 March days final{mean}",
         cents / 100,
         cents % 100
     ))
@@ -233,7 +232,15 @@ impl Watch {
         };
         let fresh = status == "Up to date"
             && checked.is_some_and(|c| c <= now + chrono::Duration::minutes(2));
-        let estimate = fresh.then(|| probability(&w["estimate"]["yes"])).flatten();
+        // An earlier hosted H100 watch could include an unconstrained percentage.
+        // Its public reading remains useful, but that probability does not.
+        let h100 = claim == H100_QUESTION && w["coinbase_contract"].is_null();
+        let legacy = h100
+            && w["measurement"].is_object()
+            && w["measurement"].get("week_sum_cents").is_none();
+        let estimate = (fresh && !h100)
+            .then(|| probability(&w["estimate"]["yes"]))
+            .flatten();
         let prior = estimate.and_then(|_| probability(&w["history"][1]["yes"]));
         let feeds = w["sources"]
             .as_array()
@@ -271,11 +278,15 @@ impl Watch {
             revision: item["revision"].as_u64()?,
             until,
             cutoff: time(&w["cutoff"]),
-            looking_for: label(&w["looking_for"], 100),
+            looking_for: label(&w["looking_for"], 100).filter(|_| !legacy),
             status,
             checked,
             next,
-            note: label(&w["note"], 300),
+            note: if legacy && fresh {
+                Some("Run on device for a forecast from confirmed prices.".into())
+            } else {
+                label(&w["note"], 300)
+            },
             estimate,
             prior,
             observation: observation.filter(|_| !w["measurement"].is_object()),

@@ -1410,7 +1410,7 @@ impl WorkspaceAgentState {
         self.cached_missing_local_model = compute_missing_from_models(&self.cached_local_models);
     }
 
-    fn resolve_explicit_selection(
+    pub(crate) fn resolve_explicit_selection(
         &self,
         route_id: &str,
         model_id: Option<&str>,

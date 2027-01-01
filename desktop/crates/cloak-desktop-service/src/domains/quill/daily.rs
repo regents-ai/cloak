@@ -2,19 +2,24 @@
 use super::{DesktopService, ServiceInner, available, broadcast_workspace_update, resolve_text};
 use crate::domains::coinbase::{CoinbaseScope, check_posture};
 pub use cloak_core::predict::{
-    BANKROLLS, Board, Evidence, GRADES, Lane, Limit, Row, SIZES,
+    BANKROLLS, Board, Evidence, Feed, Lane, Limit, Row,
     daily::{Change, Daily},
     desk,
 };
 use cloak_core::predict::{daily::Ticket, desk::Action};
 
-pub(super) fn view(g: &ServiceInner, mode: desk::Mode) -> Board {
+pub(super) fn view(g: &ServiceInner, mode: desk::Mode, verified: bool) -> Board {
     let blocked = check_posture(&g.meta, None, true)
         .err()
         .map(|e| e.to_string());
     let q = &g.skycloak.quill;
-    q.daily
-        .view(mode, q.paused, blocked, resolve_text(&g.workspace_agent))
+    q.daily.view(
+        mode,
+        q.paused,
+        blocked,
+        verified,
+        resolve_text(&g.workspace_agent),
+    )
 }
 
 pub(super) fn change(g: &mut ServiceInner, change: Change) -> Result<(), String> {
@@ -33,6 +38,7 @@ pub struct Request {
     ticket: Ticket,
     scope: CoinbaseScope,
     action: desk::Action,
+    pub tab: Option<desk::Mode>,
 }
 
 impl DesktopService {
@@ -70,6 +76,7 @@ impl DesktopService {
             ticket,
             scope,
             action,
+            tab: None,
         };
         broadcast_workspace_update(&mut g, None);
         Some(req)
@@ -83,9 +90,17 @@ impl DesktopService {
             check_posture(&g.meta, Some(req.scope), true).map_err(|e| e.to_string())
         };
         let (mut desk, known) = self.lock_inner().skycloak.quill.daily.snapshot(&req.action);
+        if let Some(tab) = req.tab {
+            desk.browse_from(tab, &req.action);
+        }
         let result = desk.read(&self.data_dir(), &req.action, known, || {
             check(&self.lock_inner())
         });
+        if matches!(req.action, Action::PaperH100)
+            && let Some(paper) = desk.paper.as_mut()
+        {
+            super::h100::assess(self, paper, || check(&self.lock_inner()).is_ok());
+        }
         let mut g = self.lock_inner();
         let allowed = check(&g).map(|_| ());
         let inner = &mut *g;

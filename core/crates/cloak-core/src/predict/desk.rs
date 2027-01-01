@@ -13,13 +13,13 @@ use chrono::{NaiveDate, Utc};
 use std::path::Path;
 use uuid::Uuid;
 
-/// Three views of one paper workspace. Changing views never starts a read.
+/// The two prediction tabs and Chainagent's separate watch manager.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
-    Predict,
+    Coinbase,
     Chainagent,
     #[default]
-    Combined,
+    Predict,
 }
 
 impl Mode {
@@ -28,7 +28,7 @@ impl Mode {
     }
 
     pub fn watches(self) -> bool {
-        self != Self::Predict
+        self != Self::Coinbase
     }
 }
 
@@ -38,11 +38,14 @@ pub struct Desk {
     pub results: Option<Vec<Choice>>,
     pub listing: Option<Listing>,
     pub quote: Option<Quote>,
+    pub contract_hint: Option<&'static str>,
     pub h100: Option<Watch>,
+    pub paper: Option<super::h100::Run>,
     pub watches: Option<Vec<Watch>>,
     pub review: Option<Review>,
     pub notice: Option<String>,
     notice_for: Mode,
+    browser_for: Option<Mode>,
     connection: Option<Connection>,
 }
 
@@ -55,13 +58,25 @@ pub enum Review {
 #[derive(Clone)]
 pub enum Action {
     Catalogue,
+    Discover,
+    PublicEvent(String),
     Search(String),
     Open(String),
     Price(String),
     Reprice(Uuid),
     H100,
+    PaperH100,
     Sync,
     Confirm(Uuid),
+}
+
+impl Action {
+    fn browses(&self) -> bool {
+        matches!(
+            self,
+            Self::Search(_) | Self::Open(_) | Self::Price(_) | Self::Reprice(_)
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -199,6 +214,16 @@ impl Desk {
         self.results.is_some() || self.listing.is_some() || self.quote.is_some()
     }
 
+    /// Keep a search and its Back history with the tab that opened them.
+    pub fn browse_from(&mut self, tab: Mode, action: &Action) {
+        if action.browses() && self.browser_for != Some(tab) {
+            self.results = None;
+            self.listing = None;
+            self.quote = None;
+            self.browser_for = Some(tab);
+        }
+    }
+
     pub fn public_question(&self, quote: &Quote) -> String {
         match &self.listing {
             Some(listing) => quote.question(&listing.event.name),
@@ -214,18 +239,41 @@ impl Desk {
             .any(|w| w.claim == chains::H100_QUESTION && w.contract.is_none())
     }
 
-    pub fn snapshot(&self, mode: Mode) -> Self {
+    pub(super) fn snapshot(&self, mode: Mode, feed: super::Feed) -> Self {
         let mut result = self.clone();
         if !mode.markets() {
-            // Includes any review that would recheck a Coinbase contract.
+            // Only the explicit review can carry terms into the watch manager.
             result.disconnect();
+            result.review.clone_from(&self.review);
+        } else if self.browser_for.is_some_and(|tab| tab != mode) {
+            result.results = None;
+            result.listing = None;
+            result.quote = None;
+            result.account = None;
+        }
+        if mode != Mode::Chainagent {
+            result.review = None;
+        }
+        if let Some(quote) = &result.quote {
+            result.contract_hint = if self.selected_watch().is_some() {
+                Some("Already watching in Chainagent.")
+            } else if !Plan::within_horizon(quote.expires.date_naive()) {
+                Some("Chainagent can watch contracts that expire within a year.")
+            } else {
+                None
+            };
         }
         if !mode.watches() {
             result.h100 = None;
             result.watches = None;
-            result.review = None;
         }
-        if mode != Mode::Combined && mode != self.notice_for {
+        let relevant = match mode {
+            Mode::Predict => {
+                self.notice_for != Mode::Coinbase || (!feed.public() && self.browser_for.is_none())
+            }
+            _ => mode == self.notice_for,
+        };
+        if !relevant && result.review.is_none() {
             result.notice = None;
         }
         let now = Utc::now();
@@ -255,15 +303,16 @@ impl Desk {
     pub fn source(&self, action: &Action) -> Mode {
         match action {
             Action::Confirm(_) if matches!(&self.review, Some(Review::Start(plan)) if plan.contract.is_some()) => {
-                Mode::Combined
+                Mode::Predict
             }
             Action::H100 | Action::Sync | Action::Confirm(_) => Mode::Chainagent,
-            Action::Reprice(_) => Mode::Combined,
-            _ => Mode::Predict,
+            Action::Reprice(_) | Action::Discover | Action::PublicEvent(_) => Mode::Predict,
+            _ => Mode::Coinbase,
         }
     }
 
     pub fn clear_markets(&mut self) {
+        self.browser_for = None;
         if self.notice_for != Mode::Chainagent {
             self.notice = None;
         }
@@ -271,6 +320,7 @@ impl Desk {
     }
 
     fn disconnect(&mut self) {
+        self.paper = None;
         self.connection = None;
         self.account = None;
         self.listing = None;
@@ -297,10 +347,32 @@ impl Desk {
         in_catalogue: bool,
         check: impl Fn() -> Result<CoinbasePosture, String>,
     ) -> Result<Option<Vec<Market>>, String> {
-        self.notice_for = self.source(action);
+        // Contract reviews finish in Chainagent even when the request depends on Coinbase.
+        self.notice_for = match action {
+            Action::Confirm(_) => Mode::Chainagent,
+            _ if action.browses() => self.browser_for.unwrap_or_else(|| self.source(action)),
+            _ => self.source(action),
+        };
+        if matches!(action, Action::Discover | Action::PublicEvent(_)) {
+            // Public reads leave the Coinbase tab’s search and Back history intact.
+            if self.browser_for != Some(Mode::Coinbase) {
+                self.disconnect();
+            }
+            let link = match action {
+                Action::PublicEvent(link) => Some(link.as_str()),
+                _ => None,
+            };
+            return super::issuer::read(link, check).map(Some);
+        }
+        if matches!(action, Action::PaperH100) {
+            self.paper = None;
+            self.paper = Some(super::h100::Run::check(dir, check)?);
+            return Ok(None);
+        }
         let result = self.request(dir, action, in_catalogue, check);
         match result {
             Ok(Update::Events(list)) => {
+                self.browser_for = None;
                 self.listing = None;
                 self.quote = None;
                 self.results = None;
@@ -345,7 +417,9 @@ impl Desk {
             }
             Err(message) => {
                 match action {
-                    Action::Catalogue => self.disconnect(),
+                    Action::Catalogue | Action::Discover | Action::PublicEvent(_) => {
+                        self.disconnect()
+                    }
                     Action::Search(_) => {
                         self.results = None;
                         self.listing = None;
@@ -358,7 +432,7 @@ impl Desk {
                     Action::Price(_) => self.quote = None,
                     Action::Sync => self.watches = None,
                     Action::H100 => self.h100 = None,
-                    Action::Confirm(_) => {}
+                    Action::Confirm(_) | Action::PaperH100 => {}
                 }
                 return Err(message);
             }

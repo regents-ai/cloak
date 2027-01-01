@@ -1,20 +1,22 @@
 //! Paper predictions. The caller supplies local, consented evidence and the
-//! current network policy. No chat text is sent to the two external services.
+//! current network policy. All matching against saved chat text happens locally.
 pub mod assist;
 pub mod chains;
 pub mod daily;
 pub mod desk;
 pub mod forecast;
+pub mod h100;
+pub mod issuer;
 pub mod matching;
+mod paper;
 pub mod products;
 pub mod replay;
 
 use chrono::{DateTime, Local, NaiveDate};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub const GRADES: [u8; 3] = [95, 98, 100];
-pub const SIZES: [u32; 5] = [200, 100, 50, 25, 0];
 pub const BANKROLLS: [u32; 3] = [100, 1000, 10000];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,7 +33,7 @@ impl Lane {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Limit {
     pub grade: u8,
     pub bps: u32,
@@ -47,8 +49,10 @@ pub struct Row {
     pub title: String,
     pub closes: DateTime<Local>,
     pub binary: bool,
+    pub issuer: Option<Arc<issuer::Snapshot>>,
     pub evidence: Vec<Evidence>,
     pub cents: u32,
+    pub estimate: Option<String>,
     pub conflict: bool,
     pub reason: Option<&'static str>,
 }
@@ -60,9 +64,14 @@ pub struct Evidence {
     pub quote: String,
     pub grade: u8,
     pub yes: bool,
+    /// Explicit probability of the forecast side in hundredths of a percent.
+    pub probability: Option<u32>,
 }
 
 impl Limit {
+    pub const MAX_BPS: u32 = 500;
+    pub const STEP_BPS: u32 = 25;
+
     pub fn share(bps: u32) -> String {
         if bps == 0 {
             "Watch".into()
@@ -87,8 +96,12 @@ impl Evidence {
     }
 
     pub fn label(&self) -> String {
+        let chance = self
+            .probability
+            .map(|p| format!(" {}", paper::percent(p)))
+            .unwrap_or_default();
         format!(
-            "{}  ·  {}  ·  Match {}",
+            "{}  ·  {}{chance}  ·  Wording match {}",
             self.lane.name(),
             self.side(),
             self.grade
@@ -98,11 +111,12 @@ impl Evidence {
 
 impl Row {
     pub fn allocation(&self) -> String {
-        match (self.evidence.first(), self.reason) {
-            (None, _) if self.binary => "No matching forecast".into(),
-            (None, _) => "Browse only · no clear Yes or No question".into(),
-            (_, Some(reason)) => format!("{reason} · No allocation"),
-            (Some(e), None) => format!(
+        match (self.evidence.first(), self.reason, &self.estimate) {
+            (None, _, _) if self.binary => "No matching forecast".into(),
+            (None, _, _) => "Browse only · no clear Yes or No question".into(),
+            (_, Some(reason), _) => format!("{reason} · No allocation"),
+            (_, _, Some(estimate)) => estimate.clone(),
+            (Some(e), None, None) => format!(
                 "Paper {}  ·  ${}.{:02}",
                 e.side(),
                 self.cents / 100,
@@ -124,6 +138,7 @@ pub struct Market {
     pub id: String,
     pub title: String,
     pub closes: DateTime<Local>,
+    issuer: Option<Arc<issuer::Snapshot>>,
     key: Option<Vec<String>>,
     release: Option<(String, NaiveDate)>,
 }
@@ -146,6 +161,7 @@ impl Market {
             title: title.into(),
             closes,
             key: matching::key(title),
+            issuer: None,
             release,
         }
     }
@@ -188,18 +204,20 @@ fn catalogue(json: Value) -> Result<Vec<Market>, String> {
 }
 
 impl Market {
-    pub fn paper_row(
+    fn paper_row(
         &self,
         evidence: Vec<Evidence>,
         limits: &[Limit; 2],
         bankroll: u32,
         remaining: u32,
-        needs_refresh: bool,
+        feed: Feed,
+        unavailable: Option<&'static str>,
     ) -> Row {
         let conflict = evidence.windows(2).any(|pair| pair[0].yes != pair[1].yes);
         let mut cents = 0;
         // One event, one budget. Agreement never doubles exposure.
         let mut qualified = false;
+        let mut probability = Some(10_000);
         for e in &evidence {
             let limit = limits[e.lane as usize];
             if e.grade < limit.grade {
@@ -207,6 +225,7 @@ impl Market {
             }
             qualified = true;
             if limit.bps > 0 {
+                probability = probability.zip(e.probability).map(|(a, b)| a.min(b));
                 let amount = bankroll * limit.bps / 100;
                 cents = if cents == 0 {
                     amount
@@ -217,30 +236,59 @@ impl Market {
         }
         let reason = if conflict {
             Some("Forecasts disagree")
-        } else if needs_refresh {
-            Some("Refresh to resume sizing")
         } else if !qualified {
             Some("Below your match threshold")
         } else if cents == 0 {
             Some("Watch only")
-        } else if cents > remaining {
+        } else if unavailable.is_some() {
+            unavailable
+        } else if feed == Feed::Coinbase {
+            Some("Check a public offer to estimate a position")
+        } else if feed == Feed::Samples && cents > remaining {
             Some("Outside the remaining paper bankroll")
         } else {
             None
         };
+        let mut estimate = None;
         if reason.is_some() {
             cents = 0;
+        } else if feed.public() {
+            let (reserved, summary) = paper::estimate(
+                self.issuer.as_deref(),
+                &evidence[0],
+                probability,
+                cents.min(remaining),
+            );
+            cents = reserved;
+            estimate = Some(summary);
         }
         Row {
             id: self.id.clone(),
             title: self.title.clone(),
             closes: self.closes,
             binary: self.key.is_some(),
+            issuer: self.issuer.clone(),
             evidence,
             cents,
+            estimate,
             conflict,
             reason,
         }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Feed {
+    #[default]
+    Coinbase,
+    Public,
+    Link,
+    Samples,
+}
+
+impl Feed {
+    pub fn public(self) -> bool {
+        matches!(self, Self::Public | Self::Link)
     }
 }
 
@@ -251,23 +299,24 @@ pub struct EventList {
     pub limits: [Limit; 2],
     pub bankroll: Option<u32>,
     pub markets: Vec<Market>,
-    pub attempt: Option<NaiveDate>,
+    attempt: Option<(NaiveDate, Feed)>,
     pub error: Option<String>,
     loaded: Option<DateTime<Local>>,
-    samples: bool,
+    feed: Feed,
 }
 
 #[derive(Default)]
 pub struct Board {
     pub desk: desk::Desk,
+    pub feed: Feed,
     pub limits: [Limit; 2],
     pub bankroll: u32,
     pub rows: Vec<Row>,
     pub loaded: Option<DateTime<Local>>,
     pub stale: bool,
-    pub samples: bool,
     pub busy: bool,
-    pub refresh_due: bool,
+    pub discovering: bool,
+    pub refresh_due: Option<desk::Action>,
     pub blocked: Option<String>,
     pub error: Option<String>,
 }
@@ -275,10 +324,11 @@ pub struct Board {
 impl Board {
     pub fn overview(&self) -> Option<String> {
         let when = self.loaded?.format("%b %-d, %H:%M");
-        let list = if self.samples {
-            "Fictional samples"
-        } else {
-            "Coinbase"
+        let list = match self.feed {
+            Feed::Public => "Kalshi · Public markets",
+            Feed::Link => "Kalshi · Public snapshot",
+            Feed::Samples => "Fictional samples",
+            Feed::Coinbase => "Coinbase",
         };
         if self.rows.is_empty() {
             return Some(format!("{list} · {when} · No open events"));
@@ -311,9 +361,9 @@ impl Market {
 }
 
 impl EventList {
-    pub fn install(&mut self, markets: Vec<Market>, samples: bool) {
+    pub fn install(&mut self, markets: Vec<Market>, feed: Feed) {
         self.loaded = Some(Local::now());
-        self.samples = samples;
+        self.feed = feed;
         self.error = None;
         self.markets = markets;
     }
@@ -323,11 +373,11 @@ impl EventList {
         self.loaded = None;
         self.attempt = None;
         self.error = None;
-        self.samples = false;
+        self.feed = Feed::Coinbase;
     }
 
     pub fn contains_open(&self, id: &str) -> bool {
-        !self.samples
+        self.feed == Feed::Coinbase
             && self
                 .markets
                 .iter()
@@ -345,7 +395,7 @@ impl EventList {
         evidence: impl Fn(usize, NaiveDate) -> Vec<Evidence>,
     ) -> Board {
         let mut view = Board {
-            desk: desk.snapshot(mode),
+            desk: desk.snapshot(mode, self.feed),
             busy,
             blocked,
             ..Board::default()
@@ -359,19 +409,48 @@ impl EventList {
 
         let now = Local::now();
         let today = now.date_naive();
-        view.error = self.error.clone();
         view.limits = self.limits;
         view.bankroll = self.bankroll.unwrap_or(1000);
+        if mode == desk::Mode::Coinbase && self.feed.public() {
+            return view;
+        }
+        if self.feed != Feed::Coinbase || self.loaded.is_some() || mode == desk::Mode::Coinbase {
+            view.error = self.error.clone();
+        }
+        view.feed = self.feed;
         view.loaded = self.loaded;
-        view.samples = self.samples;
-        view.stale = !self.samples && self.loaded.is_some_and(|t| t.date_naive() != today);
+        view.stale =
+            self.feed != Feed::Samples && self.loaded.is_some_and(|t| t.date_naive() != today);
+        if !paused && !busy && desk.review.is_none() && view.blocked.is_none() {
+            if mode == desk::Mode::Predict
+                && !view.desk.browsing()
+                && (self.loaded.is_none() || (view.stale && self.feed == Feed::Public))
+                && self.attempt != Some((today, Feed::Public))
+            {
+                view.refresh_due = Some(desk::Action::Discover);
+            } else if mode == desk::Mode::Coinbase
+                && !desk.browsing()
+                && view.stale
+                && self.feed == Feed::Coinbase
+                && self.attempt != Some((today, Feed::Coinbase))
+            {
+                view.refresh_due = Some(desk::Action::Catalogue);
+            }
+        }
         if view.stale {
-            view.refresh_due =
-                !paused && !busy && desk.review.is_none() && self.attempt != Some(today);
             return view;
         }
 
         let mut remaining = view.bankroll * 100;
+        let unavailable = if self.error.is_some() {
+            Some("Refresh to resume sizing")
+        } else if self.feed.public() && busy {
+            Some("Checking markets")
+        } else if self.feed.public() && view.blocked.is_some() {
+            Some("Offline")
+        } else {
+            None
+        };
         for (i, market) in self
             .markets
             .iter()
@@ -383,7 +462,8 @@ impl EventList {
                 &self.limits,
                 view.bankroll,
                 remaining,
-                self.error.is_some(),
+                self.feed,
+                unavailable,
             );
             remaining -= row.cents;
             view.rows.push(row);

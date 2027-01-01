@@ -420,6 +420,17 @@ These candidates serve the shielded balance in the Mac dev app. The [research pl
 
 ## Regents products
 
+### Public events in Cloak {Predict}
+
+**Coinbase Markets** uses the selected Coinbase CLI profile for read-only market requests. A profile can be connected without access to markets. If the CLI rejects a market request, check the profile in **Money → Coinbase** or use public markets in **Cloak {Predict}**. Switching views preserves the Coinbase search.
+
+**Cloak {Predict}** reads [open Kalshi events](https://docs.kalshi.com/api-reference/events/get-events) in Normal Web. Enabling a chat source loads the list in Predict when no list is selected. It checks public event IDs in batches independent of chat content. An explicit [one-event lookup](https://docs.kalshi.com/api-reference/events/get-event) still accepts a Coinbase link. Both paths check the contract before matching on the device. Public quotes establish neither Coinbase account access nor a fill. **Chainagent** supplies optional evidence and handles watch changes in its own review.
+
+### H100 rental prices in Cloak {Predict}
+
+- **Local paper example.** The desktop reads [Ornn’s advertised H100 history](https://data.ornn.com/markets/h100-sxm) on demand, excludes the pending day and asks a managed local model to choose a trailing average or wait. Only a separate hosted watch checks while Cloak is closed.
+- **Market comparison.** The [daily question](https://polymarket.com/event/h100-average-rental-price-in-march-2027) and [Coinbase’s related hourly market](https://www.coinbase.com/predictions/event/KXH100MS-27MAR) have different terms. The public [issuer record](https://external-api-read.kalshi.com/trade-api/v2/events/KXH100MS-27MAR) can explain the difference even if device login lacks market access. Recheck this distinction if a new contract lists the same settlement rule and threshold. A public read never establishes account access or a fill.
+
 ### Regents website and shared platform
 - **ID:** `regents`
 - **Regents (unreleased)** uses `core/crates/cloak-core/src/regents_work.rs` for explicit, signed-out public lookups routed through Cloak's `TorSocksResolver` when Tor is enabled (blocking requests when Tor is not running) and blocked in Strict Offline / Local-only / Anon-only profiles. The directory and selected Defend repair records work offline. Local agents can describe the controls and prepare a text preview. The Agents panel handles pairing separately. Account briefs, publishing, room sends and financial execution remain outside this workspace.

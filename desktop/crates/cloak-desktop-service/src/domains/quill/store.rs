@@ -4,7 +4,9 @@ use crate::domains::host_fs_ops::{open_owner_sqlite, with_immediate_tx};
 use cloak_core::storage::SecretStore;
 use rusqlite::{Connection, params};
 use std::path::Path;
+use std::time::Duration;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const TABLE: &str = "quill_events";
 const INIT: &str = "PRAGMA secure_delete=ON;
@@ -23,10 +25,26 @@ fn purpose(id: &str, stream: &str) -> String {
     format!("regents-cloak/quill/predict/v1/{stream}/{id}")
 }
 
-pub(super) fn read(root: &Path) -> Result<Vec<Record>, String> {
-    let Some(db) = open_owner_sqlite(&root.join(DB), false, INIT, TABLE).map_err(fail)? else {
+// SQLite needs write access to recover an interrupted transaction. Keep the
+// source check and cleanup in one transaction so a concurrent save can't slip in.
+pub(super) fn reconcile(
+    root: &Path,
+    mut keep: impl FnMut(&Record) -> bool,
+) -> Result<Vec<Record>, String> {
+    let path = root.join(DB);
+    if !path.try_exists().map_err(fail)? {
         return Ok(Vec::new());
-    };
+    }
+    with_immediate_tx(&path, INIT, fail, |tx| {
+        let mut records = read(tx, root)?;
+        for record in records.extract_if(.., |r| !keep(r)) {
+            erase(tx, record.id)?;
+        }
+        Ok(records)
+    })
+}
+
+fn read(db: &Connection, root: &Path) -> Result<Vec<Record>, String> {
     let store = SecretStore::new(root);
     let mut q = db
         .prepare("SELECT id,stream,sealed FROM quill_events ORDER BY seq")
@@ -38,9 +56,11 @@ pub(super) fn read(root: &Path) -> Result<Vec<Record>, String> {
         let id: String = row.get(0).map_err(fail)?;
         let stream: String = row.get(1).map_err(fail)?;
         let bytes: Vec<u8> = row.get(2).map_err(fail)?;
-        let clear = store
-            .unprotect(&bytes, purpose(&id, &stream).as_bytes())
-            .map_err(fail)?;
+        let clear = Zeroizing::new(
+            store
+                .unprotect(&bytes, purpose(&id, &stream).as_bytes())
+                .map_err(fail)?,
+        );
         let event: Event = serde_json::from_slice(&clear).map_err(fail)?;
         let key = Uuid::parse_str(&stream).map_err(fail)?;
         let op = Uuid::parse_str(&id).map_err(fail)?;
@@ -81,17 +101,19 @@ pub(super) fn write(
     key: Uuid,
     prior: Option<Uuid>,
     event: &Event,
+    check_source: impl FnOnce() -> Result<(), String>,
 ) -> Result<Uuid, String> {
     let stream = key.to_string();
     let op = Uuid::new_v4();
     let id = op.to_string();
+    let clear = Zeroizing::new(serde_json::to_vec(event).map_err(fail)?);
     let sealed = SecretStore::new(root)
-        .protect(
-            &serde_json::to_vec(event).map_err(fail)?,
-            purpose(&id, &stream).as_bytes(),
-        )
+        .protect(&clear, purpose(&id, &stream).as_bytes())
         .map_err(|_| "Quill couldn’t protect this forecast. Nothing was saved.")?;
+    drop(clear);
     with_immediate_tx(&root.join(DB), INIT, fail, |tx| {
+        // Check the chat after acquiring the write lock, in order with source cleanup.
+        check_source()?;
         check_revision(tx, &stream, prior)?;
         tx.execute(
             "INSERT INTO quill_events(id,stream,sealed) VALUES (?1,?2,?3)",
@@ -102,17 +124,53 @@ pub(super) fn write(
     })
 }
 
-pub(super) fn forget(root: &Path, keys: &[(Uuid, Uuid)]) -> Result<(), String> {
-    if keys.is_empty() {
-        return Ok(());
-    }
+fn erase(db: &Connection, key: Uuid) -> Result<(), String> {
+    db.execute(
+        "DELETE FROM quill_events WHERE stream=?1",
+        [key.to_string()],
+    )
+    .map_err(fail)?;
+    Ok(())
+}
+
+pub(super) fn forget(root: &Path, key: Uuid, prior: Uuid) -> Result<(), String> {
     with_immediate_tx(&root.join(DB), INIT, fail, |tx| {
-        for (key, prior) in keys {
-            let stream = key.to_string();
-            check_revision(tx, &stream, Some(*prior))?;
-            tx.execute("DELETE FROM quill_events WHERE stream=?1", [stream])
-                .map_err(fail)?;
-        }
-        Ok(())
+        check_revision(tx, &key.to_string(), Some(prior))?;
+        erase(tx, key)
     })
+}
+
+// data_version is comparable only on the same connection. No plaintext or
+// read transaction is retained between views, and writers use separate connections.
+pub(super) struct Watch {
+    db: Connection,
+    version: Option<i64>,
+}
+
+impl Watch {
+    pub(super) fn open(root: &Path) -> Result<Self, String> {
+        let db = open_owner_sqlite(&root.join(DB), false, INIT, TABLE)
+            .map_err(fail)?
+            .ok_or(ERROR)?;
+        db.busy_timeout(Duration::ZERO).map_err(fail)?;
+        Ok(Self { db, version: None })
+    }
+
+    pub(super) fn records_if_changed(
+        &mut self,
+        root: &Path,
+    ) -> Result<Option<Vec<Record>>, String> {
+        let version = self
+            .db
+            .prepare_cached("PRAGMA data_version")
+            .map_err(fail)?
+            .query_row([], |r| r.get(0))
+            .map_err(fail)?;
+        if self.version == Some(version) {
+            return Ok(None);
+        }
+        let records = read(&self.db, root)?;
+        self.version = Some(version);
+        Ok(Some(records))
+    }
 }

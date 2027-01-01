@@ -141,7 +141,7 @@ impl WorkspaceWindow {
                 .render_agent_controls(width < px(500.), window, cx)
                 .into_any_element(),
             Some(Page::Memory | Page::Predict) => self.render_quill_journal(
-                (self.quill_page == Some(Page::Predict)).then_some(Mode::Combined),
+                (self.quill_page == Some(Page::Predict)).then_some(Mode::Predict),
                 window,
                 cx,
             ),
@@ -298,7 +298,7 @@ impl WorkspaceWindow {
             ("Agent activity".to_owned(), "Open Agents", Btn::Secondary)
         };
         let today = Local::now().date_naive();
-        let markets = match self.quill_display(Mode::Combined, cx) {
+        let markets = match self.quill_display(Mode::Predict, cx) {
             None => "Prediction matching is unavailable in this session.".to_owned(),
             Some(v) if v.paused => "Discovery is paused.".to_owned(),
             Some(v) if v.board.busy => "Refreshing the market list…".to_owned(),
@@ -315,7 +315,7 @@ impl WorkspaceWindow {
                     .iter()
                     .filter(|r| !r.evidence.is_empty())
                     .count();
-                let markets = if v.board.samples {
+                let markets = if v.board.feed == cloak_core::predict::Feed::Samples {
                     Format::plural(v.board.rows.len(), "sample market", "sample markets")
                 } else {
                     Format::plural(v.board.rows.len(), "market", "markets")
