@@ -44,7 +44,8 @@ You can select the text or keep typing after the last dictated word. Turn on **R
 
 In **Local → Voice → Speech to Text**, choose **Download** next to **TinyASR**.
 The download shows as 36.3 MB in Cloak. Use Normal Web for the download. You can then switch back to Local only.
-On macOS 26 or later, Cloak uses the installed pack for English, Spanish, Italian and Portuguese dictation.
+On macOS 26 or later, open **Quick Bar** and choose **Dictation language** before starting the microphone.
+Cloak uses the installed pack for English, Spanish, Italian and Portuguese dictation.
 Choose another supported language or remove the pack to use on-device Apple Speech.
 
 On Mac, Windows and Linux, import a mono or stereo PCM WAV file up to 32 MB in **Voice Notes**.

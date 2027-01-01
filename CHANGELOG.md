@@ -9,7 +9,7 @@ All notable changes to Cloak are documented in this file.
 - In **Local → Voice → Speech to Text**, download **TinyASR** to transcribe WAV files offline. On macOS 26 or later, the same pack handles live dictation in English, Spanish, Italian and Portuguese.
 - In Quill, small tiles follow your voice as words appear. You can keep typing where dictation ended. Turn on **Reduce Motion** to hide the animation.
 - In **Apps → Agent Firewall**, new connections keep tool results on this device by default. Existing connections keep their settings. Choose **Text replies only** to block tool calls for an app.
-- Cloak checks each tool call against the tools offered in that request. **Live Activity** shows withheld replies. Codex stops retrying blocked requests.
+- Cloak checks each tool call against the tools offered in that request. Look for **Reply blocked** in **Live Activity**. Codex stops retrying when Cloak blocks a tool call or keeps a tool result local.
 - When you update **from** this build, **Install and Restart** reopens the profile you chose. If you start from beta 7 with a separate profile, use the disk image and reopen that profile explicitly.
 
 ## v0.12.0-beta.7 (macOS Beta) — 2026-12-31

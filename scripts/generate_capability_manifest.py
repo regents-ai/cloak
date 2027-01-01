@@ -889,7 +889,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
                 "betaUpdateFeed": mac_release.get("beta_update_feed"),
                 "stableUpdateFeed": mac_release.get("update_feed"),
             },
-            "macosBeta": {"version": "0.12.0-beta.7", "channel": "beta", "tag": "0.12.0-beta.7-2718"},
+            "macosBeta": {"version": "0.12.0-beta.8", "channel": "beta", "tag": "0.12.0-beta.8-2729"},
             "windows": {"version": "0.11.5", "channel": "beta", "tag": "windows-0.11.5"},
             "linux": {"version": "0.11.5", "channel": "beta", "tag": "linux-0.11.5"},
         },
