@@ -13,7 +13,12 @@ runs:
       continue-on-error: true
       working-directory: ${{ runner.temp }}
       run: |
-        tar -cf - --exclude='.env*' --exclude='.git' --exclude='*.p12' --exclude='*.p8' --exclude='*.pem' \
+        # Windows links these DLLs to a runner-local download. Let ort-sys verify and recreate them.
+        omit=()
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          omit=(--exclude='ort-sys' --exclude='ort-sys-*' --exclude='DirectML.dll' --exclude='onnxruntime*.dll')
+        fi
+        tar -cf - "${omit[@]}" --exclude='.env*' --exclude='.git' --exclude='*.p12' --exclude='*.p8' --exclude='*.pem' \
           --exclude='*.key' --exclude='*.pfx' --exclude='*.cer' --exclude='*.mobileprovision' \
           cloak-build/sources.json cloak-build/intermediates | zstd -3 --long=27 -T2 -o build.tar.zst
 

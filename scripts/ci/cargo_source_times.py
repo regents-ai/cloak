@@ -40,6 +40,7 @@ def main():
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
         print(f"CARGO_BUILD_BUILD_DIR={cache / 'intermediates'}", file=env)
         print("CARGO_INCREMENTAL=0", file=env)
+        print("CARGO_NET_GIT_FETCH_WITH_CLI=true", file=env)
 
 
 if __name__ == "__main__":
