@@ -121,7 +121,7 @@ jobs:
           cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --manifest-path core/Cargo.toml -p cloak-core --features linux-keyring --all-targets -- -D warnings
       - &save-rust-build
-        name: Save Rust build files for the next verification
+        name: Save Rust build files for one day
         if: steps.rust-build.outputs.save != ''
         uses: ./.github/actions/cargo-build/save
         with:
