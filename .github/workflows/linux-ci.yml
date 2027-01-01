@@ -101,7 +101,8 @@ jobs:
           ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with: { components: clippy }
-      - uses: ./.github/actions/cargo-build
+      - name: Restore Rust build files
+        uses: ./.github/actions/cargo-build
         id: rust-build
         with:
           key: linux-core-${{ matrix.arch }}
@@ -155,7 +156,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: { go-version-file: handoff/go.mod, cache: true, cache-dependency-path: handoff/go.sum }
-      - uses: ./.github/actions/cargo-build
+      - name: Restore Rust build files
+        uses: ./.github/actions/cargo-build
         id: rust-build
         with:
           key: linux-engines-${{ matrix.arch }}
@@ -216,7 +218,8 @@ jobs:
           ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with: { components: clippy }
-      - uses: ./.github/actions/cargo-build
+      - name: Restore Rust build files
+        uses: ./.github/actions/cargo-build
         id: rust-build
         with:
           key: linux-tauri-${{ matrix.arch }}
@@ -279,7 +282,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: { go-version-file: handoff/go.mod, cache: true, cache-dependency-path: handoff/go.sum }
-      - uses: ./.github/actions/cargo-build
+      - name: Restore Rust build files
+        uses: ./.github/actions/cargo-build
         id: rust-build
         with:
           key: linux-installed-${{ hashFiles('core/Cargo.lock', 'agent-worker/Cargo.lock', 'guest/*/Cargo.lock', 'wallet/Cargo.lock') }}

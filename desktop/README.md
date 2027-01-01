@@ -75,8 +75,9 @@ Use the full Dev bundle for helpers, permissions, signing and upgrade checks.
 For an approved verification push, use `feat/gpui-verify`. Each push runs the applicable checks and packaging commands.
 On a cache miss, each Rust job saves its intermediate files for one day. Later pushes can reuse files from a
 successful run of the same workflow on that branch with matching runner images, compilers and lockfiles.
-Look for `Restored rust-` in the build log. Cargo rebuilds changed sources and Windows recreates the native
-inference libraries on each runner. A missing or unreadable archive starts a fresh build.
+Open **Restore Rust build files** and look for `Restored rust-` to confirm a hit. Cargo rebuilds changed sources.
+Windows keeps its verified inference library with the compiler output. The Linux ARM shell reuses unchanged
+code when it regenerates app resources. A missing or unreadable archive starts a fresh build.
 
 Once the checks pass, fast-forward `beta` to that exact commit.
 Each platform workflow links its own completed results for 24 hours. A new commit, a missing result or a manual rerun
