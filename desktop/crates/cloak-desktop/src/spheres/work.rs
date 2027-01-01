@@ -28,6 +28,8 @@ mod taskmarket;
 mod taskmarket_ops;
 mod visa;
 #[cfg(feature = "pack-work-markets")]
+mod visa_512;
+#[cfg(feature = "pack-work-markets")]
 mod yukon;
 
 #[cfg(not(feature = "pack-work-markets"))]

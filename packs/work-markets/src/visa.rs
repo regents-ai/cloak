@@ -3,9 +3,9 @@
 
 use crate::catalog::VisaDraft;
 use cloak_core::visa::{
-    Brief,
+    Brief, CampaignDetail, CampaignSummary, CardPayOutcome, CardPayState, CardPaymentSummary,
     Command::{self, *},
-    VisaProposal,
+    DailyCapBucket, DailyCapHeadroom, EphemeralCard, OwnerStep, VisaProposal,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -39,6 +39,7 @@ pub struct VisaInspection {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VisaAccount {
     pub agent: String,
     pub name: String,
@@ -48,6 +49,10 @@ pub struct VisaAccount {
     pub refreshed: Option<i64>,
     pub balance: Option<u64>,
     pub allowance: Option<u64>,
+    #[serde(default)]
+    pub daily_cap: Option<DailyCapHeadroom>,
+    #[serde(default)]
+    pub owner_steps: Vec<OwnerStep>,
 }
 
 impl VisaAccount {
@@ -66,6 +71,12 @@ pub struct VisaListing {
     pub task: Brief,
     pub deposit: Option<u64>,
     pub fee_cap: Option<u64>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub places_left: Option<u64>,
+    #[serde(default)]
+    pub task_url: Option<String>,
     pub eligible: bool,
 }
 
@@ -102,18 +113,21 @@ pub struct VisaEvent {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VisaSubmission {
     pub id: Uuid,
     pub task: String,
     pub title: String,
     pub outcome: VisaOutcome,
-    #[serde(default, rename = "matchesAccount")]
+    #[serde(default)]
     pub matches_account: bool,
+    #[serde(default)]
+    pub settled: bool,
     pub revision: Option<u64>,
     pub terms: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum VisaOutcome {
     Waiting,
@@ -131,12 +145,23 @@ pub struct VisaSnapshot {
     pub account: Option<VisaAccount>,
     pub workspace: VisaWorkspaceData,
     pub submissions: Vec<VisaSubmission>,
+    #[serde(default)]
+    pub campaigns: Vec<CampaignSummary>,
+    #[serde(default)]
+    pub campaign_detail: Option<CampaignDetail>,
+    #[serde(default)]
+    pub card_payments: Vec<CardPaymentSummary>,
+    #[serde(default)]
+    pub ephemeral_card: Option<EphemeralCard>,
     pub activity: Vec<VisaEvent>,
     pub proposals: Vec<VisaProposal>,
     pub policy_epoch: u64,
     pub posture_hash: Option<String>,
     pub setting_up: bool,
     pub link: Option<String>,
+    #[serde(default)]
+    pub checklist: Vec<String>,
+    pub retry_after_seconds: Option<u64>,
     pub inspection: Option<VisaInspection>,
     pub message: Option<String>,
 }
@@ -210,6 +235,46 @@ pub fn format_ousd(m: Option<u64>) -> String {
     m.map_or_else(|| "—".into(), |v| format!("{} OUSD", format_plain_ousd(v)))
 }
 
+pub fn format_usd(m: u64) -> String {
+    let raw = format!("{}.{:06}", m / 1_000_000, m % 1_000_000);
+    let trimmed = raw.trim_end_matches('0');
+    let body = if let Some(w) = trimmed.strip_suffix('.') {
+        format!("{w}.00")
+    } else if trimmed.split_once('.').is_some_and(|(_, f)| f.len() == 1) {
+        format!("{trimmed}0")
+    } else {
+        trimmed.to_owned()
+    };
+    format!("${body}")
+}
+
+pub fn format_daily_cap_bucket(b: &DailyCapBucket) -> String {
+    match b.state.as_str() {
+        "unlimited" => "No daily cap".into(),
+        "available" => b.remaining_micros.map_or_else(
+            || "Available".into(),
+            |m| format!("{} left today", format_usd(m)),
+        ),
+        "exhausted" => match &b.available_at {
+            Some(at) => format!("Daily limit reached · room around {at}"),
+            None => "Daily limit reached · frees up automatically".into(),
+        },
+        _ => "Unavailable".into(),
+    }
+}
+
+pub fn card_pay_state_label(state: CardPayState) -> &'static str {
+    match state {
+        CardPayState::AwaitingApproval => "Waiting for approval in Visa",
+        CardPayState::HandedOver => "One-time card ready in memory",
+        CardPayState::Paid => "Paid",
+        CardPayState::Declined => "Declined",
+        CardPayState::NotSent => "Not sent",
+        CardPayState::Cancelled => "Cancelled",
+        CardPayState::Unknown => "Outcome unknown · check status first",
+    }
+}
+
 pub fn parse_ousd_micros(raw: &str) -> Option<u64> {
     let s = raw.trim();
     if s.is_empty() {
@@ -236,6 +301,8 @@ pub enum VisaPage {
     #[default]
     Overview,
     Tasks,
+    Campaigns,
+    CardPay,
     Activity,
 }
 
@@ -243,15 +310,39 @@ impl VisaPage {
     pub const ITEMS: &'static [(Self, &'static str)] = &[
         (Self::Overview, "Overview"),
         (Self::Tasks, "Tasks"),
+        (Self::Campaigns, "Campaigns"),
+        (Self::CardPay, "Card Pay"),
         (Self::Activity, "Activity"),
     ];
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum VisaConfirm {
     Disconnect,
     ClearFiles,
     Submit,
+    SettleTask {
+        op: Uuid,
+        title: String,
+    },
+    PostCampaign,
+    SettleEntry {
+        task_id: String,
+        worker: String,
+    },
+    RejectEntry {
+        task_id: String,
+        worker: String,
+    },
+    CloseCampaign {
+        task_id: String,
+    },
+    CardPay,
+    ReportCardOutcome {
+        op: Uuid,
+        outcome: CardPayOutcome,
+        confirmed_not_pressed: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -261,7 +352,7 @@ pub enum VisaNavTarget {
     Taskmarket,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum VisaAction {
     Run(Command),
     Page(VisaPage),
@@ -269,6 +360,9 @@ pub enum VisaAction {
     Settings,
     Nav(VisaNavTarget),
     Link(&'static str),
+    ExternalUrl(String),
+    OpenActiveHandoff,
+    DismissActiveHandoff,
     Arm(VisaConfirm),
     Stop,
     Cancel,
@@ -276,6 +370,8 @@ pub enum VisaAction {
     Details,
     Fingerprint,
     CopyText(&'static str),
+    CopyDynamic(String),
+    ClearEphemeralCard,
     NewDraft,
     UpdateBrief,
     AttachFiles,
@@ -328,6 +424,22 @@ pub fn next_step(s: &VisaSnapshot, online: bool, terms: bool) -> (&'static str, 
 pub fn online_cmd(cmd: Command) -> bool {
     matches!(
         cmd,
-        Install | Enable | Connect | Refresh | Find | IncludeAll | Submit | Check
+        Install
+            | Enable
+            | Connect
+            | Refresh
+            | Find
+            | IncludeAll
+            | Submit
+            | Check
+            | Settle
+            | PostCampaign
+            | CheckCampaign
+            | CampaignStatus
+            | ManageCampaign
+            | CardPay
+            | CheckCardPay
+            | CardCheckoutResult
+            | CancelPayment
     )
 }

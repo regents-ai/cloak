@@ -373,11 +373,21 @@ impl DesktopService {
 
     /// Use the same one-use system confirmation as other owner-reviewed actions.
     pub async fn confirm_visa_publication(&self, generation: u64) -> Result<(), String> {
-        self.confirm_owner_action(
+        self.confirm_visa_action(
             "Publish the reviewed Visa task submission with a 0 OUSD limit.".to_owned(),
             generation,
-            "Owner confirmation did not complete. Nothing was submitted.",
-            "Session changed. Review the submission again.",
+        )
+        .await
+    }
+
+    /// One-use OS Owner Presence check for Visa actions (submit, settle, campaign post/manage,
+    /// and experimental one-time card checkout).
+    pub async fn confirm_visa_action(&self, prompt: String, generation: u64) -> Result<(), String> {
+        self.confirm_owner_action(
+            prompt,
+            generation,
+            "Owner confirmation did not complete. Nothing was sent.",
+            "Session changed. Review the Visa action again.",
         )
         .await
     }

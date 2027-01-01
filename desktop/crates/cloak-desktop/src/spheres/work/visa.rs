@@ -12,13 +12,18 @@ use super::shell::app_shell::{
 #[cfg(feature = "pack-work-markets")]
 use super::state::WorkWorkbenchView;
 #[cfg(feature = "pack-work-markets")]
+use super::visa_512::{
+    ExtendedInputs, ExtendedVisaState, listing_note, mount_extended_inputs, op_waiting,
+    valid_external_url,
+};
+#[cfg(feature = "pack-work-markets")]
 use crate::spheres::settings::SettingsAnchor;
 #[cfg(feature = "pack-work-markets")]
 use crate::state::{AppSession, GuardToken, spawn_guarded};
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::security_profile::SecurityProfile;
 #[cfg(feature = "pack-work-markets")]
-use cloak_core::visa::{self, Brief, Command, Command::*, Request};
+use cloak_core::visa::{self, ActionSpec, Brief, Command, Command::*, Request};
 #[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::DesktopService;
 #[cfg(all(test, feature = "pack-work-markets"))]
@@ -31,9 +36,10 @@ use cloak_pack_work_markets::visa::{
 };
 #[cfg(feature = "pack-work-markets")]
 use cloak_pack_work_markets::visa_view::{
-    SLOT_BRIEF_SCROLL, SLOT_DRAFT_TEXTAREA, SLOT_EVENT_FILTER, SLOT_EVENTS_VLIST, SLOT_FILTER_BAR,
-    SLOT_LISTINGS_VLIST, SLOT_PAYOUT_EDITOR, SLOT_SAVED_DRAFTS_VLIST, SLOT_SEARCH_BAR, VisaCmd,
-    VisaPendingLink, VisaViewInput, build_visa_blocks,
+    SLOT_BRIEF_SCROLL, SLOT_CAMPAIGN_FORM, SLOT_CARD_PAY_FORM, SLOT_DRAFT_TEXTAREA,
+    SLOT_EVENT_FILTER, SLOT_EVENTS_VLIST, SLOT_FILTER_BAR, SLOT_LISTINGS_VLIST, SLOT_PAYOUT_EDITOR,
+    SLOT_SAVED_DRAFTS_VLIST, SLOT_SEARCH_BAR, VisaCmd, VisaPendingLink, VisaViewInput,
+    build_visa_blocks,
 };
 #[cfg(feature = "pack-work-markets")]
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination, CloudSubRoute, WorkSubRoute};
@@ -76,27 +82,29 @@ fn live_online(service: &DesktopService, tok: GuardToken) -> bool {
 }
 
 #[cfg(feature = "pack-work-markets")]
-struct VisaInputs {
+pub(super) struct VisaInputs {
     fields: [Entity<InputState>; 4], // 0: search, 1: filter, 2: event_filter, 3: payout
     draft: Entity<TextareaState>,
+    pub(super) ext: ExtendedInputs,
 }
 
 #[cfg(feature = "pack-work-markets")]
 #[derive(Default)]
-struct VisaUi {
-    page: VisaPage,
-    inputs: Option<VisaInputs>,
-    snapshot: Option<VisaSnapshot>,
-    selected: Option<VisaDraft>,
+pub(super) struct VisaUi {
+    pub(super) page: VisaPage,
+    pub(super) inputs: Option<VisaInputs>,
+    pub(super) snapshot: Option<VisaSnapshot>,
+    pub(super) selected: Option<VisaDraft>,
     active_proposal_id: Option<String>,
     payout_target: Option<Uuid>,
+    pub(super) ext: ExtendedVisaState,
     free_only: bool,
     terms_ok: bool,
     disclosure_ok: bool,
-    confirm: Option<VisaConfirm>,
-    pending_url: Option<(String, LinkSource)>,
+    pub(super) confirm: Option<VisaConfirm>,
+    pub(super) pending_url: Option<(String, LinkSource)>,
     review_clean: Option<bool>,
-    error: Option<String>,
+    pub(super) error: Option<String>,
     notice: Option<String>,
     show_choices: bool,
     show_fp: bool,
@@ -104,8 +112,9 @@ struct VisaUi {
 }
 
 #[cfg(feature = "pack-work-markets")]
-enum LinkSource {
+pub(super) enum LinkSource {
     Static,
+    External,
     Handoff {
         agent: Option<String>,
         operation: Option<Uuid>,
@@ -123,19 +132,21 @@ enum Reply {
 
 #[cfg(feature = "pack-work-markets")]
 #[derive(Default)]
-struct RunArgs {
-    operation: Option<Uuid>,
-    proposal: Option<String>,
-    replacement: Option<VisaDraft>,
-    stage_paths: Option<Vec<PathBuf>>,
-    payout_text: Option<String>,
+pub(super) struct RunArgs {
+    pub(super) operation: Option<Uuid>,
+    pub(super) proposal: Option<String>,
+    pub(super) replacement: Option<VisaDraft>,
+    pub(super) stage_paths: Option<Vec<PathBuf>>,
+    pub(super) payout_text: Option<String>,
+    pub(super) extra: Option<ActionSpec>,
+    pub(super) os_prompt: Option<String>,
 }
 
 #[cfg(feature = "pack-work-markets")]
-type Cx<'a> = Context<'a, VisaPanelView>;
+pub(super) type Cx<'a> = Context<'a, VisaPanelView>;
 
 #[cfg(feature = "pack-work-markets")]
-struct VisaPanelView {
+pub(super) struct VisaPanelView {
     work_view: WeakEntity<WorkWorkbenchView>,
     session: Entity<AppSession>,
     service: DesktopService,
@@ -146,8 +157,8 @@ struct VisaPanelView {
     last_posture: (Option<GuardToken>, BreakUiMode),
     is_visible: bool,
     slot: WorkAsyncSlot,
-    busy: Option<Command>,
-    ui: VisaUi,
+    pub(super) busy: Option<Command>,
+    pub(super) ui: VisaUi,
 }
 
 #[cfg(feature = "pack-work-markets")]
@@ -265,6 +276,9 @@ impl VisaPanelView {
                 }
                 cx.notify();
             }
+            other => {
+                let _ = self.dispatch_extended_cmd(other, cx);
+            }
         }
     }
 
@@ -284,6 +298,7 @@ impl VisaPanelView {
     fn suspend(&mut self, reset: bool) {
         self.cancel_in_flight();
         self.clear_review();
+        self.ui.ext.clear_sensitive();
         self.ui.payout_target = None;
         self.is_visible = false;
         if reset {
@@ -417,14 +432,15 @@ impl VisaPanelView {
                 }
             })
             .detach();
-            self.ui.inputs = Some(VisaInputs { fields, draft });
+            let ext = mount_extended_inputs(w, cx);
+            self.ui.inputs = Some(VisaInputs { fields, draft, ext });
             if self.ui.snapshot.is_none() && self.busy.is_none() {
                 self.run(Inspect, cx);
             }
         }
     }
 
-    fn allowed(&self, cmd: Command) -> bool {
+    pub(super) fn allowed(&self, cmd: Command) -> bool {
         if matches!(cmd, State | Inspect | Review | Compose) {
             return true;
         }
@@ -439,7 +455,9 @@ impl VisaPanelView {
                     && self.ui.terms_ok
                     && self.ui.snapshot.as_ref().is_some_and(VisaSnapshot::enabled)
             }
-            Refresh | Find | IncludeAll | Submit | Check => ready && self.connected(),
+            Refresh | Find | IncludeAll | Submit | Check | Settle | PostCampaign
+            | CheckCampaign | CampaignStatus | ManageCampaign | CardPay | CheckCardPay
+            | CardCheckoutResult | CancelPayment => ready && self.connected(),
             _ => true,
         }
     }
@@ -448,7 +466,7 @@ impl VisaPanelView {
         self.run_args(cmd, RunArgs::default(), cx);
     }
 
-    fn run_args(&mut self, cmd: Command, args: RunArgs, cx: &mut Cx) {
+    pub(super) fn run_args(&mut self, cmd: Command, args: RunArgs, cx: &mut Cx) {
         if self.busy.is_some() || !self.allowed(cmd) {
             return;
         }
@@ -516,7 +534,9 @@ impl VisaPanelView {
             files: None,
             query,
             disclosure: (cmd == Enable && ui.disclosure_ok).then_some(1),
+            extra: args.extra,
         };
+        let os_prompt = args.os_prompt;
         let local = matches!(cmd, Save | Review);
         let local_draft = args
             .replacement
@@ -553,6 +573,8 @@ impl VisaPanelView {
             let pol = || online_cmd(cmd) && live.load(Ordering::Acquire) && live_online(&svc, tok);
             if cmd == Submit {
                 svc.confirm_visa_publication(sgen).await?;
+            } else if let Some(prompt) = os_prompt {
+                svc.confirm_visa_action(prompt, sgen).await?;
             }
             let reply = visa::run_in(&svc.data_dir(), req, pol)
                 .await
@@ -645,30 +667,8 @@ impl VisaPanelView {
                 } else {
                     s.inspection = ui.snapshot.take().and_then(|old| old.inspection);
                 }
-                if let Some(url) = s.link.take() {
-                    let op = if cmd == Submit {
-                        ui.selected.as_ref().and_then(|d| s.waiting(d))
-                    } else {
-                        op
-                    };
-                    if (cmd == Connect || op.is_some())
-                        && visa::valid_handoff_url(&url, s.account.is_some())
-                    {
-                        let src = LinkSource::Handoff {
-                            agent: s.account.as_ref().map(|a| a.agent.clone()),
-                            operation: op,
-                            epoch,
-                            issued: Instant::now(),
-                        };
-                        ui.pending_url = Some((url, src));
-                    } else {
-                        ui.error =
-                            Some("Visa returned an unrecognized link. Reload to continue.".into());
-                    }
-                }
-                if matches!(cmd, Submit | Check) {
-                    ui.page = VisaPage::Activity;
-                }
+                self.finish_extended_snapshot(cmd, op, epoch, &mut s);
+                let ui = &mut self.ui;
                 if cmd == RecordPayout {
                     ui.payout_target = None;
                 }
@@ -729,22 +729,23 @@ impl VisaPanelView {
         let allowed = live_online(&self.service, tok);
         let valid = match src {
             LinkSource::Static => is_static_visa_url(&url),
+            LinkSource::External => self
+                .ui
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| valid_external_url(s, &url)),
             LinkSource::Handoff {
                 agent,
                 operation,
                 epoch,
                 issued,
             } => self.ui.snapshot.as_ref().is_some_and(|s| {
-                let op_ok = match operation {
-                    Some(id) => s.submissions.iter().any(|o| {
-                        o.id == id && o.matches_account && o.outcome == VisaOutcome::Waiting
-                    }),
-                    None => s.setting_up && s.account.is_none(),
-                };
+                let op_ok =
+                    operation.map_or(s.setting_up || s.account.is_some(), |id| op_waiting(s, id));
                 self.ui.terms_ok
                     && s.enabled()
                     && epoch == visa::epoch()
-                    && issued.elapsed().as_secs() < 90
+                    && issued.elapsed().as_secs() < 600
                     && s.account.as_ref().map(|a| &a.agent) == agent.as_ref()
                     && op_ok
                     && visa::valid_handoff_url(&url, s.account.is_some())
@@ -777,6 +778,9 @@ impl VisaPanelView {
                 self.stop(cx);
             }
             self.clear_review();
+            if page != VisaPage::CardPay {
+                self.ui.ext.ephemeral_card = None;
+            }
             self.ui.payout_target = None;
             self.ui.page = page;
             if let Some(i) = &self.ui.inputs {
@@ -932,16 +936,18 @@ impl VisaPanelView {
 
     fn button(&self, id: &'static str, label: &str, action: VisaAction, cx: &Cx) -> Button {
         let busy = self.busy.is_some() && !matches!(action, Stop | Page(_) | Settings | Nav(_));
-        let blocked = match action {
-            Run(c) => !self.allowed(c),
-            Link(_) | Arm(_) | Confirm | AttachFiles => self.service.has_external_readonly_host(),
+        let blocked = match &action {
+            Run(c) => !self.allowed(*c),
+            Link(_) | ExternalUrl(_) | OpenActiveHandoff | Arm(_) | Confirm | AttachFiles => {
+                self.service.has_external_readonly_host()
+            }
             _ => false,
         };
-        let click = cx.listener(move |v, _, w, cx| v.handle(action, w, cx));
+        let click = cx.listener(move |v, _, w, cx| v.handle(action.clone(), w, cx));
         Btn::of(id, label.to_owned(), Btn::Ghost, busy || blocked, click)
     }
 
-    fn handle(&mut self, action: VisaAction, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn handle(&mut self, action: VisaAction, w: &mut Window, cx: &mut Cx) {
         match action {
             Run(cmd) => self.run(cmd, cx),
             Page(page) => {
@@ -968,7 +974,30 @@ impl VisaPanelView {
                 (self.ui.confirm, self.ui.pending_url) =
                     (None, Some((u.into(), LinkSource::Static)))
             }
-            Arm(c) => (self.ui.pending_url, self.ui.confirm) = (None, Some(c)),
+            ExternalUrl(u) => {
+                (self.ui.confirm, self.ui.pending_url) = (None, Some((u, LinkSource::External)))
+            }
+            OpenActiveHandoff => {
+                if let Some(h) = &self.ui.ext.active_handoff {
+                    self.ui.confirm = None;
+                    self.ui.pending_url = Some((
+                        h.url.clone(),
+                        LinkSource::Handoff {
+                            agent: h.agent.clone(),
+                            operation: h.operation,
+                            epoch: h.epoch,
+                            issued: h.issued,
+                        },
+                    ));
+                }
+            }
+            DismissActiveHandoff => self.ui.ext.active_handoff = None,
+            Arm(c) => match self.validate_arm(&c, cx) {
+                Ok(()) => {
+                    (self.ui.pending_url, self.ui.error, self.ui.confirm) = (None, None, Some(c))
+                }
+                Err(err) => self.ui.error = Some(err),
+            },
             Confirm => match self.ui.confirm.take() {
                 Some(VisaConfirm::Disconnect) => self.run(Disconnect, cx),
                 Some(VisaConfirm::ClearFiles) => self.run(ClearFiles, cx),
@@ -992,6 +1021,7 @@ impl VisaPanelView {
                     self.clear_review();
                     self.ui.error = Some("Review the current task and draft again.".into());
                 }
+                Some(other) => self.confirm_extended(other, cx),
                 None => self.open_url(cx),
             },
             Stop => self.stop(cx),
@@ -1001,6 +1031,14 @@ impl VisaPanelView {
             CopyText(t) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(t.into()));
                 self.ui.notice = Some("Copied to clipboard.".into());
+            }
+            CopyDynamic(t) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(t));
+                self.ui.notice = Some("Copied to clipboard.".into());
+            }
+            ClearEphemeralCard => {
+                self.ui.ext.ephemeral_card = None;
+                self.ui.notice = Some("One-time card details cleared from memory.".into());
             }
             NewDraft => self.select(None, None, w, cx),
             UpdateBrief => {
@@ -1093,7 +1131,7 @@ impl VisaPanelView {
         )
     }
 
-    fn build_slots(&self, s: &VisaSnapshot, i: &VisaInputs, cx: &Cx) -> [Option<AnyElement>; 9] {
+    fn build_slots(&self, s: &VisaSnapshot, i: &VisaInputs, cx: &Cx) -> [Option<AnyElement>; 11] {
         let work = &s.workspace;
         let busy = self.busy.is_some();
         let search_bar = self.online().then(|| {
@@ -1202,7 +1240,7 @@ impl VisaPanelView {
                 })
                 .map(|(ix, l)| {
                     let lbl = pick(work.drafts.contains_key(&l.task.id), "Open", "Draft");
-                    let note = pick(l.free(), "Free to submit (0 OUSD)", "View only");
+                    let note = listing_note(l.mode.as_deref(), l.places_left, l.free());
                     let sub = format!(
                         "{} · {note} · Due {} · {}",
                         format_ousd(l.task.reward),
@@ -1335,6 +1373,10 @@ impl VisaPanelView {
                 cx,
             )
         });
+        let camp = (self.ui.page == VisaPage::Campaigns && self.connected())
+            .then(|| self.build_campaign_form_slot(&i.ext, cx));
+        let card = (self.ui.page == VisaPage::CardPay && self.connected())
+            .then(|| self.build_card_form_slot(&i.ext, cx));
         [
             search_bar,
             brief_scroll,
@@ -1345,6 +1387,8 @@ impl VisaPanelView {
             payout_editor,
             event_filter,
             events_vlist,
+            camp,
+            card,
         ]
     }
 }
@@ -1356,7 +1400,7 @@ impl Render for VisaPanelView {
         if !self.is_visible {
             return Ui::col().min_w_0();
         }
-        let bsum = self.boundless_balance_summary(cx);
+        let (bsum, csum) = (self.boundless_balance_summary(cx), self.confirm_summary(cx));
         let draft_text = self
             .ui
             .inputs
@@ -1365,6 +1409,7 @@ impl Render for VisaPanelView {
             .unwrap_or_default();
         let pending_link = self.ui.pending_url.as_ref().map(|(u, src)| match src {
             LinkSource::Static => VisaPendingLink::Static(u.as_str()),
+            LinkSource::External => VisaPendingLink::External(u.as_str()),
             LinkSource::Handoff { operation, .. } => VisaPendingLink::Handoff {
                 has_operation: operation.is_some(),
             },
@@ -1385,8 +1430,11 @@ impl Render for VisaPanelView {
             busy: self.busy,
             terms_ok: self.ui.terms_ok,
             disclosure_ok: self.ui.disclosure_ok,
-            confirm: self.ui.confirm,
+            confirm: self.ui.confirm.as_ref(),
+            confirm_summary: csum.as_deref(),
             pending_link,
+            active_handoff: self.ui.ext.handoff_view(),
+            ephemeral_card: self.ui.ext.ephemeral_card.as_ref(),
             review_clean: self.ui.review_clean,
             error: self.ui.error.as_deref(),
             notice: self.ui.notice.as_deref(),
@@ -1423,7 +1471,9 @@ impl Render for VisaPanelView {
             .as_ref()
             .zip(self.ui.inputs.as_ref())
             .map(|(s, i)| self.build_slots(s, i, cx))
-            .unwrap_or([None, None, None, None, None, None, None, None, None]);
+            .unwrap_or([
+                None, None, None, None, None, None, None, None, None, None, None,
+            ]);
         let content = render_view_blocks_with_slots(
             blocks,
             Self::dispatch_cmd,
@@ -1438,6 +1488,8 @@ impl Render for VisaPanelView {
                     SLOT_PAYOUT_EDITOR => 6,
                     SLOT_EVENT_FILTER => 7,
                     SLOT_EVENTS_VLIST => 8,
+                    SLOT_CAMPAIGN_FORM => 9,
+                    SLOT_CARD_PAY_FORM => 10,
                     _ => return None,
                 };
                 slots[ix].take()
@@ -1466,7 +1518,7 @@ mod tests {
                 "title": "Task", "outcome": "waiting"
             }],
             "inspection": {
-                "state": state, "expectedVersion": "5.0.1", "detail": "Installation",
+                "state": state, "expectedVersion": "5.1.2", "detail": "Installation",
                 "canInstall": matches!(state, "notInstalled" | "dependenciesDrifted"),
                 "ready": state == "ready"
             }

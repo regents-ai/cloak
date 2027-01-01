@@ -1,8 +1,7 @@
 {
   "name": "cloak-visa-cli-runtime",
-  "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@visa/cli": "5.0.1"
+    "@visa/cli": "5.1.2"
   }
 }

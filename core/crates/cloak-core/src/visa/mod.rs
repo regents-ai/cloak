@@ -1,5 +1,7 @@
 //! Visa CLI Work integration: sealed local drafts, verified stdio MCP runtime,
 //! `ApprovalBindingV3`-revalidated free submissions, and scoped local-only `cloak_visa_*` tools.
+pub mod campaigns;
+pub mod card_pay;
 pub(crate) mod files;
 pub mod mcp;
 pub(crate) mod runtime;
@@ -22,6 +24,16 @@ const SEAL_CONTEXT: &[u8] = b"cloak.visa.work.v1";
 const MAX_SEAL_READ_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SEAL_WRITE_BYTES: usize = 15 * 1024 * 1024;
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum ActionSpec {
+    PostCampaign(campaigns::CampaignDraft),
+    ManageCampaign(campaigns::CampaignManageSpec),
+    CampaignStatus { task_id: String },
+    CardPay(card_pay::CardPaySpec),
+    CardOutcome(card_pay::CardOutcomeSpec),
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
@@ -42,6 +54,8 @@ pub struct Request {
     pub files: Option<Vec<files::Selection>>,
     pub query: Option<String>,
     pub disclosure: Option<u32>,
+    #[serde(default)]
+    pub extra: Option<ActionSpec>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug, Clone, Copy)]
@@ -64,6 +78,15 @@ pub enum Command {
     IncludeAll,
     Submit,
     Check,
+    Settle,
+    PostCampaign,
+    CheckCampaign,
+    CampaignStatus,
+    ManageCampaign,
+    CardPay,
+    CheckCardPay,
+    CardCheckoutResult,
+    CancelPayment,
     RecordPayout,
     DismissProposal,
 }
@@ -119,6 +142,10 @@ pub(crate) struct Journal {
     #[serde(default)]
     pub submissions: Vec<tasks::Submission>,
     #[serde(default)]
+    pub campaigns: Vec<campaigns::CampaignRecord>,
+    #[serde(default)]
+    pub card_payments: Vec<card_pay::CardPaymentRecord>,
+    #[serde(default)]
     pub setting_up: bool,
 }
 
@@ -138,11 +165,19 @@ pub struct Snapshot {
     workspace: Project,
     activity: Vec<Event>,
     submissions: Vec<tasks::SubmissionSummary>,
+    campaigns: Vec<campaigns::CampaignSummary>,
+    campaign_detail: Option<campaigns::CampaignDetail>,
+    card_payments: Vec<card_pay::CardPaymentSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ephemeral_card: Option<card_pay::EphemeralCard>,
     proposals: Vec<mcp::VisaProposal>,
     policy_epoch: u64,
     posture_hash: String,
     setting_up: bool,
     link: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checklist: Vec<String>,
+    retry_after_seconds: Option<u64>,
     inspection: Option<runtime::Inspection>,
     review_clean: Option<bool>,
     message: Option<String>,
@@ -214,12 +249,21 @@ pub(crate) fn live_policy_snapshot(data_dir: &Path, profile: SecurityProfile, of
     })
 }
 
+pub use campaigns::{
+    CampaignDetail, CampaignDraft, CampaignEntry, CampaignManageKind, CampaignManageSpec,
+    CampaignProgress, CampaignSummary, CampaignVisibility, WorkerAccess,
+};
+pub use card_pay::{
+    CardOutcomeSpec, CardPayOutcome, CardPaySpec, CardPayState, CardPaymentSummary, CheckoutField,
+    EphemeralCard,
+};
 pub use files::{Selection, read_selections_from_paths};
 pub use mcp::{
     VISA_MCP_PROPOSE_TOOLS, VISA_MCP_READ_TOOLS, VisaProposal, collect_visa_pending_proposals,
     dispatch_visa_mcp_tool, visa_mcp_tool_definitions,
 };
-pub use runtime::{epoch, inspect, valid_handoff_url};
+pub use runtime::{DailyCapBucket, DailyCapHeadroom, OwnerStep, epoch, inspect, valid_handoff_url};
+pub use tasks::Outcome;
 
 pub fn stop() { runtime::stop(); }
 
@@ -332,6 +376,8 @@ pub async fn run_in(
         policy() && evaluate_egress_policy(profile, offline, false, false, EgressTransport::DirectPrivateCloudOnly).allowed
     };
     let (mut message, mut inspection, mut review_clean, mut link) = (None, None, None, None);
+    let (mut checklist, mut retry_after_seconds) = (Vec::new(), None);
+    let (mut campaign_detail, mut ephemeral_card) = (None, None);
     use Command::*;
     match request.command {
         State => {}
@@ -352,8 +398,8 @@ pub async fn run_in(
         Inspect => inspection = Some(runtime::inspect()),
         Install => {
             inspection = Some(runtime::install(&request, &allowed).await?);
-            record_event(data_dir, &project, "Visa CLI 5.0.1 installed and verified")?;
-            message = Some("Visa CLI 5.0.1 is verified. Connect to verify your Visa card.".into());
+            record_event(data_dir, &project, "Visa CLI 5.1.2 installed and verified")?;
+            message = Some("Visa CLI 5.1.2 is verified. Connect to verify your Visa card.".into());
         }
         DismissProposal => {
             let pid = request.proposal_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
@@ -389,7 +435,9 @@ pub async fn run_in(
         Save | Review | Compose | Stage | ClearFiles => {
             (review_clean, message) = handle_draft_command(data_dir, &project, request, now)?;
         }
-        Connect | Refresh | Find | IncludeAll | Submit | Check => {
+        Connect | Refresh | Find | IncludeAll | Submit | Check | Settle
+        | PostCampaign | CheckCampaign | CampaignStatus | ManageCampaign
+        | CardPay | CheckCardPay | CardCheckoutResult | CancelPayment => {
             if !allowed() || !request.terms {
                 return Err(invalid("Visa needs All modes, online access and the wallet terms."));
             }
@@ -421,6 +469,8 @@ pub async fn run_in(
                 }
                 j.setting_up = response.account.is_none();
                 (j.binding, link, message) = (response.account, response.link, response.message);
+                (checklist, retry_after_seconds) = (response.checklist, response.retry_after_seconds);
+                (campaign_detail, ephemeral_card) = (response.campaign_detail, response.ephemeral_card);
                 if let Some(search) = response.search {
                     let work = j.projects.entry(project.clone()).or_default();
                     (work.partial, work.results, work.searched) = (search.partial, search.listings, Some(now));
@@ -428,7 +478,7 @@ pub async fn run_in(
                     j.record(&project, "Tasks refreshed");
                 } else if j.setting_up {
                     j.record(&project, "Waiting for Visa setup");
-                } else if !matches!(request.command, Submit | Check) {
+                } else if matches!(request.command, Connect | Refresh) {
                     j.record(&project, "Visa account checked");
                 }
                 Ok(())
@@ -448,7 +498,13 @@ pub async fn run_in(
             activity: j.activity.drain(..).rev().filter(|e| e.project == project).take(100).collect(),
             setting_up: j.setting_up,
             link,
+            checklist,
+            retry_after_seconds,
             submissions: j.submissions.drain(..).filter(|o| o.project == project).map(|r| r.redact(account.as_ref())).collect(),
+            campaigns: j.campaigns.drain(..).filter(|c| c.project == project).map(|r| r.redact(account.as_ref())).collect(),
+            campaign_detail,
+            card_payments: j.card_payments.drain(..).filter(|p| p.project == project).map(|r| r.redact(account.as_ref())).collect(),
+            ephemeral_card,
             proposals,
             policy_epoch: live_policy.policy_epoch,
             posture_hash: live_policy.posture_hash,
@@ -516,6 +572,7 @@ mod tests {
             files: None,
             query: None,
             disclosure: None,
+            extra: None,
         }
     }
 
