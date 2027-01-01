@@ -1,0 +1,65 @@
+name: Reuse verification builds
+description: Restore Cargo's intermediate files without restoring the staged app or skipping commands.
+inputs:
+  key:
+    description: Job-specific cache key
+    required: true
+  workspaces:
+    description: Cargo workspaces for the regular cache
+    default: desktop -> target
+
+outputs:
+  save:
+    description: Artifact name to publish on a cache miss
+    value: ${{ steps.prepare.outputs.save }}
+
+runs:
+  using: composite
+  steps:
+    - name: Use the regular cache on other branches
+      if: github.event_name != 'push' || github.ref != 'refs/heads/feat/gpui-verify'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        key: ${{ inputs.key }}
+        workspaces: ${{ inputs.workspaces }}
+        save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+
+    - name: Find a matching build on the verification branch
+      if: github.event_name == 'push' && github.ref == 'refs/heads/feat/gpui-verify'
+      id: build
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        JOB_KEY: ${{ inputs.key }}
+        BUILD_HASH: >-
+          ${{ hashFiles('**/Cargo.lock', '**/rust-toolchain.toml', '**/.cargo/config.toml',
+                        '.github/actions/cargo-build/**', 'scripts/ci/cargo_*.py') }}
+      run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} "$GITHUB_WORKSPACE/scripts/ci/cargo_lookup.py"
+
+    - name: Download the matching build
+      if: steps.build.outputs.run != ''
+      id: download
+      continue-on-error: true
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      with:
+        github-token: ${{ github.token }}
+        name: ${{ steps.build.outputs.name }}
+        run-id: ${{ steps.build.outputs.run }}
+        path: ${{ runner.temp }}/cloak-restore
+
+    - name: Prepare the build directory
+      id: prepare
+      if: steps.build.outputs.name != ''
+      shell: bash
+      env:
+        DOWNLOAD: ${{ steps.download.outcome }}
+        BUILD_NAME: ${{ steps.build.outputs.name }}
+      run: |
+        restore="$RUNNER_TEMP/cloak-restore"
+        if [[ "$DOWNLOAD" == success ]] && zstd -dc "$restore/build.tar.zst" | tar -xf - -C "$restore"; then
+          mv "$restore/cloak-build" "$RUNNER_TEMP/cloak-build"
+          echo "Restored $BUILD_NAME"
+        else
+          echo "save=$BUILD_NAME" >> "$GITHUB_OUTPUT"
+        fi
+        ${{ runner.os == 'Windows' && 'python' || 'python3' }} "$GITHUB_WORKSPACE/scripts/ci/cargo_source_times.py"
