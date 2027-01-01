@@ -393,7 +393,7 @@ impl TaskTools for Task<'_> {
         let local = service.workspace_mcp_tools(Some(local_scope(turn)));
         menu.retain(|tool| match tool["name"].as_str() {
             Some("find_integrations" | "use_integration") => !local.tools.is_empty(),
-            Some("delegate_subtask") => false,
+            Some("delegate_subtask" | "propose_patch") => false,
             _ => true,
         });
     }

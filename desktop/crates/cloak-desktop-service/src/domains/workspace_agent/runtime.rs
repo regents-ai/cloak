@@ -5685,6 +5685,7 @@ struct ObservingLocalUpstream {
     inner: LoopbackUpstreamAdapter,
     service: OffRuntimeServiceHandle,
     reasoning_effort: ReasoningEffort,
+    spoken: bool,
     meta: Mutex<ObservedAgentMeta>,
 }
 
@@ -5692,12 +5693,13 @@ impl ObservingLocalUpstream {
     fn new(
         inner: LoopbackUpstreamAdapter,
         service: OffRuntimeServiceHandle,
-        reasoning_effort: ReasoningEffort,
+        task: &AgentTurnTask,
     ) -> Self {
         Self {
             inner,
             service,
-            reasoning_effort,
+            reasoning_effort: task.reasoning_effort,
+            spoken: task.voice_assignment && task.prepared.is_local_builtin,
             meta: Mutex::new(ObservedAgentMeta::default()),
         }
     }
@@ -5706,12 +5708,28 @@ impl ObservingLocalUpstream {
         self.meta.lock().map(|m| m.clone()).unwrap_or_default()
     }
     fn prepare_body(&self, openai_body: &[u8]) -> Vec<u8> {
-        let (policy_body, _) = self
-            .service
-            .get()
-            .apply_local_inference_request_policy(openai_body);
         self.meta.lock().expect("agent metadata").request_started = true;
-        apply_local_reasoning_effort(&policy_body, self.reasoning_effort)
+        // Keep the model's planning step for choosing a file or asking for its name.
+        // After a tool result small models can finish with no words to speak.
+        let mut direct = false;
+        let spoken = if self.spoken
+            && let Ok(mut request @ Value::Object(_)) = serde_json::from_slice(openai_body)
+        {
+            direct = request["messages"]
+                .as_array()
+                .and_then(|m| m.last())
+                .is_some_and(|m| m["role"] == "tool");
+            request["temperature"] = json!(0.0);
+            serde_json::to_vec(&request).ok()
+        } else {
+            None
+        };
+        local_ask_body(
+            self.service.get(),
+            spoken.as_deref().unwrap_or(openai_body),
+            direct,
+            self.reasoning_effort,
+        )
     }
 }
 
@@ -7076,11 +7094,7 @@ async fn execute_agent_inner(
                     )));
                 }
             };
-            let obs = Arc::new(ObservingLocalUpstream::new(
-                loopback,
-                service.clone(),
-                task.reasoning_effort,
-            ));
+            let obs = Arc::new(ObservingLocalUpstream::new(loopback, service.clone(), task));
             let dyn_up = Arc::clone(&obs) as Arc<dyn UpstreamAdapter>;
             (url, model, ActiveAgentUpstream::Local(obs), dyn_up, None)
         }

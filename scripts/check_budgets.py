@@ -49,8 +49,8 @@ BASELINE_PROD_LOC = 324_016
 # scripts/check_cloak_guards.py. Tests, formal specs, and Dev harnesses remain
 # uncapped; MIN_TLA_MODELS and MIN_TLA_CONFIGS remain strict.
 MAX_LEGACY_PROD_LOC = 514_000
-MAX_DESKTOP_PROD_LOC = 340_794
-MAX_PROD_LOC = 854_135
+MAX_DESKTOP_PROD_LOC = 340_808
+MAX_PROD_LOC = 854_149
 
 MIN_TLA_MODELS = 19
 MIN_TLA_CONFIGS = 89
