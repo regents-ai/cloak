@@ -3,6 +3,24 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.12.0-beta.8</title>
+            <pubDate>Thu, 31 Dec 2026 20:13:46 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2729</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.8 for Mac · Build 2729
+
+- Download TinyASR for offline dictation in four languages. Keep typing after your last word in Quill.
+- New app connections keep tool results local by default. Choose Text replies only in Agent Firewall to block tool calls.
+- Updates started on beta 8 reopen your selected profile.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.8-2729/Regents-Cloak-0.12.0-beta.8-2729.dmg" length="146646588" type="application/octet-stream" sparkle:edSignature="EAymgNE7xWoo5WZvMbVWsge38H8hwawVhc1e7vHG2TrB32fDqbLbqca1T4LYd2dG5AXbvqX+RDr58Cp9ChJbAQ=="/>
+        </item>
+        <item>
             <title>0.12.0-beta.7</title>
             <pubDate>Thu, 31 Dec 2026 10:33:33 -0800</pubDate>
             <link>https://regents.sh/cloak</link>
