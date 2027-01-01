@@ -15,5 +15,8 @@
   "devDependencies": {
     "@types/node": "22.20.8",
     "typescript": "7.0.2"
+  },
+  "overrides": {
+    "ws": ">=8.23.4"
   }
 }

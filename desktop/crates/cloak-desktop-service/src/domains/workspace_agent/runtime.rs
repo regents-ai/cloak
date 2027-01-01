@@ -289,6 +289,7 @@ pub struct ManagedLoopbackEndpoint {
     pub kind_label: String,
     pub model_label: String,
     pub served_model_id: String,
+    pub provenance_digest: Option<String>,
     pub client: Option<crate::domains::local_runtime::ManagedEngineClient>,
 }
 
