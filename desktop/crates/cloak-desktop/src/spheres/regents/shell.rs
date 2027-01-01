@@ -326,9 +326,9 @@ impl RegentsWorkbenchView {
                     "Chainagent watches",
                     "Track live Chainagent watches and events.",
                 ),
-                Mode::Combined => (
-                    "Predict + Chainagent",
-                    "Combined market predictions and Chainagent watches.",
+                Mode::Coinbase => (
+                    "Coinbase Markets",
+                    "Track live Coinbase prediction markets and forecasts.",
                 ),
             };
             return PageHeader::new(title)
